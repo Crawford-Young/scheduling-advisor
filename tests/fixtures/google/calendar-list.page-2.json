@@ -1,0 +1,35 @@
+{
+  "kind": "calendar#calendarList",
+  "etag": "\"p32g9vlhq7ue8g0h\"",
+  "nextSyncToken": "CKDt8YrGjooDEhJwZXJzb25AZXhhbXBsZS5jb20=",
+  "items": [
+    {
+      "kind": "calendar#calendarListEntry",
+      "etag": "\"1733800000000002\"",
+      "id": "en.usa#holiday@group.v.calendar.google.com",
+      "summary": "Holidays in United States",
+      "description": "Holidays and Observances in United States",
+      "timeZone": "America/New_York",
+      "colorId": "8",
+      "backgroundColor": "#16a765",
+      "foregroundColor": "#000000",
+      "selected": true,
+      "accessRole": "reader",
+      "defaultReminders": [],
+      "conferenceProperties": { "allowedConferenceSolutionTypes": ["hangoutsMeet"] }
+    },
+    {
+      "kind": "calendar#calendarListEntry",
+      "etag": "\"1733800000000003\"",
+      "id": "colleague@example.com",
+      "summary": "colleague@example.com",
+      "timeZone": "Europe/London",
+      "colorId": "3",
+      "backgroundColor": "#f83a22",
+      "foregroundColor": "#000000",
+      "accessRole": "freeBusyReader",
+      "defaultReminders": [],
+      "conferenceProperties": { "allowedConferenceSolutionTypes": ["hangoutsMeet"] }
+    }
+  ]
+}

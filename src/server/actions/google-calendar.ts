@@ -1,5 +1,6 @@
 'use server'
 
+import { revalidatePath } from 'next/cache'
 import { and, eq } from 'drizzle-orm'
 import { auth, signIn } from '@/auth'
 import { db } from '@/db'
@@ -7,15 +8,21 @@ import { accounts } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { decryptToken } from '@/lib/token-crypto'
-import { CALENDAR_CONNECT_SCOPE, stripCalendarScopes } from '@/lib/google-calendar-scopes'
-
-const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
+import {
+  CALENDAR_CONNECT_SCOPE,
+  CALENDAR_IMPORT_CONNECT_SCOPE,
+  stripCalendarScopes,
+} from '@/lib/google-calendar-scopes'
+import { disconnectImportSchema } from '@/lib/google-import'
+import { disconnectImport } from '@/server/google-import/manage'
+import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 function safeRedirect(redirectTo: string): string {
   return redirectTo.startsWith('/') && !redirectTo.startsWith('//') ? redirectTo : '/'
 }
 
-export async function connectGoogleCalendar(redirectTo: string): Promise<void> {
+// Not exported: a 'use server' file exports only its async actions.
+async function connectWithScope(redirectTo: string, scope: string): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
   const limit = await checkRateLimit(session.user.id)
@@ -25,7 +32,7 @@ export async function connectGoogleCalendar(redirectTo: string): Promise<void> {
     'google',
     { redirectTo: safeRedirect(redirectTo) },
     {
-      scope: CALENDAR_CONNECT_SCOPE,
+      scope,
       access_type: 'offline',
       prompt: 'consent',
       include_granted_scopes: 'true',
@@ -33,11 +40,33 @@ export async function connectGoogleCalendar(redirectTo: string): Promise<void> {
   )
 }
 
-export async function disconnectGoogleCalendar(): Promise<void> {
+/** The insert-only connect: one calendar scope, never the import read scopes. */
+export async function connectGoogleCalendar(redirectTo: string): Promise<void> {
+  await connectWithScope(redirectTo, CALENDAR_CONNECT_SCOPE)
+}
+
+/**
+ * The import connect (cybond-specs#44): the same incremental consent, adding
+ * the two sensitive read scopes. Test users only until Google's verification.
+ */
+export async function connectGoogleCalendarImport(redirectTo: string): Promise<void> {
+  await connectWithScope(redirectTo, CALENDAR_IMPORT_CONNECT_SCOPE)
+}
+
+/**
+ * Disconnects Google Calendar: revokes the grant, clears the tokens and strips
+ * the calendar scopes, then stops the import (cybond-specs#44) with the
+ * person's answer: `{ imported: 'keep' }` (the default, also for no input)
+ * detaches the imported rows, `{ imported: 'remove' }` deletes the ones the
+ * sync could delete. The input is parsed by a strict schema before anything runs.
+ */
+export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
   const limit = await checkRateLimit(session.user.id)
   if (limit === 'limited') throw new Error('Too many requests')
+  const parsed = disconnectImportSchema.safeParse(input)
+  if (!parsed.success) throw new Error('Invalid input')
 
   const userId = session.user.id
   const account = await db.query.accounts.findFirst({
@@ -47,7 +76,7 @@ export async function disconnectGoogleCalendar(): Promise<void> {
   if (account?.refresh_token) {
     try {
       // Token travels in the POST body — request URLs are not secret-safe.
-      await fetch(GOOGLE_REVOKE_URL, {
+      await fetch(googleRevokeUrl(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ token: decryptToken(account.refresh_token) }),
@@ -66,4 +95,7 @@ export async function disconnectGoogleCalendar(): Promise<void> {
       scope: stripCalendarScopes(account?.scope ?? null),
     })
     .where(and(eq(accounts.userId, userId), eq(accounts.provider, 'google')))
+  // After the tokens: access stops first, and a failed import step can be retried.
+  await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
+  revalidatePath('/', 'layout')
 }

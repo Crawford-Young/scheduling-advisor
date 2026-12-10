@@ -1,0 +1,158 @@
+'use server'
+import { revalidatePath } from 'next/cache'
+import { after } from 'next/server'
+import { auth } from '@/auth'
+import {
+  restoreImportSchema,
+  selectImportCalendarSchema,
+  type GoogleImportActionError,
+  type RefreshCalendarsResult,
+  type RestoreImportResult,
+  type SelectImportCalendarResult,
+  type SyncNowResult,
+} from '@/lib/google-import'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
+import {
+  refreshImportCalendars,
+  restoreImport,
+  setImportCalendarSelected,
+  type RefreshedCalendars,
+} from '@/server/google-import/manage'
+import { syncUserCalendars } from '@/server/google-import/runs'
+import { syncGoogleCalendar } from '@/server/google-import/sync'
+import { CalendarNotConnectedError } from '@/server/services/errors'
+
+// THREAT MODEL: every export here is a client-callable POST endpoint. Identity
+// comes ONLY from auth() inside each function and no export takes a userId;
+// the client supplies at most a calendar id (and, to pick one, a boolean),
+// parsed by a strict schema, so an extra key such as a user id is refused. The cores (src/server/google-import,
+// plain server-only) scope every statement to the session user, so another
+// person's calendar id matches nothing. Rate-limited, failing OPEN: not a Cy,
+// AI or money path. Logs carry the user id and an error's class name only,
+// never the calendar id (the primary calendar's is the person's address) and
+// never an error message (a statement's message holds its bound values).
+
+/** The session user's id, or the refusal: signed out or over the rate limit. */
+async function caller(): Promise<{ readonly userId: string } | GoogleImportActionError> {
+  const session = await auth()
+  const userId = session?.user?.id
+  if (!userId) return { error: 'Sign in to continue', code: 'unauthorized' }
+  if ((await checkRateLimit(userId)) === 'limited') {
+    return { error: 'Too many requests, try again shortly', code: 'rate_limited' }
+  }
+  return { userId }
+}
+
+/** "Sync now": syncs the caller's selected calendars, one at a time, and returns the tally. */
+export async function syncGoogleImportNow(): Promise<SyncNowResult> {
+  const who = await caller()
+  if ('error' in who) return who
+  try {
+    const tally = await syncUserCalendars(who.userId)
+    revalidatePath('/', 'layout')
+    return { data: tally }
+  } catch (err) {
+    logger.error({ userId: who.userId, errorName: errorName(err) }, 'Google import sync now failed')
+    return { error: 'Sync failed, try again', code: 'failed' }
+  }
+}
+
+/**
+ * Restore for one of the caller's calendars: clears its suppressions, so the
+ * next sync (a full list) imports those items again.
+ */
+export async function restoreGoogleImport(input: unknown): Promise<RestoreImportResult> {
+  const who = await caller()
+  if ('error' in who) return who
+  const parsed = restoreImportSchema.safeParse(input)
+  if (!parsed.success) return { error: 'Choose a calendar', code: 'invalid' }
+  try {
+    await restoreImport(who.userId, parsed.data.calendarId, new Date())
+  } catch (err) {
+    logger.error({ userId: who.userId, errorName: errorName(err) }, 'Google import restore failed')
+    return { error: 'Restore failed, try again', code: 'failed' }
+  }
+  revalidatePath('/settings')
+  return { data: null }
+}
+
+/**
+ * Refreshes the caller's Google calendar list into the picker: a new primary
+ * calendar is pre-selected, every other new one is not, and a known one keeps
+ * the caller's choice. A calendar it newly pre-selects starts its first sync
+ * after the response, as a pick does. `not_connected` when the grant lacks the
+ * import scopes.
+ */
+export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsResult> {
+  const who = await caller()
+  if ('error' in who) return who
+  let refreshed: RefreshedCalendars
+  try {
+    refreshed = await refreshImportCalendars(who.userId, new Date())
+  } catch (err) {
+    if (err instanceof CalendarNotConnectedError) {
+      return { error: 'Allow import from Google Calendar first', code: 'not_connected' }
+    }
+    logger.error(
+      { userId: who.userId, errorName: errorName(err) },
+      'Google import calendar refresh failed',
+    )
+    return { error: 'Could not load your calendars, try again', code: 'failed' }
+  }
+  if (refreshed.newlySelected.length > 0) syncAfterPick(who.userId, refreshed.newlySelected)
+  revalidatePath('/settings')
+  return { data: { calendars: refreshed.calendars } }
+}
+
+/**
+ * Picks or unpicks one of the caller's calendars. Deselect keeps every
+ * imported row; reselect never brings back what the caller deleted or what the
+ * first sync matched to their own event (docs/agents/google-import.md). A pick
+ * starts that calendar's sync after the response: the on-read sync goes by the
+ * newest run of any calendar, so without it a new pick could wait an hour. The
+ * lease makes a concurrent run a skip, and the sync skips an unselected one.
+ */
+export async function setGoogleImportCalendarSelected(
+  input: unknown,
+): Promise<SelectImportCalendarResult> {
+  const who = await caller()
+  if ('error' in who) return who
+  const parsed = selectImportCalendarSchema.safeParse(input)
+  if (!parsed.success) return { error: 'Choose a calendar', code: 'invalid' }
+  try {
+    await setImportCalendarSelected(
+      who.userId,
+      parsed.data.calendarId,
+      parsed.data.selected,
+      new Date(),
+    )
+  } catch (err) {
+    logger.error(
+      { userId: who.userId, errorName: errorName(err) },
+      'Google import calendar select failed',
+    )
+    return { error: 'Could not save your choice, try again', code: 'failed' }
+  }
+  if (parsed.data.selected) syncAfterPick(who.userId, [parsed.data.calendarId])
+  revalidatePath('/settings')
+  return { data: null }
+}
+
+/**
+ * Runs the calendars' syncs after the response, one at a time (never two at
+ * once, as a round does). Never throws: a run that throws is logged by its
+ * error's class name only, and the next calendar still runs.
+ */
+function syncAfterPick(userId: string, calendarIds: readonly string[]): void {
+  after(async () => {
+    for (const calendarId of calendarIds) {
+      try {
+        await syncGoogleCalendar(userId, calendarId, new Date())
+      } catch (err) {
+        logger.error({ userId, errorName: errorName(err) }, 'Google import first sync threw')
+      }
+    }
+  })
+}

@@ -1,0 +1,304 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The rounds of calendar syncs (cybond-specs#44): one person's "Sync now", and
+// the on-read sync that runs it when their newest sync is over an hour old,
+// within a time budget. The reads go through a real drizzle query builder on
+// the pg-proxy driver, as sync.test.ts does; the one-calendar engine is mocked.
+
+interface Call {
+  readonly sql: string
+  readonly params: readonly unknown[]
+}
+
+const proxy = vi.hoisted(() => ({
+  calls: [] as Call[],
+  rows: [] as unknown[][],
+  /** Answers for the next statements, in order, before `rows`. */
+  queue: [] as unknown[][][],
+  fail: null as Error | null,
+}))
+const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
+const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
+
+vi.mock('@/lib/logger', () => ({ logger }))
+vi.mock('@/server/google-import/sync', () => engine)
+vi.mock('@/db', async () => {
+  const { drizzle } = await import('drizzle-orm/pg-proxy')
+  return {
+    db: drizzle(async (sql: string, params: unknown[]) => {
+      proxy.calls.push({ sql, params })
+      if (proxy.fail !== null) throw proxy.fail
+      return { rows: proxy.queue.shift() ?? proxy.rows }
+    }),
+  }
+})
+
+import { SYNC_INTERVAL_MINUTES } from '@/lib/google-import'
+import {
+  MAX_SYNC_NOW_CALENDARS,
+  SYNC_ON_READ_BUDGET_MS,
+  syncIfStale,
+  syncUserCalendars,
+} from '@/server/google-import/runs'
+
+const USER = 'user-a'
+const CAL = 'person@example.com'
+const WORK = 'work-calendar-id'
+const T1 = new Date('2027-01-05T12:00:00Z')
+const T2 = new Date('2027-01-05T12:01:00Z')
+const T3 = new Date('2027-01-05T12:02:00Z')
+const T4 = new Date('2027-01-05T12:03:00Z')
+
+/** A clock that reads one instant per call, so each calendar gets its own `now`. */
+function clockOf(...instants: Date[]): () => Date {
+  let next = 0
+  return () => instants[next++]!
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  proxy.calls.length = 0
+  proxy.rows = []
+  proxy.queue = []
+  proxy.fail = null
+})
+
+describe('syncUserCalendars', () => {
+  it("reads only the person's selected calendars, primary first, bounded", async () => {
+    await syncUserCalendars(USER, clockOf())
+    const [read] = proxy.calls
+    expect(read!.sql).toContain('from "google_import_calendars"')
+    expect(read!.sql).toContain(
+      'where ("google_import_calendars"."user_id" = $1 and "google_import_calendars"."selected" = $2)',
+    )
+    expect(read!.sql).toContain(
+      'order by "google_import_calendars"."is_primary" desc, "google_import_calendars"."calendar_id"',
+    )
+    expect(read!.params).toEqual([USER, true, MAX_SYNC_NOW_CALENDARS])
+  })
+
+  it("syncs each of the person's calendars and returns the tally", async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+    ]
+    engine.syncGoogleCalendar
+      .mockResolvedValueOnce({ kind: 'synced', summary: {} })
+      .mockResolvedValueOnce({ kind: 'synced', summary: {} })
+    const tally = await syncUserCalendars(USER, clockOf(T1, T2))
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [USER, CAL, T1],
+      [USER, WORK, T2],
+    ])
+    expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0 })
+  })
+
+  it('tallies every outcome, each calendar at its own now', async () => {
+    const DEN = 'den-calendar-id'
+    const GYM = 'gym-calendar-id'
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+      [USER, DEN],
+      [USER, GYM],
+    ]
+    engine.syncGoogleCalendar
+      .mockResolvedValueOnce({ kind: 'synced', summary: {} })
+      .mockResolvedValueOnce({ kind: 'failed', error: 'list:Error' })
+      .mockResolvedValueOnce({ kind: 'skipped' })
+      .mockResolvedValueOnce({ kind: 'lost-lease' })
+    const tally = await syncUserCalendars(USER, clockOf(T1, T2, T3, T4))
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [USER, CAL, T1],
+      [USER, WORK, T2],
+      [USER, DEN, T3],
+      [USER, GYM, T4],
+    ])
+    expect(tally).toEqual({ synced: 1, failed: 1, skipped: 1, lostLease: 1 })
+  })
+
+  it('never starts a calendar before the previous one finished', async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+    ]
+    let running = 0
+    let most = 0
+    engine.syncGoogleCalendar.mockImplementation(async () => {
+      running += 1
+      most = Math.max(most, running)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      running -= 1
+      return { kind: 'synced', summary: {} }
+    })
+    await syncUserCalendars(USER, clockOf(T1, T2))
+    expect(most).toBe(1)
+  })
+
+  it('counts a run that threw as failed, logs no calendar id, and goes on', async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+    ]
+    engine.syncGoogleCalendar
+      .mockRejectedValueOnce(Object.assign(new Error(`claim failed for ${CAL}`), { name: 'X' }))
+      .mockResolvedValueOnce({ kind: 'synced', summary: {} })
+    const tally = await syncUserCalendars(USER, clockOf(T1, T2))
+    expect(tally).toEqual({ synced: 1, failed: 1, skipped: 0, lostLease: 0 })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'X' },
+      'Google calendar sync threw',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+
+  it('defaults to the wall clock', async () => {
+    proxy.rows = [[USER, CAL]]
+    engine.syncGoogleCalendar.mockResolvedValueOnce({ kind: 'skipped' })
+    const before = Date.now()
+    await syncUserCalendars(USER)
+    const now = engine.syncGoogleCalendar.mock.calls[0]![2] as Date
+    expect(now.getTime()).toBeGreaterThanOrEqual(before)
+    expect(now.getTime()).toBeLessThanOrEqual(Date.now())
+  })
+
+  it('returns an empty tally when nothing is selected', async () => {
+    expect(await syncUserCalendars(USER)).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      lostLease: 0,
+    })
+  })
+})
+
+describe('syncIfStale', () => {
+  const STALE_AFTER_MS = SYNC_INTERVAL_MINUTES * 60_000
+  /** One answer of the staleness read: selected count, newest sync, a live lease. */
+  function state(selected: number, newest: Date | null, busy = false): unknown[][] {
+    return [[selected, newest?.toISOString() ?? null, busy]]
+  }
+  const at = (ms: number): Date => new Date(T1.getTime() + ms)
+  const ago = (ms: number): Date => new Date(T1.getTime() - ms)
+
+  it("reads the newest sync or failure and any live lease of the person's selected calendars", async () => {
+    proxy.queue = [state(0, null)]
+    await syncIfStale(USER, clockOf(T1))
+    expect(proxy.calls).toHaveLength(1)
+    const [read] = proxy.calls
+    expect(read!.sql).toContain('count(*)')
+    expect(read!.sql).toContain('max(greatest("last_synced_at", "last_error_at"))')
+    expect(read!.sql).toContain('coalesce(bool_or("sync_locked_until" > now()), false)')
+    expect(read!.sql).toContain(
+      'where ("google_import_calendars"."user_id" = $1 and "google_import_calendars"."selected" = $2)',
+    )
+    expect(read!.params).toEqual([USER, true])
+  })
+
+  it('does nothing when no calendar is selected', async () => {
+    proxy.queue = [state(0, null)]
+    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'none-selected' })
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when the read answers no row', async () => {
+    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'none-selected' })
+    expect(proxy.calls).toHaveLength(1)
+  })
+
+  it('does nothing while the newest sync is under an hour old', async () => {
+    proxy.queue = [state(2, ago(STALE_AFTER_MS - 1))]
+    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'fresh' })
+    expect(proxy.calls).toHaveLength(1)
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  it('does nothing at exactly an hour: only more than an hour is stale', async () => {
+    proxy.queue = [state(1, ago(STALE_AFTER_MS))]
+    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'fresh' })
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  it('skips, cheaply, while another run holds a lease', async () => {
+    proxy.queue = [state(1, ago(2 * STALE_AFTER_MS), true)]
+    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'busy' })
+    expect(proxy.calls).toHaveLength(1)
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  it("runs Sync now's round when the newest sync is over an hour old, and logs counts only", async () => {
+    proxy.queue = [
+      state(2, ago(STALE_AFTER_MS + 1)),
+      [
+        [USER, CAL],
+        [USER, WORK],
+      ],
+    ]
+    engine.syncGoogleCalendar
+      .mockResolvedValueOnce({ kind: 'synced', summary: {} })
+      .mockResolvedValueOnce({ kind: 'skipped' })
+    const outcome = await syncIfStale(USER, clockOf(T1, at(1), at(2)))
+    expect(outcome).toEqual({
+      kind: 'ran',
+      tally: { synced: 1, failed: 0, skipped: 1, lostLease: 0 },
+      deferred: 0,
+    })
+    expect(proxy.calls[1]!.params).toEqual([USER, true, MAX_SYNC_NOW_CALENDARS])
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [USER, CAL, at(1)],
+      [USER, WORK, at(2)],
+    ])
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER, tally: outcome.kind === 'ran' ? outcome.tally : null, deferred: 0 },
+      'Synced stale Google calendars',
+    )
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(CAL)
+  })
+
+  it('runs when no selected calendar has ever synced', async () => {
+    proxy.queue = [state(1, null), [[USER, CAL]]]
+    engine.syncGoogleCalendar.mockResolvedValueOnce({ kind: 'synced', summary: {} })
+    expect(await syncIfStale(USER, clockOf(T1, at(1)))).toMatchObject({
+      kind: 'ran',
+      deferred: 0,
+    })
+    expect(engine.syncGoogleCalendar).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts no calendar once the budget is spent and defers the rest to a later read', async () => {
+    proxy.queue = [
+      state(3, null),
+      [
+        [USER, CAL],
+        [USER, WORK],
+        [USER, 'third'],
+      ],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    const clock = clockOf(T1, at(SYNC_ON_READ_BUDGET_MS - 1), at(SYNC_ON_READ_BUDGET_MS))
+    expect(await syncIfStale(USER, clock)).toEqual({
+      kind: 'ran',
+      tally: { synced: 1, failed: 0, skipped: 0, lostLease: 0 },
+      deferred: 2,
+    })
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [USER, CAL, at(SYNC_ON_READ_BUDGET_MS - 1)],
+    ])
+  })
+
+  it('swallows a failed read: logs a class name, never the message, and never throws', async () => {
+    proxy.fail = new Error(`connection lost for ${CAL}`)
+    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'error' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: expect.any(String) },
+      'Stale Google sync failed',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain('connection lost')
+  })
+
+  it('defaults to the wall clock', async () => {
+    proxy.queue = [state(1, new Date())]
+    expect(await syncIfStale(USER)).toEqual({ kind: 'fresh' })
+  })
+})

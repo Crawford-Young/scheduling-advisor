@@ -364,7 +364,12 @@ function clampDayOfMonth(year: number, month: number, dayOfMonth: number): numbe
 
 // Calendar day of the nth `weekday` in a (year, 0-based month). Ordinal 1–4 =
 // the nth occurrence; LAST_ORDINAL (-1) = the last occurrence.
-function nthWeekdayDate(year: number, month: number, ordinal: number, weekday: number): number {
+export function nthWeekdayDate(
+  year: number,
+  month: number,
+  ordinal: number,
+  weekday: number,
+): number {
   if (ordinal === LAST_ORDINAL) {
     const lastDay = daysInMonth(year, month)
     const lastWeekday = localWeekday(year, month, lastDay)

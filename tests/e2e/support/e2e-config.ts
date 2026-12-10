@@ -24,11 +24,21 @@ export const SIGNED_IN_SKIP_REASON =
 // helper servers, which have none of their own.
 const DEFAULT_NEON_SHIM_PORT = 4600
 const DEFAULT_FAKE_UPSTASH_PORT = 4601
+const DEFAULT_FAKE_GOOGLE_PORT = 4602
 
 export const NEON_SHIM_PORT = Number(process.env.E2E_NEON_SHIM_PORT ?? DEFAULT_NEON_SHIM_PORT)
 export const FAKE_UPSTASH_PORT = Number(
   process.env.E2E_FAKE_UPSTASH_PORT ?? DEFAULT_FAKE_UPSTASH_PORT,
 )
+
+export const FAKE_GOOGLE_PORT = Number(process.env.E2E_FAKE_GOOGLE_PORT ?? DEFAULT_FAKE_GOOGLE_PORT)
+
+/**
+ * The fake Google Calendar API (support/fake-google.mjs) as the app's
+ * `E2E_GOOGLE_API_ROOT`: loopback http with a trailing slash, the only shape
+ * the app takes.
+ */
+export const FAKE_GOOGLE_API_ROOT = `http://127.0.0.1:${FAKE_GOOGLE_PORT}/`
 
 /** Where the local Neon `/sql` shim listens (plain HTTP, loopback only). */
 export const NEON_SHIM_SQL_URL = `http://127.0.0.1:${NEON_SHIM_PORT}/sql`
@@ -44,6 +54,13 @@ export const FAKE_UPSTASH_URL = `http://127.0.0.1:${FAKE_UPSTASH_PORT}`
  */
 export const E2E_DATABASE_URL = 'postgresql://e2e:e2e@db.neon-e2e.invalid/e2e'
 export const NEON_E2E_ENDPOINT = 'https://api.neon-e2e.invalid/sql'
+
+/**
+ * The dev server's TOKEN_ENC_KEY: the env's, else base64 of 32 zero bytes (a
+ * valid key shape). The import spec encrypts its seeded Google tokens with it.
+ */
+export const DEV_TOKEN_ENC_KEY =
+  process.env.TOKEN_ENC_KEY ?? 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
 
 /** The browser and the dev server both run in this zone (CI is UTC). */
 export const E2E_TIMEZONE = 'UTC'

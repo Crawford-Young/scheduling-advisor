@@ -1,0 +1,1490 @@
+import { describe, expect, it } from 'vitest'
+
+import page1 from '../../../tests/fixtures/google/events.first-sync.page-1.json'
+import page2 from '../../../tests/fixtures/google/events.first-sync.page-2.json'
+import incremental from '../../../tests/fixtures/google/events.incremental.json'
+import type { eventSeries } from '@/db/schema'
+import { ruleEditWindow } from '@/lib/series-generation'
+import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import {
+  UNTITLED,
+  eventFields,
+  expansionWindow,
+  fallbackExpansions,
+  instantOf,
+  generationOptions,
+  matchKey,
+  planSync,
+  withGenerations,
+  type FetchedExpansion,
+  type LinkRow,
+  type SyncState,
+  type TargetEvent,
+} from './plan'
+
+type SeriesRow = (typeof eventSeries)['$inferSelect']
+
+const TZ = 'America/New_York'
+const NOW = new Date('2027-01-05T12:00:00Z')
+const FIRST: GoogleEvent[] = [...page1.items, ...page2.items] as GoogleEvent[]
+const INCREMENTAL = incremental.items as GoogleEvent[]
+const byId = (items: GoogleEvent[], id: string): GoogleEvent => items.find((i) => i.id === id)!
+const DENTIST = byId(FIRST, 'dentist0001')
+const GYM = byId(FIRST, 'gym0001')
+const TEAM = byId(FIRST, 'teamsync0001')
+const CONFERENCE = byId(FIRST, 'conference0001')
+const DENTIST_START = new Date('2027-01-07T20:30:00Z')
+
+function ids(): () => string {
+  let n = 0
+  return () => `id-${++n}`
+}
+
+function state(overrides: Partial<SyncState> = {}): SyncState {
+  return {
+    userId: 'u1',
+    calendarId: 'cal@example.com',
+    now: NOW,
+    timeZone: TZ,
+    firstSync: true,
+    fullList: false,
+    items: [],
+    links: new Map(),
+    events: new Map(),
+    series: new Map(),
+    matches: new Map(),
+    expansions: [],
+    newId: ids(),
+    ...overrides,
+  }
+}
+
+function link(googleEventId: string, fields: Partial<LinkRow> = {}): LinkRow {
+  return {
+    googleEventId,
+    kind: 'event',
+    state: 'active',
+    eventId: null,
+    seriesId: null,
+    recurringEventId: null,
+    originalStartAt: null,
+    etag: '"old"',
+    exdates: [],
+    expandedThrough: null,
+    ...fields,
+  }
+}
+
+function event(id: string, fields: Partial<TargetEvent> = {}): TargetEvent {
+  return {
+    id,
+    seriesId: null,
+    startAt: new Date('2027-02-01T12:00:00Z'),
+    endAt: new Date('2027-02-01T13:00:00Z'),
+    allDay: false,
+    status: 'pending',
+    fixed: false,
+    ...fields,
+  }
+}
+
+function seriesRow(id: string, fields: Partial<SeriesRow> = {}): SeriesRow {
+  return {
+    id,
+    userId: 'u1',
+    title: 'Gym',
+    description: null,
+    location: null,
+    color: null,
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+    tracked: false,
+    weeklyTarget: null,
+    details: [],
+    fixed: false,
+    remindMinutesBefore: null,
+    freq: 'weekly',
+    weekdays: [1, 3, 5],
+    dayOfMonth: null,
+    nthOrdinal: null,
+    nthWeekday: null,
+    month: null,
+    startMinutes: 420,
+    durationMin: 60,
+    timeZone: TZ,
+    until: null,
+    startsAt: new Date('2026-11-02T12:00:00Z'),
+    generatedThrough: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...fields,
+  }
+}
+
+const map = <T>(entries: [string, T][]): Map<string, T> => new Map(entries)
+const linkOf = (plan: ReturnType<typeof planSync>, id: string) =>
+  plan.links.find((l) => l.googleEventId === id)
+
+describe('eventFields and instantOf', () => {
+  it('reads a timed event', () => {
+    expect(eventFields(DENTIST, TZ)).toEqual({
+      title: 'Dentist',
+      description: 'Bring the insurance card',
+      location: '12 Main St',
+      startAt: DENTIST_START,
+      endAt: new Date('2027-01-07T21:15:00Z'),
+      allDay: false,
+    })
+  })
+
+  it("spans an all-day event from its first day's 00:00 to its last day's 23:59", () => {
+    expect(eventFields(CONFERENCE, TZ)).toMatchObject({
+      startAt: new Date('2027-01-20T05:00:00Z'),
+      endAt: new Date('2027-01-22T04:59:00Z'),
+      allDay: true,
+      description: null,
+      location: null,
+    })
+  })
+
+  it('names an untitled event and clamps an end before the start', () => {
+    const f = eventFields(
+      { start: { dateTime: '2027-01-08T10:00:00Z' }, end: { dateTime: '2027-01-08T09:00:00Z' } },
+      TZ,
+    )
+    expect(f).toMatchObject({ title: UNTITLED, endAt: new Date('2027-01-08T10:00:00Z') })
+    expect(
+      eventFields({ summary: '  ', start: { dateTime: '2027-01-08T10:00:00Z' } }, TZ),
+    ).toMatchObject({ title: UNTITLED, endAt: new Date('2027-01-08T10:00:00Z') })
+  })
+
+  it('answers null without a readable start', () => {
+    expect(eventFields({ summary: 'x' }, TZ)).toBeNull()
+    expect(instantOf({ dateTime: 'garbage' }, TZ)).toBeNull()
+    expect(instantOf({ date: '2027/01/01' }, TZ)).toBeNull()
+    expect(instantOf(null, TZ)).toBeNull()
+    expect(instantOf({ date: '2027-01-11' }, TZ)).toEqual(new Date('2027-01-11T05:00:00Z'))
+  })
+})
+
+describe('fallbackExpansions', () => {
+  const { from, through } = expansionWindow(NOW)
+
+  it('fetches every new master Cybond cannot repeat over the whole window', () => {
+    expect(fallbackExpansions(FIRST, new Map(), TZ, NOW)).toEqual([
+      { masterId: 'teamsync0001', from, through, full: true },
+      { masterId: 'birthday0001', from, through, full: true },
+    ])
+  })
+
+  it('skips an unchanged or dead master, and slides an unlisted one only when it falls behind', () => {
+    const links = map<LinkRow>([
+      ['teamsync0001', link('teamsync0001', { kind: 'fallback', etag: TEAM.etag! })],
+      ['birthday0001', link('birthday0001', { kind: 'fallback', state: 'suppressed' })],
+      ['old', link('old', { kind: 'fallback', expandedThrough: new Date('2027-01-20T00:00:00Z') })],
+      ['fresh', link('fresh', { kind: 'fallback', expandedThrough: through })],
+      ['never', link('never', { kind: 'fallback' })],
+      ['gone', link('gone', { kind: 'fallback', state: 'detached' })],
+    ])
+    const marked = {
+      ...TEAM,
+      id: 'marked',
+      extendedProperties: { private: { cybondEventId: 'e9' } },
+    }
+    expect(fallbackExpansions([...FIRST, marked], links, TZ, NOW)).toEqual([
+      { masterId: 'old', from: new Date('2027-01-20T00:00:00Z'), through, full: false },
+      { masterId: 'never', from, through, full: false },
+    ])
+  })
+})
+
+describe('planSync: first sync', () => {
+  const teamInstances: GoogleEvent[] = [
+    {
+      id: 'teamsync0001_20270112T150000Z',
+      etag: '"i1"',
+      status: 'confirmed',
+      summary: 'Team sync',
+      recurringEventId: 'teamsync0001',
+      originalStartTime: { dateTime: '2027-01-12T10:00:00-05:00' },
+      start: { dateTime: '2027-01-12T10:00:00-05:00' },
+      end: { dateTime: '2027-01-12T10:30:00-05:00' },
+    },
+    { etag: '"no-id"', recurringEventId: 'teamsync0001' },
+  ]
+  const { from, through } = expansionWindow(NOW)
+  const expansions: FetchedExpansion[] = [
+    { masterId: 'teamsync0001', from, through, full: true, instances: teamInstances },
+    { masterId: 'birthday0001', from, through, full: true, instances: [] },
+  ]
+  const plan = planSync(
+    state({
+      items: FIRST,
+      expansions,
+      matches: map([[matchKey('Dentist', DENTIST_START), 'mine']]),
+    }),
+  )
+
+  it('suppresses a title-and-start match and never imports or touches it', () => {
+    expect(linkOf(plan, 'dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(plan.eventInserts.some((e) => e.title === 'Dentist')).toBe(false)
+    expect(plan.eventUpdates).toEqual([])
+    expect(plan.eventDeletes).toEqual([])
+  })
+
+  it('makes a supported master a private, unfixed series with its EXDATEs, skipping missing slots', () => {
+    const [series] = plan.seriesInserts
+    expect(series).toMatchObject({ title: 'Gym', freq: 'weekly', weekdays: [1, 3, 5] })
+    expect(series).toMatchObject({ visibility: 'private', fixed: false, tracked: false })
+    expect(linkOf(plan, 'gym0001')).toMatchObject({
+      kind: 'series',
+      seriesId: series!.id,
+      exdates: ['2026-12-25T12:00:00.000Z'],
+    })
+    // The occurrences are planned by sync.ts (planSeriesGeneration); the plan asks for them.
+    expect(series!.generatedThrough).toBeNull()
+    expect(plan.generations).toHaveLength(1)
+    const [generation] = plan.generations
+    expect(generation).toMatchObject({ rebuild: false, series: { id: series!.id } })
+    expect(generation!.window).toEqual(ruleEditWindow(NOW, series as SeriesRow))
+    expect([...generation!.skipStartAtMs].map((ms) => new Date(ms).toISOString()).sort()).toEqual([
+      '2026-12-25T12:00:00.000Z',
+      '2027-01-11T12:00:00.000Z',
+      '2027-01-13T12:00:00.000Z',
+    ])
+  })
+
+  it('links the cancelled instance to the series and imports the override as a kept event', () => {
+    const series = plan.seriesInserts[0]!
+    expect(linkOf(plan, 'gym0001_20270111T120000Z')).toMatchObject({
+      kind: 'cancelled',
+      seriesId: series.id,
+      eventId: null,
+      originalStartAt: new Date('2027-01-11T12:00:00Z'),
+    })
+    const override = linkOf(plan, 'gym0001_20270113T120000Z')!
+    expect(override).toMatchObject({ kind: 'override', seriesId: null })
+    expect(plan.eventInserts.find((e) => e.id === override.eventId)).toMatchObject({
+      seriesId: series.id,
+      startAt: new Date('2027-01-13T23:00:00Z'),
+    })
+  })
+
+  it('makes unsupported masters fallback links and imports their instances as plain events', () => {
+    expect(linkOf(plan, 'teamsync0001')).toMatchObject({
+      kind: 'fallback',
+      expandedThrough: through,
+    })
+    expect(linkOf(plan, 'birthday0001')).toMatchObject({ kind: 'fallback' })
+    const instance = linkOf(plan, 'teamsync0001_20270112T150000Z')!
+    expect(instance).toMatchObject({ kind: 'instance', recurringEventId: 'teamsync0001' })
+    expect(plan.eventInserts.find((e) => e.id === instance.eventId)).toMatchObject({
+      seriesId: null,
+      title: 'Team sync',
+    })
+    expect(plan.summary).toMatchObject({ fallbackEvents: 1, fallbackMasters: 2 })
+  })
+
+  it("imports the 'none'-marked card insert and the all-day one-off", () => {
+    expect(linkOf(plan, 'cybondinsert0001')).toMatchObject({ kind: 'event' })
+    expect(linkOf(plan, 'conference0001')).toMatchObject({ kind: 'event' })
+  })
+
+  it('skips an insert naming a real Cybond row, an id-less item and a start-less one-off', () => {
+    const real = {
+      ...DENTIST,
+      id: 'real',
+      extendedProperties: { private: { cybondEventId: 'e1' } },
+    }
+    const p = planSync(state({ items: [real, { etag: 'x' }, { id: 'nostart', etag: 'x' }] }))
+    expect(p.links).toEqual([])
+  })
+
+  it('matches only on the first sync', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [DENTIST],
+        matches: map([[matchKey('Dentist', DENTIST_START), 'mine']]),
+      }),
+    )
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'active', kind: 'event' })
+  })
+})
+
+describe('planSync: what is never written', () => {
+  it('marks a target-less active link suppressed, and leaves suppressed, detached and unknown alone', () => {
+    const p = planSync(
+      state({
+        items: [DENTIST, CONFERENCE, GYM, TEAM],
+        links: map<LinkRow>([
+          ['dentist0001', link('dentist0001')],
+          ['conference0001', link('conference0001', { state: 'suppressed' })],
+          ['gym0001', link('gym0001', { kind: 'series', state: 'detached', seriesId: 's1' })],
+          ['teamsync0001', link('teamsync0001', { kind: 'mystery' })],
+        ]),
+      }),
+    )
+    expect(p.links).toEqual([
+      expect.objectContaining({ googleEventId: 'dentist0001', state: 'suppressed' }),
+    ])
+    expect(p.unknownKinds).toBe(1)
+    expect(p.eventInserts).toEqual([])
+    expect(p.seriesInserts).toEqual([])
+  })
+
+  it('does nothing for an unchanged etag', () => {
+    const p = planSync(
+      state({
+        items: [DENTIST],
+        links: map([['dentist0001', link('dentist0001', { eventId: 'e1', etag: DENTIST.etag! })]]),
+        events: map([['e1', event('e1')]]),
+      }),
+    )
+    expect(p.links).toEqual([])
+  })
+})
+
+describe('planSync: Google changes', () => {
+  const dentistLink = link('dentist0001', { eventId: 'e1' })
+  const conferenceLink = link('conference0001', { eventId: 'e2' })
+
+  it('rewrites an active event, and deletes an upcoming one Google deleted', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: INCREMENTAL.slice(0, 2),
+        links: map([
+          ['dentist0001', dentistLink],
+          ['conference0001', conferenceLink],
+        ]),
+        events: map([
+          ['e1', event('e1')],
+          ['e2', event('e2')],
+        ]),
+      }),
+    )
+    expect(p.eventUpdates).toEqual([
+      { id: 'e1', fields: expect.objectContaining({ startAt: new Date('2027-01-08T16:00:00Z') }) },
+    ])
+    expect(p.eventDeletes).toEqual(['e2'])
+    expect(linkOf(p, 'conference0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ etag: '"3410000000000010"', state: 'active' })
+    expect(p.summary).toMatchObject({ updated: 1, removed: 1 })
+  })
+
+  it('never rewrites a fixed event or deletes a past one: each link is detached', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: INCREMENTAL.slice(0, 2),
+        links: map([
+          ['dentist0001', dentistLink],
+          ['conference0001', conferenceLink],
+        ]),
+        events: map([
+          ['e1', event('e1', { fixed: true })],
+          ['e2', event('e2', { startAt: new Date('2027-01-01T12:00:00Z') })],
+        ]),
+      }),
+    )
+    expect(p.eventUpdates).toEqual([])
+    expect(p.eventDeletes).toEqual([])
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'detached', eventId: 'e1' })
+    expect(linkOf(p, 'conference0001')).toMatchObject({ state: 'detached', eventId: 'e2' })
+  })
+
+  it('suppresses an event link whose target vanished between reads', () => {
+    const p = planSync(
+      state({ items: [INCREMENTAL[0]!], links: map([['dentist0001', dentistLink]]) }),
+    )
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'suppressed' })
+    const q = planSync(
+      state({
+        items: [{ ...CONFERENCE, status: 'cancelled' }],
+        links: map([['conference0001', conferenceLink]]),
+      }),
+    )
+    expect(linkOf(q, 'conference0001')).toMatchObject({ state: 'suppressed', eventId: null })
+  })
+
+  it('rebuilds a changed series: upcoming loose occurrences go, kept ones and missing slots stay', () => {
+    const moved = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: INCREMENTAL.filter((i) => i.id!.startsWith('gym')),
+        links: map<LinkRow>([
+          ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })],
+          [
+            'gym0001_20270113T120000Z',
+            link('gym0001_20270113T120000Z', {
+              kind: 'override',
+              eventId: 'ov',
+              recurringEventId: 'gym0001',
+              originalStartAt: new Date('2027-01-13T12:00:00Z'),
+            }),
+          ],
+        ]),
+        series: map([['s1', seriesRow('s1')]]),
+        events: map([
+          ['ov', event('ov', { seriesId: 's1', startAt: new Date('2027-01-13T23:00:00Z') })],
+          [
+            'slot15',
+            event('slot15', { seriesId: 's1', startAt: new Date('2027-01-15T12:00:00Z') }),
+          ],
+          [
+            'fix',
+            event('fix', {
+              seriesId: 's1',
+              fixed: true,
+              startAt: new Date('2027-01-18T12:00:00Z'),
+            }),
+          ],
+        ]),
+      }),
+    )
+    expect(p.seriesClears).toEqual(['s1'])
+    expect(p.seriesUpdates[0]).toMatchObject({
+      id: 's1',
+      fields: { until: new Date('2027-03-31T03:59:59Z') },
+    })
+    expect(p.eventDeletes).toEqual(['slot15'])
+    expect(p.generations).toHaveLength(1)
+    const [generation] = p.generations
+    expect(generation).toMatchObject({
+      rebuild: true,
+      series: { id: 's1', generatedThrough: null, until: new Date('2027-03-31T03:59:59Z') },
+    })
+    for (const skipped of ['13', '15']) {
+      expect(generation!.skipStartAtMs.has(Date.parse(`2027-01-${skipped}T12:00:00.000Z`))).toBe(
+        true,
+      )
+    }
+    const override = linkOf(p, moved.id!)!
+    expect(p.eventInserts.find((e) => e.id === override.eventId)).toMatchObject({
+      title: 'Gym (legs)',
+      seriesId: 's1',
+    })
+  })
+
+  it('detaches a changed master whose series is fixed, and suppresses one whose series is gone', () => {
+    const items = [{ ...GYM, etag: '"new"' }]
+    const links = map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]])
+    const fixed = planSync(
+      state({ items, links, series: map([['s1', seriesRow('s1', { fixed: true })]]) }),
+    )
+    expect(fixed.seriesUpdates).toEqual([])
+    expect(linkOf(fixed, 'gym0001')).toMatchObject({ state: 'detached' })
+    const gone = planSync(state({ items, links }))
+    expect(linkOf(gone, 'gym0001')).toMatchObject({ state: 'suppressed' })
+  })
+
+  it('ends a deleted series (past occurrences stay) and detaches its link; a fixed one is left whole', () => {
+    const items = [{ id: 'gym0001', etag: '"x"', status: 'cancelled' }]
+    const links = map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]])
+    const p = planSync(state({ items, links, series: map([['s1', seriesRow('s1')]]) }))
+    expect(p.seriesClears).toEqual(['s1'])
+    expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW, updatedAt: NOW } }])
+    expect(linkOf(p, 'gym0001')).toMatchObject({ state: 'detached', seriesId: 's1' })
+    const fixed = planSync(
+      state({ items, links, series: map([['s1', seriesRow('s1', { fixed: true })]]) }),
+    )
+    expect(fixed.seriesClears).toEqual([])
+    expect(linkOf(fixed, 'gym0001')).toMatchObject({ state: 'detached' })
+  })
+
+  it('a cancelled override drops its upcoming event and becomes a cancelled slot', () => {
+    const p = planSync(
+      state({
+        items: [
+          {
+            id: 'gym0001_20270113T120000Z',
+            etag: '"c"',
+            status: 'cancelled',
+            recurringEventId: 'gym0001',
+            originalStartTime: { dateTime: '2027-01-13T07:00:00-05:00' },
+          },
+        ],
+        links: map<LinkRow>([
+          ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+          [
+            'gym0001_20270113T120000Z',
+            link('gym0001_20270113T120000Z', {
+              kind: 'override',
+              eventId: 'ov',
+              recurringEventId: 'gym0001',
+            }),
+          ],
+        ]),
+        events: map([
+          ['ov', event('ov', { seriesId: 's1', startAt: new Date('2027-01-13T12:00:00Z') })],
+        ]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual(['ov'])
+    expect(linkOf(p, 'gym0001_20270113T120000Z')).toMatchObject({
+      kind: 'cancelled',
+      seriesId: 's1',
+      eventId: null,
+    })
+    expect(p.summary.removed).toBe(1)
+  })
+
+  it('updates a live override, keeps a fixed slot (suppressed override), and detaches a fixed override', () => {
+    const master = link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })
+    const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    const update = planSync(
+      state({
+        items: [item],
+        links: map<LinkRow>([
+          ['gym0001', master],
+          [
+            item.id!,
+            link(item.id!, { kind: 'override', eventId: 'ov', recurringEventId: 'gym0001' }),
+          ],
+        ]),
+        events: map([['ov', event('ov', { seriesId: 's1' })]]),
+      }),
+    )
+    expect(update.eventUpdates).toEqual([
+      { id: 'ov', fields: expect.objectContaining({ title: 'Gym (legs)' }) },
+    ])
+    const fixedSlot = planSync(
+      state({
+        items: [item],
+        links: map<LinkRow>([['gym0001', master]]),
+        events: map([
+          [
+            'f',
+            event('f', { seriesId: 's1', fixed: true, startAt: new Date('2027-01-15T12:00:00Z') }),
+          ],
+        ]),
+      }),
+    )
+    expect(fixedSlot.eventInserts).toEqual([])
+    expect(linkOf(fixedSlot, item.id!)).toMatchObject({
+      kind: 'override',
+      state: 'suppressed',
+      eventId: null,
+    })
+    const fixedOverride = planSync(
+      state({
+        items: [{ ...item, status: 'cancelled' }],
+        links: map<LinkRow>([
+          ['gym0001', master],
+          [
+            item.id!,
+            link(item.id!, { kind: 'override', eventId: 'ov', recurringEventId: 'gym0001' }),
+          ],
+        ]),
+        events: map([['ov', event('ov', { seriesId: 's1', fixed: true })]]),
+      }),
+    )
+    expect(linkOf(fixedOverride, item.id!)).toMatchObject({ state: 'detached', eventId: 'ov' })
+  })
+
+  it('ignores a child whose master is unknown, dead or has lost its series', () => {
+    const child = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    for (const master of [
+      undefined,
+      link('gym0001', { kind: 'series', state: 'suppressed' }),
+      link('gym0001', { kind: 'event', eventId: 'e1' }),
+    ]) {
+      const p = planSync(
+        state({ items: [child], links: master ? map([['gym0001', master]]) : new Map() }),
+      )
+      expect(p.links).toEqual([])
+    }
+  })
+
+  it('changes kind: an event that gains a rule becomes a series; a series whose rule Cybond cannot repeat becomes a fallback', () => {
+    const gained = planSync(
+      state({
+        items: [{ ...GYM }],
+        links: map([['gym0001', link('gym0001', { eventId: 'e1' })]]),
+        events: map([['e1', event('e1')]]),
+      }),
+    )
+    expect(gained.eventDeletes).toEqual(['e1'])
+    expect(linkOf(gained, 'gym0001')).toMatchObject({ kind: 'series', eventId: null })
+    const lost = planSync(
+      state({
+        items: [{ ...TEAM, id: 'gym0001' }],
+        links: map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+        series: map([['s1', seriesRow('s1')]]),
+        expansions: [{ masterId: 'gym0001', ...expansionWindow(NOW), full: true, instances: [] }],
+      }),
+    )
+    expect(lost.seriesClears).toEqual(['s1'])
+    expect(linkOf(lost, 'gym0001')).toMatchObject({ kind: 'fallback', seriesId: null })
+    const fixed = planSync(
+      state({
+        items: [{ ...GYM }],
+        links: map([['gym0001', link('gym0001', { eventId: 'e1' })]]),
+        events: map([['e1', event('e1', { fixed: true })]]),
+      }),
+    )
+    expect(linkOf(fixed, 'gym0001')).toMatchObject({ kind: 'event', state: 'detached' })
+    const flattened = planSync(
+      state({
+        items: [DENTIST],
+        links: map<LinkRow>([
+          ['dentist0001', link('dentist0001', { kind: 'cancelled', seriesId: 's9' })],
+        ]),
+      }),
+    )
+    expect(linkOf(flattened, 'dentist0001')).toMatchObject({ kind: 'event' })
+    const stuck = planSync(
+      state({
+        items: [DENTIST],
+        links: map<LinkRow>([
+          ['dentist0001', link('dentist0001', { kind: 'series', seriesId: 's1' })],
+        ]),
+        series: map([['s1', seriesRow('s1', { fixed: true })]]),
+      }),
+    )
+    expect(linkOf(stuck, 'dentist0001')).toMatchObject({ kind: 'series', state: 'detached' })
+  })
+})
+
+describe('planSync: fallback masters', () => {
+  const { from, through } = expansionWindow(NOW)
+  const master = link('teamsync0001', {
+    kind: 'fallback',
+    expandedThrough: new Date('2027-01-20T00:00:00Z'),
+  })
+  const instanceLink = (id: string, eventId: string, at: string, fields: Partial<LinkRow> = {}) =>
+    link(id, {
+      kind: 'instance',
+      eventId,
+      recurringEventId: 'teamsync0001',
+      originalStartAt: new Date(at),
+      ...fields,
+    })
+  const instance = (id: string, at: string, etag = '"i"'): GoogleEvent => ({
+    id,
+    etag,
+    status: 'confirmed',
+    summary: 'Team sync',
+    recurringEventId: 'teamsync0001',
+    originalStartTime: { dateTime: at },
+    start: { dateTime: at },
+    end: { dateTime: at },
+  })
+
+  it('slides the window: only new instances are added, and the mark moves', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        links: map<LinkRow>([
+          ['teamsync0001', master],
+          ['a', instanceLink('a', 'ea', '2027-01-19T15:00:00Z', { etag: '"i"' })],
+        ]),
+        expansions: [
+          {
+            masterId: 'teamsync0001',
+            from: master.expandedThrough!,
+            through,
+            full: false,
+            instances: [
+              instance('a', '2027-01-19T15:00:00Z'),
+              instance('b', '2027-02-02T15:00:00Z'),
+            ],
+          },
+          { masterId: 'nobody', from, through, full: false, instances: [] },
+        ],
+      }),
+    )
+    expect(linkOf(p, 'teamsync0001')).toMatchObject({ expandedThrough: through })
+    expect(linkOf(p, 'b')).toMatchObject({ kind: 'instance' })
+    expect(linkOf(p, 'a')).toBeUndefined()
+  })
+
+  it('a changed master re-expands: instances gone from the window are removed, others kept', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...TEAM, etag: '"new"' }],
+        links: map<LinkRow>([
+          ['teamsync0001', master],
+          ['a', instanceLink('a', 'ea', '2027-01-19T15:00:00Z')],
+          ['b', instanceLink('b', 'eb', '2027-01-26T15:00:00Z')],
+          ['old', instanceLink('old', 'eo', '2026-11-01T15:00:00Z')],
+          ['past', instanceLink('past', 'ep', '2027-01-04T15:00:00Z')],
+        ]),
+        events: map([
+          ['ea', event('ea')],
+          ['eb', event('eb')],
+          ['ep', event('ep', { startAt: new Date('2027-01-04T15:00:00Z') })],
+        ]),
+        expansions: [
+          {
+            masterId: 'teamsync0001',
+            from,
+            through,
+            full: true,
+            instances: [instance('a', '2027-01-19T16:00:00Z', '"i2"')],
+          },
+        ],
+      }),
+    )
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['ea'])
+    expect(p.eventDeletes).toEqual(['eb'])
+    expect(linkOf(p, 'b')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'past')).toMatchObject({ state: 'detached' })
+    expect(linkOf(p, 'old')).toBeUndefined()
+  })
+
+  it('a deleted fallback master removes its upcoming instances and is suppressed', () => {
+    const p = planSync(
+      state({
+        items: [{ id: 'teamsync0001', etag: '"d"', status: 'cancelled' }],
+        links: map<LinkRow>([
+          ['teamsync0001', master],
+          ['a', instanceLink('a', 'ea', '2027-01-19T15:00:00Z')],
+        ]),
+        events: map([['ea', event('ea')]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual(['ea'])
+    expect(linkOf(p, 'teamsync0001')).toMatchObject({ state: 'suppressed' })
+  })
+
+  it('applies a changed or cancelled instance listed on its own, and ignores a cancelled unknown one', () => {
+    const p = planSync(
+      state({
+        items: [
+          instance('a', '2027-01-19T17:00:00Z', '"moved"'),
+          { ...instance('b', '2027-01-26T15:00:00Z', '"gone"'), status: 'cancelled' },
+          { ...instance('c', '2027-02-02T15:00:00Z', '"gone"'), status: 'cancelled' },
+          { id: 'd', etag: '"x"', recurringEventId: 'teamsync0001' },
+          instance('e', '2027-02-09T15:00:00Z'),
+        ],
+        links: map<LinkRow>([
+          ['teamsync0001', { ...master, etag: TEAM.etag! }],
+          ['a', instanceLink('a', 'ea', '2027-01-19T15:00:00Z')],
+          ['b', instanceLink('b', 'eb', '2027-01-26T15:00:00Z')],
+        ]),
+        events: map([
+          ['ea', event('ea')],
+          ['eb', event('eb')],
+        ]),
+        expansions: [
+          {
+            masterId: 'teamsync0001',
+            from,
+            through,
+            full: false,
+            instances: [instance('e', '2027-02-09T15:00:00Z')],
+          },
+        ],
+      }),
+    )
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['ea'])
+    expect(p.eventDeletes).toEqual(['eb'])
+    expect(linkOf(p, 'c')).toBeUndefined()
+    expect(linkOf(p, 'd')).toBeUndefined()
+    expect(p.eventInserts).toHaveLength(1)
+  })
+})
+
+describe('generationOptions and withGenerations', () => {
+  const series = seriesRow('s1')
+  const window = ruleEditWindow(NOW, series)
+  const skipStartAtMs = new Set([1])
+
+  it('a new series skips fixed days and Google slots; a rebuild also replaces its loose rows', () => {
+    expect(generationOptions({ series, window, skipStartAtMs, rebuild: false }, NOW)).toEqual({
+      skipFixedDays: true,
+      skipStartAtMs,
+    })
+    expect(generationOptions({ series, window, skipStartAtMs, rebuild: true }, NOW)).toEqual({
+      skipFixedDays: true,
+      skipStartAtMs,
+      skipStartedDay: true,
+      replacing: { after: NOW, keepFixed: true },
+    })
+  })
+
+  it('appends the generated rows and stores each series mark on its insert or update', () => {
+    const mark = new Date('2027-03-02T00:00:00Z')
+    const plan = planSync(
+      state({
+        items: [
+          { ...GYM, id: 'new0001' },
+          { ...GYM, etag: '"new"' },
+        ],
+        links: map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+        series: map([['s1', series]]),
+      }),
+    )
+    const newId = plan.seriesInserts[0]!.id!
+    const row = { userId: 'u1', seriesId: 's1', title: 'Gym', startAt: NOW, endAt: NOW }
+    const out = withGenerations(
+      plan,
+      new Map([
+        [newId, { rows: [], generatedThrough: mark }],
+        ['s1', { rows: [row], generatedThrough: mark }],
+      ]),
+    )
+    expect(out.seriesInserts[0]!.generatedThrough).toEqual(mark)
+    expect(out.seriesUpdates[0]!.fields.generatedThrough).toEqual(mark)
+    expect(out.eventInserts).toEqual([...plan.eventInserts, row])
+    const untouched = withGenerations(plan, new Map())
+    expect(untouched.seriesInserts[0]!.generatedThrough).toBeNull()
+    expect(untouched.seriesUpdates[0]!.fields).not.toHaveProperty('generatedThrough')
+  })
+})
+
+describe('planSync: kind changes', () => {
+  const fallbackMaster = link('gym0001', { kind: 'fallback' })
+  const instanceLink = link('gym0001_x', {
+    kind: 'instance',
+    eventId: 'i1',
+    recurringEventId: 'gym0001',
+    originalStartAt: new Date('2027-02-01T12:00:00Z'),
+  })
+
+  it('a fallback master Cybond can now repeat becomes a series; its upcoming instances go', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...GYM, etag: '"new"' }],
+        links: map<LinkRow>([
+          ['gym0001', fallbackMaster],
+          ['gym0001_x', instanceLink],
+        ]),
+        events: map([['i1', event('i1')]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual(['i1'])
+    expect(linkOf(p, 'gym0001_x')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'gym0001')).toMatchObject({
+      kind: 'series',
+      seriesId: p.seriesInserts[0]!.id,
+    })
+  })
+
+  it('a fallback master that loses its rule becomes a one-off; a fixed instance is detached', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...DENTIST, id: 'gym0001' }],
+        links: map<LinkRow>([
+          ['gym0001', fallbackMaster],
+          ['gym0001_x', instanceLink],
+        ]),
+        events: map([['i1', event('i1', { fixed: true })]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual([])
+    expect(linkOf(p, 'gym0001_x')).toMatchObject({ state: 'detached', eventId: 'i1' })
+    expect(linkOf(p, 'gym0001')).toMatchObject({ kind: 'event', state: 'active' })
+  })
+
+  it('a series master that loses its rule ends the series and becomes a one-off', () => {
+    const links = map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]])
+    const items = [{ ...DENTIST, id: 'gym0001' }]
+    const p = planSync(
+      state({ firstSync: false, items, links, series: map([['s1', seriesRow('s1')]]) }),
+    )
+    expect(p.seriesClears).toEqual(['s1'])
+    expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW, updatedAt: NOW } }])
+    expect(linkOf(p, 'gym0001')).toMatchObject({ kind: 'event', seriesId: null })
+    expect(linkOf(p, 'gym0001')!.eventId).toBe(p.eventInserts[0]!.id)
+    // The series row was not read back (deleted between reads): nothing to end.
+    const gone = planSync(state({ firstSync: false, items, links }))
+    expect(gone.seriesClears).toEqual([])
+    expect(linkOf(gone, 'gym0001')).toMatchObject({ kind: 'event' })
+  })
+
+  it('an instance link listed as a one-off is replaced by a one-off event', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...DENTIST, id: 'gym0001_x' }],
+        links: map<LinkRow>([['gym0001_x', instanceLink]]),
+        events: map([['i1', event('i1')]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual(['i1'])
+    expect(linkOf(p, 'gym0001_x')).toMatchObject({ kind: 'event', recurringEventId: null })
+  })
+})
+
+describe('planSync: edge shapes', () => {
+  const master = (rrule: string, fields: Partial<GoogleEvent> = {}): GoogleEvent => ({
+    ...GYM,
+    recurrence: [rrule],
+    ...fields,
+  })
+
+  it('maps daily, monthly and yearly masters, and names an untitled one', () => {
+    const p = planSync(
+      state({
+        items: [
+          master('RRULE:FREQ=DAILY', { id: 'd', summary: '  ' }),
+          master('RRULE:FREQ=MONTHLY;BYMONTHDAY=2', { id: 'm' }),
+          master('RRULE:FREQ=MONTHLY;BYDAY=1MO', { id: 'n' }),
+          master('RRULE:FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=2', { id: 'y' }),
+        ],
+      }),
+    )
+    const [daily, monthly, nth, yearly] = p.seriesInserts
+    expect(daily).toMatchObject({ freq: 'daily', title: UNTITLED, weekdays: null, month: null })
+    expect(monthly).toMatchObject({ freq: 'monthly', dayOfMonth: 2, nthOrdinal: null })
+    expect(nth).toMatchObject({ freq: 'monthly', nthOrdinal: 1, nthWeekday: 1, dayOfMonth: null })
+    expect(yearly).toMatchObject({ freq: 'yearly', month: 11, dayOfMonth: 2 })
+  })
+
+  it('stores an etag-less item with an empty etag', () => {
+    const p = planSync(state({ items: [{ ...DENTIST, etag: undefined }] }))
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ kind: 'event', etag: '' })
+  })
+
+  it('a changed fallback master keeps its mark when no expansion was fetched', () => {
+    const mark = new Date('2027-01-20T00:00:00Z')
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [
+          { ...TEAM, etag: '"new"' },
+          { ...TEAM, id: 'other' },
+        ],
+        links: map<LinkRow>([
+          ['teamsync0001', link('teamsync0001', { kind: 'fallback', expandedThrough: mark })],
+        ]),
+      }),
+    )
+    expect(linkOf(p, 'teamsync0001')).toMatchObject({ kind: 'fallback', expandedThrough: mark })
+    expect(linkOf(p, 'other')).toMatchObject({ kind: 'fallback', expandedThrough: null })
+  })
+
+  it('leaves a start-less override and a cancelled unknown one-off alone', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [
+          { id: 'ov', etag: '"x"', recurringEventId: 'gym0001' },
+          { id: 'gone', etag: '"x"', status: 'cancelled' },
+        ],
+        links: map<LinkRow>([
+          ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })],
+          ['ov', link('ov', { kind: 'override', eventId: 'e1', recurringEventId: 'gym0001' })],
+        ]),
+        events: map([['e1', event('e1', { seriesId: 's1' })]]),
+      }),
+    )
+    expect(p.links).toEqual([])
+    expect(p.eventUpdates).toEqual([])
+  })
+
+  it('a full re-expansion keeps an instance link with no original start', () => {
+    const { from, through } = expansionWindow(NOW)
+    const p = planSync(
+      state({
+        firstSync: false,
+        links: map<LinkRow>([
+          ['teamsync0001', link('teamsync0001', { kind: 'fallback' })],
+          [
+            'loose',
+            link('loose', { kind: 'instance', eventId: 'e1', recurringEventId: 'teamsync0001' }),
+          ],
+        ]),
+        events: map([['e1', event('e1')]]),
+        expansions: [{ masterId: 'teamsync0001', from, through, full: true, instances: [] }],
+      }),
+    )
+    expect(linkOf(p, 'loose')).toBeUndefined()
+    expect(p.eventDeletes).toEqual([])
+  })
+})
+
+describe('planSync: a fallback master that becomes a series (review M1)', () => {
+  // Team sync, Tuesdays 10:00 New York: INTERVAL=2 (fallback) turns weekly.
+  const slot1 = new Date('2027-01-12T15:00:00Z')
+  const slot2 = new Date('2027-01-26T15:00:00Z')
+  const moved = new Date('2027-02-02T15:00:00Z')
+  const weekly: GoogleEvent = {
+    ...TEAM,
+    etag: '"weekly"',
+    recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=TU'],
+  }
+  const instance = (id: string, eventId: string, at: Date): LinkRow =>
+    link(id, { kind: 'instance', eventId, recurringEventId: 'teamsync0001', originalStartAt: at })
+
+  it('generates the old instance slots again; only an override or a cancellation stays skipped', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [weekly],
+        links: map<LinkRow>([
+          ['teamsync0001', link('teamsync0001', { kind: 'fallback' })],
+          ['team_1', instance('team_1', 'e1', slot1)],
+          ['team_2', instance('team_2', 'e2', slot2)],
+          [
+            'team_x',
+            link('team_x', {
+              kind: 'cancelled',
+              recurringEventId: 'teamsync0001',
+              originalStartAt: moved,
+            }),
+          ],
+        ]),
+        events: map([
+          ['e1', event('e1', { startAt: slot1 })],
+          ['e2', event('e2', { startAt: slot2 })],
+        ]),
+      }),
+    )
+    expect([...p.eventDeletes].sort()).toEqual(['e1', 'e2'])
+    expect(p.generations).toHaveLength(1)
+    const skip = p.generations[0]!.skipStartAtMs
+    expect(skip.has(slot1.getTime())).toBe(false)
+    expect(skip.has(slot2.getTime())).toBe(false)
+    expect(skip.has(moved.getTime())).toBe(true)
+  })
+})
+
+describe('planSync: a row at exactly now (review m1)', () => {
+  const deleted = { ...DENTIST, status: 'cancelled', etag: '"gone"' }
+
+  it('keeps an event starting exactly at now: only rows strictly after now are deleted', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [deleted],
+        links: map<LinkRow>([['dentist0001', link('dentist0001', { eventId: 'e1' })]]),
+        events: map([['e1', event('e1', { startAt: NOW })]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual([])
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'detached', eventId: 'e1' })
+  })
+
+  it('deletes an event starting one millisecond after now', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [deleted],
+        links: map<LinkRow>([['dentist0001', link('dentist0001', { eventId: 'e1' })]]),
+        events: map([['e1', event('e1', { startAt: new Date(NOW.getTime() + 1) })]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual(['e1'])
+  })
+})
+
+describe('planSync: a full list retires what Google no longer holds (review M3)', () => {
+  const { from } = expansionWindow(NOW)
+  const soon = new Date(NOW.getTime() + 86_400_000)
+  const before = new Date(from.getTime() - 1)
+  // Ends after `from` but before now: Google still lists it, so missing means deleted.
+  const ending = new Date(NOW.getTime() - 86_400_000)
+  const links = map<LinkRow>([
+    ['listed', link('listed', { eventId: 'e-listed', etag: DENTIST.etag! })],
+    ['gone', link('gone', { eventId: 'e-gone' })],
+    ['gone-fixed', link('gone-fixed', { eventId: 'e-fixed' })],
+    ['gone-old', link('gone-old', { eventId: 'e-old' })],
+    ['gone-at-from', link('gone-at-from', { eventId: 'e-at-from' })],
+    ['gone-series', link('gone-series', { kind: 'series', seriesId: 's-new' })],
+    ['old-series', link('old-series', { kind: 'series', seriesId: 's-old' })],
+    ['ended-series', link('ended-series', { kind: 'series', seriesId: 's-ended' })],
+    ['ending-series', link('ending-series', { kind: 'series', seriesId: 's-ending' })],
+    ['gone-fallback', link('gone-fallback', { kind: 'fallback' })],
+    ['ended-fallback', link('ended-fallback', { kind: 'fallback' })],
+    [
+      'ended-fallback_1',
+      link('ended-fallback_1', {
+        kind: 'instance',
+        eventId: 'e-ended-instance',
+        recurringEventId: 'ended-fallback',
+        originalStartAt: before,
+      }),
+    ],
+    [
+      'gone-fallback_1',
+      link('gone-fallback_1', {
+        kind: 'instance',
+        eventId: 'e-instance',
+        recurringEventId: 'gone-fallback',
+        originalStartAt: soon,
+      }),
+    ],
+    [
+      'override',
+      link('override', {
+        kind: 'override',
+        eventId: 'e-override',
+        recurringEventId: 'old-series',
+        originalStartAt: soon,
+      }),
+    ],
+    ['suppressed', link('suppressed', { state: 'suppressed' })],
+    ['detached', link('detached', { state: 'detached', eventId: 'e-detached' })],
+    ['strange', link('strange', { kind: 'future-kind', eventId: 'e-strange' })],
+  ])
+  const targets = map([
+    ['e-listed', event('e-listed', { startAt: soon })],
+    ['e-gone', event('e-gone', { startAt: soon })],
+    ['e-fixed', event('e-fixed', { startAt: soon, fixed: true })],
+    ['e-old', event('e-old', { startAt: before })],
+    ['e-at-from', event('e-at-from', { startAt: from })],
+    ['e-instance', event('e-instance', { startAt: soon })],
+    ['e-ended-instance', event('e-ended-instance', { startAt: before })],
+    ['e-override', event('e-override', { startAt: soon })],
+    ['e-detached', event('e-detached', { startAt: soon })],
+    ['e-strange', event('e-strange', { startAt: soon })],
+  ])
+  const series = map([
+    ['s-new', seriesRow('s-new', { startsAt: from })],
+    // Starts before the window with no end: Google still lists its master.
+    ['s-old', seriesRow('s-old', { startsAt: before })],
+    // Ended before the window: Google's list never holds it, so its absence says nothing.
+    ['s-ended', seriesRow('s-ended', { startsAt: before, until: before })],
+    ['s-ending', seriesRow('s-ending', { startsAt: before, until: ending })],
+  ])
+  const listedItem = { ...DENTIST, id: 'listed' }
+
+  it('retires each live event, series and fallback link missing from the list, in the window', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        items: [listedItem],
+        links,
+        events: targets,
+        series,
+      }),
+    )
+    expect([...p.eventDeletes].sort()).toEqual(['e-gone', 'e-instance', 'e-override'])
+    // A series that already ended is left as it is: retiring never moves it forward.
+    expect(p.seriesClears).toEqual(['s-new', 's-old'])
+    expect(p.seriesUpdates).toEqual([
+      { id: 's-new', fields: { until: NOW, updatedAt: NOW } },
+      { id: 's-old', fields: { until: NOW, updatedAt: NOW } },
+    ])
+    expect(linkOf(p, 'gone')).toMatchObject({ state: 'suppressed', eventId: null })
+    // In the window but past: the row stays and the link is detached.
+    expect(linkOf(p, 'gone-at-from')).toMatchObject({ state: 'detached', eventId: 'e-at-from' })
+    // A fixed row stays and its link is detached, as for a cancelled item.
+    expect(linkOf(p, 'gone-fixed')).toMatchObject({ state: 'detached', eventId: 'e-fixed' })
+    expect(linkOf(p, 'gone-series')).toMatchObject({ state: 'detached', seriesId: 's-new' })
+    expect(linkOf(p, 'old-series')).toMatchObject({ state: 'detached', seriesId: 's-old' })
+    expect(linkOf(p, 'ending-series')).toMatchObject({ state: 'detached', seriesId: 's-ending' })
+    expect(linkOf(p, 'gone-fallback')).toMatchObject({ state: 'suppressed' })
+    expect(linkOf(p, 'gone-fallback_1')).toMatchObject({ state: 'suppressed', eventId: null })
+    // A child retires with its master.
+    expect(linkOf(p, 'override')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(p.summary.removed).toBe(5)
+    // Before the listed window (an old one-off, a series ended before it, a
+    // fallback whose last instance link is before it), listed, not live, or an
+    // unknown kind: left alone.
+    for (const id of [
+      'gone-old',
+      'ended-series',
+      'ended-fallback',
+      'ended-fallback_1',
+      'listed',
+      'suppressed',
+      'detached',
+      'strange',
+    ]) {
+      expect(linkOf(p, id)).toBeUndefined()
+    }
+  })
+
+  it('retires nothing on an incremental list, where a missing item is an unchanged one', () => {
+    const p = planSync(
+      state({ firstSync: false, fullList: false, items: [], links, events: targets, series }),
+    )
+    expect(p.eventDeletes).toEqual([])
+    expect(p.seriesClears).toEqual([])
+    expect(p.links).toEqual([])
+  })
+
+  it('never slides an unlisted fallback master on a full list: it is gone', () => {
+    const fallback = map<LinkRow>([['gone-fallback', link('gone-fallback', { kind: 'fallback' })]])
+    expect(fallbackExpansions([], fallback, TZ, NOW, true)).toEqual([])
+    expect(fallbackExpansions([], fallback, TZ, NOW, false)).toHaveLength(1)
+  })
+})
+
+describe('planSync: a series Google deleted takes its children with it (review 3 M1)', () => {
+  const { from } = expansionWindow(NOW)
+  const soon = new Date(NOW.getTime() + 86_400_000)
+  const past = new Date(NOW.getTime() - 86_400_000)
+  const child = (id: string, fields: Partial<LinkRow>): [string, LinkRow] => [
+    id,
+    link(id, { kind: 'override', recurringEventId: 'gym', originalStartAt: soon, ...fields }),
+  ]
+  const links = map<LinkRow>([
+    ['gym', link('gym', { kind: 'series', seriesId: 's1' })],
+    child('gym_ov', { eventId: 'e-ov' }),
+    child('gym_past', { eventId: 'e-past', originalStartAt: past }),
+    child('gym_fixed', { eventId: 'e-fixed' }),
+    child('gym_cancel', { kind: 'cancelled', seriesId: 's1' }),
+    child('gym_gone', { state: 'suppressed' }),
+    child('other_ov', { eventId: 'e-other', recurringEventId: 'other' }),
+  ])
+  const targets = map([
+    ['e-ov', event('e-ov', { seriesId: 's1', startAt: soon })],
+    ['e-past', event('e-past', { seriesId: 's1', startAt: past })],
+    ['e-fixed', event('e-fixed', { seriesId: 's1', startAt: soon, fixed: true })],
+    ['e-other', event('e-other', { startAt: soon })],
+  ])
+  const series = map([['s1', seriesRow('s1')]])
+  const cancelledMaster = { id: 'gym', status: 'cancelled', etag: '"x"' }
+  const cancelledOverride = {
+    id: 'gym_ov',
+    status: 'cancelled',
+    etag: '"y"',
+    recurringEventId: 'gym',
+    originalStartTime: { dateTime: soon.toISOString() },
+  }
+
+  const expectChildrenRetired = (p: ReturnType<typeof planSync>): void => {
+    expect(p.eventDeletes).toEqual(['e-ov'])
+    expect(linkOf(p, 'gym')).toMatchObject({ state: 'detached', seriesId: 's1' })
+    expect(linkOf(p, 'gym_ov')).toMatchObject({ state: 'suppressed', eventId: null })
+    // A past or fixed override's row stays: its link is detached.
+    expect(linkOf(p, 'gym_past')).toMatchObject({ state: 'detached', eventId: 'e-past' })
+    expect(linkOf(p, 'gym_fixed')).toMatchObject({ state: 'detached', eventId: 'e-fixed' })
+    // A cancelled slot has no row to delete; a suppressed link holds no target.
+    expect(linkOf(p, 'gym_cancel')).toMatchObject({ state: 'suppressed', seriesId: null })
+    expect(linkOf(p, 'gym_gone')).toBeUndefined()
+    expect(linkOf(p, 'other_ov')).toBeUndefined()
+    expect(p.links.filter((l) => l.state === 'active')).toEqual([])
+    // The series and its one deleted override.
+    expect(p.summary.removed).toBe(2)
+  }
+
+  it('P1: a full list missing the master retires its overrides', () => {
+    const p = planSync(state({ firstSync: false, fullList: true, links, events: targets, series }))
+    expectChildrenRetired(p)
+  })
+
+  it('P2: a cancelled master and its cancelled override in one page, in either order', () => {
+    for (const items of [
+      [cancelledMaster, cancelledOverride],
+      [cancelledOverride, cancelledMaster],
+    ]) {
+      const p = planSync(state({ firstSync: false, items, links, events: targets, series }))
+      expectChildrenRetired(p)
+    }
+  })
+
+  it('a fixed series stays whole: its overrides keep their rows and their links are detached', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [cancelledMaster],
+        links,
+        events: targets,
+        series: map([['s1', seriesRow('s1', { fixed: true })]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual([])
+    expect(p.seriesUpdates).toEqual([])
+    expect(linkOf(p, 'gym_ov')).toMatchObject({ state: 'detached', eventId: 'e-ov' })
+    expect(linkOf(p, 'gym_cancel')).toMatchObject({ state: 'detached', seriesId: 's1' })
+    expect(p.links.filter((l) => l.state === 'active')).toEqual([])
+    expect(p.summary.removed).toBe(0)
+  })
+
+  it('m3: a series that already ended is not touched again: only its link is retired', () => {
+    for (const until of [past, NOW]) {
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: [cancelledMaster],
+          links: map<LinkRow>([['gym', link('gym', { kind: 'series', seriesId: 's1' })]]),
+          series: map([['s1', seriesRow('s1', { until })]]),
+        }),
+      )
+      expect(p.seriesUpdates).toEqual([])
+      expect(p.seriesClears).toEqual([])
+      expect(p.summary.removed).toBe(0)
+      expect(linkOf(p, 'gym')).toMatchObject({ state: 'detached', seriesId: 's1' })
+    }
+  })
+
+  it('an incremental master cancel retires its children when none of them is listed', () => {
+    const p = planSync(
+      state({ firstSync: false, items: [cancelledMaster], links, events: targets, series }),
+    )
+    expectChildrenRetired(p)
+  })
+
+  it("a completed override's row stays and its link is detached", () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [cancelledMaster],
+        links: map<LinkRow>([
+          ['gym', link('gym', { kind: 'series', seriesId: 's1' })],
+          child('gym_done', { eventId: 'e-done' }),
+        ]),
+        events: map([
+          ['e-done', event('e-done', { seriesId: 's1', startAt: soon, status: 'completed' })],
+        ]),
+        series,
+      }),
+    )
+    expect(p.eventDeletes).toEqual([])
+    expect(linkOf(p, 'gym_done')).toMatchObject({ state: 'detached', eventId: 'e-done' })
+    expect(p.summary.removed).toBe(1)
+  })
+
+  it('M1: a series turned fallback takes its override with it when Google deletes it', () => {
+    // A series → fallback change leaves its override and cancelled links active
+    // (fallback expansion reuses them); the master's later delete retires them.
+    const fallbackLinks = map<LinkRow>([
+      ['gym', link('gym', { kind: 'fallback' })],
+      child('gym_ov', { eventId: 'e-ov' }),
+      child('gym_cancel', { kind: 'cancelled', seriesId: 's1' }),
+      child('gym_i1', { kind: 'instance', eventId: 'e-i1' }),
+      child('gym_past', { eventId: 'e-past', originalStartAt: past }),
+    ])
+    const fallbackTargets = map([
+      ['e-ov', event('e-ov', { seriesId: 's1', startAt: soon })],
+      ['e-i1', event('e-i1', { startAt: soon })],
+      ['e-past', event('e-past', { seriesId: 's1', startAt: past })],
+    ])
+    for (const path of [{ items: [cancelledMaster] }, { fullList: true }]) {
+      const p = planSync(
+        state({ firstSync: false, ...path, links: fallbackLinks, events: fallbackTargets }),
+      )
+      expect([...p.eventDeletes].sort()).toEqual(['e-i1', 'e-ov'])
+      expect(linkOf(p, 'gym')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(linkOf(p, 'gym_ov')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(linkOf(p, 'gym_i1')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(linkOf(p, 'gym_cancel')).toMatchObject({ state: 'suppressed', seriesId: null })
+      expect(linkOf(p, 'gym_past')).toMatchObject({ state: 'detached', eventId: 'e-past' })
+      expect(p.links.filter((l) => l.state === 'active')).toEqual([])
+      expect(p.summary.removed).toBe(2)
+    }
+  })
+
+  it('m2: a fallback master is in the listed window only by an active instance link', () => {
+    const before = new Date(from.getTime() - 1)
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        links: map<LinkRow>([
+          ['fb', link('fb', { kind: 'fallback' })],
+          [
+            'fb_1',
+            link('fb_1', {
+              kind: 'instance',
+              state: 'suppressed',
+              recurringEventId: 'fb',
+              originalStartAt: soon,
+            }),
+          ],
+          [
+            'fb_0',
+            link('fb_0', {
+              kind: 'instance',
+              eventId: 'e-before',
+              recurringEventId: 'fb',
+              originalStartAt: before,
+            }),
+          ],
+        ]),
+        events: map([['e-before', event('e-before', { startAt: before })]]),
+      }),
+    )
+    expect(p.links).toEqual([])
+    expect(p.summary.removed).toBe(0)
+  })
+})
+
+describe('planSync: a Google edit never rewrites a past or completed event (M1)', () => {
+  const PAST = new Date('2027-01-01T12:00:00Z')
+  const targets: [string, Partial<TargetEvent>][] = [
+    ['completed', { status: 'completed' }],
+    ['past', { startAt: PAST, endAt: new Date('2027-01-01T13:00:00Z') }],
+    ['starting now', { startAt: NOW }],
+  ]
+  const DENTIST_EDIT = INCREMENTAL[0]!
+  const GYM_MOVED = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+  const teamInstance: GoogleEvent = {
+    id: 'teamsync0001_x',
+    etag: '"moved"',
+    status: 'confirmed',
+    summary: 'Team sync',
+    recurringEventId: 'teamsync0001',
+    originalStartTime: { dateTime: '2027-01-19T15:00:00Z' },
+    start: { dateTime: '2027-01-19T17:00:00Z' },
+    end: { dateTime: '2027-01-19T18:00:00Z' },
+  }
+  const cases: [string, GoogleEvent, Map<string, LinkRow>][] = [
+    ['one-off', DENTIST_EDIT, map([['dentist0001', link('dentist0001', { eventId: 'e1' })]])],
+    [
+      'override',
+      GYM_MOVED,
+      map<LinkRow>([
+        ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+        [
+          GYM_MOVED.id!,
+          link(GYM_MOVED.id!, { kind: 'override', eventId: 'e1', recurringEventId: 'gym0001' }),
+        ],
+      ]),
+    ],
+    [
+      'fallback instance',
+      teamInstance,
+      map<LinkRow>([
+        ['teamsync0001', link('teamsync0001', { kind: 'fallback', etag: TEAM.etag! })],
+        [
+          teamInstance.id!,
+          link(teamInstance.id!, {
+            kind: 'instance',
+            eventId: 'e1',
+            recurringEventId: 'teamsync0001',
+            originalStartAt: new Date('2027-01-19T15:00:00Z'),
+          }),
+        ],
+      ]),
+    ],
+  ]
+
+  for (const [shape, item, links] of cases) {
+    for (const [why, fields] of targets) {
+      it(`a ${shape} whose event is ${why}: no update, the link is detached`, () => {
+        const p = planSync(
+          state({
+            firstSync: false,
+            items: [item],
+            links,
+            events: map([['e1', event('e1', { seriesId: 's1', ...fields })]]),
+          }),
+        )
+        expect(p.eventUpdates).toEqual([])
+        expect(p.eventDeletes).toEqual([])
+        expect(p.summary.updated).toBe(0)
+        expect(linkOf(p, item.id!)).toMatchObject({
+          state: 'detached',
+          eventId: 'e1',
+          etag: item.etag,
+        })
+      })
+    }
+    it(`a ${shape} whose event is upcoming and pending is still rewritten`, () => {
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: [item],
+          links,
+          events: map([['e1', event('e1', { seriesId: 's1' })]]),
+        }),
+      )
+      expect(p.eventUpdates.map((u) => u.id)).toEqual(['e1'])
+      expect(linkOf(p, item.id!)).toMatchObject({ state: 'active', etag: item.etag })
+    })
+  }
+})

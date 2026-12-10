@@ -1,0 +1,257 @@
+'use client'
+import * as React from 'react'
+import { useId, useOptimistic, useState, useTransition } from 'react'
+import { unstable_rethrow, useRouter } from 'next/navigation'
+import { Button, Checkbox } from '@/lib/ui'
+import { Row } from '@/components/ui-shims/row'
+import {
+  canImportCalendar,
+  importSummaryText,
+  syncTallyText,
+  type GoogleImportActionError,
+  type ImportCalendarView,
+} from '@/lib/google-import'
+import { connectGoogleCalendarImport } from '@/server/actions/google-calendar'
+import {
+  refreshGoogleImportCalendars,
+  restoreGoogleImport,
+  setGoogleImportCalendarSelected,
+  syncGoogleImportNow,
+} from '@/server/actions/google-import'
+import { SettingsSection } from './settings-section'
+
+// Settings → Import from Google Calendar (cybond-specs#44 slice 3b). Shown
+// only while Google Calendar is connected. Every control saves on its own,
+// outside the sticky Save, and refreshes the page after. The actions' own
+// `error` strings are fixed copy; a thrown failure reads as GENERIC_ERROR.
+
+const SECTION_ID = 'google-import'
+const RETURN_TO = `/settings#${SECTION_ID}`
+const GENERIC_ERROR = 'Something went wrong. Try again.'
+const FREE_BUSY_NOTE = "Shows only free and busy times, so its events can't be imported."
+const FAILED_NOTE = 'The last sync failed. Try Sync now.'
+
+interface GoogleImportSectionProps {
+  /** The Google grant holds both import read scopes. */
+  readonly importAllowed: boolean
+  readonly calendars: readonly ImportCalendarView[]
+  /** The viewer's IANA zone, for the last sync time. */
+  readonly timeZone: string
+  readonly use24h: boolean
+}
+
+interface Clock {
+  readonly timeZone: string
+  readonly use24h: boolean
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+/** Intl puts narrow no-break spaces before AM/PM; plain spaces read and match the same. */
+function formatSyncedAt(date: Date, { timeZone, use24h }: Clock): string {
+  return date
+    .toLocaleString('en-US', {
+      timeZone,
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hourCycle: use24h ? 'h23' : 'h12',
+    })
+    .replace(/\s/g, ' ')
+}
+
+function calendarNote(calendar: ImportCalendarView, clock: Clock): string {
+  if (!canImportCalendar(calendar.accessRole)) return FREE_BUSY_NOTE
+  const parts = calendar.isPrimary ? ['Primary'] : []
+  if (calendar.lastError) {
+    parts.push(FAILED_NOTE)
+  } else if (calendar.lastSyncedAt) {
+    parts.push(`Synced ${formatSyncedAt(calendar.lastSyncedAt, clock)}`)
+    if (calendar.lastSummary) parts.push(importSummaryText(calendar.lastSummary))
+  } else {
+    parts.push(calendar.selected ? 'Not synced yet' : 'Not imported')
+  }
+  return parts.join(' · ')
+}
+
+export function GoogleImportSection({
+  importAllowed,
+  calendars,
+  timeZone,
+  use24h,
+}: GoogleImportSectionProps): React.JSX.Element {
+  const router = useRouter()
+  const [isPending, startTransition] = useTransition()
+  const [message, setMessage] = useState('')
+  const clock: Clock = { timeZone, use24h }
+
+  /** Runs one action, shows what it says, and refreshes the page either way. */
+  function run<T>(
+    action: () => Promise<{ readonly data: T } | GoogleImportActionError>,
+    success: (data: T) => string,
+  ): void {
+    startTransition(async () => {
+      let next: string
+      try {
+        const result = await action()
+        next = 'error' in result ? result.error : success(result.data)
+      } catch {
+        next = GENERIC_ERROR
+      }
+      setMessage(next)
+      router.refresh()
+    })
+  }
+
+  function allowImport(): void {
+    startTransition(async () => {
+      try {
+        await connectGoogleCalendarImport(RETURN_TO)
+      } catch (err) {
+        // Success is a redirect to Google, which arrives as a rejection that
+        // Next must handle; only a real failure reaches the status line.
+        unstable_rethrow(err)
+        setMessage(GENERIC_ERROR)
+      }
+    })
+  }
+
+  function refreshList(): void {
+    run(
+      refreshGoogleImportCalendars,
+      ({ calendars }) => `Found ${plural(calendars, 'calendar', 'calendars')}.`,
+    )
+  }
+
+  return (
+    <SettingsSection
+      id={SECTION_ID}
+      title="Import from Google Calendar"
+      description="Events from the calendars you pick appear in Cybond and follow their changes in Google."
+    >
+      {!importAllowed ? (
+        <Row
+          label="Calendar import"
+          description="Google asks you to let Cybond read your calendars and their events."
+          trailing={
+            <Button onClick={allowImport} disabled={isPending}>
+              Allow import
+            </Button>
+          }
+        />
+      ) : calendars.length === 0 ? (
+        <Row
+          label="Your calendars"
+          description="Load the list of your Google calendars to pick what to import."
+          trailing={
+            <Button onClick={refreshList} disabled={isPending}>
+              Load calendars
+            </Button>
+          }
+        />
+      ) : (
+        <>
+          <ul aria-label="Google calendars" className="divide-border divide-y">
+            {calendars.map((calendar) => (
+              <CalendarRow
+                key={calendar.calendarId}
+                calendar={calendar}
+                note={calendarNote(calendar, clock)}
+                busy={isPending}
+                onSelect={(selected) =>
+                  run(
+                    () =>
+                      setGoogleImportCalendarSelected({
+                        calendarId: calendar.calendarId,
+                        selected,
+                      }),
+                    () => '',
+                  )
+                }
+                onRestore={() =>
+                  run(
+                    () => restoreGoogleImport({ calendarId: calendar.calendarId }),
+                    () => `Events removed from ${calendar.summary} come back at the next sync.`,
+                  )
+                }
+              />
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2 pt-2">
+            <Button variant="outline" onClick={refreshList} disabled={isPending}>
+              Refresh list
+            </Button>
+            <Button onClick={() => run(syncGoogleImportNow, syncTallyText)} disabled={isPending}>
+              Sync now
+            </Button>
+          </div>
+        </>
+      )}
+      <p role="status" className="text-muted-foreground min-h-5 pt-1 text-sm">
+        {message}
+      </p>
+    </SettingsSection>
+  )
+}
+
+interface CalendarRowProps {
+  readonly calendar: ImportCalendarView
+  readonly note: string
+  readonly busy: boolean
+  readonly onSelect: (selected: boolean) => void
+  readonly onRestore: () => void
+}
+
+function CalendarRow({
+  calendar,
+  note,
+  busy,
+  onSelect,
+  onRestore,
+}: CalendarRowProps): React.JSX.Element {
+  const id = useId()
+  const noteId = `${id}-note`
+  // Ticks at once; the refreshed page then shows what was saved.
+  const [selected, setSelected] = useOptimistic(calendar.selected)
+  return (
+    <li>
+      <Row
+        label={calendar.summary}
+        htmlFor={id}
+        description={note}
+        descriptionId={noteId}
+        leading={
+          <Checkbox
+            id={id}
+            aria-describedby={noteId}
+            checked={selected}
+            disabled={busy || !canImportCalendar(calendar.accessRole)}
+            onCheckedChange={(next) => {
+              const value = next === true
+              React.startTransition(() => setSelected(value))
+              onSelect(value)
+            }}
+          />
+        }
+        trailing={
+          calendar.lastSyncedAt ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="min-h-11"
+              onClick={onRestore}
+              disabled={busy}
+              aria-label={`Restore removed events from ${calendar.summary}`}
+            >
+              Restore
+            </Button>
+          ) : null
+        }
+      />
+    </li>
+  )
+}

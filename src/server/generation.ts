@@ -5,13 +5,15 @@
 // predicate on the mark UPDATE; rows stamp `userId` straight from the row) —
 // any of them reached as an endpoint is arbitrary cross-user event injection. Import-only surface:
 // only `src/server/actions/event-generation.ts`'s zero-arg, auth-derived
-// `safeGenerateEvents()` and the series CRUD actions (`src/server/actions/series.ts`,
-// A4) may call in.
+// `safeGenerateEvents()`, the series CRUD actions (`src/server/actions/series.ts`,
+// A4) and the Google import sync (plain, server-only, src/server/google-import)
+// may call in.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import { importedSkipSlots } from '@/server/google-import/skip-slots'
 import {
   generateSeriesSeeds,
   localDayStart,
@@ -56,6 +58,13 @@ export interface GenerationOptions {
    * itself), so it neither dedupes its slot nor holds its day.
    */
   readonly replacing?: { readonly after: Date; readonly keepFixed: boolean }
+  /**
+   * An imported series' slots Google does not hold (cybond-specs#44): its
+   * EXDATEs and the original slots of its cancelled and overridden instances,
+   * as epoch milliseconds. A slot exactly on one gets no occurrence. Read from
+   * `google_event_links` by `importedSkipSlots` for the sweep, and by the sync.
+   */
+  readonly skipStartAtMs?: ReadonlySet<number>
 }
 
 /**
@@ -126,7 +135,7 @@ export async function planSeriesGeneration(
         eq(events.seriesId, series.id),
       ),
     )
-  const existingStartAtMs = new Set<number>()
+  const existingStartAtMs = new Set<number>(options.skipStartAtMs)
   const keptStartAts: Date[] = []
   const keptAllDaySpans: KeptSpan[] = []
   const replacing = options.replacing
@@ -221,10 +230,13 @@ export async function planSeriesGeneration(
 export async function generateEvents(userId: string): Promise<number> {
   const now = new Date()
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
+  const skipSlots = await importedSkipSlots(userId)
 
   let total = 0
   for (const series of rows) {
-    total += await generateEventsForSeries(series, now)
+    total += await generateEventsForSeries(series, now, undefined, {
+      skipStartAtMs: skipSlots.get(series.id),
+    })
   }
 
   logger.info({ userId, series: rows.length, generated: total }, 'Events generation swept')

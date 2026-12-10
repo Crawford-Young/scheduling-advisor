@@ -20,6 +20,13 @@ import {
 } from 'drizzle-orm/pg-core'
 import { MAX_TEMPLATE_NAME_LENGTH, MAX_TEMPLATE_TITLE_LENGTH } from '@/lib/event-templates'
 import { GEAR_GROUPS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
+import {
+  GOOGLE_CALENDAR_ACCESS_ROLES,
+  GOOGLE_LINK_KINDS,
+  GOOGLE_LINK_STATES,
+  MAX_IMPORT_ERROR_LENGTH,
+  type GoogleImportSummary,
+} from '@/lib/google-import'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
@@ -690,6 +697,161 @@ export const eventTemplates = pgTable(
       sql`char_length(${t.title}) BETWEEN 1 AND ${sql.raw(String(MAX_TEMPLATE_TITLE_LENGTH))}`,
     ),
     check('event_templates_duration_positive', sql`${t.durationMinutes} > 0`),
+  ],
+)
+
+// ── Google Calendar import (cybond-specs#44) ─────────────────────────────────
+// Google to Cybond, one way. OWNER-ONLY: no friend, profile, search, Cy or MCP
+// shape reads either table. Model and rules: docs/agents/google-import.md.
+const GOOGLE_ACCESS_ROLE_LITERALS = sql.raw(
+  GOOGLE_CALENDAR_ACCESS_ROLES.map((role) => `'${role}'`).join(','),
+)
+const GOOGLE_LINK_KIND_LITERALS = sql.raw(GOOGLE_LINK_KINDS.map((kind) => `'${kind}'`).join(','))
+const GOOGLE_LINK_STATE_LITERALS = sql.raw(
+  GOOGLE_LINK_STATES.map((state) => `'${state}'`).join(','),
+)
+// Google's alias for a person's primary calendar. Rows store the calendarList
+// id (the address) instead, so one calendar never has two keys.
+const GOOGLE_PRIMARY_ALIAS = sql.raw(`'primary'`)
+
+// One row per person per Google calendar they have seen in the picker. A
+// selected row is synced. `sync_token` is Google's nextSyncToken (null = the
+// next run is a full list; a 410 clears it). `first_synced_at` stays set after a
+// 410, so the title-and-start match against existing Cybond events runs on the
+// first full sync only. `sync_locked_until` is a lease: the scheduled job and
+// "Sync now" claim it with one conditional UPDATE, so two runs never import the
+// same calendar at once. `calendar_id` is the calendarList id, never the
+// `primary` alias (CHECKed). Deselect and disconnect keep the row (selected =
+// false) and detach its links. Account deletion cascades; deleting a row drops
+// its links (the Cybond rows stay, as plain rows).
+export const googleImportCalendars = pgTable(
+  'google_import_calendars',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    calendarId: text('calendar_id').notNull(),
+    summary: text('summary').notNull(),
+    timeZone: text('time_zone'),
+    accessRole: text('access_role', { enum: GOOGLE_CALENDAR_ACCESS_ROLES }).notNull(),
+    isPrimary: boolean('is_primary').notNull().default(false),
+    selected: boolean('selected').notNull().default(false),
+    syncToken: text('sync_token'),
+    firstSyncedAt: timestamp('first_synced_at', { withTimezone: true, mode: 'date' }),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true, mode: 'date' }),
+    lastError: text('last_error'),
+    lastErrorAt: timestamp('last_error_at', { withTimezone: true, mode: 'date' }),
+    lastSummary: jsonb('last_summary').$type<GoogleImportSummary>(),
+    syncLockedUntil: timestamp('sync_locked_until', { withTimezone: true, mode: 'date' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: 'google_import_calendars_pk', columns: [t.userId, t.calendarId] }),
+    index('google_import_calendars_selected_idx')
+      .on(t.lastSyncedAt)
+      .where(sql`${t.selected}`),
+    check(
+      'google_import_calendars_access_role_valid',
+      sql`${t.accessRole} IN (${GOOGLE_ACCESS_ROLE_LITERALS})`,
+    ),
+    check(
+      'google_import_calendars_calendar_id_not_alias',
+      sql`${t.calendarId} <> ${GOOGLE_PRIMARY_ALIAS}`,
+    ),
+    check(
+      'google_import_calendars_last_error_length',
+      sql`char_length(${t.lastError}) <= ${sql.raw(String(MAX_IMPORT_ERROR_LENGTH))}`,
+    ),
+  ],
+)
+
+// One row per imported Google item, keyed by Google's id within its calendar:
+// re-import upserts on the unique key and never duplicates. At most one of
+// `event_id` / `series_id` is set, and `kind` fixes which (GOOGLE_LINK_KINDS).
+// A `fallback` master (one Cybond cannot repeat) has neither: its instances
+// are `instance` rows, and `expanded_through` says how far they go.
+// Instance rows (`override`, `instance`, `cancelled`) carry their master's id in
+// `recurring_event_id` and Google's `originalStartTime` in `original_start_at`,
+// the slot a rule rebuild must leave alone. Google instance ids differ from the
+// master's id, so an instance and its master never collide on the key.
+// `exdates` holds a master's EXDATE instants (ISO strings) between fetches.
+// `state` (GOOGLE_LINK_STATES): a `suppressed` link maps its Google id to
+// nothing (a first-sync match, or a row the person deleted), and a `detached`
+// one belongs to a deselected calendar and keeps its target. A Cybond delete of
+// the event or series SETs the target NULL and keeps the link, so a resync never
+// brings the row back; the CHECKs allow that target-less row, so the person's
+// delete never fails, and the sync marks it suppressed when it next sees it.
+export const googleEventLinks = pgTable(
+  'google_event_links',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    calendarId: text('calendar_id').notNull(),
+    googleEventId: text('google_event_id').notNull(),
+    recurringEventId: text('recurring_event_id'),
+    originalStartAt: timestamp('original_start_at', { withTimezone: true, mode: 'date' }),
+    kind: text('kind', { enum: GOOGLE_LINK_KINDS }).notNull(),
+    eventId: uuid('event_id').references(() => events.id, { onDelete: 'set null' }),
+    seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),
+    etag: text('etag').notNull(),
+    exdates: jsonb('exdates').$type<readonly string[]>().notNull().default([]),
+    state: text('state', { enum: GOOGLE_LINK_STATES }).notNull().default('active'),
+    expandedThrough: timestamp('expanded_through', { withTimezone: true, mode: 'date' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('google_event_links_user_calendar_event_unique').on(
+      t.userId,
+      t.calendarId,
+      t.googleEventId,
+    ),
+    foreignKey({
+      name: 'google_event_links_calendar_fk',
+      columns: [t.userId, t.calendarId],
+      foreignColumns: [googleImportCalendars.userId, googleImportCalendars.calendarId],
+    }).onDelete('cascade'),
+    index('google_event_links_master_idx')
+      .on(t.userId, t.calendarId, t.recurringEventId)
+      .where(sql`${t.recurringEventId} IS NOT NULL`),
+    uniqueIndex('google_event_links_event_id_unique').on(t.eventId),
+    index('google_event_links_series_id_idx').on(t.seriesId),
+    uniqueIndex('google_event_links_series_master_unique')
+      .on(t.seriesId)
+      .where(sql`${t.kind} = 'series'`),
+    // At most one target, never "exactly one": ON DELETE SET NULL is an UPDATE
+    // these CHECKs see, so requiring a target would make the person's delete fail.
+    check(
+      'google_event_links_target_count',
+      sql`num_nonnulls(${t.eventId}, ${t.seriesId}) <= CASE WHEN ${t.kind} = 'fallback' OR ${t.state} = 'suppressed' THEN 0 ELSE 1 END`,
+    ),
+    check('google_event_links_state_valid', sql`${t.state} IN (${GOOGLE_LINK_STATE_LITERALS})`),
+    check('google_event_links_kind_valid', sql`${t.kind} IN (${GOOGLE_LINK_KIND_LITERALS})`),
+    check(
+      'google_event_links_kind_shape',
+      sql`CASE ${t.kind}
+        WHEN 'event' THEN ${t.seriesId} IS NULL AND ${t.recurringEventId} IS NULL AND ${t.originalStartAt} IS NULL
+        WHEN 'series' THEN ${t.eventId} IS NULL AND ${t.recurringEventId} IS NULL AND ${t.originalStartAt} IS NULL
+        WHEN 'cancelled' THEN ${t.eventId} IS NULL AND ${t.recurringEventId} IS NOT NULL AND ${t.originalStartAt} IS NOT NULL
+        WHEN 'fallback' THEN ${t.eventId} IS NULL AND ${t.seriesId} IS NULL AND ${t.recurringEventId} IS NULL AND ${t.originalStartAt} IS NULL
+        ELSE ${t.seriesId} IS NULL AND ${t.recurringEventId} IS NOT NULL AND ${t.originalStartAt} IS NOT NULL
+      END`,
+    ),
+    check(
+      'google_event_links_exdates_series_only',
+      sql`jsonb_typeof(${t.exdates}) = 'array' AND (${t.kind} = 'series' OR ${t.exdates} = '[]'::jsonb)`,
+    ),
+    check(
+      'google_event_links_expanded_through_fallback_only',
+      sql`${t.expandedThrough} IS NULL OR ${t.kind} = 'fallback'`,
+    ),
+    check(
+      'google_event_links_calendar_id_not_alias',
+      sql`${t.calendarId} <> ${GOOGLE_PRIMARY_ALIAS}`,
+    ),
   ],
 )
 

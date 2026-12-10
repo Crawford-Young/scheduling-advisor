@@ -123,6 +123,16 @@ vi.mock('@/components/first-run/first-run', () => ({
   ),
 }))
 
+// The on-read Google sync (cybond-specs#44): the real scheduling module runs,
+// with Next's after() and the sync itself mocked.
+const afterMock = vi.hoisted(() => vi.fn())
+const syncIfStaleMock = vi.hoisted(() => vi.fn())
+vi.mock('next/server', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/server')>()),
+  after: afterMock,
+}))
+vi.mock('@/server/google-import/runs', () => ({ syncIfStale: syncIfStaleMock }))
+
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 import { reportMessage } from '@/lib/report-error'
 
@@ -225,6 +235,29 @@ describe('CalendarPage', () => {
     getDayNoteMock.mockReset().mockResolvedValue(null)
     getViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
     getMyTemplatesMock.mockReset().mockResolvedValue([])
+    afterMock.mockReset()
+    syncIfStaleMock.mockReset()
+  })
+
+  // cybond-specs#44: no scheduler. The calendar view serves the stored rows and
+  // hands the session user's stale-import sync to after(), never waiting on it.
+  it("schedules the session user's Google sync after the response, without awaiting it", async () => {
+    // after() runs the task at once here, and the sync never settles: the page
+    // still renders, so it does not wait on the sync.
+    afterMock.mockImplementation((task: () => unknown) => {
+      void task()
+    })
+    syncIfStaleMock.mockReturnValue(new Promise(() => {}))
+    render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('calendar-client')).toBeInTheDocument()
+    expect(afterMock).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(syncIfStaleMock).toHaveBeenCalledExactlyOnceWith('user-1'))
+  })
+
+  it('schedules no sync for the first run, which shows no stored events', async () => {
+    getPendingFirstRunMock.mockResolvedValue({ name: 'A' })
+    render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(afterMock).not.toHaveBeenCalled()
   })
 
   // cybond-specs#31: My templates reach both calendar dialogs, and Save as

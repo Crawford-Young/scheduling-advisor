@@ -1,0 +1,274 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The Google import's 'use server' actions (cybond-specs#44): "Sync now" and
+// Restore. Identity comes only from auth(); no export takes a userId; the input
+// is parsed by a strict schema; both are rate-limited and fail OPEN (not a Cy,
+// AI or money path). The cores they call are plain modules taking the userId.
+
+const mockAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/auth', () => ({ auth: mockAuth }))
+const mockLimit = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
+const runs = vi.hoisted(() => ({ syncUserCalendars: vi.fn() }))
+vi.mock('@/server/google-import/runs', () => runs)
+const manage = vi.hoisted(() => ({
+  restoreImport: vi.fn(),
+  refreshImportCalendars: vi.fn(),
+  setImportCalendarSelected: vi.fn(),
+}))
+vi.mock('@/server/google-import/manage', () => manage)
+const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+const sync = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
+vi.mock('@/server/google-import/sync', () => sync)
+/** The tasks the actions handed to `after()`, run by the test when it chooses. */
+const afterTasks = vi.hoisted((): (() => Promise<unknown>)[] => [])
+vi.mock('next/server', () => ({
+  after: (task: () => Promise<unknown>) => {
+    afterTasks.push(task)
+  },
+}))
+
+import { revalidatePath } from 'next/cache'
+import {
+  refreshGoogleImportCalendars,
+  restoreGoogleImport,
+  setGoogleImportCalendarSelected,
+  syncGoogleImportNow,
+} from '@/server/actions/google-import'
+import { CalendarNotConnectedError } from '@/server/services/errors'
+
+const CAL = 'person@example.com'
+const TALLY = { synced: 2, failed: 0, skipped: 1, lostLease: 0 }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  afterTasks.length = 0
+  sync.syncGoogleCalendar.mockResolvedValue({ kind: 'synced' })
+  mockAuth.mockResolvedValue({ user: { id: 'u1' } })
+  mockLimit.mockResolvedValue({ success: true })
+  runs.syncUserCalendars.mockResolvedValue(TALLY)
+  manage.restoreImport.mockResolvedValue(undefined)
+  manage.refreshImportCalendars.mockResolvedValue({ calendars: 3, newlySelected: [] })
+  manage.setImportCalendarSelected.mockResolvedValue(undefined)
+})
+
+describe('syncGoogleImportNow', () => {
+  it("syncs the session user's calendars and returns the tally", async () => {
+    expect(await syncGoogleImportNow()).toEqual({ data: TALLY })
+    expect(runs.syncUserCalendars).toHaveBeenCalledWith('u1')
+    expect(mockLimit).toHaveBeenCalledWith('u1')
+    expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
+  })
+
+  it('refuses a signed-out caller', async () => {
+    mockAuth.mockResolvedValueOnce(null)
+    expect(await syncGoogleImportNow()).toMatchObject({ code: 'unauthorized' })
+    expect(runs.syncUserCalendars).not.toHaveBeenCalled()
+  })
+
+  it('refuses a caller over the rate limit', async () => {
+    mockLimit.mockResolvedValueOnce({ success: false })
+    expect(await syncGoogleImportNow()).toMatchObject({ code: 'rate_limited' })
+    expect(runs.syncUserCalendars).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN when the limiter is unreachable', async () => {
+    mockLimit.mockRejectedValueOnce(new Error('upstash down'))
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(await syncGoogleImportNow()).toEqual({ data: TALLY })
+    reported.mockRestore()
+  })
+
+  it('answers failed when the round throws, logging only the error name', async () => {
+    runs.syncUserCalendars.mockRejectedValueOnce(
+      Object.assign(new Error(`params: ${CAL}`), { name: 'NeonDbError' }),
+    )
+    expect(await syncGoogleImportNow()).toMatchObject({ code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'NeonDbError' },
+      'Google import sync now failed',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+})
+
+describe('restoreGoogleImport', () => {
+  it("restores one of the session user's calendars", async () => {
+    expect(await restoreGoogleImport({ calendarId: CAL })).toEqual({ data: null })
+    expect(manage.restoreImport).toHaveBeenCalledWith('u1', CAL, expect.any(Date))
+    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+  })
+
+  it.each([
+    ['no object', undefined],
+    ['an empty id', { calendarId: '' }],
+    ["Google's primary alias", { calendarId: 'primary' }],
+    ['an over-long id', { calendarId: 'x'.repeat(1025) }],
+    ['an extra key such as a user id', { calendarId: CAL, userId: 'u2' }],
+  ])('refuses %s', async (_label, input) => {
+    expect(await restoreGoogleImport(input)).toMatchObject({ code: 'invalid' })
+    expect(manage.restoreImport).not.toHaveBeenCalled()
+  })
+
+  it('refuses a signed-out caller', async () => {
+    mockAuth.mockResolvedValueOnce({ user: {} })
+    expect(await restoreGoogleImport({ calendarId: CAL })).toMatchObject({ code: 'unauthorized' })
+  })
+
+  it('refuses a caller over the rate limit', async () => {
+    mockLimit.mockResolvedValueOnce({ success: false })
+    expect(await restoreGoogleImport({ calendarId: CAL })).toMatchObject({
+      code: 'rate_limited',
+    })
+    expect(manage.restoreImport).not.toHaveBeenCalled()
+  })
+
+  it('answers failed when the restore throws, logging only the error name', async () => {
+    manage.restoreImport.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
+    expect(await restoreGoogleImport({ calendarId: CAL })).toMatchObject({ code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'TypeError' },
+      'Google import restore failed',
+    )
+  })
+})
+
+describe('refreshGoogleImportCalendars', () => {
+  it("refreshes the session user's calendar list and says how many Google listed", async () => {
+    expect(await refreshGoogleImportCalendars()).toEqual({ data: { calendars: 3 } })
+    expect(manage.refreshImportCalendars).toHaveBeenCalledWith('u1', expect.any(Date))
+    expect(mockLimit).toHaveBeenCalledWith('u1')
+    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+    // Nothing newly selected: no sync is scheduled.
+    expect(afterTasks).toEqual([])
+  })
+
+  it('starts the first sync of each calendar it newly selected, one at a time (review m4)', async () => {
+    const team = 'team@example.com'
+    manage.refreshImportCalendars.mockResolvedValueOnce({
+      calendars: 3,
+      newlySelected: [CAL, team],
+    })
+    sync.syncGoogleCalendar.mockRejectedValueOnce(
+      Object.assign(new Error(`params: ${CAL}`), { name: 'GaxiosError' }),
+    )
+
+    expect(await refreshGoogleImportCalendars()).toEqual({ data: { calendars: 3 } })
+    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+    expect(afterTasks).toHaveLength(1)
+
+    await afterTasks[0]!()
+    // The first one throwing does not stop the second.
+    expect(sync.syncGoogleCalendar.mock.calls).toEqual([
+      ['u1', CAL, expect.any(Date)],
+      ['u1', team, expect.any(Date)],
+    ])
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'GaxiosError' },
+      'Google import first sync threw',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+
+  it('refuses a signed-out caller and one over the rate limit', async () => {
+    mockAuth.mockResolvedValueOnce(null)
+    expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'unauthorized' })
+    mockLimit.mockResolvedValueOnce({ success: false })
+    expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'rate_limited' })
+    expect(manage.refreshImportCalendars).not.toHaveBeenCalled()
+  })
+
+  it('answers not_connected when the grant lacks the import scopes', async () => {
+    manage.refreshImportCalendars.mockRejectedValueOnce(new CalendarNotConnectedError())
+    expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'not_connected' })
+  })
+
+  it('answers failed on any other error, logging only the error name', async () => {
+    manage.refreshImportCalendars.mockRejectedValueOnce(
+      Object.assign(new Error(`params: ${CAL}`), { name: 'GaxiosError' }),
+    )
+    expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'failed' })
+    expect(afterTasks).toEqual([])
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'GaxiosError' },
+      'Google import calendar refresh failed',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+})
+
+describe('setGoogleImportCalendarSelected', () => {
+  it.each([true, false])("sets selected = %s on the session user's calendar", async (selected) => {
+    expect(await setGoogleImportCalendarSelected({ calendarId: CAL, selected })).toEqual({
+      data: null,
+    })
+    expect(manage.setImportCalendarSelected).toHaveBeenCalledWith(
+      'u1',
+      CAL,
+      selected,
+      expect.any(Date),
+    )
+    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+  })
+
+  it.each([
+    ['no object', undefined],
+    ['a missing flag', { calendarId: CAL }],
+    ["Google's primary alias", { calendarId: 'primary', selected: true }],
+    ['an extra key such as a user id', { calendarId: CAL, selected: true, userId: 'u2' }],
+  ])('refuses %s', async (_label, input) => {
+    expect(await setGoogleImportCalendarSelected(input)).toMatchObject({ code: 'invalid' })
+    expect(manage.setImportCalendarSelected).not.toHaveBeenCalled()
+  })
+
+  it('refuses a signed-out caller', async () => {
+    mockAuth.mockResolvedValueOnce(null)
+    expect(
+      await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true }),
+    ).toMatchObject({ code: 'unauthorized' })
+  })
+
+  it.each([true, false])(
+    'answers failed when the write throws (selected = %s), syncing nothing',
+    async (selected) => {
+      manage.setImportCalendarSelected.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
+      expect(await setGoogleImportCalendarSelected({ calendarId: CAL, selected })).toMatchObject({
+        code: 'failed',
+      })
+      expect(logger.error).toHaveBeenCalledWith(
+        { userId: 'u1', errorName: 'TypeError' },
+        'Google import calendar select failed',
+      )
+      expect(afterTasks).toEqual([])
+    },
+  )
+
+  it("starts the selected calendar's first sync after the response, not an hour later", async () => {
+    await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
+    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+    expect(afterTasks).toHaveLength(1)
+
+    await afterTasks[0]!()
+    expect(sync.syncGoogleCalendar).toHaveBeenCalledExactlyOnceWith('u1', CAL, expect.any(Date))
+  })
+
+  it('schedules no sync for a deselect', async () => {
+    await setGoogleImportCalendarSelected({ calendarId: CAL, selected: false })
+    expect(afterTasks).toEqual([])
+    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  it('logs a thrown first sync by its error name only, never the calendar id', async () => {
+    sync.syncGoogleCalendar.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
+    await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
+
+    await expect(afterTasks[0]!()).resolves.toBeUndefined()
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'TypeError' },
+      'Google import first sync threw',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+})

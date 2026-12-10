@@ -14,6 +14,7 @@ import { getMyTemplates } from '@/server/queries/event-templates'
 import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
+import { syncAfterRead } from '@/server/google-import/on-read'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
 import { getDayNote } from '@/server/queries/day-ratings'
@@ -72,6 +73,10 @@ export default async function CalendarPage({
       </ViewTransition>
     )
   }
+
+  // cybond-specs#44: the stored rows are served now; a Google import over an
+  // hour old syncs after the response (`after()`), never awaited here.
+  syncAfterRead(userId)
 
   const params = await searchParams
   // Only an explicit ?view= and ?date= (or a legacy ?week=, which older links

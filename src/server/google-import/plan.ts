@@ -1,0 +1,859 @@
+// Google Calendar import (cybond-specs#44): the sync's pure half. Given the
+// listed Google items and the calendar's stored links and Cybond rows, it
+// decides every write and returns them as data; `sync.ts` reads the state,
+// sends the writes as one `db.batch` and owns the lease. No database access
+// here, so every rule below is unit-tested on plain values. Server-only like
+// its caller (it is reached only from sync.ts). State machine:
+// docs/agents/google-import.md.
+import type { eventSeries, events } from '@/db/schema'
+import {
+  FIRST_SYNC_PAST_DAYS,
+  hasCybondEventRow,
+  type GoogleImportSummary,
+  type GoogleLinkKind,
+  type GoogleLinkState,
+} from '@/lib/google-import'
+import {
+  mapGoogleRecurrence,
+  type GoogleEventDateTime,
+  type MappedGoogleSeries,
+} from '@/lib/google-rrule'
+import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import {
+  HORIZON_WEEKS,
+  ruleEditWindow,
+  wallClockToUtc,
+  type GenerationWindow,
+} from '@/lib/series-generation'
+import type { GenerationOptions, GenerationPlan } from '@/server/generation'
+import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+
+type SeriesRow = (typeof eventSeries)['$inferSelect']
+type SeriesInsert = (typeof eventSeries)['$inferInsert']
+type EventInsert = (typeof events)['$inferInsert']
+
+const MS_PER_MINUTE = 60_000
+const MS_PER_DAY = 86_400_000
+const MS_PER_WEEK = 7 * MS_PER_DAY
+/** A fallback master is re-expanded only once its expansion is this close to the horizon. */
+export const FALLBACK_SLIDE_MS = MS_PER_DAY
+/** The title an untitled Google event gets. */
+export const UNTITLED = '(No title)'
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/** A stored `google_event_links` row, as the sync reads it. */
+export interface LinkRow {
+  readonly googleEventId: string
+  /** Typed loosely: a kind this code does not know is never written. */
+  readonly kind: string
+  readonly state: GoogleLinkState
+  readonly eventId: string | null
+  readonly seriesId: string | null
+  readonly recurringEventId: string | null
+  readonly originalStartAt: Date | null
+  readonly etag: string
+  readonly exdates: unknown
+  readonly expandedThrough: Date | null
+}
+
+/** A Cybond event the sync may touch: a link's target or a linked series' occurrence. */
+export interface TargetEvent {
+  readonly id: string
+  readonly seriesId: string | null
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+  readonly status: 'pending' | 'completed'
+  readonly fixed: boolean
+}
+
+/** One fallback master's expansion, fetched by the caller. */
+export interface FallbackExpansion {
+  readonly masterId: string
+  readonly from: Date
+  readonly through: Date
+  /** The master changed: an instance link missing from `instances` inside the window goes. */
+  readonly full: boolean
+}
+
+export interface FetchedExpansion extends FallbackExpansion {
+  readonly instances: readonly GoogleEvent[]
+}
+
+export interface SyncState {
+  readonly userId: string
+  readonly calendarId: string
+  readonly now: Date
+  /** The calendar's zone, for all-day dates and masters without a TZID. */
+  readonly timeZone: string
+  /** No `first_synced_at` yet: the title-and-start match runs. */
+  readonly firstSync: boolean
+  /**
+   * `items` is a full list (no token, or the one 410 resync), not a list of
+   * changes: a live link missing from it was deleted on Google's side.
+   */
+  readonly fullList: boolean
+  readonly items: readonly GoogleEvent[]
+  /** Every link of this calendar, by Google id. */
+  readonly links: ReadonlyMap<string, LinkRow>
+  /** Link targets and the pending occurrences of linked series, by id. */
+  readonly events: ReadonlyMap<string, TargetEvent>
+  /** The series linked masters point at, by id. */
+  readonly series: ReadonlyMap<string, SeriesRow>
+  /** Unlinked Cybond events by `matchKey` (first sync only). */
+  readonly matches: ReadonlyMap<string, string>
+  readonly expansions: readonly FetchedExpansion[]
+  readonly newId: () => string
+}
+
+/** A link as the sync writes it (an upsert on the unique key). */
+export interface LinkWrite {
+  readonly googleEventId: string
+  readonly kind: GoogleLinkKind
+  readonly state: GoogleLinkState
+  readonly eventId: string | null
+  readonly seriesId: string | null
+  readonly recurringEventId: string | null
+  readonly originalStartAt: Date | null
+  readonly etag: string
+  readonly exdates: readonly string[]
+  readonly expandedThrough: Date | null
+}
+
+export type EventFields = Pick<
+  EventInsert,
+  'title' | 'description' | 'location' | 'startAt' | 'endAt' | 'allDay'
+>
+
+/**
+ * One series whose occurrences sync.ts plans with `planSeriesGeneration`
+ * (src/server/generation.ts) before its batch: a new series, or a changed rule.
+ */
+export interface SeriesGeneration {
+  /** The series as this run stores it, its mark reset so the whole window is planned. */
+  readonly series: SeriesRow
+  readonly window: GenerationWindow
+  /** Slots Google does not hold: EXDATEs, cancelled and moved instances (epoch ms). */
+  readonly skipStartAtMs: ReadonlySet<number>
+  /** A changed rule: the series' upcoming loose occurrences are replaced by the batch. */
+  readonly rebuild: boolean
+}
+
+export interface SyncPlan {
+  readonly seriesInserts: SeriesRow[]
+  readonly seriesUpdates: { readonly id: string; readonly fields: Partial<SeriesInsert> }[]
+  /** Series whose upcoming, pending, unfixed, unlinked occurrences are deleted. */
+  readonly seriesClears: string[]
+  readonly eventDeletes: string[]
+  readonly eventInserts: EventInsert[]
+  readonly eventUpdates: { readonly id: string; readonly fields: EventFields }[]
+  readonly links: LinkWrite[]
+  readonly generations: SeriesGeneration[]
+  readonly summary: GoogleImportSummary
+  /** Links whose stored kind this code does not know: left alone. */
+  readonly unknownKinds: number
+}
+
+/** The first-sync match key: an exact title and start instant. */
+export function matchKey(title: string, startAt: Date): string {
+  return `${title}\u0000${startAt.toISOString()}`
+}
+
+/**
+ * The generation options of one planned series. Every import skips a day the
+ * person fixed and the slots Google does not hold; a rebuild plans as the
+ * batch's series clear will leave the rows (only fixed ones are kept: a linked
+ * override's own slot is already a skip slot) and skips a day already started,
+ * as a rule edit does (src/server/core/series.ts).
+ */
+export function generationOptions(generation: SeriesGeneration, now: Date): GenerationOptions {
+  const base = { skipFixedDays: true, skipStartAtMs: generation.skipStartAtMs }
+  if (!generation.rebuild) return base
+  return { ...base, skipStartedDay: true, replacing: { after: now, keepFixed: true } }
+}
+
+/** The plan with each series' generated rows appended and its mark stored. */
+export function withGenerations(
+  plan: SyncPlan,
+  results: ReadonlyMap<string, GenerationPlan>,
+): SyncPlan {
+  const mark = (id: string): { generatedThrough?: Date } => {
+    const result = results.get(id)
+    return result ? { generatedThrough: result.generatedThrough } : {}
+  }
+  return {
+    ...plan,
+    seriesInserts: plan.seriesInserts.map((row) => ({ ...row, ...mark(row.id) })),
+    seriesUpdates: plan.seriesUpdates.map((u) => ({
+      ...u,
+      fields: { ...u.fields, ...mark(u.id) },
+    })),
+    eventInserts: [...plan.eventInserts, ...[...results.values()].flatMap((r) => r.rows)],
+  }
+}
+
+/** Midnight of an ISO date (YYYY-MM-DD) in `timeZone`, or null when malformed. */
+function dateMidnight(date: string, timeZone: string): Date | null {
+  const m = ISO_DATE.exec(date)
+  if (!m) return null
+  return wallClockToUtc(timeZone, Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0)
+}
+
+/** A Google date or dateTime as an instant (an all-day date: midnight in `timeZone`). */
+export function instantOf(
+  value: GoogleEventDateTime | null | undefined,
+  timeZone: string,
+): Date | null {
+  if (value?.dateTime) {
+    const at = new Date(value.dateTime)
+    return Number.isNaN(at.getTime()) ? null : at
+  }
+  return value?.date ? dateMidnight(value.date, timeZone) : null
+}
+
+function clip(value: string | null | undefined, max: number): string | null {
+  return value ? value.slice(0, max) : null
+}
+
+/**
+ * A Google event's Cybond fields, or null without a readable start. An all-day
+ * event spans its first day's 00:00 to its last day's 23:59 in the calendar's
+ * zone (Google's end date is exclusive), as Cybond stores all-day events.
+ */
+export function eventFields(item: GoogleEvent, timeZone: string): EventFields | null {
+  const startAt = instantOf(item.start, timeZone)
+  if (startAt === null) return null
+  const allDay = !item.start?.dateTime
+  const end = instantOf(item.end, timeZone)
+  const endAt =
+    end === null || end.getTime() < startAt.getTime()
+      ? startAt
+      : allDay
+        ? new Date(Math.max(startAt.getTime(), end.getTime() - MS_PER_MINUTE))
+        : end
+  return {
+    title: clip(item.summary?.trim(), MAX_TITLE_LENGTH) ?? UNTITLED,
+    description: clip(item.description, MAX_DESCRIPTION_LENGTH),
+    location: clip(item.location, MAX_LOCATION_LENGTH),
+    startAt,
+    endAt,
+    allDay,
+  }
+}
+
+/** A listed item with its id and etag read once. */
+type Item = GoogleEvent & { readonly id: string; readonly etag: string }
+
+/** The items the sync acts on: an id-less item and Cybond's own inserts are left out. */
+function normalise(items: readonly GoogleEvent[]): Item[] {
+  const out: Item[] = []
+  for (const item of items) {
+    if (!item.id || hasCybondEventRow(item)) continue
+    out.push({ ...item, id: item.id, etag: item.etag ?? '' })
+  }
+  return out
+}
+
+function isMaster(item: GoogleEvent): boolean {
+  return (item.recurrence?.length ?? 0) > 0
+}
+
+/** The window a fallback master's instances are expanded into. */
+export function expansionWindow(now: Date): { readonly from: Date; readonly through: Date } {
+  return {
+    from: new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY),
+    through: new Date(now.getTime() + HORIZON_WEEKS * MS_PER_WEEK),
+  }
+}
+
+/** A link with a live target, or a fallback master; anything else is never written. */
+function isLive(link: LinkRow): boolean {
+  return (
+    link.state === 'active' &&
+    (link.kind === 'fallback' || link.eventId !== null || link.seriesId !== null)
+  )
+}
+
+function isKnownKind(kind: string): kind is GoogleLinkKind {
+  return ['event', 'series', 'override', 'instance', 'cancelled', 'fallback'].includes(kind)
+}
+
+/**
+ * The fallback masters whose instances the caller must fetch before planning:
+ * a new or changed master Cybond cannot repeat (the whole window), and an
+ * unchanged one whose expansion falls behind the horizon (only the new days).
+ * On a full list an unlisted master is not unchanged but gone, so it never slides.
+ */
+export function fallbackExpansions(
+  items: readonly GoogleEvent[],
+  links: ReadonlyMap<string, LinkRow>,
+  timeZone: string,
+  now: Date,
+  fullList = false,
+): FallbackExpansion[] {
+  const { from, through } = expansionWindow(now)
+  const out: FallbackExpansion[] = []
+  const listed = new Set<string>()
+  for (const item of normalise(items)) {
+    if (item.status === 'cancelled' || !isMaster(item)) continue
+    listed.add(item.id)
+    if (mapGoogleRecurrence(item, timeZone).kind !== 'unsupported') continue
+    const link = links.get(item.id)
+    if (link && (!isLive(link) || link.etag === item.etag)) continue
+    out.push({ masterId: item.id, from, through, full: true })
+  }
+  if (fullList) return out
+  for (const link of links.values()) {
+    if (link.kind !== 'fallback' || !isLive(link) || listed.has(link.googleEventId)) continue
+    const done = link.expandedThrough ?? from
+    if (through.getTime() - done.getTime() < FALLBACK_SLIDE_MS) continue
+    out.push({ masterId: link.googleEventId, from: done, through, full: false })
+  }
+  return out
+}
+
+/**
+ * Whether the sync may change this event: upcoming (strictly after `now`, so
+ * one starting at `now` has begun), pending and unfixed. The rule for both a
+ * delete and an update; any other target stays as it is and its link detaches.
+ */
+function changeable(event: TargetEvent, now: Date): boolean {
+  return (
+    event.status === 'pending' &&
+    !event.fixed &&
+    event.startAt !== null &&
+    event.startAt.getTime() > now.getTime()
+  )
+}
+
+interface Counts {
+  created: number
+  updated: number
+  removed: number
+  fallbackEvents: number
+  fallbackMasters: number
+}
+
+/** Plans one sync run. Pure: every write is returned, none is made. */
+export function planSync(state: SyncState): SyncPlan {
+  const { now, timeZone } = state
+  const items = normalise(state.items)
+  const plan: SyncPlan = {
+    seriesInserts: [],
+    seriesUpdates: [],
+    seriesClears: [],
+    eventDeletes: [],
+    eventInserts: [],
+    eventUpdates: [],
+    links: [],
+    generations: [],
+    summary: { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
+    unknownKinds: 0,
+  }
+  const counts: Counts = { ...plan.summary }
+  let unknownKinds = 0
+  const written = new Map<string, LinkWrite>()
+
+  const write = (link: LinkWrite): void => {
+    written.set(link.googleEventId, link)
+  }
+  /** The link as it stands after this run's writes so far. */
+  const current = (id: string): LinkRow | LinkWrite | undefined =>
+    written.get(id) ?? state.links.get(id)
+  const linkWrite = (
+    from: LinkRow | LinkWrite,
+    changes: Partial<LinkWrite>,
+    etag: string = from.etag,
+  ): LinkWrite => ({
+    googleEventId: from.googleEventId,
+    kind: from.kind as GoogleLinkKind,
+    state: from.state,
+    eventId: from.eventId,
+    seriesId: from.seriesId,
+    recurringEventId: from.recurringEventId,
+    originalStartAt: from.originalStartAt,
+    etag,
+    exdates:
+      from.kind === 'series' && Array.isArray(from.exdates) ? (from.exdates as string[]) : [],
+    expandedThrough: from.expandedThrough,
+    ...changes,
+  })
+  const fresh = (
+    googleEventId: string,
+    kind: GoogleLinkKind,
+    etag: string,
+    changes: Partial<LinkWrite> = {},
+  ): LinkWrite => ({
+    googleEventId,
+    kind,
+    state: 'active',
+    eventId: null,
+    seriesId: null,
+    recurringEventId: null,
+    originalStartAt: null,
+    etag,
+    exdates: [],
+    expandedThrough: null,
+    ...changes,
+  })
+
+  /** Deletes an event target when it is upcoming, pending and unfixed. */
+  const removeEvent = (eventId: string | null): boolean => {
+    const event = eventId === null ? undefined : state.events.get(eventId)
+    if (!event || plan.eventDeletes.includes(event.id)) return true
+    if (!changeable(event, now)) return false
+    plan.eventDeletes.push(event.id)
+    counts.removed++
+    return true
+  }
+
+  /**
+   * Ends a series: its upcoming occurrences go, its past ones stay. A series
+   * that already ended (`until` at or before `now`) is left as it is, so an
+   * ended series never moves forward. False for a fixed one.
+   */
+  const endSeries = (seriesId: string | null): boolean => {
+    const series = seriesId === null ? undefined : state.series.get(seriesId)
+    if (!series) return true
+    if (series.fixed) return false
+    if (series.until !== null && series.until.getTime() <= now.getTime()) return true
+    clearSeries(series.id)
+    plan.seriesUpdates.push({ id: series.id, fields: { until: now, updatedAt: now } })
+    counts.removed++
+    return true
+  }
+
+  const clearSeries = (seriesId: string): void => {
+    plan.seriesClears.push(seriesId)
+  }
+
+  /**
+   * Retires a gone master's live child links of `kinds` (bar the ones `keep`
+   * holds): each one's event is deleted when it can be and `drop` allows, and
+   * the link suppressed (a suppressed link holds no target, so a cancelled
+   * slot drops its series id); otherwise the row stays and the link is detached.
+   */
+  const retireChildren = (
+    masterId: string,
+    kinds: readonly GoogleLinkKind[],
+    drop = true,
+    keep: (link: LinkRow) => boolean = () => false,
+  ): void => {
+    for (const link of state.links.values()) {
+      if (link.recurringEventId !== masterId || !isLive(link)) continue
+      if (!kinds.includes(link.kind as GoogleLinkKind) || keep(link)) continue
+      write(
+        drop && removeEvent(link.eventId)
+          ? linkWrite(link, { state: 'suppressed', eventId: null, seriesId: null })
+          : linkWrite(link, { state: 'detached' }),
+      )
+    }
+  }
+
+  /**
+   * Retires a live link's target before the link changes kind or Google
+   * deletes it. False when the target must stay (fixed, past or completed).
+   * A fallback master retires only its `instance` links here: on a kind change
+   * (series → fallback included) its `override` and `cancelled` links stay
+   * active on purpose, for fallback expansion to reuse; `applyDelete` retires
+   * them when Google later deletes the master.
+   */
+  const retire = (link: LinkRow): boolean => {
+    switch (link.kind) {
+      case 'series':
+        return endSeries(link.seriesId)
+      case 'fallback':
+        retireChildren(link.googleEventId, ['instance'])
+        return true
+      case 'cancelled':
+        return true
+      default:
+        return removeEvent(link.eventId)
+    }
+  }
+
+  const createEvent = (
+    item: Item,
+    fields: EventFields,
+    kind: 'event' | 'override' | 'instance',
+    extra: Partial<LinkWrite> = {},
+    seriesId: string | null = null,
+  ): void => {
+    const id = state.newId()
+    plan.eventInserts.push({
+      id,
+      userId: state.userId,
+      seriesId,
+      ...fields,
+      status: 'pending',
+      fixed: false,
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      tracked: false,
+      weeklyTarget: null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    counts.created++
+    if (kind === 'instance') counts.fallbackEvents++
+    write(fresh(item.id, kind, item.etag, { ...extra, eventId: id }))
+  }
+
+  /**
+   * Rewrites a live event link's target, or detaches the link when the target
+   * must stay (fixed, past or completed: `changeable`).
+   */
+  const updateEvent = (link: LinkRow, item: Item, fields: EventFields): void => {
+    const event = state.events.get(link.eventId!)
+    if (!event || !changeable(event, now)) {
+      write(linkWrite(link, { state: event ? 'detached' : 'suppressed' }, item.etag))
+      return
+    }
+    plan.eventUpdates.push({ id: event.id, fields: { ...fields } })
+    counts.updated++
+    write(linkWrite(link, {}, item.etag))
+  }
+
+  /** Slots of a series master that Google does not hold: EXDATEs, cancelled and moved instances. */
+  const skipSlots = (masterId: string, mapped: MappedGoogleSeries): Set<number> => {
+    const slots = new Set(mapped.exdates.map((d) => d.getTime()))
+    for (const link of state.links.values()) {
+      // Only kept and skipped slots: an old fallback master's `instance` slots are
+      // free once it becomes a series (the same kinds as skip-slots.ts reads).
+      const slotKind = link.kind === 'override' || link.kind === 'cancelled'
+      if (slotKind && link.recurringEventId === masterId && link.originalStartAt) {
+        slots.add(link.originalStartAt.getTime())
+      }
+    }
+    for (const item of items) {
+      const original = instantOf(item.originalStartTime, timeZone)
+      if (item.recurringEventId === masterId && original) slots.add(original.getTime())
+    }
+    return slots
+  }
+
+  const seriesFields = (item: Item, mapped: MappedGoogleSeries): Partial<SeriesInsert> => {
+    const rule = mapped.rule
+    return {
+      title: clip(item.summary?.trim(), MAX_TITLE_LENGTH) ?? UNTITLED,
+      description: clip(item.description, MAX_DESCRIPTION_LENGTH),
+      location: clip(item.location, MAX_LOCATION_LENGTH),
+      freq: rule.freq,
+      weekdays: rule.freq === 'weekly' ? [...rule.weekdays] : null,
+      dayOfMonth: 'dayOfMonth' in rule ? rule.dayOfMonth : null,
+      nthOrdinal: 'nthOrdinal' in rule ? rule.nthOrdinal : null,
+      nthWeekday: 'nthWeekday' in rule ? rule.nthWeekday : null,
+      month: rule.freq === 'yearly' ? rule.month : null,
+      startMinutes: mapped.startMinutes,
+      durationMin: mapped.durationMin,
+      timeZone: mapped.timeZone,
+      until: mapped.until,
+      startsAt: mapped.startsAt,
+    }
+  }
+
+  /** Asks sync.ts for a series' occurrences over the rule-edit window, skipping Google's missing slots. */
+  const generate = (
+    series: SeriesRow,
+    masterId: string,
+    mapped: MappedGoogleSeries,
+    rebuild: boolean,
+  ): void => {
+    plan.generations.push({
+      series: { ...series, generatedThrough: null },
+      window: ruleEditWindow(now, series),
+      skipStartAtMs: skipSlots(masterId, mapped),
+      rebuild,
+    })
+  }
+
+  const createSeries = (item: Item, mapped: MappedGoogleSeries): void => {
+    const id = state.newId()
+    const row = {
+      id,
+      userId: state.userId,
+      color: null,
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      tracked: false,
+      weeklyTarget: null,
+      details: [],
+      fixed: false,
+      remindMinutesBefore: null,
+      generatedThrough: null,
+      createdAt: now,
+      updatedAt: now,
+      ...seriesFields(item, mapped),
+    } as SeriesRow
+    generate(row, item.id, mapped, false)
+    plan.seriesInserts.push(row)
+    counts.created++
+    write(
+      fresh(item.id, 'series', item.etag, {
+        seriesId: id,
+        exdates: mapped.exdates.map((d) => d.toISOString()),
+      }),
+    )
+  }
+
+  const updateSeries = (link: LinkRow, item: Item, mapped: MappedGoogleSeries): void => {
+    const current = state.series.get(link.seriesId!)
+    if (!current || current.fixed) {
+      write(linkWrite(link, { state: current ? 'detached' : 'suppressed' }, item.etag))
+      return
+    }
+    const updated = { ...current, ...seriesFields(item, mapped), updatedAt: now } as SeriesRow
+    clearSeries(current.id)
+    generate(updated, item.id, mapped, true)
+    plan.seriesUpdates.push({
+      id: current.id,
+      fields: { ...seriesFields(item, mapped), updatedAt: now },
+    })
+    counts.updated++
+    write(linkWrite(link, { exdates: mapped.exdates.map((d) => d.toISOString()) }, item.etag))
+  }
+
+  /**
+   * A master (recurrence) that is new or changed. A kind change retires the old
+   * target through `retire`, so a series that becomes a fallback keeps its
+   * `override` and `cancelled` links active until the master is deleted.
+   */
+  const applyMaster = (item: Item, link: LinkRow | undefined): void => {
+    const mapping = mapGoogleRecurrence(item, timeZone)
+    if (link && mapping.kind === 'series' && link.kind === 'series') {
+      updateSeries(link, item, mapping.series)
+      return
+    }
+    if (link && mapping.kind === 'unsupported' && link.kind === 'fallback') {
+      applyFallback(item, link)
+      return
+    }
+    if (link && !retire(link)) {
+      write(linkWrite(link, { state: 'detached' }, item.etag))
+      return
+    }
+    if (mapping.kind === 'series') createSeries(item, mapping.series)
+    else applyFallback(item, undefined)
+  }
+
+  const applyFallback = (item: Item, link: LinkRow | undefined): void => {
+    const expansion = state.expansions.find((e) => e.masterId === item.id)
+    write(
+      fresh(item.id, 'fallback', item.etag, {
+        expandedThrough: expansion?.through ?? link?.expandedThrough ?? null,
+      }),
+    )
+    counts.fallbackMasters++
+  }
+
+  /** A one-off (no recurrence, not an instance) that is new or changed. */
+  const applyOneOff = (item: Item, link: LinkRow | undefined): void => {
+    const fields = eventFields(item, timeZone)
+    if (fields === null) return
+    if (link && link.kind === 'event') {
+      updateEvent(link, item, fields)
+      return
+    }
+    if (link && !retire(link)) {
+      write(linkWrite(link, { state: 'detached' }, item.etag))
+      return
+    }
+    const matched =
+      state.firstSync && !link && state.matches.get(matchKey(fields.title, fields.startAt!))
+    if (matched) {
+      write(fresh(item.id, 'event', item.etag, { state: 'suppressed' }))
+      return
+    }
+    createEvent(item, fields, 'event')
+  }
+
+  /**
+   * Google deleted a one-off or a master (`etag`: the deleted item's, or the
+   * link's own). A deleted series or fallback master takes its overrides and
+   * cancelled slots with it (a fallback one its instances too, through
+   * `retire`), here rather than by each child, so the order Google lists them in
+   * never matters; a fixed series stays whole, so its children's rows stay too.
+   */
+  const applyDelete = (link: LinkRow, etag: string): void => {
+    const removed = retire(link)
+    if (link.kind === 'series' || link.kind === 'fallback')
+      retireChildren(link.googleEventId, ['override', 'cancelled'], removed)
+    if (link.kind === 'series' || !removed) {
+      write(linkWrite(link, { state: 'detached' }, etag))
+      return
+    }
+    write(linkWrite(link, { state: 'suppressed', eventId: null }, etag))
+  }
+
+  /**
+   * Whether a full list from `from` on would have held this link's item, so
+   * its absence means Google deleted it. Google's list (`timeMin = from`,
+   * masters unexpanded) holds a one-off starting in the window and any master
+   * with an instance after `from`, however old its start: so a series with no
+   * end or one ending at or after `from`, and a fallback master with a live
+   * `instance` link at or after `from` (a fallback link stores no end, so its
+   * instance links stand in for one). Children retire with their master.
+   */
+  const inListedWindow = (link: LinkRow, from: Date): boolean => {
+    const at = (date: Date | null | undefined): boolean =>
+      date !== null && date !== undefined && date.getTime() >= from.getTime()
+    switch (link.kind) {
+      case 'event':
+        return at(state.events.get(link.eventId!)?.startAt)
+      case 'series': {
+        const series = state.series.get(link.seriesId!)
+        return series !== undefined && (series.until === null || at(series.until))
+      }
+      case 'fallback':
+        return [...state.links.values()].some(
+          (child) =>
+            child.kind === 'instance' &&
+            child.state === 'active' &&
+            child.recurringEventId === link.googleEventId &&
+            at(child.originalStartAt),
+        )
+      default:
+        return false
+    }
+  }
+
+  /** An instance of a master (an override, a cancellation, or a fallback instance). */
+  const applyChild = (item: Item, masterId: string, link: LinkRow | undefined): void => {
+    const master = current(masterId)
+    if (!master || master.state !== 'active') return
+    const original = instantOf(item.originalStartTime, timeZone)
+    const cancelled = item.status === 'cancelled'
+    if (master.kind === 'fallback') {
+      applyInstance(item, masterId, link, original)
+      return
+    }
+    if (master.kind !== 'series' || master.seriesId === null) return
+    const seriesId = master.seriesId
+    if (link && !cancelled && link.kind === 'override') {
+      const fields = eventFields(item, timeZone)
+      if (fields) updateEvent(link, item, fields)
+      return
+    }
+    if (link && !retire(link)) {
+      write(linkWrite(link, { state: 'detached' }, item.etag))
+      return
+    }
+    const atSlot = [...state.events.values()].find(
+      (e) =>
+        e.seriesId === seriesId && original !== null && e.startAt?.getTime() === original.getTime(),
+    )
+    const slotFree = !atSlot || removeEvent(atSlot.id)
+    const base = { recurringEventId: masterId, originalStartAt: original }
+    if (cancelled) {
+      write(fresh(item.id, 'cancelled', item.etag, { ...base, seriesId }))
+      return
+    }
+    const fields = eventFields(item, timeZone)
+    if (!slotFree || fields === null) {
+      write(fresh(item.id, 'override', item.etag, { ...base, state: 'suppressed' }))
+      return
+    }
+    createEvent(item, fields, 'override', base, seriesId)
+  }
+
+  /** One instance of a fallback master: a plain event of its own. */
+  const applyInstance = (
+    item: Item,
+    masterId: string,
+    link: LinkRow | undefined,
+    original: Date | null,
+  ): void => {
+    if (item.status === 'cancelled') {
+      if (link) applyDelete(link, item.etag)
+      return
+    }
+    const fields = eventFields(item, timeZone)
+    if (fields === null) return
+    if (link) {
+      updateEvent(link, item, fields)
+      return
+    }
+    createEvent(item, fields, 'instance', {
+      recurringEventId: masterId,
+      originalStartAt: original,
+    })
+  }
+
+  /** Routes one listed item: skip, suppress, or apply by its shape. */
+  const applyItem = (item: Item): void => {
+    const link = state.links.get(item.id)
+    if (link && !isKnownKind(link.kind)) {
+      unknownKinds++
+      return
+    }
+    if (link && !isLive(link)) {
+      // A target-less link the sync has not marked yet (the person deleted the
+      // Cybond row) is marked suppressed; a suppressed or detached one is never written.
+      if (link.state === 'active') write(linkWrite(link, { state: 'suppressed' }))
+      return
+    }
+    if (link && link.etag === item.etag) return
+    if (item.recurringEventId) {
+      applyChild(item, item.recurringEventId, link)
+    } else if (item.status === 'cancelled') {
+      if (link) applyDelete(link, item.etag)
+    } else if (isMaster(item)) {
+      applyMaster(item, link)
+    } else {
+      applyOneOff(item, link)
+    }
+  }
+
+  // Masters first, so their children find the link this run writes.
+  const masters = items.filter((i) => !i.recurringEventId)
+  const children = items.filter((i) => i.recurringEventId)
+  for (const item of masters) applyItem(item)
+  for (const item of children) applyItem(item)
+
+  for (const expansion of state.expansions) {
+    const master = current(expansion.masterId)
+    if (!master || master.kind !== 'fallback' || master.state !== 'active') continue
+    if (!written.has(expansion.masterId)) {
+      write(linkWrite(master, { expandedThrough: expansion.through }))
+    }
+    const seen = new Set<string>()
+    for (const instance of normalise(expansion.instances)) {
+      seen.add(instance.id)
+      if (written.has(instance.id)) continue
+      const link = state.links.get(instance.id)
+      if (link && (!isLive(link) || link.etag === instance.etag)) continue
+      applyInstance(
+        instance,
+        expansion.masterId,
+        link,
+        instantOf(instance.originalStartTime, timeZone),
+      )
+    }
+    if (!expansion.full) continue
+    retireChildren(expansion.masterId, ['instance'], true, (link) => {
+      const at = link.originalStartAt?.getTime() ?? Number.NaN
+      return (
+        seen.has(link.googleEventId) ||
+        written.has(link.googleEventId) ||
+        !(at >= expansion.from.getTime() && at < expansion.through.getTime())
+      )
+    })
+  }
+
+  // A full list (the first, or the one 410 resync) holds every live item in its
+  // window: a live link missing from it was deleted on Google's side while the
+  // token was expired, and retires exactly as a cancelled item does.
+  if (state.fullList) {
+    const listed = new Set(items.map((item) => item.id))
+    const { from } = expansionWindow(now)
+    for (const link of state.links.values()) {
+      if (listed.has(link.googleEventId) || written.has(link.googleEventId)) continue
+      if (isLive(link) && inListedWindow(link, from)) applyDelete(link, link.etag)
+    }
+  }
+
+  plan.links.push(...written.values())
+  return { ...plan, summary: { ...counts }, unknownKinds }
+}

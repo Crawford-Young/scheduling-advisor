@@ -1,9 +1,12 @@
 import { fileURLToPath } from 'node:url'
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test'
 import {
+  DEV_TOKEN_ENC_KEY,
   E2E_DATABASE_URL,
   E2E_PG_URL,
   E2E_TIMEZONE,
+  FAKE_GOOGLE_API_ROOT,
+  FAKE_GOOGLE_PORT,
   FAKE_UPSTASH_PORT,
   FEEDBACK_SERVER_ENV,
   FAKE_UPSTASH_URL,
@@ -24,7 +27,8 @@ const WEB_SERVER_TIMEOUT_MS = 120000
 const HELPER_SERVER_TIMEOUT_MS = 30000
 
 // Signed-in mode (E2E_PG_URL set): the dev server talks to a local Neon shim
-// over a seeded Postgres and to a fake Upstash, instead of placeholders.
+// over a seeded Postgres, a fake Upstash and a fake Google Calendar API,
+// instead of placeholders.
 // See "Signed-in e2e" in AGENTS.md.
 const FETCH_REDIRECT = fileURLToPath(
   new URL('./tests/e2e/support/neon-fetch-redirect.mjs', import.meta.url),
@@ -33,6 +37,7 @@ const signedInServerEnv: Record<string, string> = SIGNED_IN_ENABLED
   ? {
       DATABASE_URL: E2E_DATABASE_URL,
       UPSTASH_REDIS_REST_URL: FAKE_UPSTASH_URL,
+      E2E_GOOGLE_API_ROOT: FAKE_GOOGLE_API_ROOT,
       E2E_NEON_ENDPOINT: NEON_E2E_ENDPOINT,
       E2E_NEON_SHIM_URL: NEON_SHIM_SQL_URL,
       NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import="${FETCH_REDIRECT}"`.trim(),
@@ -61,6 +66,13 @@ const helperServers: WebServerConfig[] = SIGNED_IN_ENABLED
         reuseExistingServer: false,
         timeout: HELPER_SERVER_TIMEOUT_MS,
         env: { E2E_FAKE_UPSTASH_PORT: String(FAKE_UPSTASH_PORT) },
+      },
+      {
+        command: 'node tests/e2e/support/fake-google.mjs',
+        url: FAKE_GOOGLE_API_ROOT,
+        reuseExistingServer: false,
+        timeout: HELPER_SERVER_TIMEOUT_MS,
+        env: { E2E_FAKE_GOOGLE_PORT: String(FAKE_GOOGLE_PORT) },
       },
     ]
   : []
@@ -107,8 +119,8 @@ export default defineConfig({
         VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY ?? 'playwright-vapid-private',
         VAPID_EMAIL: process.env.VAPID_EMAIL ?? 'playwright@example.com',
         ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? 'sk-ant-playwright-test-key',
-        // base64 of 32 zero bytes — valid key shape for the unauthenticated suite
-        TOKEN_ENC_KEY: process.env.TOKEN_ENC_KEY ?? 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        // base64 of 32 zero bytes unless set — valid key shape for the unauthenticated suite
+        TOKEN_ENC_KEY: DEV_TOKEN_ENC_KEY,
         ENCRYPTION_KEY:
           process.env.ENCRYPTION_KEY ??
           'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',

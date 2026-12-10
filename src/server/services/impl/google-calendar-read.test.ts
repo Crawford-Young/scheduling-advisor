@@ -1,0 +1,303 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import calendarListPage1 from '../../../../tests/fixtures/google/calendar-list.page-1.json'
+import calendarListPage2 from '../../../../tests/fixtures/google/calendar-list.page-2.json'
+import firstSyncPage1 from '../../../../tests/fixtures/google/events.first-sync.page-1.json'
+import firstSyncPage2 from '../../../../tests/fixtures/google/events.first-sync.page-2.json'
+import incremental from '../../../../tests/fixtures/google/events.incremental.json'
+import syncTokenExpired from '../../../../tests/fixtures/google/events.sync-token-expired.json'
+
+vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
+
+const mockEventsList = vi.hoisted(() => vi.fn())
+const mockCalendarListList = vi.hoisted(() => vi.fn())
+const mockEventsInstances = vi.hoisted(() => vi.fn())
+
+vi.mock('googleapis', () => {
+  function MockOAuth2() {}
+  MockOAuth2.prototype.setCredentials = function () {}
+  MockOAuth2.prototype.on = function () {}
+  return {
+    google: {
+      auth: { OAuth2: MockOAuth2 },
+      calendar: vi.fn().mockReturnValue({
+        events: { list: mockEventsList, instances: mockEventsInstances },
+        calendarList: { list: mockCalendarListList },
+      }),
+    },
+  }
+})
+
+const mockFindFirst = vi.hoisted(() => vi.fn())
+const mockUpdate = vi.hoisted(() => vi.fn())
+const mockSet = vi.hoisted(() => vi.fn())
+const mockWhere = vi.hoisted(() => vi.fn())
+vi.mock('@/db', () => ({
+  db: {
+    query: { accounts: { findFirst: mockFindFirst } },
+    update: mockUpdate,
+  },
+}))
+
+import {
+  EVENTS_PAGE_SIZE,
+  MAX_LIST_PAGES,
+  listGoogleCalendars,
+  listGoogleEvents,
+  listGoogleInstances,
+} from '@/server/services/impl/google-calendar-read'
+import { CalendarNotConnectedError } from '@/server/services/errors'
+import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import { encryptToken } from '@/lib/token-crypto'
+import { logger } from '@/lib/logger'
+
+const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
+const EVENTS_READ = 'https://www.googleapis.com/auth/calendar.events.readonly'
+const LIST_READ = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly'
+const IMPORT_SCOPE = `openid email profile ${OWNED} ${EVENTS_READ} ${LIST_READ}`
+const MS_PER_DAY = 86_400_000
+
+const userId = 'user-1'
+const calendarId = 'person@example.com'
+const now = new Date('2027-01-04T12:00:00Z')
+
+function gaxiosError(status: number, data: unknown): Error {
+  return Object.assign(new Error(`Request failed with status code ${status}`), {
+    status,
+    response: { status, data },
+  })
+}
+
+describe('google-calendar-read', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockFindFirst.mockResolvedValue({
+      access_token: encryptToken('at'),
+      refresh_token: encryptToken('rt'),
+      expires_at: 1_800_000_000,
+      scope: IMPORT_SCOPE,
+    })
+    mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) })
+  })
+
+  describe('scopes', () => {
+    it('refuses a connection holding only the insert scope', async () => {
+      mockFindFirst.mockResolvedValueOnce({
+        access_token: 'at',
+        refresh_token: 'rt',
+        scope: `openid email profile ${OWNED}`,
+      })
+      await expect(listGoogleCalendars(userId)).rejects.toBeInstanceOf(CalendarNotConnectedError)
+      expect(mockCalendarListList).not.toHaveBeenCalled()
+    })
+
+    it('refuses a connection missing the calendar-list scope', async () => {
+      mockFindFirst.mockResolvedValueOnce({
+        access_token: 'at',
+        refresh_token: 'rt',
+        scope: `openid ${OWNED} ${EVENTS_READ}`,
+      })
+      await expect(
+        listGoogleEvents(userId, { calendarId, syncToken: null, now }),
+      ).rejects.toBeInstanceOf(CalendarNotConnectedError)
+    })
+
+    it('a revoked grant clears the connection, like the insert path', async () => {
+      mockCalendarListList.mockRejectedValueOnce(
+        Object.assign(new Error('invalid_grant'), {
+          response: { data: { error: 'invalid_grant' } },
+        }),
+      )
+      await expect(listGoogleCalendars(userId)).rejects.toBeInstanceOf(CalendarNotConnectedError)
+      expect(mockSet).toHaveBeenCalledWith(
+        expect.objectContaining({
+          access_token: null,
+          refresh_token: null,
+          scope: 'openid email profile',
+        }),
+      )
+    })
+  })
+
+  describe('listGoogleCalendars', () => {
+    it('follows every page and returns all entries in order', async () => {
+      mockCalendarListList
+        .mockResolvedValueOnce({ data: calendarListPage1 })
+        .mockResolvedValueOnce({ data: calendarListPage2 })
+      const calendars = await listGoogleCalendars(userId)
+      expect(calendars.map((c) => c.id)).toEqual([
+        'person@example.com',
+        'family0123456789@group.calendar.google.com',
+        'en.usa#holiday@group.v.calendar.google.com',
+        'colleague@example.com',
+      ])
+      expect(mockCalendarListList).toHaveBeenCalledTimes(2)
+      expect(mockCalendarListList.mock.calls[0]![0]).toEqual({ pageToken: undefined })
+      expect(mockCalendarListList.mock.calls[1]![0]).toEqual({
+        pageToken: calendarListPage1.nextPageToken,
+      })
+    })
+
+    it('reads a page with no items as empty', async () => {
+      mockCalendarListList.mockResolvedValueOnce({ data: {} })
+      expect(await listGoogleCalendars(userId)).toEqual([])
+    })
+
+    it('stops at the page cap instead of looping forever', async () => {
+      mockCalendarListList.mockResolvedValue({ data: { items: [], nextPageToken: 'again' } })
+      await expect(listGoogleCalendars(userId)).rejects.toThrow('more than')
+      expect(mockCalendarListList).toHaveBeenCalledTimes(MAX_LIST_PAGES)
+    })
+  })
+
+  describe('listGoogleEvents', () => {
+    it('first sync: lists masters (singleEvents=false) from the first-sync window, every page', async () => {
+      mockEventsList
+        .mockResolvedValueOnce({ data: firstSyncPage1 })
+        .mockResolvedValueOnce({ data: firstSyncPage2 })
+      const result = await listGoogleEvents(userId, { calendarId, syncToken: null, now })
+      expect(result).toEqual({
+        kind: 'events',
+        events: [...firstSyncPage1.items, ...firstSyncPage2.items],
+        nextSyncToken: firstSyncPage2.nextSyncToken,
+      })
+      const timeMin = new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY).toISOString()
+      expect(mockEventsList.mock.calls[0]![0]).toEqual({
+        calendarId,
+        singleEvents: false,
+        maxResults: EVENTS_PAGE_SIZE,
+        timeMin,
+        pageToken: undefined,
+      })
+      expect(mockEventsList.mock.calls[1]![0]).toEqual({
+        calendarId,
+        singleEvents: false,
+        maxResults: EVENTS_PAGE_SIZE,
+        timeMin,
+        pageToken: firstSyncPage1.nextPageToken,
+      })
+    })
+
+    it('incremental: sends the sync token and no window (Google refuses both together)', async () => {
+      mockEventsList.mockResolvedValueOnce({ data: incremental })
+      const result = await listGoogleEvents(userId, { calendarId, syncToken: 'tok-1', now })
+      expect(result).toEqual({
+        kind: 'events',
+        events: incremental.items,
+        nextSyncToken: incremental.nextSyncToken,
+      })
+      expect(mockEventsList.mock.calls[0]![0]).toEqual({
+        calendarId,
+        singleEvents: false,
+        maxResults: EVENTS_PAGE_SIZE,
+        syncToken: 'tok-1',
+        pageToken: undefined,
+      })
+    })
+
+    it('a 410 Gone is a typed SyncTokenExpired result, not a throw', async () => {
+      mockEventsList.mockRejectedValueOnce(gaxiosError(410, syncTokenExpired))
+      const result = await listGoogleEvents(userId, { calendarId, syncToken: 'old', now })
+      expect(result).toEqual({ kind: 'syncTokenExpired' })
+      expect(vi.mocked(logger.info)).toHaveBeenCalledWith(
+        { userId },
+        'Google sync token expired; a full sync is needed',
+      )
+    })
+
+    it('reads a 410 from the error code when the response is absent', async () => {
+      mockEventsList.mockRejectedValueOnce(Object.assign(new Error('Gone'), { code: 410 }))
+      expect(await listGoogleEvents(userId, { calendarId, syncToken: 'old', now })).toEqual({
+        kind: 'syncTokenExpired',
+      })
+    })
+
+    it('a 410 on a later page is still SyncTokenExpired', async () => {
+      mockEventsList
+        .mockResolvedValueOnce({ data: firstSyncPage1 })
+        .mockRejectedValueOnce(gaxiosError(410, syncTokenExpired))
+      expect(await listGoogleEvents(userId, { calendarId, syncToken: 'old', now })).toEqual({
+        kind: 'syncTokenExpired',
+      })
+    })
+
+    it('rethrows a 410 during a full list, so a caller cannot loop on it', async () => {
+      const gone = gaxiosError(410, syncTokenExpired)
+      mockEventsList.mockRejectedValueOnce(gone)
+      await expect(listGoogleEvents(userId, { calendarId, syncToken: null, now })).rejects.toBe(
+        gone,
+      )
+    })
+
+    it('rethrows any other failure untouched', async () => {
+      const boom = gaxiosError(500, { error: { code: 500 } })
+      mockEventsList.mockRejectedValueOnce(boom)
+      await expect(listGoogleEvents(userId, { calendarId, syncToken: null, now })).rejects.toBe(
+        boom,
+      )
+      mockEventsList.mockRejectedValueOnce('not an error')
+      await expect(listGoogleEvents(userId, { calendarId, syncToken: null, now })).rejects.toBe(
+        'not an error',
+      )
+    })
+
+    it('throws when the last page carries no nextSyncToken', async () => {
+      mockEventsList.mockResolvedValueOnce({ data: { items: [] } })
+      await expect(listGoogleEvents(userId, { calendarId, syncToken: null, now })).rejects.toThrow(
+        'nextSyncToken',
+      )
+    })
+
+    it('reads a page with no items as empty', async () => {
+      mockEventsList.mockResolvedValueOnce({ data: { nextSyncToken: 'next' } })
+      expect(await listGoogleEvents(userId, { calendarId, syncToken: 'tok', now })).toEqual({
+        kind: 'events',
+        events: [],
+        nextSyncToken: 'next',
+      })
+    })
+
+    it('stops at the page cap instead of looping forever', async () => {
+      mockEventsList.mockResolvedValue({ data: { items: [], nextPageToken: 'again' } })
+      await expect(listGoogleEvents(userId, { calendarId, syncToken: null, now })).rejects.toThrow(
+        'more than',
+      )
+      expect(mockEventsList).toHaveBeenCalledTimes(MAX_LIST_PAGES)
+    })
+  })
+
+  describe('listGoogleInstances', () => {
+    const timeMin = new Date('2027-01-01T00:00:00Z')
+    const timeMax = new Date('2027-03-01T00:00:00Z')
+
+    it("pages one master's expanded instances in the window", async () => {
+      const a = { id: 'm_1', recurringEventId: 'm' }
+      const b = { id: 'm_2', recurringEventId: 'm' }
+      mockEventsInstances
+        .mockResolvedValueOnce({ data: { items: [a], nextPageToken: 'p2' } })
+        .mockResolvedValueOnce({ data: { items: [b] } })
+      const result = await listGoogleInstances(userId, {
+        calendarId,
+        eventId: 'm',
+        timeMin,
+        timeMax,
+      })
+      expect(result).toEqual([a, b])
+      expect(mockEventsInstances.mock.calls[1]![0]).toEqual({
+        calendarId,
+        eventId: 'm',
+        timeMin: timeMin.toISOString(),
+        timeMax: timeMax.toISOString(),
+        maxResults: EVENTS_PAGE_SIZE,
+        pageToken: 'p2',
+      })
+    })
+
+    it('reads a page with no items as empty', async () => {
+      mockEventsInstances.mockResolvedValueOnce({ data: {} })
+      expect(
+        await listGoogleInstances(userId, { calendarId, eventId: 'm', timeMin, timeMax }),
+      ).toEqual([])
+    })
+  })
+})
