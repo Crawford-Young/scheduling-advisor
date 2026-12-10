@@ -224,7 +224,7 @@ describe('the imported flag', () => {
     })
   })
 
-  it('marks an imported series row, fixed or not, and leaves the person’s own unmarked', () => {
+  it('marks an imported unfixed series row; a fixed one (detached, not rewritten) and the person’s own stay unmarked', () => {
     const rows = toEventsTableRows(
       {
         entries: [
@@ -241,16 +241,21 @@ describe('the imported flag', () => {
     )
     expect(rows.map((row) => row.kind === 'series' && row.series.imported)).toEqual([
       true,
-      true,
+      false,
       false,
     ])
   })
 
   it('marks the ?edit= deep link’s series from the same set', () => {
-    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-g' }), IMPORTED.seriesIds).imported).toBe(true)
-    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-own' }), IMPORTED.seriesIds).imported).toBe(
-      false,
-    )
+    expect(
+      toSeriesActionsRow(seriesRowDb({ id: 'ser-g' }), IMPORTED.unfixedSeriesIds).imported,
+    ).toBe(true)
+    expect(
+      toSeriesActionsRow(seriesRowDb({ id: 'ser-g-fixed' }), IMPORTED.unfixedSeriesIds).imported,
+    ).toBe(false)
+    expect(
+      toSeriesActionsRow(seriesRowDb({ id: 'ser-own' }), IMPORTED.unfixedSeriesIds).imported,
+    ).toBe(false)
   })
 
   it('carries no id of the import across: the row holds the boolean only', () => {

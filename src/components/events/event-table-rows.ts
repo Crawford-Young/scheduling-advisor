@@ -47,7 +47,7 @@ function toRemindMinutes(value: number | null): RemindMinutesBefore | null {
 
 /**
  * The edit and delete dialogs' view of a series row. `importedSeriesIds`
- * (`importedTargets`) marks a series Google still writes (#444).
+ * (`importedTargets`'s `unfixedSeriesIds`) marks a series Google still writes (#444, #477).
  */
 export function toSeriesActionsRow(
   series: SeriesRowDb,
@@ -130,7 +130,7 @@ export function toEventsTableRows(
     const { series } = entry
     return {
       kind: 'series',
-      series: toSeriesActionsRow(series, imported.seriesIds),
+      series: toSeriesActionsRow(series, imported.unfixedSeriesIds),
       nextStartIso: toIso(nextSeriesStart(series.id, data.occurrences, now)),
       completedThisWeek: computeWeeklyFit(series, data.occurrences, now, timeZone).completed,
       streak: computeWeeklyStreak(series, data.occurrences, now, timeZone),

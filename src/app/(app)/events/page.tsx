@@ -92,7 +92,7 @@ export default async function EventsPage({
       </ViewTransition>
       {editSeries !== null && (
         <EditSeriesDeepLink
-          series={toSeriesActionsRow(editSeries, imported.seriesIds)}
+          series={toSeriesActionsRow(editSeries, imported.unfixedSeriesIds)}
           use24h={use24h}
           shareDetailsByDefault={shareDetailsByDefault}
         />
