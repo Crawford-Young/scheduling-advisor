@@ -15,6 +15,7 @@ import {
 import { shiftSeriesRule } from '@/lib/series-rule-shift'
 import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
+import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
 // docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
@@ -202,7 +203,7 @@ export async function updateSeriesOccurrencesFor(
   const rearm =
     lead !== undefined && !('reminderSentAt' in time)
       ? {
-          reminderSentAt: sql`case when ${events.remindMinutesBefore} is distinct from ${lead} then null else ${events.reminderSentAt} end`,
+          reminderSentAt: rearmedReminderSentAt(events.remindMinutesBefore, lead),
         }
       : {}
 
