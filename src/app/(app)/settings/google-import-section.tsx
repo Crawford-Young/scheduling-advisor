@@ -29,6 +29,8 @@ const SECTION_ID = 'google-import'
 const RETURN_TO = `/settings#${SECTION_ID}`
 const GENERIC_ERROR = 'Something went wrong. Try again.'
 const FREE_BUSY_NOTE = "Shows only free and busy times, so its events can't be imported."
+/** A calendar the person only reads (subscribed, holidays, someone else's): pickable, not advised. */
+const READ_ONLY_NOTE = 'Not recommended: read-only, its events are changed elsewhere'
 const FAILED_NOTE = 'The last sync failed. Try Sync now.'
 
 interface GoogleImportSectionProps {
@@ -67,6 +69,7 @@ function formatSyncedAt(date: Date, { timeZone, use24h }: Clock): string {
 function calendarNote(calendar: ImportCalendarView, clock: Clock): string {
   if (!canImportCalendar(calendar.accessRole)) return FREE_BUSY_NOTE
   const parts = calendar.isPrimary ? ['Primary'] : []
+  if (calendar.accessRole === 'reader') parts.push(READ_ONLY_NOTE)
   if (calendar.lastError) {
     parts.push(FAILED_NOTE)
   } else if (calendar.lastSyncedAt) {
