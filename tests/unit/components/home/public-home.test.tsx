@@ -61,6 +61,7 @@ describe('PublicHome', () => {
     expect(text).not.toMatch(/one permission/i)
     expect(text).not.toMatch(/does not copy/i)
     expect(text).not.toMatch(/does not store copies/i)
+    expect(text).not.toMatch(/hourly|every hour/i)
   })
 
   it('describes the optional import: two read-only permissions, picked calendars, private events', () => {

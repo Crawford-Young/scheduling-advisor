@@ -113,8 +113,17 @@ describe('PrivacyPage', () => {
     expect(document.body.textContent).not.toMatch(/see and edit events/i)
     expect(screen.getAllByText(/not used for advertising/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/encrypted/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/not transferred to third parties/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/train AI models/i).length).toBeGreaterThan(0)
+  })
+
+  it('names who receives Google data, with no open-ended feature exception', () => {
+    render(<PrivacyPage />)
+    const shared = bullet('Who it is shared with.')
+    expect(shared).toMatch(
+      /Apart from Anthropic and apps you connect yourself, Google user data is not sent to anyone else, sold, or used for advertising, except to comply with the law or as part of a merger or acquisition with notice to you/i,
+    )
+    expect(document.body.textContent).not.toMatch(/where needed to provide the feature/i)
+    expect(document.body.textContent).not.toMatch(/not transferred to third parties/i)
   })
 
   it('no longer claims one permission or that no calendar events are stored', () => {
@@ -167,9 +176,11 @@ describe('PrivacyPage', () => {
     expect(shared).toMatch(/unless you change an event's visibility yourself/i)
     expect(shared).toMatch(/Anthropic, the AI provider that runs Cy/i)
     expect(shared).toMatch(
-      /every message you send Cy includes this week's events, imported ones included, whatever you ask/i,
+      /when you send Cy a message, your events for the current week \(title, start time, whether each is fixed or completed, and a summary of any details you added\)/i,
     )
-    expect(shared).toMatch(/title, start time, whether it is fixed or completed/i)
+    expect(shared).toMatch(
+      /including any imported from Google Calendar, are sent to Anthropic, the AI provider that runs Cy, so Cy can answer with your schedule in view/i,
+    )
     expect(shared).toMatch(/when Cy looks up your schedule, the events it reads also include/i)
     expect(shared).toMatch(/location and description/i)
     expect(shared).toMatch(/if you connect an app to your Cybond account yourself/i)
@@ -214,8 +225,30 @@ describe('PrivacyPage', () => {
       /an event you deleted is not imported again and an event you kept is not imported twice/i,
     )
     expect(retained).toMatch(
-      /identifiers of the events removed at disconnect are deleted with them, so those events can be imported again/i,
+      /identifiers of the events removed at disconnect are generally deleted with them, so those events can be imported again/i,
     )
+  })
+
+  it('discloses the repeating series every Cy message carries', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Who it is shared with.')).toMatch(
+      /up to 20 of your repeating series \(title, repeat pattern, time, length, and end date, ended ones too\)/i,
+    )
+  })
+
+  it('names the first-sync match, the kept series record, Restore and kept unimported ids', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Data accessed.')).toMatch(
+      /on the first sync, an event whose title and start time exactly match one of your Cybond events is not copied/i,
+    )
+    const stored = bullet('Storage and protection.')
+    expect(stored).toMatch(/also for events it did not import/i)
+    const retained = bullet('Retention and deletion.')
+    expect(retained).toMatch(
+      /an imported repeating series keeps its own record \(title, description, location, and repeat pattern\), ended at that moment/i,
+    )
+    expect(retained).toMatch(/generally deleted with them/i)
+    expect(retained).toMatch(/Restore in Settings brings events you deleted back at the next sync/i)
   })
 
   it('keeps the Limited Use statement word for word', () => {

@@ -125,9 +125,10 @@ export default function PrivacyPage(): React.JSX.Element {
               first load the list, your primary calendar is picked for you; you can untick it. From
               each calendar you pick, Cybond copies each event&apos;s title, start and end time,
               location, and description, and for a repeating event its repeat pattern, from the past
-              30 days onward. Google returns other fields too, such as guests, the organizer, and
-              meeting links; Cybond does not store them. Cybond does not access your contacts,
-              email, files, or any other Google data.
+              30 days onward. On the first sync, an event whose title and start time exactly match
+              one of your Cybond events is not copied. Google returns other fields too, such as
+              guests, the organizer, and meeting links; Cybond does not store them. Cybond does not
+              access your contacts, email, files, or any other Google data.
             </li>
             <li>
               <strong className="text-foreground">How it is used.</strong> Your name, email address,
@@ -143,19 +144,21 @@ export default function PrivacyPage(): React.JSX.Element {
               train AI models.
             </li>
             <li>
-              <strong className="text-foreground">Who it is shared with.</strong> Google user data
-              is not sold and is not transferred to third parties, except where needed to provide
-              the feature you asked for, to comply with the law, or as part of a merger or
-              acquisition with notice to you. Imported events are stored as your own Cybond events,
-              set to private, so friends and visitors to your profile do not see them unless you
-              change an event&apos;s visibility yourself. Messages you send Cy go to Anthropic, the
-              AI provider that runs Cy, and every message you send Cy includes this week&apos;s
-              events, imported ones included, whatever you ask: each event&apos;s title, start time,
-              whether it is fixed or completed, and a summary of any details you added. When Cy
-              looks up your schedule, the events it reads also include their end time, location and
+              <strong className="text-foreground">Who it is shared with.</strong> Imported events
+              are stored as your own Cybond events, set to private, so friends and visitors to your
+              profile do not see them unless you change an event&apos;s visibility yourself. When
+              you send Cy a message, your events for the current week (title, start time, whether
+              each is fixed or completed, and a summary of any details you added) and up to 20 of
+              your repeating series (title, repeat pattern, time, length, and end date, ended ones
+              too), including any imported from Google Calendar, are sent to Anthropic, the AI
+              provider that runs Cy, so Cy can answer with your schedule in view. When Cy looks up
+              your schedule, the events it reads also include their end time, location and
               description. If you connect an app to your Cybond account yourself, it can read,
               change, and delete them as it can your other events, within the permissions you give
-              it; you can see and remove those apps under Connected apps in Settings.
+              it; you can see and remove those apps under Connected apps in Settings. Apart from
+              Anthropic and apps you connect yourself, Google user data is not sent to anyone else,
+              sold, or used for advertising, except to comply with the law or as part of a merger or
+              acquisition with notice to you.
             </li>
             <li>
               <strong className="text-foreground">Storage and protection.</strong> Cybond stores
@@ -169,9 +172,10 @@ export default function PrivacyPage(): React.JSX.Element {
               your access level, and whether it is your primary calendar. For each calendar it
               syncs, it also keeps a marker Google gives Cybond to fetch only what changed, when it
               last synced, whether the last sync failed, and how many events it imported, changed,
-              or removed. And it keeps Google&apos;s identifier for each imported event, with
-              Google&apos;s version tag and, for a repeating event, the dates Google moved or
-              skipped, so a later sync updates the copy instead of adding a second one.
+              or removed. And it keeps Google&apos;s identifier for each imported event, and also
+              for events it did not import (matches, ones you deleted, and moved or cancelled
+              dates), with Google&apos;s version tag and, for a repeating event, the dates Google
+              moved or skipped, so a later sync updates the copy instead of adding a second one.
             </li>
             <li>
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
@@ -181,15 +185,17 @@ export default function PrivacyPage(): React.JSX.Element {
               Google, deletes the stored tokens immediately, and stops the import. If you have
               imported events, Cybond asks whether to keep them or remove the upcoming ones:
               removing deletes the upcoming imported events, and events you marked fixed or
-              completed, and any that already happened, stay. Unticking a calendar stops its import
-              and keeps its events. Imported events you keep are your own Cybond events and stay
-              until you delete them or your account is deleted. The calendar list and the
-              identifiers of events you kept, or deleted yourself, stay with your account after you
-              disconnect, so if you reconnect, an event you deleted is not imported again and an
-              event you kept is not imported twice. The identifiers of the events removed at
-              disconnect are deleted with them, so those events can be imported again if you pick
-              their calendar again. All of it is deleted with your account. To have your account and
-              everything stored against it deleted, email <ContactLink />.
+              completed, and any that already happened, stay; an imported repeating series keeps its
+              own record (title, description, location, and repeat pattern), ended at that moment.
+              Unticking a calendar stops its import and keeps its events. Imported events you keep
+              are your own Cybond events and stay until you delete them or your account is deleted.
+              The calendar list and the identifiers of events you kept, or deleted yourself, stay
+              with your account after you disconnect, so if you reconnect, an event you deleted is
+              not imported again and an event you kept is not imported twice. The identifiers of the
+              events removed at disconnect are generally deleted with them, so those events can be
+              imported again if you pick their calendar again. Restore in Settings brings events you
+              deleted back at the next sync. All of it is deleted with your account. To have your
+              account and everything stored against it deleted, email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and
