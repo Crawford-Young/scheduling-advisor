@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm'
 import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
 import { ConnectedAppsSection } from './connected-apps-section'
+import { TemplatesSection } from './templates-section'
 import { ScrollToHash } from './scroll-to-hash'
 import { env } from '@/env'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
@@ -14,6 +15,7 @@ import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { getMyTemplates } from '@/server/queries/event-templates'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
@@ -26,9 +28,10 @@ export default async function SettingsPage() {
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   const prefs = await getCalendarPrefs()
   const calendarStatus = await getCalendarConnection(session.user.id)
-  const [connections, timeZone] = await Promise.all([
+  const [connections, timeZone, templates] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
+    getMyTemplates(),
   ])
 
   return (
@@ -55,6 +58,8 @@ export default async function SettingsPage() {
           initialDefaultVisibility={prefs?.defaultVisibility ?? 'private'}
           initialShareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
         >
+          {/* Rename and delete save on their own: nothing here joins the sticky Save. */}
+          <TemplatesSection templates={templates} />
           <IntegrationsSection
             status={calendarStatus}
             remindersEnabled={prefs?.remindersEnabled ?? false}
