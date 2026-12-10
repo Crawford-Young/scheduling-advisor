@@ -43,3 +43,24 @@ export function shiftOnWallClock(timeZone: string, instant: Date, minutes: numbe
     moved.getUTCMilliseconds(),
   )
 }
+
+/** The zone a series with none is moved in, as "All in series" moves it. */
+const DEFAULT_SERIES_TIME_ZONE = 'UTC'
+
+/** What `movedSeriesSlot` reads of a series. */
+export interface MovedSeries {
+  readonly timeZone: string | null
+  /** Minutes "All in series" moved the series since Google last wrote it (#474). */
+  readonly importOffsetMin: number
+}
+
+/**
+ * Where a slot in Google's frame (an imported series' EXDATE, or the original
+ * start of a cancelled or overridden instance) stands on a series moved in
+ * Cybond since: moved by its `importOffsetMin` on its own wall clock, as the
+ * move moved its occurrences and its rule. Both the skipped slots (#474) and
+ * a later cancellation's or override's match (#496) read it here.
+ */
+export function movedSeriesSlot(series: MovedSeries, slot: Date): Date {
+  return shiftOnWallClock(series.timeZone ?? DEFAULT_SERIES_TIME_ZONE, slot, series.importOffsetMin)
+}

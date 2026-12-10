@@ -25,6 +25,7 @@ import {
   wallClockToUtc,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import { movedSeriesSlot } from '@/lib/wall-clock-shift'
 import type { GenerationOptions, GenerationPlan } from '@/server/generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
@@ -743,9 +744,13 @@ export function planSync(state: SyncState): SyncPlan {
       write(linkWrite(link, { state: 'detached' }, item.etag))
       return
     }
+    // The occurrence stands where the series' rows stand: moved by any "All in
+    // series" move since Google last wrote it, as its skipped slots are (#496).
+    // The link keeps Google's own instant.
+    const series = state.series.get(seriesId)
+    const at = original && series ? movedSeriesSlot(series, original) : original
     const atSlot = [...state.events.values()].find(
-      (e) =>
-        e.seriesId === seriesId && original !== null && e.startAt?.getTime() === original.getTime(),
+      (e) => e.seriesId === seriesId && at !== null && e.startAt?.getTime() === at.getTime(),
     )
     const slotFree = !atSlot || removeEvent(atSlot.id)
     const base = { recurringEventId: masterId, originalStartAt: original }

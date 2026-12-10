@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { shiftOnWallClock, wallClockShiftSeconds } from './wall-clock-shift'
+import { movedSeriesSlot, shiftOnWallClock, wallClockShiftSeconds } from './wall-clock-shift'
 
 // cybond-specs#26 part 2: "All in series" moves every upcoming occurrence by
 // the edited one's shift ON THE WALL CLOCK of the series' zone, so 9:00 → 10:00
@@ -78,5 +78,30 @@ describe('shiftOnWallClock', () => {
     const from = new Date('2027-03-13T11:00:00Z')
     const to = shiftOnWallClock('America/New_York', from, DAY_MIN + HOUR_MIN)
     expect(wallClockShiftSeconds('America/New_York', from, to)).toBe(DAY_S + HOUR_S)
+  })
+})
+
+describe('movedSeriesSlot', () => {
+  const HOUR_MIN = 60
+  const DAY_MIN = 24 * HOUR_MIN
+
+  it('is the slot itself for a series never moved', () => {
+    const at = new Date('2027-01-11T12:00:00Z')
+    expect(movedSeriesSlot({ timeZone: 'UTC', importOffsetMin: 0 }, at)).toEqual(at)
+  })
+
+  it("moves the slot by the series' offset on its own wall clock (#474, #496)", () => {
+    // Sat Mar 13 06:00 EST moved a day: Sun Mar 14 06:00 EDT.
+    const series = { timeZone: 'America/New_York', importOffsetMin: DAY_MIN }
+    expect(movedSeriesSlot(series, new Date('2027-03-13T11:00:00Z'))).toEqual(
+      new Date('2027-03-14T10:00:00Z'),
+    )
+  })
+
+  it('reads a series with no zone as UTC, as the move does', () => {
+    const series = { timeZone: null, importOffsetMin: -HOUR_MIN }
+    expect(movedSeriesSlot(series, new Date('2027-01-11T12:00:00Z'))).toEqual(
+      new Date('2027-01-11T11:00:00Z'),
+    )
   })
 })
