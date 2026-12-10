@@ -1,0 +1,113 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The Google import's 'use server' actions (cybond-specs#44): "Sync now" and
+// Restore. Identity comes only from auth(); no export takes a userId; the input
+// is parsed by a strict schema; both are rate-limited and fail OPEN (not a Cy,
+// AI or money path). The cores they call are plain modules taking the userId.
+
+const mockAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/auth', () => ({ auth: mockAuth }))
+const mockLimit = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
+const runs = vi.hoisted(() => ({ syncUserCalendars: vi.fn() }))
+vi.mock('@/server/google-import/runs', () => runs)
+const manage = vi.hoisted(() => ({ restoreImport: vi.fn() }))
+vi.mock('@/server/google-import/manage', () => manage)
+const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+
+import { revalidatePath } from 'next/cache'
+import { restoreGoogleImport, syncGoogleImportNow } from '@/server/actions/google-import'
+
+const CAL = 'person@example.com'
+const TALLY = { synced: 2, failed: 0, skipped: 1, lostLease: 0 }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockAuth.mockResolvedValue({ user: { id: 'u1' } })
+  mockLimit.mockResolvedValue({ success: true })
+  runs.syncUserCalendars.mockResolvedValue(TALLY)
+  manage.restoreImport.mockResolvedValue(undefined)
+})
+
+describe('syncGoogleImportNow', () => {
+  it("syncs the session user's calendars and returns the tally", async () => {
+    expect(await syncGoogleImportNow()).toEqual({ data: TALLY })
+    expect(runs.syncUserCalendars).toHaveBeenCalledWith('u1')
+    expect(mockLimit).toHaveBeenCalledWith('u1')
+    expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
+  })
+
+  it('refuses a signed-out caller', async () => {
+    mockAuth.mockResolvedValueOnce(null)
+    expect(await syncGoogleImportNow()).toMatchObject({ code: 'unauthorized' })
+    expect(runs.syncUserCalendars).not.toHaveBeenCalled()
+  })
+
+  it('refuses a caller over the rate limit', async () => {
+    mockLimit.mockResolvedValueOnce({ success: false })
+    expect(await syncGoogleImportNow()).toMatchObject({ code: 'rate_limited' })
+    expect(runs.syncUserCalendars).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN when the limiter is unreachable', async () => {
+    mockLimit.mockRejectedValueOnce(new Error('upstash down'))
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(await syncGoogleImportNow()).toEqual({ data: TALLY })
+    reported.mockRestore()
+  })
+
+  it('answers failed when the round throws, logging only the error name', async () => {
+    runs.syncUserCalendars.mockRejectedValueOnce(
+      Object.assign(new Error(`params: ${CAL}`), { name: 'NeonDbError' }),
+    )
+    expect(await syncGoogleImportNow()).toMatchObject({ code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'NeonDbError' },
+      'Google import sync now failed',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+})
+
+describe('restoreGoogleImport', () => {
+  it("restores one of the session user's calendars", async () => {
+    expect(await restoreGoogleImport({ calendarId: CAL })).toEqual({ data: null })
+    expect(manage.restoreImport).toHaveBeenCalledWith('u1', CAL, expect.any(Date))
+    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+  })
+
+  it.each([
+    ['no object', undefined],
+    ['an empty id', { calendarId: '' }],
+    ["Google's primary alias", { calendarId: 'primary' }],
+    ['an over-long id', { calendarId: 'x'.repeat(1025) }],
+    ['an extra key such as a user id', { calendarId: CAL, userId: 'u2' }],
+  ])('refuses %s', async (_label, input) => {
+    expect(await restoreGoogleImport(input)).toMatchObject({ code: 'invalid' })
+    expect(manage.restoreImport).not.toHaveBeenCalled()
+  })
+
+  it('refuses a signed-out caller', async () => {
+    mockAuth.mockResolvedValueOnce({ user: {} })
+    expect(await restoreGoogleImport({ calendarId: CAL })).toMatchObject({ code: 'unauthorized' })
+  })
+
+  it('refuses a caller over the rate limit', async () => {
+    mockLimit.mockResolvedValueOnce({ success: false })
+    expect(await restoreGoogleImport({ calendarId: CAL })).toMatchObject({
+      code: 'rate_limited',
+    })
+    expect(manage.restoreImport).not.toHaveBeenCalled()
+  })
+
+  it('answers failed when the restore throws, logging only the error name', async () => {
+    manage.restoreImport.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
+    expect(await restoreGoogleImport({ calendarId: CAL })).toMatchObject({ code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'TypeError' },
+      'Google import restore failed',
+    )
+  })
+})

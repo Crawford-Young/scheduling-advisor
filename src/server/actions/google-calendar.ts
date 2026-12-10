@@ -1,5 +1,6 @@
 'use server'
 
+import { revalidatePath } from 'next/cache'
 import { and, eq } from 'drizzle-orm'
 import { auth, signIn } from '@/auth'
 import { db } from '@/db'
@@ -12,6 +13,8 @@ import {
   CALENDAR_IMPORT_CONNECT_SCOPE,
   stripCalendarScopes,
 } from '@/lib/google-calendar-scopes'
+import { disconnectImportSchema } from '@/lib/google-import'
+import { disconnectImport } from '@/server/google-import/manage'
 
 const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 
@@ -51,11 +54,20 @@ export async function connectGoogleCalendarImport(redirectTo: string): Promise<v
   await connectWithScope(redirectTo, CALENDAR_IMPORT_CONNECT_SCOPE)
 }
 
-export async function disconnectGoogleCalendar(): Promise<void> {
+/**
+ * Disconnects Google Calendar: revokes the grant, clears the tokens and strips
+ * the calendar scopes, then stops the import (cybond-specs#44) with the
+ * person's answer: `{ imported: 'keep' }` (the default, also for no input)
+ * detaches the imported rows, `{ imported: 'remove' }` deletes the ones the
+ * sync could delete. The input is parsed by a strict schema before anything runs.
+ */
+export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
   const limit = await checkRateLimit(session.user.id)
   if (limit === 'limited') throw new Error('Too many requests')
+  const parsed = disconnectImportSchema.safeParse(input)
+  if (!parsed.success) throw new Error('Invalid input')
 
   const userId = session.user.id
   const account = await db.query.accounts.findFirst({
@@ -84,4 +96,7 @@ export async function disconnectGoogleCalendar(): Promise<void> {
       scope: stripCalendarScopes(account?.scope ?? null),
     })
     .where(and(eq(accounts.userId, userId), eq(accounts.provider, 'google')))
+  // After the tokens: access stops first, and a failed import step can be retried.
+  await disconnectImport(userId, parsed.data?.imported ?? 'keep', new Date())
+  revalidatePath('/', 'layout')
 }

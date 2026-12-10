@@ -24,6 +24,11 @@ const TABLE_READERS = [
   // is pure and names neither table.
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
+  // Disconnect (keep or remove) and Restore, owner-scoped by their userId argument.
+  'src/server/google-import/manage.ts',
+  // The rounds: the scheduled job's due-calendar read (the one cross-person read,
+  // job only; it returns ids, never rows) and one person's "Sync now".
+  'src/server/google-import/runs.ts',
 ]
 
 /** The readers the scan must find reading, so it cannot quietly go empty. */
@@ -31,6 +36,8 @@ const KNOWN_READERS = [
   'src/db/schema.ts',
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
+  'src/server/google-import/manage.ts',
+  'src/server/google-import/runs.ts',
 ]
 
 /** Cross-user, Cy and MCP areas the scan must be seen to cover. */

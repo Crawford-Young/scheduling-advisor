@@ -1,0 +1,369 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Disconnect (keep or remove), Restore and the scheduled round's read against a
+// real Postgres (cybond-specs#44, #377, docs/agents/google-import.md). The
+// one-calendar engine is mocked: the round's read and order are under test here,
+// the engine in google-import-sync.pg.test.ts.
+
+vi.mock('server-only', () => ({}))
+const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
+vi.mock('@/server/google-import/sync', () => engine)
+
+import { eq } from 'drizzle-orm'
+import { db } from '@/db'
+import {
+  accounts,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
+import { disconnectImport, restoreImport } from '@/server/google-import/manage'
+import { syncDueCalendars } from '@/server/google-import/runs'
+import { resetDatabase } from '../e2e/support/database'
+
+const OWNER = '7b000000-0000-4000-8000-00000000007b'
+const STRANGER = '7c000000-0000-4000-8000-00000000007c'
+const IDLE = '7d000000-0000-4000-8000-00000000007d'
+const CAL = 'owner@example.test'
+const WORK = 'work@example.test'
+const NOW = new Date('2027-01-05T12:00:00Z')
+const PAST = new Date('2027-01-01T09:00:00Z')
+const SOON = new Date('2027-01-08T09:00:00Z')
+const LATER = new Date('2027-01-15T09:00:00Z')
+const EXPANDED = new Date('2027-03-01T00:00:00Z')
+const HOUR_MS = 3_600_000
+const START_MINUTES = 540
+const DURATION_MIN = 60
+const MASTER = 'm1'
+const FIXED_MASTER = 'm2'
+const FALLBACK = 'f1'
+
+type NewLink = typeof googleEventLinks.$inferInsert
+type NewEvent = Partial<typeof events.$inferInsert>
+
+async function newEvent(fields: NewEvent = {}, userId = OWNER): Promise<string> {
+  const startAt = fields.startAt ?? SOON
+  const [row] = await db
+    .insert(events)
+    .values({
+      userId,
+      title: 'Imported',
+      startAt,
+      endAt: new Date(startAt.getTime() + HOUR_MS),
+      ...fields,
+    })
+    .returning({ id: events.id })
+  return row!.id
+}
+
+async function newSeries(fixed = false): Promise<string> {
+  const [row] = await db
+    .insert(eventSeries)
+    .values({
+      userId: OWNER,
+      title: 'Morning run',
+      freq: 'weekly',
+      weekdays: [1],
+      startMinutes: START_MINUTES,
+      durationMin: DURATION_MIN,
+      timeZone: 'UTC',
+      startsAt: PAST,
+      fixed,
+    })
+    .returning({ id: eventSeries.id })
+  return row!.id
+}
+
+function link(fields: Omit<NewLink, 'userId' | 'calendarId' | 'etag'>, calendarId = CAL): NewLink {
+  return { userId: OWNER, calendarId, etag: '"1"', ...fields }
+}
+
+async function linkOf(googleEventId: string, calendarId = CAL) {
+  const rows = await db
+    .select()
+    .from(googleEventLinks)
+    .where(eq(googleEventLinks.googleEventId, googleEventId))
+  return rows.find((row) => row.calendarId === calendarId) ?? null
+}
+
+async function eventExists(id: string): Promise<boolean> {
+  return (await db.select({ id: events.id }).from(events).where(eq(events.id, id))).length === 1
+}
+
+async function seriesUntil(id: string): Promise<Date | null> {
+  const [row] = await db
+    .select({ until: eventSeries.until })
+    .from(eventSeries)
+    .where(eq(eventSeries.id, id))
+  return row!.until
+}
+
+async function calendarRow(calendarId = CAL) {
+  const rows = await db
+    .select()
+    .from(googleImportCalendars)
+    .where(eq(googleImportCalendars.calendarId, calendarId))
+  return rows.find((row) => row.userId === OWNER)!
+}
+
+/** One person's import: every kind and state a disconnect or a restore meets. */
+async function seedImport() {
+  const ids = {
+    upcoming: await newEvent(),
+    fixed: await newEvent({ fixed: true }),
+    past: await newEvent({ startAt: PAST }),
+    completed: await newEvent({ status: 'completed' }),
+    series: await newSeries(),
+    fixedSeries: await newSeries(true),
+    instance: await newEvent(),
+    mine: await newEvent({ title: 'My own' }),
+  }
+  const occurrences = {
+    upcoming: await newEvent({ seriesId: ids.series, startAt: LATER }),
+    past: await newEvent({ seriesId: ids.series, startAt: PAST }),
+    override: await newEvent({ seriesId: ids.series }),
+    fixedSeries: await newEvent({ seriesId: ids.fixedSeries, startAt: LATER }),
+    fixedOverride: await newEvent({ seriesId: ids.fixedSeries }),
+  }
+  const deletedByPerson = await newEvent()
+  await db.insert(googleEventLinks).values([
+    link({ googleEventId: 'upcoming', kind: 'event', eventId: ids.upcoming }),
+    link({ googleEventId: 'fixed', kind: 'event', eventId: ids.fixed }),
+    link({ googleEventId: 'past', kind: 'event', eventId: ids.past }),
+    link({ googleEventId: 'completed', kind: 'event', state: 'detached', eventId: ids.completed }),
+    link({ googleEventId: 'gone', kind: 'event', eventId: deletedByPerson }),
+    link({ googleEventId: 'matched', kind: 'event', state: 'suppressed' }),
+    link({ googleEventId: MASTER, kind: 'series', seriesId: ids.series }),
+    link({
+      googleEventId: `${MASTER}_1`,
+      kind: 'override',
+      eventId: occurrences.override,
+      recurringEventId: MASTER,
+      originalStartAt: SOON,
+    }),
+    link({
+      googleEventId: `${MASTER}_2`,
+      kind: 'cancelled',
+      seriesId: ids.series,
+      recurringEventId: MASTER,
+      originalStartAt: LATER,
+    }),
+    link({ googleEventId: FIXED_MASTER, kind: 'series', seriesId: ids.fixedSeries }),
+    link({
+      googleEventId: `${FIXED_MASTER}_1`,
+      kind: 'override',
+      eventId: occurrences.fixedOverride,
+      recurringEventId: FIXED_MASTER,
+      originalStartAt: SOON,
+    }),
+    link({ googleEventId: FALLBACK, kind: 'fallback', expandedThrough: EXPANDED }),
+    link({
+      googleEventId: `${FALLBACK}_1`,
+      kind: 'instance',
+      eventId: ids.instance,
+      recurringEventId: FALLBACK,
+      originalStartAt: SOON,
+    }),
+  ])
+  // The person deletes an imported row in Cybond: its link loses its target (SET NULL).
+  await db.delete(events).where(eq(events.id, deletedByPerson))
+  return { ...ids, occurrences }
+}
+
+beforeAll(async () => {
+  await resetDatabase()
+})
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  await db.delete(users)
+  await db.insert(users).values([
+    { id: OWNER, email: 'owner@example.test' },
+    { id: STRANGER, email: 'stranger@example.test' },
+    { id: IDLE, email: 'idle@example.test' },
+  ])
+  await db.insert(googleImportCalendars).values([
+    {
+      userId: OWNER,
+      calendarId: CAL,
+      summary: 'Me',
+      accessRole: 'owner',
+      isPrimary: true,
+      selected: true,
+      syncToken: 'token-1',
+    },
+    {
+      userId: OWNER,
+      calendarId: WORK,
+      summary: 'Work',
+      accessRole: 'owner',
+      selected: true,
+      syncToken: 'token-w',
+    },
+    {
+      userId: STRANGER,
+      calendarId: CAL,
+      summary: 'Stranger',
+      accessRole: 'owner',
+      selected: true,
+      syncToken: 'token-s',
+    },
+  ])
+})
+
+describe('disconnectImport', () => {
+  it('keep: deselects, clears the tokens, detaches every link and keeps every row', async () => {
+    const ids = await seedImport()
+    await disconnectImport(OWNER, 'keep', NOW)
+    expect(await calendarRow()).toMatchObject({ selected: false, syncToken: null })
+    expect(await calendarRow(WORK)).toMatchObject({ selected: false, syncToken: null })
+    expect(await linkOf('upcoming')).toMatchObject({ state: 'detached', eventId: ids.upcoming })
+    expect(await linkOf(MASTER)).toMatchObject({ state: 'detached', seriesId: ids.series })
+    expect(await linkOf('matched')).toMatchObject({ state: 'suppressed' })
+    expect(await linkOf(FALLBACK)).toMatchObject({ state: 'detached', expandedThrough: null })
+    for (const id of [ids.upcoming, ids.instance, ids.occurrences.upcoming]) {
+      expect(await eventExists(id)).toBe(true)
+    }
+    expect(await seriesUntil(ids.series)).toBeNull()
+  })
+
+  it('remove: deletes only what the sync could, and its links; fixed, past, completed stay', async () => {
+    const ids = await seedImport()
+    await disconnectImport(OWNER, 'remove', NOW)
+    expect(await calendarRow()).toMatchObject({ selected: false, syncToken: null })
+    // Upcoming, pending, unfixed rows and their links are gone.
+    for (const id of [ids.upcoming, ids.instance, ids.occurrences.upcoming]) {
+      expect(await eventExists(id)).toBe(false)
+    }
+    expect(await eventExists(ids.occurrences.override)).toBe(false)
+    expect(await linkOf('upcoming')).toBeNull()
+    expect(await linkOf(`${MASTER}_1`)).toBeNull()
+    expect(await linkOf(`${FALLBACK}_1`)).toBeNull()
+    // Fixed, past and completed rows stay, their links detached.
+    expect(await linkOf('fixed')).toMatchObject({ state: 'detached', eventId: ids.fixed })
+    expect(await linkOf('past')).toMatchObject({ state: 'detached', eventId: ids.past })
+    expect(await linkOf('completed')).toMatchObject({ state: 'detached', eventId: ids.completed })
+    expect(await eventExists(ids.occurrences.past)).toBe(true)
+    // The series ends now; a fixed series stays whole, with its children.
+    expect(await seriesUntil(ids.series)).toEqual(NOW)
+    expect(await linkOf(MASTER)).toMatchObject({ state: 'detached', seriesId: ids.series })
+    expect(await linkOf(`${MASTER}_2`)).toMatchObject({ state: 'detached' })
+    expect(await seriesUntil(ids.fixedSeries)).toBeNull()
+    expect(await eventExists(ids.occurrences.fixedSeries)).toBe(true)
+    expect(await eventExists(ids.occurrences.fixedOverride)).toBe(true)
+    expect(await linkOf(`${FIXED_MASTER}_1`)).toMatchObject({ state: 'detached' })
+    // Target-less links stay, as suppressions: the person's own delete and the first-sync match.
+    expect(await linkOf('gone')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(await linkOf('matched')).toMatchObject({ state: 'suppressed' })
+    expect(await linkOf(FALLBACK)).toMatchObject({ state: 'detached', expandedThrough: null })
+    // The person's own event, never linked, is untouched.
+    expect(await eventExists(ids.mine)).toBe(true)
+  })
+
+  it("never touches another person's calendars, links or rows", async () => {
+    const theirs = await newEvent({}, STRANGER)
+    await db.insert(googleEventLinks).values({
+      userId: STRANGER,
+      calendarId: CAL,
+      googleEventId: 'upcoming',
+      kind: 'event',
+      etag: '"1"',
+      eventId: theirs,
+    })
+    await disconnectImport(OWNER, 'remove', NOW)
+    expect(await eventExists(theirs)).toBe(true)
+    const [theirLink] = await db
+      .select()
+      .from(googleEventLinks)
+      .where(eq(googleEventLinks.userId, STRANGER))
+    expect(theirLink).toMatchObject({ state: 'active', eventId: theirs })
+    const [theirCalendar] = await db
+      .select()
+      .from(googleImportCalendars)
+      .where(eq(googleImportCalendars.userId, STRANGER))
+    expect(theirCalendar).toMatchObject({ selected: true, syncToken: 'token-s' })
+  })
+})
+
+describe('restoreImport', () => {
+  it('clears the suppressed and target-less non-fallback links, and resets the token and expansion', async () => {
+    const live = await newEvent()
+    const series = await newSeries()
+    await db.insert(googleEventLinks).values([
+      link({ googleEventId: 'skip', kind: 'event', state: 'suppressed' }),
+      link({ googleEventId: 'live', kind: 'event', eventId: live }),
+      link({
+        googleEventId: 'kept',
+        kind: 'event',
+        state: 'detached',
+        eventId: await newEvent(),
+      }),
+      link({ googleEventId: MASTER, kind: 'series', seriesId: series }),
+      link({ googleEventId: FALLBACK, kind: 'fallback', expandedThrough: EXPANDED }),
+      link({ googleEventId: 'deleted', kind: 'event', eventId: await newEvent() }),
+      link({ googleEventId: 'other', kind: 'event', state: 'suppressed' }, WORK),
+    ])
+    // The person deletes an imported row and a series: target-less, not yet marked.
+    const [deleted] = await db
+      .select({ id: googleEventLinks.eventId })
+      .from(googleEventLinks)
+      .where(eq(googleEventLinks.googleEventId, 'deleted'))
+    await db.delete(events).where(eq(events.id, deleted!.id!))
+    await db.delete(eventSeries).where(eq(eventSeries.id, series))
+    await restoreImport(OWNER, CAL, NOW)
+    const left = await db
+      .select({ id: googleEventLinks.googleEventId, calendarId: googleEventLinks.calendarId })
+      .from(googleEventLinks)
+    expect(left.map((row) => `${row.calendarId}/${row.id}`).sort()).toEqual([
+      `${CAL}/${FALLBACK}`,
+      `${CAL}/kept`,
+      `${CAL}/live`,
+      `${WORK}/other`,
+    ])
+    expect(await linkOf(FALLBACK)).toMatchObject({ expandedThrough: null })
+    expect(await calendarRow()).toMatchObject({ syncToken: null, selected: true })
+    expect(await calendarRow(WORK)).toMatchObject({ syncToken: 'token-w' })
+    expect(await eventExists(live)).toBe(true)
+  })
+})
+
+describe('syncDueCalendars', () => {
+  it('picks the selected calendars of people with a Google grant, stalest first', async () => {
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'skipped' })
+    await db.insert(accounts).values([
+      {
+        userId: OWNER,
+        type: 'oidc',
+        provider: 'google',
+        providerAccountId: 'g-owner',
+        refresh_token: 'v1:encrypted',
+      },
+      // A disconnected grant: no refresh token, so the stranger's calendar is not due.
+      { userId: STRANGER, type: 'oidc', provider: 'google', providerAccountId: 'g-stranger' },
+      {
+        userId: IDLE,
+        type: 'oidc',
+        provider: 'google',
+        providerAccountId: 'g-idle',
+        refresh_token: 'v1:encrypted',
+      },
+    ])
+    await db.insert(googleImportCalendars).values({
+      userId: IDLE,
+      calendarId: 'idle@example.test',
+      summary: 'Idle',
+      accessRole: 'owner',
+    })
+    await db
+      .update(googleImportCalendars)
+      .set({ lastSyncedAt: PAST })
+      .where(eq(googleImportCalendars.calendarId, CAL))
+    await syncDueCalendars(() => NOW)
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [OWNER, WORK, NOW],
+      [OWNER, CAL, NOW],
+    ])
+  })
+})

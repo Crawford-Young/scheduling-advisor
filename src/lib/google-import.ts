@@ -2,6 +2,8 @@
 // Client-safe: this module must never import `@/db` (the schema imports its
 // constants). Model and rules: docs/agents/google-import.md.
 
+import { z } from 'zod'
+
 /**
  * What a `google_event_links` row stands for. Also a CHECK on the table, so
  * changing this list is a schema change that needs its own migration.
@@ -53,6 +55,55 @@ export const FIRST_SYNC_PAST_DAYS = 30
 
 /** Owner ruling: the scheduled sync runs this often. */
 export const SYNC_INTERVAL_MINUTES = 60
+
+/**
+ * The two answers to "keep or remove the imported rows?" on disconnect: `keep`
+ * detaches the links, `remove` deletes the rows the sync itself could delete.
+ */
+export const IMPORT_DISCONNECT_MODES = ['keep', 'remove'] as const
+export type ImportDisconnectMode = (typeof IMPORT_DISCONNECT_MODES)[number]
+
+/** What a round of calendar syncs did ("Sync now" and the scheduled job), per outcome. */
+export interface GoogleSyncTally {
+  readonly synced: number
+  /** The run failed; the calendar's `last_error` says at which stage. */
+  readonly failed: number
+  /** Not run: deselected, or another run holds the calendar's lease. */
+  readonly skipped: number
+  /** Ran, but lost its lease or selection before it wrote: nothing applied, no error. */
+  readonly lostLease: number
+}
+
+/** A `calendarList` id is an address or a generated one; anything longer is not one. */
+export const MAX_CALENDAR_ID_LENGTH = 1024
+/** Google's alias for the primary calendar: never a stored key (the tables CHECK it). */
+const PRIMARY_ALIAS = 'primary'
+
+const calendarIdSchema = z
+  .string()
+  .min(1)
+  .max(MAX_CALENDAR_ID_LENGTH)
+  .refine((id) => id !== PRIMARY_ALIAS, 'Use the calendar id, not the primary alias')
+
+/** Restore's input: one of the caller's calendars. No other key. */
+export const restoreImportSchema = z.strictObject({ calendarId: calendarIdSchema })
+
+/** Disconnect's optional input: what to do with the imported rows. No other key. */
+export const disconnectImportSchema = z
+  .strictObject({ imported: z.enum(IMPORT_DISCONNECT_MODES) })
+  .optional()
+
+/** A refused or failed import action, for the Settings copy. */
+export interface GoogleImportActionError {
+  readonly error: string
+  readonly code: 'unauthorized' | 'rate_limited' | 'invalid' | 'failed'
+}
+
+/** "Sync now": the tally of the caller's selected calendars, or why it did not run. */
+export type SyncNowResult = { readonly data: GoogleSyncTally } | GoogleImportActionError
+
+/** Restore: done (the next run re-imports), or why not. */
+export type RestoreImportResult = { readonly data: null } | GoogleImportActionError
 
 /** Counts from a calendar's last sync, kept for the Settings summary. */
 export interface GoogleImportSummary {
