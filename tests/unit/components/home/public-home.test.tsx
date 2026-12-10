@@ -45,18 +45,46 @@ describe('PublicHome', () => {
     expect(screen.getAllByText(/separate/i).length).toBeGreaterThan(0)
   })
 
-  it('names the single owned-calendars events permission and never mentions free/busy', () => {
+  it('names the owned-calendars events permission for the connection and never mentions free/busy', () => {
     renderHome()
-    expect(screen.getAllByText(/for one permission/i).length).toBeGreaterThan(0)
     expect(
       screen.getAllByText(/see, create, change, and delete events on google calendars you own/i)
         .length,
     ).toBeGreaterThan(0)
     expect(document.body.textContent).not.toMatch(/see and edit events/i)
-    expect(
-      screen.getAllByText(/does not copy your google calendar events/i).length,
-    ).toBeGreaterThan(0)
     expect(document.body.textContent).not.toMatch(/free\s*\/?\s*busy|exactly two/i)
+  })
+
+  it('no longer claims one permission or that Cybond never copies calendar events', () => {
+    renderHome()
+    const text = document.body.textContent
+    expect(text).not.toMatch(/one permission/i)
+    expect(text).not.toMatch(/does not copy/i)
+    expect(text).not.toMatch(/does not store copies/i)
+  })
+
+  it('describes the optional import: two read-only permissions, picked calendars, private events', () => {
+    renderHome()
+    const text = googleSection().textContent
+    expect(text).toMatch(/importing events from google calendar is a further option/i)
+    expect(text).toMatch(/two more permissions, both read-only/i)
+    expect(text).toMatch(/view events on all your calendars/i)
+    expect(text).toMatch(/see the list of google calendars you're subscribed to/i)
+    expect(text).toMatch(/copies the events of the calendars you pick/i)
+    expect(text).toMatch(/title, time, location and description/i)
+    expect(text).toMatch(/as your own private events/i)
+  })
+
+  it('says disconnecting stops the import and offers keep or remove', () => {
+    renderHome()
+    const text = googleSection().textContent
+    expect(text).toMatch(/stops the import/i)
+    expect(text).toMatch(/keep the imported events or remove the upcoming ones/i)
+  })
+
+  it('points to the privacy page for the details', () => {
+    renderHome()
+    expect(googleSection().textContent).toMatch(/the privacy page linked below has the details/i)
   })
 
   it('says tokens are encrypted', () => {
