@@ -50,6 +50,7 @@ import {
 } from '@/server/mcp/write-tools'
 import { connectTo, type ToolCallReply } from '../mocks/mcp-connection'
 import { resetDatabase } from '../e2e/support/database'
+import { justBefore, recordSql, restoreFetch } from './support/race'
 
 const OWNER = '0a000000-0000-4000-8000-00000000000a'
 const OTHER = '0b000000-0000-4000-8000-00000000000b'
@@ -130,62 +131,8 @@ function dateDaysAgo(days: number): string {
   return daysAgo(days).toISOString().slice(0, ISO_DATE_LENGTH)
 }
 
-/** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
-const send = globalThis.fetch
-
-/** The SQL of a request the Neon driver is about to send; empty for any other request. */
-function sqlOf(init: RequestInit | undefined): string {
-  if (typeof init?.body !== 'string') return ''
-  const body = JSON.parse(init.body) as { query?: unknown }
-  return typeof body.query === 'string' ? body.query : ''
-}
-
-/** The SQL of each statement in a request: one for a query, each of a batch's in order. */
-function statementsOf(init: RequestInit | undefined): string[] {
-  if (typeof init?.body !== 'string') return []
-  const body = JSON.parse(init.body) as { queries?: unknown }
-  if (!Array.isArray(body.queries)) return [sqlOf(init)]
-  return (body.queries as unknown[]).flatMap((query) => {
-    const text = (query as { query?: unknown } | null)?.query
-    return typeof text === 'string' ? [text] : []
-  })
-}
-
-/**
- * Plays the race a write's own WHERE is there for (neon-http has no
- * transactions): `change` runs once, after every read in front of the write
- * has answered and just before the first request holding a statement that
- * begins with `statement` is sent, alone or in a batch (a batch is one
- * transaction: nothing lands between its statements from here). That request
- * then reaches Postgres exactly as the core built it; nothing of it is mocked.
- * Answers whether the change ran.
- */
-function justBefore(statement: string, change: () => Promise<unknown>): () => boolean {
-  let ran = false
-  globalThis.fetch = async (input, init) => {
-    if (statementsOf(init).some((sql) => sql.startsWith(statement))) {
-      // Back to the plain fetch first: the change's own statements pass through.
-      globalThis.fetch = send
-      await change()
-      ran = true
-    }
-    return send(input, init)
-  }
-  return () => ran
-}
-
-/** Records the SQL of every statement sent from now on; the list fills as they go. */
-function recordSql(): string[] {
-  const sent: string[] = []
-  globalThis.fetch = async (input, init) => {
-    sent.push(...statementsOf(init))
-    return send(input, init)
-  }
-  return sent
-}
-
 afterEach(() => {
-  globalThis.fetch = send
+  restoreFetch()
 })
 
 /** An event that ended an hour ago: inside the check-in window. */
