@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
+import { describe, expect, it, vi, beforeEach, beforeAll, afterAll, afterEach } from 'vitest'
 import {
   useEventActions,
   useSeriesActions,
@@ -184,6 +184,24 @@ const SERIES_SUBMIT_NO_END: MockEventValues = {
   recurrence: { freq: 'daily' },
 }
 
+// #393: the first 01:30 (EDT) to the second 01:15 (EST) on the New York
+// fall-back night: 45 real minutes, −15 on the wall clock.
+const SERIES_SUBMIT_REPEATED_HOUR: MockEventValues = {
+  title: 'Repeated hour',
+  startAt: '2026-11-01T05:30:00.000Z',
+  endAt: '2026-11-01T06:15:00.000Z',
+  recurrence: { freq: 'daily' },
+}
+
+// #393: an EDITED time on the New York spring-forward night, 01:00 EST to
+// 04:00 EDT: 120 real minutes, 180 on the wall clock.
+const SERIES_SUBMIT_SPRING_EDIT: MockEventValues = {
+  title: 'Spring edit',
+  startAt: '2026-03-08T06:00:00.000Z',
+  endAt: '2026-03-08T08:00:00.000Z',
+  recurrence: { freq: 'daily' },
+}
+
 vi.mock('@/lib/ui', () => ({
   toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
@@ -317,6 +335,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_NO_END)}>
           series-save-no-end
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_REPEATED_HOUR)}>
+          series-save-repeated-hour
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_SPRING_EDIT)}>
+          series-save-spring-edit
         </button>
         <button type="button" onClick={() => onOpenChange(false)}>
           event-close
@@ -1103,5 +1127,133 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'Keep events' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete series'))
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+})
+
+// #393: the series dialog seeds and stores the slot's WALL-CLOCK length. The
+// anchor for a weekly series is today, so on a DST change day the real length
+// differs from the shown one. TZ is America/New_York for this whole file.
+describe('useSeriesActions across a DST change (#393)', () => {
+  beforeEach(() => {
+    updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
+    vi.useFakeTimers({ toFake: ['Date'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function seedAndSave(
+    now: string,
+    durationMin: number,
+    startMinutes = 60,
+  ): Promise<{ start: Date; end: Date; payload: Record<string, unknown> }> {
+    vi.setSystemTime(new Date(now))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ startMinutes, durationMin })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    const start = new Date(screen.getByTestId('evt-start').textContent!)
+    const end = new Date(screen.getByTestId('evt-end').textContent!)
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    return { start, end, payload: updateSeriesMock.mock.calls[0]![0] as Record<string, unknown> }
+  }
+
+  it('seeds 01:00 + 120 min as 01:00–03:00 on the spring-forward day and stores 120', async () => {
+    // Sunday 2026-03-08, 10:00 local. 01:00–03:00 is only 60 real minutes.
+    const { start, end, payload } = await seedAndSave('2026-03-08T14:00:00.000Z', 120)
+    expect(start.toISOString()).toBe('2026-03-08T06:00:00.000Z')
+    expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([8, 3, 0])
+    expect(end.toISOString()).toBe('2026-03-08T07:00:00.000Z')
+    expect(payload).toMatchObject({ startMinutes: 60, durationMin: 120 })
+  })
+
+  it('seeds 01:00 + 60 min as 01:00–02:00 on the fall-back day and stores 60', async () => {
+    // Sunday 2026-11-01, 10:00 local. 01:00–02:00 is 120 real minutes.
+    const { start, end, payload } = await seedAndSave('2026-11-01T15:00:00.000Z', 60)
+    expect(start.toISOString()).toBe('2026-11-01T05:00:00.000Z')
+    expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([1, 2, 0])
+    expect(end.toISOString()).toBe('2026-11-01T07:00:00.000Z')
+    expect(payload).toMatchObject({ startMinutes: 60, durationMin: 60 })
+  })
+
+  it('keeps the length of a slot that starts in the skipped hour (02:30 + 30 min)', async () => {
+    // 02:30 does not exist on 2026-03-08: the start resolves to 03:30 EDT,
+    // past the 03:00 wall-clock end. The end follows the start by 30 minutes.
+    const { start, end, payload } = await seedAndSave('2026-03-08T14:00:00.000Z', 30, 150)
+    expect(start.toISOString()).toBe('2026-03-08T07:30:00.000Z')
+    expect(end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
+    expect(payload).toMatchObject({ durationMin: 30 })
+  })
+
+  it('keeps the length of a slot that starts as the skipped hour does (02:00 + 60 min)', async () => {
+    const { start, end, payload } = await seedAndSave('2026-03-08T14:00:00.000Z', 60, 120)
+    expect(start.toISOString()).toBe('2026-03-08T07:00:00.000Z')
+    expect(end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
+    expect(payload).toMatchObject({ durationMin: 60 })
+  })
+
+  it('stores the real length when the repeated hour makes the wall clock run backwards', async () => {
+    vi.setSystemTime(new Date('2026-11-01T15:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-repeated-hour' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 90, durationMin: 45 })
+  })
+
+  // The anchor is today, so on a change day a slot that starts or ends in the
+  // skipped hour is SHOWN an hour off. Saving without touching the time must
+  // still store the rule as it was: start and length.
+  it.each([
+    ['spring-forward', '2026-03-08T14:00:00.000Z'],
+    ['fall-back', '2026-11-01T15:00:00.000Z'],
+  ])('an untouched save on the %s day stores the rule unchanged', async (_name, now) => {
+    vi.setSystemTime(new Date(now))
+    const user = userEvent.setup()
+    // In and around 01:00–03:00, plus midnight and a slot crossing it.
+    const STARTS = [0, 45, 60, 90, 105, 120, 135, 150, 165, 180, 1410]
+    const LENGTHS = [15, 30, 45, 60, 90, 105, 120, 180]
+    const drifted: string[] = []
+    for (const startMinutes of STARTS) {
+      for (const durationMin of LENGTHS) {
+        updateSeriesMock.mockClear()
+        const view = render(<SeriesHarness series={makeSeries({ startMinutes, durationMin })} />)
+        await user.click(screen.getByRole('button', { name: 'edit-series' }))
+        const start = new Date(screen.getByTestId('evt-start').textContent!)
+        const end = new Date(screen.getByTestId('evt-end').textContent!)
+        if (end.getTime() <= start.getTime()) drifted.push(`${startMinutes}+${durationMin} seed`)
+        await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+        await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+        const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+        if (payload.startMinutes !== startMinutes || payload.durationMin !== durationMin) {
+          drifted.push(
+            `${startMinutes}+${durationMin} stored ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
+          )
+        }
+        view.unmount()
+      }
+    }
+    expect(drifted).toEqual([])
+  })
+
+  it('an edited time on the spring-forward day stores the shown start and wall-clock length', async () => {
+    vi.setSystemTime(new Date('2026-03-08T14:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-spring-edit' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    // 01:00–04:00 as shown: 180, not the 120 real minutes.
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 60, durationMin: 180 })
+  })
+
+  it('seeds a slot that crosses midnight onto the next local day', async () => {
+    vi.setSystemTime(new Date('2026-07-01T15:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ startMinutes: 1410, durationMin: 60 })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    const end = new Date(screen.getByTestId('evt-end').textContent!)
+    expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([2, 0, 30])
   })
 })
