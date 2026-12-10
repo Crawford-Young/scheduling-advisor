@@ -287,9 +287,12 @@ export function ChatMessagesPanel({
                 {recovery.message}
               </p>
               {recovery.action?.href ? (
-                <Button asChild variant="ghost" size="sm">
-                  <Link href={recovery.action.href}>{recovery.action.label}</Link>
-                </Button>
+                // A replaced composer (zero balance) already offers this link; one is enough.
+                inputReplacement === undefined && (
+                  <Button asChild variant="ghost" size="sm">
+                    <Link href={recovery.action.href}>{recovery.action.label}</Link>
+                  </Button>
+                )
               ) : (
                 <Button
                   type="button"

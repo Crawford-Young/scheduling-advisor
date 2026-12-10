@@ -412,16 +412,29 @@ describe('ChatMessagesPanel', () => {
 
     // #464: a 402 (out of tokens) fails every Retry until the balance changes, so the
     // row points at /tokens, the same destination as the zero-balance composer.
-    it('offers a Get tokens link, not Retry, after a 402, and passes no click to onRetry', async () => {
-      const onRetry = vi.fn()
+    it('offers a Get tokens link, not Retry, after a 402', async () => {
       const { container } = render(
-        <ChatMessagesPanel messages={[]} {...noopFns} error={httpError(402)} onRetry={onRetry} />,
+        <ChatMessagesPanel messages={[]} {...noopFns} error={httpError(402)} onRetry={vi.fn()} />,
       )
       expect(screen.getByRole('alert')).toHaveTextContent("You're out of tokens.")
       expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
       expect(screen.getByRole('link', { name: 'Get tokens' })).toHaveAttribute('href', '/tokens')
-      expect(onRetry).not.toHaveBeenCalled()
       expect(await axe(container)).toHaveNoViolations()
+    })
+
+    // After a 402 ChatSurface refetches the balance and replaces the composer with its own
+    // Get tokens link, so the error row keeps its message but drops the second link.
+    it('shows one Get tokens link when the composer is replaced after a 402', () => {
+      render(
+        <ChatMessagesPanel
+          messages={[]}
+          {...noopFns}
+          error={httpError(402)}
+          inputReplacement={<a href="/tokens">Get tokens</a>}
+        />,
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent("You're out of tokens.")
+      expect(screen.getAllByRole('link', { name: 'Get tokens' })).toHaveLength(1)
     })
 
     // #486: Retry is wired bare, so the click event is never passed to regenerate.
