@@ -549,7 +549,11 @@ export function useSeriesActions({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   // Asked each time either dialog opens; zero until the answer lands (#285).
-  const keptFixedCount = useKeptFixedCount(series.id, editOpen || deleteOpen)
+  const keptFixedCount = useKeptFixedCount(
+    series.id,
+    editOpen || deleteOpen,
+    deleteOpen ? 'delete' : 'edit',
+  )
 
   function handleEditSubmit(values: EventFormValues): void {
     const recurrence = values.recurrence

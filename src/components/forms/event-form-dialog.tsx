@@ -175,10 +175,10 @@ export interface EventFormDialogProps {
    */
   readonly showRepeatOn?: boolean
   /**
-   * A series edit only (#285): how many of the series' upcoming occurrences
-   * are fixed on their own, which a rule change keeps. One or more shows
-   * "N fixed occurrences are kept." beside Save; the caller passes zero while
-   * its count is loading or failed.
+   * A series edit only (#285, #481): how many of the series' upcoming
+   * occurrences a rule change keeps, the ones fixed on their own and the ones
+   * linked to Google. One or more shows "N occurrences are kept." beside Save;
+   * the caller passes zero while its count is loading or failed.
    */
   readonly keptFixedCount?: number
   /**
@@ -755,7 +755,7 @@ export function EventFormDialog({
     weeklyTargetInvalid: isTracked && !isValidWeeklyTarget(weeklyTarget),
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
-  const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount) : null
+  const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount, 'edit') : null
   // The footer notes Save is described by: the kept line, then the blocking reason.
   const footerNoteIds =
     [keptLine !== null ? keptFixedLineId : null, blockedReason !== null ? blockedReasonId : null]

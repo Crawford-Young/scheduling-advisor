@@ -15,7 +15,12 @@ import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { REMIND_10_MIN_BEFORE, REMIND_30_MIN_BEFORE } from '@/lib/schemas/reminders'
-import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import {
+  countKeptFixedOccurrencesFor,
+  createSeriesFor,
+  deleteSeriesFor,
+  updateSeriesFor,
+} from '@/server/core/series'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '4c000000-0000-4000-8000-00000000004c'
@@ -354,6 +359,17 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
       )
     expect(stillFree).toEqual([])
     for (const row of left) expect(await fixedOf(row.id)).toBe(false)
+    // The DELETE runs before the `fixed` UPDATE: it removed the old free rows,
+    // so every upcoming row but the kept override is a rebuilt one with the new
+    // length and one row per slot. Were the UPDATE first, it would fix the old
+    // rows, the DELETE would spare them and the rebuild would land beside them.
+    // (Another person's row, planted above, is not this edit's to rebuild.)
+    const upcoming = (await upcomingOf(seeded.id)).filter((row) => row.id !== left[2]!.id)
+    const rebuilt = upcoming.filter((row) => row.id !== seeded.overrideId)
+    expect(rebuilt.length).toBeGreaterThan(OVERRIDE_INDEX)
+    for (const row of rebuilt) expect(lengthMinutes(row)).toBe(NEW_DURATION_MIN)
+    const starts = upcoming.map((row) => row.startAt!.getTime())
+    expect(new Set(starts).size).toBe(starts.length)
   })
 
   it('puts no new occurrence on the instant of the override it keeps', async () => {
@@ -474,5 +490,90 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
     )
     expect(atOverride.map((row) => row.id)).toEqual([seeded.overrideId])
     expect(await fixedOf(seeded.overrideId)).toBe(false)
+  })
+})
+
+describe('the kept count of an imported series (#481)', () => {
+  it('counts the linked rows a rule edit keeps with the fixed ones, each row once', async () => {
+    const seeded = await seedImported('Gym, kept count', `${MASTER}k`)
+    // A linked row that is also fixed on its own must count once, not twice.
+    await db.update(events).set({ fixed: true }).where(eq(events.id, seeded.overrideId))
+    const [ownFixed] = await db
+      .insert(events)
+      .values(
+        planted(seeded.id, 'Fixed itself', 2, { userId: OWNER, status: 'pending', fixed: true }),
+      )
+      .returning({ id: events.id })
+    const [, , notMine] = await db
+      .insert(events)
+      .values([
+        planted(seeded.id, 'Free', 3, { userId: OWNER, status: 'pending', fixed: false }),
+        planted(seeded.id, 'Done', 2, { userId: OWNER, status: 'completed', fixed: true }),
+        planted(seeded.id, 'Not mine', 2, { userId: OTHER, status: 'pending', fixed: true }),
+      ])
+      .returning({ id: events.id })
+
+    // The override (linked and fixed) and the fixed one: two rows kept.
+    expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'edit' })).toEqual({
+      data: { count: 2 },
+    })
+    // It is the number the edit then leaves: those two upcoming rows stay.
+    await updateSeriesFor(OWNER, { id: seeded.id, durationMin: NEW_DURATION_MIN })
+    const kept = (await upcomingOf(seeded.id)).filter(
+      (row) => lengthMinutes(row) === OLD_DURATION_MIN,
+    )
+    // Exactly those two of the owner's, plus another person's row the edit never touches.
+    expect(kept.map((row) => row.id).sort()).toEqual(
+      [seeded.overrideId, ownFixed!.id, notMine!.id].sort(),
+    )
+  })
+
+  it('counts an un-fixed linked row, and only the linked ones when the series is fixed', async () => {
+    const seeded = await seedImported('Gym, kept count, linked only', `${MASTER}l`)
+    expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'edit' })).toEqual({
+      data: { count: 1 },
+    })
+
+    await updateSeriesFor(OWNER, { id: seeded.id, fixed: true })
+
+    // Every occurrence is fixed now, and the edit removes all but the linked one.
+    expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'edit' })).toEqual({
+      data: { count: 1 },
+    })
+  })
+
+  it('counts a linked unfixed row in the edit kind and not in the delete kind', async () => {
+    const seeded = await seedImported('Gym, kept count, delete kind', `${MASTER}m`)
+    const [ownFixed] = await db
+      .insert(events)
+      .values(
+        planted(seeded.id, 'Fixed itself', 2, { userId: OWNER, status: 'pending', fixed: true }),
+      )
+      .returning({ id: events.id })
+    expect(ownFixed).toBeDefined()
+
+    // deleteFuture spares only what is fixed on its own; the linked row goes.
+    expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'delete' })).toEqual({
+      data: { count: 1 },
+    })
+    // A rule edit also spares the linked override.
+    expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'edit' })).toEqual({
+      data: { count: 2 },
+    })
+    await deleteSeriesFor(OWNER, { id: seeded.id, mode: 'deleteFuture' })
+    const [gone] = await db.select().from(events).where(eq(events.id, seeded.overrideId))
+    expect(gone).toBeUndefined()
+    const [stays] = await db.select().from(events).where(eq(events.id, ownFixed!.id))
+    expect(stays).toBeDefined()
+  })
+
+  it('counts a linked unfixed row 1 in the edit kind and 0 in the delete kind', async () => {
+    const seeded = await seedImported('Gym, kept count, linked only, kinds', `${MASTER}n`)
+    expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'edit' })).toEqual({
+      data: { count: 1 },
+    })
+    expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'delete' })).toEqual({
+      data: { count: 0 },
+    })
   })
 })

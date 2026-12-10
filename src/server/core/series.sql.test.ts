@@ -36,6 +36,7 @@ vi.mock('@/server/google-import/skip-slots', async () => {
     importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
     linkedStartsAfter: vi.fn().mockResolvedValue(new Set()),
     notLinked: () => sql.raw('not linked'),
+    linked: () => sql.raw('linked'),
   }
 })
 vi.mock('@/db', async () => {

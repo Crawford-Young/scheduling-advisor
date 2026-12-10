@@ -136,7 +136,7 @@ describe('useSeriesActions: the delete dialog says what is kept (issue #285)', (
 
     expect(await within(dialog).findByText(TWO)).toBeInTheDocument()
     expect(countMock).toHaveBeenCalledTimes(1)
-    expect(countMock).toHaveBeenCalledWith({ id: SERIES_ID })
+    expect(countMock).toHaveBeenCalledWith({ id: SERIES_ID, kind: 'delete' })
   })
 
   it('shows the singular line for one kept occurrence', async () => {
@@ -291,7 +291,7 @@ describe('useSeriesActions: the edit form gets the kept count (issue #285)', () 
 
     await waitFor(() => expect(screen.getByTestId('evt-kept-fixed')).toHaveTextContent('2'))
     expect(countMock).toHaveBeenCalledTimes(1)
-    expect(countMock).toHaveBeenCalledWith({ id: SERIES_ID })
+    expect(countMock).toHaveBeenCalledWith({ id: SERIES_ID, kind: 'edit' })
   })
 
   it('passes zero while the count is loading', async () => {

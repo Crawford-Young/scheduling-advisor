@@ -15,6 +15,7 @@ import { events, eventSeries, googleEventLinks } from '@/db/schema'
 import {
   foldSkipSlots,
   importedSkipSlots,
+  linked,
   linkedStartsAfter,
   notLinked,
   type SkipSlotRow,
@@ -132,6 +133,18 @@ describe('notLinked', () => {
     expect(mockFrom).toHaveBeenLastCalledWith(googleEventLinks)
     // Any link of the row's own user, whatever its kind, state or calendar
     // (bound to the user as manage.ts's kept-link read is).
+    expect(rendered(mockLinkWhere.mock.calls[0]![0] as SQL)).toBe(LINK_TO_THE_ROW)
+  })
+})
+
+describe('linked', () => {
+  it('is EXISTS the very link subquery notLinked negates, so the two split every row', () => {
+    mockLinkWhere.mockReturnValueOnce(sql.raw('(the link subquery)'))
+
+    const condition = linked()
+
+    expect(rendered(condition)).toBe('exists (the link subquery)')
+    expect(mockFrom).toHaveBeenLastCalledWith(googleEventLinks)
     expect(rendered(mockLinkWhere.mock.calls[0]![0] as SQL)).toBe(LINK_TO_THE_ROW)
   })
 })

@@ -20,6 +20,25 @@ describe('keptFixedLine', () => {
     expect(keptFixedLine(count)).toBe(line)
   })
 
+  it.each([
+    [1, '1 occurrence is kept.'],
+    [2, '2 occurrences are kept.'],
+  ])(
+    'says "kept", not "fixed", in the edit kind for %i (linked rows count too, #481)',
+    (count, line) => {
+      expect(keptFixedLine(count, 'edit')).toBe(line)
+    },
+  )
+
+  it('keeps the delete kind’s text, and makes it the default', () => {
+    expect(keptFixedLine(2, 'delete')).toBe('2 fixed occurrences are kept.')
+  })
+
+  it('says nothing in the edit kind for a non-count', () => {
+    expect(keptFixedLine(0, 'edit')).toBeNull()
+    expect(keptFixedLine(1.5, 'edit')).toBeNull()
+  })
+
   it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
     'says nothing for %s, which is not a count',
     (count) => {
