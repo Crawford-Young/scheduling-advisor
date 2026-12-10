@@ -389,11 +389,50 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
     ])
   })
 
-  it('"keep" sends the series row’s DELETE only', async () => {
+  // #447: a sweep between two separate DELETEs inserted occurrences the series
+  // row's delete then unlinked into one-offs. One batch (one transaction) that
+  // first locks the series row: a sweep's guarded claim, which UPDATEs that
+  // row, waits for the batch and then finds no row; one that claimed first has
+  // committed before the occurrences' DELETE runs, which then removes its rows.
+  it('"delete future": one batch that locks the series row first, then the two DELETEs', async () => {
+    proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
+
+    await deleteSeriesFor(USER, { id: SERIES, mode: 'deleteFuture' })
+
+    expect(proxy.calls.map((call) => shape(call.sql).split(' (')[0])).toEqual([
+      BATCH,
+      'select "id" from "event_series" where',
+      'delete from "events" where',
+      'delete from "event_series" where',
+    ])
+    expect(shape(proxy.calls[1]!.sql)).toBe(
+      `select "id" from "event_series" where ${OWN_SERIES_ROW} for update`,
+    )
+    expect(proxy.calls[1]!.params).toEqual([SERIES, USER])
+  })
+
+  it('with unlessFixed: the same batch, the lock on the caller’s own series row', async () => {
+    proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
+
+    await deleteSeriesFor(USER, { id: SERIES, mode: 'deleteFuture' }, { unlessFixed: true })
+
+    expect(proxy.calls.map((call) => shape(call.sql).split(' (')[0])).toEqual([
+      BATCH,
+      'select "id" from "event_series" where',
+      'delete from "events" where',
+      'delete from "event_series" where',
+    ])
+    expect(shape(proxy.calls[1]!.sql)).toBe(
+      `select "id" from "event_series" where ${OWN_SERIES_ROW} for update`,
+    )
+  })
+
+  it('"keep" sends the series row’s DELETE only, alone', async () => {
     proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
 
     await deleteSeriesFor(USER, { id: SERIES, mode: 'keep' })
 
+    expect(proxy.calls).toHaveLength(1)
     expect(deletes()).toEqual([
       {
         sql: `delete from "event_series" where ${OWN_SERIES_ROW} returning "id"`,
