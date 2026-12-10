@@ -30,10 +30,12 @@ test('an expired session sends the chat to /login and back to this chat', async 
   await composer.fill('Are you there?')
   await composer.press('Enter')
 
-  await expect(page.getByRole('alert')).toHaveText('You are signed out.')
+  // Scoped to main: Next's route announcer is a second, empty alert.
+  await expect(page.getByRole('main').getByRole('alert')).toHaveText('You are signed out.')
   await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Sign in again' }).click()
 
-  await expect(page).toHaveURL(/\/login\?callbackUrl=/)
+  // /login is not a warmed route, so its first compile can outlast the default wait.
+  await expect(page).toHaveURL(/\/login\?callbackUrl=/, { timeout: COLD_ROUTE_TIMEOUT_MS })
   await expect(page.locator('input[name="callbackUrl"]')).toHaveValue(CHAT_PATH)
 })
