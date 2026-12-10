@@ -33,6 +33,7 @@ import {
   listGoogleEvents,
   listGoogleInstances,
   type GoogleEvent,
+  type GoogleEventsList,
 } from '@/server/services/impl/google-calendar-read'
 
 /** How long one run holds a calendar: past it, another run may claim it. */
@@ -101,10 +102,10 @@ async function listChanges(
 ): Promise<{ readonly items: readonly GoogleEvent[]; readonly nextSyncToken: string }> {
   const first = await at('list', () => listGoogleEvents(userId, { calendarId, syncToken, now }))
   if (first.kind === 'events') return { items: first.events, nextSyncToken: first.nextSyncToken }
-  const full = await at('resync', () =>
+  // A full list is never `syncTokenExpired`: the read client rethrows its 410.
+  const full = (await at('resync', () =>
     listGoogleEvents(userId, { calendarId, syncToken: null, now }),
-  )
-  if (full.kind !== 'events') throw new StageError('resync', new Error('SyncTokenExpired'))
+  )) as GoogleEventsList
   return { items: full.events, nextSyncToken: full.nextSyncToken }
 }
 
