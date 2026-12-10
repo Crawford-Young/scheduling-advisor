@@ -21,6 +21,11 @@ const mockUpdateWhere = vi.hoisted(() =>
 )
 const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+// The series row's UPDATE and the occurrences' go in one db.batch (#446): its
+// statements are the builders above, so it answers their results in order.
+const mockBatch = vi.hoisted(() =>
+  vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
+)
 
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
@@ -29,7 +34,7 @@ vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate } }))
+vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate, batch: mockBatch } }))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
@@ -50,9 +55,15 @@ vi.mock('drizzle-orm', () => ({
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
+import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
-import { FIXED_EVENT_ERROR, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { revalidatePath } from 'next/cache'
+import {
+  FIXED_EVENT_ERROR,
+  SERIES_EDIT_FAILED,
+  updateSeriesOccurrencesFor,
+} from '@/server/core/series-edit'
 
 const USER_B = 'user-b'
 const EVENT_ID = '550e8400-e29b-41d4-a716-446655440000'
@@ -61,6 +72,11 @@ const SERIES_ID = '660e8400-e29b-41d4-a716-446655440001'
 beforeEach(() => {
   vi.clearAllMocks()
 })
+
+/** What each `.returning()` built so far answered, in the order the statements were built. */
+function mockReturningResults(): unknown[] {
+  return mockUpdateReturning.mock.results.map((result) => result.value)
+}
 
 describe('updateSeriesOccurrencesFor', () => {
   it('reads the edited event and its series, and writes, only for the given user', async () => {
@@ -245,7 +261,30 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(mockUpdateReturning).toHaveBeenCalledTimes(2)
   })
 
-  it('with unlessFixed, says so when the series row was fixed after the occurrences changed', async () => {
+  it('sends the series row’s UPDATE and the occurrences’ in one batch, the series row first', async () => {
+    readEditedAndSeries()
+    mockUpdateReturning
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+      .mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    await updateSeriesOccurrencesFor(
+      USER_B,
+      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      { unlessFixed: true },
+    )
+
+    // Built occurrences first, then the series row; sent the series row first
+    // (#446): a sweep that read the old row fails its claim on the new stamp.
+    expect(mockUpdate.mock.calls.map(([table]) => table)).toEqual([events, eventSeries])
+    const [occurrences, seriesRow] = mockReturningResults()
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    const sent = mockBatch.mock.calls[0]![0]
+    expect(sent).toHaveLength(2)
+    expect(sent[0]).toBe(seriesRow)
+    expect(sent[1]).toBe(occurrences)
+  })
+
+  it('with unlessFixed, says so when only the occurrences were written', async () => {
     readEditedAndSeries()
     // The occurrences' UPDATE wrote one row; the series row's wrote none.
     mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }]).mockResolvedValueOnce([])
@@ -257,17 +296,17 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     )
 
     expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
-    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
-  it('logs only the class name when the series row’s write throws: the error carries the title', async () => {
+  it('logs only the class name when the batch throws: the error carries the title', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     readEditedAndSeries()
     const failure = Object.assign(
       new Error('Failed query: update "event_series" set "title" = $1 params: a secret title'),
       { name: 'DrizzleQueryError', params: ['a secret title', SERIES_ID, USER_B] },
     )
-    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }]).mockRejectedValueOnce(failure)
+    mockBatch.mockRejectedValueOnce(failure)
 
     const result = await updateSeriesOccurrencesFor(
       USER_B,
@@ -275,46 +314,46 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       { unlessFixed: true },
     )
 
-    expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
+    // One transaction: nothing changed, so nothing to refresh.
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(revalidatePath).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
-      'Series row update failed after its occurrences changed',
+      'All in series update failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
     expect(consoleError).not.toHaveBeenCalled()
     consoleError.mockRestore()
   })
 
-  it('logs a thrown value that is no Error as unknown, on the app’s unguarded path too', async () => {
+  it('logs a thrown value that is no Error as unknown, on the occurrences-only path too', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     readEditedAndSeries()
-    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
-    mockUpdateWhere
-      .mockImplementationOnce(() =>
-        Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
-      )
-      .mockImplementationOnce(() => Promise.reject('a secret title'))
+    // The time as it was and no field: nothing for the series row, the occurrences' UPDATE alone.
+    mockUpdateReturning.mockRejectedValueOnce('a secret title')
 
     const result = await updateSeriesOccurrencesFor(USER_B, {
       eventId: EVENT_ID,
-      fields: { title: 'a secret title' },
+      startAt: EDITED.startAt.toISOString(),
+      endAt: EDITED.endAt.toISOString(),
     })
 
-    expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(mockBatch).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
-      'Series row update failed after its occurrences changed',
+      'All in series update failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
     expect(consoleError).not.toHaveBeenCalled()
     consoleError.mockRestore()
   })
 
-  it('with unlessFixed, refuses a change that is not a move and leaves the series row alone', async () => {
-    // Nothing was fixed when the tool looked; a row was fixed before the UPDATE ran.
+  it('with unlessFixed, refuses a change that is not a move: both UPDATEs carry the condition', async () => {
+    // Nothing was fixed when the tool looked; a row was fixed before the batch ran.
     readEditedAndSeries()
-    mockUpdateReturning.mockResolvedValueOnce([])
+    mockUpdateReturning.mockResolvedValueOnce([]).mockResolvedValueOnce([])
 
     const result = await updateSeriesOccurrencesFor(
       USER_B,
@@ -323,7 +362,21 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     )
 
     expect(result).toEqual({ error: FIXED_EVENT_ERROR })
-    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('with unlessFixed, refuses when only the series row was written', async () => {
+    // A row was fixed between the batch's two statements.
+    readEditedAndSeries()
+    mockUpdateReturning.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    const result = await updateSeriesOccurrencesFor(
+      USER_B,
+      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
   })
 
   it('without it, a fixed series’ title still changes: the app’s behaviour', async () => {

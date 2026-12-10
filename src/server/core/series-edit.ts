@@ -29,6 +29,8 @@ export const NOT_FOUND = 'Not found'
 export const FIXED_EVENT_ERROR = 'This event is fixed'
 export const NOT_IN_SERIES = 'This event is not in a series'
 export const NO_TIME = 'This event has no time'
+/** The batch threw: neither the series row nor its occurrences changed. */
+export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save again to retry."
 const MS_PER_SECOND = 1000
 const SECONDS_PER_MINUTE = 60
 
@@ -51,17 +53,18 @@ function revalidateCalendar(): void {
  * occurrences and other series are never touched. A new time travels as a
  * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
  * plus the edited event's new wall-clock length in that zone (#393: each end
- * is the row's wall-clock start plus shift plus length), in ONE statement (neon-http has no
- * transactions, so one statement is the only all-or-nothing write); a resize
- * with no shift leaves each start as stored. `fields` are written as given, to
+ * is the row's wall-clock start plus shift plus length), in ONE statement; a
+ * resize with no shift leaves each start as stored. `fields` are written as given, to
  * those rows and to the series row, and a time change moves the series' rule
  * the same way (`shiftSeriesRule`), so occurrences generated later match, and
  * its `startsAt` and `generatedThrough` by the same wall-clock shift, so no
  * slot between the new time and the old mark is lost and a later rule edit is
  * not floored after the first occurrence. A monthly or yearly series moved to
  * another day is refused (`SERIES_DAYS_ERROR`) before anything is written.
- * That series write is one more statement; if it fails after the occurrences
- * moved it is reported and the call says so.
+ * The series row's UPDATE and the occurrences' go in ONE `db.batch` (one
+ * transaction: all or nothing), the series row first, so a generation sweep
+ * cannot put old-time occurrences beside the moved ones (#446). A batch that
+ * throws changed nothing: logged by the error's class name, `SERIES_EDIT_FAILED`.
  * Moving a fixed row needs `allowFixed` (a person confirmed it) or
  * `fields.fixed: false`, like `updateEvent`; a fixed occurrence other than the
  * edited one gets its own message. Cy never reaches this path.
@@ -69,10 +72,10 @@ function revalidateCalendar(): void {
  * `unlessFixed` each UPDATE is itself conditional on no row of the series
  * being fixed, whatever the change: the series row, or any occurrence,
  * whatever its status or time (a check-in can complete a fixed upcoming one).
- * A refusal by the occurrences' UPDATE writes nothing. The series row's
- * UPDATE carries the same condition; when a row was fixed between the two it
- * writes nothing either, and the call answers `SERIES_UPDATE_ERROR`, because
- * the occurrences did change.
+ * The series row's UPDATE carries the same condition, so a refusal writes
+ * nothing. Each statement of the batch reads afresh: a row unfixed between
+ * the two lets only the occurrences change (`SERIES_UPDATE_ERROR`), and a
+ * row fixed between them lets only the series row change (`FIXED_EVENT_ERROR`).
  */
 export async function updateSeriesOccurrencesFor(
   userId: string,
@@ -215,38 +218,47 @@ export async function updateSeriesOccurrencesFor(
     writable = and(targets, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
     seriesWritable = and(seriesWhere, eq(eventSeries.fixed, false), noFixedOccurrence)
   }
-  const updated = await db
+  const occurrences = db
     .update(events)
     .set({ ...fields, ...time, ...rearm, updatedAt: now })
     .where(writable)
     .returning({ id: events.id })
+  const seriesValues = { ...fields, ...rule }
+  let updated: { id: string }[]
+  let seriesWritten = true
+  try {
+    if (Object.keys(seriesValues).length > 0) {
+      // ONE batch (one transaction), the series row FIRST (#446): a sweep that
+      // read the old row before it fails its guarded claim on the new
+      // `updated_at`, and one that claimed it first has committed its rows
+      // before the occurrences' UPDATE reads, so they move with the rest.
+      const write = db.update(eventSeries).set({ ...seriesValues, updatedAt: now })
+      if (guarded) {
+        const [written, moved] = await db.batch([
+          write.where(seriesWritable).returning({ id: eventSeries.id }),
+          occurrences,
+        ])
+        updated = moved
+        seriesWritten = written.length > 0
+      } else {
+        ;[, updated] = await db.batch([write.where(seriesWritable), occurrences])
+      }
+    } else {
+      updated = await occurrences
+    }
+  } catch (err) {
+    // The name only: a driver error holds the statement and its bound values, the title included.
+    logger.error({ userId, seriesId, errorName: errorName(err) }, 'All in series update failed')
+    return { error: SERIES_EDIT_FAILED }
+  }
   // The edited row was read above and is always a target, so with the
   // condition on, nothing written means the condition refused.
   if (guarded && updated.length === 0) return { error: FIXED_EVENT_ERROR }
-
-  const seriesValues = { ...fields, ...rule }
-  if (Object.keys(seriesValues).length > 0) {
-    try {
-      const write = db.update(eventSeries).set({ ...seriesValues, updatedAt: now })
-      if (guarded) {
-        const written = await write.where(seriesWritable).returning({ id: eventSeries.id })
-        // A row of the series was fixed after the occurrences changed.
-        if (written.length === 0) {
-          revalidateCalendar()
-          return { error: SERIES_UPDATE_ERROR }
-        }
-      } else {
-        await write.where(seriesWritable)
-      }
-    } catch (err) {
-      // The name only: a driver error holds the statement and its bound values, the title included.
-      logger.error(
-        { userId, seriesId, errorName: errorName(err) },
-        'Series row update failed after its occurrences changed',
-      )
-      revalidateCalendar()
-      return { error: SERIES_UPDATE_ERROR }
-    }
+  // The series row's condition refused, yet the occurrences' UPDATE, a
+  // statement later, wrote: a row of the series was unfixed between the two.
+  if (!seriesWritten) {
+    revalidateCalendar()
+    return { error: SERIES_UPDATE_ERROR }
   }
 
   revalidateCalendar()

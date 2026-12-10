@@ -22,6 +22,11 @@ const mockUpdateWhere = vi.hoisted(() =>
 )
 const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+// The series row's UPDATE and the occurrences' go in one db.batch (#446): its
+// statements are the builders above, so it answers their results in order.
+const mockBatch = vi.hoisted(() =>
+  vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
+)
 
 const mockLimit = vi.hoisted(() => vi.fn().mockResolvedValue({ success: true }))
 
@@ -33,7 +38,7 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
-  db: { select: mockSelect, update: mockUpdate, delete: vi.fn() },
+  db: { select: mockSelect, update: mockUpdate, batch: mockBatch, delete: vi.fn() },
 }))
 vi.mock('@/db/schema', () => ({
   events: {
@@ -80,14 +85,11 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { updateSeriesOccurrences } from '@/server/actions/event-bulk'
+import { SERIES_EDIT_FAILED } from '@/server/core/series-edit'
 import { revalidatePath } from 'next/cache'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
-import {
-  SERIES_DAYS_ERROR,
-  SERIES_FIXED_ERROR,
-  SERIES_UPDATE_ERROR,
-} from '@/lib/schemas/event-bulk'
+import { SERIES_DAYS_ERROR, SERIES_FIXED_ERROR } from '@/lib/schemas/event-bulk'
 
 const EVENT = '550e8400-e29b-41d4-a716-446655440000'
 const SERIES = '550e8400-e29b-41d4-a716-4466554400aa'
@@ -483,7 +485,7 @@ describe('updateSeriesOccurrences — the series rule', () => {
     ],
   }
 
-  it("moves the series' rule with its occurrences, in one more user-scoped statement", async () => {
+  it("moves the series' rule with its occurrences, in the same batch, user-scoped", async () => {
     reads()
     expect(await updateSeriesOccurrences(MOVE)).toEqual({ data: { count: 2 } })
 
@@ -585,24 +587,18 @@ describe('updateSeriesOccurrences — the series rule', () => {
     })
   })
 
-  it('reports a failed series write after the occurrences moved, and says so', async () => {
+  it('reports a failed batch, which moved nothing, and says so', async () => {
     reads()
-    const failure = new Error('neon down')
-    mockUpdateWhere
-      .mockImplementationOnce(() =>
-        Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
-      )
-      .mockImplementationOnce(() => Promise.reject(failure))
-    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: SERIES_UPDATE_ERROR })
+    mockBatch.mockRejectedValueOnce(new Error('neon down'))
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: SERIES_EDIT_FAILED })
     // The class name only, never the error: its message can carry the title.
     expect(logger.error).toHaveBeenCalledWith(
       { userId: expect.any(String), seriesId: expect.any(String), errorName: 'Error' },
-      'Series row update failed after its occurrences changed',
+      'All in series update failed',
     )
     expect(reportError).not.toHaveBeenCalled()
-    // The occurrences did move: the calendar still refreshes.
-    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/events')
+    // One transaction: nothing moved, so nothing to refresh.
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 
