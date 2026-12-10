@@ -43,7 +43,9 @@ export async function deleteSeries(input: unknown): Promise<DeleteSeriesResult> 
 
 /**
  * How many of one of the session user's series' upcoming occurrences a rule
- * change or "delete future" keeps because each is fixed on its own (#285).
+ * change (`kind: 'edit'`: fixed or Google-linked) or "delete future"
+ * (`kind: 'delete'`: fixed on their own) keeps (#285, #481). The kind is plain
+ * input; identity comes from the session only.
  */
 export async function countKeptFixedOccurrences(input: unknown): Promise<KeptFixedCountResult> {
   const userId = await sessionUserId()

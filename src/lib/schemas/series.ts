@@ -241,5 +241,16 @@ export const deleteSeriesSchema = z.object({
 })
 export type DeleteSeries = z.infer<typeof deleteSeriesSchema>
 
-/** Input of the kept-fixed-occurrences count the series dialogs read (#285). */
-export const keptFixedOccurrencesSchema = z.strictObject({ id: z.uuid() })
+/**
+ * What the kept count is asked for (#481): a rule `edit` keeps the occurrences
+ * fixed on their own and those a Google link points at; "delete future" keeps
+ * only the fixed ones.
+ */
+export const KEPT_COUNT_KINDS = ['edit', 'delete'] as const
+export type KeptCountKind = (typeof KEPT_COUNT_KINDS)[number]
+
+/** Input of the kept-occurrences count the series dialogs read (#285). */
+export const keptFixedOccurrencesSchema = z.strictObject({
+  id: z.uuid(),
+  kind: z.enum(KEPT_COUNT_KINDS),
+})

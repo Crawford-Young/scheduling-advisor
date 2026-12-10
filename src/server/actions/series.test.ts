@@ -107,6 +107,7 @@ vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
   linkedStartsAfter: vi.fn().mockResolvedValue(new Set()),
   notLinked: () => ({ op: 'notLinked' }),
+  linked: () => ({ op: 'linked' }),
 }))
 
 import {
@@ -1638,7 +1639,9 @@ describe('countKeptFixedOccurrences', () => {
     const { auth } = await import('@/auth')
     vi.mocked(auth).mockResolvedValueOnce(null as never)
 
-    expect(await countKeptFixedOccurrences({ id: VALID_ID })).toEqual({ error: 'Unauthorized' })
+    expect(await countKeptFixedOccurrences({ id: VALID_ID, kind: 'edit' })).toEqual({
+      error: 'Unauthorized',
+    })
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
@@ -1646,14 +1649,18 @@ describe('countKeptFixedOccurrences', () => {
     const { ratelimit } = await import('@/lib/redis')
     vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
 
-    expect(await countKeptFixedOccurrences({ id: VALID_ID })).toEqual({
+    expect(await countKeptFixedOccurrences({ id: VALID_ID, kind: 'edit' })).toEqual({
       error: 'Too many requests',
     })
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
   it('counts for the session user only: a userId in the input is refused', async () => {
-    const result = await countKeptFixedOccurrences({ id: VALID_ID, userId: 'someone-else' })
+    const result = await countKeptFixedOccurrences({
+      id: VALID_ID,
+      kind: 'edit',
+      userId: 'someone-else',
+    })
 
     expect(result).toHaveProperty('error')
     expect(mockSelect).not.toHaveBeenCalled()
@@ -1662,7 +1669,18 @@ describe('countKeptFixedOccurrences', () => {
   it('answers the core’s count for the session user’s series', async () => {
     mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 3 }])
 
-    expect(await countKeptFixedOccurrences({ id: VALID_ID })).toEqual({ data: { count: 3 } })
+    expect(await countKeptFixedOccurrences({ id: VALID_ID, kind: 'edit' })).toEqual({
+      data: { count: 3 },
+    })
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.userId, 'user-123'])
+  })
+
+  it('passes the delete kind through to the core, and refuses a missing kind', async () => {
+    mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 1 }])
+
+    expect(await countKeptFixedOccurrences({ id: VALID_ID, kind: 'delete' })).toEqual({
+      data: { count: 1 },
+    })
+    expect(await countKeptFixedOccurrences({ id: VALID_ID })).toHaveProperty('error')
   })
 })

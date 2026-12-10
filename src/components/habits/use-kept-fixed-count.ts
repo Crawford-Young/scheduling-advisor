@@ -1,11 +1,13 @@
 'use client'
 import * as React from 'react'
 import { reportBoundaryError, sendClientError } from '@/lib/client-error'
+import type { KeptCountKind } from '@/lib/schemas/series'
 import { countKeptFixedOccurrences } from '@/server/actions/series'
 
 /** One count request: a new object each time a series dialog opens. */
 interface CountRequest {
   readonly id: string
+  readonly kind: KeptCountKind
 }
 
 interface Settled {
@@ -21,17 +23,17 @@ function reportCountFailure(error: unknown): void {
 }
 
 /**
- * How many of a series' upcoming occurrences a rule change or a "delete
- * future" keeps because each is fixed on its own (#285), asked once each time
+ * How many of a series' upcoming occurrences a rule change (`edit`) or a "delete
+ * future" (`delete`) keeps (#285, #481), asked once each time
  * `open` turns true. Zero while closed, while the answer is on its way and when
  * the call fails or is refused, so a dialog shows its line only for an answer of one or more
  * and is never held up by the count. An answer belongs to the opening it was
  * asked for: a reopen reads zero until its own answer lands.
  */
-export function useKeptFixedCount(seriesId: string, open: boolean): number {
+export function useKeptFixedCount(seriesId: string, open: boolean, kind: KeptCountKind): number {
   const request = React.useMemo<CountRequest | null>(
-    () => (open ? { id: seriesId } : null),
-    [seriesId, open],
+    () => (open ? { id: seriesId, kind } : null),
+    [seriesId, open, kind],
   )
   const [settled, setSettled] = React.useState<Settled | null>(null)
 
