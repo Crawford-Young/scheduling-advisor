@@ -7,6 +7,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import { shiftLocalDays } from '@/lib/calendar-shift'
+import { localWallClockMinutes } from '@/lib/local-wall-clock'
 
 const MINUTES_PER_HOUR = 60
 const MS_PER_MINUTE = 60 * 1000
@@ -191,29 +192,6 @@ export interface SeriesSubmitInput {
 function localMinutesSinceMidnight(iso: string): number {
   const d = new Date(iso)
   return d.getHours() * MINUTES_PER_HOUR + d.getMinutes()
-}
-
-// Minutes between two real UTC instants as read on the local clock (#294): a
-// series stores its slot's wall-clock length, so 01:00–02:00 on a fall-back
-// night is 60 minutes, not the 120 real ones, and 01:00–03:00 across a
-// spring-forward is 120, not 60.
-export function localWallClockMinutes(startIso: string, endIso: string): number {
-  return (localWallClockAsUtcMs(endIso) - localWallClockAsUtcMs(startIso)) / MS_PER_MINUTE
-}
-
-// The local calendar and time of an instant, read as if it were UTC — a pure
-// wall-clock number with no offset in it.
-function localWallClockAsUtcMs(iso: string): number {
-  const d = new Date(iso)
-  return Date.UTC(
-    d.getFullYear(),
-    d.getMonth(),
-    d.getDate(),
-    d.getHours(),
-    d.getMinutes(),
-    d.getSeconds(),
-    d.getMilliseconds(),
-  )
 }
 
 // Local end-of-day `Date` for a `'YYYY-MM-DD'` string (never `new
