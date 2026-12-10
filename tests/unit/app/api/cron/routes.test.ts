@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The two Vercel Cron routes (#405): each is GET only, always dynamic, and runs
@@ -95,5 +97,18 @@ describe.each(ROUTES)('GET /api/cron/$name', (route) => {
     const response = await get(route, header)
     expect(response.status).toBe(401)
     expect(route.job).not.toHaveBeenCalled()
+  })
+})
+
+// The proxy skips everything under /api/cron/, so a route there with no gate
+// would be public. Every route folder must be one of the gated routes above.
+describe('the cron route folder', () => {
+  it('holds only routes this file proves are gated', () => {
+    const dir = join(process.cwd(), 'src/app/api/cron')
+    const folders = readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort()
+    expect(folders).toEqual(ROUTES.map((route) => route.name).sort())
   })
 })

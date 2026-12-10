@@ -75,6 +75,7 @@ describe('handleCronRequest', () => {
   it.each([
     ['unset', undefined],
     ['empty', ''],
+    ['only whitespace', ' \n\t '],
   ])('answers 503 and runs nothing when CRON_SECRET is %s', async (_label, secret) => {
     vi.stubEnv('CRON_SECRET', secret)
     const response = await handleCronRequest(request('Bearer '), job)
@@ -82,6 +83,13 @@ describe('handleCronRequest', () => {
     expect(response.headers.get('cache-control')).toBe('no-store')
     await expect(response.json()).resolves.toEqual({ error: 'Cron is not configured' })
     expect(job).not.toHaveBeenCalled()
+  })
+
+  it('trims a pasted secret, so a trailing newline still matches the bearer Vercel sends', async () => {
+    vi.stubEnv('CRON_SECRET', `${SECRET}\n`)
+    const response = await handleCronRequest(request(`Bearer ${SECRET}`), job)
+    expect(response.status).toBe(200)
+    expect(job).toHaveBeenCalledTimes(1)
   })
 
   it.each([

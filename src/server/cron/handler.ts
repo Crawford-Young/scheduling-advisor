@@ -38,7 +38,9 @@ export async function handleCronRequest<T extends Record<keyof T, number>>(
   request: Request,
   job: CronJob<T>,
 ): Promise<Response> {
-  const secret = process.env.CRON_SECRET
+  // Trimmed: a pasted secret with a stray newline would otherwise never match,
+  // since header values arrive trimmed, and every run would fail as a 401.
+  const secret = process.env.CRON_SECRET?.trim()
   if (!secret) return json({ error: 'Cron is not configured' }, HTTP_NOT_CONFIGURED)
   if (!isCronAuthorized(request.headers.get('authorization'), secret)) {
     return json({ error: 'Unauthorized' }, HTTP_UNAUTHORIZED)
