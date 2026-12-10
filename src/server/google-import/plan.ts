@@ -88,6 +88,11 @@ export interface SyncState {
   readonly timeZone: string
   /** No `first_synced_at` yet: the title-and-start match runs. */
   readonly firstSync: boolean
+  /**
+   * `items` is a full list (no token, or the one 410 resync), not a list of
+   * changes: a live link missing from it was deleted on Google's side.
+   */
+  readonly fullList: boolean
   readonly items: readonly GoogleEvent[]
   /** Every link of this calendar, by Google id. */
   readonly links: ReadonlyMap<string, LinkRow>
@@ -277,12 +282,14 @@ function isKnownKind(kind: string): kind is GoogleLinkKind {
  * The fallback masters whose instances the caller must fetch before planning:
  * a new or changed master Cybond cannot repeat (the whole window), and an
  * unchanged one whose expansion falls behind the horizon (only the new days).
+ * On a full list an unlisted master is not unchanged but gone, so it never slides.
  */
 export function fallbackExpansions(
   items: readonly GoogleEvent[],
   links: ReadonlyMap<string, LinkRow>,
   timeZone: string,
   now: Date,
+  fullList = false,
 ): FallbackExpansion[] {
   const { from, through } = expansionWindow(now)
   const out: FallbackExpansion[] = []
@@ -295,6 +302,7 @@ export function fallbackExpansions(
     if (link && (!isLive(link) || link.etag === item.etag)) continue
     out.push({ masterId: item.id, from, through, full: true })
   }
+  if (fullList) return out
   for (const link of links.values()) {
     if (link.kind !== 'fallback' || !isLive(link) || listed.has(link.googleEventId)) continue
     const done = link.expandedThrough ?? from
@@ -309,7 +317,7 @@ function deletable(event: TargetEvent, now: Date): boolean {
     event.status === 'pending' &&
     !event.fixed &&
     event.startAt !== null &&
-    event.startAt.getTime() >= now.getTime()
+    event.startAt.getTime() > now.getTime()
   )
 }
 
@@ -484,7 +492,10 @@ export function planSync(state: SyncState): SyncPlan {
   const skipSlots = (masterId: string, mapped: MappedGoogleSeries): Set<number> => {
     const slots = new Set(mapped.exdates.map((d) => d.getTime()))
     for (const link of state.links.values()) {
-      if (link.recurringEventId === masterId && link.originalStartAt) {
+      // Only kept and skipped slots: an old fallback master's `instance` slots are
+      // free once it becomes a series (the same kinds as skip-slots.ts reads).
+      const slotKind = link.kind === 'override' || link.kind === 'cancelled'
+      if (slotKind && link.recurringEventId === masterId && link.originalStartAt) {
         slots.add(link.originalStartAt.getTime())
       }
     }
@@ -627,14 +638,36 @@ export function planSync(state: SyncState): SyncPlan {
     createEvent(item, fields, 'event')
   }
 
-  /** Google deleted a one-off or a master. */
-  const applyDelete = (item: Item, link: LinkRow): void => {
+  /** Google deleted a one-off or a master (`etag`: the deleted item's, or the link's own). */
+  const applyDelete = (link: LinkRow, etag: string): void => {
     const removed = retire(link)
     if (link.kind === 'series' || !removed) {
-      write(linkWrite(link, { state: 'detached' }, item.etag))
+      write(linkWrite(link, { state: 'detached' }, etag))
       return
     }
-    write(linkWrite(link, { state: 'suppressed', eventId: null }, item.etag))
+    write(linkWrite(link, { state: 'suppressed', eventId: null }, etag))
+  }
+
+  /**
+   * Whether a full list from `from` on would have held this link's item, so
+   * its absence means Google deleted it: a one-off starting in the window, a
+   * series anchored in it, or any fallback master (it has no start of its own;
+   * its upcoming instances are in the window by construction). Children are
+   * left to their master.
+   */
+  const inListedWindow = (link: LinkRow, from: Date): boolean => {
+    const at = (date: Date | null | undefined): boolean =>
+      date !== null && date !== undefined && date.getTime() >= from.getTime()
+    switch (link.kind) {
+      case 'event':
+        return at(state.events.get(link.eventId!)?.startAt)
+      case 'series':
+        return at(state.series.get(link.seriesId!)?.startsAt)
+      case 'fallback':
+        return true
+      default:
+        return false
+    }
   }
 
   /** An instance of a master (an override, a cancellation, or a fallback instance). */
@@ -684,7 +717,7 @@ export function planSync(state: SyncState): SyncPlan {
     original: Date | null,
   ): void => {
     if (item.status === 'cancelled') {
-      if (link) applyDelete(item, link)
+      if (link) applyDelete(link, item.etag)
       return
     }
     const fields = eventFields(item, timeZone)
@@ -716,7 +749,7 @@ export function planSync(state: SyncState): SyncPlan {
     if (item.recurringEventId) {
       applyChild(item, item.recurringEventId, link)
     } else if (item.status === 'cancelled') {
-      if (link) applyDelete(item, link)
+      if (link) applyDelete(link, item.etag)
     } else if (isMaster(item)) {
       applyMaster(item, link)
     } else {
@@ -758,6 +791,18 @@ export function planSync(state: SyncState): SyncPlan {
         !(at >= expansion.from.getTime() && at < expansion.through.getTime())
       )
     })
+  }
+
+  // A full list (the first, or the one 410 resync) holds every live item in its
+  // window: a live link missing from it was deleted on Google's side while the
+  // token was expired, and retires exactly as a cancelled item does.
+  if (state.fullList) {
+    const listed = new Set(items.map((item) => item.id))
+    const { from } = expansionWindow(now)
+    for (const link of state.links.values()) {
+      if (listed.has(link.googleEventId) || written.has(link.googleEventId)) continue
+      if (isLive(link) && inListedWindow(link, from)) applyDelete(link, link.etag)
+    }
   }
 
   plan.links.push(...written.values())

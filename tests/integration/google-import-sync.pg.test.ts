@@ -13,7 +13,7 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { syncGoogleCalendar } from '@/server/google-import/sync'
+import { SYNC_LEASE_MS, syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
 import page2 from '../fixtures/google/events.first-sync.page-2.json'
@@ -495,5 +495,125 @@ describe('the lease and the one batch', () => {
       syncLockedUntil: null,
     })
     expect((await calendarState()).lastError).toMatch(/^write:/)
+  })
+})
+
+describe('the review fixes (M2, M3, m4, m6)', () => {
+  const TWO_DAYS = new Date('2027-01-07T12:00:00Z')
+  const OTHER_LEASE = new Date('2027-01-05T12:30:00Z')
+  const CLOCK_SKEW_MS = 5_000
+
+  it('m6: a run that lost its lease rolls its whole batch back and frees nothing', async () => {
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      // Another run claimed the calendar after this run's lease ran out.
+      await db
+        .update(googleImportCalendars)
+        .set({ syncLockedUntil: OTHER_LEASE })
+        .where(eq(googleImportCalendars.userId, OWNER))
+      return listed(FIRST, TOKEN_1)
+    })
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, NOW)
+
+    expect((outcome as { error: string }).error).toMatch(/^write:/)
+    expect(await counts()).toEqual({ links: 0, events: 0, series: 0 })
+    expect(await calendarState()).toMatchObject({
+      syncToken: null,
+      firstSyncedAt: null,
+      // The newer run's lease is untouched, and so is its row.
+      syncLockedUntil: OTHER_LEASE,
+      lastError: null,
+    })
+  })
+
+  it('M2: a deselect that lands mid-run is never overwritten by the batch', async () => {
+    await firstSync()
+    const dentist = FIRST.find((item) => item.id === 'dentist0001')!
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ ...dentist, etag: '"edited"', summary: 'Dentist (moved)' }], TOKEN_2),
+    )
+    // After the state read: the person deselects the calendar ("keep").
+    read.listGoogleInstances.mockImplementationOnce(async () => {
+      await db
+        .update(googleImportCalendars)
+        .set({ selected: false })
+        .where(eq(googleImportCalendars.userId, OWNER))
+      await db
+        .update(googleEventLinks)
+        .set({ state: 'detached' })
+        .where(and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.state, 'active')))
+      return []
+    })
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, TWO_DAYS)
+
+    expect(read.listGoogleInstances).toHaveBeenCalled()
+    expect((outcome as { error: string }).error).toMatch(/^write:/)
+    const link = await linkOf('dentist0001')
+    expect(link).toMatchObject({ state: 'detached', etag: dentist.etag })
+    expect(await eventById(link!.eventId)).toMatchObject({ title: 'Dentist' })
+    const links = await db.select().from(googleEventLinks).where(eq(googleEventLinks.userId, OWNER))
+    expect(links.filter((row) => row.state === 'active')).toEqual([])
+    expect(await calendarState()).toMatchObject({
+      selected: false,
+      syncToken: TOKEN_1,
+      syncLockedUntil: null,
+    })
+    expect((await calendarState()).lastError).toMatch(/^write:/)
+  })
+
+  it('M3: a 410 resync retires what Google deleted while the token was expired', async () => {
+    await firstSync()
+    const dentistEvent = (await linkOf('dentist0001'))!.eventId
+    const teamEvent = (await linkOf(TEAM_INSTANCE_ID))!.eventId
+    const gym = await linkOf('gym0001')
+    const expanded = read.listGoogleInstances.mock.calls.length
+    const kept = FIRST.filter((item) => item.id !== 'dentist0001' && item.id !== 'teamsync0001')
+    // The gym master is missing too, but it starts before the listed window: kept.
+    const withoutGym = kept.filter((item) => item.id !== 'gym0001')
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockResolvedValueOnce(listed(withoutGym, TOKEN_2))
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(outcome).toMatchObject({ kind: 'synced', summary: { removed: 2 } })
+    expect(await eventById(dentistEvent)).toBeUndefined()
+    expect(await eventById(teamEvent)).toBeUndefined()
+    expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(await linkOf('teamsync0001')).toMatchObject({ state: 'suppressed' })
+    expect(await linkOf(TEAM_INSTANCE_ID)).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'active', seriesId: gym!.seriesId })
+    // The gone fallback master was never expanded again.
+    expect(read.listGoogleInstances).toHaveBeenCalledTimes(expanded)
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, lastError: null })
+  })
+
+  it('m4: the lease is set and judged by the database clock, not the caller’s now', async () => {
+    // Held for another minute by the database's clock, though long past by the caller's.
+    const held = new Date(Date.now() + LEASE_HELD_MS)
+    await db
+      .update(googleImportCalendars)
+      .set({ syncLockedUntil: held })
+      .where(eq(googleImportCalendars.userId, OWNER))
+    const callerNow = new Date(held.getTime() + LEASE_HELD_MS)
+
+    expect(await syncGoogleCalendar(OWNER, CAL, callerNow)).toEqual({ kind: 'skipped' })
+
+    await db
+      .update(googleImportCalendars)
+      .set({ syncLockedUntil: null })
+      .where(eq(googleImportCalendars.userId, OWNER))
+    let claimed: Date | null = null
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      claimed = (await calendarState()).syncLockedUntil
+      return listed([], TOKEN_1)
+    })
+    const start = Date.now()
+    await syncGoogleCalendar(OWNER, CAL, NOW)
+
+    expect(claimed!.getTime()).toBeGreaterThanOrEqual(start + SYNC_LEASE_MS - CLOCK_SKEW_MS)
+    expect(claimed!.getTime()).toBeLessThanOrEqual(Date.now() + SYNC_LEASE_MS + CLOCK_SKEW_MS)
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, syncLockedUntil: null })
   })
 })

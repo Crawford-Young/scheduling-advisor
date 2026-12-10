@@ -5,8 +5,9 @@
 // reads the state, and sends every write as ONE `db.batch` (neon-http runs it
 // as one transaction, all or nothing). State machine: docs/agents/google-import.md.
 import { randomUUID } from 'node:crypto'
-import { and, eq, gte, inArray, isNull, lt, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNull, lt, notExists, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import {
@@ -50,7 +51,7 @@ export type SyncOutcome =
   | { readonly kind: 'failed'; readonly error: string }
 
 /** A stage name for `last_error`: where the run stopped, never what it read. */
-type Stage = 'list' | 'resync' | 'read' | 'expand' | 'generate' | 'write'
+type Stage = 'list' | 'resync' | 'read' | 'expand' | 'plan' | 'generate' | 'write'
 
 /** The run failed at `stage`; `cause` is never logged or stored, only its class name. */
 class StageError extends Error {
@@ -68,6 +69,15 @@ async function at<T>(stage: Stage, run: () => Promise<T>): Promise<T> {
   } catch (err) {
     throw new StageError(stage, err)
   }
+}
+
+/**
+ * The class name stored and logged for a failure, nothing else of it. drizzle
+ * wraps a failed statement in DrizzleQueryError, whose own name is the bare
+ * `Error`, so its cause's class (the driver's, e.g. `NeonDbError`) is used.
+ */
+function failureName(err: unknown): string {
+  return errorName(err instanceof DrizzleQueryError && err.cause ? err.cause : err)
 }
 
 function chunks<T>(rows: readonly T[]): T[][] {
@@ -92,21 +102,27 @@ function ownLinks(userId: string, calendarId: string): SQL {
 /**
  * Lists the calendar's changes since its token. A 410 Gone runs exactly one
  * full list (`syncToken: null`); the read client rethrows a 410 on a full list,
- * so this can never loop.
+ * so this can never loop. `fullList`: the items are the whole calendar, not changes.
  */
 async function listChanges(
   userId: string,
   calendarId: string,
   syncToken: string | null,
   now: Date,
-): Promise<{ readonly items: readonly GoogleEvent[]; readonly nextSyncToken: string }> {
+): Promise<{
+  readonly items: readonly GoogleEvent[]
+  readonly nextSyncToken: string
+  readonly fullList: boolean
+}> {
   const first = await at('list', () => listGoogleEvents(userId, { calendarId, syncToken, now }))
-  if (first.kind === 'events') return { items: first.events, nextSyncToken: first.nextSyncToken }
+  if (first.kind === 'events') {
+    return { items: first.events, nextSyncToken: first.nextSyncToken, fullList: syncToken === null }
+  }
   // A full list is never `syncTokenExpired`: the read client rethrows its 410.
   const full = (await at('resync', () =>
     listGoogleEvents(userId, { calendarId, syncToken: null, now }),
   )) as GoogleEventsList
-  return { items: full.events, nextSyncToken: full.nextSyncToken }
+  return { items: full.events, nextSyncToken: full.nextSyncToken, fullList: true }
 }
 
 /** The first sync's candidates: the person's unlinked events at a listed one-off's start. */
@@ -257,7 +273,15 @@ function batchOf(
         lastErrorAt: null,
         updatedAt: now,
       })
-      .where(and(own, eq(googleImportCalendars.syncLockedUntil, lease)))
+      // Still this run's lease, and still selected: a deselect, a disconnect or a
+      // "remove" that lands mid-run rolls the whole batch back.
+      .where(
+        and(
+          own,
+          eq(googleImportCalendars.syncLockedUntil, lease),
+          eq(googleImportCalendars.selected, true),
+        ),
+      )
       .returning({ userId: googleImportCalendars.userId }),
   )
   const writes: BatchItem<'pg'>[] = []
@@ -281,7 +305,7 @@ function batchOf(
             eq(events.userId, userId),
             inArray(events.seriesId, plan.seriesClears),
             eq(events.status, 'pending'),
-            gte(events.startAt, now),
+            gt(events.startAt, now),
             eq(events.fixed, false),
             notExists(
               db
@@ -303,7 +327,7 @@ function batchOf(
             inArray(events.id, plan.eventDeletes),
             eq(events.fixed, false),
             eq(events.status, 'pending'),
-            gte(events.startAt, now),
+            gt(events.startAt, now),
           ),
         ),
     )
@@ -330,7 +354,8 @@ function batchOf(
           ],
           set: {
             kind: sql`excluded.kind`,
-            state: sql`excluded.state`,
+            // A link detached since the state read (a deselect) stays detached.
+            state: sql`case when ${googleEventLinks.state} = 'active' then excluded.state else ${googleEventLinks.state} end`,
             eventId: sql`excluded.event_id`,
             seriesId: sql`excluded.series_id`,
             recurringEventId: sql`excluded.recurring_event_id`,
@@ -366,14 +391,19 @@ async function run(
 ): Promise<GoogleImportSummary> {
   const timeZone = claimed.timeZone ?? FALLBACK_TIME_ZONE
   const firstSync = claimed.firstSyncedAt === null
-  const { items, nextSyncToken } = await listChanges(userId, calendarId, claimed.syncToken, now)
+  const { items, nextSyncToken, fullList } = await listChanges(
+    userId,
+    calendarId,
+    claimed.syncToken,
+    now,
+  )
   const state = await at('read', async () => ({
     ...(await readState(userId, calendarId, now)),
     matches: firstSync ? await readMatches(userId, items, timeZone) : new Map<string, string>(),
   }))
   const expansions: FetchedExpansion[] = await at('expand', async () => {
     const out: FetchedExpansion[] = []
-    for (const expansion of fallbackExpansions(items, state.links, timeZone, now)) {
+    for (const expansion of fallbackExpansions(items, state.links, timeZone, now, fullList)) {
       const instances = await listGoogleInstances(userId, {
         calendarId,
         eventId: expansion.masterId,
@@ -384,18 +414,22 @@ async function run(
     }
     return out
   })
-  const planned = planSync({
-    userId,
-    calendarId,
-    now,
-    timeZone,
-    firstSync,
-    items,
-    ...state,
-    expansions,
-    newId: randomUUID,
-  })
-  const plan = withGenerations(planned, await at('generate', () => generate(planned, now)))
+  const planned = await at('plan', async () =>
+    planSync({
+      userId,
+      calendarId,
+      now,
+      timeZone,
+      firstSync,
+      fullList,
+      items,
+      ...state,
+      expansions,
+      newId: randomUUID,
+    }),
+  )
+  const generated = await at('generate', () => generate(planned, now))
+  const plan = await at('plan', async () => withGenerations(planned, generated))
   await at('write', () => db.batch(batchOf(userId, calendarId, lease, now, nextSyncToken, plan)))
   logger.info(
     {
@@ -422,22 +456,26 @@ export async function syncGoogleCalendar(
   calendarId: string,
   now: Date,
 ): Promise<SyncOutcome> {
-  const lease = new Date(now.getTime() + SYNC_LEASE_MS)
   const own = ownCalendar(userId, calendarId)
+  // The lease is set and judged by the database's clock, never the caller's
+  // `now`, cut to milliseconds so the value read back compares equal later.
   const [claimed] = await db
     .update(googleImportCalendars)
-    .set({ syncLockedUntil: lease })
+    .set({
+      syncLockedUntil: sql`date_trunc('milliseconds', now() + interval '${sql.raw(String(SYNC_LEASE_MS))} milliseconds')`,
+    })
     .where(
       and(
         own,
         eq(googleImportCalendars.selected, true),
         or(
           isNull(googleImportCalendars.syncLockedUntil),
-          lt(googleImportCalendars.syncLockedUntil, now),
+          lt(googleImportCalendars.syncLockedUntil, sql`now()`),
         ),
       ),
     )
     .returning({
+      lease: googleImportCalendars.syncLockedUntil,
       syncToken: googleImportCalendars.syncToken,
       firstSyncedAt: googleImportCalendars.firstSyncedAt,
       timeZone: googleImportCalendars.timeZone,
@@ -446,12 +484,15 @@ export async function syncGoogleCalendar(
     logger.info({ userId }, 'Google calendar sync skipped: not selected or leased')
     return { kind: 'skipped' }
   }
+  // Just set to a non-null instant by the claim above.
+  const lease = claimed.lease!
   const held = and(own, eq(googleImportCalendars.syncLockedUntil, lease))
   try {
     return { kind: 'synced', summary: await run(userId, calendarId, lease, now, claimed) }
   } catch (err) {
+    // Every step of the run is staged; anything else (the success log) is the batch's.
     const stage = err instanceof StageError ? err.stage : 'write'
-    const name = errorName(err instanceof StageError ? err.original : err)
+    const name = failureName(err instanceof StageError ? err.original : err)
     const error = `${stage}:${name}`.slice(0, MAX_IMPORT_ERROR_LENGTH)
     logger.error({ userId, stage, errorName: name }, 'Google calendar sync failed')
     await db

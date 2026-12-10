@@ -20,8 +20,8 @@ const TABLE_READERS = [
   'src/db/schema.ts',
   // The schema's own shape test (its subject is schema.ts, not a sibling file).
   'src/db/schema-google-import.test.ts',
-  // The sync engine: its plan (pure), the slots generation skips, the run.
-  'src/server/google-import/plan.ts',
+  // The sync engine: the slots generation skips, and the run. Its plan (plan.ts)
+  // is pure and names neither table.
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
 ]
