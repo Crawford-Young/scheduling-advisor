@@ -66,6 +66,7 @@ vi.mock('@/db/schema', () => ({
     status: 'events.status',
     startAt: 'events.startAt',
     fixed: 'events.fixed',
+    remindMinutesBefore: 'events.remindMinutesBefore',
   },
   eventSeries: {
     id: 'eventSeries.id',
@@ -86,6 +87,11 @@ vi.mock('drizzle-orm', () => ({
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   count: vi.fn(() => ({ op: 'count' })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 
 vi.mock('@/server/generation', () => ({
@@ -936,7 +942,7 @@ describe('updateSeries', () => {
       )
     })
 
-    it('a rule edit that also changes the lead time rebuilds occurrences with no separate write', async () => {
+    it('a rule edit that also changes the lead time rebuilds occurrences and re-arms kept ones in its batch (#480)', async () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: null })])
       const updatedRow = seriesRow({ remindMinutesBefore: 10, startMinutes: 600 })
       mockUpdateReturning.mockResolvedValueOnce([updatedRow])
@@ -950,7 +956,16 @@ describe('updateSeries', () => {
         SLIDING_WINDOW,
         REBUILD,
       )
-      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      // The rows the DELETE keeps still carry the old lead time: one statement
+      // in the same batch gives them the new one; nothing is written after it.
+      expect(mockBatch).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenCalledTimes(2)
+      expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        remindMinutesBefore: 10,
+        reminderSentAt: null,
+        updatedAt: expect.any(Date),
+      })
     })
 
     it('reverts only the changed series fields when the occurrence write fails', async () => {

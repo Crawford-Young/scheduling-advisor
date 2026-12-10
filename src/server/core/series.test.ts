@@ -85,6 +85,7 @@ vi.mock('@/db/schema', () => ({
     status: 'events.status',
     startAt: 'events.startAt',
     fixed: 'events.fixed',
+    remindMinutesBefore: 'events.remindMinutesBefore',
   },
   eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', fixed: 'eventSeries.fixed' },
 }))
@@ -97,6 +98,11 @@ vi.mock('drizzle-orm', () => ({
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   count: vi.fn(() => ({ op: 'count' })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 
 import { and, or } from 'drizzle-orm'
@@ -806,6 +812,115 @@ describe('updateSeriesFor: a rule change that un-fixes the series frees its kept
 
     expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+  })
+})
+
+// The DELETE of a rule edit keeps linked events (#416) and occurrences fixed on
+// their own (#285); they still carry the old lead time when the same save
+// changes the reminder, so the batch carries the new one to them (#480).
+describe('updateSeriesFor: a rule change that changes the reminder carries it to kept occurrences', () => {
+  /** This series' upcoming pending occurrences whose lead time is not yet `minutes`. */
+  function otherLeadTimeUpcomingOfB(minutes: number | null): unknown {
+    return {
+      op: 'and',
+      args: [
+        FUTURE_PENDING_OF_B,
+        {
+          op: 'sql',
+          text: '? is distinct from ?',
+          values: ['events.remindMinutesBefore', minutes],
+        },
+      ],
+    }
+  }
+
+  function reminderRuleEdit(
+    stored: number | null,
+    sent: number | null,
+    extra: Record<string, unknown> = {},
+  ): Promise<unknown> {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: stored })])
+    mockUpdateReturning.mockResolvedValueOnce([
+      seriesRow({ startMinutes: 600, remindMinutesBefore: sent }),
+    ])
+    return updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      startMinutes: 600,
+      remindMinutesBefore: sent,
+      ...extra,
+    })
+  }
+
+  it('sets the new lead time, re-armed, on the given user’s upcoming pending occurrences still on another', async () => {
+    const result = await reminderRuleEdit(null, 10)
+
+    expect(result).toHaveProperty('data')
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      remindMinutesBefore: 10,
+      reminderSentAt: null,
+      updatedAt: expect.any(Date),
+    })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, otherLeadTimeUpcomingOfB(10))
+  })
+
+  it('turning the reminder off compares against null, so a row on any lead time matches', async () => {
+    await reminderRuleEdit(30, null)
+
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      remindMinutesBefore: null,
+      reminderSentAt: null,
+      updatedAt: expect.any(Date),
+    })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, otherLeadTimeUpcomingOfB(null))
+  })
+
+  it('sends it in the one batch, after the DELETE and before the rebuilt rows', async () => {
+    const rows = [{ seriesId: SERIES_ID, userId: USER_B, startAt: new Date('2026-03-03') }]
+    mockPlanSeriesGeneration.mockResolvedValueOnce({ rows, generatedThrough: PLANNED_MARK })
+
+    await reminderRuleEdit(null, 10)
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    const order = [
+      mockDeleteWhere.mock.invocationCallOrder[0]!,
+      mockUpdateWhere.mock.invocationCallOrder[1]!,
+      mockInsertValues.mock.invocationCallOrder[0]!,
+      mockBatch.mock.invocationCallOrder[0]!,
+    ]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('carries the reminder and the fixed flag in statements of their own when both change', async () => {
+    await reminderRuleEdit(null, 10, { fixed: true })
+
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
+      remindMinutesBefore: 10,
+      reminderSentAt: null,
+      updatedAt: expect.any(Date),
+    })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, otherLeadTimeUpcomingOfB(10))
+  })
+
+  it('writes no occurrence reminder when the call sends the stored lead time again', async () => {
+    await reminderRuleEdit(30, 30)
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+  })
+
+  it('writes no occurrence reminder when the call leaves the reminder out', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: 30 })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
   })
 })
