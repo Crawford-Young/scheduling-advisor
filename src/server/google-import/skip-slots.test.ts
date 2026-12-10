@@ -2,14 +2,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockWhere = vi.hoisted(() => vi.fn())
 const mockLeftJoin = vi.hoisted(() => vi.fn(() => ({ where: mockWhere })))
+const mockInnerJoin = vi.hoisted(() => vi.fn(() => ({ leftJoin: mockLeftJoin })))
 const mockLinkWhere = vi.hoisted(() => vi.fn())
-const mockFrom = vi.hoisted(() => vi.fn(() => ({ leftJoin: mockLeftJoin, where: mockLinkWhere })))
+const mockFrom = vi.hoisted(() =>
+  vi.fn(() => ({ innerJoin: mockInnerJoin, leftJoin: mockLeftJoin, where: mockLinkWhere })),
+)
 vi.mock('@/db', () => ({ db: { select: vi.fn(() => ({ from: mockFrom })) } }))
 
 import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { events, googleEventLinks } from '@/db/schema'
-import { foldSkipSlots, importedSkipSlots, linkedStartsAfter, notLinked } from './skip-slots'
+import { events, eventSeries, googleEventLinks } from '@/db/schema'
+import {
+  foldSkipSlots,
+  importedSkipSlots,
+  linkedStartsAfter,
+  notLinked,
+  type SkipSlotRow,
+} from './skip-slots'
 
 /** A condition as the text Postgres would get. */
 function rendered(condition: SQL): string {
@@ -30,39 +39,86 @@ const A = new Date('2027-01-11T12:00:00Z')
 const B = new Date('2027-01-13T12:00:00Z')
 const EX = '2026-12-25T12:00:00.000Z'
 
+/** A joined row of a series never moved in Cybond, in UTC. */
+function row(fields: Partial<SkipSlotRow> & Pick<SkipSlotRow, 'seriesId'>): SkipSlotRow {
+  return { exdates: [], originalStartAt: null, timeZone: 'UTC', importOffsetMin: 0, ...fields }
+}
+
+const HOUR_MIN = 60
+const DAY_MIN = 24 * HOUR_MIN
+
 describe('foldSkipSlots', () => {
   it("gathers each series' EXDATEs and its cancelled and overridden slots", () => {
     const slots = foldSkipSlots([
-      { seriesId: 's1', exdates: [EX], originalStartAt: A },
-      { seriesId: 's1', exdates: [EX], originalStartAt: B },
-      { seriesId: 's2', exdates: [], originalStartAt: null },
+      row({ seriesId: 's1', exdates: [EX], originalStartAt: A }),
+      row({ seriesId: 's1', exdates: [EX], originalStartAt: B }),
+      row({ seriesId: 's2' }),
     ])
     expect(slots.get('s1')).toEqual(new Set([Date.parse(EX), A.getTime(), B.getTime()]))
     expect(slots.get('s2')).toEqual(new Set())
   })
 
   it('drops a stored EXDATE that is not an instant', () => {
-    const slots = foldSkipSlots([{ seriesId: 's1', exdates: ['nope', 7], originalStartAt: null }])
+    const slots = foldSkipSlots([row({ seriesId: 's1', exdates: ['nope', 7] })])
     expect(slots.get('s1')).toEqual(new Set())
   })
 
   it('reads a stored exdates that is not an array as none', () => {
-    const slots = foldSkipSlots([{ seriesId: 's1', exdates: { 0: EX }, originalStartAt: A }])
+    const slots = foldSkipSlots([row({ seriesId: 's1', exdates: { 0: EX }, originalStartAt: A })])
     expect(slots.get('s1')).toEqual(new Set([A.getTime()]))
   })
 
-  it('leaves out a master whose series was deleted (its link has no target)', () => {
-    const slots = foldSkipSlots([{ seriesId: null, exdates: [EX], originalStartAt: A }])
-    expect(slots.size).toBe(0)
+  it("moves every slot of a series moved in Cybond by its offset, the move's way (#474)", () => {
+    // An "All in series" move an hour later: Google's 12:00 slots are 13:00 now.
+    const slots = foldSkipSlots([
+      row({ seriesId: 's1', exdates: [EX], originalStartAt: A, importOffsetMin: HOUR_MIN }),
+    ])
+    expect(slots.get('s1')).toEqual(
+      new Set([Date.parse('2026-12-25T13:00:00.000Z'), Date.parse('2027-01-11T13:00:00Z')]),
+    )
+  })
+
+  it("moves a slot on the series' own wall clock, across a DST night (#474)", () => {
+    // Saturday 06:00 EST, moved to Sunday: 06:00 EDT, 23 real hours later.
+    const saturday = new Date('2027-03-13T11:00:00Z')
+    const slots = foldSkipSlots([
+      row({
+        seriesId: 's1',
+        exdates: [saturday.toISOString()],
+        timeZone: 'America/New_York',
+        importOffsetMin: DAY_MIN,
+      }),
+    ])
+    expect(slots.get('s1')).toEqual(new Set([Date.parse('2027-03-14T10:00:00Z')]))
+  })
+
+  it('reads a series with no zone as UTC, as the move does', () => {
+    const slots = foldSkipSlots([
+      row({ seriesId: 's1', originalStartAt: A, timeZone: null, importOffsetMin: -HOUR_MIN }),
+    ])
+    expect(slots.get('s1')).toEqual(new Set([Date.parse('2027-01-11T11:00:00Z')]))
   })
 })
 
 describe('importedSkipSlots', () => {
-  it("reads the user's series masters joined to their children, once", async () => {
-    mockWhere.mockResolvedValueOnce([{ seriesId: 's1', exdates: [EX], originalStartAt: A }])
+  it("reads the user's series masters joined to their series and children, once", async () => {
+    mockWhere.mockResolvedValueOnce([row({ seriesId: 's1', exdates: [EX], originalStartAt: A })])
     const slots = await importedSkipSlots('user-1')
     expect(slots.get('s1')?.size).toBe(2)
     expect(mockWhere).toHaveBeenCalledTimes(1)
+  })
+
+  it("joins each master to its own user's series, for the offset and the zone", async () => {
+    mockWhere.mockResolvedValueOnce([])
+    await importedSkipSlots('user-1')
+    expect(mockInnerJoin).toHaveBeenCalledWith(eventSeries, expect.anything())
+    const on = (mockInnerJoin.mock.calls[0] as unknown as [unknown, SQL])[1]
+    expect(rendered(on)).toBe(
+      [
+        '("event_series"."id" = "google_event_links"."series_id"',
+        ' and "event_series"."user_id" = "google_event_links"."user_id")',
+      ].join(''),
+    )
   })
 })
 
