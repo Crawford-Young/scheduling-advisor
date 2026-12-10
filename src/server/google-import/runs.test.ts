@@ -59,7 +59,7 @@ beforeEach(() => {
 })
 
 describe('syncDueCalendars', () => {
-  it('reads the stalest selected calendars of people with a Google grant, bounded', async () => {
+  it('reads the stalest healthy, then failing, selected calendars of people with a grant, bounded', async () => {
     await syncDueCalendars(clockOf())
     expect(proxy.calls).toHaveLength(1)
     const [read] = proxy.calls
@@ -68,8 +68,9 @@ describe('syncDueCalendars', () => {
     expect(read!.sql).toMatch(
       /exists \(select .* from "accounts" where \("accounts"\."user_id" = "google_import_calendars"\."user_id" and "accounts"\."provider" = \$\d+ and "accounts"\."refresh_token" is not null\)\)/,
     )
+    // Healthy calendars first, so a calendar that keeps failing never starves them.
     expect(read!.sql).toContain(
-      'order by "google_import_calendars"."last_synced_at" asc nulls first',
+      'order by "google_import_calendars"."last_error" is not null, "google_import_calendars"."last_synced_at" asc nulls first',
     )
     expect(read!.params).toEqual([true, 'google', MAX_SCHEDULED_SYNCS])
     expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()

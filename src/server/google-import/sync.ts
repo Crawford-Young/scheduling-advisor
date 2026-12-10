@@ -192,8 +192,10 @@ async function readMatches(
 
 /**
  * The listed Google ids (and their masters' ids) that another of the person's
- * calendars already links, in any state. Google gives an event the same id in
- * every calendar it sits in, so this is how a second calendar finds its copy.
+ * calendars links `active`. Google gives an event the same id in every calendar
+ * it sits in, so this is how a second calendar finds its copy. A link there in
+ * any other state does not own the item: one moved there in Google (its link
+ * there suppressed or detached) comes in here. Read in chunks of `INSERT_CHUNK` ids.
  */
 async function readCopies(
   userId: string,
@@ -204,25 +206,30 @@ async function readCopies(
   for (const item of items) {
     for (const id of [item.id, item.recurringEventId]) if (id != null) ids.add(id)
   }
-  if (ids.size === 0) return new Set()
-  const rows = await db
-    .select({ googleEventId: googleEventLinks.googleEventId })
-    .from(googleEventLinks)
-    .where(
-      and(
-        eq(googleEventLinks.userId, userId),
-        ne(googleEventLinks.calendarId, calendarId),
-        inArray(googleEventLinks.googleEventId, [...ids]),
-      ),
-    )
-  return new Set(rows.map((row) => row.googleEventId))
+  const copies = new Set<string>()
+  for (const chunk of chunks([...ids])) {
+    const rows = await db
+      .select({ googleEventId: googleEventLinks.googleEventId })
+      .from(googleEventLinks)
+      .where(
+        and(
+          eq(googleEventLinks.userId, userId),
+          ne(googleEventLinks.calendarId, calendarId),
+          eq(googleEventLinks.state, 'active'),
+          inArray(googleEventLinks.googleEventId, chunk),
+        ),
+      )
+    for (const row of rows) copies.add(row.googleEventId)
+  }
+  return copies
 }
 
 /**
- * One import per Google item per person: an item another calendar already
+ * One import per Google item per person: an item another calendar actively
  * links is skipped here (never imported twice), as is an instance whose master
  * is. An item this calendar links itself keeps syncing, so a copy imported
- * before this rule is never orphaned. The first calendar to import an item owns it.
+ * before this rule is never orphaned. The first calendar to import an item owns
+ * it while its link there is active.
  */
 function withoutCopies(
   items: readonly GoogleEvent[],

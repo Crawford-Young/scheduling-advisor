@@ -11,6 +11,12 @@ import type { ImportDisconnectMode } from '@/lib/google-import'
 
 /** The link states that still hold their target: the ones "remove" may follow. */
 const HELD_STATES = ['active', 'detached'] as const
+/**
+ * The etag Restore stores on a fallback master's link. Google's etags are
+ * quoted (and a missing one reads ''), so no listed master matches it: the next
+ * run re-expands every one, and a restored instance returns on that first run.
+ */
+export const RESTORED_ETAG = 'restored'
 /** The kinds whose target is an event row. */
 const EVENT_KINDS = ['event', 'override', 'instance'] as const
 
@@ -149,8 +155,11 @@ export async function disconnectImport(
 /**
  * Restore for one calendar: clears its suppressions (the links in `suppressed`
  * and the non-fallback links with no target the sync has not marked yet),
- * resets its fallback masters' `expanded_through` and clears its token, so the
- * next run is a full list that imports those items again.
+ * resets its fallback masters' `expanded_through` and etag (`RESTORED_ETAG`)
+ * and clears its token, so the next run is a full list that imports those
+ * items again. It also frees the lease: an in-flight sync's guard then matches
+ * no row and its batch rolls back (lost-lease), never storing its token over
+ * Restore's.
  */
 export async function restoreImport(userId: string, calendarId: string, now: Date): Promise<void> {
   const own = and(userLinks(userId), eq(googleEventLinks.calendarId, calendarId))
@@ -172,11 +181,11 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
       ),
     db
       .update(googleEventLinks)
-      .set({ expandedThrough: null, updatedAt: now })
+      .set({ etag: RESTORED_ETAG, expandedThrough: null, updatedAt: now })
       .where(and(own, eq(googleEventLinks.kind, 'fallback'))),
     db
       .update(googleImportCalendars)
-      .set({ syncToken: null, updatedAt: now })
+      .set({ syncToken: null, syncLockedUntil: null, updatedAt: now })
       .where(
         and(
           eq(googleImportCalendars.userId, userId),

@@ -14,6 +14,7 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import { restoreImport } from '@/server/google-import/manage'
 import { SYNC_LEASE_MS, syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
@@ -706,5 +707,87 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     expect(claimed!.getTime()).toBeGreaterThanOrEqual(start + SYNC_LEASE_MS - CLOCK_SKEW_MS)
     expect(claimed!.getTime()).toBeLessThanOrEqual(Date.now() + SYNC_LEASE_MS + CLOCK_SKEW_MS)
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, syncLockedUntil: null })
+  })
+})
+
+describe('the slice 3a review fixes (M1, Restore)', () => {
+  const DENTIST = FIRST.filter((item) => item.id === 'dentist0001')
+  const TEAM_MASTER = FIRST.find((item) => item.id === 'teamsync0001')!
+
+  it('M1: an item moved from one calendar to another in Google comes in through the new one', async () => {
+    await addCalendar(OTHER_CAL)
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_1))
+    await syncGoogleCalendar(OWNER, CAL, NOW)
+    // Google moves it: it is cancelled in the first calendar and listed in the second.
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ id: 'dentist0001', etag: '"moved"', status: 'cancelled' }], TOKEN_2),
+    )
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await linkOf('dentist0001', CAL)).toMatchObject({ state: 'suppressed', eventId: null })
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const moved = await linkOf('dentist0001', OTHER_CAL)
+    expect(moved).toMatchObject({ kind: 'event', state: 'active' })
+    expect(await eventById(moved!.eventId)).toMatchObject({ title: 'Dentist' })
+    expect((await eventsOf()).filter((event) => event.title === 'Dentist')).toHaveLength(1)
+  })
+
+  it('M1 trade-off: an item deleted in Cybond comes back from its second calendar on a full list', async () => {
+    await addCalendar(OTHER_CAL)
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_1))
+    await syncGoogleCalendar(OWNER, CAL, NOW)
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_1))
+    await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+    expect(await linkOf('dentist0001', OTHER_CAL)).toBeUndefined()
+    // The person deletes it in Cybond; the first calendar's next run suppresses its link.
+    await db.delete(events).where(eq(events.id, (await linkOf('dentist0001', CAL))!.eventId!))
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_2))
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await linkOf('dentist0001', CAL)).toMatchObject({ state: 'suppressed' })
+
+    // The second calendar's next full list holds it, and no link elsewhere is active.
+    await db
+      .update(googleImportCalendars)
+      .set({ syncToken: null })
+      .where(eq(googleImportCalendars.calendarId, OTHER_CAL))
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_2))
+    await syncGoogleCalendar(OWNER, OTHER_CAL, LATER)
+    expect(await linkOf('dentist0001', OTHER_CAL)).toMatchObject({ state: 'active' })
+  })
+
+  it('a Restore that lands mid-run frees the lease, so that run rolls back and its token is never stored', async () => {
+    await firstSync()
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      // The run holds the lease while Google answers; Restore lands now.
+      expect((await calendarState()).syncLockedUntil).not.toBeNull()
+      await restoreImport(OWNER, CAL, LATER)
+      return listed([], TOKEN_2)
+    })
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toEqual({ kind: 'lost-lease' })
+    expect(await calendarState()).toMatchObject({ syncToken: null, syncLockedUntil: null })
+
+    // So the next run is the full list Restore asked for.
+    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(read.listGoogleEvents.mock.calls.at(-1)![1]).toMatchObject({ syncToken: null })
+  })
+
+  it('a restored fallback instance comes back on the first run after Restore', async () => {
+    await firstSync()
+    const instance = await linkOf(TEAM_INSTANCE_ID)
+    await db.delete(events).where(eq(events.id, instance!.eventId!))
+    await restoreImport(OWNER, CAL, LATER)
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const back = await linkOf(TEAM_INSTANCE_ID)
+    expect(back).toMatchObject({ kind: 'instance', state: 'active' })
+    expect(await eventById(back!.eventId)).toMatchObject({ title: 'Team sync' })
+    // The master's etag is Google's again, not Restore's reset.
+    expect(await linkOf('teamsync0001')).toMatchObject({ etag: TEAM_MASTER.etag, state: 'active' })
   })
 })

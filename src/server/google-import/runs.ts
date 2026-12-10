@@ -51,8 +51,9 @@ async function syncEach(targets: readonly Target[], clock: Clock): Promise<Googl
 }
 
 /**
- * The scheduled job's round: the stalest selected calendars (never synced
- * first) of people who still hold a Google grant, at most `MAX_SCHEDULED_SYNCS`.
+ * The scheduled job's round: the selected calendars of people who still hold
+ * a Google grant, healthy ones before those with a `last_error`, each group
+ * stalest first (never synced first), at most `MAX_SCHEDULED_SYNCS`.
  * A grant without the import scopes reaches the engine, which records it as a
  * `list` failure on the calendar.
  */
@@ -77,7 +78,11 @@ export async function syncDueCalendars(clock: Clock = wallClock): Promise<Google
         ),
       ),
     )
-    .orderBy(sql`${googleImportCalendars.lastSyncedAt} asc nulls first`)
+    // Healthy calendars first: one that keeps failing (and so stays stale) never starves them.
+    .orderBy(
+      sql`${googleImportCalendars.lastError} is not null`,
+      sql`${googleImportCalendars.lastSyncedAt} asc nulls first`,
+    )
     .limit(MAX_SCHEDULED_SYNCS)
   return syncEach(targets, clock)
 }

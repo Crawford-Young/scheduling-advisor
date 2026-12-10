@@ -30,7 +30,7 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { disconnectImport, restoreImport } from '@/server/google-import/manage'
+import { disconnectImport, RESTORED_ETAG, restoreImport } from '@/server/google-import/manage'
 
 const USER = 'user-a'
 const CAL = 'person@example.com'
@@ -136,13 +136,19 @@ describe('restoreImport', () => {
       /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" = \$2\) and \("google_event_links"\."state" = \$3 or \("google_event_links"\."kind" <> \$4 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)\)\)$/,
     )
     expect(clear!.params).toEqual([USER, CAL, 'suppressed', 'fallback'])
+    // The stored etag is reset too, so the next run re-expands an unchanged
+    // fallback master and a restored instance returns on that first run.
     expect(reset!.sql).toMatch(
-      /^update "google_event_links" set "expanded_through" = \$1, "updated_at" = \$2 where \(\("google_event_links"\."user_id" = \$3 and "google_event_links"\."calendar_id" = \$4\) and "google_event_links"\."kind" = \$5\)$/,
+      /^update "google_event_links" set "etag" = \$1, "expanded_through" = \$2, "updated_at" = \$3 where \(\("google_event_links"\."user_id" = \$4 and "google_event_links"\."calendar_id" = \$5\) and "google_event_links"\."kind" = \$6\)$/,
     )
-    expect(reset!.params).toEqual([null, NOW.toISOString(), USER, CAL, 'fallback'])
+    // Never equal to a listed master's: Google's etags are quoted, and a missing one reads ''.
+    expect(RESTORED_ETAG).toMatch(/^[^"]+$/)
+    expect(reset!.params).toEqual([RESTORED_ETAG, null, NOW.toISOString(), USER, CAL, 'fallback'])
+    // The lease is freed in the same batch: an in-flight sync's guard then
+    // matches no row and rolls back (lost-lease) instead of storing its token.
     expect(token!.sql).toMatch(
-      /^update "google_import_calendars" set "sync_token" = \$1, "updated_at" = \$2 where \("google_import_calendars"\."user_id" = \$3 and "google_import_calendars"\."calendar_id" = \$4\)$/,
+      /^update "google_import_calendars" set "sync_token" = \$1, "sync_locked_until" = \$2, "updated_at" = \$3 where \("google_import_calendars"\."user_id" = \$4 and "google_import_calendars"\."calendar_id" = \$5\)$/,
     )
-    expect(token!.params).toEqual([null, NOW.toISOString(), USER, CAL])
+    expect(token!.params).toEqual([null, null, NOW.toISOString(), USER, CAL])
   })
 })

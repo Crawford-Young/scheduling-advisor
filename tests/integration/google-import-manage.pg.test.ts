@@ -366,4 +366,29 @@ describe('syncDueCalendars', () => {
       [OWNER, CAL, NOW],
     ])
   })
+
+  it('puts a failing calendar after the healthy ones, however stale it is', async () => {
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'skipped' })
+    await db.insert(accounts).values({
+      userId: OWNER,
+      type: 'oidc',
+      provider: 'google',
+      providerAccountId: 'g-owner',
+      refresh_token: 'v1:encrypted',
+    })
+    // Never synced, but failing every run: it must not go ahead of a healthy calendar.
+    await db
+      .update(googleImportCalendars)
+      .set({ lastError: 'list:Error', lastErrorAt: PAST })
+      .where(eq(googleImportCalendars.calendarId, CAL))
+    await db
+      .update(googleImportCalendars)
+      .set({ lastSyncedAt: PAST })
+      .where(eq(googleImportCalendars.calendarId, WORK))
+    await syncDueCalendars(() => NOW)
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [OWNER, WORK, NOW],
+      [OWNER, CAL, NOW],
+    ])
+  })
 })
