@@ -8,11 +8,19 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
 vi.mock('@/server/google-import/sync', () => engine)
+const read = vi.hoisted(() => ({ listGoogleCalendars: vi.fn() }))
+vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { disconnectImport, restoreImport } from '@/server/google-import/manage'
+import {
+  disconnectImport,
+  listImportCalendars,
+  refreshImportCalendars,
+  restoreImport,
+  setImportCalendarSelected,
+} from '@/server/google-import/manage'
 import { syncIfStale } from '@/server/google-import/runs'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -389,5 +397,81 @@ describe('syncIfStale', () => {
     await setOwn(WORK, { syncLockedUntil: new Date(Date.now() - HOUR_MS) })
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
     expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran' })
+  })
+})
+
+describe('the picker (slice 3b)', () => {
+  const NEWCOMER = '7e000000-0000-4000-8000-00000000007e'
+  const PRIMARY = 'newcomer@example.test'
+  const TEAM = 'team-newcomer@example.test'
+  const BUSY = 'busy@example.test'
+
+  async function newcomerCalendars() {
+    return db.select().from(googleImportCalendars).where(eq(googleImportCalendars.userId, NEWCOMER))
+  }
+
+  it("refreshes the list, pre-selects the primary only, and keeps the person's choice", async () => {
+    await db
+      .insert(users)
+      .values({ id: NEWCOMER, email: PRIMARY, name: 'Newcomer' })
+      .onConflictDoNothing()
+    await db.delete(googleImportCalendars).where(eq(googleImportCalendars.userId, NEWCOMER))
+    read.listGoogleCalendars.mockResolvedValue([
+      { id: TEAM, summary: 'Team', accessRole: 'writer', timeZone: 'UTC' },
+      { id: PRIMARY, summary: 'Me', primary: true, accessRole: 'owner', timeZone: 'UTC' },
+      { id: BUSY, summary: 'Busy', accessRole: 'freeBusyReader' },
+    ])
+
+    expect(await refreshImportCalendars(NEWCOMER, NOW)).toBe(3)
+    const picker = await listImportCalendars(NEWCOMER)
+    expect(picker.map((c) => [c.calendarId, c.isPrimary, c.selected])).toEqual([
+      [PRIMARY, true, true],
+      [BUSY, false, false],
+      [TEAM, false, false],
+    ])
+    expect(picker[0]).toEqual({
+      calendarId: PRIMARY,
+      summary: 'Me',
+      accessRole: 'owner',
+      isPrimary: true,
+      selected: true,
+      lastSyncedAt: null,
+      lastError: null,
+      lastSummary: null,
+    })
+
+    await setImportCalendarSelected(NEWCOMER, PRIMARY, false, NOW)
+    await setImportCalendarSelected(NEWCOMER, TEAM, true, NOW)
+    await setImportCalendarSelected(NEWCOMER, BUSY, true, NOW)
+    read.listGoogleCalendars.mockResolvedValue([
+      { id: TEAM, summary: 'Team renamed', accessRole: 'owner', timeZone: 'Europe/Paris' },
+      { id: PRIMARY, summary: 'Me', primary: true, accessRole: 'owner', timeZone: 'UTC' },
+    ])
+    expect(await refreshImportCalendars(NEWCOMER, LATER)).toBe(2)
+
+    const rows = await newcomerCalendars()
+    const byId = new Map(rows.map((row) => [row.calendarId, row]))
+    // A refresh never re-selects the primary the person deselected, nor drops a choice.
+    expect(byId.get(PRIMARY)).toMatchObject({ selected: false })
+    expect(byId.get(TEAM)).toMatchObject({
+      selected: true,
+      summary: 'Team renamed',
+      accessRole: 'owner',
+      timeZone: 'Europe/Paris',
+    })
+    // A free/busy calendar is never selected; one Google no longer lists keeps its row.
+    expect(byId.get(BUSY)).toMatchObject({ selected: false })
+  })
+
+  it("selects and deselects the caller's calendar only", async () => {
+    await setImportCalendarSelected(OWNER, CAL, false, NOW)
+    await setImportCalendarSelected(OWNER, CAL, true, NOW)
+    const [theirs] = await db
+      .select()
+      .from(googleImportCalendars)
+      .where(eq(googleImportCalendars.userId, STRANGER))
+    expect(theirs).toMatchObject({ selected: true, syncToken: 'token-s' })
+    expect(await calendarRow()).toMatchObject({ selected: true, syncToken: null })
+    expect(await calendarRow(WORK)).toMatchObject({ selected: true, syncToken: 'token-w' })
   })
 })

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import SettingsPage from './page'
 
@@ -38,8 +38,25 @@ vi.mock('next/navigation', () => ({
 const prefsMock = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null))
 vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefs: () => prefsMock() }))
 vi.mock('@/env', () => ({ env: { NEXT_PUBLIC_VAPID_PUBLIC_KEY: 'BAEC_v8' } }))
+const connectionMock = vi.hoisted(() => vi.fn(async (): Promise<string> => 'not_connected'))
+const importScopesMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<boolean>>(async () => false),
+)
 vi.mock('@/server/queries/google-calendar-connection', () => ({
-  getCalendarConnection: async () => 'not_connected',
+  getCalendarConnection: () => connectionMock(),
+  hasGoogleImportScopes: (userId: string) => importScopesMock(userId),
+}))
+const listImportCalendarsMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<unknown[]>>(async () => []),
+)
+vi.mock('@/server/google-import/manage', () => ({
+  listImportCalendars: (userId: string) => listImportCalendarsMock(userId),
+}))
+vi.mock('@/server/actions/google-import', () => ({
+  refreshGoogleImportCalendars: vi.fn(),
+  setGoogleImportCalendarSelected: vi.fn(),
+  syncGoogleImportNow: vi.fn(),
+  restoreGoogleImport: vi.fn(),
 }))
 vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
 vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
@@ -50,6 +67,7 @@ vi.mock('@/server/actions/calendar-prefs', () => ({
 }))
 vi.mock('@/server/actions/google-calendar', () => ({
   connectGoogleCalendar: vi.fn(),
+  connectGoogleCalendarImport: vi.fn(),
   disconnectGoogleCalendar: vi.fn(),
 }))
 const listConnectionsMock = vi.hoisted(() =>
@@ -87,6 +105,64 @@ function headingLevels(): number[] {
 }
 
 describe('SettingsPage', () => {
+  // cybond-specs#44: the import picker shows only while Google Calendar is connected.
+  describe('Import from Google Calendar', () => {
+    const TEAM = {
+      calendarId: 'team@group.calendar.google.com',
+      summary: 'Team',
+      accessRole: 'writer',
+      isPrimary: false,
+      selected: true,
+      lastSyncedAt: null,
+      lastError: null,
+      lastSummary: null,
+    }
+
+    beforeEach(() => {
+      listImportCalendarsMock.mockClear()
+      importScopesMock.mockClear()
+    })
+
+    it('is absent, and nothing is read, while Google Calendar is not connected', async () => {
+      await renderPage()
+      expect(
+        screen.queryByRole('region', { name: 'Import from Google Calendar' }),
+      ).not.toBeInTheDocument()
+      expect(listImportCalendarsMock).not.toHaveBeenCalled()
+      expect(importScopesMock).not.toHaveBeenCalled()
+    })
+
+    it("lists the session user's calendars once the import is allowed", async () => {
+      connectionMock.mockResolvedValueOnce('connected')
+      importScopesMock.mockResolvedValueOnce(true)
+      listImportCalendarsMock.mockResolvedValueOnce([TEAM])
+      await renderPage()
+      const section = screen.getByRole('region', { name: 'Import from Google Calendar' })
+      expect(within(section).getByRole('checkbox', { name: 'Team' })).toBeChecked()
+      expect(listImportCalendarsMock).toHaveBeenCalledWith('user-1')
+      expect(importScopesMock).toHaveBeenCalledWith('user-1')
+    })
+
+    it('asks to allow import when the grant lacks the read scopes', async () => {
+      connectionMock.mockResolvedValueOnce('connected')
+      await renderPage()
+      const section = screen.getByRole('region', { name: 'Import from Google Calendar' })
+      expect(within(section).getByRole('button', { name: 'Allow import' })).toBeInTheDocument()
+    })
+
+    it('asks about imported events on Disconnect only when calendars are stored', async () => {
+      connectionMock.mockResolvedValueOnce('connected')
+      importScopesMock.mockResolvedValueOnce(true)
+      listImportCalendarsMock.mockResolvedValueOnce([TEAM])
+      await renderPage()
+      const integrations = screen.getByRole('region', { name: 'Integrations' })
+      fireEvent.click(within(integrations).getByRole('button', { name: 'Disconnect' }))
+      expect(
+        await screen.findByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
+      ).toBeInTheDocument()
+    })
+  })
+
   it('shows the Reminders switch off when there are no saved prefs', async () => {
     await renderPage()
     expect(screen.getByRole('switch', { name: 'Reminders' })).toHaveAttribute(

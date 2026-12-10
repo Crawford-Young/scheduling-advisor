@@ -88,6 +88,21 @@ describe('googleCalendarService', () => {
   })
 
   describe('getClient', () => {
+    it('keeps the real Google host by default and takes the e2e loopback root when set', async () => {
+      const { google } = await import('googleapis')
+      mockEventsInsert.mockResolvedValue({ data: { id: 'g1', start: {}, end: {} } })
+      vi.stubEnv('E2E_GOOGLE_API_ROOT', '')
+      await googleCalendarService.createEvent(userId, input)
+      expect(vi.mocked(google.calendar).mock.lastCall![0]).not.toHaveProperty('rootUrl')
+      vi.stubEnv('E2E_GOOGLE_API_ROOT', 'http://127.0.0.1:4794/')
+      await googleCalendarService.createEvent(userId, input)
+      expect(vi.mocked(google.calendar).mock.lastCall![0]).toMatchObject({
+        version: 'v3',
+        rootUrl: 'http://127.0.0.1:4794/',
+      })
+      vi.unstubAllEnvs()
+    })
+
     it('throws CalendarNotConnectedError when no account row', async () => {
       mockFindFirst.mockResolvedValueOnce(null)
       await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(

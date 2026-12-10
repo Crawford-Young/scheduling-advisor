@@ -6,13 +6,18 @@ import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
 import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
+import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
 import { TemplatesSection } from './templates-section'
 import { ScrollToHash } from './scroll-to-hash'
 import { env } from '@/env'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
-import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
+import {
+  getCalendarConnection,
+  hasGoogleImportScopes,
+} from '@/server/queries/google-calendar-connection'
+import { listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
@@ -29,6 +34,14 @@ export default async function SettingsPage() {
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   const prefs = await getCalendarPrefs()
   const calendarStatus = await getCalendarConnection(session.user.id)
+  const googleConnected = calendarStatus === 'connected'
+  // The import picker (cybond-specs#44) is read only while Google Calendar is connected.
+  const [importAllowed, importCalendars] = googleConnected
+    ? await Promise.all([
+        hasGoogleImportScopes(session.user.id),
+        listImportCalendars(session.user.id),
+      ])
+    : [false, []]
   const [connections, timeZone, templates] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
@@ -69,7 +82,17 @@ export default async function SettingsPage() {
             status={calendarStatus}
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
+            hasImportedCalendars={importCalendars.length > 0}
           />
+          {/* Each control saves on its own: nothing here joins the sticky Save. */}
+          {googleConnected ? (
+            <GoogleImportSection
+              importAllowed={importAllowed}
+              calendars={importCalendars}
+              timeZone={timeZone}
+              use24h={prefs?.use24h ?? false}
+            />
+          ) : null}
           {/* Disconnect is its own action: nothing here joins the sticky Save. */}
           <ConnectedAppsSection
             connections={connections}

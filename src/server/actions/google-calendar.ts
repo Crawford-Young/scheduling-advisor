@@ -15,8 +15,7 @@ import {
 } from '@/lib/google-calendar-scopes'
 import { disconnectImportSchema } from '@/lib/google-import'
 import { disconnectImport } from '@/server/google-import/manage'
-
-const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
+import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 function safeRedirect(redirectTo: string): string {
   return redirectTo.startsWith('/') && !redirectTo.startsWith('//') ? redirectTo : '/'
@@ -77,7 +76,7 @@ export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
   if (account?.refresh_token) {
     try {
       // Token travels in the POST body — request URLs are not secret-safe.
-      await fetch(GOOGLE_REVOKE_URL, {
+      await fetch(googleRevokeUrl(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ token: decryptToken(account.refresh_token) }),

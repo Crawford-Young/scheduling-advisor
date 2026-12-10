@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createCipheriv, randomBytes, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { neon, neonConfig } from '@neondatabase/serverless'
 import { and, asc, eq, like, sql } from 'drizzle-orm'
@@ -11,7 +11,9 @@ import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.f
 import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
 import { moveEventRows, type EventMovePlan } from '@/server/event-moves'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
+import { CALENDAR_IMPORT_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import {
+  DEV_TOKEN_ENC_KEY,
   E2E_DATABASE_URL,
   E2E_PG_URL,
   FEEDBACK_ADMIN_USER,
@@ -2065,4 +2067,68 @@ export async function seedConnectedApp(userId: string): Promise<SeededConnection
 /** Deletes an OAuth client; its grants, codes and tokens cascade. */
 export async function deleteOAuthClient(clientId: string): Promise<void> {
   await db.delete(schema.oauthClients).where(eq(schema.oauthClients.id, clientId))
+}
+
+/**
+ * A token as the dev server stores it (`src/lib/token-crypto.ts`'s `v1:` AES-GCM
+ * format) under its TOKEN_ENC_KEY. Done here because that module reads the
+ * app's validated env, which this process does not have.
+ */
+function encryptForDevServer(plain: string): string {
+  const iv = randomBytes(GCM_IV_BYTES)
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(DEV_TOKEN_ENC_KEY, 'base64'), iv)
+  const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()])
+  const tag = cipher.getAuthTag()
+  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${data.toString('base64')}`
+}
+
+const GCM_IV_BYTES = 12
+/** The seeded access token stays fresh for the whole spec, so it is never refreshed. */
+const GOOGLE_TOKEN_TTL_SECONDS = 24 * 60 * 60
+
+/**
+ * A fresh user (finished first run, answered sharing step) whose Google
+ * account row holds encrypted placeholder tokens, a future expiry and the
+ * import connect's scopes (insert plus both read scopes), so Settings shows the
+ * import picker and every Google call goes to the fake Google. Delete it with
+ * `deleteUser` (accounts and every import row cascade).
+ */
+export async function seedGoogleImportUser(): Promise<string> {
+  const id = `e2e-gimport-${randomUUID()}`
+  const now = new Date()
+  await db.insert(schema.users).values({
+    id,
+    email: `${id}@example.test`,
+    name: 'E2E Import',
+    username: `gi_${id.slice(-8).replace(/-/g, '0')}`,
+    firstRunDoneAt: now,
+  })
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: now })
+  await db.insert(schema.accounts).values({
+    userId: id,
+    type: 'oauth',
+    provider: 'google',
+    providerAccountId: `google-${id}`,
+    access_token: encryptForDevServer('e2e-fake-access-token'),
+    refresh_token: encryptForDevServer('e2e-fake-refresh-token'),
+    expires_at: Math.floor(now.getTime() / 1000) + GOOGLE_TOKEN_TTL_SECONDS,
+    token_type: 'Bearer',
+    scope: CALENDAR_IMPORT_CONNECT_SCOPE,
+  })
+  return id
+}
+
+/** Deletes one of `userId`'s events, as deleting it in Cybond would. */
+export async function deleteEventOf(userId: string, eventId: string): Promise<void> {
+  await db
+    .delete(schema.events)
+    .where(and(eq(schema.events.userId, userId), eq(schema.events.id, eventId)))
+}
+
+/** Marks one of `userId`'s events fixed. */
+export async function fixEventOf(userId: string, eventId: string): Promise<void> {
+  await db
+    .update(schema.events)
+    .set({ fixed: true })
+    .where(and(eq(schema.events.userId, userId), eq(schema.events.id, eventId)))
 }

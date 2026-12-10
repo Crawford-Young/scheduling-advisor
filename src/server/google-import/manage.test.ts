@@ -30,7 +30,17 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { disconnectImport, RESTORED_ETAG, restoreImport } from '@/server/google-import/manage'
+const read = vi.hoisted(() => ({ listGoogleCalendars: vi.fn() }))
+vi.mock('@/server/services/impl/google-calendar-read', () => read)
+
+import {
+  disconnectImport,
+  listImportCalendars,
+  refreshImportCalendars,
+  RESTORED_ETAG,
+  restoreImport,
+  setImportCalendarSelected,
+} from '@/server/google-import/manage'
 
 const USER = 'user-a'
 const CAL = 'person@example.com'
@@ -173,5 +183,101 @@ describe('restoreImport', () => {
       /^update "google_import_calendars" set "sync_token" = \$1, "sync_locked_until" = \$2, "updated_at" = \$3 where \("google_import_calendars"\."user_id" = \$4 and "google_import_calendars"\."calendar_id" = \$5\)$/,
     )
     expect(token!.params).toEqual([null, null, NOW.toISOString(), USER, CAL])
+  })
+})
+
+describe('refreshImportCalendars', () => {
+  it('upserts every listed calendar, pre-selecting the primary only, never changing a choice', async () => {
+    read.listGoogleCalendars.mockResolvedValueOnce([
+      { id: CAL, summary: 'Me', primary: true, accessRole: 'owner', timeZone: 'Europe/Paris' },
+      { id: 'team@example.com', summary: 'Team', summaryOverride: 'My team', accessRole: 'writer' },
+      { id: 'holidays@example.com', accessRole: 'reader' },
+    ])
+
+    expect(await refreshImportCalendars(USER, NOW)).toBe(3)
+
+    expect(read.listGoogleCalendars).toHaveBeenCalledWith(USER)
+    const [upsert, ...rest] = proxy.calls
+    expect(rest).toEqual([])
+    expect(upsert!.sql).toMatch(/^insert into "google_import_calendars" \(/)
+    expect(upsert!.sql).toMatch(
+      /on conflict \("user_id","calendar_id"\) do update set "summary" = excluded\.summary, "time_zone" = excluded\.time_zone, "access_role" = excluded\.access_role, "is_primary" = excluded\.is_primary, "updated_at" = \$\d+$/,
+    )
+    // `selected` is set on insert only: a refresh never re-selects or drops a choice.
+    expect(upsert!.sql.split('do update')[1]).not.toContain('"selected"')
+    const params = upsert!.params
+    expect(params).toEqual(expect.arrayContaining([USER, CAL, 'Me', 'Europe/Paris', 'owner', true]))
+    expect(params).toContain('My team')
+    expect(params).toContain('holidays@example.com')
+  })
+
+  it('pre-selects nothing but an owned or writable primary', async () => {
+    read.listGoogleCalendars.mockResolvedValueOnce([
+      { id: 'a@example.com', summary: 'A', primary: true, accessRole: 'reader' },
+      { id: 'b@example.com', summary: 'B', accessRole: 'owner' },
+    ])
+    await refreshImportCalendars(USER, NOW)
+    const selectedFlags = proxy.calls[0]!.params.filter((value) => typeof value === 'boolean')
+    // [isPrimary, selected] per row: a reader primary and a non-primary owner stay unselected.
+    expect(selectedFlags).toEqual([true, false, false, false])
+  })
+
+  it('skips an entry it cannot store: no id, the primary alias, an unknown role, a duplicate', async () => {
+    read.listGoogleCalendars.mockResolvedValueOnce([
+      { summary: 'No id', accessRole: 'owner' },
+      { id: 'primary', summary: 'Alias', accessRole: 'owner' },
+      { id: 'odd@example.com', summary: 'Odd', accessRole: 'none' },
+      { id: 'x'.repeat(1025), summary: 'Long', accessRole: 'owner' },
+      { id: CAL, accessRole: 'owner' },
+      { id: CAL, accessRole: 'owner' },
+    ])
+    expect(await refreshImportCalendars(USER, NOW)).toBe(1)
+    expect(proxy.calls[0]!.params).toEqual(expect.arrayContaining([CAL, 'Untitled calendar']))
+  })
+
+  it('sends nothing when Google lists no calendar it can store', async () => {
+    read.listGoogleCalendars.mockResolvedValueOnce([])
+    expect(await refreshImportCalendars(USER, NOW)).toBe(0)
+    expect(proxy.calls).toEqual([])
+  })
+})
+
+describe('setImportCalendarSelected', () => {
+  it("select: one update of the owner's calendar, never a free/busy one, links untouched", async () => {
+    await setImportCalendarSelected(USER, CAL, true, NOW)
+    const [select, ...rest] = proxy.calls
+    expect(rest).toEqual([])
+    expect(select!.sql).toMatch(
+      /^update "google_import_calendars" set "selected" = \$1, "updated_at" = \$2 where \(\("google_import_calendars"\."user_id" = \$3 and "google_import_calendars"\."calendar_id" = \$4\) and "google_import_calendars"\."access_role" <> \$5\)$/,
+    )
+    expect(select!.params).toEqual([true, NOW.toISOString(), USER, CAL, 'freeBusyReader'])
+  })
+
+  it("deselect: one batch that stops this calendar's sync and detaches only its links", async () => {
+    await setImportCalendarSelected(USER, CAL, false, NOW)
+    const [deselect, detach, reset, ...rest] = batchStatements()
+    expect(rest).toEqual([])
+    expect(deselect!.sql).toMatch(
+      /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "updated_at" = \$3 where \("google_import_calendars"\."user_id" = \$4 and "google_import_calendars"\."calendar_id" = \$5\)$/,
+    )
+    expect(deselect!.params).toEqual([false, null, NOW.toISOString(), USER, CAL])
+    expect(detach!.sql).toMatch(
+      /^update "google_event_links" set "state" = \$1, "updated_at" = \$2 where \(\("google_event_links"\."user_id" = \$3 and "google_event_links"\."calendar_id" = \$4\) and "google_event_links"\."state" = \$5\)$/,
+    )
+    expect(detach!.params).toEqual(['detached', NOW.toISOString(), USER, CAL, 'active'])
+    expect(reset!.sql).toMatch(/"expanded_through" = \$1/)
+    expect(reset!.params).toEqual([null, NOW.toISOString(), USER, CAL, 'fallback'])
+  })
+})
+
+describe('listImportCalendars', () => {
+  it("reads the owner's calendars only, primary first", async () => {
+    expect(await listImportCalendars(USER)).toEqual([])
+    const [list] = proxy.calls
+    expect(list!.sql).toMatch(
+      /from "google_import_calendars" where "google_import_calendars"\."user_id" = \$1 order by "google_import_calendars"\."is_primary" desc/,
+    )
+    expect(list!.params).toEqual([USER])
+    expect(list!.sql).not.toContain('sync_token')
   })
 })

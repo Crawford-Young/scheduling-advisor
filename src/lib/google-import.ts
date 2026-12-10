@@ -37,8 +37,10 @@ export type GoogleLinkKind = (typeof GOOGLE_LINK_KINDS)[number]
  * - `suppressed`: a Google id deliberately mapped to nothing: a first-sync
  *   title-and-start match, or a row the person deleted in Cybond. It has no
  *   target, and a resync never imports it again.
- * - `detached`: the calendar was deselected or disconnected with "keep". The
- *   link keeps its target, and a reselect re-attaches it without a second import.
+ * - `detached`: the calendar was deselected or disconnected with "keep" (or
+ *   the sync left a row it may not change). The link keeps its target and the
+ *   sync never writes it again: a reselect leaves it detached, so the kept row
+ *   stays a plain Cybond row and is never imported a second time.
  */
 export const GOOGLE_LINK_STATES = ['active', 'suppressed', 'detached'] as const
 export type GoogleLinkState = (typeof GOOGLE_LINK_STATES)[number]
@@ -88,6 +90,17 @@ const calendarIdSchema = z
 /** Restore's input: one of the caller's calendars. No other key. */
 export const restoreImportSchema = z.strictObject({ calendarId: calendarIdSchema })
 
+/** The picker's input: select or deselect one of the caller's calendars. No other key. */
+export const selectImportCalendarSchema = z.strictObject({
+  calendarId: calendarIdSchema,
+  selected: z.boolean(),
+})
+
+/** Whether a calendar can be picked: a free/busy calendar's events cannot be listed. */
+export function canImportCalendar(accessRole: GoogleCalendarAccessRole): boolean {
+  return accessRole !== 'freeBusyReader'
+}
+
 /** Disconnect's optional input: what to do with the imported rows. No other key. */
 export const disconnectImportSchema = z
   .strictObject({ imported: z.enum(IMPORT_DISCONNECT_MODES) })
@@ -96,7 +109,7 @@ export const disconnectImportSchema = z
 /** A refused or failed import action, for the Settings copy. */
 export interface GoogleImportActionError {
   readonly error: string
-  readonly code: 'unauthorized' | 'rate_limited' | 'invalid' | 'failed'
+  readonly code: 'unauthorized' | 'rate_limited' | 'invalid' | 'not_connected' | 'failed'
 }
 
 /** "Sync now": the tally of the caller's selected calendars, or why it did not run. */
@@ -104,6 +117,40 @@ export type SyncNowResult = { readonly data: GoogleSyncTally } | GoogleImportAct
 
 /** Restore: done (the next run re-imports), or why not. */
 export type RestoreImportResult = { readonly data: null } | GoogleImportActionError
+
+/** The calendar list refresh: how many calendars Google listed, or why it did not run. */
+export type RefreshCalendarsResult =
+  { readonly data: { readonly calendars: number } } | GoogleImportActionError
+
+/** Select or deselect: done, or why not. */
+export type SelectImportCalendarResult = { readonly data: null } | GoogleImportActionError
+
+/** One of the caller's calendars as the Settings picker shows it. */
+export interface ImportCalendarView {
+  readonly calendarId: string
+  readonly summary: string
+  readonly accessRole: GoogleCalendarAccessRole
+  readonly isPrimary: boolean
+  readonly selected: boolean
+  readonly lastSyncedAt: Date | null
+  /** `stage:errorName`, never a message. */
+  readonly lastError: string | null
+  readonly lastSummary: GoogleImportSummary | null
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+/** "Sync now"'s tally as one plain sentence for Settings. */
+export function syncTallyText({ synced, failed, skipped, lostLease }: GoogleSyncTally): string {
+  if (synced + failed + skipped + lostLease === 0) return 'No calendars are selected.'
+  const parts = [`${plural(synced, 'calendar', 'calendars')} synced`]
+  if (failed > 0) parts.push(`${failed} failed`)
+  if (skipped > 0) parts.push(`${skipped} skipped (already syncing)`)
+  if (lostLease > 0) parts.push(`${lostLease} interrupted`)
+  return `${parts.join(', ')}.`
+}
 
 /** Counts from a calendar's last sync, kept for the Settings summary. */
 export interface GoogleImportSummary {
@@ -114,6 +161,20 @@ export interface GoogleImportSummary {
   readonly fallbackEvents: number
   /** The repeating items those single events came from. */
   readonly fallbackMasters: number
+}
+
+/** A calendar's last sync summary as one plain line for Settings. */
+export function importSummaryText(summary: GoogleImportSummary): string {
+  const parts: string[] = []
+  if (summary.created > 0) parts.push(`${summary.created} added`)
+  if (summary.updated > 0) parts.push(`${summary.updated} updated`)
+  if (summary.removed > 0) parts.push(`${summary.removed} removed`)
+  if (summary.fallbackMasters > 0) {
+    parts.push(
+      `${plural(summary.fallbackEvents, 'event', 'events')} from ${plural(summary.fallbackMasters, 'repeating item', 'repeating items')} Cybond can't repeat yet`,
+    )
+  }
+  return parts.length > 0 ? parts.join(', ') : 'No changes'
 }
 
 /**
