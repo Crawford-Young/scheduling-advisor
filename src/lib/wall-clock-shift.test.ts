@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { movedSeriesSlot, shiftOnWallClock, wallClockShiftSeconds } from './wall-clock-shift'
+import { movedSeriesSlot, movedSeriesStarts, wallClockShiftSeconds } from './wall-clock-shift'
 
 // cybond-specs#26 part 2: "All in series" moves every upcoming occurrence by
 // the edited one's shift ON THE WALL CLOCK of the series' zone, so 9:00 → 10:00
@@ -45,63 +45,136 @@ describe('wallClockShiftSeconds', () => {
   })
 })
 
-describe('shiftOnWallClock', () => {
-  const HOUR_MIN = 60
-  const DAY_MIN = 24 * HOUR_MIN
+const HOUR_MIN = 60
+const DAY_MIN = 24 * HOUR_MIN
+const NEW_YORK = 'America/New_York'
 
-  it('is the instant itself for no shift', () => {
-    const at = new Date('2027-03-13T11:00:00.250Z')
-    expect(shiftOnWallClock('America/New_York', at, 0)).toEqual(at)
+/** A series in `timeZone` whose rule now starts at `startMinutes`, moved `importOffsetMin`. */
+function moved(timeZone: string | null, startMinutes: number, importOffsetMin: number) {
+  return { timeZone, startMinutes, importOffsetMin }
+}
+
+describe('movedSeriesSlot', () => {
+  it('is the slot itself for a series never moved', () => {
+    const at = new Date('2027-01-11T12:00:00.250Z')
+    expect(movedSeriesSlot(moved(NEW_YORK, 7 * HOUR_MIN, 0), at)).toEqual(at)
   })
 
-  it('moves a UTC instant by the plain minutes, keeping its seconds', () => {
-    expect(shiftOnWallClock('UTC', new Date('2027-01-05T06:00:30.500Z'), HOUR_MIN)).toEqual(
-      new Date('2027-01-05T07:00:30.500Z'),
-    )
-  })
-
-  it('keeps the wall-clock time across a spring-forward night (23 real hours)', () => {
-    // Sat Mar 13 06:00 EST (11:00Z) → Sun Mar 14 06:00 EDT (10:00Z).
-    expect(shiftOnWallClock('America/New_York', new Date('2027-03-13T11:00:00Z'), DAY_MIN)).toEqual(
-      new Date('2027-03-14T10:00:00Z'),
-    )
+  it("moves the slot by the series' offset on its own wall clock (#474, #496)", () => {
+    // Sat Mar 13 06:00 EST moved a day: Sun Mar 14 06:00 EDT, 23 real hours later.
+    expect(
+      movedSeriesSlot(moved(NEW_YORK, 6 * HOUR_MIN, DAY_MIN), new Date('2027-03-13T11:00:00Z')),
+    ).toEqual(new Date('2027-03-14T10:00:00Z'))
   })
 
   it('keeps the wall-clock time back across a fall-back night (25 real hours)', () => {
     // Sun Nov 7 06:00 EST (11:00Z) → Sat Nov 6 06:00 EDT (10:00Z).
     expect(
-      shiftOnWallClock('America/New_York', new Date('2027-11-07T11:00:00Z'), -DAY_MIN),
+      movedSeriesSlot(moved(NEW_YORK, 6 * HOUR_MIN, -DAY_MIN), new Date('2027-11-07T11:00:00Z')),
     ).toEqual(new Date('2027-11-06T10:00:00Z'))
   })
 
   it('is the inverse of wallClockShiftSeconds on the same zone', () => {
     const from = new Date('2027-03-13T11:00:00Z')
-    const to = shiftOnWallClock('America/New_York', from, DAY_MIN + HOUR_MIN)
-    expect(wallClockShiftSeconds('America/New_York', from, to)).toBe(DAY_S + HOUR_S)
-  })
-})
-
-describe('movedSeriesSlot', () => {
-  const HOUR_MIN = 60
-  const DAY_MIN = 24 * HOUR_MIN
-
-  it('is the slot itself for a series never moved', () => {
-    const at = new Date('2027-01-11T12:00:00Z')
-    expect(movedSeriesSlot({ timeZone: 'UTC', importOffsetMin: 0 }, at)).toEqual(at)
-  })
-
-  it("moves the slot by the series' offset on its own wall clock (#474, #496)", () => {
-    // Sat Mar 13 06:00 EST moved a day: Sun Mar 14 06:00 EDT.
-    const series = { timeZone: 'America/New_York', importOffsetMin: DAY_MIN }
-    expect(movedSeriesSlot(series, new Date('2027-03-13T11:00:00Z'))).toEqual(
-      new Date('2027-03-14T10:00:00Z'),
-    )
+    const to = movedSeriesSlot(moved(NEW_YORK, 7 * HOUR_MIN, DAY_MIN + HOUR_MIN), from)
+    expect(wallClockShiftSeconds(NEW_YORK, from, to)).toBe((DAY_MIN + HOUR_MIN) * 60)
   })
 
   it('reads a series with no zone as UTC, as the move does', () => {
-    const series = { timeZone: null, importOffsetMin: -HOUR_MIN }
-    expect(movedSeriesSlot(series, new Date('2027-01-11T12:00:00Z'))).toEqual(
-      new Date('2027-01-11T11:00:00Z'),
-    )
+    expect(
+      movedSeriesSlot(moved(null, 11 * HOUR_MIN, -HOUR_MIN), new Date('2027-01-11T12:00:00Z')),
+    ).toEqual(new Date('2027-01-11T11:00:00Z'))
+  })
+
+  it("moves a slot off the rule's time from its own wall clock, seconds and all", () => {
+    // The rule was 06:00; Google's slot at 06:00:30.5 is not one of its occurrences.
+    expect(
+      movedSeriesSlot(moved('UTC', 7 * HOUR_MIN, HOUR_MIN), new Date('2027-01-05T06:00:30.500Z')),
+    ).toEqual(new Date('2027-01-05T07:00:30.500Z'))
+  })
+
+  // #497: on the spring-forward day a rule inside the skipped hour generates
+  // at the gap's end, 03:00 EDT (07:00Z), and Google's EXDATE stands there too.
+  // The moved rule generates from its own wall clock moved, not from 03:00.
+  it.each([
+    ['02:30', '+60', 3 * HOUR_MIN + 30, HOUR_MIN, '2027-03-14T07:30:00Z'], // 03:30 EDT
+    ['02:30', '-60', HOUR_MIN + 30, -HOUR_MIN, '2027-03-14T06:30:00Z'], // 01:30 EST
+    ['02:00', '+60', 3 * HOUR_MIN, HOUR_MIN, '2027-03-14T07:00:00Z'], // 03:00 EDT
+    ['02:00', '-60', HOUR_MIN, -HOUR_MIN, '2027-03-14T06:00:00Z'], // 01:00 EST
+  ] as const)(
+    'puts a rule at %s moved %s where the moved rule generates on the spring-forward day (#497)',
+    (_rule, _move, startMinutes, offset, expected) => {
+      const exdate = new Date('2027-03-14T07:00:00Z')
+      expect(movedSeriesSlot(moved(NEW_YORK, startMinutes, offset), exdate)).toEqual(
+        new Date(expected),
+      )
+    },
+  )
+
+  it('takes the first 01:30 of a fall-back night, as generation does (#504)', () => {
+    // A 00:30 EDT rule moved to 01:30: generation reads the repeated hour's first.
+    expect(
+      movedSeriesSlot(moved(NEW_YORK, HOUR_MIN + 30, HOUR_MIN), new Date('2027-11-07T04:30:00Z')),
+    ).toEqual(new Date('2027-11-07T05:30:00Z'))
+  })
+})
+
+describe('movedSeriesStarts', () => {
+  it('is the slot alone for a series never moved', () => {
+    const at = new Date('2027-01-11T12:00:00Z')
+    expect(movedSeriesStarts(moved(NEW_YORK, 7 * HOUR_MIN, 0), at)).toEqual([at])
+  })
+
+  it('is one instant on a day without a DST change', () => {
+    expect(
+      movedSeriesStarts(moved(NEW_YORK, 7 * HOUR_MIN, HOUR_MIN), new Date('2027-01-11T11:00:00Z')),
+    ).toEqual([new Date('2027-01-11T12:00:00Z')])
+  })
+
+  it('adds where the move’s SQL puts a row in the repeated hour: the second one (#504)', () => {
+    // Postgres reads 01:30 on the fall-back night as standard time, 01:30 EST.
+    expect(
+      movedSeriesStarts(moved(NEW_YORK, HOUR_MIN + 30, HOUR_MIN), new Date('2027-11-07T04:30:00Z')),
+    ).toEqual([new Date('2027-11-07T05:30:00Z'), new Date('2027-11-07T06:30:00Z')])
+  })
+
+  it('does the same east of UTC (Berlin, 02:30 on its fall-back night)', () => {
+    // 01:30 CEST moved an hour: generation's 02:30 CEST, Postgres' 02:30 CET.
+    expect(
+      movedSeriesStarts(
+        moved('Europe/Berlin', 2 * HOUR_MIN + 30, HOUR_MIN),
+        new Date('2027-10-30T23:30:00Z'),
+      ),
+    ).toEqual([new Date('2027-10-31T00:30:00Z'), new Date('2027-10-31T01:30:00Z')])
+  })
+
+  it('adds where the SQL moves a row that stood at the gap’s end, from its 03:00 (#497)', () => {
+    // A 02:30 rule's row stands at 03:00 EDT; the SQL reads 03:00 and moves that.
+    const exdate = new Date('2027-03-14T07:00:00Z')
+    expect(movedSeriesStarts(moved(NEW_YORK, 3 * HOUR_MIN + 30, HOUR_MIN), exdate)).toEqual([
+      new Date('2027-03-14T07:30:00Z'),
+      new Date('2027-03-14T08:00:00Z'),
+    ])
+    // 03:00 − 60 is 02:00, skipped: Postgres reads it on the offset before, 03:00 EDT.
+    expect(movedSeriesStarts(moved(NEW_YORK, HOUR_MIN + 30, -HOUR_MIN), exdate)).toEqual([
+      new Date('2027-03-14T06:30:00Z'),
+      new Date('2027-03-14T07:00:00Z'),
+    ])
+  })
+
+  it('adds where the SQL puts a row moved into the skipped hour: an hour later', () => {
+    // 01:30 EST moved to 02:30: generation's gap end 03:00 EDT, Postgres' 03:30 EDT.
+    expect(
+      movedSeriesStarts(
+        moved(NEW_YORK, 2 * HOUR_MIN + 30, HOUR_MIN),
+        new Date('2027-03-14T06:30:00Z'),
+      ),
+    ).toEqual([new Date('2027-03-14T07:00:00Z'), new Date('2027-03-14T07:30:00Z')])
+  })
+
+  it('keeps the seconds of a slot off the rule in the SQL reading too', () => {
+    expect(
+      movedSeriesStarts(moved(null, 7 * HOUR_MIN, HOUR_MIN), new Date('2027-01-05T06:00:30.500Z')),
+    ).toEqual([new Date('2027-01-05T07:00:30.500Z')])
   })
 })

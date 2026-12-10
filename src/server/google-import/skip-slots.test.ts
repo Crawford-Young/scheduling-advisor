@@ -11,6 +11,7 @@ vi.mock('@/db', () => ({ db: { select: vi.fn(() => ({ from: mockFrom })) } }))
 
 import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
+import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
 import {
   foldSkipSlots,
@@ -42,7 +43,14 @@ const EX = '2026-12-25T12:00:00.000Z'
 
 /** A joined row of a series never moved in Cybond, in UTC. */
 function row(fields: Partial<SkipSlotRow> & Pick<SkipSlotRow, 'seriesId'>): SkipSlotRow {
-  return { exdates: [], originalStartAt: null, timeZone: 'UTC', importOffsetMin: 0, ...fields }
+  return {
+    exdates: [],
+    originalStartAt: null,
+    timeZone: 'UTC',
+    startMinutes: 0,
+    importOffsetMin: 0,
+    ...fields,
+  }
 }
 
 const HOUR_MIN = 60
@@ -93,6 +101,21 @@ describe('foldSkipSlots', () => {
     expect(slots.get('s1')).toEqual(new Set([Date.parse('2027-03-14T10:00:00Z')]))
   })
 
+  it('moves a slot in the spring-forward gap from the rule’s own time, as it generates (#497)', () => {
+    // A 02:30 rule's EXDATE stands at the gap's end, 03:00 EDT; the rule moved
+    // an hour (now 03:30) generates 03:30 EDT that day, not 04:00.
+    const slots = foldSkipSlots([
+      row({
+        seriesId: 's1',
+        exdates: ['2027-03-14T07:00:00.000Z'],
+        timeZone: 'America/New_York',
+        startMinutes: 3 * HOUR_MIN + 30,
+        importOffsetMin: HOUR_MIN,
+      }),
+    ])
+    expect(slots.get('s1')).toEqual(new Set([Date.parse('2027-03-14T07:30:00Z')]))
+  })
+
   it('reads a series with no zone as UTC, as the move does', () => {
     const slots = foldSkipSlots([
       row({ seriesId: 's1', originalStartAt: A, timeZone: null, importOffsetMin: -HOUR_MIN }),
@@ -107,6 +130,18 @@ describe('importedSkipSlots', () => {
     const slots = await importedSkipSlots('user-1')
     expect(slots.get('s1')?.size).toBe(2)
     expect(mockWhere).toHaveBeenCalledTimes(1)
+  })
+
+  it("reads each series' zone, offset and rule time, for where the moved rule generates", async () => {
+    mockWhere.mockResolvedValueOnce([])
+    await importedSkipSlots('user-1')
+    expect(db.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timeZone: eventSeries.timeZone,
+        startMinutes: eventSeries.startMinutes,
+        importOffsetMin: eventSeries.importOffsetMin,
+      }),
+    )
   })
 
   it("joins each master to its own user's series, for the offset and the zone", async () => {
