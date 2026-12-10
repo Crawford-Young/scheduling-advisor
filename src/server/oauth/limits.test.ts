@@ -189,9 +189,9 @@ describe('mcpIpPeek and mcpIpSpend: one /api/mcp IP bucket, spent only by failed
 
 describe('mcpBearerPeek and mcpBearerSpend: one bucket per bearer, keyed by its hash', () => {
   const TOKEN = `cyb_at_${'b'.repeat(43)}`
-  const KEY = `mcp:th:${hashSecret(TOKEN)}`
+  const KEY = `mcp:th:${hashSecret(`mcp-bucket:${TOKEN}`)}`
 
-  it('peeks the bearer bucket read-only under its SHA-256 hash, never the raw token', async () => {
+  it('peeks the bearer bucket read-only under a domain-separated hash, never the raw token or its lookup hash', async () => {
     limiters.mcpBearerRatelimit.getRemaining.mockResolvedValueOnce({
       remaining: 5,
       reset: 0,
@@ -200,6 +200,8 @@ describe('mcpBearerPeek and mcpBearerSpend: one bucket per bearer, keyed by its 
     expect(await mcpBearerPeek(TOKEN)).toBe('ok')
     expect(limiters.mcpBearerRatelimit.getRemaining.mock.calls).toEqual([[KEY]])
     expect(KEY).not.toContain(TOKEN)
+    // Never the stored token hash `findAccessToken` looks up: a logged key is not that value.
+    expect(KEY).not.toContain(hashSecret(TOKEN))
     expect(limiters.mcpBearerRatelimit.limit).not.toHaveBeenCalled()
     expect(limiters.mcpIpRatelimit.getRemaining).not.toHaveBeenCalled()
   })

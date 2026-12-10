@@ -86,8 +86,12 @@ export function mcpBearerSpend(token: string): Promise<RateLimitOutcome> {
   return checkRateLimit(mcpBearerKey(token), { limiter: mcpBearerRatelimit })
 }
 
+/**
+ * Domain-separated from the stored token hash, so a limiter key that reaches a
+ * log or Upstash analytics is never the value `findAccessToken` looks up.
+ */
 function mcpBearerKey(token: string): string {
-  return `mcp:th:${hashSecret(token)}`
+  return `mcp:th:${hashSecret(`mcp-bucket:${token}`)}`
 }
 
 /** `/api/mcp`, every user of one client together. Fails open (ruling). */

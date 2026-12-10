@@ -163,7 +163,7 @@ async function runAfterTasks(): Promise<void> {
 const outage = (): Promise<never> => Promise.reject(new Error('upstash down'))
 const IP_BUDGET_LEFT = { remaining: 120, reset: 0, limit: 120 }
 const BEARER_BUDGET_LEFT = { remaining: 60, reset: 0, limit: 60 }
-const BEARER_KEY = `mcp:th:${hashSecret(TOKEN)}`
+const BEARER_KEY = `mcp:th:${hashSecret(`mcp-bucket:${TOKEN}`)}`
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -542,7 +542,7 @@ describe('pre-lookup bearer limit: a refused valid token cannot buy unbounded lo
     const response = await handleMcp(fromIp(OTHER_TOKEN))
     expect(response.status).toBe(HTTP_OK)
     expect(limiters.mcpBearerRatelimit.getRemaining).toHaveBeenCalledWith(
-      `mcp:th:${hashSecret(OTHER_TOKEN)}`,
+      `mcp:th:${hashSecret(`mcp-bucket:${OTHER_TOKEN}`)}`,
     )
     expect(store.findAccessToken).toHaveBeenCalledWith(hashSecret(OTHER_TOKEN), MCP_RESOURCE)
     expect(getHabitsFor).toHaveBeenCalledWith(USER, expect.anything())

@@ -106,7 +106,8 @@ export const mcpBearerRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(MCP_BEARER_REFUSALS_PER_MINUTE, '1 m'),
   prefix: 'ratelimit:mcp-bearer',
-  analytics: true,
+  // Off: the identifier is a per-token hash, kept out of Upstash analytics.
+  analytics: false,
 })
 
 /** `/api/mcp`, every user of one client together. */
