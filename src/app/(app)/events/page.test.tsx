@@ -67,6 +67,11 @@ vi.mock('@/components/habits/new-habit-button', () => ({
     <button data-props={JSON.stringify(props)}>New habit</button>
   ),
 }))
+// The "a Google change overwrites your edit" flag (#444): the reader is mocked,
+// and the real row builders turn its sets into one boolean per row.
+const importedTargetsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/google-import/links', () => ({ importedTargets: importedTargetsMock }))
+
 vi.mock('@/components/events/events-toolbar', () => ({
   EventsToolbar: ({ view }: { view: EventsView }) => (
     <div data-testid="toolbar" data-view={JSON.stringify(view)} />
@@ -80,15 +85,18 @@ vi.mock('@/components/events/events-table', () => ({
   }: {
     rows: readonly {
       kind: string
-      series?: { title: string }
-      event?: { title: string }
+      series?: { title: string; imported?: boolean }
+      event?: { title: string; imported?: boolean }
       goals?: readonly { title: string }[]
     }[]
     view: EventsView
   }) => (
     <div data-testid="table" data-view={JSON.stringify(view)} data-rest={JSON.stringify(rest)}>
       {rows.map((row) => (
-        <p key={row.series?.title ?? row.event?.title}>
+        <p
+          key={row.series?.title ?? row.event?.title}
+          data-imported={String(row.series?.imported ?? row.event?.imported)}
+        >
           {`${row.kind}: ${row.series?.title ?? row.event?.title}`}
           {row.goals !== undefined && ` (for ${row.goals.map((g) => g.title).join(', ')})`}
         </p>
@@ -97,8 +105,16 @@ vi.mock('@/components/events/events-table', () => ({
   ),
 }))
 vi.mock('@/components/events/edit-series-deep-link', () => ({
-  EditSeriesDeepLink: ({ series }: { series: { id: string; title: string } }) => (
-    <div data-testid="deep-link" data-id={series.id}>{`Editing ${series.title}`}</div>
+  EditSeriesDeepLink: ({
+    series,
+  }: {
+    series: { id: string; title: string; imported?: boolean }
+  }) => (
+    <div
+      data-testid="deep-link"
+      data-id={series.id}
+      data-imported={String(series.imported)}
+    >{`Editing ${series.title}`}</div>
   ),
 }))
 vi.mock('@/components/ads/member-ad', () => ({ MemberAd: () => <div data-testid="member-ad" /> }))
@@ -147,6 +163,84 @@ beforeEach(() => {
   getCalendarPrefsMock.mockReset().mockResolvedValue(null)
   getViewerTimeZoneMock.mockReset().mockResolvedValue('UTC')
   getGoalLabelsBySeriesMock.mockReset().mockResolvedValue({})
+  importedTargetsMock.mockReset().mockResolvedValue({
+    eventIds: new Set(),
+    seriesIds: new Set(),
+    unfixedSeriesIds: new Set(),
+  })
+})
+
+// #444: only a boolean per row crosses to the client.
+describe('EventsPage: imported from Google', () => {
+  const MS_PER_DAY = 86_400_000
+  const TOMORROW = new Date(Date.now() + MS_PER_DAY)
+
+  function importedRows(): Record<string, string | undefined> {
+    const rows = within(screen.getByTestId('table')).getAllByText(/: /)
+    return Object.fromEntries(rows.map((row) => [row.textContent, row.dataset.imported]))
+  }
+
+  it("reads the session user's import links, by the id auth() gave", async () => {
+    await renderPage()
+    expect(importedTargetsMock).toHaveBeenCalledExactlyOnceWith('user-1')
+  })
+
+  it('marks the imported series and the upcoming linked one-off, and no other row', async () => {
+    importedTargetsMock.mockResolvedValue({
+      eventIds: new Set(['evt-g', 'evt-g-past']),
+      seriesIds: new Set(['ser-g']),
+      unfixedSeriesIds: new Set(['ser-g']),
+    })
+    getEventTableMock.mockResolvedValue(
+      table({
+        entries: [
+          { kind: 'series', series: seriesRowDb({ id: 'ser-g', title: 'Standup' }) },
+          { kind: 'series', series: seriesRowDb({ id: 'ser-own', title: 'Morning run' }) },
+          {
+            kind: 'event',
+            event: eventRowDb({ id: 'evt-g', title: 'Review', startAt: TOMORROW }),
+          },
+          {
+            kind: 'event',
+            event: eventRowDb({ id: 'evt-own', title: 'Dentist', startAt: TOMORROW }),
+          },
+          {
+            kind: 'event',
+            event: eventRowDb({
+              id: 'evt-g-past',
+              title: 'Kickoff',
+              startAt: new Date(Date.now() - MS_PER_DAY),
+            }),
+          },
+        ],
+      }),
+    )
+    await renderPage()
+    expect(importedRows()).toEqual({
+      'series: Standup (for )': 'true',
+      'series: Morning run (for )': 'false',
+      'event: Review': 'true',
+      'event: Dentist': 'false',
+      'event: Kickoff': 'false',
+    })
+  })
+
+  it('marks the ?edit= deep link of an imported series', async () => {
+    importedTargetsMock.mockResolvedValue({
+      eventIds: new Set(),
+      seriesIds: new Set([VALID_UUID]),
+      unfixedSeriesIds: new Set([VALID_UUID]),
+    })
+    getSeriesByIdForUserMock.mockResolvedValue(seriesRowDb({ id: VALID_UUID, title: 'Standup' }))
+    await renderPage({ edit: VALID_UUID })
+    expect(screen.getByTestId('deep-link')).toHaveAttribute('data-imported', 'true')
+  })
+
+  it('leaves the ?edit= deep link of the person’s own series unmarked', async () => {
+    getSeriesByIdForUserMock.mockResolvedValue(seriesRowDb({ id: VALID_UUID, title: 'Run' }))
+    await renderPage({ edit: VALID_UUID })
+    expect(screen.getByTestId('deep-link')).toHaveAttribute('data-imported', 'false')
+  })
 })
 
 describe('EventsPage', () => {

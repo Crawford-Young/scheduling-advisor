@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import type { ImportedTargets } from '@/lib/google-import'
 import {
   CYBOND_EVENT_ID_PROPERTY,
   NO_CYBOND_EVENT,
   canImportCalendar,
+  eventFollowsGoogle,
   hasCybondEventRow,
   importSummaryText,
   isCybondInserted,
@@ -151,5 +153,59 @@ describe('importSummaryText', () => {
         fallbackMasters: 0,
       }),
     ).toBe('No changes')
+  })
+})
+
+// scheduling-advisor#444: the edit dialog says a Google change overwrites an
+// edit, so the flag must be true only for a row the sync would rewrite: an
+// upcoming, pending event with an active link, or such an occurrence of an
+// imported series that is not fixed (docs/agents/google-import.md, "A Google
+// edit follows the delete rule"). Fixed is left to the dialog's live switch.
+describe('eventFollowsGoogle', () => {
+  const NOW = new Date('2027-01-05T12:00:00.000Z')
+  const LATER = new Date('2027-01-05T12:00:00.001Z')
+  const TARGETS: ImportedTargets = {
+    eventIds: new Set(['evt-linked']),
+    seriesIds: new Set(['ser-open', 'ser-fixed']),
+    unfixedSeriesIds: new Set(['ser-open']),
+  }
+
+  function event(over: Partial<Parameters<typeof eventFollowsGoogle>[0]> = {}) {
+    return { id: 'evt-linked', seriesId: null, status: 'pending' as const, startAt: LATER, ...over }
+  }
+
+  it('is true for an upcoming pending event with an active link', () => {
+    expect(eventFollowsGoogle(event(), TARGETS, NOW)).toBe(true)
+  })
+
+  it('is true for an upcoming pending occurrence of an imported series that is not fixed', () => {
+    expect(eventFollowsGoogle(event({ id: 'occ-1', seriesId: 'ser-open' }), TARGETS, NOW)).toBe(
+      true,
+    )
+  })
+
+  it('is false for an occurrence of a fixed imported series, which Google never rewrites', () => {
+    expect(eventFollowsGoogle(event({ id: 'occ-2', seriesId: 'ser-fixed' }), TARGETS, NOW)).toBe(
+      false,
+    )
+  })
+
+  it('is false for an event with no link and no imported series', () => {
+    expect(eventFollowsGoogle(event({ id: 'evt-own' }), TARGETS, NOW)).toBe(false)
+    expect(eventFollowsGoogle(event({ id: 'occ-3', seriesId: 'ser-own' }), TARGETS, NOW)).toBe(
+      false,
+    )
+  })
+
+  it('is false once the event has begun: one starting exactly at now is kept', () => {
+    expect(eventFollowsGoogle(event({ startAt: NOW }), TARGETS, NOW)).toBe(false)
+    expect(
+      eventFollowsGoogle(event({ startAt: new Date('2027-01-04T12:00:00.000Z') }), TARGETS, NOW),
+    ).toBe(false)
+  })
+
+  it('is false for a completed event and for one with no time', () => {
+    expect(eventFollowsGoogle(event({ status: 'completed' }), TARGETS, NOW)).toBe(false)
+    expect(eventFollowsGoogle(event({ startAt: null }), TARGETS, NOW)).toBe(false)
   })
 })

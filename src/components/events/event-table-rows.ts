@@ -10,6 +10,7 @@ import { computeWeeklyFit, computeWeeklyStreak } from '@/lib/weekly-fit'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { GoalLabel } from '@/server/queries/goals'
+import { eventFollowsGoogle, type ImportedTargets } from '@/lib/google-import'
 
 /** A series row: a habit (tracked) or a repeating event. */
 export interface SeriesTableRowData {
@@ -44,8 +45,14 @@ function toRemindMinutes(value: number | null): RemindMinutesBefore | null {
   return value as RemindMinutesBefore | null
 }
 
-/** The edit and delete dialogs' view of a series row. */
-export function toSeriesActionsRow(series: SeriesRowDb): SeriesActionsRow {
+/**
+ * The edit and delete dialogs' view of a series row. `importedSeriesIds`
+ * (`importedTargets`) marks a series Google still writes (#444).
+ */
+export function toSeriesActionsRow(
+  series: SeriesRowDb,
+  importedSeriesIds: ReadonlySet<string>,
+): SeriesActionsRow {
   return {
     id: series.id,
     title: series.title,
@@ -69,10 +76,15 @@ export function toSeriesActionsRow(series: SeriesRowDb): SeriesActionsRow {
     until: toIso(series.until),
     details: parseStoredDetails(series.details, 'series'),
     remindMinutesBefore: toRemindMinutes(series.remindMinutesBefore),
+    imported: importedSeriesIds.has(series.id),
   }
 }
 
-function toEventActionsRow(event: EventRowDb): EventActionsRow {
+function toEventActionsRow(
+  event: EventRowDb,
+  imported: ImportedTargets,
+  now: Date,
+): EventActionsRow {
   return {
     id: event.id,
     title: event.title,
@@ -89,6 +101,7 @@ function toEventActionsRow(event: EventRowDb): EventActionsRow {
     fixed: event.fixed,
     details: parseStoredDetails(event.details, 'event'),
     remindMinutesBefore: toRemindMinutes(event.remindMinutesBefore),
+    imported: eventFollowsGoogle(event, imported, now),
   }
 }
 
@@ -96,22 +109,28 @@ function toEventActionsRow(event: EventRowDb): EventActionsRow {
  * The page's rows in display order. Fit and streak are computed for every
  * series, tracked or not, so the track switch can show progress the moment it
  * flips; `timeZone` is the viewer's, so "this week" is their Sunday–Saturday.
- * `labelsBySeries` (`getGoalLabelsBySeries`) names each series' goals.
+ * `labelsBySeries` (`getGoalLabelsBySeries`) names each series' goals, and
+ * `imported` (`importedTargets`) becomes one boolean per row (#444).
  */
 export function toEventsTableRows(
   data: Pick<EventTableData, 'entries' | 'occurrences'>,
   now: Date,
   timeZone: string,
   labelsBySeries: Readonly<Record<string, readonly GoalLabel[]>>,
+  imported: ImportedTargets,
 ): EventsTableRowData[] {
   return data.entries.map((entry): EventsTableRowData => {
     if (entry.kind === 'event') {
-      return { kind: 'event', event: toEventActionsRow(entry.event), tracked: entry.event.tracked }
+      return {
+        kind: 'event',
+        event: toEventActionsRow(entry.event, imported, now),
+        tracked: entry.event.tracked,
+      }
     }
     const { series } = entry
     return {
       kind: 'series',
-      series: toSeriesActionsRow(series),
+      series: toSeriesActionsRow(series, imported.seriesIds),
       nextStartIso: toIso(nextSeriesStart(series.id, data.occurrences, now)),
       completedThisWeek: computeWeeklyFit(series, data.occurrences, now, timeZone).completed,
       streak: computeWeeklyStreak(series, data.occurrences, now, timeZone),

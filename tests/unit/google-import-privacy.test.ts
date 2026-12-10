@@ -30,6 +30,9 @@ const TABLE_READERS = [
   // The rounds: one person's "Sync now" and the on-demand sync's staleness read,
   // both owner-scoped by their userId argument. No cross-person read remains.
   'src/server/google-import/runs.ts',
+  // Which of the person's own rows the import still writes (#444): ids only,
+  // owner-scoped by its userId argument, for the edit dialog's overwrite note.
+  'src/server/google-import/links.ts',
 ]
 
 /** The readers the scan must find reading, so it cannot quietly go empty. */
@@ -39,6 +42,7 @@ const KNOWN_READERS = [
   'src/server/google-import/sync.ts',
   'src/server/google-import/manage.ts',
   'src/server/google-import/runs.ts',
+  'src/server/google-import/links.ts',
 ]
 
 /** Cross-user, Cy and MCP areas the scan must be seen to cover. */
