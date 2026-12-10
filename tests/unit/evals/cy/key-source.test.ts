@@ -168,8 +168,9 @@ describe('cy-eval recipes: an argument reaches the script as it was typed', () =
 
   it('never expands a shell parameter outside double quotes', () => {
     // `$@`, `$*` or `$1` bare would split an argument at its spaces and expand what is in it.
+    // Three recipes forward arguments: cy-eval, cy-eval-export and e2e (--shard in CI).
     const parameters = justfile.match(/.?\$[@*\d]"?/g) ?? []
 
-    expect(parameters).toEqual(['"$@"', '"$@"'])
+    expect(parameters).toEqual(['"$@"', '"$@"', '"$@"'])
   })
 })
