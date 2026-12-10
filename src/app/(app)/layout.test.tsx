@@ -42,6 +42,7 @@ vi.mock('@/components/chat/chat-popup', () => ({
   ),
 }))
 vi.mock('@/components/feedback/feedback-slot', () => ({ FeedbackSlot: () => null }))
+vi.mock('@/components/reminders/session-reminders', () => ({ SessionReminders: () => null }))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
 const storedZoneMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/queries/user-time-zone', () => ({

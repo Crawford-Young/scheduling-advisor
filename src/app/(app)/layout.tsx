@@ -18,6 +18,7 @@ import { TimeZoneCapture } from '@/components/layout/time-zone-capture'
 import { getStoredTimeZone } from '@/server/queries/user-time-zone'
 import { reportError } from '@/lib/report-error'
 import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
+import { SessionReminders } from '@/components/reminders/session-reminders'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { LogOut } from 'lucide-react'
@@ -195,6 +196,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       {storedTimeZone !== null && <TimeZoneCapture storedTimeZone={storedTimeZone} />}
       {/* Push service worker + the install prompt Settings offers (cybond-specs#5). */}
       <PwaBootstrap />
+      {/* In-app session reminders, fetched on navigation and focus (cybond-specs#5). */}
+      <SessionReminders />
       <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />
     </SplashProvider>
   )
