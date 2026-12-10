@@ -73,8 +73,11 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { and, or } from 'drizzle-orm'
+import { revalidatePath } from 'next/cache'
+import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import {
+  CREATE_FAILED,
   SERIES_FIXED,
   countKeptFixedOccurrencesFor,
   createDaySeriesFor,
@@ -172,7 +175,10 @@ describe('createSeriesFor', () => {
 
     expect(result).toEqual({ data: row })
     expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ userId: USER_B }))
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(row, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(row, expect.any(Date), {
+      from: expect.any(Date),
+      to: expect.any(Date),
+    })
     expect(mockAuth).not.toHaveBeenCalled()
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
   })
@@ -205,6 +211,193 @@ describe('createDaySeriesFor', () => {
       expect.objectContaining({ userId: USER_B, freq: 'weekly' }),
     )
     expect(mockAuth).not.toHaveBeenCalled()
+  })
+
+  // #244: the row is visible to a concurrent calendar sweep from its INSERT on. A
+  // mark at the anchor lets that sweep generate the same span in parallel (both
+  // read "none yet", both insert: six rows for three days). So it is inserted
+  // already marked through `until`, and only its own generation starts at the anchor.
+  it('inserts the series marked through until, so a concurrent sweep generates nothing', async () => {
+    const row = seriesRow({ generatedThrough: new Date('2026-01-08T04:59:59.999Z') })
+    mockInsertReturning.mockResolvedValueOnce([row])
+
+    await createDaySeriesFor(USER_B, {
+      title: 'Span',
+      weekdays: [1, 2, 3],
+      startMinutes: 540,
+      durationMin: 60,
+      timeZone: 'America/New_York',
+      anchorStartAt: '2026-01-05T14:00:00.000Z',
+      until: '2026-01-08T04:59:59.999Z',
+    })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: new Date('2026-01-08T04:59:59.999Z') }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: new Date('2026-01-05T13:59:00.000Z') }),
+      expect.any(Date),
+      { from: new Date('2026-01-05T14:00:00.000Z'), to: new Date('2026-01-08T05:00:00.000Z') },
+    )
+  })
+})
+
+// #244, the sliding-window create: the same race as the Shift drag. The row is
+// stored already marked through what this call generates (the window's end,
+// capped at `until`, never behind the anchor mark), and only this call's
+// generation, handed the old mark and the same window, fills it.
+describe('createSeriesFor marks the row before a sweep can see it (#244)', () => {
+  const NOW = new Date('2026-03-01T12:00:00.000Z')
+  // Eight weeks on: the sliding window's end.
+  const WINDOW_END = new Date('2026-04-26T12:00:00.000Z')
+  const WINDOW = { from: NOW, to: WINDOW_END }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('without an anchor: stores the window end, generates with no mark over that window', async () => {
+    const row = seriesRow({ generatedThrough: WINDOW_END })
+    mockInsertReturning.mockResolvedValueOnce([row])
+
+    await createSeriesFor(USER_B, WEEKLY)
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: WINDOW_END, startsAt: null }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...row, generatedThrough: null },
+      NOW,
+      WINDOW,
+    )
+  })
+
+  it('with an anchor behind now: stores the window end, generates from the anchor mark', async () => {
+    const anchor = new Date('2026-02-20T09:00:00.000Z')
+    const row = seriesRow({ generatedThrough: WINDOW_END, startsAt: anchor })
+    mockInsertReturning.mockResolvedValueOnce([row])
+
+    await createSeriesFor(USER_B, { ...WEEKLY, anchorStartAt: anchor.toISOString() })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: WINDOW_END, startsAt: anchor }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...row, generatedThrough: new Date('2026-02-20T08:59:00.000Z') },
+      NOW,
+      WINDOW,
+    )
+  })
+
+  it('with an anchor past the horizon: stores the anchor mark, which the window never passes', async () => {
+    const anchor = new Date('2026-06-01T09:00:00.000Z')
+    const mark = new Date('2026-06-01T08:59:00.000Z')
+    mockInsertReturning.mockResolvedValueOnce([seriesRow({ generatedThrough: mark })])
+
+    await createSeriesFor(USER_B, { ...WEEKLY, anchorStartAt: anchor.toISOString() })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: mark }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: mark }),
+      NOW,
+      WINDOW,
+    )
+  })
+
+  it('with an until inside the window: stores the until', async () => {
+    const until = new Date('2026-03-10T00:00:00.000Z')
+    mockInsertReturning.mockResolvedValueOnce([seriesRow({ until })])
+
+    await createSeriesFor(USER_B, { ...WEEKLY, until: until.toISOString() })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: until }),
+    )
+  })
+})
+
+// No transactions on neon-http: a create whose generation throws would leave a
+// series row with some or none of its events, already marked as generated, so
+// no sweep would ever fill it. The call undoes itself instead: this series'
+// events first (events.series_id is ON DELETE SET NULL, so deleting the row
+// first would turn them into one-offs), then the row, both owner-bound.
+describe.each([
+  ['createSeriesFor', () => createSeriesFor(USER_B, WEEKLY)],
+  [
+    'createDaySeriesFor',
+    () =>
+      createDaySeriesFor(USER_B, {
+        title: 'Span',
+        weekdays: [1, 2, 3],
+        startMinutes: 540,
+        durationMin: 60,
+        timeZone: 'America/New_York',
+        anchorStartAt: '2026-01-05T14:00:00.000Z',
+        until: '2026-01-08T04:59:59.999Z',
+      }),
+  ],
+])('%s is all or nothing', (_name, create) => {
+  const failure = Object.assign(new Error('Failed query: insert ... params: a secret value'), {
+    name: 'DrizzleQueryError',
+  })
+  const EVENTS_OF_SERIES_OF_B = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'events.seriesId', val: SERIES_ID },
+      { op: 'eq', col: 'events.userId', val: USER_B },
+    ],
+  }
+
+  beforeEach(() => {
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+  })
+
+  it('deletes nothing when generation succeeds', async () => {
+    const result = await create()
+
+    expect(result).toHaveProperty('data')
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('on a generation throw deletes the series’ events, then the series, owner-bound', async () => {
+    mockGenerateEventsForSeries.mockRejectedValueOnce(failure)
+
+    const result = await create()
+
+    expect(result).toEqual({ error: CREATE_FAILED })
+    expect(mockDelete).toHaveBeenCalledTimes(2)
+    expect(mockDelete).toHaveBeenNthCalledWith(1, events)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(1, EVENTS_OF_SERIES_OF_B)
+    expect(mockDelete).toHaveBeenNthCalledWith(2, eventSeries)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(revalidatePath).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series create failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+  })
+
+  it('keeps the row when its events’ delete fails, still answers the error, logs by name', async () => {
+    mockGenerateEventsForSeries.mockRejectedValueOnce(failure)
+    mockDeleteWhere.mockRejectedValueOnce('another secret value')
+
+    const result = await create()
+
+    expect(result).toEqual({ error: CREATE_FAILED })
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenLastCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
+      'Series create cleanup failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
   })
 })
 
