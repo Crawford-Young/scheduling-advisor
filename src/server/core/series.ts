@@ -21,7 +21,7 @@ import {
   type GenerationWindow,
 } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
-import { generateEventsForSeries } from '@/server/generation'
+import { generateEventsForSeries, planSeriesGeneration } from '@/server/generation'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
@@ -116,28 +116,6 @@ function weekdaysEqual(
 
 function untilEqual(a: Date | null | undefined, b: Date | null | undefined): boolean {
   return (a?.getTime() ?? null) === (b?.getTime() ?? null)
-}
-
-/**
- * What a rule change overwrites on the series row, as stored before it: the
- * rule, the fixed flag (it decides which occurrences the DELETE takes) and the
- * mark. Put back when the change's delete or rebuild fails (#291).
- */
-function storedRule(row: SeriesRow): Partial<SeriesInsert> {
-  return {
-    freq: row.freq,
-    weekdays: row.weekdays,
-    dayOfMonth: row.dayOfMonth,
-    nthOrdinal: row.nthOrdinal,
-    nthWeekday: row.nthWeekday,
-    month: row.month,
-    startMinutes: row.startMinutes,
-    durationMin: row.durationMin,
-    timeZone: row.timeZone,
-    until: row.until,
-    fixed: row.fixed,
-    generatedThrough: row.generatedThrough,
-  }
 }
 
 /**
@@ -326,6 +304,75 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
   return result
 }
 
+/**
+ * A rule change (#295): the new rule, the DELETE of the upcoming occurrences,
+ * the rebuilt ones and the generation mark go in ONE `db.batch`, which neon-http
+ * sends as one transaction, so the edit applies fully or not at all.
+ *
+ * Only this series' FUTURE PENDING occurrences are replaced: past and completed
+ * rows, and any other series' rows, are untouched. The rebuilt rows carry the
+ * series' new fill fields, `fixed` and the reminder included, never before the
+ * series' first day; one starting past the horizon is rebuilt there (#202).
+ *
+ * An occurrence the person fixed on its own is kept (#285): nothing bulk
+ * removes a fixed event, so the DELETE's own WHERE leaves it out, and the
+ * rebuild skips the local day it sits on (`skipFixedDays`), as it skips today
+ * when today's occurrence has already started (`skipStartedDay`, #291). A
+ * series that was fixed itself reaches here only when this call un-fixes it,
+ * which frees its upcoming occurrences (cybond-specs#9): all are rebuilt.
+ *
+ * The rows are worked out first (`planSeriesGeneration`), from the row as it
+ * will be stored and the occurrences as the DELETE will leave them
+ * (`replacing`); the batch then cannot read between its statements. A row
+ * fixed after that read and before the batch is still kept by the DELETE's
+ * WHERE, but its day was not skipped. A failure anywhere writes nothing.
+ */
+async function editRule(
+  userId: string,
+  current: SeriesRow,
+  values: Partial<SeriesInsert>,
+  editWindow: GenerationWindow,
+  now: Date,
+): Promise<SeriesResult> {
+  const seriesId = current.id
+  // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
+  // strict `startAt > generatedThrough` check keeps a 00:00 first slot.
+  const floored = editWindow.from.getTime() > now.getTime()
+  const resetMark = floored
+    ? new Date(editWindow.from.getTime() - RULE_FLOOR_OFFSET_MS)
+    : editWindow.from
+  try {
+    const upcoming = futurePendingOccurrences(seriesId, userId, now)
+    const removed = current.fixed ? upcoming : allOf(upcoming, eq(events.fixed, false))
+    const plan = await planSeriesGeneration(
+      { ...current, ...values, generatedThrough: resetMark } as SeriesRow,
+      now,
+      editWindow,
+      {
+        skipFixedDays: true,
+        skipStartedDay: true,
+        replacing: { after: now, keepFixed: !current.fixed },
+      },
+    )
+    const [[updated]] = await db.batch([
+      db
+        .update(eventSeries)
+        .set({ ...values, generatedThrough: plan.generatedThrough })
+        .where(ownSeriesRow(seriesId, userId))
+        .returning(),
+      db.delete(events).where(removed),
+      ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
+    ])
+    // A series gone since the read: the batch's INSERT, if any, was refused by
+    // the series FK, and the DELETE matched nothing.
+    return updated ? { data: updated } : { error: NOT_FOUND }
+  } catch (err) {
+    // The name only: a driver error holds the statement and its bound values.
+    logger.error({ userId, seriesId, errorName: errorName(err) }, 'Series rule edit failed')
+    return { error: OCCURRENCES_UPDATE_ERROR }
+  }
+}
+
 /** Validates `input` and edits one whole series, only when `userId` owns it. */
 export async function updateSeriesFor(userId: string, input: unknown): Promise<SeriesResult> {
   const parsed = updateSeriesSchema.safeParse(input)
@@ -335,7 +382,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
 
   const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
-  if (!current) return { error: 'Not found' }
+  if (!current) return { error: NOT_FOUND }
 
   // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a
   // partial payload can enforce
@@ -450,9 +497,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     (merged.remindMinutesBefore ?? null) !== (current.remindMinutesBefore ?? null)
 
   const now = new Date()
-  // The regeneration window, floored at the series' first day (#202). The stored
-  // mark carries the same floor, so a regeneration that fails after the UPDATE
-  // cannot let a later sweep generate before the first day.
+  // The regeneration window, floored at the series' first day (#202).
   const editWindow = ruleEditWindow(now, {
     startsAt: current.startsAt,
     timeZone: merged.timeZone ?? null,
@@ -482,61 +527,22 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     until: merged.until ?? null,
     updatedAt: now,
   }
+  let updated: SeriesRow
   if (ruleChanged) {
-    // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
-    // strict `startAt > generatedThrough` check keeps a 00:00 first slot.
-    const floored = editWindow.from.getTime() > now.getTime()
-    updateValues.generatedThrough = floored
-      ? new Date(editWindow.from.getTime() - RULE_FLOOR_OFFSET_MS)
-      : editWindow.from
+    const edited = await editRule(userId, current, updateValues, editWindow, now)
+    if ('error' in edited) return edited
+    updated = edited.data
+  } else {
+    const [row] = await db
+      .update(eventSeries)
+      .set(updateValues)
+      .where(ownSeriesRow(id, userId))
+      .returning()
+    if (!row) return { error: NOT_FOUND }
+    updated = row
   }
 
-  const [updated] = await db
-    .update(eventSeries)
-    .set(updateValues)
-    .where(ownSeriesRow(id, userId))
-    .returning()
-
-  if (!updated) return { error: 'Not found' }
-
-  if (ruleChanged) {
-    // Only this series' FUTURE PENDING occurrences are invalidated — past and
-    // completed rows, and any other series' rows, are untouched. The rebuilt
-    // rows carry the series' new fill fields, `fixed` and the reminder included.
-    // Never before the series' first day; one starting past the horizon is
-    // rebuilt there instead of lost (#202).
-    //
-    // An occurrence the person fixed on its own is kept (#285): nothing bulk
-    // removes a fixed event, so the DELETE's own WHERE leaves it out and the
-    // rebuild skips the local day it sits on (`skipFixedDays`), as it skips
-    // today when today's occurrence has already started (`skipStartedDay`,
-    // #291): the DELETE leaves that one, so today has its occurrence. A series that
-    // was fixed itself reaches here only when this call un-fixes it, which
-    // frees its upcoming occurrences (cybond-specs#9): all of them are rebuilt.
-    //
-    // The series row above already carries the new rule and a mark reset to
-    // the window's floor. If the DELETE or the rebuild fails, the stored rule,
-    // fixed flag and mark are put back (#291): left as it was, the next plain
-    // sweep would fill the window with the new rule and without the fixed-day
-    // skip, beside every kept occurrence. A re-save then sees the rule change
-    // again and redoes the DELETE and the rebuild.
-    try {
-      const upcoming = futurePendingOccurrences(id, userId, now)
-      await db
-        .delete(events)
-        .where(current.fixed ? upcoming : allOf(upcoming, eq(events.fixed, false)))
-      await generateEventsForSeries(updated, now, editWindow, {
-        skipFixedDays: true,
-        skipStartedDay: true,
-      })
-    } catch (err) {
-      logger.error({ userId, seriesId: id, errorName: errorName(err) }, 'Series rebuild failed')
-      await revertSeries(id, userId, storedRule(current))
-      revalidatePath('/calendar')
-      revalidatePath('/events')
-      return { error: OCCURRENCES_UPDATE_ERROR }
-    }
-  } else if (fixedChanged || reminderChanged) {
+  if (!ruleChanged && (fixedChanged || reminderChanged)) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
     // already on the calendar too (and un-fixing frees them); a new reminder
     // lead time reaches them the same way and re-arms each one

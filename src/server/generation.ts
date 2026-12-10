@@ -22,6 +22,13 @@ import {
 } from '@/lib/series-generation'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
+type EventInsert = (typeof events)['$inferInsert']
+
+/** The rows a generation inserts and the mark it leaves, worked out before any write. */
+export interface GenerationPlan {
+  readonly rows: EventInsert[]
+  readonly generatedThrough: Date
+}
 
 export interface GenerationOptions {
   /**
@@ -40,6 +47,13 @@ export interface GenerationOptions {
    * not. Off for the sweep, whose mark already covers the day.
    */
   readonly skipStartedDay?: boolean
+  /**
+   * A rule edit planned before its one write (#295): the rows are read as that
+   * write's DELETE will leave them. A pending row starting after `after` is
+   * removed, unless it is fixed and `keepFixed` (the series row is not fixed
+   * itself), so it neither dedupes its slot nor holds its day.
+   */
+  readonly replacing?: { readonly after: Date; readonly keepFixed: boolean }
 }
 
 /**
@@ -70,6 +84,29 @@ export async function generateEventsForSeries(
   window: GenerationWindow = resolveGenerationWindow(now),
   options: GenerationOptions = {},
 ): Promise<number> {
+  const plan = await planSeriesGeneration(series, now, window, options)
+
+  if (plan.rows.length > 0) await db.insert(events).values(plan.rows)
+
+  await db
+    .update(eventSeries)
+    .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
+    .where(eq(eventSeries.id, series.id))
+
+  return plan.rows.length
+}
+
+/**
+ * What `generateEventsForSeries` would write, read but not written: the rows
+ * to insert and the mark to store. A rule edit (src/server/core/series.ts)
+ * sends both in one batch with its own series UPDATE and DELETE (#295).
+ */
+export async function planSeriesGeneration(
+  series: SeriesRow,
+  now: Date,
+  window: GenerationWindow = resolveGenerationWindow(now),
+  options: GenerationOptions = {},
+): Promise<GenerationPlan> {
   const existingRows = await db
     .select({
       startAt: events.startAt,
@@ -90,8 +127,16 @@ export async function generateEventsForSeries(
   const existingStartAtMs = new Set<number>()
   const keptStartAts: Date[] = []
   const keptAllDaySpans: KeptSpan[] = []
+  const replacing = options.replacing
   for (const row of existingRows) {
     if (row.startAt === null) continue
+    if (
+      replacing !== undefined &&
+      row.startAt > replacing.after &&
+      !(replacing.keepFixed && row.fixed)
+    ) {
+      continue
+    }
     existingStartAtMs.add(row.startAt.getTime())
     if (options.skipFixedDays !== true || !row.fixed) continue
     if (row.allDay && row.endAt !== null) {
@@ -128,39 +173,28 @@ export async function generateEventsForSeries(
     keptAllDaySpans,
   })
 
-  if (seeds.length > 0) {
-    await db.insert(events).values(
-      seeds.map((seed) => ({
-        userId: series.userId,
-        seriesId: series.id,
-        title: seed.title,
-        description: seed.description,
-        location: seed.location,
-        color: seed.color,
-        visibility: seed.visibility,
-        locationVisible: seed.locationVisible,
-        descriptionVisible: seed.descriptionVisible,
-        tracked: seed.tracked,
-        weeklyTarget: seed.weeklyTarget,
-        fixed: seed.fixed,
-        remindMinutesBefore: seed.remindMinutesBefore,
-        details: seed.details,
-        startAt: seed.startAt,
-        endAt: seed.endAt,
-        status: 'pending' as const,
-      })),
-    )
+  return {
+    rows: seeds.map((seed) => ({
+      userId: series.userId,
+      seriesId: series.id,
+      title: seed.title,
+      description: seed.description,
+      location: seed.location,
+      color: seed.color,
+      visibility: seed.visibility,
+      locationVisible: seed.locationVisible,
+      descriptionVisible: seed.descriptionVisible,
+      tracked: seed.tracked,
+      weeklyTarget: seed.weeklyTarget,
+      fixed: seed.fixed,
+      remindMinutesBefore: seed.remindMinutesBefore,
+      details: seed.details,
+      startAt: seed.startAt,
+      endAt: seed.endAt,
+      status: 'pending' as const,
+    })),
+    generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
   }
-
-  await db
-    .update(eventSeries)
-    .set({
-      generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
-      updatedAt: new Date(),
-    })
-    .where(eq(eventSeries.id, series.id))
-
-  return seeds.length
 }
 
 /**
