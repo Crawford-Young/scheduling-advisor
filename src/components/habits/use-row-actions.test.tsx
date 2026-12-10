@@ -9,6 +9,7 @@ import {
   type SeriesActionsRow,
 } from './use-row-actions'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 
 const refreshMock = vi.fn()
 const updateEventMock = vi.fn().mockResolvedValue({ data: {} })
@@ -1131,6 +1132,20 @@ describe('useSeriesActions', () => {
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete series'))
     expect(refreshMock).not.toHaveBeenCalled()
   })
+
+  it.each(['Keep events', 'Delete future events too'])(
+    'toasts the retry text when the delete’s write failed (%s, #494)',
+    async (choice) => {
+      deleteSeriesMock.mockResolvedValueOnce({ error: SERIES_DELETE_FAILED })
+      const user = userEvent.setup()
+      render(<SeriesHarness series={makeSeries()} />)
+      await user.click(screen.getByRole('button', { name: 'delete-series' }))
+      await user.click(screen.getByRole('button', { name: choice }))
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_DELETE_FAILED))
+      expect(toastErrorMock).toHaveBeenCalledTimes(1)
+      expect(refreshMock).not.toHaveBeenCalled()
+    },
+  )
 })
 
 // #393: the series dialog seeds and stores the slot's WALL-CLOCK length. The

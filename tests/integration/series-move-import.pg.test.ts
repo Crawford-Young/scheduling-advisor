@@ -10,7 +10,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // MCP tool; the sweep runs two weeks later, with only `Date` moved on, and a
 // rule edit after it rebuilds the series the same way. The move adds its shift
 // to the series' `import_offset_min`, by which Google's skipped slots follow
-// it; a sync that writes the series from Google again sets it back to 0. Only
+// it; a sync that writes the series from Google again sets it back to 0. A
+// cancellation or an override Google sends after the move finds the moved
+// occurrence through the same offset (#496). Only
 // `next/cache`, `server-only` and the Google read client are mocked; the
 // series, the calendar and the links are seeded as the sync stores them.
 
@@ -78,6 +80,12 @@ const DST_SKIPPED_SUNDAY = new Date('2027-03-14T10:00:00Z')
 /** Sundays either side of it, 06:00 EST and 06:00 EDT. */
 const DST_SUNDAY_BEFORE = new Date('2027-03-07T11:00:00Z')
 const DST_SUNDAY_AFTER = new Date('2027-03-21T10:00:00Z')
+/** The #496 case: a weekly Monday series; Google cancels one week and moves another. */
+const MONDAY = 1
+const CANCELLED_WEEK = 2
+const OVERRIDE_WEEK = 4
+/** Google moved that week's instance three hours later. */
+const GOOGLE_OVERRIDE_MOVE_MS = 3 * MS_PER_HOUR
 /** The weekly move: Saturday to Sunday, one wall-clock day. */
 const DST_MOVE_MIN = 24 * 60
 /** Long enough after the create for the sweep to pass the Sunday after. */
@@ -474,5 +482,108 @@ describe('a sweep after an "All in series" move keeps what Google holds (#474)',
     expect(starts).toContain(DST_SUNDAY_AFTER.toISOString())
     expect(starts).not.toContain(DST_SKIPPED_SUNDAY.toISOString())
     expect(starts).not.toContain(DST_EXDATE.toISOString())
+  })
+})
+
+describe('a Google change to one instance after an "All in series" move (#496)', () => {
+  it('cancels and overrides the moved occurrence of that week, and the slot stays skipped', async () => {
+    const title = 'Gym, moved then cancelled'
+    const master = `${MASTER}w`
+    const created = await createSeriesFor(OWNER, {
+      title,
+      freq: 'weekly',
+      weekdays: [MONDAY],
+      startMinutes: START_MINUTES,
+      durationMin: DURATION_MIN,
+      timeZone: 'UTC',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const id = created.data.id
+    const upcoming = await pendingOf(id)
+    const first = upcoming[0]!
+    // Google's slots, as the rule had them before the move.
+    const cancelledSlot = upcoming[CANCELLED_WEEK]!.startAt
+    const overrideSlot = upcoming[OVERRIDE_WEEK]!.startAt
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CAL,
+      etag: '"e1"',
+      googleEventId: master,
+      kind: 'series',
+      seriesId: id,
+    })
+    await db
+      .update(googleImportCalendars)
+      .set({ syncToken: SEEDED_SYNC_TOKEN })
+      .where(eq(googleImportCalendars.userId, OWNER))
+
+    const moved = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: first.id,
+      startAt: new Date(first.startAt.getTime() + MOVE_MS).toISOString(),
+      endAt: new Date(first.endAt.getTime() + MOVE_MS).toISOString(),
+    })
+    expect(moved).toHaveProperty('data')
+    const beforeSync = await pendingOf(id)
+    expect(onDayOf(beforeSync, cancelledSlot).map((row) => row.startAt)).toEqual([
+      new Date(cancelledSlot.getTime() + MOVE_MS),
+    ])
+
+    const overrideStart = new Date(overrideSlot.getTime() + GOOGLE_OVERRIDE_MOVE_MS)
+    const original = (slot: Date) => ({ dateTime: slot.toISOString(), timeZone: 'UTC' })
+    read.listGoogleEvents.mockResolvedValueOnce({
+      kind: 'events',
+      events: [
+        {
+          id: `${master}_${icalUtc(cancelledSlot)}`,
+          etag: '"c1"',
+          status: 'cancelled',
+          recurringEventId: master,
+          originalStartTime: original(cancelledSlot),
+        },
+        {
+          id: `${master}_${icalUtc(overrideSlot)}`,
+          etag: '"o1"',
+          status: 'confirmed',
+          summary: `${title} (late)`,
+          recurringEventId: master,
+          originalStartTime: original(overrideSlot),
+          start: { dateTime: overrideStart.toISOString(), timeZone: 'UTC' },
+          end: {
+            dateTime: new Date(
+              overrideStart.getTime() + DURATION_MIN * MS_PER_MINUTE,
+            ).toISOString(),
+            timeZone: 'UTC',
+          },
+        },
+      ] satisfies GoogleEvent[],
+      nextSyncToken: 'token-after-cancel',
+    })
+    read.listGoogleInstances.mockResolvedValue([])
+    expect(await syncGoogleCalendar(OWNER, CAL, new Date())).toMatchObject({ kind: 'synced' })
+
+    // The moved occurrence of the cancelled week is gone; the overridden week
+    // holds only Google's override, not the moved occurrence beside it.
+    const synced = await pendingOf(id)
+    expect(onDayOf(synced, cancelledSlot)).toEqual([])
+    expect(onDayOf(synced, overrideSlot).map((row) => row.startAt)).toEqual([overrideStart])
+    // The rest stay moved, the series keeps its offset, and the links hold Google's slots.
+    expect(onDayOf(synced, upcoming[1]!.startAt).map((row) => row.startAt)).toEqual([
+      new Date(upcoming[1]!.startAt.getTime() + MOVE_MS),
+    ])
+    expect((await seriesRow(id)).importOffsetMin).toBe(MOVE_MIN)
+    const links = await db
+      .select()
+      .from(googleEventLinks)
+      .where(and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.recurringEventId, master)))
+    expect(links.map((l) => [l.kind, l.state, l.originalStartAt]).sort()).toEqual([
+      ['cancelled', 'active', cancelledSlot],
+      ['override', 'active', overrideSlot],
+    ])
+
+    // A rule edit rebuilds the series from the shifted slots: both weeks stay as Google has them.
+    await lengthen(id)
+    const rebuilt = await pendingOf(id)
+    expect(onDayOf(rebuilt, cancelledSlot)).toEqual([])
+    expect(onDayOf(rebuilt, overrideSlot).map((row) => row.startAt)).toEqual([overrideStart])
   })
 })
