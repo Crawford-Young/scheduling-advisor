@@ -18,6 +18,7 @@ import { events, eventSeries, users } from '@/db/schema'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { generateEvents } from '@/server/generation'
+import { writeGuardedGeneration } from '@/server/guarded-generation'
 import { resetDatabase } from '../e2e/support/database'
 import { justBefore, recordSql, restoreFetch } from './support/race'
 
@@ -36,6 +37,9 @@ const GUARDED_INSERT = 'with claimed as'
 const CLAIM_ONLY = 'update "event_series"'
 /** The "All in series" move's write to the series row. */
 const SERIES_ROW_UPDATE = 'update "event_series"'
+/** A series edit's carry of `fixed` or the reminder to the occurrences. */
+const OCCURRENCES_UPDATE = 'update "events"'
+const REMINDER_LEAD_MIN = 10
 
 beforeAll(async () => {
   await resetDatabase()
@@ -151,6 +155,31 @@ describe('the sweep against a rule edit', () => {
     expect(after.generatedThrough!.getTime()).toBeGreaterThan(swept.generatedThrough!.getTime())
   })
 
+  it('with nothing due, takes nothing when a rule edit lands before the claim', async () => {
+    const id = await seedUnsweptSeries()
+    await generateEvents(OWNER)
+    let edited: StoredSeries | undefined
+    const edit = justBefore(CLAIM_ONLY, async () => {
+      const result = await updateSeriesFor(OWNER, {
+        id,
+        startMinutes: NEW_START_HOUR * MINUTES_PER_HOUR,
+      })
+      if (!('data' in result)) throw new Error('the rule edit was refused')
+      edited = await seriesOf(id)
+    })
+
+    const total = await generateEvents(OWNER)
+
+    expect(edit()).toBe(true)
+    expect(total).toBe(0)
+    expect(new Set(await startHoursOf(id))).toEqual(new Set([NEW_START_HOUR]))
+    // The mark and the stamp are the edit's own: the claim's guard read the old ones.
+    const after = await seriesOf(id)
+    expect(after.startMinutes).toBe(NEW_START_HOUR * MINUTES_PER_HOUR)
+    expect(after.generatedThrough).toEqual(edited!.generatedThrough)
+    expect(after.updatedAt).toEqual(edited!.updatedAt)
+  })
+
   it('with nothing due, leaves the mark alone when the series changed before the claim', async () => {
     const id = await seedUnsweptSeries()
     await generateEvents(OWNER)
@@ -210,16 +239,68 @@ describe('a sweep that changes nothing', () => {
     expect(await seriesOf(id)).toEqual(before)
   })
 
-  it('still stamps `updated_at` when the sweep moves the mark', async () => {
+  // #529: an unbounded series' window end is `now` + 8 weeks, so every sweep
+  // moves its mark. The claim moves it and leaves `updated_at` alone.
+  it('moves an unbounded series’ mark with nothing due and leaves `updated_at` alone', async () => {
     const id = await seedUnsweptSeries()
     await generateEvents(OWNER)
     const swept = await seriesOf(id)
+    const sent = recordSql()
 
-    await generateEvents(OWNER)
+    const total = await generateEvents(OWNER)
 
+    expect(total).toBe(0)
+    expect(sent.filter((sql) => sql.startsWith(CLAIM_ONLY))).toHaveLength(1)
     const after = await seriesOf(id)
     expect(after.generatedThrough!.getTime()).toBeGreaterThan(swept.generatedThrough!.getTime())
-    expect(after.updatedAt.getTime()).toBeGreaterThan(swept.updatedAt.getTime())
+    expect(after.updatedAt).toEqual(swept.updatedAt)
+  })
+
+  it('lets only one of two claims that read the same row take it', async () => {
+    const id = await seedUnsweptSeries()
+    await generateEvents(OWNER)
+    const read = await seriesOf(id)
+    const mark = read.generatedThrough!.getTime()
+    const first = new Date(mark + MS_PER_HOUR)
+    const second = new Date(mark + 2 * MS_PER_HOUR)
+
+    const won = await writeGuardedGeneration(read, { rows: [], generatedThrough: first })
+    // The second compares the mark it read, which the first has moved.
+    const lost = await writeGuardedGeneration(read, { rows: [], generatedThrough: second })
+
+    expect(won).toEqual({ claimed: true, inserted: 0 })
+    expect(lost).toEqual({ claimed: false, inserted: 0 })
+    const after = await seriesOf(id)
+    expect(after.generatedThrough).toEqual(first)
+    expect(after.updatedAt).toEqual(read.updatedAt)
+  })
+
+  // #456: a series edit whose carry to the occurrences fails puts the series
+  // fields back; a sweep that read the row between the two writes is turned away.
+  it('turns away a claim that read the row before a failed edit was put back', async () => {
+    const id = await seedUnsweptSeries()
+    await generateEvents(OWNER)
+    let read: StoredSeries | undefined
+    // The carry's request never leaves: the sweep reads the edited row, then it fails.
+    const carry = justBefore(OCCURRENCES_UPDATE, async () => {
+      read = await seriesOf(id)
+      throw new Error('the carry to the occurrences failed')
+    })
+
+    const result = await updateSeriesFor(OWNER, { id, remindMinutesBefore: REMINDER_LEAD_MIN })
+
+    // The edit answers its carry error: the series write landed, then was put back.
+    expect(result).toEqual({ error: expect.any(String) })
+    expect(carry()).toBe(false)
+    expect(read!.remindMinutesBefore).toBe(REMINDER_LEAD_MIN)
+    const reverted = await seriesOf(id)
+    expect(reverted.remindMinutesBefore).toBeNull()
+    const claim = await writeGuardedGeneration(read!, {
+      rows: [],
+      generatedThrough: new Date(read!.generatedThrough!.getTime() + MS_PER_HOUR),
+    })
+    expect(claim).toEqual({ claimed: false, inserted: 0 })
+    expect(await seriesOf(id)).toEqual(reverted)
   })
 })
 

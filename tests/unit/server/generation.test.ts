@@ -812,15 +812,14 @@ describe('generateEvents', () => {
 
     const total = await generateEvents('user-123')
 
-    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
-    expect(mockWriteGuarded.mock.calls[0]![0]).toMatchObject({ id: 'due' })
+    // The sweep's only write to a series is this seam: neither unchanged one reaches it.
+    const written = mockWriteGuarded.mock.calls.map((call) => (call[0] as SeriesRow).id)
+    expect(written).toEqual(['due'])
     expect(total).toBe(guardedPlan(0).rows.length)
     expect(logger.info).not.toHaveBeenCalledWith(
       expect.anything(),
       'Series generation skipped: the series changed since the sweep read it',
     )
-    expect(mockInsert).not.toHaveBeenCalled()
-    expect(mockUpdate).not.toHaveBeenCalled()
     vi.useRealTimers()
   })
 

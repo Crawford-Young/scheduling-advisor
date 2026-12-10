@@ -75,17 +75,25 @@ export async function writeGuardedGeneration(
   series: SeriesVersion,
   plan: GuardedGeneration,
 ): Promise<GuardedGenerationResult> {
+  const first = plan.rows[0]
+  if (first === undefined) {
+    // Nothing to insert: the claim moves the mark alone and leaves `updated_at`
+    // as it was (#529), since an unbounded series' mark moves on every sweep.
+    // Two sweeps that read the same row still exclude each other: the second
+    // compares the mark the first has moved.
+    const claimed = await db
+      .update(eventSeries)
+      .set({ generatedThrough: plan.generatedThrough })
+      .where(unchanged(series))
+      .returning({ id: eventSeries.id })
+    return { claimed: claimed.length > 0, inserted: 0 }
+  }
+
   const claim = db
     .update(eventSeries)
     .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
     .where(unchanged(series))
     .returning({ id: eventSeries.id })
-
-  const first = plan.rows[0]
-  if (first === undefined) {
-    const claimed = await claim
-    return { claimed: claimed.length > 0, inserted: 0 }
-  }
 
   const columns = getTableColumns(events)
   const keys = Object.keys(first) as EventColumnKey[]
