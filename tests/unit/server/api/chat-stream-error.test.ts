@@ -656,6 +656,61 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       })
     })
 
+    // #433: the two review minors on #390. The settle work is one promise, so
+    // a throw early in it must not skip the charge, and when after() did not
+    // take it, nothing else would handle its rejection.
+    describe('settle work that throws (#433)', () => {
+      const errorLogs = (message: string): unknown[] =>
+        vi
+          .mocked(logger.error)
+          .mock.calls.filter(([, msg]) => msg === message)
+          .map(([fields]) => fields)
+
+      it('a usage log that throws is logged by name, and the charge still runs', async () => {
+        vi.mocked(logger.info).mockImplementationOnce(() => {
+          throw new RangeError('log transport down: secret detail')
+        })
+        await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
+        expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'RangeError' }])
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+      })
+
+      it('work that rejects after after() threw is handled and logged by name', async () => {
+        const BUMP_FAILED = 'Failed to bump conversation expiry'
+        const unhandled = vi.fn()
+        process.on('unhandledRejection', unhandled)
+        try {
+          model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+          await runTurn()
+          vi.mocked(logger.error).mockClear()
+          vi.mocked(after).mockImplementationOnce(() => {
+            throw new RangeError('after outside a request scope')
+          })
+          // The bump fails and so does the log of that failure: the work rejects.
+          vi.mocked(bumpConversationExpiry).mockRejectedValueOnce(new Error('bump failed'))
+          vi.mocked(logger.error).mockImplementation((_fields: unknown, msg?: unknown) => {
+            if (msg === BUMP_FAILED) throw new EvalError('log transport down: secret detail')
+          })
+          vi.mocked(streamText).mock.calls[0]![0].onAbort?.({
+            callId: 'x',
+            steps: [{ usage: STEP_USAGE, finishReason: 'tool-calls' }],
+          } as never)
+          await vi.waitFor(() =>
+            expect(errorLogs('Cancelled-turn settle failed')).toEqual([{ errorName: 'EvalError' }]),
+          )
+          expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+          // Unhandled rejections are reported on a later macrotask.
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          expect(unhandled).not.toHaveBeenCalled()
+        } finally {
+          process.off('unhandledRejection', unhandled)
+          vi.mocked(logger.error).mockReset()
+        }
+      })
+    })
+
     // #358: a client that stops reading, so the response backs up, and then
     // leaves. With no read pending the SDK ends through its cancel() path,
     // where neither onEnd nor onAbort runs; the route settles the turn there,

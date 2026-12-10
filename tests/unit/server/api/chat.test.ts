@@ -445,6 +445,91 @@ describe('POST /api/chat', () => {
 
   // #275: a refusal (Anthropic stop_reason 'refusal', the AI SDK's finish reason
   // 'content-filter') is no answer, even when text streamed before the decline.
+  // #433: the turn is already marked settled when its usage is weighed and
+  // logged, so a throw there must not lose the charge or the expiry bump.
+  describe('a finished turn whose settle bookkeeping throws (#433)', () => {
+    const STEP_USAGE = { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 }
+    // No inputTokenDetails: weighing this usage throws a TypeError.
+    const UNWEIGHABLE_USAGE = { outputTokens: 50 }
+    const errorLogs = (message: string): unknown[] =>
+      vi
+        .mocked(logger.error)
+        .mock.calls.filter(([, msg]) => msg === message)
+        .map(([fields]) => fields)
+    const startedTurn = async (): Promise<Parameters<typeof streamText>[0]> => {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      return vi.mocked(streamText).mock.calls[0]![0]
+    }
+
+    it('usage that cannot be weighed is logged by name, and the completed steps are still charged', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'stop' } as never)
+      await args.onEnd!({
+        responseMessages: [],
+        usage: UNWEIGHABLE_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(errorLogs('Failed to weigh a turn — charging its completed steps')).toEqual([
+        { errorName: 'TypeError' },
+      ])
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a step that cannot be weighed either is skipped alone, and the bump still runs', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'tool-calls' } as never)
+      args.onStepEnd!({ usage: UNWEIGHABLE_USAGE, finishReason: 'stop' } as never)
+      await args.onEnd!({
+        responseMessages: [],
+        usage: UNWEIGHABLE_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a refused turn whose usage cannot be weighed is still not charged', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'content-filter' } as never)
+      await args.onEnd!({
+        responseMessages: [],
+        usage: UNWEIGHABLE_USAGE,
+        finishReason: 'content-filter',
+      } as never)
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a usage log that throws is logged by name, and the turn is still charged', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      vi.mocked(logger.info).mockImplementationOnce(() => {
+        throw new RangeError('log transport down: secret detail')
+      })
+      await args.onEnd!({
+        responseMessages: [],
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'RangeError' }])
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+  })
+
   describe('a refused turn', () => {
     async function endRefused(): Promise<void> {
       mockAuthed()

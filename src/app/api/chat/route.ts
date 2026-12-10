@@ -221,6 +221,29 @@ export async function POST(req: NextRequest): Promise<Response> {
       return 0
     }
   }
+  // #433: the same for a finished turn. Its usage is the sum of its steps', so
+  // when the total cannot be weighed the steps are weighed one by one instead:
+  // the same charge, less any step that cannot be weighed either.
+  const weighFinishedTurn = (usage: LanguageModelUsage): number => {
+    try {
+      return weighUsage(usage)
+    } catch (err) {
+      logger.error(
+        { errorName: errorName(err) },
+        'Failed to weigh a turn — charging its completed steps',
+      )
+      return completedSteps.reduce((sum, step) => sum + weighCancelledStep(step), 0)
+    }
+  }
+  // #433: the usage log runs between settle() and the charge, so a throw from
+  // it must not skip the charge. Logged by error name only.
+  const logUsage = (fields: Readonly<Record<string, unknown>>): void => {
+    try {
+      logger.info(fields, 'chat token usage')
+    } catch (err) {
+      logger.error({ errorName: errorName(err) }, 'Failed to log chat token usage')
+    }
+  }
   // #354: the user cancelled. Completed steps are charged their exact
   // weighted usage, except a refused or failed one (#275, #335), which is
   // only logged; the cut step has none, so its delivered text is charged
@@ -248,27 +271,25 @@ export async function POST(req: NextRequest): Promise<Response> {
       })
     const total = Math.ceil(rawWeighted * tierConfig.multiplier)
     const settleAbort = async (): Promise<void> => {
-      logger.info(
-        {
-          completedStepUsage: steps.map((step) => step.usage),
-          weighted: total,
-          tier: tierConfig.tier,
-          mode: mode.name,
-          refused: false,
-          failed: false,
-          aborted: true,
-          cancelled,
-          estimated: true,
-          cutStepChars,
-          cutStepOutputTokens,
-        },
-        'chat token usage',
-      )
+      logUsage({
+        completedStepUsage: steps.map((step) => step.usage),
+        weighted: total,
+        tier: tierConfig.tier,
+        mode: mode.name,
+        refused: false,
+        failed: false,
+        aborted: true,
+        cancelled,
+        estimated: true,
+        cutStepChars,
+        cutStepOutputTokens,
+      })
       if (total > 0) await charge(total)
       await bumpExpiry()
     }
     // The work starts here, so it runs whether or not after() takes it; a
-    // throw from after() costs only the freeze protection (#390).
+    // throw from after() costs only the freeze protection (#390). Nothing
+    // holds the promise then, so its rejection is handled here (#433).
     const work = settleAbort()
     try {
       after(work)
@@ -277,6 +298,9 @@ export async function POST(req: NextRequest): Promise<Response> {
         { errorName: errorName(err) },
         'Failed to register cancelled-turn settle with after()',
       )
+      work.catch((workErr: unknown) => {
+        logger.error({ errorName: errorName(workErr) }, 'Cancelled-turn settle failed')
+      })
     }
   }
   const result = streamText({
@@ -359,11 +383,15 @@ export async function POST(req: NextRequest): Promise<Response> {
         // v7 aggregates usage across ALL steps. Cache weighting × tier
         // multiplier is ceiled exactly once so the two weightings share a
         // single rounding step.
-        const total = Math.ceil(weighUsage(usage) * tierConfig.multiplier)
-        logger.info(
-          { usage, weighted: total, tier: tierConfig.tier, mode: mode.name, refused, failed },
-          'chat token usage',
-        )
+        const total = Math.ceil(weighFinishedTurn(usage) * tierConfig.multiplier)
+        logUsage({
+          usage,
+          weighted: total,
+          tier: tierConfig.tier,
+          mode: mode.name,
+          refused,
+          failed,
+        })
         if (!unanswered) await charge(total)
       }
 
