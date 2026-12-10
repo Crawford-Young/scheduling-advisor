@@ -116,13 +116,19 @@ export function ChatSurface({
   // newer message (a send, or a retry's reply) clears it.
   const [refusedAfterId, setRefusedAfterId] = React.useState<string | null>(null)
 
-  const { messages, sendMessage, regenerate, status, error } = useChat<UIMessage>({
+  const { messages, sendMessage, regenerate, setMessages, status, error } = useChat<UIMessage>({
     transport,
     messages: replayedMessages,
     onFinish: async ({ messages: finished, finishReason }) => {
-      setRefusedAfterId(
-        finishReason === REFUSED_FINISH_REASON ? (finished.at(-1)?.id ?? null) : null,
-      )
+      if (finishReason !== REFUSED_FINISH_REASON) {
+        setRefusedAfterId(null)
+      } else {
+        // The server discards a refused reply, so drop any partial text that
+        // streamed before the decline; Retry then resends the same user turn.
+        const kept = finished.at(-1)?.role === 'assistant' ? finished.slice(0, -1) : finished
+        if (kept.length !== finished.length) setMessages(kept)
+        setRefusedAfterId(kept.at(-1)?.id ?? null)
+      }
       try {
         const balance = await getTokenBalanceAction()
         setTokenBalance(balance)

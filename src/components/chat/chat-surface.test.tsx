@@ -202,6 +202,7 @@ describe('ChatSurface', () => {
     capturedCarriedProposals = undefined
     sendMessageMock.mockClear()
     regenerateMock.mockClear()
+    setMessagesMock.mockReset()
     getTokenBalanceActionMock.mockClear()
     getTokenBalanceActionMock.mockResolvedValue(50)
     setConversationTitleMock.mockClear()
@@ -564,11 +565,40 @@ describe('ChatSurface', () => {
       expect(regenerateMock).toHaveBeenCalledTimes(1)
     })
 
-    it('shows the error row when a reply is refused part way through', async () => {
+    it('removes the partial reply from the screen when a reply is refused part way', async () => {
       const partial = uiMessage('a1', 'assistant', 'Sure, first')
       useChatMessages = [asked, partial]
-      renderSurface()
+      setMessagesMock.mockImplementation((next: UIMessage[]) => {
+        useChatMessages = next
+      })
+      const view = renderSurface()
       await finish([asked, partial], 'content-filter')
+      expect(setMessagesMock).toHaveBeenCalledWith([asked])
+      rerenderSurface(view)
+      expect(screen.queryByText('Sure, first')).not.toBeInTheDocument()
+      expect(screen.getByTestId('panel-error')).toBeInTheDocument()
+    })
+
+    it('retries the same user turn after a partial refusal without a second user bubble', async () => {
+      const partial = uiMessage('a1', 'assistant', 'Sure, first')
+      useChatMessages = [asked, partial]
+      setMessagesMock.mockImplementation((next: UIMessage[]) => {
+        useChatMessages = next
+      })
+      const view = renderSurface()
+      await finish([asked, partial], 'content-filter')
+      rerenderSurface(view)
+      fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
+      expect(regenerateMock).toHaveBeenCalledTimes(1)
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(useChatMessages.filter((m) => m.role === 'user')).toHaveLength(1)
+    })
+
+    it('leaves the messages alone when a refused reply is empty', async () => {
+      useChatMessages = [asked]
+      renderSurface()
+      await finish([asked], 'content-filter')
+      expect(setMessagesMock).not.toHaveBeenCalled()
       expect(screen.getByTestId('panel-error')).toBeInTheDocument()
     })
 
