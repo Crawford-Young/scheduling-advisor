@@ -2118,6 +2118,23 @@ export async function seedGoogleImportUser(): Promise<string> {
   return id
 }
 
+/** When one of `userId`'s import calendars last synced, or null when it never has. */
+export async function importCalendarSyncedAt(
+  userId: string,
+  calendarId: string,
+): Promise<Date | null> {
+  const [row] = await db
+    .select({ lastSyncedAt: schema.googleImportCalendars.lastSyncedAt })
+    .from(schema.googleImportCalendars)
+    .where(
+      and(
+        eq(schema.googleImportCalendars.userId, userId),
+        eq(schema.googleImportCalendars.calendarId, calendarId),
+      ),
+    )
+  return row?.lastSyncedAt ?? null
+}
+
 /** Deletes one of `userId`'s events, as deleting it in Cybond would. */
 export async function deleteEventOf(userId: string, eventId: string): Promise<void> {
   await db

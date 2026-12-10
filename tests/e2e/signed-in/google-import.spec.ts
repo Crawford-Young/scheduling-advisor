@@ -8,6 +8,7 @@ import {
   deleteUser,
   eventsOfUser,
   fixEventOf,
+  importCalendarSyncedAt,
   seedGoogleImportUser,
   type StoredUserEvent,
 } from '../support/database'
@@ -92,6 +93,18 @@ async function syncNow(page: Page): Promise<void> {
   })
 }
 
+/**
+ * Waits for the sync a pick starts on its own (after the response), so it has
+ * finished before the spec goes on and "Sync now" never meets its lease.
+ */
+async function pickSynced(userId: string, calendarId: string, after: number): Promise<void> {
+  await expect
+    .poll(async () => (await importCalendarSyncedAt(userId, calendarId))?.getTime() ?? 0, {
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    .toBeGreaterThan(after)
+}
+
 async function teamEvents(userId: string): Promise<StoredUserEvent[]> {
   return (await eventsOfUser(userId)).filter((row) => row.title.startsWith(FAKE_GOOGLE_TEAM_PREFIX))
 }
@@ -110,7 +123,12 @@ test('pick, sync, delete, reselect and disconnect with remove', async ({ page, u
   await expect(calendarBox(page, FAKE_GOOGLE_READER.summary)).not.toBeChecked()
   await expect(calendarBox(page, FAKE_GOOGLE_READER.summary)).toBeEnabled()
 
+  // A pick imports at once, before any "Sync now".
   await setPicked(page, FAKE_GOOGLE_TEAM.summary, true)
+  await pickSynced(userId, FAKE_GOOGLE_TEAM.id, 0)
+  expect(titlesOf(await teamEvents(userId))).toEqual(
+    FAKE_GOOGLE_TEAM_EVENTS.map((event) => event.summary),
+  )
   await syncNow(page)
   const imported = await teamEvents(userId)
   expect(titlesOf(imported)).toEqual(FAKE_GOOGLE_TEAM_EVENTS.map((event) => event.summary))
@@ -128,7 +146,10 @@ test('pick, sync, delete, reselect and disconnect with remove', async ({ page, u
   await deleteEventOf(userId, deleted.id)
   await openSettings(page)
   await setPicked(page, FAKE_GOOGLE_TEAM.summary, false)
+  const repicked = Date.now()
   await setPicked(page, FAKE_GOOGLE_TEAM.summary, true)
+  await pickSynced(userId, FAKE_GOOGLE_TEAM.id, repicked)
+  expect(titlesOf(await teamEvents(userId))).toEqual([kept.title, fixed.title])
   await syncNow(page)
   expect(titlesOf(await teamEvents(userId))).toEqual([kept.title, fixed.title])
 
