@@ -246,18 +246,24 @@ describe('disconnectImport', () => {
     expect(await linkOf('past')).toMatchObject({ state: 'detached', eventId: ids.past })
     expect(await linkOf('completed')).toMatchObject({ state: 'detached', eventId: ids.completed })
     expect(await eventExists(ids.occurrences.past)).toBe(true)
-    // The series ends now; a fixed series stays whole, with its children.
+    // The series ends now, and its master and cancelled slots are freed, so a
+    // reselect imports it afresh; a fixed series stays whole, with its children.
     expect(await seriesUntil(ids.series)).toEqual(NOW)
-    expect(await linkOf(MASTER)).toMatchObject({ state: 'detached', seriesId: ids.series })
-    expect(await linkOf(`${MASTER}_2`)).toMatchObject({ state: 'detached' })
+    expect(await linkOf(MASTER)).toBeNull()
+    expect(await linkOf(`${MASTER}_2`)).toBeNull()
     expect(await seriesUntil(ids.fixedSeries)).toBeNull()
+    expect(await linkOf(FIXED_MASTER)).toMatchObject({
+      state: 'detached',
+      seriesId: ids.fixedSeries,
+    })
     expect(await eventExists(ids.occurrences.fixedSeries)).toBe(true)
     expect(await eventExists(ids.occurrences.fixedOverride)).toBe(true)
     expect(await linkOf(`${FIXED_MASTER}_1`)).toMatchObject({ state: 'detached' })
     // Target-less links stay, as suppressions: the person's own delete and the first-sync match.
     expect(await linkOf('gone')).toMatchObject({ state: 'suppressed', eventId: null })
     expect(await linkOf('matched')).toMatchObject({ state: 'suppressed' })
-    expect(await linkOf(FALLBACK)).toMatchObject({ state: 'detached', expandedThrough: null })
+    // A fallback master is freed too: a reselect expands it afresh.
+    expect(await linkOf(FALLBACK)).toBeNull()
     // The person's own event, never linked, is untouched.
     expect(await eventExists(ids.mine)).toBe(true)
   })

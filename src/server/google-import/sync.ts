@@ -57,6 +57,11 @@ const FALLBACK_TIME_ZONE = 'UTC'
 const MS_PER_DAY = 86_400_000
 /** Rows per multi-row INSERT, well under Postgres' bound-parameter limit. */
 const INSERT_CHUNK = 500
+/**
+ * The link states elsewhere that own a Google item (one import per item per
+ * person): both still hold their row. Only a `suppressed` link lets it through.
+ */
+const OWNING_STATES = ['active', 'detached'] as const
 /** Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with no row. */
 const DIVISION_BY_ZERO = '22012'
 
@@ -192,10 +197,12 @@ async function readMatches(
 
 /**
  * The listed Google ids (and their masters' ids) that another of the person's
- * calendars links `active`. Google gives an event the same id in every calendar
- * it sits in, so this is how a second calendar finds its copy. A link there in
- * any other state does not own the item: one moved there in Google (its link
- * there suppressed or detached) comes in here. Read in chunks of `INSERT_CHUNK` ids.
+ * calendars links `active` or `detached`. Google gives an event the same id in
+ * every calendar it sits in, so this is how a second calendar finds its copy. A
+ * detached link there (a deselect, a "keep" disconnect, or a kept fixed, past or
+ * completed row) still owns the item, so its kept row is never imported twice;
+ * only a `suppressed` one (the item moved here in Google) lets it in. Read in
+ * chunks of `INSERT_CHUNK` ids.
  */
 async function readCopies(
   userId: string,
@@ -215,7 +222,7 @@ async function readCopies(
         and(
           eq(googleEventLinks.userId, userId),
           ne(googleEventLinks.calendarId, calendarId),
-          eq(googleEventLinks.state, 'active'),
+          inArray(googleEventLinks.state, OWNING_STATES),
           inArray(googleEventLinks.googleEventId, chunk),
         ),
       )
@@ -225,11 +232,11 @@ async function readCopies(
 }
 
 /**
- * One import per Google item per person: an item another calendar actively
- * links is skipped here (never imported twice), as is an instance whose master
- * is. An item this calendar links itself keeps syncing, so a copy imported
- * before this rule is never orphaned. The first calendar to import an item owns
- * it while its link there is active.
+ * One import per Google item per person: an item another calendar links
+ * `active` or `detached` is skipped here (never imported twice), as is an
+ * instance whose master is. An item this calendar links itself keeps syncing,
+ * so a copy imported before this rule is never orphaned. The first calendar to
+ * import an item owns it until its link there is suppressed.
  */
 function withoutCopies(
   items: readonly GoogleEvent[],

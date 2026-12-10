@@ -66,11 +66,12 @@ describe('disconnectImport', () => {
     expect(reset!.params).toEqual([null, NOW.toISOString(), USER, 'fallback'])
   })
 
-  it('remove: suppresses target-less links, deletes what the sync could, ends series, detaches', async () => {
+  it('remove: suppresses target-less links, deletes what the sync could, ends series, frees masters, detaches', async () => {
     await disconnectImport(USER, 'remove', NOW)
     const statements = batchStatements()
-    expect(statements).toHaveLength(7)
-    const [deselect, suppress, deleteRows, deleteLinks, endSeries, detach, reset] = statements
+    expect(statements).toHaveLength(8)
+    const [deselect, suppress, deleteRows, deleteLinks, endSeries, freeMasters, detach, reset] =
+      statements
     expect(deselect!.sql).toContain('update "google_import_calendars" set "selected"')
     // A link already without a target is the person's own delete: it stays a suppression.
     expect(suppress!.sql).toMatch(
@@ -119,6 +120,28 @@ describe('disconnectImport', () => {
       NOW.toISOString(),
       USER,
       false,
+      NOW.toISOString(),
+    ])
+    // The masters a reselect must import afresh: every fallback master, and the
+    // master and cancelled slots of each series this batch just ended, unless
+    // an upcoming row of that series is kept with no link of its own (a new
+    // series would generate a second row beside it). Suppressions stay.
+    expect(freeMasters!.sql).toMatch(
+      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."state" in \(\$2, \$3\)\) and \("google_event_links"\."kind" = \$4 or \("google_event_links"\."kind" in \(\$5, \$6\) and "google_event_links"\."series_id" in \(select "id" from "event_series" where /,
+    )
+    expect(freeMasters!.sql).toContain(
+      '("event_series"."user_id" = $7 and "event_series"."fixed" = $8 and "event_series"."until" = $9 and not exists (select "id" from "events" where ("events"."user_id" = "event_series"."user_id" and "events"."series_id" = "event_series"."id" and "events"."start_at" >= $10 and not exists (select "id" from "google_event_links" "kept_link" where ("kept_link"."user_id" = "events"."user_id" and "kept_link"."event_id" = "events"."id")))))',
+    )
+    expect(freeMasters!.params).toEqual([
+      USER,
+      'active',
+      'detached',
+      'fallback',
+      'series',
+      'cancelled',
+      USER,
+      false,
+      NOW.toISOString(),
       NOW.toISOString(),
     ])
     expect(detach!.sql).toContain('update "google_event_links" set "state" = $1')

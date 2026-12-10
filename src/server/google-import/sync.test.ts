@@ -676,7 +676,7 @@ describe('the same Google item in two calendars', () => {
     recurringEventId: 'gym',
   }
 
-  it('skips an item another of the person’s calendars actively links, with its master’s instances', async () => {
+  it('skips an item another of the person’s calendars links active or detached, with its master’s instances', async () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST, DAILY_MASTER, GYM_OVERRIDE]))
     play({ claimed: FIRST_RUN, copies: [['dentist'], ['gym']] })
 
@@ -684,15 +684,24 @@ describe('the same Google item in two calendars', () => {
 
     expect(outcome).toEqual({ kind: 'synced', summary: EMPTY_SUMMARY })
     const [copy] = callsMatching(COPY_READ)
-    // Only an `active` link elsewhere owns the item: one suppressed or detached
-    // there (the item moved to this calendar in Google) never hides it here.
+    // An `active` or `detached` link elsewhere owns the item (a deselect or a
+    // "keep" disconnect leaves its rows there); only a `suppressed` one (the item
+    // moved to this calendar in Google) lets it in here.
     expect(shape(copy!.sql)).toBe(
       'select "google_event_id" from "google_event_links" where ("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" <> ?' +
-        ' and "google_event_links"."state" = ?' +
+        ' and "google_event_links"."state" in (?, ?)' +
         ' and "google_event_links"."google_event_id" in (?, ?, ?))',
     )
-    expect(copy!.params).toEqual([USER, CAL, 'active', 'dentist', 'gym', 'gym_20260107T140000Z'])
+    expect(copy!.params).toEqual([
+      USER,
+      CAL,
+      'active',
+      'detached',
+      'dentist',
+      'gym',
+      'gym_20260107T140000Z',
+    ])
     // Nothing is imported, matched or linked for a copy: the other calendar owns it.
     expect(vi.mocked(planSync).mock.calls[0]![0].items).toEqual([])
     expect(callsMatching(MATCH_READ)).toEqual([])
@@ -731,8 +740,8 @@ describe('the same Google item in two calendars', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const reads = callsMatching(COPY_READ)
-    expect(reads.map((call) => call.params.length - 3)).toEqual([500, 1])
-    expect(reads[1]!.params).toEqual([USER, CAL, 'active', 'e500'])
+    expect(reads.map((call) => call.params.length - 4)).toEqual([500, 1])
+    expect(reads[1]!.params).toEqual([USER, CAL, 'active', 'detached', 'e500'])
     const kept = vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)
     expect(kept).toHaveLength(MANY_EVENTS - 2)
     expect(kept).not.toContain('e0')

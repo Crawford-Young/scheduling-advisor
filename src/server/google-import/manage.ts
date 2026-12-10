@@ -3,8 +3,9 @@
 // client-reachable: each takes the caller's `userId` and scopes every statement
 // by it; the 'use server' actions pass `auth()`'s id. Each is ONE `db.batch`
 // (one Neon transaction), so a failure applies nothing.
-import { and, eq, gt, inArray, isNull, ne, notExists, or, type SQL } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNull, ne, notExists, or, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
+import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import type { ImportDisconnectMode } from '@/lib/google-import'
@@ -19,6 +20,8 @@ const HELD_STATES = ['active', 'detached'] as const
 export const RESTORED_ETAG = 'restored'
 /** The kinds whose target is an event row. */
 const EVENT_KINDS = ['event', 'override', 'instance'] as const
+/** A series master's links that "remove" frees with it: the master and its skipped slots. */
+const SERIES_MASTER_KINDS = ['series', 'cancelled'] as const
 
 function userLinks(userId: string): SQL {
   return eq(googleEventLinks.userId, userId)
@@ -81,11 +84,71 @@ function deleteRemovableRows(userId: string, now: Date): BatchItem<'pg'> {
 }
 
 /**
+ * Deletes the master links "remove" frees, so a reselect's full list imports
+ * those masters as new: every held `fallback` master (its instances' kept rows
+ * keep their own detached links, so the re-expansion skips them), and the
+ * `series` and `cancelled` links of each series this batch has just ended
+ * (unfixed, `until = now`). A series keeps its links, detached, while an
+ * upcoming row of it stands with no link of its own (a fixed or completed
+ * occurrence): generation reads only the new series' rows, so a new series
+ * would put a second row beside it. A kept override is linked, and its slot
+ * stays skipped through its detached link. Suppressed links are never touched.
+ */
+function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
+  const keptLink = alias(googleEventLinks, 'kept_link')
+  const endedHere = db
+    .select({ id: eventSeries.id })
+    .from(eventSeries)
+    .where(
+      and(
+        eq(eventSeries.userId, userId),
+        eq(eventSeries.fixed, false),
+        eq(eventSeries.until, now),
+        notExists(
+          db
+            .select({ id: events.id })
+            .from(events)
+            .where(
+              and(
+                eq(events.userId, eventSeries.userId),
+                eq(events.seriesId, eventSeries.id),
+                gte(events.startAt, now),
+                notExists(
+                  db
+                    .select({ id: keptLink.id })
+                    .from(keptLink)
+                    .where(
+                      and(eq(keptLink.userId, events.userId), eq(keptLink.eventId, events.id)),
+                    ),
+                ),
+              ),
+            ),
+        ),
+      ),
+    )
+  return db
+    .delete(googleEventLinks)
+    .where(
+      and(
+        and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES)),
+        or(
+          eq(googleEventLinks.kind, 'fallback'),
+          and(
+            inArray(googleEventLinks.kind, SERIES_MASTER_KINDS),
+            inArray(googleEventLinks.seriesId, endedHere),
+          ),
+        ),
+      ),
+    )
+}
+
+/**
  * "remove" past the shared statements. Order matters: a link that had already
  * lost its target (the person deleted its row in Cybond) is marked `suppressed`
  * first, so the link delete after the row delete finds only the links whose
  * rows this batch deleted. Suppressions stay: a reselect never brings back what
- * the person deleted or what the first sync matched to their own event.
+ * the person deleted or what the first sync matched to their own event. The
+ * masters are freed last, once their series are ended and their rows deleted.
  */
 function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
   const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
@@ -129,6 +192,7 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
           ),
         ),
       ),
+    freeMasters(userId, now),
   ]
 }
 
@@ -137,7 +201,9 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
  * (an in-flight sync's guard then rolls its batch back), clear its sync token,
  * detach the active links and reset each fallback master's `expanded_through`.
  * `remove` first deletes the imported rows the sync could delete and their
- * links; fixed, past and completed rows stay, their links detached.
+ * links, and the master links of the fallback masters and of the series it
+ * ends, so a reselect imports them again; fixed, past and completed rows stay,
+ * their links detached.
  */
 export async function disconnectImport(
   userId: string,
