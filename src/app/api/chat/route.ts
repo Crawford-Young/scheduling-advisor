@@ -201,28 +201,44 @@ export async function POST(req: NextRequest): Promise<Response> {
     settled = true
     return true
   }
+  // A settle guard logs what it caught by error name only, never the message,
+  // plus an id where one helps (never user content). The log must not undo the
+  // guard: a logger that throws here is swallowed, so the charge and the
+  // expiry bump after it still run (#433, #460).
+  const safeLogError = (
+    message: string,
+    err: unknown,
+    ids: Readonly<Record<string, string>> = {},
+  ): void => {
+    try {
+      logger.error({ errorName: errorName(err), ...ids }, message)
+    } catch {
+      // Nothing left to report to.
+    }
+  }
+  // An info log on the settle path: a throw from it is logged by name and
+  // cannot skip the charge or the expiry bump after it (#433, #460).
+  const safeLogInfo = (message: string, fields: Readonly<Record<string, unknown>>): void => {
+    try {
+      logger.info(fields, message)
+    } catch (err) {
+      safeLogError(`Failed to log ${message}`, err)
+    }
+  }
+  // Neither settle step throws: a failure, and a logger that throws while
+  // reporting it, cannot skip what comes after (#460).
   const charge = async (total: number): Promise<void> => {
     try {
       await deductTokens(userId, total)
     } catch (err) {
-      logger.error({ err, userId }, 'Failed to deduct tokens — user may have free usage')
+      safeLogError('Failed to deduct tokens — user may have free usage', err, { userId })
     }
   }
   const bumpExpiry = async (): Promise<void> => {
     try {
       await bumpConversationExpiry(conversationId)
     } catch (err) {
-      logger.error({ err, conversationId }, 'Failed to bump conversation expiry')
-    }
-  }
-  // A settle guard logs what it caught by error name only, never the message.
-  // The log must not undo the guard: a logger that throws here is swallowed,
-  // so the charge and the expiry bump after it still run (#433).
-  const safeLogError = (message: string, err: unknown): void => {
-    try {
-      logger.error({ errorName: errorName(err) }, message)
-    } catch {
-      // Nothing left to report to.
+      safeLogError('Failed to bump conversation expiry', err, { conversationId })
     }
   }
   // #390: the turn is already marked settled when its steps are weighed, so a
@@ -251,15 +267,6 @@ export async function POST(req: NextRequest): Promise<Response> {
         0,
       )
       return { raw, fromSteps: true }
-    }
-  }
-  // #433: the usage log runs between settle() and the charge, so a throw from
-  // it must not skip the charge. Logged by error name only.
-  const logUsage = (fields: Readonly<Record<string, unknown>>): void => {
-    try {
-      logger.info(fields, 'chat token usage')
-    } catch (err) {
-      safeLogError('Failed to log chat token usage', err)
     }
   }
   // #354: the user cancelled. Completed steps are charged their exact
@@ -293,7 +300,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       })
     const total = Math.ceil(rawWeighted * tierConfig.multiplier)
     const settleAbort = async (): Promise<void> => {
-      logUsage({
+      safeLogInfo('chat token usage', {
         completedStepUsage: steps.map((step) => step.usage),
         weighted: total,
         tier: tierConfig.tier,
@@ -364,7 +371,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       // below as our cost. The balance and rate gates above ran as for any turn.
       const refused = finishReason === REFUSED_FINISH_REASON
       if (refused) {
-        logger.info({ conversationId, tier: tierConfig.tier }, 'chat turn refused')
+        safeLogInfo('chat turn refused', { conversationId, tier: tierConfig.tier })
       }
       // A provider error mid-stream (#335) is a turn the user never got: like a
       // refusal it is neither stored nor charged, and its usage is still logged
@@ -379,12 +386,18 @@ export async function POST(req: NextRequest): Promise<Response> {
       // The approval card is UI-only and its outcome re-enters as the user's
       // [CONFIRMED]/[DENY] text, so the model needs none of the tool blocks.
       // responseMessages aggregates every step, so multi-step tool turns still
-      // yield their final assistant text.
-      const assistantText = responseMessages
-        .filter((m) => m.role === 'assistant')
-        .map((m) => extractText(m.content))
-        .join('')
-        .trim()
+      // yield their final assistant text. A reply that cannot be read is not
+      // stored, and cannot skip the charge or the bump (#460).
+      let assistantText = ''
+      try {
+        assistantText = responseMessages
+          .filter((m) => m.role === 'assistant')
+          .map((m) => extractText(m.content))
+          .join('')
+          .trim()
+      } catch (err) {
+        safeLogError('Failed to read the assistant reply — not stored', err)
+      }
       // Empty text (model only called the tool and said nothing) → skip the
       // insert; the [CONFIRMED]/[DENY] user message carries continuity.
       if (assistantText && !unanswered) {
@@ -395,7 +408,8 @@ export async function POST(req: NextRequest): Promise<Response> {
             content: assistantText,
           })
         } catch (err) {
-          logger.error({ err, conversationId }, 'Failed to persist assistant message')
+          // By name only: a failed write's error can carry the reply text.
+          safeLogError('Failed to persist assistant message', err, { conversationId })
         }
       }
 
@@ -405,7 +419,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         // single rounding step.
         const weight = weighFinishedTurn(usage)
         const total = Math.ceil(weight.raw * tierConfig.multiplier)
-        logUsage({
+        safeLogInfo('chat token usage', {
           usage,
           weighted: total,
           tier: tierConfig.tier,

@@ -377,8 +377,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         .mockResolvedValueOnce([]) // the user turn
         .mockRejectedValueOnce(storeError) // the assistant reply
       await runTurn()
+      // #460: by name only; a failed write's error can carry the reply text.
       expect(logger.error).toHaveBeenCalledWith(
-        { err: storeError, conversationId: CONVO_ID },
+        { errorName: 'Error', conversationId: CONVO_ID },
         'Failed to persist assistant message',
       )
       expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
@@ -391,7 +392,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       await runTurn()
       expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
       expect(logger.error).toHaveBeenCalledWith(
-        { err: bumpError, conversationId: CONVO_ID },
+        { errorName: 'Error', conversationId: CONVO_ID },
         'Failed to bump conversation expiry',
       )
     })
@@ -677,7 +678,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
       })
 
-      it('work that rejects after after() threw is handled and logged by name', async () => {
+      // #460: a bump whose failure log throws no longer rejects the work at
+      // all, so the rejection handler above has nothing to catch here.
+      it('a failed bump whose log throws, after after() threw: the work does not reject', async () => {
         const BUMP_FAILED = 'Failed to bump conversation expiry'
         const unhandled = vi.fn()
         process.on('unhandledRejection', unhandled)
@@ -688,7 +691,6 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           vi.mocked(after).mockImplementationOnce(() => {
             throw new RangeError('after outside a request scope')
           })
-          // The bump fails and so does the log of that failure: the work rejects.
           vi.mocked(bumpConversationExpiry).mockRejectedValueOnce(new Error('bump failed'))
           vi.mocked(logger.error).mockImplementation((_fields: unknown, msg?: unknown) => {
             if (msg === BUMP_FAILED) throw new EvalError('log transport down: secret detail')
@@ -697,17 +699,69 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
             callId: 'x',
             steps: [{ usage: STEP_USAGE, finishReason: 'tool-calls' }],
           } as never)
-          await vi.waitFor(() =>
-            expect(errorLogs('Cancelled-turn settle failed')).toEqual([{ errorName: 'EvalError' }]),
-          )
+          await vi.waitFor(() => expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID))
+          expect(deductTokens).toHaveBeenCalledTimes(1)
           expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
           // Unhandled rejections are reported on a later macrotask.
           await new Promise((resolve) => setTimeout(resolve, 0))
+          expect(errorLogs('Cancelled-turn settle failed')).toEqual([])
           expect(unhandled).not.toHaveBeenCalled()
         } finally {
           process.off('unhandledRejection', unhandled)
           vi.mocked(logger.error).mockReset()
         }
+      })
+    })
+
+    // #460: the older logs in the charge's and the bump's catch blocks ran
+    // outside the #433 guards, so a logger that threw there rejected the work
+    // and skipped the expiry bump.
+    describe('older settle logs that throw (#460)', () => {
+      const errorLogs = (message: string): unknown[] =>
+        vi
+          .mocked(logger.error)
+          .mock.calls.filter(([, msg]) => msg === message)
+          .map(([fields]) => fields)
+      // Only the settle's own log breaks: the provider error before it must
+      // still log, or the turn never reaches onAbort.
+      const breakLog = (message: string): void => {
+        vi.mocked(logger.error).mockImplementation((_fields: unknown, msg?: unknown) => {
+          if (msg === message) throw new EvalError('log transport down: secret detail')
+        })
+      }
+
+      it('a failed deduction is logged by name and the user id only', async () => {
+        vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down: secret detail'))
+        await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
+        expect(errorLogs('Failed to deduct tokens — user may have free usage')).toEqual([
+          { errorName: 'Error', userId: 'u1' },
+        ])
+      })
+
+      it('a failed deduction whose log throws: charged once, the expiry still bumped', async () => {
+        vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down'))
+        breakLog('Failed to deduct tokens — user may have free usage')
+        try {
+          // after() holds the work; it must resolve, not reject.
+          await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
+        } finally {
+          vi.mocked(logger.error).mockReset()
+        }
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+      })
+
+      it('a failed bump whose log throws: the work after() holds still resolves', async () => {
+        vi.mocked(bumpConversationExpiry).mockRejectedValueOnce(new Error('bump failed'))
+        breakLog('Failed to bump conversation expiry')
+        try {
+          await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
+        } finally {
+          vi.mocked(logger.error).mockReset()
+        }
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(bumpConversationExpiry).toHaveBeenCalledTimes(1)
       })
     })
 
