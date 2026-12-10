@@ -42,6 +42,19 @@ const CHARS_PER_ESTIMATED_TOKEN = 4
 const unpaidFinish = (finishReason: string): boolean =>
   finishReason === REFUSED_FINISH_REASON || finishReason === FAILED_FINISH_REASON
 
+// WHATWG Streams call a transformer's cancel when its readable side is
+// cancelled (Node 22+ runs it; the AI SDK's own UI stream relies on it), but
+// TypeScript's DOM lib does not declare it yet.
+interface CancellableTransformer extends Transformer<StreamPart, StreamPart> {
+  readonly cancel: (reason?: unknown) => void
+}
+
+// What a cancelled turn's charge reads off each completed step.
+interface CompletedStep {
+  readonly usage: LanguageModelUsage
+  readonly finishReason: string
+}
+
 // Cache weighting only; the caller applies the tier multiplier and the single
 // Math.ceil. v7 usage carries the cache-class split in inputTokenDetails;
 // noCacheTokens is the net-of-cache input (mirrors the old promptTokens).
@@ -145,10 +158,14 @@ export async function POST(req: NextRequest): Promise<Response> {
   // Text characters the current step has streamed; a finished step's count is
   // dropped before the SDK records it, so it is never charged twice (#354).
   let stepChars = 0
-  // The SDK ends a turn through onEnd or onAbort, never both; a turn still
-  // settles once, so no second callback can store or charge it again. A
-  // disconnect while the client has stopped reading (backpressure) takes the
-  // SDK's cancel path instead, where neither runs: no charge and no log.
+  // Steps the SDK has finished, as onStepEnd hands them over: the cancel path
+  // gets no step list from the SDK, so it charges these.
+  const completedSteps: CompletedStep[] = []
+  // A turn ends through onEnd, onAbort or the response stream's cancel. The
+  // SDK runs onEnd or onAbort, never both. A disconnect while the client has
+  // stopped reading (backpressure, #358) takes the SDK's cancel path, where
+  // neither runs, so the response stream's cancel settles it. One flag across
+  // all three: a turn settles once, so nothing stores or charges it twice.
   let settled = false
   const settle = (): boolean => {
     if (settled) return false
@@ -169,6 +186,54 @@ export async function POST(req: NextRequest): Promise<Response> {
       logger.error({ err, conversationId }, 'Failed to bump conversation expiry')
     }
   }
+  // #354: the user cancelled. Completed steps are charged their exact
+  // weighted usage, except a refused or failed one (#275, #335), which is
+  // only logged; the cut step has none, so its delivered text is charged
+  // as output only, floor(chars / 4) tokens. No input is charged for it, so
+  // this may under-charge but never over-charges. Nothing is stored. The
+  // response is already cancelled, so a serverless function may freeze: the
+  // work goes to after() as a promise, registered before any await.
+  // `cancelled` marks the stream-cancel path (#358) in the usage log.
+  const settleCancelledTurn = (
+    steps: readonly CompletedStep[],
+    { cancelled }: { readonly cancelled: boolean },
+  ): void => {
+    if (!settle()) return
+    const cutStepChars = stepChars
+    const cutStepOutputTokens = Math.floor(cutStepChars / CHARS_PER_ESTIMATED_TOKEN)
+    const rawWeighted =
+      steps
+        .filter((step) => !unpaidFinish(step.finishReason))
+        .reduce((sum, step) => sum + weighUsage(step.usage), 0) +
+      computeWeightedTokens({
+        promptTokens: 0,
+        completionTokens: cutStepOutputTokens,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      })
+    const total = Math.ceil(rawWeighted * tierConfig.multiplier)
+    const settleAbort = async (): Promise<void> => {
+      logger.info(
+        {
+          completedStepUsage: steps.map((step) => step.usage),
+          weighted: total,
+          tier: tierConfig.tier,
+          mode: mode.name,
+          refused: false,
+          failed: false,
+          aborted: true,
+          cancelled,
+          estimated: true,
+          cutStepChars,
+          cutStepOutputTokens,
+        },
+        'chat token usage',
+      )
+      if (total > 0) await charge(total)
+      await bumpExpiry()
+    }
+    after(settleAbort())
+  }
   const result = streamText({
     model: tierConfig.model,
     // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
@@ -183,7 +248,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     onChunk: ({ chunk }) => {
       if (chunk.type === 'text-delta') stepChars += chunk.text.length
     },
-    onStepEnd: () => {
+    onStepEnd: (step) => {
+      completedSteps.push(step)
       stepChars = 0
     },
     onLanguageModelCallStart: () => {
@@ -196,48 +262,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       streamErrored = true
       logger.error({ error }, 'streamText error')
     },
-    // #354: the user cancelled. Completed steps are charged their exact
-    // weighted usage, except a refused or failed one (#275, #335), which is
-    // only logged; the cut step has none, so its delivered text is charged
-    // as output only, floor(chars / 4) tokens. No input is charged for it, so
-    // this may under-charge but never over-charges. Nothing is stored. The
-    // response is already cancelled, so a serverless function may freeze: the
-    // work goes to after() as a promise, registered before any await.
+    // A disconnect while a read is pending (#354).
     onAbort: ({ steps }) => {
-      if (!settle()) return
-      const cutStepChars = stepChars
-      const cutStepOutputTokens = Math.floor(cutStepChars / CHARS_PER_ESTIMATED_TOKEN)
-      const rawWeighted =
-        steps
-          .filter((step) => !unpaidFinish(step.finishReason))
-          .reduce((sum, step) => sum + weighUsage(step.usage), 0) +
-        computeWeightedTokens({
-          promptTokens: 0,
-          completionTokens: cutStepOutputTokens,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-        })
-      const total = Math.ceil(rawWeighted * tierConfig.multiplier)
-      const settleAbort = async (): Promise<void> => {
-        logger.info(
-          {
-            completedStepUsage: steps.map((step) => step.usage),
-            weighted: total,
-            tier: tierConfig.tier,
-            mode: mode.name,
-            refused: false,
-            failed: false,
-            aborted: true,
-            estimated: true,
-            cutStepChars,
-            cutStepOutputTokens,
-          },
-          'chat token usage',
-        )
-        if (total > 0) await charge(total)
-        await bumpExpiry()
-      }
-      after(settleAbort())
+      settleCancelledTurn(steps, { cancelled: false })
     },
     onEnd: async ({ responseMessages, usage, finishReason }) => {
       if (!settle()) return
@@ -299,21 +326,25 @@ export async function POST(req: NextRequest): Promise<Response> {
     },
   })
 
+  const toClient: CancellableTransformer = {
+    // A cut-off turn ends with a plain finish part, which useChat would show
+    // as a complete answer; an error part ahead of it makes the client drop
+    // the partial reply and offer Retry, as the server stores none of it.
+    transform(part, controller) {
+      if (part.type === 'finish' && cutOff(part.finishReason)) {
+        controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
+      }
+      controller.enqueue(part)
+    },
+    // The client left while the stream was backed up (#358): no read was
+    // pending, so the SDK cancelled without onAbort or onEnd.
+    cancel() {
+      settleCancelledTurn(completedSteps, { cancelled: true })
+    },
+  }
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({
-      // A cut-off turn ends with a plain finish part, which useChat would show
-      // as a complete answer; an error part ahead of it makes the client drop
-      // the partial reply and offer Retry, as the server stores none of it.
-      stream: result.stream.pipeThrough(
-        new TransformStream<StreamPart, StreamPart>({
-          transform(part, controller) {
-            if (part.type === 'finish' && cutOff(part.finishReason)) {
-              controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
-            }
-            controller.enqueue(part)
-          },
-        }),
-      ),
+      stream: result.stream.pipeThrough(new TransformStream<StreamPart, StreamPart>(toClient)),
       // The real error is logged here; the browser gets only a fixed plain line.
       onError: (error) => {
         logger.error({ error }, 'chat stream error')
