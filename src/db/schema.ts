@@ -18,6 +18,7 @@ import {
   doublePrecision,
   foreignKey,
 } from 'drizzle-orm/pg-core'
+import { MAX_TEMPLATE_NAME_LENGTH, MAX_TEMPLATE_TITLE_LENGTH } from '@/lib/event-templates'
 import { GEAR_GROUPS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -653,6 +654,42 @@ export const userGear = pgTable(
     check('user_gear_activity_group_valid', sql`${t.activityGroup} IN (${GEAR_GROUP_LITERALS})`),
     check('user_gear_name_length', sql`char_length(${t.name}) ${GEAR_NAME_LENGTH_RANGE}`),
     check('user_gear_name_key_length', sql`char_length(${t.nameKey}) ${GEAR_NAME_LENGTH_RANGE}`),
+  ],
+)
+
+// ── My templates (cybond-specs#31) ───────────────────────────────────────────
+// A person's own event templates: only the event's title, duration, color and
+// detail blocks are kept (never attendees, location, visibility, series links
+// or check-ins). OWNER-ONLY: never in a friend, profile, search, Cy or MCP
+// shape (tests/unit/event-templates-privacy.test.ts,
+// docs/agents/event-templates.md). The 50-per-person cap lives in the insert.
+// Account deletion cascades.
+export const eventTemplates = pgTable(
+  'event_templates',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    title: text('title').notNull(),
+    durationMinutes: integer('duration_minutes').notNull(),
+    color: text('color'),
+    details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('event_templates_user_id_idx').on(t.userId),
+    check(
+      'event_templates_name_length',
+      sql`char_length(${t.name}) BETWEEN 1 AND ${sql.raw(String(MAX_TEMPLATE_NAME_LENGTH))}`,
+    ),
+    check(
+      'event_templates_title_length',
+      sql`char_length(${t.title}) BETWEEN 1 AND ${sql.raw(String(MAX_TEMPLATE_TITLE_LENGTH))}`,
+    ),
+    check('event_templates_duration_positive', sql`${t.durationMinutes} > 0`),
   ],
 )
 

@@ -1,0 +1,32 @@
+import { asc, eq } from 'drizzle-orm'
+import { auth } from '@/auth'
+import { db } from '@/db'
+import { eventTemplates } from '@/db/schema'
+import { templateDetails, type EventTemplate } from '@/lib/event-templates'
+
+// Plain module, not `'use server'`: called from the calendar and settings
+// server components only, never client-reachable. OWNER-ONLY: identity comes
+// from `auth()` and the read binds the session user; nothing here takes a user
+// id, so no friend, profile, search, Cy or MCP path can reach another person's
+// templates (tests/unit/event-templates-privacy.test.ts,
+// docs/agents/event-templates.md).
+
+/** The session user's own templates, oldest first. Empty when signed out. */
+export async function getMyTemplates(): Promise<readonly EventTemplate[]> {
+  const session = await auth()
+  if (!session?.user?.id) return []
+  const rows = await db
+    .select({
+      id: eventTemplates.id,
+      name: eventTemplates.name,
+      title: eventTemplates.title,
+      durationMinutes: eventTemplates.durationMinutes,
+      color: eventTemplates.color,
+      details: eventTemplates.details,
+    })
+    .from(eventTemplates)
+    .where(eq(eventTemplates.userId, session.user.id))
+    .orderBy(asc(eventTemplates.createdAt), asc(eventTemplates.id))
+  // A stored list is re-validated on every read; an invalid one reads as no blocks.
+  return rows.map((row) => ({ ...row, details: templateDetails(row.details) ?? [] }))
+}
