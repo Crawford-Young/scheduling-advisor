@@ -2,7 +2,8 @@ import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 
 const MS_PER_SECOND = 1000
 const MS_PER_MINUTE = 60 * MS_PER_SECOND
-const MINUTES_PER_DAY = 24 * 60
+const MINUTES_PER_HOUR = 60
+const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
 const MS_PER_DAY = MINUTES_PER_DAY * MS_PER_MINUTE
 
 // The wall clock of `instant` in `timeZone`, read as if it were UTC: a pure
@@ -25,7 +26,7 @@ export function wallClockShiftSeconds(timeZone: string, from: Date, to: Date): n
 /** The zone a series with none is moved in, as "All in series" moves it. */
 const DEFAULT_SERIES_TIME_ZONE = 'UTC'
 
-/** What `movedSeriesSlot` and `movedSeriesStarts` read of a series. */
+/** What `movedSeriesSlot`, `movedSeriesStarts` and `seriesOccurrenceStarts` read of a series. */
 export interface MovedSeries {
   readonly timeZone: string | null
   /** The rule's start, in minutes after local midnight, as moved. */
@@ -126,4 +127,31 @@ export function movedSeriesStarts(series: MovedSeries, slot: Date): Date[] {
     if (!starts.some((start) => start.getTime() === moved.getTime())) starts.push(moved)
   }
   return starts
+}
+
+/**
+ * Every instant the occurrence of Google's `slot` can stand at on an imported
+ * series, for a cancellation's or an override's match: `movedSeriesStarts`,
+ * then, when it differs from those, where the series' rule as it stands now
+ * generates on the local day the moved slot falls on (#570). A rule edit in
+ * Cybond moves `startMinutes` but not `importOffsetMin`, so only that last
+ * instant finds a row the edit rebuilt at its new time. It resolves the time
+ * as generation does (`wallClockToUtc`: a skipped time at the gap's end, a
+ * repeated one first), in the series' zone (UTC when it has none).
+ */
+export function seriesOccurrenceStarts(series: MovedSeries, slot: Date): Date[] {
+  const starts = movedSeriesStarts(series, slot)
+  const timeZone = series.timeZone ?? DEFAULT_SERIES_TIME_ZONE
+  const day = zonedWallClock(timeZone, movedSeriesSlot(series, slot))
+  const rule = wallClockToUtc(
+    timeZone,
+    day.year,
+    day.month,
+    day.day,
+    Math.floor(series.startMinutes / MINUTES_PER_HOUR),
+    series.startMinutes % MINUTES_PER_HOUR,
+    0,
+    0,
+  )
+  return starts.some((start) => start.getTime() === rule.getTime()) ? starts : [...starts, rule]
 }
