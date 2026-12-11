@@ -9,6 +9,15 @@ import { modelTierSchema, type ModelTier } from '@/lib/chat/model-tiers'
 
 export type ConversationType = 'check_in' | 'general'
 
+interface ConversationId {
+  readonly id: string
+}
+interface LatestConversation {
+  readonly id: string
+  readonly title: string | null
+  readonly model: ModelTier
+}
+
 function checkInTitle(): string {
   return (
     new Date().toLocaleDateString('en-US', {
@@ -29,7 +38,7 @@ async function insertConversation(
   userId: string,
   type: ConversationType,
   model?: ModelTier,
-): Promise<{ id: string }> {
+): Promise<ConversationId> {
   const rows = await db
     .insert(conversations)
     .values({
@@ -49,7 +58,7 @@ async function insertConversation(
 export async function createConversation(
   type: ConversationType,
   model?: ModelTier,
-): Promise<{ id: string }> {
+): Promise<ConversationId> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
 
@@ -63,7 +72,7 @@ export async function createConversation(
  * taps racing each other can both insert (neon-http has no transactions); the
  * next tap reuses one of the two.
  */
-export async function openNewConversation(): Promise<{ id: string }> {
+export async function openNewConversation(): Promise<ConversationId> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
   const userId = session.user.id
@@ -163,11 +172,7 @@ export async function bumpConversationExpiry(conversationId: string): Promise<vo
     .where(eq(conversations.id, conversationId))
 }
 
-export async function getLatestConversation(): Promise<{
-  id: string
-  title: string | null
-  model: ModelTier
-} | null> {
+export async function getLatestConversation(): Promise<LatestConversation | null> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
 

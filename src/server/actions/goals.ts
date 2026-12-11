@@ -51,13 +51,33 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // `starts_on`, a new one starts today, and the start the client sent is not stored.
 // "Today" (a new goal's startedOn) is the server's clock in the `tz` zone.
 
-type Failure = { error: unknown }
-type GoalResult = { data: { id: string } } | Failure
+interface Failure {
+  readonly error: unknown
+}
+interface GoalSaved {
+  readonly data: { readonly id: string }
+}
 /** `measureIds`: the id each measure the client sent was stored under (its own, or a reused one). */
-type CreateGoalResult = { data: { id: string; measureIds: Record<string, string> } } | Failure
-type ArchiveResult = { data: { id: string; archived: boolean } } | Failure
-type ShareLevelResult = { data: { id: string; shareLevel: GoalShareChoice } } | Failure
-type DoneEventResult = { data: { goalId: string; eventId: string | null } } | Failure
+interface GoalCreated {
+  readonly data: { readonly id: string; readonly measureIds: Record<string, string> }
+}
+interface GoalArchived {
+  readonly data: { readonly id: string; readonly archived: boolean }
+}
+interface ShareLevelSet {
+  readonly data: { readonly id: string; readonly shareLevel: GoalShareChoice }
+}
+interface DoneEventSet {
+  readonly data: { readonly goalId: string; readonly eventId: string | null }
+}
+interface SignedIn {
+  readonly userId: string
+}
+type GoalResult = GoalSaved | Failure
+type CreateGoalResult = GoalCreated | Failure
+type ArchiveResult = GoalArchived | Failure
+type ShareLevelResult = ShareLevelSet | Failure
+type DoneEventResult = DoneEventSet | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
@@ -75,7 +95,7 @@ const UNIQUE_VIOLATION = '23505'
 /** The `measures` unique index on (user_id, lower(name)). */
 const MEASURE_NAME_INDEX = 'measures_user_name_idx'
 
-async function signedInUser(): Promise<{ userId: string } | Failure> {
+async function signedInUser(): Promise<SignedIn | Failure> {
   const session = await auth()
   if (!session?.user?.id) return UNAUTHORIZED
   // Fails open: editing your own goals costs no AI.

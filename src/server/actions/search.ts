@@ -10,8 +10,17 @@ import { escapeLikePattern, searchUsers, type UserSearchResult } from '@/server/
 
 const GROUP_RESULT_LIMIT = 8
 
-type GlobalSearchResult = { data: GlobalSearchData } | { error: unknown }
-type UserSearchActionResult = { data: readonly UserSearchResult[] } | { error: unknown }
+interface SearchFound {
+  readonly data: GlobalSearchData
+}
+interface UsersFound {
+  readonly data: readonly UserSearchResult[]
+}
+interface Failure {
+  readonly error: unknown
+}
+type GlobalSearchResult = SearchFound | Failure
+type UserSearchActionResult = UsersFound | Failure
 
 export async function globalSearch(input: unknown): Promise<GlobalSearchResult> {
   const session = await auth()

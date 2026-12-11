@@ -29,15 +29,17 @@ interface ZoneSet {
 }
 type CaptureTimeZoneResult = Captured | Failure
 type SetTimeZoneResult = ZoneSet | Failure
+interface SignedInZone {
+  readonly userId: string
+  readonly timeZone: string
+}
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
 const NOT_FOUND = { error: 'Not found' } as const
 
 /** The session user and the parsed zone, or the refusal. */
-async function signedInZone(
-  input: unknown,
-): Promise<{ userId: string; timeZone: string } | Failure> {
+async function signedInZone(input: unknown): Promise<SignedInZone | Failure> {
   const session = await auth()
   if (!session?.user?.id) return UNAUTHORIZED
   // Fails open: saving your own zone costs no AI.

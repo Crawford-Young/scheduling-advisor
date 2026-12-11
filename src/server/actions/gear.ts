@@ -32,15 +32,24 @@ interface GearFailure {
   readonly error: string
   readonly code: GearErrorCode
 }
-type AddGearResult = { readonly data: GearItem } | GearFailure
-type RemoveGearResult = { readonly data: { readonly id: string } } | GearFailure
+interface GearAdded {
+  readonly data: GearItem
+}
+interface GearRemoved {
+  readonly data: { readonly id: string }
+}
+interface SignedIn {
+  readonly userId: string
+}
+type AddGearResult = GearAdded | GearFailure
+type RemoveGearResult = GearRemoved | GearFailure
 
 const UNAUTHORIZED: GearFailure = { error: 'Unauthorized', code: 'unauthorized' }
 const RATE_LIMITED: GearFailure = { error: 'Too many requests', code: 'rate_limited' }
 const ME_PATH = '/me'
 
 /** The session user's id when signed in and under the limit, else the refusal. */
-async function signedInUser(): Promise<{ readonly userId: string } | GearFailure> {
+async function signedInUser(): Promise<SignedIn | GearFailure> {
   const session = await auth()
   if (!session?.user?.id) return UNAUTHORIZED
   // Fails open: saving your own gear costs no AI and no money.

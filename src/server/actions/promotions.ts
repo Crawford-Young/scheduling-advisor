@@ -19,8 +19,13 @@ const ALREADY_REDEEMED_MESSAGE = 'You already redeemed this code'
 const FAILED_MESSAGE = 'Could not redeem the code, try again'
 
 // Module-private: a 'use server' file may export ONLY async functions.
-type RedeemPromotionResult =
-  { readonly data: { readonly redeemed: true } } | { readonly error: string }
+interface Redeemed {
+  readonly data: { readonly redeemed: true }
+}
+interface Refused {
+  readonly error: string
+}
+type RedeemPromotionResult = Redeemed | Refused
 
 export async function redeemPromotion(raw: unknown): Promise<RedeemPromotionResult> {
   const session = await auth()

@@ -26,14 +26,22 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // entry is read, updated and deleted by id AND user. "Today" is the server's clock in the `tz`
 // zone: the client names the day, never what today is.
 
-type Failure = { error: unknown }
-type EntryResult = { data: { id: string } } | Failure
+interface Failure {
+  readonly error: unknown
+}
+interface EntrySaved {
+  readonly data: { readonly id: string }
+}
+interface SignedIn {
+  readonly userId: string
+}
+type EntryResult = EntrySaved | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
 const NOON_HOUR = 12
 
-async function signedInUser(): Promise<{ userId: string } | Failure> {
+async function signedInUser(): Promise<SignedIn | Failure> {
   const session = await auth()
   if (!session?.user?.id) return UNAUTHORIZED
   // Fails open: logging your own value costs no AI.
