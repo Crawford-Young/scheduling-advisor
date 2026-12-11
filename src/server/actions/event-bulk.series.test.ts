@@ -882,3 +882,159 @@ describe('updateSeriesOccurrences — fields', () => {
     })
   })
 })
+
+// #616: "All in series" from a calendar occurrence with a time typed in a
+// spring-forward gap. No instant reads the typed wall clock, so the client
+// sends the typed slot with the instants generation puts it at, and the move
+// runs from the rule's wall clock to the typed one on every row, the edited
+// one included, so the rule stores the slot as typed.
+describe('updateSeriesOccurrences — a slot typed in a spring-forward gap (#616)', () => {
+  const NY = 'America/New_York'
+  const NUUK = 'America/Nuuk'
+  const MIN_S = 60
+
+  async function editSlot(
+    zone: string,
+    stored: readonly [string, string],
+    rule: Readonly<Record<string, unknown>>,
+    sent: Readonly<Record<string, unknown>>,
+  ): Promise<{ set: Record<string, unknown>; series: Record<string, unknown> }> {
+    reads(edited({ startAt: new Date(stored[0]), endAt: new Date(stored[1]) }), zone, [], rule)
+    expect(await updateSeriesOccurrences({ eventId: EVENT, ...sent })).toEqual({
+      data: { count: 2 },
+    })
+    return {
+      set: mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>,
+      series: mockUpdateSet.mock.calls[1]![0] as Record<string, unknown>,
+    }
+  }
+
+  /** A row's start: the rule's wall clock on its day plus the shift, on every row. */
+  function slotStart(zone: string, shift: number, ruleMinutes: number): unknown {
+    return generationAt(ruleWall('events.startAt', zone, ruleMinutes), zone, shift)
+  }
+
+  /** A row's end: the typed length after its new start, measured as generation measures it. */
+  function slotEnd(zone: string, shift: number, length: number, ruleMinutes: number): unknown {
+    const asked = expect.objectContaining({
+      op: 'sql',
+      values: [ruleWall('events.startAt', zone, ruleMinutes), shift],
+    })
+    return generationEndAt(asked, slotStart(zone, shift, ruleMinutes), zone, length)
+  }
+
+  it('moves a 09:00 rule to New York 02:30 for 30 minutes, as typed', async () => {
+    // Sunday 2026-03-08 09:00–10:00 EDT; 02:30 typed stands at 03:00 EDT (07:00Z).
+    const shift = -6.5 * HOUR_S
+    const { set, series } = await editSlot(
+      NY,
+      ['2026-03-08T13:00:00.000Z', '2026-03-08T14:00:00.000Z'],
+      { weekdays: [0], startMinutes: 540 },
+      {
+        startAt: '2026-03-08T07:00:00.000Z',
+        endAt: '2026-03-08T07:30:00.000Z',
+        wallClockSlot: { startMinutes: 150, durationMin: 30 },
+      },
+    )
+    expect(set.startAt).toEqual(slotStart(NY, shift, 540))
+    expect(set.endAt).toEqual(slotEnd(NY, shift, 30 * MIN_S, 540))
+    expect(set.reminderSentAt).toBeNull()
+    expect(series).toEqual({
+      startMinutes: 150,
+      durationMin: 30,
+      startsAt: generationAt(ruleWall('eventSeries.startsAt', NY, 540), NY, shift),
+      generatedThrough: generationAt(ruleWall('eventSeries.generatedThrough', NY, 540), NY, shift),
+      importOffsetMin: offsetAdded(-390),
+      updatedAt: SERIES_STAMP,
+    })
+  })
+
+  it('moves a 13:15 rule to Nuuk 23:15, in a gap that ends the day', async () => {
+    // Saturday 2026-03-28 13:15 (UTC-2); 23:15 typed stands at 22:15 (Sunday
+    // 00:15Z), its end at the gap's end, Sunday 00:00 (UTC-1, 01:00Z).
+    const shift = 10 * HOUR_S
+    const { set, series } = await editSlot(
+      NUUK,
+      ['2026-03-28T15:15:00.000Z', '2026-03-28T16:15:00.000Z'],
+      { weekdays: [6], startMinutes: 795 },
+      {
+        startAt: '2026-03-29T00:15:00.000Z',
+        endAt: '2026-03-29T01:00:00.000Z',
+        wallClockSlot: { startMinutes: 1395, durationMin: 30 },
+      },
+    )
+    expect(set.startAt).toEqual(slotStart(NUUK, shift, 795))
+    expect(set.endAt).toEqual(slotEnd(NUUK, shift, 30 * MIN_S, 795))
+    expect(series).toMatchObject({ startMinutes: 1395, durationMin: 30 })
+    expect(series).not.toHaveProperty('weekdays')
+  })
+
+  it("moves a skipped rule's row from the rule's time, though its instant does not change", async () => {
+    // A 02:30 rule's change-day row stands at 03:00 EDT; 02:45 typed stands there too.
+    const { set, series } = await editSlot(
+      NY,
+      ['2026-03-08T07:00:00.000Z', '2026-03-08T08:00:00.000Z'],
+      { weekdays: [0], startMinutes: 150 },
+      {
+        startAt: '2026-03-08T07:00:00.000Z',
+        endAt: '2026-03-08T07:30:00.000Z',
+        wallClockSlot: { startMinutes: 165, durationMin: 30 },
+      },
+    )
+    expect(set.startAt).toEqual(slotStart(NY, 15 * MIN_S, 150))
+    expect(series).toMatchObject({ startMinutes: 165, durationMin: 30 })
+  })
+
+  it("resizes every row from the rule's time when the typed start is the rule's", async () => {
+    // 02:30–03:00 typed on a 02:30 rule's hour-long change-day row.
+    const { set, series } = await editSlot(
+      NY,
+      ['2026-03-08T07:00:00.000Z', '2026-03-08T08:00:00.000Z'],
+      { weekdays: [0], startMinutes: 150 },
+      {
+        startAt: '2026-03-08T07:00:00.000Z',
+        endAt: '2026-03-08T07:30:00.000Z',
+        wallClockSlot: { startMinutes: 150, durationMin: 30 },
+      },
+    )
+    expect(set).not.toHaveProperty('startAt')
+    expect(set.endAt).toEqual(
+      endAfter(
+        'events.startAt',
+        generationEndAt(ruleWall('events.startAt', NY, 150), 'events.startAt', NY, 30 * MIN_S),
+        30 * MIN_S,
+      ),
+    )
+    expect(series).toEqual({ startMinutes: 150, durationMin: 30, updatedAt: SERIES_STAMP })
+  })
+
+  it("moves by the instants when the slot is not where the series' zone generates it", async () => {
+    // Monday 05:00 EST is not where New York generates 02:30 that day.
+    reads()
+    await updateSeriesOccurrences({
+      ...MOVE,
+      wallClockSlot: { startMinutes: 150, durationMin: 30 },
+    })
+    const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(set.startAt).toEqual(movedStart(NY, HOUR_S))
+    expect(set.endAt).toEqual(movedEnd(NY, HOUR_S, HOUR_S * 1.5))
+    expect(mockUpdateSet.mock.calls[1]![0]).toMatchObject({ startMinutes: 300, durationMin: 90 })
+  })
+
+  it('refuses a slot without a time, on an all-day edit, or out of range, before reading', async () => {
+    const slot = { startMinutes: 150, durationMin: 30 }
+    for (const input of [
+      { eventId: EVENT, wallClockSlot: slot, fields: { title: 'Run' } },
+      { ...MOVE, allDay: true, wallClockSlot: slot },
+      { ...MOVE, wallClockSlot: { startMinutes: 150, durationMin: 0 } },
+      { ...MOVE, wallClockSlot: { startMinutes: 1440, durationMin: 30 } },
+      { ...MOVE, wallClockSlot: { startMinutes: 150 } },
+      { ...MOVE, wallClockSlot: { ...slot, timeZone: NY } },
+    ]) {
+      const result = await updateSeriesOccurrences(input)
+      expect(result, JSON.stringify(input)).toHaveProperty('error')
+      expect((result as { error: unknown }).error).not.toBe('Not found')
+    }
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+})

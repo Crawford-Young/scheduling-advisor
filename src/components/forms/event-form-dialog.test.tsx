@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
-import { EventFormDialog } from './event-form-dialog'
+import { EventFormDialog, TIME_GAP_ERROR } from './event-form-dialog'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 import { editTimeFields } from './event-form-submit'
@@ -597,6 +597,28 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         expect(screen.queryByText(GAP_ERROR)).not.toBeInTheDocument()
         await user.click(screen.getByRole('button', { name: /save/i }))
         await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      })
+    })
+
+    // #616: the calendar's edit dialog of a series occurrence hides the
+    // recurrence control, yet "All in series" stores the typed slot as the rule.
+    describe('a series occurrence edited from the calendar (#616)', () => {
+      const OCCURRENCE = { mode: 'edit' as const, showRecurrence: false, seriesOccurrence: true }
+
+      it('shows no error and sends the typed slot', async () => {
+        const onSubmit = vi.fn()
+        const user = await typeHours('02', '03', ONE_OFF, onSubmit, 'America/New_York', OCCURRENCE)
+        expect(screen.queryByText(GAP_ERROR)).not.toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+        expect((onSubmit.mock.calls[0]![0] as EventFormValues).wallClockSlot).toEqual({
+          startMinutes: 150,
+          durationMin: 30,
+        })
+      })
+
+      it('exports the error text the calendar toasts for "This event"', () => {
+        expect(TIME_GAP_ERROR).toBe(GAP_ERROR)
       })
     })
 

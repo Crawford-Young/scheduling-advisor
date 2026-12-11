@@ -26,7 +26,11 @@ import {
   type DayWindow,
   type EventCreateSubmitPayload,
 } from '@/lib/ui'
-import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
+import {
+  EventFormDialog,
+  TIME_GAP_ERROR,
+  type EventFormValues,
+} from '@/components/forms/event-form-dialog'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
@@ -438,7 +442,10 @@ export function CalendarClient({
   // keeps the library's optimistic copy; Cancel re-seeds it at once
   // (resyncNow(), nothing was stored), and both scopes bump only after their
   // pending call settles (refreshAndResync()). editSavedRef is already set, so
-  // the edit dialog's close never adds a bump of its own.
+  // the edit dialog's close never adds a bump of its own. A time typed in a
+  // spring-forward gap (#616) is only the series' to store, as its rule's slot:
+  // "This event" would store instants up to an hour off, so it is refused like
+  // a one-off's gap time (#615) and re-seeded as a Cancel is, nothing stored.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
@@ -450,7 +457,10 @@ export function CalendarClient({
     }
     void seriesScope.ask({ title: target.title, action: 'edit' }).then((scope) => {
       if (scope === null) resyncNow()
-      else if (scope === 'one') saveEdit(target, values)
+      else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
+        toast.error(TIME_GAP_ERROR)
+        resyncNow()
+      } else if (scope === 'one') saveEdit(target, values)
       else {
         const { fields, ...time } = seriesEdit
         saveAllInSeries(
@@ -997,6 +1007,7 @@ export function CalendarClient({
           myTemplates={myTemplates}
           onSaveAsTemplate={saveEditedAsTemplate}
           imported={editedEvent?.imported}
+          seriesOccurrence={editedEvent?.seriesId != null}
         />
       )}
 

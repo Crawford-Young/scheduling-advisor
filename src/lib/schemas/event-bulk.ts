@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { visibilitySchema } from '@/lib/schemas/visibility'
 import { updateEventSchema } from '@/lib/schemas/event'
+import { wallClockSlotSchema } from '@/lib/schemas/series'
 
 // Calendar multi-select actions (cybond-specs#19). Client-safe: the selection
 // toolbar and the server actions share these shapes.
@@ -96,6 +97,9 @@ export type SeriesOccurrenceFields = z.infer<typeof seriesOccurrenceFieldsSchema
  * One occurrence's edit applied to it and its series' upcoming occurrences:
  * its new `startAt`/`endAt` (always together; `allDay` only with them) become
  * a wall-clock shift and a length, and/or `fields` are written as they are.
+ * `wallClockSlot` (#616) is the slot a time typed in a spring-forward gap
+ * stands for, sent only with a timed `startAt`: the instants cannot read it.
+ * The calendar sends it; the MCP tools build their input key by key and never do.
  */
 export const updateSeriesOccurrencesSchema = z
   .object({
@@ -104,6 +108,7 @@ export const updateSeriesOccurrencesSchema = z
     endAt: z.iso.datetime().optional(),
     allDay: z.boolean().optional(),
     fields: seriesOccurrenceFieldsSchema.optional(),
+    wallClockSlot: wallClockSlotSchema.optional(),
     allowFixed,
   })
   .strict()
@@ -114,6 +119,10 @@ export const updateSeriesOccurrencesSchema = z
   .refine((u) => u.allDay === undefined || u.startAt !== undefined, {
     message: 'allDay needs startAt and endAt',
     path: ['allDay'],
+  })
+  .refine((u) => u.wallClockSlot === undefined || (u.startAt !== undefined && u.allDay !== true), {
+    message: 'wallClockSlot needs a timed startAt and endAt',
+    path: ['wallClockSlot'],
   })
   .refine(
     (u) =>

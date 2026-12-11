@@ -134,6 +134,15 @@ const seriesBaseShape = z.object({
 
 type SeriesBase = z.infer<typeof seriesBaseShape>
 
+/**
+ * A rule's slot as typed (#616): "All in series" sends it beside a time typed
+ * in a spring-forward gap, bounded as the rule's own `startMinutes` and
+ * `durationMin`.
+ */
+export const wallClockSlotSchema = seriesBaseShape
+  .pick({ startMinutes: true, durationMin: true })
+  .strict()
+
 // Enforce per-freq field validity — fields belonging to another frequency are
 // rejected outright, so a stored rule is unambiguous.
 function refineFreqFields(data: SeriesBase, ctx: z.RefinementCtx): void {

@@ -13,7 +13,7 @@ import {
   updateSeriesOccurrencesSchema,
 } from '@/lib/schemas/event-bulk'
 import { shiftSeriesRule } from '@/lib/series-rule-shift'
-import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
+import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -170,7 +170,7 @@ export async function updateSeriesOccurrencesFor(
   const parsed = updateSeriesOccurrencesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { eventId, startAt, endAt, allDay, fields = {}, allowFixed } = parsed.data
+  const { eventId, startAt, endAt, allDay, fields = {}, allowFixed, wallClockSlot } = parsed.data
   const [edited] = await db
     .select({
       seriesId: events.seriesId,
@@ -217,19 +217,29 @@ export async function updateSeriesOccurrencesFor(
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
+    const zone = series.timeZone ?? 'UTC'
+    // A time typed in a spring-forward gap (#616), when `start` is where the
+    // series' zone generates it: the move to the typed slot itself. A gap time
+    // is never what a row shows, so it is always a change.
+    const typed =
+      wallClockSlot === undefined || edited.startAt === null
+        ? null
+        : typedSlotMove(zone, series.startMinutes, edited.startAt, start, wallClockSlot)
     const changed =
+      typed !== null ||
       start.getTime() !== edited.startAt?.getTime() ||
       end.getTime() !== edited.endAt?.getTime() ||
       (allDay !== undefined && allDay !== edited.allDay)
     if (changed) {
       if (edited.startAt === null) return { error: NO_TIME }
-      const zone = series.timeZone ?? 'UTC'
-      const shift = wallClockShiftSeconds(zone, edited.startAt, start)
+      const shift = typed?.shiftSeconds ?? wallClockShiftSeconds(zone, edited.startAt, start)
       // The new length as shown in the series' zone (#393), so every row
       // ends at the same wall-clock time on a DST night too. An end in a
       // repeated hour can read at or before its start; that keeps real time.
       const wallLength = wallClockShiftSeconds(zone, start, end)
-      const length = wallLength > 0 ? wallLength : (end.getTime() - start.getTime()) / MS_PER_SECOND
+      const length =
+        typed?.lengthSeconds ??
+        (wallLength > 0 ? wallLength : (end.getTime() - start.getTime()) / MS_PER_SECOND)
       const rulePatch = shiftSeriesRule(series, { shiftSeconds: shift, lengthSeconds: length })
       // A monthly or yearly rule cannot follow a move to another day.
       if (rulePatch === null) return { error: SERIES_DAYS_ERROR }
@@ -245,7 +255,13 @@ export async function updateSeriesOccurrencesFor(
       // Each row is read at the rule's own time where generation put a skipped
       // one (#561, #563), so it lands and ends where the edited rule generates
       // it; the edited row is read at its own, so it lands where it was dropped.
-      const from = sql`CASE WHEN ${eq(events.id, eventId)} THEN ${ownWallClock(events.startAt, zone)} ELSE ${ruleWallClock(events.startAt, zone, series.startMinutes)} END`
+      // A typed slot's shift runs from the edited row's rule time (#616), so
+      // that row is read the same way as the rest and lands on the typed slot.
+      const ruleFrom = ruleWallClock(events.startAt, zone, series.startMinutes)
+      const from =
+        typed !== null
+          ? ruleFrom
+          : sql`CASE WHEN ${eq(events.id, eventId)} THEN ${ownWallClock(events.startAt, zone)} ELSE ${ruleFrom} END`
       if (shift === 0) {
         // A plain resize never rewrites start_at: a start stored at the second
         // of a repeated hour would resolve to the first and move an hour.
