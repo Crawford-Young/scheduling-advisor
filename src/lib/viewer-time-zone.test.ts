@@ -4,6 +4,7 @@ import {
   MAX_TIME_ZONE_LENGTH,
   TIME_ZONE_COOKIE,
   readTimeZoneCookie,
+  resolveCookieTimeZone,
   resolveTimeZone,
   resolveViewerTimeZone,
   timeZoneCookie,
@@ -34,13 +35,6 @@ describe('resolveTimeZone', () => {
     expect(resolveTimeZone(undefined)).toBeNull()
     expect(resolveTimeZone('a'.repeat(MAX_TIME_ZONE_LENGTH + 1))).toBeNull()
   })
-
-  it.each(['+05:30', '-05:00', '+0200', '-08'])(
-    'answers null for the raw offset %s, which Intl reads but is no zone name',
-    (offset) => {
-      expect(resolveTimeZone(offset)).toBeNull()
-    },
-  )
 })
 
 describe('resolveViewerTimeZone', () => {
@@ -61,11 +55,6 @@ describe('resolveViewerTimeZone', () => {
 
   it('falls back to UTC for a name that is not a zone', () => {
     expect(resolveViewerTimeZone('Not/AZone')).toBe('UTC')
-  })
-
-  it('falls back to UTC for an offset cookie', () => {
-    expect(resolveViewerTimeZone('+05:30')).toBe('UTC')
-    expect(resolveViewerTimeZone('-05:00')).toBe('UTC')
   })
 
   it('falls back to UTC for hostile values', () => {
@@ -110,5 +99,25 @@ describe('readTimeZoneCookie', () => {
 
   it('returns null for a value that does not decode', () => {
     expect(readTimeZoneCookie('tz=%E0%A4%A')).toBeNull()
+  })
+})
+
+describe('resolveCookieTimeZone', () => {
+  it('keeps a zone name in the spelling Intl resolves', () => {
+    expect(resolveCookieTimeZone('america/los_angeles')).toBe('America/Los_Angeles')
+  })
+
+  it.each(['+05:30', '-05:00', '+0200', '-08'])(
+    'falls back to UTC for the raw offset %s, which Intl reads',
+    (offset) => {
+      expect(resolveViewerTimeZone(offset)).not.toBe('UTC')
+      expect(resolveCookieTimeZone(offset)).toBe('UTC')
+    },
+  )
+
+  it('falls back to UTC with no value or a name that is not a zone', () => {
+    expect(resolveCookieTimeZone(undefined)).toBe('UTC')
+    expect(resolveCookieTimeZone('')).toBe('UTC')
+    expect(resolveCookieTimeZone('Not/AZone')).toBe('UTC')
   })
 })

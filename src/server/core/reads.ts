@@ -184,9 +184,9 @@ export const HABIT_UNTRUSTED_FIELDS = Object.freeze(['title'] as const)
 /** A rating is a date and a number: no typed text. */
 export const DAY_RATING_UNTRUSTED_FIELDS = Object.freeze([] as const)
 
-// A zone is any zone name Intl accepts, never a raw offset (`resolveTimeZone`,
-// the check the `tz` cookie gets), read in any letter case and answered in the
-// spelling Intl resolves, so the raw input is never echoed.
+// A zone is any name Intl accepts (`resolveTimeZone`; the `tz` cookie also
+// refuses a raw offset), read in any letter case and answered in the spelling
+// Intl resolves, so the raw input is never echoed.
 const timeZoneSchema = z
   .string()
   .trim()

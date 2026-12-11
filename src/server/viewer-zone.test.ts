@@ -28,4 +28,10 @@ describe('getViewerTimeZone', () => {
 
     await expect(getViewerTimeZone()).resolves.toBe('UTC')
   })
+
+  it('falls back to UTC for a raw offset cookie (#601)', async () => {
+    get.mockReturnValue({ name: 'tz', value: '+05:30' })
+
+    await expect(getViewerTimeZone()).resolves.toBe('UTC')
+  })
 })
