@@ -25,6 +25,7 @@ import {
   generationOptions,
   instantOf,
   matchKey,
+  needsSlot,
   planSync,
   withGenerations,
   type FetchedExpansion,
@@ -244,20 +245,6 @@ const eventColumns = {
   allDay: events.allDay,
   status: events.status,
   fixed: events.fixed,
-}
-
-/**
- * Whether `applyChild` may look up the occurrence at this child's slot, read
- * conservatively from `applyItem` and `applyChild`: never for a cancellation
- * (it never deletes a row the sync may not change) or for an unchanged etag;
- * with no link of its own here, or with a live link (`active`) other than an
- * override, which is rewritten where it stands: a cancelled instance Google
- * restores looks up its slot again.
- */
-function needsSlot(item: GoogleEvent, link: LinkRow | undefined): boolean {
-  if (item.status === 'cancelled') return false
-  if (!link) return true
-  return link.state === 'active' && link.kind !== 'override' && link.etag !== item.etag
 }
 
 /**
