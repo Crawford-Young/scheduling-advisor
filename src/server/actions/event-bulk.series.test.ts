@@ -185,14 +185,37 @@ const TARGETS = {
 }
 
 /**
- * A moved row's end (#393): the wall-clock end when it is after the new start,
- * else the new start plus the length as real time. A new start in a skipped
- * hour resolves an hour later, at or past the wall-clock end.
+ * `column`'s wall clock in `zone` plus `secs`, resolved to an instant as
+ * generation's `wallClockToUtc` resolves it (#435): a repeated time at its
+ * first occurrence, a skipped one at the gap's end. Not Postgres's own
+ * `AT TIME ZONE`, which reads both an hour later.
  */
+function generationEnd(column: string, zone: string, secs: number): unknown {
+  return expect.objectContaining({
+    op: 'sql',
+    values: [expect.objectContaining({ op: 'sql', values: [column, zone, secs] }), zone],
+  })
+}
+
+/**
+ * A row's end (#393): the wall-clock end when it is after `start`, else
+ * `start` plus the length as real time. A new start in a skipped hour
+ * resolves an hour later, at or past the wall-clock end, and an end read at
+ * the first of a repeated hour can stand before a start stored at the second.
+ */
+function endAfter(start: unknown, end: unknown, length: number): unknown {
+  return expect.objectContaining({ op: 'sql', values: [end, start, end, start, length] })
+}
+
+/** A moved row's end: its wall clock plus the shift and the new length. */
 function movedEnd(zone: string, shift: number, length: number): unknown {
   const start = wallClockShifted('events.startAt', zone, shift)
-  const end = wallClockShifted('events.startAt', zone, shift + length)
-  return expect.objectContaining({ op: 'sql', values: [end, start, end, start, length] })
+  return endAfter(start, generationEnd('events.startAt', zone, shift + length), length)
+}
+
+/** A resized row's end, from its start as stored. */
+function resizedEnd(zone: string, length: number): unknown {
+  return endAfter('events.startAt', generationEnd('events.startAt', zone, length), length)
 }
 
 /** `column` moved by `secs` on the wall clock in `zone`, as every occurrence is. */
@@ -348,8 +371,7 @@ describe('updateSeriesOccurrences — time', () => {
     // row an hour); each end is the row's own start's wall clock plus the
     // new wall-clock length, resolved in the series' zone (#393).
     expect(set).not.toHaveProperty('startAt')
-    expect(set.endAt).toEqual(wallClockShifted('events.startAt', 'America/New_York', HOUR_S * 2.5))
-    expect((set.endAt as { text: string }).text).toMatch(/AT TIME ZONE/)
+    expect(set.endAt).toEqual(resizedEnd('America/New_York', HOUR_S * 2.5))
     expect(set).not.toHaveProperty('reminderSentAt')
     // No shift: the series' start and mark stay where they are.
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
@@ -395,14 +417,14 @@ describe('updateSeriesOccurrences — time', () => {
     it('a resize to 01:00–03:00 on the spring-forward night is 2 h, not the 1 real hour', async () => {
       const { set, rule } = await edit([SPRING_0100, SPRING_0130], [SPRING_0100, SPRING_0300])
       expect(set).not.toHaveProperty('startAt')
-      expect(set.endAt).toEqual(wallClockShifted('events.startAt', ZONE, HOUR_S * 2))
+      expect(set.endAt).toEqual(resizedEnd(ZONE, HOUR_S * 2))
       expect(rule).toMatchObject({ startMinutes: 60, durationMin: 120 })
     })
 
     it('a resize to 01:00–02:00 on the fall-back night is 1 h, not the 2 real hours', async () => {
       const { set, rule } = await edit([FALL_0100, FALL_0130_FIRST], [FALL_0100, FALL_0200])
       expect(set).not.toHaveProperty('startAt')
-      expect(set.endAt).toEqual(wallClockShifted('events.startAt', ZONE, HOUR_S))
+      expect(set.endAt).toEqual(resizedEnd(ZONE, HOUR_S))
       expect(rule).toMatchObject({ startMinutes: 60, durationMin: 60 })
     })
 
@@ -449,7 +471,7 @@ describe('updateSeriesOccurrences — time', () => {
         [FALL_0130_FIRST, FALL_0115_SECOND],
       )
       const FORTY_FIVE_MIN_S = 2700
-      expect(set.endAt).toEqual(wallClockShifted('events.startAt', ZONE, FORTY_FIVE_MIN_S))
+      expect(set.endAt).toEqual(resizedEnd(ZONE, FORTY_FIVE_MIN_S))
       expect(rule).toMatchObject({ durationMin: 45 })
     })
   })
