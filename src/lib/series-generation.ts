@@ -338,7 +338,7 @@ function endInstant(timeZone: string, wallMs: number, resolved: Date): Date {
 // first-reading wall clock never maps to an earlier instant than an earlier
 // wall clock does, so the end is always after the start: for any start, a
 // longer slot never ends earlier.
-function slotEnd(
+export function slotEnd(
   timeZone: string,
   day: { year: number; month: number; day: number },
   hour: number,
