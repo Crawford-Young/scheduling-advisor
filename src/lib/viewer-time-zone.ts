@@ -34,6 +34,20 @@ export function resolveViewerTimeZone(value: string | undefined): string {
   return resolveTimeZone(value) ?? FALLBACK_TIME_ZONE
 }
 
+/** A zone name starts with a letter; Intl also reads a raw offset (`+05:30`). */
+const ZONE_NAME_START = /^[A-Za-z]/
+
+/**
+ * The `tz` cookie's zone: as `resolveViewerTimeZone`, but a raw offset falls
+ * back to UTC too, as the series and MCP inputs refuse it (#601). Stored
+ * `users.timezone` rows keep reading an offset through `resolveViewerTimeZone`.
+ */
+export function resolveCookieTimeZone(value: string | undefined): string {
+  return value !== undefined && ZONE_NAME_START.test(value)
+    ? resolveViewerTimeZone(value)
+    : FALLBACK_TIME_ZONE
+}
+
 /** The `document.cookie` assignment that stores `timeZone` site-wide for a year. */
 export function timeZoneCookie(timeZone: string, secure: boolean): string {
   const cookie = `${TIME_ZONE_COOKIE}=${encodeURIComponent(timeZone)}; Path=/; Max-Age=${SECONDS_PER_YEAR}; SameSite=Lax`
