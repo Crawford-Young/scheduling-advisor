@@ -98,11 +98,14 @@ function isToolError(value: object): value is ToolError {
 }
 
 type EventActionResult = Awaited<ReturnType<typeof createEvent>>
+interface EventToolData {
+  readonly data: WeekScheduleEvent
+}
 
 /** An event action's result with its row replaced by the built shape; an error passes through. */
 function toEventToolResult(
   result: EventActionResult,
-): { readonly data: WeekScheduleEvent } | Exclude<EventActionResult, { data: unknown }> {
+): EventToolData | Exclude<EventActionResult, { data: unknown }> {
   return 'data' in result ? { data: toWeekScheduleEvent(result.data) } : result
 }
 

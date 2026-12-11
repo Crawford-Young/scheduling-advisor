@@ -70,7 +70,10 @@ export function gearKey(name: string): string {
   return name.toLowerCase()
 }
 
-type CleanedGearName = NormalisedGearName | { readonly error: string }
+interface GearNameError {
+  readonly error: string
+}
+type CleanedGearName = NormalisedGearName | GearNameError
 
 function cleanGearName(raw: string): CleanedGearName {
   const folded = raw.normalize('NFKC').replace(TYPOGRAPHIC_APOSTROPHES, "'")

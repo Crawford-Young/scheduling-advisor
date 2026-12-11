@@ -393,13 +393,14 @@ export function localWeekday(year: number, month: number, day: number): number {
   return new Date(Date.UTC(year, month, day)).getUTCDay()
 }
 
+interface CalendarDay {
+  readonly year: number
+  readonly month: number
+  readonly day: number
+}
+
 // Adds `n` calendar days to a local (y, m, d), normalizing month/year rollover.
-export function addCalendarDays(
-  year: number,
-  month: number,
-  day: number,
-  n: number,
-): { year: number; month: number; day: number } {
+export function addCalendarDays(year: number, month: number, day: number, n: number): CalendarDay {
   const d = new Date(Date.UTC(year, month, day + n))
   return { year: d.getUTCFullYear(), month: d.getUTCMonth(), day: d.getUTCDate() }
 }

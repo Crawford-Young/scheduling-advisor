@@ -36,9 +36,14 @@ export interface CheckInMeasureField {
 
 export type MeasureDrafts = Readonly<Record<string, MeasureDraft>>
 
-export type ChangedMeasureEntries =
-  | { readonly entries: readonly CheckInMeasureEntryInput[] }
-  | { readonly error: string; readonly measureId: string }
+interface MeasureEntriesChanged {
+  readonly entries: readonly CheckInMeasureEntryInput[]
+}
+interface MeasureEntryError {
+  readonly error: string
+  readonly measureId: string
+}
+export type ChangedMeasureEntries = MeasureEntriesChanged | MeasureEntryError
 
 /** A saved canonical value as the fields show it. */
 function draftOf(dimension: MeasureDimension, saved: number, prefs: UnitPrefs): MeasureDraft {

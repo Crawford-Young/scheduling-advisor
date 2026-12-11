@@ -48,8 +48,12 @@ export interface TemplateFailure {
   readonly code: TemplateErrorCode
 }
 
+interface TemplateSaved {
+  readonly data: EventTemplate
+}
+
 /** What `saveEventAsTemplate` answers. */
-export type SaveTemplateResult = { readonly data: EventTemplate } | TemplateFailure
+export type SaveTemplateResult = TemplateSaved | TemplateFailure
 
 /** Counted in code points, as Postgres `char_length` counts them. */
 export const templateNameSchema = z

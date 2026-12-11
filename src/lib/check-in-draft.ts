@@ -43,10 +43,15 @@ export interface SavedCheckIn {
   readonly results: CheckInResults
 }
 
-export type BuildCheckInResult =
-  | { readonly results: CheckInResults }
-  /** `itemId` names the item at fault, when the problem is one item's. */
-  | { readonly error: string; readonly itemId?: string }
+interface CheckInBuilt {
+  readonly results: CheckInResults
+}
+interface CheckInDraftError {
+  readonly error: string
+  /** Names the item at fault, when the problem is one item's. */
+  readonly itemId?: string
+}
+export type BuildCheckInResult = CheckInBuilt | CheckInDraftError
 
 const WHOLE_NUMBER = /^\d+$/
 const DECIMAL_NUMBER = /^\d+(\.\d+)?$/

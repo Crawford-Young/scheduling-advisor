@@ -17,8 +17,17 @@ import { resolveSharingFor } from '@/server/sharing-defaults'
 
 export type EventRow = (typeof events)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
-export type EventResult = { data: EventRow } | { error: unknown }
-export type DeleteEventResult = { data: { success: boolean } } | { error: unknown }
+interface EventSaved {
+  readonly data: EventRow
+}
+interface EventDeleted {
+  readonly data: { readonly success: boolean }
+}
+interface Failure {
+  readonly error: unknown
+}
+export type EventResult = EventSaved | Failure
+export type DeleteEventResult = EventDeleted | Failure
 
 export const NOT_FOUND = 'Not found'
 export const FIXED_EVENT_ERROR = 'This event is fixed'

@@ -427,7 +427,13 @@ export function editedTargetDateError(
   return targetDateError(targetDate, today > stored.startedOn ? today : stored.startedOn)
 }
 
-export type CanonicalValue = { readonly value: number } | { readonly error: string }
+interface CanonicalValueOk {
+  readonly value: number
+}
+interface CanonicalValueError {
+  readonly error: string
+}
+export type CanonicalValue = CanonicalValueOk | CanonicalValueError
 
 /**
  * An entry's stored value: converted from `unit`, which mass and distance

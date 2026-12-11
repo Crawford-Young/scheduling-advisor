@@ -269,7 +269,13 @@ export function lifeWeekOf(date: string, birthYear: number): LifeWeekPosition {
   }
 }
 
-function weekBounds(birthYear: number, index: number): { start: string; end: string } {
+/** A life week's first and last dates. */
+interface LifeWeekDates {
+  readonly start: string
+  readonly end: string
+}
+
+function weekBounds(birthYear: number, index: number): LifeWeekDates {
   const year = birthYear + Math.floor(index / LIFE_WEEKS_PER_ROW)
   const week = index % LIFE_WEEKS_PER_ROW
   const start = shiftDate(januaryFirst(year), week * DAYS_PER_WEEK)
