@@ -546,6 +546,10 @@ export function useSeriesActions({
 }: UseSeriesActionsArgs): UseSeriesActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(initialEditOpen ?? false)
+  // The time the dialog is seeded with, taken when it opens: its fields hold
+  // it from then on, so a save is compared with it, never with a seed built
+  // on a later day (#436).
+  const [seed, setSeed] = useState(() => buildSeriesAnchor(series))
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   // Asked each time either dialog opens; zero until the answer lands (#285).
@@ -570,7 +574,6 @@ export function useSeriesActions({
     // A save that left the time as seeded stores the rule's own start and
     // length: on a DST change day the seed is shown up to an hour off wherever it
     // meets the skipped hour, and reading it back would rewrite the rule.
-    const seed = buildSeriesAnchor(series)
     const timeUntouched =
       shownStartMinutes === localMinutesOfDay(new Date(seed.startAt)) &&
       wallMinutes === localWallClockMinutes(seed.startAt, seed.endAt)
@@ -659,7 +662,7 @@ export function useSeriesActions({
             tracked: series.tracked,
             weeklyTarget: series.weeklyTarget,
             title: series.title,
-            ...buildSeriesAnchor(series),
+            ...seed,
             allDay: false,
             color: series.color ?? undefined,
             visibility: series.visibility,
@@ -687,7 +690,10 @@ export function useSeriesActions({
 
   return {
     isPending,
-    openEdit: () => setEditOpen(true),
+    openEdit: () => {
+      setSeed(buildSeriesAnchor(series))
+      setEditOpen(true)
+    },
     openDelete: () => setDeleteOpen(true),
     dialogs,
   }
