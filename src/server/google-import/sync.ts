@@ -256,9 +256,10 @@ const eventColumns = {
  * sees neither a completed row nor one older than FIRST_SYNC_PAST_DAYS, so
  * without this the plan would take such a slot as free and create the override
  * beside its row; seen, the row holds the slot as a past pending one does, and
- * the override's link is suppressed. A cancellation reads nothing: it never
- * deletes a row the sync may not change. Read per series, in chunks of
- * `INSERT_CHUNK` starts.
+ * the override's link is suppressed. A cancellation reads its slot too (#587):
+ * a held row there is the occurrence, so the pending row at a later candidate,
+ * or beside it, stays, whichever other children the run lists. Read per series,
+ * in chunks of `INSERT_CHUNK` starts.
  */
 async function readSlotRows(
   userId: string,

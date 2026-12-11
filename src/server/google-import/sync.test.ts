@@ -665,7 +665,7 @@ describe('the state read', () => {
         listed([
           override('gym_a', '2026-01-06T14:00:00Z'),
           override('gym_b', '2026-01-07T14:00:00Z'),
-          // A cancellation never deletes a held row, so it reads nothing.
+          // An item with no original start has no slot to read at.
           { id: 'gym_c', etag: '"c"', status: 'cancelled', recurringEventId: 'gym' },
           // A master this calendar does not link as a series has no rows to read.
           { ...override('team_a', '2026-01-06T14:00:00Z'), recurringEventId: 'team' },
@@ -795,6 +795,67 @@ describe('the state read', () => {
       await syncGoogleCalendar(USER, CAL, NOW)
 
       expect(callsMatching(SLOT_READ)).toHaveLength(1)
+    })
+
+    it('reads a cancellation’s slot too, so its plan never turns on the other children listed (#587)', async () => {
+      // Google cancels the 14:00 slot. A rule edit in Cybond moved the series to
+      // 09:00, so the occurrence may stand at either: the row at 14:00 is
+      // completed, and a pending row stands at 09:00 the same day.
+      const cancelled: GoogleEvent = {
+        id: 'gym_c',
+        etag: '"c"',
+        status: 'cancelled',
+        recurringEventId: 'gym',
+        originalStartTime: { dateTime: '2026-01-06T14:00:00Z' },
+      }
+      const completed = [
+        EVENT,
+        SERIES,
+        '2026-01-06 14:00:00+00',
+        '2026-01-06 14:30:00+00',
+        false,
+        'completed',
+        false,
+      ]
+      const ruleRow = [
+        MINE,
+        SERIES,
+        '2026-01-06 09:00:00+00',
+        '2026-01-06 09:30:00+00',
+        false,
+        'pending',
+        false,
+      ]
+      const runs = [[cancelled], [cancelled, override('gym_b', '2026-01-07T14:00:00Z')]]
+      for (const items of runs) {
+        proxy.calls.length = 0
+        read.listGoogleEvents.mockResolvedValueOnce(listed(items))
+        play({ links: [GYM_LINK], series: [UTC_SERIES], occurrences: [ruleRow] })
+        // The slot read answers the completed row only when it asks for 14:00.
+        const respond = proxy.respond
+        proxy.respond = (call) =>
+          SLOT_READ.test(call.sql)
+            ? call.params.includes('2026-01-06T14:00:00.000Z')
+              ? [completed]
+              : []
+            : respond(call)
+
+        await syncGoogleCalendar(USER, CAL, NOW)
+
+        const [slots] = callsMatching(SLOT_READ)
+        expect(slots!.params.slice(2, 4)).toEqual([
+          '2026-01-06T14:00:00.000Z',
+          '2026-01-06T09:00:00.000Z',
+        ])
+        // The completed row is the occurrence: the pending one beside it stays,
+        // whether or not the run lists another child.
+        const plan = vi.mocked(planSync).mock.results.at(-1)!.value as SyncPlan
+        expect(plan.eventDeletes, `${items.length} listed`).toEqual([])
+        expect(plan.links.find((link) => link.googleEventId === 'gym_c')).toMatchObject({
+          kind: 'cancelled',
+          state: 'active',
+        })
+      }
     })
   })
 
