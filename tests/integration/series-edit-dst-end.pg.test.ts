@@ -5,9 +5,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // spring-forward's skipped hour is resolved by generation's rule
 // (`slotEnd`): a repeated wall clock at its FIRST occurrence, a skipped one at
 // the gap's end, even when the gap ends the day (#579: an end has no day to
-// keep, unlike a start, which moves back by the gap's length). Postgres's own
-// `AT TIME ZONE` takes the second occurrence and pushes a skipped time an hour
-// later, so before #435 the two paths placed the same end
+// keep, unlike a start, which moves back by the gap's length), and the end of a
+// start a gap moved forward is measured from where that start landed (#584).
+// Postgres's own `AT TIME ZONE` takes the second occurrence and pushes a
+// skipped time an hour later, so before #435 the two paths placed the same end
 // at different instants. Each case creates a daily series a few days before a
 // DST night, edits its first occurrence "All in series", then compares every
 // row's end with the slot generation builds from the edited rule. Start times
@@ -161,6 +162,51 @@ describe('an "All in series" end in a DST change lands where generation puts it 
         lengthMin: 90,
         nightStart: '2026-03-08T06:00:00Z',
         nightEnd: '2026-03-08T07:00:00Z',
+      },
+    ],
+    [
+      // 01:30 moved to the skipped 02:30 starts at the gap's end, 03:00 EDT, and its
+      // 60 minutes are measured from there: 04:00 EDT, not 02:30 + 60 min's 03:30 (#584).
+      'a move that starts in the spring-forward gap, New York 2026-03-08',
+      {
+        now: NEW_YORK_SPRING,
+        zone: NEW_YORK,
+        startMinutes: 90,
+        durationMin: 30,
+        moveMin: 60,
+        lengthMin: 60,
+        nightStart: '2026-03-08T07:00:00Z',
+        nightEnd: '2026-03-08T08:00:00Z',
+      },
+    ],
+    [
+      // The 02:00 rule's row stands at 03:00 EDT: + 75 min ends 04:15 EDT, after + 60
+      // min's 04:00, not at 02:00 + 75 min's 03:15 (#584).
+      'a resize of a start in the spring-forward gap, New York 2026-03-08',
+      {
+        now: NEW_YORK_SPRING,
+        zone: NEW_YORK,
+        startMinutes: 120,
+        durationMin: 60,
+        moveMin: 0,
+        lengthMin: 75,
+        nightStart: '2026-03-08T07:00:00Z',
+        nightEnd: '2026-03-08T08:15:00Z',
+      },
+    ],
+    [
+      // The 02:50 rule's row stands at 03:00 EDT: + 15 min ends 03:15 EDT, after + 10
+      // min's 03:10, not at the real-length fallback's 03:05 (#584).
+      'a short resize of a start in the spring-forward gap, New York 2026-03-08',
+      {
+        now: NEW_YORK_SPRING,
+        zone: NEW_YORK,
+        startMinutes: 170,
+        durationMin: 10,
+        moveMin: 0,
+        lengthMin: 15,
+        nightStart: '2026-03-08T07:00:00Z',
+        nightEnd: '2026-03-08T07:15:00Z',
       },
     ],
     [

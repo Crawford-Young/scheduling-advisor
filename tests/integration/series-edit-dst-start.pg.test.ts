@@ -184,7 +184,7 @@ describe('an "All in series" start in a DST change lands where generation puts i
   it.each<[string, DstCase]>([
     [
       // 01:30 EST + 1 h is the skipped 02:30: the gap's end, 03:00 EDT (Postgres: 03:30).
-      // Its wall-clock end, 03:00, is not after it: the 30 minutes are real time.
+      // Its 30 minutes are measured from there (#584): 03:30 EDT.
       'a move into the spring-forward gap, New York 2026-03-08',
       {
         now: '2026-03-05T17:00:00Z',
@@ -306,7 +306,8 @@ describe('a row at a skipped rule time is resized from the rule’s own time (#5
   it.each<[string, DstCase]>([
     [
       // The 02:30 rule's row stands at the gap's end, 03:00 EDT. Resized to 60 minutes
-      // the rule generates 03:00–03:30 EDT (02:30 + 1 h); the row's own 03:00 + 1 h is 04:00.
+      // the rule generates 03:00–04:00 EDT: an end is measured from where a start the
+      // gap moved forward landed (#584), as the row's own 03:00 + 1 h is.
       'a 02:30 rule resized to an hour, New York 2026-03-08',
       {
         now: '2026-03-05T17:00:00Z',
@@ -314,7 +315,7 @@ describe('a row at a skipped rule time is resized from the rule’s own time (#5
         durationMin: 30,
         anchor: '2026-03-08T07:00:00Z',
         nightStart: '2026-03-08T07:00:00Z',
-        nightEnd: '2026-03-08T07:30:00Z',
+        nightEnd: '2026-03-08T08:00:00Z',
         moveMin: 0,
         resizeMin: 30,
       },

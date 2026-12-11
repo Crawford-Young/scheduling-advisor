@@ -187,7 +187,7 @@ const TARGETS = {
 }
 
 /** `column`'s own wall clock in `zone`. */
-function ownWall(column: string, zone: string): unknown {
+function ownWall(column: unknown, zone: string): unknown {
   return expect.objectContaining({ op: 'sql', values: [column, zone] })
 }
 
@@ -219,9 +219,19 @@ function generationAt(base: unknown, zone: string, secs: number): unknown {
   return resolvedAt(expect.objectContaining({ op: 'sql', values: [base, secs] }), zone)
 }
 
-/** The wall clock `base` plus `secs`, resolved in `zone` as generation resolves an end (#579). */
-function generationEndAt(base: unknown, zone: string, secs: number): unknown {
-  return resolvedAt(expect.objectContaining({ op: 'sql', values: [base, secs] }), zone, false)
+/**
+ * An end `secs` after `start` on the wall clock in `zone`: measured from
+ * `asked`, the start's wall clock as asked, or from `start`'s own when a gap
+ * moved it later (#584, generation's `slotEnd`), and resolved as generation
+ * resolves an end (#579).
+ */
+function generationEndAt(asked: unknown, start: unknown, zone: string, secs: number): unknown {
+  const from = expect.objectContaining({
+    op: 'sql',
+    text: 'GREATEST(?, ?)',
+    values: [asked, ownWall(start, zone)],
+  })
+  return resolvedAt(expect.objectContaining({ op: 'sql', values: [from, secs] }), zone, false)
 }
 
 /** The wall clock a moved row moves from: its own on the edited row, else the rule's (#561). */
@@ -247,29 +257,30 @@ function seriesMoved(column: string, zone: string, shift: number): unknown {
 }
 
 /**
- * A row's end (#393): the wall-clock end when it is after `start`, else
- * `start` plus the length as real time. A new start in a skipped hour
- * resolves to the gap's end, at or past a wall-clock end in the gap, and an
- * end read at the first of a repeated hour can stand before a start stored at
- * the second.
+ * A resized row's end (#393): the wall-clock end when it is after `start`,
+ * else `start` plus the length as real time. An end read at the first of a
+ * repeated hour can stand before a start stored at the second.
  */
 function endAfter(start: unknown, end: unknown, length: number): unknown {
   return expect.objectContaining({ op: 'sql', values: [end, start, end, start, length] })
 }
 
-/** A moved row's end: its wall clock plus the shift and the new length. */
+/**
+ * A moved row's end: the new length after its new start on the wall clock,
+ * measured from its wall clock plus the shift, or from the new start's own when
+ * a gap moved it later (#584). Always after the new start, so no fallback.
+ */
 function movedEnd(
   zone: string,
   shift: number,
   length: number,
   ruleMinutes = STORED_START_MINUTES,
 ): unknown {
-  const from = movedFrom(zone, ruleMinutes)
-  return endAfter(
-    generationAt(from, zone, shift),
-    generationEndAt(from, zone, shift + length),
-    length,
-  )
+  const asked = expect.objectContaining({
+    op: 'sql',
+    values: [movedFrom(zone, ruleMinutes), shift],
+  })
+  return generationEndAt(asked, movedStart(zone, shift, ruleMinutes), zone, length)
 }
 
 /**
@@ -279,7 +290,7 @@ function movedEnd(
 function resizedEnd(zone: string, length: number, ruleMinutes = STORED_START_MINUTES): unknown {
   return endAfter(
     'events.startAt',
-    generationEndAt(movedFrom(zone, ruleMinutes), zone, length),
+    generationEndAt(movedFrom(zone, ruleMinutes), 'events.startAt', zone, length),
     length,
   )
 }
@@ -510,19 +521,17 @@ describe('updateSeriesOccurrences — time', () => {
       expect(rule).toMatchObject({ startMinutes: 120, durationMin: 60 })
     })
 
-    it('a move into the skipped hour never ends a row at or before its new start', async () => {
+    it('a move into the skipped hour ends a row from where its new start lands (#584)', async () => {
       // Stored 01:30–02:00 → moved to 03:30–04:00 EDT reads as +1 h on rows off
       // the change night; on it, 01:30 + 1 h is the skipped 02:30, which
-      // generation resolves to the gap's end, 03:00 EDT, the 03:00 wall-clock
-      // end itself. The end must fall back to the new start plus the length as
-      // real time.
+      // generation resolves to the gap's end, 03:00 EDT. Its end is measured
+      // from there, 03:30 EDT, as generation's `slotEnd` measures it, so it is
+      // after the new start with no real-time fallback.
       const { set } = await edit(
         ['2026-03-07T06:30:00.000Z', '2026-03-07T07:00:00.000Z'],
         ['2026-03-07T07:30:00.000Z', '2026-03-07T08:00:00.000Z'],
       )
-      const end = set.endAt as { text: string; values: unknown[] }
-      expect(end.text).toBe('CASE WHEN ? > ? THEN ? ELSE ? + make_interval(secs => ?) END')
-      expect(end).toEqual(movedEnd(ZONE, HOUR_S, HOUR_S / 2, RULE_MINUTES))
+      expect(set.endAt).toEqual(movedEnd(ZONE, HOUR_S, HOUR_S / 2, RULE_MINUTES))
     })
 
     it('keeps the real length when the repeated hour makes the wall clock run backwards', async () => {
