@@ -14,7 +14,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // the slot generation builds from the moved rule. A row that stands where
 // generation put a skipped rule time (a 02:30 rule's 03:00 EDT) moves from
 // the rule's own time, as the moved rule generates it (#561), and an "All in
-// series" resize with no move ends that row from the rule's time too (#563). Only
+// series" resize with no move ends that row from the rule's time too (#563). A slot
+// typed in a gap (02:30 on New York's change day) is stored as typed, the rule at the
+// typed slot and every row where generation puts it (#616). Only
 // `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
@@ -369,5 +371,92 @@ describe('a row at a skipped rule time is resized from the rule’s own time (#5
     ])
     const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
     expect(series).toMatchObject({ startMinutes: 150, durationMin: 60 })
+  })
+})
+
+describe('an "All in series" slot typed in a spring-forward gap is stored as typed (#616)', () => {
+  /** A daily 09:00 hour in New York, created before the change day (2026-03-08). */
+  async function createNineAm(title: string): Promise<string> {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-03-05T17:00:00Z') })
+    const created = await createSeriesFor(OWNER, {
+      title,
+      freq: 'daily',
+      startMinutes: 540,
+      durationMin: 60,
+      timeZone: NEW_YORK,
+      anchorStartAt: '2026-03-05T14:00:00Z',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    return created.data.id
+  }
+
+  /** The pending rows by their New York day, as ISO start and end. */
+  async function slotsByDay(seriesId: string): Promise<Map<string, [string, string]>> {
+    const rows = await pendingOf(seriesId)
+    return new Map(
+      rows.map((row) => [
+        row.startAt.toLocaleDateString('en-CA', { timeZone: NEW_YORK }),
+        [row.startAt.toISOString(), row.endAt.toISOString()],
+      ]),
+    )
+  }
+
+  async function editChangeDay(
+    seriesId: string,
+    edit: {
+      startAt: string
+      endAt: string
+      wallClockSlot: { startMinutes: number; durationMin: number }
+    },
+  ): Promise<void> {
+    const changeDay = (await pendingOf(seriesId)).find(
+      (row) => row.startAt.toISOString() === '2026-03-08T13:00:00.000Z',
+    )
+    expect(changeDay).toBeDefined()
+    const moved = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: changeDay!.id,
+      allDay: false,
+      ...edit,
+    })
+    expect(moved).toHaveProperty('data')
+  }
+
+  it('stores the rule at 02:30 for 30 minutes and puts every row where generation does', async () => {
+    const id = await createNineAm('the gap slot typed')
+    // The dialog sends the typed slot with the instants generation puts it at:
+    // 02:30 stands at the gap's end, 03:00 EDT (07:00Z), and ends 30 minutes on.
+    await editChangeDay(id, {
+      startAt: '2026-03-08T07:00:00.000Z',
+      endAt: '2026-03-08T07:30:00.000Z',
+      wallClockSlot: { startMinutes: 150, durationMin: 30 },
+    })
+
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    expect(series).toMatchObject({ startMinutes: 150, durationMin: 30 })
+    const days = await slotsByDay(id)
+    expect(days.get('2026-03-07')).toEqual(['2026-03-07T07:30:00.000Z', '2026-03-07T08:00:00.000Z'])
+    expect(days.get('2026-03-08')).toEqual(['2026-03-08T07:00:00.000Z', '2026-03-08T07:30:00.000Z'])
+    expect(days.get('2026-03-09')).toEqual(['2026-03-09T06:30:00.000Z', '2026-03-09T07:00:00.000Z'])
+    const generated = await generatedSlots(id)
+    for (const [start, end] of days.values())
+      expect({ start, end }).toEqual({ start, end: generated.get(start) })
+  })
+
+  it('moves by the instants when the browser typed the slot in another zone', async () => {
+    const id = await createNineAm('the gap slot from another zone')
+    // 14:00Z is not where New York generates 02:30 on the 8th (07:00Z), so the
+    // typed slot is ignored and the edit is an hour later, 10:00 for 60 minutes.
+    await editChangeDay(id, {
+      startAt: '2026-03-08T14:00:00.000Z',
+      endAt: '2026-03-08T15:00:00.000Z',
+      wallClockSlot: { startMinutes: 150, durationMin: 30 },
+    })
+
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    expect(series).toMatchObject({ startMinutes: 600, durationMin: 60 })
+    const days = await slotsByDay(id)
+    expect(days.get('2026-03-07')).toEqual(['2026-03-07T15:00:00.000Z', '2026-03-07T16:00:00.000Z'])
+    expect(days.get('2026-03-08')).toEqual(['2026-03-08T14:00:00.000Z', '2026-03-08T15:00:00.000Z'])
+    expect(days.get('2026-03-09')).toEqual(['2026-03-09T14:00:00.000Z', '2026-03-09T15:00:00.000Z'])
   })
 })
