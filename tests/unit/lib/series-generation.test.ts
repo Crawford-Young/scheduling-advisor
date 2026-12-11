@@ -1151,7 +1151,7 @@ function withSyntheticZone<T>(zone: string, offsetAt: (utcMs: number) => number,
       },
     }
   } as unknown as typeof Real
-  vi.stubGlobal('Intl', { ...Intl, DateTimeFormat: Fake })
+  vi.stubGlobal('Intl', Object.assign(Object.create(Intl) as typeof Intl, { DateTimeFormat: Fake }))
   try {
     return fn()
   } finally {
@@ -1282,7 +1282,10 @@ describe('zonedWallClock formatter reuse', () => {
       construct(...args)
       return new Real(...args)
     } as unknown as typeof Real
-    vi.stubGlobal('Intl', { ...Intl, DateTimeFormat: Spy })
+    vi.stubGlobal(
+      'Intl',
+      Object.assign(Object.create(Intl) as typeof Intl, { DateTimeFormat: Spy }),
+    )
     try {
       const instant = new Date('2026-06-01T12:00:00Z')
       const zone = 'Asia/Kolkata' // untouched by any other test, so its first call is cold
