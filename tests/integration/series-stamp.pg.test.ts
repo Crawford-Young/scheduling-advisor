@@ -12,7 +12,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { and, asc, eq, gt } from 'drizzle-orm'
+import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
 import { updateSeriesFor } from '@/server/core/series'
@@ -33,6 +33,8 @@ const STEP_MS = 1
 const REMINDER_LEAD_MIN = 10
 /** A series edit's carry of `fixed` or the reminder to the occurrences. */
 const OCCURRENCES_UPDATE = 'update "events"'
+/** UTC+14 all year: a naive `now()` here lands fourteen hours ahead of UTC. */
+const FAR_EAST_ZONE = 'Pacific/Kiritimati'
 
 type StoredSeries = (typeof eventSeries)['$inferSelect']
 
@@ -127,6 +129,32 @@ describe('two writes on a frozen clock', () => {
     // Postgres's clock and the frozen one are the same machine's, a moment apart.
     const stamped = (await seriesOf(id)).updatedAt.getTime()
     expect(Math.abs(stamped - Date.now())).toBeLessThan(MS_PER_HOUR / 2)
+  })
+})
+
+describe('an insert under a session time zone other than UTC (#545)', () => {
+  it('stamps created_at and updated_at with the database’s clock in UTC, as the columns hold them', async () => {
+    // SET LOCAL lasts for the batch's one transaction, so the insert runs in the zone.
+    const [, session, [series]] = await db.batch([
+      db.execute(sql.raw(`set local time zone '${FAR_EAST_ZONE}'`)),
+      db.execute<{ zone: string }>(sql`select current_setting('TimeZone') as zone`),
+      db
+        .insert(eventSeries)
+        .values({
+          userId: OWNER,
+          title: 'Morning run',
+          freq: 'daily',
+          startMinutes: START_HOUR * MINUTES_PER_HOUR,
+          durationMin: DURATION_MIN,
+          timeZone: 'UTC',
+        })
+        .returning({ createdAt: eventSeries.createdAt, updatedAt: eventSeries.updatedAt }),
+    ])
+
+    expect(session.rows).toEqual([{ zone: FAR_EAST_ZONE }])
+    // Postgres's clock and the frozen one are the same machine's, a moment apart.
+    expect(Math.abs(series!.createdAt.getTime() - Date.now())).toBeLessThan(MS_PER_HOUR / 2)
+    expect(series!.updatedAt).toEqual(series!.createdAt)
   })
 })
 

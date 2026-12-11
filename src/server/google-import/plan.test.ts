@@ -239,6 +239,9 @@ describe('planSync: first sync', () => {
     expect(series).toMatchObject({ title: 'Gym', freq: 'weekly', weekdays: [1, 3, 5] })
     expect(series).toMatchObject({ visibility: 'private', fixed: false, tracked: false })
     expect(series).toMatchObject({ importOffsetMin: 0 })
+    // The columns' UTC default stamps the insert, never the run's clock (#545).
+    expect(series).not.toHaveProperty('createdAt')
+    expect(series).not.toHaveProperty('updatedAt')
     expect(linkOf(plan, 'gym0001')).toMatchObject({
       kind: 'series',
       seriesId: series!.id,

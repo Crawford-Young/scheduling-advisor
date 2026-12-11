@@ -317,8 +317,14 @@ export const eventSeries = pgTable('event_series', {
   // Minutes an "All in series" move shifted an imported series since its last
   // Google sync (#474); Google's skipped slots are shifted by it. A sync resets it to 0.
   importOffsetMin: integer('import_offset_min').notNull().default(0),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  // Naive columns holding UTC: the insert default says so (#545), as
+  // SERIES_STAMP does for every update (#473), whatever the session TimeZone.
+  createdAt: timestamp('created_at')
+    .notNull()
+    .default(sql`(now() at time zone 'utc')`),
+  updatedAt: timestamp('updated_at')
+    .notNull()
+    .default(sql`(now() at time zone 'utc')`),
 })
 
 export const events = pgTable('events', {

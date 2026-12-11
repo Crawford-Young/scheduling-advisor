@@ -47,6 +47,8 @@ const LEASE_HELD_MS = 60_000
 const REFUSED = 'link write refused by the test trigger'
 /** One millisecond: the least step SERIES_STAMP moves a stamp past the one the row held (#473). */
 const STAMP_STEP_MS = 1
+/** Postgres's clock and the test's are the same machine's, a moment apart. */
+const STAMP_TOLERANCE_MS = 30 * 60 * 1000
 /** `google_event_links_kind_shape` as migration 0043 creates it, word for word. */
 const KIND_SHAPE_0043 = [
   'ALTER TABLE google_event_links ADD CONSTRAINT "google_event_links_kind_shape" CHECK (CASE "google_event_links"."kind"',
@@ -315,6 +317,20 @@ describe('incremental sync', () => {
     expect(starts).not.toContain('2027-01-15T12:00:00.000Z')
     expect(starts.filter((s) => s === '2027-01-08T12:00:00.000Z')).toHaveLength(1)
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, firstSyncedAt: NOW })
+  })
+
+  // #545: a new series takes the columns' UTC default, as every other series
+  // insert does, never the run's clock (NOW stands weeks from the real one).
+  it('stamps a new series with the database’s clock, not the run’s', async () => {
+    await firstSync()
+    const master = await linkOf('gym0001')
+
+    const [series] = await db
+      .select({ createdAt: eventSeries.createdAt, updatedAt: eventSeries.updatedAt })
+      .from(eventSeries)
+      .where(eq(eventSeries.id, master!.seriesId!))
+    expect(Math.abs(series!.createdAt.getTime() - Date.now())).toBeLessThan(STAMP_TOLERANCE_MS)
+    expect(series!.updatedAt).toEqual(series!.createdAt)
   })
 
   // #473: the sweep's guard compares `updated_at` to the millisecond, so a

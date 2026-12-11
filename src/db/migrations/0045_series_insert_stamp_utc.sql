@@ -1,0 +1,2 @@
+ALTER TABLE "event_series" ALTER COLUMN "created_at" SET DEFAULT (now() at time zone 'utc');--> statement-breakpoint
+ALTER TABLE "event_series" ALTER COLUMN "updated_at" SET DEFAULT (now() at time zone 'utc');
