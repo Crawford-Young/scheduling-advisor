@@ -55,7 +55,7 @@ interface SettingsFormProps extends CalendarInitial {
   readonly initialBirthYear: number | null
   readonly initialMassUnit: MassUnit
   readonly initialDistanceUnit: DistanceUnit
-  /** The stored `users.timezone` as `settingsTimeZone` reads it: canonical, empty while unset (#362). */
+  /** The stored `users.timezone` as `settingsTimeZone` reads it: canonical, empty while unset (#362); a raw offset as Intl spells it (`-05:00`) when a hand-written row holds one. */
   readonly initialTimeZone: string
   /** The zones the Time zone select offers; holds a set `initialTimeZone`. */
   readonly timeZoneOptions: readonly string[]
@@ -220,7 +220,9 @@ export function SettingsForm({
           failed.timeZone = TIME_ZONE_ERROR
         }
       }
-      setBaseline(saved)
+      // A zone the page re-rendered with mid-save stays the baseline's unless
+      // this save wrote one.
+      setBaseline((prev) => (timeZoneDirty ? saved : { ...saved, timeZone: prev.timeZone }))
       setErrors(failed)
       if (Object.keys(failed).length === 0) toast.success('Settings saved.')
       // Re-render the server props: the sidebar and other pages pick up the

@@ -1069,6 +1069,30 @@ describe('time zone', () => {
     })
   })
 
+  it('keeps a zone taken up mid-save when the save was of another field', async () => {
+    const user = userEvent.setup()
+    let resolveProfile: () => void = () => {}
+    vi.mocked(profileActions.updateProfile).mockReturnValueOnce(
+      new Promise<undefined>((resolve) => {
+        resolveProfile = () => resolve(undefined)
+      }),
+    )
+    const { rerender } = renderForm({ initialTimeZone: '' })
+    await user.type(screen.getByLabelText('Name'), '!')
+    await save(user)
+    rerender(
+      <main>
+        <SettingsForm {...DEFAULTS} initialTimeZone="Europe/Paris" />
+      </main>,
+    )
+    await act(async () => {
+      resolveProfile()
+    })
+    expect(bar()).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('Europe/Paris')
+    expect(timeZoneActions.setTimeZone).not.toHaveBeenCalled()
+  })
+
   it('Discard puts the stored zone back', async () => {
     const user = userEvent.setup()
     renderForm()

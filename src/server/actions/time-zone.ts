@@ -52,7 +52,8 @@ async function signedInZone(
  * Stores the browser's zone while the stored one is still the default UTC. The
  * UPDATE's WHERE carries `timezone = 'UTC'`, so it never overwrites a zone the
  * person chose, even one saved between the page's read and this call. A write
- * revalidates /settings, which re-renders it when it is the page open (#369).
+ * revalidates /settings, and Next re-renders whichever page is open once (for a
+ * new user usually /calendar, once per user), so /settings picks the zone up (#369).
  */
 export async function captureTimeZone(input: unknown): Promise<CaptureTimeZoneResult> {
   const caller = await signedInZone(input)
@@ -64,7 +65,8 @@ export async function captureTimeZone(input: unknown): Promise<CaptureTimeZoneRe
     .where(and(eq(users.id, caller.userId), eq(users.timezone, DEFAULT_USER_TIME_ZONE)))
     .returning({ timezone: users.timezone })
   const written = rows.length > 0
-  // /settings may be the page that is open: it read the zone before this ran.
+  // Revalidating inside an action re-renders the open page, not only /settings;
+  // /settings may be it, and it read the zone before this ran.
   if (written) revalidatePath('/settings')
   return { data: { written } }
 }

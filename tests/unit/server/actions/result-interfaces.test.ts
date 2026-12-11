@@ -11,7 +11,7 @@ import { SRC, parse, sourceFiles } from '../../support/source-scan'
 const ACTIONS_DIR = path.join(SRC, 'server', 'actions')
 
 /**
- * Actions that still declare one, to be converted (a debt issue names them).
+ * Actions that still declare one, to be converted (#644 tracks them).
  * The list only shrinks: a file here that no longer has one fails the test.
  */
 const NOT_YET_CONVERTED: ReadonlySet<string> = new Set([
