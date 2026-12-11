@@ -29,10 +29,11 @@ vi.mock('drizzle-orm', () => ({
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn(),
-  updateEvent: vi.fn(),
-  deleteEvent: vi.fn(),
+vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
+vi.mock('@/server/chat-event-writes', () => ({
+  CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
+  updateChatEvent: vi.fn(),
+  deleteChatEvent: vi.fn(),
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 

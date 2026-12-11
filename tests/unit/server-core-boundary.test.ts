@@ -1486,6 +1486,32 @@ describe('the fixed rule in src/server/mcp', () => {
   })
 })
 
+// Cy's event writes (#257, docs/agents/chat.md): the chat tools reach the core
+// through one plain module, held to the MCP fixed rule. Cy never fixes,
+// unfixes or moves a fixed event, so its writes carry `{ unlessFixed: true }`.
+describe('the fixed rule in the chat event writes', () => {
+  const CHAT_EVENT_WRITES = path.join(SRC, 'server', 'chat-event-writes.ts')
+
+  it('calls only the two single-event writes, both guarded', () => {
+    expect(coreCalls(CHAT_EVENT_WRITES, read(CHAT_EVENT_WRITES)).sort()).toEqual([
+      'deleteEventFor',
+      'updateEventFor',
+    ])
+    expect(unguardedWriteViolations(CHAT_EVENT_WRITES, read(CHAT_EVENT_WRITES))).toEqual([])
+  })
+
+  it('hands the core no fixed or allowFixed key', () => {
+    expect(fixedKeyViolations(CHAT_EVENT_WRITES, read(CHAT_EVENT_WRITES))).toEqual([])
+  })
+
+  it('is plain: no directive, no session read', () => {
+    const source = read(CHAT_EVENT_WRITES)
+    expect(hasDirective(source, 'use server')).toBe(false)
+    expect(hasDirective(source, 'use client')).toBe(false)
+    expect(importsOf(CHAT_EVENT_WRITES).filter((s) => SESSION_OR_GOOGLE.test(s))).toEqual([])
+  })
+})
+
 // The check-in rules (docs/agents/mcp-core.md): an MCP tool has no person at
 // the screen, so its check-in save must pass `{ unattended: true }`, which
 // holds the save to the check-in window and keeps a `didnt` off a fixed event
