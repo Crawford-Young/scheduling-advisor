@@ -23,6 +23,7 @@ import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
 import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
@@ -235,7 +236,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       } catch {
         // Unreadable fields: log the name alone.
       }
-      logger.error({ errorName: errorName(err), ...fields }, message)
+      logger.error({ errorName: errorName(unwrapQueryError(err)), ...fields }, message)
     } catch {
       // Nothing left to report to.
     }

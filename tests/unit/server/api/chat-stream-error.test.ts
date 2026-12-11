@@ -144,6 +144,7 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
 
 import { APICallError, RetryError, StreamProviderError, streamText } from 'ai'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { auth } from '@/auth'
 import { deductTokens } from '@/server/queries/tokens'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
@@ -330,6 +331,15 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         const logs = errorLogs('chat stream error')
         expect(logs.length).toBeGreaterThan(0)
         expect(logs).toEqual(logs.map(() => ({ errorName: 'Error' })))
+      })
+
+      it('a drizzle-wrapped driver error logs the driver error name (#665)', async () => {
+        failWith(new DrizzleQueryError('select 1', [], new RangeError('driver failure')))
+        await runTurn()
+        const logs = errorLogs('chat stream error')
+        // The SDK reports the error more than once, the later reports as a
+        // plain wrapper: the route's report of the thrown error names the driver's.
+        expect(logs).toContainEqual({ errorName: 'RangeError' })
       })
 
       it('fields of the wrong type are left out', async () => {

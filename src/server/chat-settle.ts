@@ -7,6 +7,7 @@ import { after } from 'next/server'
 import type { LanguageModelUsage } from 'ai'
 import type { ModelTierConfig } from '@/lib/chat/model-tiers'
 import { computeWeightedTokens } from '@/lib/chat/token-weights'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 
@@ -50,7 +51,7 @@ export function safeLogError(
   ids: Readonly<Record<string, string>> = {},
 ): void {
   try {
-    logger.error({ errorName: errorName(err), ...ids }, message)
+    logger.error({ errorName: errorName(unwrapQueryError(err)), ...ids }, message)
   } catch {
     // Nothing left to report to.
   }

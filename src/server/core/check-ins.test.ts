@@ -76,6 +76,7 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { notExists } from 'drizzle-orm'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { calendarPrefs, checkIns, events, goals } from '@/db/schema'
 import { logger } from '@/lib/logger'
@@ -242,6 +243,19 @@ describe('saveDayCheckInFor', () => {
       'saveDayCheckIn failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('private note')
+  })
+
+  it('logs the driver error name of a drizzle-wrapped failure (#665)', async () => {
+    mockReturning.mockRejectedValue(
+      new DrizzleQueryError('select 1', [], new RangeError('driver failure')),
+    )
+
+    await saveDayCheckInFor(USER_B, INPUT)
+
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'RangeError' },
+      'saveDayCheckIn failed',
+    )
   })
 
   it('logs a thrown value that is no Error as unknown', async () => {
