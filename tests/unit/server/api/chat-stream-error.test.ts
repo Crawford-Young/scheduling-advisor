@@ -520,6 +520,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           'not_found_error',
           'billing_error',
           'invalid_request_error',
+          'timeout_error',
         ])('logs the known error type %s', async (type) => {
           failWith(streamProviderError(type))
           await runTurn()
