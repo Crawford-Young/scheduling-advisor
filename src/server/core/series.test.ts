@@ -977,71 +977,86 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
   })
 })
 
-describe('updateSeriesFor when the occurrences’ write fails', () => {
+// A save that changes `fixed` or the reminder and no rule (#387): the series
+// row and the carry to its upcoming occurrences go in ONE batch (one
+// transaction), so a failure anywhere leaves both as they were: nothing is
+// put back, because nothing was written.
+describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
+  beforeEach(() => {
+    // `clearAllMocks` keeps queued once-values; an earlier case may leave one behind.
+    mockSelectLimit.mockReset()
+    mockUpdateReturning.mockReset()
+  })
+
   const failure = (text: string): Error =>
     Object.assign(new Error(`Failed query: update ... params: ${text}`), {
       name: 'DrizzleQueryError',
       params: [text],
     })
 
-  it('logs only the class name of the failure and of a failed revert', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  function fixedSave(): Promise<unknown> {
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
-    mockUpdateWhere
-      .mockReturnValueOnce({ returning: mockUpdateReturning })
-      .mockRejectedValueOnce(failure('a secret value'))
-      .mockRejectedValueOnce('another secret value')
+    return updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+  }
 
-    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+  it('sends the series row and the carry as ONE batch, the row first, both stamped', async () => {
+    const result = await fixedSave()
 
-    expect(result).toEqual({ error: expect.any(String) })
-    expect(logger.error).toHaveBeenCalledTimes(2)
-    expect(logger.error).toHaveBeenNthCalledWith(
-      1,
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
-      'Series occurrences update failed',
-    )
-    expect(logger.error).toHaveBeenNthCalledWith(
-      2,
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
-      'Series revert failed',
-    )
-    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
-    expect(consoleError).not.toHaveBeenCalled()
-    consoleError.mockRestore()
-  })
-
-  it('stamps updated_at on the revert, as every series write does (#441)', async () => {
-    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
-    mockUpdateWhere
-      .mockReturnValueOnce({ returning: mockUpdateReturning })
-      .mockRejectedValueOnce(failure('db down'))
-
-    await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
-
-    // Series row, occurrences, then the revert of the series row.
-    expect(mockUpdateSet).toHaveBeenCalledTimes(3)
-    expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false, updatedAt: SERIES_STAMP })
-  })
-
-  // #456, #473: both writes take the database's monotonic stamp, so the revert
-  // lands a step past the write it undoes whatever the app's clock reads.
-  // tests/integration/series-stamp.pg.test.ts holds it on Postgres.
-  it('stamps the series write and its revert with the monotonic stamp (#456, #473)', async () => {
-    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
-    mockUpdateWhere
-      .mockReturnValueOnce({ returning: mockUpdateReturning })
-      .mockRejectedValueOnce(failure('db down'))
-
-    await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
-
+    expect(result).toEqual({ data: seriesRow({ fixed: true }) })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
       expect.objectContaining({ fixed: true, updatedAt: SERIES_STAMP }),
     )
-    expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false, updatedAt: SERIES_STAMP })
+    expect(mockUpdateSet.mock.calls[1]![0]).toEqual({ fixed: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, FUTURE_PENDING_OF_B)
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
+  })
+
+  it('answers a retry error when the batch fails, puts nothing back, logs only the class name', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mockBatch.mockRejectedValueOnce(failure('a secret value'))
+
+    const result = await fixedSave()
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    // The batch's own two statements only: no third, reverting UPDATE.
+    expect(mockUpdateSet).toHaveBeenCalledTimes(2)
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series occurrences update failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+    expect(consoleError).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it('logs a thrown non-error by an unknown name', async () => {
+    mockBatch.mockRejectedValueOnce('a secret value')
+
+    await fixedSave()
+
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
+      'Series occurrences update failed',
+    )
+  })
+
+  it('answers Not found when the batch’s series write matched no row', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: null })])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, remindMinutesBefore: 30 })
+
+    expect(result).toEqual({ error: 'Not found' })
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 
@@ -1465,17 +1480,15 @@ describe('a series write never runs without its whole condition (#291)', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('updateSeriesFor: a fixed change updates no occurrence and asks for a retry', async () => {
+  it('updateSeriesFor: a fixed change sends nothing at all and asks for a retry (#387)', async () => {
     loseUpcomingCondition()
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
 
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    // Only the series row's own write and its revert reached a WHERE.
-    expect(mockUpdateWhere).toHaveBeenCalledTimes(2)
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    // The series row and its carry are one batch: neither is built, so neither is sent.
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })

@@ -275,32 +275,44 @@ describe('a sweep that changes nothing', () => {
     expect(after.updatedAt).toEqual(read.updatedAt)
   })
 
-  // #456: a series edit whose carry to the occurrences fails puts the series
-  // fields back; a sweep that read the row between the two writes is turned away.
-  it('turns away a claim that read the row before a failed edit was put back', async () => {
+  // #387 (was #456's revert): a reminder or `fixed` save writes the series row
+  // and its carry to the occurrences in one batch, so no sweep ever reads the
+  // row with one written and not the other. A save that lands turns away a
+  // claim that read the row before it, whose rows would carry the old value.
+  it('turns away a claim that read the row before a reminder save landed', async () => {
+    const id = await seedUnsweptSeries()
+    await generateEvents(OWNER)
+    const read = await seriesOf(id)
+
+    const result = await updateSeriesFor(OWNER, { id, remindMinutesBefore: REMINDER_LEAD_MIN })
+
+    expect(result).toHaveProperty('data')
+    const saved = await seriesOf(id)
+    const claim = await writeGuardedGeneration(read, {
+      rows: [],
+      generatedThrough: new Date(read.generatedThrough!.getTime() + MS_PER_HOUR),
+    })
+    expect(claim).toEqual({ claimed: false, inserted: 0 })
+    expect(await seriesOf(id)).toEqual(saved)
+  })
+
+  it('a reminder save whose batch fails leaves the row a sweep read as it was: nothing to put back', async () => {
     const id = await seedUnsweptSeries()
     await generateEvents(OWNER)
     let read: StoredSeries | undefined
-    // The carry's request never leaves: the sweep reads the edited row, then it fails.
+    // The batch never leaves: the sweep reads the row just before it, then it fails.
     const carry = justBefore(OCCURRENCES_UPDATE, async () => {
       read = await seriesOf(id)
-      throw new Error('the carry to the occurrences failed')
+      throw new Error('the save’s batch failed')
     })
 
     const result = await updateSeriesFor(OWNER, { id, remindMinutesBefore: REMINDER_LEAD_MIN })
 
-    // The edit answers its carry error: the series write landed, then was put back.
-    expect(result).toEqual({ error: expect.any(String) })
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
     expect(carry()).toBe(false)
-    expect(read!.remindMinutesBefore).toBe(REMINDER_LEAD_MIN)
-    const reverted = await seriesOf(id)
-    expect(reverted.remindMinutesBefore).toBeNull()
-    const claim = await writeGuardedGeneration(read!, {
-      rows: [],
-      generatedThrough: new Date(read!.generatedThrough!.getTime() + MS_PER_HOUR),
-    })
-    expect(claim).toEqual({ claimed: false, inserted: 0 })
-    expect(await seriesOf(id)).toEqual(reverted)
+    expect(read!.remindMinutesBefore).toBeNull()
+    // No second write: the row is exactly the one the sweep read, stamp included.
+    expect(await seriesOf(id)).toEqual(read)
   })
 })
 
