@@ -133,7 +133,7 @@ export interface EventFormValues {
    * `startAt`/`endAt` then resolve past the gap and no longer read back as typed
    * (02:30–03:00 on New York's change day builds 03:30–03:00 EDT). Its length is
    * always positive. A series rule is wall-clock time, so only the series row
-   * dialog's save uses it; the create path and "All in series" do not yet.
+   * dialog's save uses it; the create path and "All in series" do not yet (#616).
    */
   readonly wallClockSlot?: WallClockSlot
 }

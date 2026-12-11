@@ -409,7 +409,7 @@ describe('timezone correctness — local wall-clock round-trip', () => {
 
   // #609: on the New York spring-forward day (2026-03-08) 02:00–03:00 does not
   // exist, so a time typed there resolves past the gap; the typed slot rides along.
-  describe('a time typed in a spring-forward gap (TZ=America/New_York)', () => {
+  describe('a time typed in a spring-forward gap', () => {
     async function typeAndSave(
       startHour: string,
       endHour: string,

@@ -568,9 +568,10 @@ export function useSeriesActions({
     // The dialog blocks submit without a date, so `startAt` is always set here.
     const start = new Date(values.startAt!)
     const end = values.endAt ? new Date(values.endAt) : start
-    // The time as typed, on the local clock (#393), like `toSeriesSubmitInput`: a
-    // time typed in a spring-forward gap does not read back from its instant
-    // (02:30–03:00 reads 03:30–03:00), so the dialog's typed slot wins (#609).
+    // The time as typed, on the local clock (#393): a time typed in a
+    // spring-forward gap does not read back from its instant (02:30–03:00 reads
+    // 03:30–03:00), so the dialog's typed slot wins (#609; the create path's
+    // `toSeriesSubmitInput` still reads the instants, #616).
     const shownStartMinutes = values.wallClockSlot?.startMinutes ?? localMinutesOfDay(start)
     const wallMinutes =
       values.wallClockSlot?.durationMin ??
