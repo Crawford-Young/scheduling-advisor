@@ -5,6 +5,7 @@ import {
   editEventsSchema,
   MAX_BULK_EVENT_IDS,
   moveEventsSchema,
+  updateSeriesOccurrencesSchema,
 } from './event-bulk'
 
 // #177: every bulk write is one statement (moveEventRows, one DELETE, one
@@ -75,5 +76,40 @@ describe.each([
 
   it('refuses an empty list', () => {
     expect(parse(0).success).toBe(false)
+  })
+})
+
+describe('updateSeriesOccurrencesSchema wallClockSlot (#616, #631)', () => {
+  const timed = {
+    eventId: randomUUID(),
+    startAt: '2026-03-08T07:00:00.000Z',
+    endAt: '2026-03-08T07:30:00.000Z',
+    wallClockSlot: { startMinutes: 150, durationMin: 30 },
+  }
+
+  function slotIssue(input: Record<string, unknown>): string | undefined {
+    const parsed = updateSeriesOccurrencesSchema.safeParse(input)
+    return parsed.error?.issues.find((issue) => issue.path[0] === 'wallClockSlot')?.message
+  }
+
+  it('takes a slot with a timed edit, allDay false', () => {
+    expect(updateSeriesOccurrencesSchema.safeParse({ ...timed, allDay: false }).success).toBe(true)
+  })
+
+  it('takes a slot of up to one day and refuses a longer one', () => {
+    const slot = (durationMin: number): Record<string, unknown> => ({
+      ...timed,
+      allDay: false,
+      wallClockSlot: { startMinutes: 0, durationMin },
+    })
+    expect(updateSeriesOccurrencesSchema.safeParse(slot(1440)).success).toBe(true)
+    expect(slotIssue(slot(1441))).toBeDefined()
+  })
+
+  it.each([
+    ['allDay left out', timed],
+    ['an all-day edit', { ...timed, allDay: true }],
+  ])('refuses a slot with %s', (_name, input) => {
+    expect(slotIssue(input)).toBe('wallClockSlot needs a timed startAt and endAt')
   })
 })

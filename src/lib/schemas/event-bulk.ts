@@ -98,7 +98,8 @@ export type SeriesOccurrenceFields = z.infer<typeof seriesOccurrenceFieldsSchema
  * its new `startAt`/`endAt` (always together; `allDay` only with them) become
  * a wall-clock shift and a length, and/or `fields` are written as they are.
  * `wallClockSlot` (#616) is the slot a time typed in a spring-forward gap
- * stands for, sent only with a timed `startAt`: the instants cannot read it.
+ * stands for, sent only with a timed `startAt` and `allDay: false` said
+ * outright (#631): the instants cannot read it.
  * The calendar sends it; the MCP tools build their input key by key and never do.
  */
 export const updateSeriesOccurrencesSchema = z
@@ -120,7 +121,7 @@ export const updateSeriesOccurrencesSchema = z
     message: 'allDay needs startAt and endAt',
     path: ['allDay'],
   })
-  .refine((u) => u.wallClockSlot === undefined || (u.startAt !== undefined && u.allDay !== true), {
+  .refine((u) => u.wallClockSlot === undefined || (u.startAt !== undefined && u.allDay === false), {
     message: 'wallClockSlot needs a timed startAt and endAt',
     path: ['wallClockSlot'],
   })

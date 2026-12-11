@@ -27,6 +27,11 @@ const MAX_MONTH = 12
 const MIN_START_MINUTES = 0
 const MAX_START_MINUTES = 1439
 
+// A slot typed on the wall clock (#616) lasts at most one day (#631); the
+// rule's own `durationMin` (createSeries) keeps no upper bound.
+const MINUTES_PER_DAY = 24 * 60
+const MAX_SLOT_DURATION_MIN = MINUTES_PER_DAY
+
 // Longest real IANA zone id ("America/Argentina/Buenos_Aires") is 32 chars; 64
 // leaves headroom while rejecting obviously-garbage input.
 const MAX_TIME_ZONE_LENGTH = 64
@@ -136,12 +141,14 @@ type SeriesBase = z.infer<typeof seriesBaseShape>
 
 /**
  * A rule's slot as typed (#616): "All in series" sends it beside a time typed
- * in a spring-forward gap, bounded as the rule's own `startMinutes` and
- * `durationMin`.
+ * in a spring-forward gap, its start bounded as the rule's own `startMinutes`
+ * and its length to one day (#631).
  */
 export const wallClockSlotSchema = seriesBaseShape
-  .pick({ startMinutes: true, durationMin: true })
+  .pick({ startMinutes: true })
+  .extend({ durationMin: z.number().int().positive().max(MAX_SLOT_DURATION_MIN) })
   .strict()
+  .readonly()
 
 // Enforce per-freq field validity — fields belonging to another frequency are
 // rejected outright, so a stored rule is unambiguous.

@@ -2,11 +2,8 @@
 // createSeries action inputs. Shared by the calendar's Add menu (Event /
 // Habit) and the Events page's "New habit" button. All day math reads
 // LOCAL Date getters, per the local-wall-clock invariant.
-import type {
-  EventFormRecurrence,
-  EventFormValues,
-  WallClockSlot,
-} from '@/components/forms/event-form-dialog'
+import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
+import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'

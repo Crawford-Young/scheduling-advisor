@@ -44,6 +44,7 @@ import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 import { RepeatOnDays } from './repeat-on-days'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { timeStringToMinutes } from '@/lib/time-of-day'
+import type { WallClockSlot } from '@/lib/wall-clock-slot'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -140,12 +141,6 @@ export interface EventFormValues {
    * occurrence's "This event" is refused by the calendar instead (#616).
    */
   readonly wallClockSlot?: WallClockSlot
-}
-
-/** A slot on the local wall clock: minutes since midnight and its length. */
-export interface WallClockSlot {
-  readonly startMinutes: number
-  readonly durationMin: number
 }
 
 export interface EventFormDialogProps {
