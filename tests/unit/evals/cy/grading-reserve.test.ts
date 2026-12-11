@@ -1,4 +1,5 @@
 // @vitest-environment node
+import './no-fsync'
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
