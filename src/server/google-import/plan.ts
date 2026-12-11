@@ -372,20 +372,21 @@ function changeable(event: TargetEvent, now: Date): boolean {
 
 /**
  * Whether sync.ts must read the rows of any status and age at this child's slot
- * (#420), read conservatively from `applyItem` and `applyChild` below: with no
- * link of its own here, or with a live link (`active`) other than an override,
- * which is rewritten where it stands (a cancelled instance Google restores
- * looks up its slot again). Never for an unchanged etag, and never for a
- * cancellation: it reaches `seriesRowAt` too, but deletes only a changeable
- * row, which the pending read holds. A plan test fails if a new route lets a
- * child this leaves out (a cancellation aside) create beside a completed row at
- * an upcoming, single-candidate slot (#577); moved or rewritten series are not
- * covered.
+ * (#420), read conservatively from `applyItem` and `applyChild` below: every
+ * child that may reach `seriesRowAt`, so its plan never turns on which other
+ * children the run lists (#587). That is one with no link of its own here, or
+ * with a live link (`active`) whose etag changed, bar an override Google did
+ * not cancel, which is rewritten where it stands (a cancelled instance Google
+ * restores looks up its slot again). A cancellation counts: it deletes only a
+ * changeable row, but a held row at an earlier candidate, or beside the
+ * changeable one, is the occurrence and keeps it. A plan test fails if a held
+ * row at any candidate slot, single or several, moved or rewritten, changes
+ * the plan of a child this leaves out (#577, #587).
  */
 export function needsSlot(item: GoogleEvent, link: LinkRow | undefined): boolean {
-  if (item.status === 'cancelled') return false
   if (!link) return true
-  return link.state === 'active' && link.kind !== 'override' && link.etag !== item.etag
+  if (link.state !== 'active' || link.etag === item.etag) return false
+  return item.status === 'cancelled' || link.kind !== 'override'
 }
 
 interface Counts {

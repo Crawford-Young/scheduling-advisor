@@ -20,7 +20,7 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
@@ -51,6 +51,8 @@ const IN_WINDOW_WEEKS = 2
 const OUT_OF_WINDOW_WEEKS = Math.ceil(FIRST_SYNC_PAST_DAYS / DAYS_PER_WEEK) + 1
 /** Google moved the overridden instance three hours after its slot. */
 const OVERRIDE_MOVE_MS = 3 * MS_PER_HOUR
+/** A rule edit in Cybond moved the series this much later than Google's time. */
+const EDIT_SHIFT_MINUTES = 60
 
 interface Row {
   readonly id: string
@@ -285,5 +287,49 @@ describe('a Google override of an occurrence the sync may not replace (#420)', (
       seriesId,
       originalStartAt: completed.startAt,
     })
+  })
+
+  it('a cancellation listed alone reads its slot: the pending row at the edited time stays beside a completed one (#587)', async () => {
+    // A rule edit in Cybond moved the series an hour later, so the occurrence
+    // may stand at Google's 09:00 or at the rule's 10:00. The 09:00 row is
+    // completed and a pending row stands at 10:00 the same day. Before #587 a
+    // cancellation read no slot, so it took the 09:00 slot as empty and deleted
+    // the 10:00 row, unless the run read that slot for another child.
+    const calendarId = 'cancel-edited@example.com'
+    const master = 'gym0587x'
+    const seriesId = await importSeries(calendarId, master)
+    const completed = await completeUpcoming(seriesId)
+    await db
+      .update(eventSeries)
+      .set({ startMinutes: START_MINUTES + EDIT_SHIFT_MINUTES })
+      .where(eq(eventSeries.id, seriesId))
+    const edited = new Date(completed.startAt.getTime() + EDIT_SHIFT_MINUTES * MS_PER_MINUTE)
+    const [pending] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        seriesId,
+        title: 'Gym',
+        startAt: edited,
+        endAt: new Date(edited.getTime() + DURATION_MIN * MS_PER_MINUTE),
+        status: 'pending',
+      })
+      .returning({ id: events.id, startAt: events.startAt, status: events.status })
+    const childId = `${master}_${icalUtc(completed.startAt)}`
+
+    await syncChange(
+      calendarId,
+      {
+        id: childId,
+        etag: '"c1"',
+        status: 'cancelled',
+        recurringEventId: master,
+        originalStartTime: utc(completed.startAt),
+      },
+      `${master}-t2`,
+    )
+
+    expect(await rowsOnDayOf(seriesId, completed.startAt)).toEqual([completed, pending])
+    expect(await linkOf(childId)).toMatchObject({ kind: 'cancelled', state: 'active', seriesId })
   })
 })
