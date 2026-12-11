@@ -77,10 +77,16 @@ vi.mock('@/lib/chat/tools', async (importOriginal) => {
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
-// tools.ts backs its read/mutation tools with these auth-scoped modules; mock
-// them so the route test never loads the real action/query graph.
+// tools.ts backs its mutation tools with these server modules (auth-scoped
+// actions, the userId-parameter chat writes); mock them so the route test
+// never loads the real action/core graph.
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn().mockResolvedValue({}),
+}))
+vi.mock('@/server/chat-event-writes', () => ({
+  CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
+  updateChatEvent: vi.fn().mockResolvedValue({}),
+  deleteChatEvent: vi.fn().mockResolvedValue({}),
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn().mockResolvedValue({}) }))
 // tools.ts reads goals through this session-bound module; keep its graph out of the route test.

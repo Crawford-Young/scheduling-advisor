@@ -44,7 +44,33 @@ export interface ChatEventUpdate {
   readonly details?: readonly DetailBlock[]
 }
 
-/** The core's input built field by field, so no other key a caller holds can reach it. */
+/**
+ * Every `ChatEventUpdate` key besides `id`, the ones coreUpdateInput forwards:
+ * `satisfies` makes a key missing from or extra to the interface a type error,
+ * and tests tie the list to the updateEvent tool schema (`addDetails` arrives
+ * as `details`) and to the fields the update writes.
+ */
+const FORWARDED_UPDATE_KEYS = {
+  title: true,
+  startAt: true,
+  endAt: true,
+  allDay: true,
+  color: true,
+  location: true,
+  description: true,
+  status: true,
+  details: true,
+} as const satisfies Record<Exclude<keyof ChatEventUpdate, 'id'>, true>
+
+export const CHAT_EVENT_UPDATE_KEYS = Object.keys(
+  FORWARDED_UPDATE_KEYS,
+) as readonly (keyof typeof FORWARDED_UPDATE_KEYS)[]
+
+/**
+ * The core's input built field by field, so no other key a caller holds can
+ * reach it. Explicit assignments, not a loop: the boundary scan
+ * (tests/unit/server-core-boundary.test.ts) reads each key it can see.
+ */
 function coreUpdateInput(update: ChatEventUpdate): Record<string, unknown> {
   const input: Record<string, unknown> = { id: update.id }
   if (update.title !== undefined) input.title = update.title

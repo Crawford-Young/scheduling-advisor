@@ -48,7 +48,9 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { revalidatePath } from 'next/cache'
+import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 import {
+  CHAT_EVENT_UPDATE_KEYS,
   CHAT_FIXED_REFUSAL,
   CHAT_GOAL_DONE_REFUSAL,
   deleteChatEvent,
@@ -208,6 +210,10 @@ describe('updateChatEvent', () => {
         details,
       }),
     )
+    // Every listed key reaches the write, so a key added to the list without
+    // its assignment in coreUpdateInput fails here.
+    const written = Object.keys(mockUpdateSet.mock.calls[0]?.[0] as Record<string, unknown>)
+    expect(written).toEqual(expect.arrayContaining([...CHAT_EVENT_UPDATE_KEYS]))
   })
 
   it('passes a validation error through unchanged', async () => {
@@ -217,7 +223,7 @@ describe('updateChatEvent', () => {
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it('runs the shared limiter on the session user, failing open, and writes nothing when limited', async () => {
+  it('checks the limiter for the session user and writes nothing when limited', async () => {
     mockCheckRateLimit.mockResolvedValueOnce('limited')
 
     const result = await updateChatEvent(USER, { id: EVENT_ID, title: 'x' })
@@ -226,6 +232,19 @@ describe('updateChatEvent', () => {
     expect(mockCheckRateLimit).toHaveBeenCalledWith(USER)
     expect(mockSelect).not.toHaveBeenCalled()
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('the keys updateChatEvent forwards', () => {
+  it('are the updateEvent tool schema keys, with addDetails arriving as details', () => {
+    const schemaKeys = Object.keys(CHAT_TOOL_DEFINITIONS.updateEvent.inputSchema.shape)
+    const toolKeys = schemaKeys.filter((key) => key !== 'addDetails' && key !== 'id')
+
+    expect(CHAT_EVENT_UPDATE_KEYS.filter((key) => key !== 'details').sort()).toEqual(
+      toolKeys.sort(),
+    )
+    expect(schemaKeys).toEqual(expect.arrayContaining(['id', 'addDetails']))
+    expect(CHAT_EVENT_UPDATE_KEYS).toContain('details')
   })
 })
 
