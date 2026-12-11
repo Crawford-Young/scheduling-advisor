@@ -6,10 +6,13 @@ import { pushSubscriptions } from '@/db/schema'
 import { pushSubscriptionSchema } from '@/lib/schemas/push-subscription'
 import { eq, and } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 
 export async function subscribeToPush(input: unknown) {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
+  // Fail open: an unreachable limiter must not stop a person managing their own device.
+  if ((await checkRateLimit(session.user.id)) === 'limited') return { error: 'Too many requests' }
 
   const parsed = pushSubscriptionSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -33,11 +36,19 @@ export async function subscribeToPush(input: unknown) {
 export async function unsubscribeFromPush(endpoint: string) {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
+  // Fail open: an unreachable limiter must not stop a person managing their own device.
+  if ((await checkRateLimit(session.user.id)) === 'limited') return { error: 'Too many requests' }
+
+  const endpointResult = pushSubscriptionSchema.shape.endpoint.safeParse(endpoint)
+  if (!endpointResult.success) return { error: z.flattenError(endpointResult.error) }
 
   await db
     .delete(pushSubscriptions)
     .where(
-      and(eq(pushSubscriptions.userId, session.user.id), eq(pushSubscriptions.endpoint, endpoint)),
+      and(
+        eq(pushSubscriptions.userId, session.user.id),
+        eq(pushSubscriptions.endpoint, endpointResult.data),
+      ),
     )
 
   return { data: { success: true } }
