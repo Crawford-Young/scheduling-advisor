@@ -45,6 +45,23 @@ import {
 const USER = 'user-a'
 const CAL = 'person@example.com'
 const WORK = 'work-calendar-id'
+
+/** A Gaxios-shaped refusal whose message and URL name the calendar (#656). */
+function googleRefusal(): Error {
+  const url = `https://www.googleapis.com/calendar/v3/calendars/${CAL}/events?access_token=ya29.x`
+  return Object.assign(new Error(`refused at ${url}`), {
+    name: 'GaxiosError',
+    config: { url },
+    response: { status: 401, data: { error: { errors: [{ reason: 'authError' }] } } },
+  })
+}
+
+/** Nothing of the refusal's message, URL, calendar id or token reached a log. */
+function expectNoRefusalText(): void {
+  const logged = JSON.stringify(logger.error.mock.calls)
+  for (const secret of [CAL, 'refused', 'googleapis', 'ya29']) expect(logged).not.toContain(secret)
+}
+
 const T1 = new Date('2027-01-05T12:00:00Z')
 const T2 = new Date('2027-01-05T12:01:00Z')
 const T3 = new Date('2027-01-05T12:02:00Z')
@@ -151,6 +168,17 @@ describe('syncUserCalendars', () => {
       'Google calendar sync threw',
     )
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+
+  it("logs a thrown Google refusal's status and reason, never its message or URL (#656)", async () => {
+    proxy.rows = [[USER, CAL]]
+    engine.syncGoogleCalendar.mockRejectedValueOnce(googleRefusal())
+    await syncUserCalendars(USER, clockOf(T1))
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'GaxiosError', httpStatus: 401, googleReason: 'authError' },
+      'Google calendar sync threw',
+    )
+    expectNoRefusalText()
   })
 
   it('defaults to the wall clock', async () => {
@@ -295,6 +323,21 @@ describe('syncIfStale', () => {
       'Stale Google sync failed',
     )
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('connection lost')
+  })
+
+  it("logs a Google refusal's status and reason, unwrapped from drizzle's error (#656)", async () => {
+    proxy.fail = googleRefusal()
+    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'error' })
+    expect(logger.error).toHaveBeenCalledWith(
+      {
+        userId: USER,
+        errorName: expect.any(String),
+        httpStatus: 401,
+        googleReason: 'authError',
+      },
+      'Stale Google sync failed',
+    )
+    expectNoRefusalText()
   })
 
   it('defaults to the wall clock', async () => {

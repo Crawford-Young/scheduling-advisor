@@ -160,6 +160,22 @@ describe('GoogleImportSection', () => {
       )
     })
 
+    it("says Google Calendar access isn't set up when Google has the API off (#656)", async () => {
+      mockRefreshList.mockResolvedValue({
+        error: "Google Calendar access isn't set up for Cybond yet.",
+        code: 'not_set_up',
+      })
+      renderSection([])
+      await userEvent.click(screen.getByRole('button', { name: 'Load calendars' }))
+      await waitFor(() =>
+        expect(statusLine()).toHaveTextContent(
+          "Google Calendar access isn't set up for Cybond yet.",
+        ),
+      )
+      expect(statusLine()).not.toHaveTextContent('Could not load your calendars')
+      expect(mockRouterRefresh).toHaveBeenCalled()
+    })
+
     it('shows a generic error when the action throws', async () => {
       mockRefreshList.mockRejectedValue(new Error('network'))
       renderSection([])

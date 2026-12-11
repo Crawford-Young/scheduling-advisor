@@ -121,9 +121,18 @@ export type SyncNowResult = { readonly data: GoogleSyncTally } | GoogleImportAct
 /** Restore: done (the next run re-imports), or why not. */
 export type RestoreImportResult = { readonly data: null } | GoogleImportActionError
 
+/** The calendar list refresh's own refusal: Google says its Calendar API is off for Cybond. */
+export interface RefreshCalendarsNotSetUp {
+  readonly error: string
+  readonly code: 'not_set_up'
+}
+
+/** Any refusal an import action answers, for the Settings copy. */
+export type GoogleImportRefusal = GoogleImportActionError | RefreshCalendarsNotSetUp
+
 /** The calendar list refresh: how many calendars Google listed, or why it did not run. */
 export type RefreshCalendarsResult =
-  { readonly data: { readonly calendars: number } } | GoogleImportActionError
+  { readonly data: { readonly calendars: number } } | GoogleImportRefusal
 
 /** Select or deselect: done, or why not. */
 export type SelectImportCalendarResult = { readonly data: null } | GoogleImportActionError

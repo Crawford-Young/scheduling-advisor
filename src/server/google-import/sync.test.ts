@@ -393,6 +393,41 @@ describe('a failed run', () => {
     expect(JSON.stringify(proxy.calls)).not.toContain('must never be stored')
   })
 
+  it("logs Google's status and reason beside the class name, storing only stage:errorName (#656)", async () => {
+    const url = `https://www.googleapis.com/calendar/v3/calendars/${CAL}/events?syncToken=${OLD_TOKEN}`
+    read.listGoogleEvents.mockRejectedValueOnce(
+      Object.assign(failure('GaxiosError'), {
+        config: { url, headers: { Authorization: 'Bearer ya29.secret' } },
+        response: {
+          status: 403,
+          data: { error: { message: url, errors: [{ reason: 'accessNotConfigured' }] } },
+        },
+      }),
+    )
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'list:GaxiosError',
+    })
+    expect(errorWrite().params[0]).toBe('list:GaxiosError')
+    expect(logger.error).toHaveBeenCalledWith(
+      {
+        userId: USER,
+        stage: 'list',
+        errorName: 'GaxiosError',
+        httpStatus: 403,
+        googleReason: 'accessNotConfigured',
+      },
+      'Google calendar sync failed',
+    )
+    for (const secret of [CAL, OLD_TOKEN, 'googleapis', 'ya29', 'must never be stored']) {
+      expect(logged()).not.toContain(secret)
+    }
+    for (const secret of ['googleapis', 'ya29', 'must never be stored']) {
+      expect(JSON.stringify(proxy.calls)).not.toContain(secret)
+    }
+  })
+
   it('stores read:errorName when the state read fails', async () => {
     play({ fail: { on: LINK_READ, error: failure('NeonDbError') } })
 

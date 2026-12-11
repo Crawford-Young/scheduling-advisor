@@ -7,7 +7,6 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
-import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import {
@@ -15,6 +14,8 @@ import {
   MAX_IMPORT_ERROR_LENGTH,
   type GoogleImportSummary,
 } from '@/lib/google-import'
+import { unwrapQueryError } from '@/lib/db-errors'
+import { googleErrorFields } from '@/lib/google-error'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
@@ -92,17 +93,12 @@ async function at<T>(stage: Stage, run: () => Promise<T>): Promise<T> {
  * `Error`, so its cause's class (the driver's, e.g. `NeonDbError`) is used.
  */
 function failureName(err: unknown): string {
-  return errorName(unwrap(err))
-}
-
-/** A failed statement's driver error: drizzle's DrizzleQueryError carries it as its cause. */
-function unwrap(err: unknown): unknown {
-  return err instanceof DrizzleQueryError && err.cause ? err.cause : err
+  return errorName(unwrapQueryError(err))
 }
 
 /** The Postgres SQLSTATE of a failure, if it carries one. */
 function sqlState(err: unknown): unknown {
-  return (Object(unwrap(err)) as { readonly code?: unknown }).code
+  return (Object(unwrapQueryError(err)) as { readonly code?: unknown }).code
 }
 
 function chunks<T>(rows: readonly T[]): T[][] {
@@ -647,7 +643,10 @@ export async function syncGoogleCalendar(
     }
     const name = failureName(original)
     const error = `${stage}:${name}`.slice(0, MAX_IMPORT_ERROR_LENGTH)
-    logger.error({ userId, stage, errorName: name }, 'Google calendar sync failed')
+    logger.error(
+      { userId, stage, errorName: name, ...googleErrorFields(original) },
+      'Google calendar sync failed',
+    )
     await db
       .update(googleImportCalendars)
       .set({ lastError: error, lastErrorAt: now, updatedAt: now })

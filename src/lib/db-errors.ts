@@ -11,7 +11,14 @@
 //     routes through queryWithCache — neon-http/session.js:33-42.
 // Both the bare driver error and the wrapped error are therefore matched. A
 // bare `error.code === '23505'` check would never fire in this stack.
+import { DrizzleQueryError } from 'drizzle-orm/errors'
+
 const UNIQUE_VIOLATION = '23505'
+
+/** A failed statement's driver error: drizzle's DrizzleQueryError carries it as its cause. */
+export function unwrapQueryError(err: unknown): unknown {
+  return err instanceof DrizzleQueryError && err.cause ? err.cause : err
+}
 
 function sqlStateOf(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null) return undefined
