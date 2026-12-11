@@ -24,7 +24,7 @@ const proxy = vi.hoisted(() => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
-vi.mock('@/server/generation', () => ({ generateEventsForSeries: vi.fn() }))
+vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')

@@ -27,7 +27,6 @@ const mockDeleteWhere = vi.hoisted(() =>
 )
 const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteWhere }))
 
-const mockGenerateEventsForSeries = vi.hoisted(() => vi.fn().mockResolvedValue(0))
 /** What a rule edit's plan answers by default: nothing to insert, and the mark it ends at. */
 const PLANNED = vi.hoisted(() => ({
   rows: [] as unknown[],
@@ -98,7 +97,6 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 vi.mock('@/server/generation', () => ({
-  generateEventsForSeries: mockGenerateEventsForSeries,
   planSeriesGeneration: mockPlanSeriesGeneration,
 }))
 // A rule edit's import reads (#416): no series here is imported. The core's own
@@ -124,6 +122,7 @@ import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, exists, gt, or } from 'drizzle-orm'
 import { SERIES_STAMP } from '@/server/series-stamp'
+import { nextGeneratedThrough, type GenerationWindow } from '@/lib/series-generation'
 
 const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
@@ -188,6 +187,21 @@ const REBUILD_ALL = {
   replacing: { after: expect.any(Date), keepFixed: false, keptStartAtMs: new Set() },
 }
 
+/**
+ * A create's plan with nothing to insert and the mark generation would end at
+ * (`nextGeneratedThrough`), so a case can read the mark the row is stored with.
+ */
+async function planAsGenerationDoes(
+  series: { readonly until: Date | null; readonly generatedThrough: Date | null },
+  _now: Date,
+  window: GenerationWindow,
+): Promise<{ rows: unknown[]; generatedThrough: Date }> {
+  return {
+    rows: [],
+    generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
+  }
+}
+
 describe('module export shape', () => {
   it('every export from series is a function (use server contract)', async () => {
     const mod = await import('@/server/actions/series')
@@ -201,7 +215,7 @@ describe('createSeries', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockInsertReturning.mockResolvedValue([seriesRow()])
-    mockGenerateEventsForSeries.mockResolvedValue(0)
+    mockPlanSeriesGeneration.mockImplementation(planAsGenerationDoes)
     // Default: the visibility cascade finds no prefs row.
     mockSelectLimit.mockResolvedValue([])
   })
@@ -279,11 +293,22 @@ describe('createSeries', () => {
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.not.objectContaining({ activityId: expect.anything() }),
     )
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-      { ...inserted, generatedThrough: null },
+    // Planned from no mark over the sliding window, then stored with the mark
+    // that plan ends at, the row and its occurrences in one batch (#375).
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-123', generatedThrough: null }),
       expect.any(Date),
       { from: expect.any(Date), to: expect.any(Date) },
     )
+    const [, , window] = mockPlanSeriesGeneration.mock.calls[0]! as [
+      unknown,
+      Date,
+      GenerationWindow,
+    ]
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: window.to }),
+    )
+    expect(mockBatch).toHaveBeenCalledTimes(1)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(result).toEqual({ data: inserted })
@@ -297,8 +322,8 @@ describe('createSeries', () => {
 
     await createSeries({ ...VALID_WEEKLY_CREATE, anchorStartAt: anchor.toISOString() })
 
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-      { ...inserted, generatedThrough: expectedMark },
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: expectedMark }),
       expect.any(Date),
       { from: expect.any(Date), to: expect.any(Date) },
     )
@@ -327,7 +352,7 @@ describe('createSeries', () => {
     const result = await createSeries(VALID_WEEKLY_CREATE)
 
     expect(result).toEqual({ error: 'Insert failed' })
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
   it('reads only the visibility cascade — no activity lookup remains (migration 0028)', async () => {
@@ -378,7 +403,7 @@ describe('createSeries', () => {
 
     await createSeries({ ...VALID_WEEKLY_CREATE, fixed: true })
 
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ fixed: true }),
       expect.any(Date),
       { from: expect.any(Date), to: expect.any(Date) },
@@ -481,7 +506,7 @@ describe('createDaySeries', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockInsertReturning.mockResolvedValue([seriesRow()])
-    mockGenerateEventsForSeries.mockResolvedValue(3)
+    mockPlanSeriesGeneration.mockImplementation(planAsGenerationDoes)
     mockSelectLimit.mockResolvedValue([])
   })
 
@@ -520,7 +545,7 @@ describe('createDaySeries', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockInsert).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
   it('inserts ONE weekly series for the session user, anchored at the first dragged day', async () => {
@@ -551,8 +576,7 @@ describe('createDaySeries', () => {
         // The first dragged start is stored, so a rule edit never regenerates
         // before it (#202).
         startsAt: new Date(DAY_ANCHOR),
-        // Stored already marked through `until`, so a concurrent calendar sweep
-        // generates nothing beside this call's own generation (#244).
+        // Stored marked through `until`, where its own generation ends (#244, #375).
         generatedThrough: new Date(DAY_UNTIL),
       }),
     )
@@ -569,9 +593,9 @@ describe('createDaySeries', () => {
 
     await createDaySeries(VALID_DAY_SERIES)
 
-    // Generated with the mark at the anchor, though stored marked through `until`.
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-      { ...inserted, generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000) },
+    // Planned with the mark at the anchor, though stored marked through `until`.
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000) }),
       expect.any(Date),
       { from: new Date(DAY_ANCHOR), to: new Date(Date.parse(DAY_UNTIL) + 1) },
     )
@@ -591,7 +615,7 @@ describe('createDaySeries', () => {
     mockInsertReturning.mockResolvedValueOnce([])
 
     expect(await createDaySeries(VALID_DAY_SERIES)).toEqual({ error: 'Insert failed' })
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 
@@ -600,7 +624,6 @@ describe('updateSeries', () => {
     vi.clearAllMocks()
     mockSelectLimit.mockResolvedValue([seriesRow()])
     mockUpdateReturning.mockResolvedValue([seriesRow()])
-    mockGenerateEventsForSeries.mockResolvedValue(0)
     mockPlanSeriesGeneration.mockResolvedValue(PLANNED)
   })
 
@@ -656,7 +679,7 @@ describe('updateSeries', () => {
       expect.not.objectContaining({ generatedThrough: expect.anything() }),
     )
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ title: 'Renamed' }) })
   })
 
@@ -672,7 +695,7 @@ describe('updateSeries', () => {
       expect.not.objectContaining({ generatedThrough: expect.anything() }),
     )
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ visibility: 'public' }) })
   })
 
@@ -689,7 +712,7 @@ describe('updateSeries', () => {
       expect.not.objectContaining({ generatedThrough: expect.anything() }),
     )
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ tracked: true, weeklyTarget: 3 }) })
   })
 
@@ -702,7 +725,7 @@ describe('updateSeries', () => {
     expect(mockUpdateSet.mock.calls[0]![0]).toEqual(expect.objectContaining({ fixed: true }))
     expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('generatedThrough')
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ fixed: true }) })
   })
 
@@ -796,7 +819,6 @@ describe('updateSeries', () => {
         SLIDING_WINDOW,
         REBUILD_ALL,
       )
-      expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
       // No write after the batch: the series row, then the flag of the
       // occurrences the DELETE keeps (linked to Google, #416), both inside it.
       expect(mockUpdate).toHaveBeenCalledTimes(2)
@@ -906,7 +928,7 @@ describe('updateSeries', () => {
         expect(clause.args).toContainEqual({ op: 'eq', col: events.userId, val: 'user-123' })
         expect(clause.args).toContainEqual({ op: 'eq', col: events.status, val: 'pending' })
         expect(mockDelete).not.toHaveBeenCalled()
-        expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+        expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
       },
     )
 
@@ -1019,7 +1041,7 @@ describe('updateSeries', () => {
       expect(result).toEqual({ error: 'This series is fixed' })
       expect(mockUpdate).not.toHaveBeenCalled()
       expect(mockDelete).not.toHaveBeenCalled()
-      expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+      expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -1129,7 +1151,7 @@ describe('updateSeries', () => {
       expect.not.objectContaining({ generatedThrough: expect.anything() }),
     )
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
   it('leaves the stored details untouched (not written) when the payload omits them', async () => {
@@ -1283,7 +1305,7 @@ describe('updateSeries', () => {
       }),
     )
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ location: 'Room 2' }) })
   })
 
@@ -1317,7 +1339,6 @@ describe('updateSeries', () => {
     // One batch: the series row, the DELETE, the INSERT. Nothing is written by generation.
     expect(mockBatch).toHaveBeenCalledTimes(1)
     expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
     expect(result).toEqual({ data: updatedRow })
   })
 
@@ -1453,7 +1474,7 @@ describe('updateSeries', () => {
     const result = await updateSeries({ id: VALID_ID, title: 'New' })
 
     expect(result).toEqual({ error: 'Not found' })
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
   it('rule edit predicate targets only this series (other series rows survive by construction)', async () => {

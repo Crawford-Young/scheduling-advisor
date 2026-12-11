@@ -23,10 +23,7 @@ const proxy = vi.hoisted(() => ({
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/server/generation', () => ({
-  generateEventsForSeries: vi.fn(),
-  planSeriesGeneration: vi.fn(),
-}))
+vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 // The import's condition is pinned as text in its own test
 // (src/server/google-import/skip-slots.test.ts); here a stand-in shows where it sits.
@@ -59,8 +56,14 @@ vi.mock('@/db', async () => {
 
 import { getTableColumns } from 'drizzle-orm'
 import { eventSeries } from '@/db/schema'
-import { deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
+import {
+  createDaySeriesFor,
+  createSeriesFor,
+  deleteSeriesFor,
+  updateSeriesFor,
+} from '@/server/core/series'
 import { planSeriesGeneration } from '@/server/generation'
+import { resolveSharingFor } from '@/server/sharing-defaults'
 
 const USER = 'user-a'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
@@ -497,5 +500,101 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
         params: [SERIES, USER],
       },
     ])
+  })
+})
+
+// A create (#244, #375) plans its occurrences before it writes, from a row that
+// exists only in memory, then sends that row and them as ONE batch: nothing
+// else, no mark UPDATE after it and no DELETE to undo it.
+describe('a create is one batch: the series row, then its occurrences (#375)', () => {
+  const ANCHOR = new Date('2026-01-05T14:00:00.000Z')
+  const UNTIL = new Date('2026-01-08T04:59:59.999Z')
+
+  beforeEach(() => {
+    vi.mocked(resolveSharingFor).mockResolvedValue({
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+    })
+    proxy.respond = ({ sql }) =>
+      sql.startsWith('insert into "event_series"') ? seriesAnswer() : []
+  })
+
+  /** The planned row's id: what both inserts must bind. */
+  function plannedId(): string {
+    return (vi.mocked(planSeriesGeneration).mock.calls[0]![0] as { id: string }).id
+  }
+
+  it.each([
+    [
+      'createSeriesFor',
+      () =>
+        createSeriesFor(USER, { title: 'Gym', freq: 'daily', startMinutes: 540, durationMin: 30 }),
+    ],
+    [
+      'createDaySeriesFor',
+      () =>
+        createDaySeriesFor(USER, {
+          title: 'Gym',
+          weekdays: [1, 2, 3],
+          startMinutes: 540,
+          durationMin: 30,
+          timeZone: 'America/New_York',
+          anchorStartAt: ANCHOR.toISOString(),
+          until: UNTIL.toISOString(),
+        }),
+    ],
+  ])(
+    '%s sends the two INSERTs as one batch, bound to the planned id, and nothing else',
+    async (_name, create) => {
+      vi.mocked(planSeriesGeneration).mockImplementationOnce(async (series) => ({
+        rows: [
+          {
+            userId: USER,
+            seriesId: series.id,
+            title: 'Gym',
+            startAt: new Date('2026-01-06T14:00:00.000Z'),
+            endAt: new Date('2026-01-06T14:30:00.000Z'),
+            status: 'pending',
+          },
+        ],
+        generatedThrough: PLANNED_MARK,
+      }))
+
+      const result = await create()
+
+      expect(result).toHaveProperty('data')
+      const sent = proxy.calls.map((call) => shape(call.sql))
+      expect(sent).toHaveLength(3)
+      expect(sent[0]).toBe(BATCH)
+      expect(sent[1]).toMatch(
+        /^insert into "event_series" \("id", "user_id", .*\) values \(.*\) returning /,
+      )
+      expect(sent[2]).toMatch(/^insert into "events" /)
+      const id = plannedId()
+      // The row is stored under the planned id, with the mark the plan ends at.
+      expect(proxy.calls[1]!.params[0]).toBe(id)
+      expect(proxy.calls[1]!.params).toEqual(
+        expect.arrayContaining([USER, PLANNED_MARK.toISOString()]),
+      )
+      expect(proxy.calls[2]!.params).toEqual(expect.arrayContaining([id, USER, 'Gym']))
+    },
+  )
+
+  it('with nothing to generate, the batch holds the series row alone', async () => {
+    await createSeriesFor(USER, { title: 'Gym', freq: 'daily', startMinutes: 540, durationMin: 30 })
+
+    expect(proxy.calls.map((call) => shape(call.sql).split(' ').slice(0, 3).join(' '))).toEqual([
+      BATCH,
+      'insert into "event_series"',
+    ])
+  })
+
+  it('stores the row with its database stamps: the insert names neither', async () => {
+    await createSeriesFor(USER, { title: 'Gym', freq: 'daily', startMinutes: 540, durationMin: 30 })
+
+    const insert = shape(proxy.calls[1]!.sql)
+    expect(insert).toContain('"created_at", "updated_at") values (')
+    expect(insert).toMatch(/default, default\) returning /)
   })
 })

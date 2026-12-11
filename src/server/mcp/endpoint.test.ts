@@ -38,7 +38,7 @@ vi.mock('@/server/oauth/store', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/oauth/store')>()),
   ...store,
 }))
-vi.mock('@/server/generation', () => ({ generateEventsForSeries: vi.fn() }))
+vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/server/core/reads', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/core/reads')>()),

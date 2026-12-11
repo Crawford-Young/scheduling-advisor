@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
@@ -16,14 +17,13 @@ import {
 } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import {
-  nextGeneratedThrough,
   resolveGenerationWindow,
   ruleEditWindow,
   skippedDays,
   type GenerationWindow,
 } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
-import { generateEventsForSeries, planSeriesGeneration } from '@/server/generation'
+import { planSeriesGeneration } from '@/server/generation'
 import {
   importedSkipSlots,
   linked,
@@ -44,6 +44,8 @@ import { resolveSharingFor } from '@/server/sharing-defaults'
 // one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
 export type SeriesRow = (typeof eventSeries)['$inferSelect']
+/** A series row before it is written: Postgres stamps the rest (#545). */
+type PlannedSeriesRow = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
 type SeriesInsert = (typeof eventSeries)['$inferInsert']
 type EventInsert = (typeof events)['$inferInsert']
 export type SeriesResult = { data: SeriesRow } | { error: unknown }
@@ -180,108 +182,94 @@ function anchorMark(anchor: Date): Date {
 }
 
 /**
- * Inserts one series row for `userId` (already derived from a verified
- * identity by the caller). Shared by `createSeriesFor` and `createDaySeriesFor`. `anchor` (the
- * input's `anchorStartAt`, never itself a column) is stored as `startsAt`, so a
- * rule edit never regenerates before it (#202); null leaves it null.
- * `generatedThrough` is the mark the row is stored with, required: both creates
- * pass the mark their own generation will end at (#244), not the anchor mark it
- * starts from, so a sweep that sees the row before that generation finishes
- * finds nothing to add. The generation itself is handed a copy carrying the
- * start mark (`createAndGenerate`).
+ * The series row a create stores for `userId` (already derived from a verified
+ * identity by the caller), under a new id and not yet written. Shared by
+ * `createSeriesFor` and `createDaySeriesFor`. `anchor` (the input's
+ * `anchorStartAt`, never itself a column) is stored as `startsAt`, so a rule
+ * edit never regenerates before it (#202); null leaves it null.
+ * `generatedThrough` is the mark the create's generation starts from; the row
+ * is stored with the mark that generation ends at (`createAndGenerate`).
  */
-async function insertSeries(
+async function newSeriesRow(
   userId: string,
   data: CreateSeries,
   anchor: Date | null,
-  generatedThrough: Date,
-): Promise<SeriesRow | undefined> {
+  generatedThrough: Date | null,
+): Promise<PlannedSeriesRow> {
   // Omitted visibility / location / description flags follow the caller's
   // calendarPrefs (cybond-specs#8), shared with createEvent and createEvents.
   const sharing = await resolveSharingFor(userId, data)
 
-  const [series] = await db
-    .insert(eventSeries)
-    .values({
-      userId,
-      title: data.title,
-      description: data.description ?? null,
-      location: data.location ?? null,
-      color: data.color ?? null,
-      visibility: sharing.visibility,
-      locationVisible: sharing.locationVisible,
-      descriptionVisible: sharing.descriptionVisible,
-      tracked: data.tracked ?? false,
-      weeklyTarget: data.weeklyTarget ?? null,
-      fixed: data.fixed ?? false,
-      remindMinutesBefore: data.remindMinutesBefore ?? null,
-      details: data.details ?? [],
-      freq: data.freq,
-      weekdays: data.weekdays ?? null,
-      dayOfMonth: data.dayOfMonth ?? null,
-      nthOrdinal: data.nthOrdinal ?? null,
-      nthWeekday: data.nthWeekday ?? null,
-      month: data.month ?? null,
-      startMinutes: data.startMinutes,
-      durationMin: data.durationMin,
-      timeZone: data.timeZone ?? null,
-      until: data.until ?? null,
-      startsAt: anchor,
-      generatedThrough,
-    })
-    .returning()
-  return series
-}
-
-/**
- * Undoes a create whose generation threw (no transactions on neon-http): the
- * series' events first, because `events.series_id` is ON DELETE SET NULL and
- * deleting the row first would keep them as one-offs, then the row, both bound
- * to `userId`. A failure here is logged by name and never thrown; when the
- * events' delete fails the row stays, so its events stay in a series.
- */
-async function deleteCreatedSeries(seriesId: string, userId: string): Promise<void> {
-  try {
-    await db.delete(events).where(allOf(eq(events.seriesId, seriesId), eq(events.userId, userId)))
-    await db.delete(eventSeries).where(ownSeriesRow(seriesId, userId))
-  } catch (cleanupErr) {
-    logger.error(
-      { userId, seriesId, errorName: errorName(cleanupErr) },
-      'Series create cleanup failed',
-    )
+  return {
+    id: randomUUID(),
+    userId,
+    title: data.title,
+    description: data.description ?? null,
+    location: data.location ?? null,
+    color: data.color ?? null,
+    visibility: sharing.visibility,
+    locationVisible: sharing.locationVisible,
+    descriptionVisible: sharing.descriptionVisible,
+    tracked: data.tracked ?? false,
+    weeklyTarget: data.weeklyTarget ?? null,
+    fixed: data.fixed ?? false,
+    remindMinutesBefore: data.remindMinutesBefore ?? null,
+    details: data.details ?? [],
+    freq: data.freq,
+    weekdays: data.weekdays ?? null,
+    dayOfMonth: data.dayOfMonth ?? null,
+    nthOrdinal: data.nthOrdinal ?? null,
+    nthWeekday: data.nthWeekday ?? null,
+    month: data.month ?? null,
+    startMinutes: data.startMinutes,
+    durationMin: data.durationMin,
+    timeZone: data.timeZone ?? null,
+    until: data.until ?? null,
+    startsAt: anchor,
+    generatedThrough,
+    importOffsetMin: 0,
   }
 }
 
 /**
- * Inserts the series stored with `storedMark` and generates it over `window`
- * from `startMark`, all or nothing (#244). The row is visible to the
- * calendar's sweep from its INSERT on: stored at the mark its generation
- * starts from, that sweep would generate the same span while this call does,
- * and both would insert it (six rows for three days). So it is stored already
- * marked through what this call generates, and only this call, handed a copy
- * carrying `startMark`, fills it. A throw while generating deletes what was
- * written. What remains: a function killed mid-request (between the INSERT and
- * the end of generation) can still leave a series row, marked, with some or
- * none of its events.
+ * Creates the series and generates it over `window` from `startMark`, all or
+ * nothing (#244, #375). The occurrences are planned first, from the row as it
+ * will be stored (a new id, nothing written yet), and the row, marked through
+ * where that plan ends, goes in ONE `db.batch` with them: one transaction on
+ * neon-http. So no sweep ever sees the row without its occurrences (it would
+ * fill the same span beside them), a throw leaves nothing to undo, and a
+ * function killed mid-request leaves either the whole series or none of it.
  */
 async function createAndGenerate(
   userId: string,
   data: CreateSeries,
   anchor: Date | null,
-  marks: { readonly storedMark: Date; readonly startMark: Date | null },
+  startMark: Date | null,
   window: GenerationWindow,
   now: Date,
 ): Promise<SeriesResult> {
-  const series = await insertSeries(userId, data, anchor, marks.storedMark)
-  if (!series) return { error: 'Insert failed' }
+  const planned = await newSeriesRow(userId, data, anchor, startMark)
 
+  let series: SeriesRow | undefined
   try {
-    await generateEventsForSeries({ ...series, generatedThrough: marks.startMark }, now, window)
+    const plan = await planSeriesGeneration(planned, now, window)
+    const [[inserted]] = await db.batch([
+      db
+        .insert(eventSeries)
+        .values({ ...planned, generatedThrough: plan.generatedThrough })
+        .returning(),
+      ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
+    ])
+    series = inserted
   } catch (err) {
-    logger.error({ userId, seriesId: series.id, errorName: errorName(err) }, 'Series create failed')
-    await deleteCreatedSeries(series.id, userId)
+    // The name only: a driver error holds the statement and its bound values.
+    logger.error(
+      { userId, seriesId: planned.id, errorName: errorName(err) },
+      'Series create failed',
+    )
     return { error: CREATE_FAILED }
   }
+  if (!series) return { error: 'Insert failed' }
 
   revalidatePath('/calendar')
   revalidatePath('/events')
@@ -296,17 +284,15 @@ export async function createSeriesFor(userId: string, input: unknown): Promise<S
   const data = parsed.data
   const anchor = data.anchorStartAt ?? null
   const now = new Date()
-  const window = resolveGenerationWindow(now)
   // Start-anchor seeding: generation begins at the anchor, not today.
   const startMark = anchor ? anchorMark(anchor) : null
-  const storedMark = nextGeneratedThrough(window, data.until ?? null, startMark)
 
   const result = await createAndGenerate(
     userId,
     data,
     anchor,
-    { storedMark, startMark },
-    window,
+    startMark,
+    resolveGenerationWindow(now),
     now,
   )
   if ('data' in result) logger.info({ userId, seriesId: result.data.id }, 'Series created')
@@ -328,14 +314,13 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
 
   const { anchorStartAt, ...rule } = parsed.data
 
-  // Stored marked through `until` (a sweep finds nothing after it); generated
-  // from the anchor mark. `to` is exclusive and `until` inclusive: one past
-  // `until` covers the last day.
+  // Generated from the anchor mark, so stored marked through `until`. `to` is
+  // exclusive and `until` inclusive: one past `until` covers the last day.
   const result = await createAndGenerate(
     userId,
     { ...rule, freq: 'weekly' },
     anchorStartAt,
-    { storedMark: rule.until, startMark: anchorMark(anchorStartAt) },
+    anchorMark(anchorStartAt),
     { from: anchorStartAt, to: new Date(rule.until.getTime() + 1) },
     new Date(),
   )

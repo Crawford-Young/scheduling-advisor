@@ -145,8 +145,8 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
   const sharing = await resolveSharingFor(userId, data)
 
   // No server-side seeding here — a created event is a standalone/one-off
-  // original; only generateEventsForSeries (src/server/generation.ts)
-  // produces events from an event series' rule.
+  // original; only planSeriesGeneration (src/server/generation.ts) plans
+  // events from an event series' rule.
   const [event] = await db
     .insert(events)
     .values({

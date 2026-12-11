@@ -12,7 +12,7 @@ import { z } from 'zod'
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('@/db', () => ({ db: {} }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/server/generation', () => ({ generateEventsForSeries: vi.fn() }))
+vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/server/core/events', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/core/events')>()),

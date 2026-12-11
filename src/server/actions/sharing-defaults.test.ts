@@ -23,7 +23,8 @@ const mockUpdateWhere = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn())
 const mockUpdate = vi.hoisted(() => vi.fn())
 const mockDelete = vi.hoisted(() => vi.fn())
-const mockGenerateEventsForSeries = vi.hoisted(() => vi.fn().mockResolvedValue(0))
+const mockBatch = vi.hoisted(() => vi.fn())
+const mockPlanSeriesGeneration = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: vi.fn().mockResolvedValue({ user: { id: 'user-123' } }) }))
 vi.mock('@/lib/redis', () => ({
@@ -34,7 +35,13 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
-  db: { insert: mockInsert, select: mockSelect, update: mockUpdate, delete: mockDelete },
+  db: {
+    insert: mockInsert,
+    select: mockSelect,
+    update: mockUpdate,
+    delete: mockDelete,
+    batch: mockBatch,
+  },
 }))
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', seriesId: 'events.seriesId' },
@@ -50,7 +57,7 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
 }))
-vi.mock('@/server/generation', () => ({ generateEventsForSeries: mockGenerateEventsForSeries }))
+vi.mock('@/server/generation', () => ({ planSeriesGeneration: mockPlanSeriesGeneration }))
 
 import { createEvent } from '@/server/actions/events'
 import { createSeries, updateSeries } from '@/server/actions/series'
@@ -76,7 +83,9 @@ beforeEach(() => {
   mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
   mockUpdate.mockReturnValue({ set: mockUpdateSet })
   mockInsertReturning.mockResolvedValue([{ id: 'row-1' }])
-  mockGenerateEventsForSeries.mockResolvedValue(0)
+  // A series create plans its occurrences, then writes the row and them in one batch (#375).
+  mockPlanSeriesGeneration.mockResolvedValue({ rows: [], generatedThrough: new Date(0) })
+  mockBatch.mockResolvedValue([[{ id: 'series-1' }]])
   mockSelectLimit.mockResolvedValue([])
 })
 
@@ -260,6 +269,7 @@ describe('updateSeries — location/description visibility are fill-only', () =>
       expect.not.objectContaining({ generatedThrough: expect.anything() }),
     )
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
   })
 })

@@ -50,8 +50,7 @@ vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
 vi.mock('@/server/google-import/skip-slots', () => ({ importedSkipSlots: mockImportedSkipSlots }))
 
-import { generateEventsForSeries, generateEvents, planSeriesGeneration } from '@/server/generation'
-import { SERIES_STAMP } from '@/server/series-stamp'
+import { generateEvents, planSeriesGeneration } from '@/server/generation'
 import { localDayKeys, resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
@@ -127,55 +126,49 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
   }
 }
 
-describe('generateEventsForSeries', () => {
+// What a create or a rule edit inserts and the mark it stores (#375: both write
+// the plan in their own batch, so the plan alone answers for the rows).
+describe('planSeriesGeneration — rows and mark', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('inserts seeds stamped with seriesId/status/visibility and advances generatedThrough', async () => {
+  it('plans seeds stamped with seriesId/status/visibility and advances generatedThrough', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
     const series = makeSeriesRow({ id: 'series-1', visibility: 'public' })
 
-    const count = await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    expect(count).toBeGreaterThan(0)
-    expect(mockInsert).toHaveBeenCalledWith(events)
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(insertedRows[0]).toMatchObject({
+    expect(plan.rows.length).toBeGreaterThan(0)
+    const plannedRows = plan.rows
+    expect(plannedRows[0]).toMatchObject({
       userId: 'user-123',
       seriesId: 'series-1',
       status: 'pending',
       title: 'Gym',
       visibility: 'public',
     })
-    expect(insertedRows[0]).not.toHaveProperty('activityId')
-    expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
-    // The mark's UPDATE takes the monotonic series stamp (#473).
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        generatedThrough: new Date('2026-03-02T00:00:00.000Z'),
-        updatedAt: SERIES_STAMP,
-      }),
-    )
+    expect(plannedRows[0]).not.toHaveProperty('activityId')
+    expect(plan.generatedThrough).toEqual(new Date('2026-03-02T00:00:00.000Z'))
   })
 
   it.each(['public', 'busy', 'private'] as const)(
-    'stamps every inserted seed with the series visibility "%s"',
+    'stamps every planned seed with the series visibility "%s"',
     async (visibility) => {
       const now = new Date('2026-01-05T00:00:00.000Z') // Monday
       const series = makeSeriesRow({ id: 'series-1', visibility })
 
-      await generateEventsForSeries(series, now)
+      const plan = await planSeriesGeneration(series, now)
 
-      const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-      expect(insertedRows.length).toBeGreaterThan(0)
-      for (const row of insertedRows) {
+      const plannedRows = plan.rows
+      expect(plannedRows.length).toBeGreaterThan(0)
+      for (const row of plannedRows) {
         expect(row.visibility).toBe(visibility)
       }
     },
   )
 
-  it('stamps every inserted seed with the series tracked/weeklyTarget/details fill fields', async () => {
+  it('stamps every planned seed with the series tracked/weeklyTarget/details fill fields', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
-    const plan: SessionPlan = {
+    const sessionPlan: SessionPlan = {
       routes: [
         {
           id: 'r1',
@@ -186,14 +179,16 @@ describe('generateEventsForSeries', () => {
         },
       ],
     }
-    const details: DetailBlock[] = [{ id: 'ex1', kind: 'exercise', plan, shared: false }]
+    const details: DetailBlock[] = [
+      { id: 'ex1', kind: 'exercise', plan: sessionPlan, shared: false },
+    ]
     const series = makeSeriesRow({ id: 'series-1', tracked: true, weeklyTarget: 2, details })
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(insertedRows.length).toBeGreaterThan(0)
-    for (const row of insertedRows) {
+    const plannedRows = plan.rows
+    expect(plannedRows.length).toBeGreaterThan(0)
+    for (const row of plannedRows) {
       expect(row).toMatchObject({ tracked: true, weeklyTarget: 2, details })
     }
   })
@@ -203,11 +198,11 @@ describe('generateEventsForSeries', () => {
     const invalid = [{ id: 'x', kind: 'mystery' }] as unknown as DetailBlock[]
     const series = makeSeriesRow({ id: 'series-1', details: invalid })
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(insertedRows.length).toBeGreaterThan(1)
-    for (const row of insertedRows) expect(row.details).toEqual([])
+    const plannedRows = plan.rows
+    expect(plannedRows.length).toBeGreaterThan(1)
+    for (const row of plannedRows) expect(row.details).toEqual([])
     expect(reportMessage).toHaveBeenCalledTimes(1)
     expect(reportMessage).toHaveBeenCalledWith(expect.stringContaining('series'))
   })
@@ -216,10 +211,10 @@ describe('generateEventsForSeries', () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
     const series = makeSeriesRow({ details: null as unknown as DetailBlock[] })
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    for (const row of insertedRows) expect(row.details).toEqual([])
+    const plannedRows = plan.rows
+    for (const row of plannedRows) expect(row.details).toEqual([])
     expect(reportMessage).not.toHaveBeenCalled()
   })
 
@@ -227,21 +222,21 @@ describe('generateEventsForSeries', () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
     const series = makeSeriesRow({ id: 'series-1' })
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(insertedRows[0]).toMatchObject({ tracked: false, weeklyTarget: null, details: [] })
+    const plannedRows = plan.rows
+    expect(plannedRows[0]).toMatchObject({ tracked: false, weeklyTarget: null, details: [] })
   })
 
-  it('stamps every inserted seed with the series reminder lead time, unsent', async () => {
+  it('stamps every planned seed with the series reminder lead time, unsent', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
     const series = makeSeriesRow({ id: 'series-1', remindMinutesBefore: 10 })
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(insertedRows.length).toBeGreaterThan(0)
-    for (const row of insertedRows) {
+    const plannedRows = plan.rows
+    expect(plannedRows.length).toBeGreaterThan(0)
+    for (const row of plannedRows) {
       expect(row.remindMinutesBefore).toBe(10)
       expect(row).not.toHaveProperty('reminderSentAt')
     }
@@ -249,10 +244,10 @@ describe('generateEventsForSeries', () => {
 
   it('stamps no reminder when the series has none', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
-    await generateEventsForSeries(makeSeriesRow({ id: 'series-1' }), now)
+    const plan = await planSeriesGeneration(makeSeriesRow({ id: 'series-1' }), now)
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(insertedRows[0]).toMatchObject({ remindMinutesBefore: null })
+    const plannedRows = plan.rows
+    expect(plannedRows[0]).toMatchObject({ remindMinutesBefore: null })
   })
 
   it('advances the mark even when zero seeds are due', async () => {
@@ -262,13 +257,10 @@ describe('generateEventsForSeries', () => {
       generatedThrough: new Date('2026-03-02T00:00:00.000Z'),
     })
 
-    const count = await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    expect(count).toBe(0)
-    expect(mockInsert).not.toHaveBeenCalled()
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({ generatedThrough: new Date('2026-03-02T00:00:00.000Z') }),
-    )
+    expect(plan.rows).toHaveLength(0)
+    expect(plan.generatedThrough).toEqual(new Date('2026-03-02T00:00:00.000Z'))
   })
 
   it('dedupes against an existing pending event matching seriesId, ignoring null-startAt rows', async () => {
@@ -279,17 +271,17 @@ describe('generateEventsForSeries', () => {
       { startAt: null },
     ])
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).not.toContain('2026-01-05T10:00:00.000Z')
     expect(starts.length).toBeGreaterThan(0)
   })
 
   it('dedupes on seriesId alone (the 0021-transition activityId belt is retired)', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
-    await generateEventsForSeries(makeSeriesRow({ id: 'series-1' }), now)
+    await planSeriesGeneration(makeSeriesRow({ id: 'series-1' }), now)
 
     const dedupe = vi.mocked(and).mock.calls[0]!
     expect(dedupe).toContainEqual({ op: 'eq', col: 'events.seriesId', val: 'series-1' })
@@ -307,11 +299,10 @@ describe('generateEventsForSeries', () => {
     })
     mockSelectWhere.mockResolvedValueOnce([])
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    const insertedRows =
-      (mockInsertValues.mock.calls[0]?.[0] as Array<Record<string, unknown>> | undefined) ?? []
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).not.toContain('2026-01-05T10:00:00.000Z')
   })
 
@@ -325,10 +316,10 @@ describe('generateEventsForSeries', () => {
       { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: false },
     ])
 
-    await generateEventsForSeries(series, now, undefined, { skipFixedDays: true })
+    const plan = await planSeriesGeneration(series, now, undefined, { skipFixedDays: true })
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).toContain('2026-01-05T10:00:00.000Z')
     expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
     expect(starts).toContain('2026-01-19T10:00:00.000Z')
@@ -360,10 +351,10 @@ describe('generateEventsForSeries', () => {
       },
     ])
 
-    await generateEventsForSeries(series, now, undefined, { skipFixedDays: true })
+    const plan = await planSeriesGeneration(series, now, undefined, { skipFixedDays: true })
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     // 22:00 on Tokyo's Jan 6: the day before the kept one keeps its occurrence.
     expect(starts).toContain('2026-01-06T13:00:00.000Z')
     // 22:00 on Tokyo's Jan 7: inside the kept all-day occurrence, so no second one.
@@ -377,10 +368,10 @@ describe('generateEventsForSeries', () => {
       { startAt: new Date('2026-01-06T00:00:00.000Z'), endAt: null, allDay: true, fixed: true },
     ])
 
-    await generateEventsForSeries(series, now, undefined, { skipFixedDays: true })
+    const plan = await planSeriesGeneration(series, now, undefined, { skipFixedDays: true })
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).toContain('2026-01-05T10:00:00.000Z')
     expect(starts).not.toContain('2026-01-06T10:00:00.000Z')
   })
@@ -401,13 +392,13 @@ describe('generateEventsForSeries', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ startAt: new Date('2026-01-05T09:00:00.000Z') }, { startAt: null }])
 
-    await generateEventsForSeries(series, now, undefined, {
+    const plan = await planSeriesGeneration(series, now, undefined, {
       skipFixedDays: true,
       skipStartedDay: true,
     })
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).not.toContain('2026-01-05T18:00:00.000Z')
     expect(starts[0]).toBe('2026-01-06T18:00:00.000Z')
     // The read: this user's occurrences of this series, of any status, that
@@ -447,13 +438,13 @@ describe('generateEventsForSeries', () => {
       },
     ])
 
-    await generateEventsForSeries(series, now, undefined, {
+    const plan = await planSeriesGeneration(series, now, undefined, {
       skipFixedDays: true,
       skipStartedDay: true,
     })
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).not.toContain('2026-01-07T13:00:00.000Z')
     expect(starts[0]).toBe('2026-01-08T13:00:00.000Z')
   })
@@ -478,10 +469,10 @@ describe('generateEventsForSeries', () => {
       { startAt: new Date('2026-01-06T15:00:00.000Z'), endAt: null, allDay: true },
     ])
 
-    await generateEventsForSeries(series, now, undefined, { skipStartedDay: true })
+    const plan = await planSeriesGeneration(series, now, undefined, { skipStartedDay: true })
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect((insertedRows[0]!.startAt as Date).toISOString()).toBe('2026-01-07T15:00:00.000Z')
+    const plannedRows = plan.rows
+    expect((plannedRows[0]!.startAt as Date).toISOString()).toBe('2026-01-07T15:00:00.000Z')
   })
 
   it('with skipStartedDay, the day is read in the series’ own zone (#291)', async () => {
@@ -498,10 +489,10 @@ describe('generateEventsForSeries', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ startAt: new Date('2026-01-05T14:00:00.000Z') }])
 
-    await generateEventsForSeries(series, now, undefined, { skipStartedDay: true })
+    const plan = await planSeriesGeneration(series, now, undefined, { skipStartedDay: true })
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     // 23:00 on New York's Jan 5 is skipped; Jan 6 is the first new one.
     expect(starts[0]).toBe('2026-01-07T04:00:00.000Z')
     expect(gte).toHaveBeenCalledWith(events.startAt, new Date('2026-01-05T05:00:00.000Z'))
@@ -511,11 +502,11 @@ describe('generateEventsForSeries', () => {
     const now = new Date('2026-01-05T09:30:00.000Z')
     const series = makeSeriesRow({ freq: 'daily', weekdays: null, startMinutes: 18 * 60 })
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
     expect(mockSelect).toHaveBeenCalledTimes(1)
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect((insertedRows[0]!.startAt as Date).toISOString()).toBe('2026-01-05T18:00:00.000Z')
+    const plannedRows = plan.rows
+    expect((plannedRows[0]!.startAt as Date).toISOString()).toBe('2026-01-05T18:00:00.000Z')
   })
 
   it('without skipFixedDays, a fixed occurrence holds only its own instant: the sweep', async () => {
@@ -525,10 +516,10 @@ describe('generateEventsForSeries', () => {
       { startAt: new Date('2026-01-12T09:00:00.000Z'), fixed: true },
     ])
 
-    await generateEventsForSeries(series, now)
+    const plan = await planSeriesGeneration(series, now)
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).toContain('2026-01-12T10:00:00.000Z')
   })
 
@@ -538,10 +529,10 @@ describe('generateEventsForSeries', () => {
     // Google skipped Monday the 12th at 09:00; the rule now stands at 10:00.
     const skipLocalDays = localDayKeys(null, [Date.parse('2026-01-12T09:00:00.000Z')])
 
-    await generateEventsForSeries(series, now, undefined, { skipLocalDays })
+    const plan = await planSeriesGeneration(series, now, undefined, { skipLocalDays })
 
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    const plannedRows = plan.rows
+    const starts = plannedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).toContain('2026-01-05T10:00:00.000Z')
     expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
     expect(starts).toContain('2026-01-19T10:00:00.000Z')
@@ -562,11 +553,11 @@ describe('generateEventsForSeries', () => {
       to: new Date('2026-01-08T00:00:00.000Z'),
     }
 
-    const count = await generateEventsForSeries(series, now, window)
+    const plan = await planSeriesGeneration(series, now, window)
 
-    expect(count).toBe(3)
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(insertedRows.map((r) => (r.startAt as Date).toISOString())).toEqual([
+    expect(plan.rows.length).toBe(3)
+    const plannedRows = plan.rows
+    expect(plannedRows.map((r) => (r.startAt as Date).toISOString())).toEqual([
       '2026-01-05T09:00:00.000Z',
       '2026-01-06T09:00:00.000Z',
       '2026-01-07T09:00:00.000Z',
@@ -574,17 +565,17 @@ describe('generateEventsForSeries', () => {
     // The dedupe read covers the same window.
     expect(gte).toHaveBeenCalledWith(events.startAt, window.from)
     expect(lt).toHaveBeenCalledWith(events.startAt, window.to)
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ generatedThrough: until }))
+    expect(plan.generatedThrough).toEqual(until)
   })
 
   it('keeps a mark already past the sliding window end', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z')
     const ahead = new Date('2026-05-01T00:00:00.000Z')
 
-    await generateEventsForSeries(makeSeriesRow({ generatedThrough: ahead }), now)
+    const plan = await planSeriesGeneration(makeSeriesRow({ generatedThrough: ahead }), now)
 
-    expect(mockInsert).not.toHaveBeenCalled()
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ generatedThrough: ahead }))
+    expect(plan.rows).toHaveLength(0)
+    expect(plan.generatedThrough).toEqual(ahead)
   })
 })
 
@@ -889,13 +880,13 @@ describe('imported series skip slots', () => {
     claimEverySeries()
   })
 
-  it('generateEventsForSeries leaves out a skipped slot', async () => {
+  it('planSeriesGeneration leaves out a skipped slot', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z')
     const slot = new Date('2026-01-05T10:00:00.000Z')
-    await generateEventsForSeries(makeSeriesRow(), now, undefined, {
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
       skipStartAtMs: new Set([slot.getTime()]),
     })
-    const rows = mockInsertValues.mock.calls[0]![0] as Array<{ startAt: Date }>
+    const rows = plan.rows
     expect(rows.map((r) => r.startAt)).not.toContainEqual(slot)
   })
 

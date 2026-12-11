@@ -17,7 +17,7 @@ import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
-import { generateEvents, generateEventsForSeries } from '@/server/generation'
+import { generateEvents } from '@/server/generation'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resetDatabase } from '../e2e/support/database'
 import { justBefore, restoreFetch } from './support/race'
@@ -219,16 +219,6 @@ describe('every series write moves a stamp that stands ahead of the clock', () =
     })
 
     expect(result).toEqual({ data: expect.anything() })
-    expect((await seriesOf(id)).updatedAt).toEqual(after(ahead))
-  })
-
-  it('a create’s generation and its mark', async () => {
-    const id = await seedSeries()
-    const ahead = await stampAhead(id)
-
-    const total = await generateEventsForSeries(await seriesOf(id), new Date())
-
-    expect(total).toBeGreaterThan(0)
     expect((await seriesOf(id)).updatedAt).toEqual(after(ahead))
   })
 

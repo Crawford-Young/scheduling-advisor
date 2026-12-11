@@ -11,7 +11,7 @@ vi.mock('server-only', () => ({}))
 import { and, asc, eq, gte } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
-import { generateEventsForSeries } from '@/server/generation'
+import { planSeriesGeneration } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '30100000-0000-4000-8000-000000000301'
@@ -56,7 +56,9 @@ async function rebuildBeside(kept: KeptRow): Promise<string[]> {
     .returning()
   await db.insert(events).values({ userId: OWNER, seriesId: series!.id, title: 'Kept', ...kept })
 
-  await generateEventsForSeries(series!, NOW, WINDOW, RULE_EDIT)
+  // The rule edit sends the plan's rows in its own batch (src/server/core/series.ts).
+  const plan = await planSeriesGeneration(series!, NOW, WINDOW, RULE_EDIT)
+  await db.insert(events).values(plan.rows)
 
   const rows = await db
     .select({ startAt: events.startAt })
