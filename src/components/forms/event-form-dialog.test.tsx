@@ -7,7 +7,7 @@ import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { EventFormDialog, TIME_GAP_ERROR } from './event-form-dialog'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
-import { editTimeFields, toRepeatOnCreateInputs } from './event-form-submit'
+import { editTimeFields, toRepeatOnCreateInputs, toSeriesSubmitInput } from './event-form-submit'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 // Radix Select relies on pointer-capture + scrollIntoView DOM APIs happy-dom
@@ -813,6 +813,17 @@ describe('timezone correctness — local wall-clock round-trip', () => {
     it('sends the typed start and length when the end is in the gap', async () => {
       const payload = await typeAndSave('01', '02', SEED)
       expect(payload.wallClockSlot).toEqual({ startMinutes: 90, durationMin: 30 })
+    })
+
+    // #380: 01:30–02:30 builds 01:30 EST to 03:30 EDT, 120 minutes on the wall
+    // clock; the series stores the typed hour instead.
+    it('stores 60 minutes, not 120, for a series typed 01:30–02:30', async () => {
+      const payload = await typeAndSave('01', '02', {
+        startAt: '2026-03-08T06:30:00.000Z',
+        endAt: '2026-03-08T07:30:00.000Z',
+        recurrence: { freq: 'daily' },
+      })
+      expect(toSeriesSubmitInput(payload)).toMatchObject({ startMinutes: 90, durationMin: 60 })
     })
 
     it('sends no slot when both typed times exist on the day', async () => {
