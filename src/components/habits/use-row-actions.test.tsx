@@ -271,6 +271,8 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     React.useEffect(() => {
       eventMountCount += 1
     }, [])
+    // Like the real dialog, the fields hold what it was seeded with at mount.
+    const [seeded] = React.useState(initialValues)
     const recurrence = initialValues?.recurrence
     return open ? (
       <div role="dialog" aria-label="event-form">
@@ -311,7 +313,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_UNFIXED_MOVED)}>
           event-save-unfixed-moved
         </button>
-        <button type="button" onClick={() => onSubmit(untouchedSubmit(initialValues))}>
+        <button type="button" onClick={() => onSubmit(untouchedSubmit(seeded))}>
           event-save-untouched
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_FIXED)}>
@@ -1278,6 +1280,47 @@ describe('useSeriesActions across a DST change (#393)', () => {
     }
     expect(drifted).toEqual([])
   })
+
+  // #436: the dialog is seeded from the day it opened on. A save that crosses
+  // midnight must still compare against that seed, not one re-derived on the
+  // next day, or an untouched spring-forward slot is stored longer or later.
+  it.each([
+    // 23:50 local the night of the change, saved at 00:10 the next day.
+    ['spring-forward', '2026-03-09T03:50:00.000Z', '2026-03-09T04:10:00.000Z'],
+    ['day before spring-forward', '2026-03-08T04:50:00.000Z', '2026-03-08T05:10:00.000Z'],
+    ['fall-back', '2026-11-02T04:50:00.000Z', '2026-11-02T05:10:00.000Z'],
+  ])(
+    'an untouched save opened late on the %s day and saved after midnight stores the rule unchanged',
+    async (_name, openedAt, savedAt) => {
+      const user = userEvent.setup()
+      // Ends in the skipped hour, ends as it does, starts in it, starts as it does.
+      const RULES = [
+        [60, 60],
+        [90, 60],
+        [150, 60],
+        [120, 60],
+        [60, 120],
+      ] as const
+      const drifted: string[] = []
+      for (const [startMinutes, durationMin] of RULES) {
+        updateSeriesMock.mockClear()
+        vi.setSystemTime(new Date(openedAt))
+        const view = render(<SeriesHarness series={makeSeries({ startMinutes, durationMin })} />)
+        await user.click(screen.getByRole('button', { name: 'edit-series' }))
+        vi.setSystemTime(new Date(savedAt))
+        await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+        await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+        const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+        if (payload.startMinutes !== startMinutes || payload.durationMin !== durationMin) {
+          drifted.push(
+            `${startMinutes}+${durationMin} stored ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
+          )
+        }
+        view.unmount()
+      }
+      expect(drifted).toEqual([])
+    },
+  )
 
   it('an edited time on the spring-forward day stores the shown start and wall-clock length', async () => {
     vi.setSystemTime(new Date('2026-03-08T14:00:00.000Z'))
