@@ -16,6 +16,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { settle } from '../support/settle'
 
 // cybond-specs#39 slice 1 against the real database: build a goal in the UI,
 // log and delete entries, archive, restore and delete it, and axe /goals,
@@ -77,20 +78,6 @@ function today(): string {
 
 async function pinTheme(page: Page, theme: Theme): Promise<void> {
   await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-}
-
-/**
- * Resolves once the route's reveal is over: its view transition and the page's
- * finite fade-ins (a box or a colour mid-fade reads the wrong frame).
- */
-async function settle(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      !(document as Document & { activeViewTransition?: unknown }).activeViewTransition &&
-      document
-        .getAnimations()
-        .every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity),
-  )
 }
 
 async function open(page: Page, path: string, heading: string, theme: Theme): Promise<void> {

@@ -15,6 +15,7 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 import { fabOverlaps } from '../support/fab-overlap'
+import { settle } from '../support/settle'
 
 // Owner phone QA: "can scroll under the bottom navigation". The (app) shell's
 // content padding must follow a long page's content, so its last element ends
@@ -110,13 +111,6 @@ function measureClearance(page: Page): Promise<Clearance> {
       mainBottom: main.getBoundingClientRect().bottom,
     }
   })
-}
-
-async function settle(page: Page): Promise<void> {
-  // The route's reveal is a view transition; measure once it has finished.
-  await page.waitForFunction(
-    () => !(document as Document & { activeViewTransition?: unknown }).activeViewTransition,
-  )
 }
 
 async function capture(page: Page, name: string): Promise<void> {
