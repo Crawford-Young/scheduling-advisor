@@ -830,62 +830,36 @@ describe('updateSeries', () => {
       expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     })
 
-    it('reports a failed occurrence write, reverts the series flag so a re-save retries, and returns an error', async () => {
-      const dbError = new Error('db down')
+    it('sends the series flag and its occurrences’ flag in ONE batch (#387)', async () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
       mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
-      mockUpdateWhere
-        .mockReturnValueOnce({ returning: mockUpdateReturning })
-        .mockRejectedValueOnce(dbError)
 
-      const result = await updateSeries({ id: VALID_ID, fixed: true })
+      await updateSeries({ id: VALID_ID, fixed: true })
 
-      expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
-      expect(logger.error).toHaveBeenCalledWith(
-        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
-        'Series occurrences update failed',
+      expect(mockBatch).toHaveBeenCalledTimes(1)
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+      expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
+        expect.objectContaining({ fixed: true, updatedAt: SERIES_STAMP }),
       )
-      expect(reportError).not.toHaveBeenCalled()
-      expect(mockUpdate).toHaveBeenCalledTimes(3)
-      expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
-      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
-        fixed: false,
-        updatedAt: SERIES_STAMP,
-      })
-      const revertArgs = whereArgs(2)
-      expect(revertArgs).toContainEqual({ op: 'eq', col: eventSeries.id, val: VALID_ID })
-      expect(revertArgs).toContainEqual({ op: 'eq', col: eventSeries.userId, val: 'user-123' })
-      // The series' other fields did save.
-      expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-      expect(revalidatePath).toHaveBeenCalledWith('/events')
     })
 
-    it('still returns the error, and reports both, when the revert fails too', async () => {
-      const first = new Error('db down')
-      const second = new Error('still down')
+    it('a failed batch writes neither, puts nothing back, and answers a retry error (#387)', async () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
       mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: false })])
-      mockUpdateWhere
-        .mockReturnValueOnce({ returning: mockUpdateReturning })
-        .mockRejectedValueOnce(first)
-        .mockRejectedValueOnce(second)
+      mockBatch.mockRejectedValueOnce(new Error('db down'))
 
       const result = await updateSeries({ id: VALID_ID, fixed: false })
 
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+      expect(logger.error).toHaveBeenCalledTimes(1)
       expect(logger.error).toHaveBeenCalledWith(
         { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
         'Series occurrences update failed',
       )
-      expect(logger.error).toHaveBeenCalledWith(
-        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
-        'Series revert failed',
-      )
       expect(reportError).not.toHaveBeenCalled()
-      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
-        fixed: true,
-        updatedAt: SERIES_STAMP,
-      })
+      // The batch's two statements only: no reverting series write after it.
+      expect(mockUpdate).toHaveBeenCalledTimes(2)
+      expect(revalidatePath).not.toHaveBeenCalled()
     })
   })
 
@@ -1001,27 +975,21 @@ describe('updateSeries', () => {
       })
     })
 
-    it('reverts only the changed series fields when the occurrence write fails', async () => {
-      const dbError = new Error('db down')
+    it('writes the lead time and its carry in ONE batch; a failed one puts nothing back (#387)', async () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: 10 })])
       mockUpdateReturning.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: 60 })])
-      mockUpdateWhere
-        .mockReturnValueOnce({ returning: mockUpdateReturning })
-        .mockRejectedValueOnce(dbError)
+      mockBatch.mockRejectedValueOnce(new Error('db down'))
 
       const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: 60 })
 
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
       expect(logger.error).toHaveBeenCalledWith(
         { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
         'Series occurrences update failed',
       )
       expect(reportError).not.toHaveBeenCalled()
-      expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
-      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
-        remindMinutesBefore: 10,
-        updatedAt: SERIES_STAMP,
-      })
+      expect(mockUpdate).toHaveBeenCalledTimes(2)
     })
 
     it('rejects a lead time that is not one of the offered choices before writing', async () => {

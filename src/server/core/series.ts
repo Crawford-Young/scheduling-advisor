@@ -153,29 +153,6 @@ function untilEqual(a: Date | null | undefined, b: Date | null | undefined): boo
   return (a?.getTime() ?? null) === (b?.getTime() ?? null)
 }
 
-/**
- * Puts series fields back after the write that follows the series row's own
- * failed (no transactions on neon-http), so a re-save sees the change again
- * and retries it. It stamps `updated_at` as every series edit does (#441), with
- * the monotonic `SERIES_STAMP`, so it lands at least a millisecond after the
- * write it undoes and the sweep's millisecond guard always sees a change (#456,
- * #473). A failure here is logged by name and never thrown.
- */
-async function revertSeries(
-  seriesId: string,
-  userId: string,
-  revert: Partial<SeriesInsert>,
-): Promise<void> {
-  try {
-    await db
-      .update(eventSeries)
-      .set({ ...revert, updatedAt: SERIES_STAMP })
-      .where(ownSeriesRow(seriesId, userId))
-  } catch (revertErr) {
-    logger.error({ userId, seriesId, errorName: errorName(revertErr) }, 'Series revert failed')
-  }
-}
-
 // The mark that makes generation begin AT `anchor` (see the offset above).
 function anchorMark(anchor: Date): Date {
   return new Date(anchor.getTime() - ANCHOR_GENERATED_THROUGH_OFFSET_MS)
@@ -444,6 +421,48 @@ async function editRule(
   }
 }
 
+/**
+ * A save that changes `fixed` or the reminder lead time and no rule (#387).
+ * Owner ruling: marking a repeating series Fixed fixes the occurrences already
+ * on the calendar too (and un-fixing frees them); a new reminder lead time
+ * reaches them the same way and re-arms each one that changes (cybond-specs#5).
+ * The only exceptions to the fill-field rule; past and completed rows are
+ * untouched. The series row and that carry go in ONE `db.batch`, one
+ * transaction on neon-http, as a rule change does (#295): they are never out
+ * of step, and a failure writes neither, so nothing is put back and a re-save
+ * sees the change again. The batch needs no read between its statements: the
+ * carry's values are the save's own. A series gone since the read leaves no
+ * occurrence of it to match (its delete takes them or unlinks them).
+ */
+async function carryToOccurrences(
+  userId: string,
+  seriesId: string,
+  values: Partial<SeriesInsert>,
+  now: Date,
+  change: Parameters<typeof carriedOccurrenceValues>[1],
+): Promise<SeriesResult> {
+  try {
+    // Built before either statement: a missing part throws with nothing sent.
+    const upcoming = futurePendingOccurrences(seriesId, userId, now)
+    const [[updated]] = await db.batch([
+      db
+        .update(eventSeries)
+        .set({ ...values, updatedAt: SERIES_STAMP })
+        .where(ownSeriesRow(seriesId, userId))
+        .returning(),
+      db.update(events).set(carriedOccurrenceValues(now, change)).where(upcoming),
+    ])
+    return updated ? { data: updated } : { error: NOT_FOUND }
+  } catch (err) {
+    // The name only: a driver error holds the statement and its bound values.
+    logger.error(
+      { userId, seriesId, errorName: errorName(err) },
+      'Series occurrences update failed',
+    )
+    return { error: OCCURRENCES_UPDATE_ERROR }
+  }
+}
+
 /** Validates `input` and edits one whole series, only when `userId` owns it. */
 export async function updateSeriesFor(userId: string, input: unknown): Promise<SeriesResult> {
   const parsed = updateSeriesSchema.safeParse(input)
@@ -602,6 +621,13 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     const edited = await editRule(userId, current, updateValues, editWindow, now)
     if ('error' in edited) return edited
     updated = edited.data
+  } else if (fixedChanged || reminderChanged) {
+    const carriedSave = await carryToOccurrences(userId, id, updateValues, now, {
+      fixed: fixedChanged ? merged.fixed : undefined,
+      lead: reminderChanged ? { value: merged.remindMinutesBefore ?? null } : undefined,
+    })
+    if ('error' in carriedSave) return carriedSave
+    updated = carriedSave.data
   } else {
     const [row] = await db
       .update(eventSeries)
@@ -610,39 +636,6 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       .returning()
     if (!row) return { error: NOT_FOUND }
     updated = row
-  }
-
-  if (!ruleChanged && (fixedChanged || reminderChanged)) {
-    // Owner ruling: marking a repeating series Fixed fixes the occurrences
-    // already on the calendar too (and un-fixing frees them); a new reminder
-    // lead time reaches them the same way and re-arms each one that changes
-    // (cybond-specs#5). The only exceptions to the fill-field rule; past and
-    // completed rows are untouched. No transactions on neon-http, so the
-    // series row is written first; if this second write fails, the changed
-    // series fields are put back so a re-save sees the change and retries.
-    const carried = carriedOccurrenceValues(now, {
-      fixed: fixedChanged ? updated.fixed : undefined,
-      lead: reminderChanged ? { value: updated.remindMinutesBefore ?? null } : undefined,
-    })
-    const revert: Partial<SeriesInsert> = {}
-    if (fixedChanged) revert.fixed = current.fixed
-    if (reminderChanged) revert.remindMinutesBefore = current.remindMinutesBefore
-    try {
-      await db
-        .update(events)
-        .set(carried)
-        .where(futurePendingOccurrences(id, userId, now))
-    } catch (err) {
-      // The name only, here and below: a driver error holds the statement and its bound values.
-      logger.error(
-        { userId, seriesId: id, errorName: errorName(err) },
-        'Series occurrences update failed',
-      )
-      await revertSeries(id, userId, revert)
-      revalidatePath('/calendar')
-      revalidatePath('/events')
-      return { error: OCCURRENCES_UPDATE_ERROR }
-    }
   }
 
   revalidatePath('/calendar')

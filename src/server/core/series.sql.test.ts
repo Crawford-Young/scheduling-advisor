@@ -393,24 +393,142 @@ describe('every series row write stamps `updated_at` monotonically (#473)', () =
     expect(seriesWrites()[0]!.params).not.toContain(NOW.toISOString())
   })
 
-  it('the revert after a failed carry, on the same frozen clock (#456)', async () => {
+  it('a reminder save’s series UPDATE, in its batch (#387)', async () => {
+    proxy.respond = carryOf({ remindMinutesBefore: null }, { remindMinutesBefore: 30 })
+
+    await updateSeriesFor(USER, { id: SERIES, remindMinutesBefore: 30 })
+
+    expect(seriesWrites()).toHaveLength(1)
+    expect(seriesWrites()[0]!.sql).toContain(MONOTONIC_STAMP)
+    expect(seriesWrites()[0]!.params).not.toContain(NOW.toISOString())
+  })
+})
+
+/** Plays a stored series through a save that changes no rule: the read, then the row's own UPDATE. */
+function carryOf(stored: Record<string, unknown>, saved: Record<string, unknown>) {
+  return ({ sql }: Call): unknown[][] => {
+    if (sql.startsWith('select') && sql.includes('from "event_series"')) return seriesAnswer(stored)
+    if (sql.startsWith('update "event_series"')) return seriesAnswer({ ...stored, ...saved })
+    return []
+  }
+}
+
+// A save that changes `fixed` or the reminder and no rule (#387): the series
+// row and the carry to its upcoming occurrences go in ONE batch, one
+// transaction on neon-http, as the rule change does (#295): the two are never
+// out of step, and a failure writes neither, so nothing is put back.
+describe('a fixed or reminder save is one batch (#387)', () => {
+  const REARM = `case when "events"."remind_minutes_before" is distinct from ? then null else "events"."reminder_sent_at" end`
+
+  function statements(): string[] {
+    return proxy.calls.map((call) => shape(call.sql).split(' ').slice(0, 2).join(' '))
+  }
+
+  function occurrenceUpdates(): Call[] {
+    return proxy.calls
+      .filter((call) => call.sql.startsWith('update "events"'))
+      .map((call) => ({ sql: shape(call.sql), params: call.params }))
+  }
+
+  it('sends the series row, then the reminder carry to its upcoming occurrences, after the one read', async () => {
+    proxy.respond = carryOf({ remindMinutesBefore: null }, { remindMinutesBefore: 10 })
+
+    const result = await updateSeriesFor(USER, { id: SERIES, remindMinutesBefore: 10 })
+
+    expect(result).toEqual({ data: expect.objectContaining({ remindMinutesBefore: 10 }) })
+    expect(statements()).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'update "events"',
+    ])
+    expect(shape(proxy.calls[2]!.sql)).toMatch(
+      /^update "event_series" set .* where \("event_series"\."id" = \? and "event_series"\."user_id" = \?\) returning /,
+    )
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `update "events" set "remind_minutes_before" = ?, "reminder_sent_at" = ${REARM}, "updated_at" = ? where ${UPCOMING_PENDING}`,
+        params: [10, 10, NOW.toISOString(), ...UPCOMING_PENDING_PARAMS],
+      },
+    ])
+  })
+
+  it('a fixed save: the same batch, the carry setting only the flag', async () => {
+    proxy.respond = carryOf({ fixed: false }, { fixed: true })
+
+    await updateSeriesFor(USER, { id: SERIES, fixed: true })
+
+    expect(statements()).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'update "events"',
+    ])
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `update "events" set "fixed" = ?, "updated_at" = ? where ${UPCOMING_PENDING}`,
+        params: [true, NOW.toISOString(), ...UPCOMING_PENDING_PARAMS],
+      },
+    ])
+  })
+
+  it('fixed and the reminder together: one carry in the batch', async () => {
+    proxy.respond = carryOf(
+      { fixed: true, remindMinutesBefore: 30 },
+      { fixed: false, remindMinutesBefore: null },
+    )
+
+    await updateSeriesFor(USER, { id: SERIES, fixed: false, remindMinutesBefore: null })
+
+    expect(statements()).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'update "events"',
+    ])
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `update "events" set "fixed" = ?, "remind_minutes_before" = ?, "reminder_sent_at" = ${REARM}, "updated_at" = ? where ${UPCOMING_PENDING}`,
+        params: [false, null, null, NOW.toISOString(), ...UPCOMING_PENDING_PARAMS],
+      },
+    ])
+  })
+
+  it('a failed batch answers the retry error and sends nothing after it: no revert', async () => {
     proxy.respond = ({ sql }) => {
       if (sql.startsWith('update "events"')) throw new Error('the carry failed')
-      if (sql.startsWith('select') || sql.startsWith('update "event_series"')) {
-        return seriesAnswer({ remindMinutesBefore: sql.startsWith('update') ? 30 : null })
-      }
-      return []
+      return carryOf(
+        { remindMinutesBefore: null },
+        { remindMinutesBefore: 30 },
+      )({ sql, params: [] })
     }
 
     const result = await updateSeriesFor(USER, { id: SERIES, remindMinutesBefore: 30 })
 
-    expect(result).toEqual({ error: expect.any(String) })
-    const [write, revert] = seriesWrites()
-    expect(write!.sql).toContain(MONOTONIC_STAMP)
-    expect(shape(revert!.sql)).toBe(
-      `update "event_series" set "remind_minutes_before" = ?, ${MONOTONIC_STAMP} where ${OWN_SERIES_ROW}`,
-    )
-    expect(revert!.params).toEqual([null, SERIES, USER])
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(statements()).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'update "events"',
+    ])
+  })
+
+  it('answers Not found when the batch’s series write took no row', async () => {
+    proxy.respond = ({ sql }) =>
+      sql.startsWith('select') ? seriesAnswer({ remindMinutesBefore: null }) : []
+
+    const result = await updateSeriesFor(USER, { id: SERIES, remindMinutesBefore: 30 })
+
+    expect(result).toEqual({ error: 'Not found' })
+  })
+
+  it('a save that changes neither sends the series row alone, with no batch', async () => {
+    proxy.respond = carryOf({ fixed: true, remindMinutesBefore: 30 }, { title: 'Run' })
+
+    await updateSeriesFor(USER, { id: SERIES, title: 'Run', fixed: true, remindMinutesBefore: 30 })
+
+    expect(statements()).toEqual(['select "id",', 'update "event_series"'])
   })
 })
 
