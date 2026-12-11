@@ -1,8 +1,10 @@
 import { ViewTransition } from 'react'
 import { Skeleton } from '@/lib/ui'
 
-// Mirrors the page: a title, then three flat sections of 48px rows.
-const SECTION_ROWS = [5, 6, 1] as const
+// Mirrors the page: a title, then one flat group of 48px rows per section, in page
+// order: Profile, Calendar, Day overrides, My templates, Integrations, Connected apps.
+// (Import from Google Calendar joins only while connected, so it is left out.)
+const SECTION_ROWS = [7, 6, 1, 1, 3, 1] as const
 
 export default function SettingsLoading() {
   return (
