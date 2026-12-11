@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { movedSeriesSlot, movedSeriesStarts, wallClockShiftSeconds } from './wall-clock-shift'
+import {
+  movedSeriesSlot,
+  movedSeriesStarts,
+  seriesOccurrenceStarts,
+  wallClockShiftSeconds,
+} from './wall-clock-shift'
 
 // cybond-specs#26 part 2: "All in series" moves every upcoming occurrence by
 // the edited one's shift ON THE WALL CLOCK of the series' zone, so 9:00 → 10:00
@@ -196,5 +201,52 @@ describe('movedSeriesStarts', () => {
     expect(
       movedSeriesStarts(moved(null, 7 * HOUR_MIN, HOUR_MIN), new Date('2027-01-05T06:00:30.500Z')),
     ).toEqual([new Date('2027-01-05T07:00:30.500Z')])
+  })
+})
+
+describe('seriesOccurrenceStarts', () => {
+  it('is the slot alone for a series neither moved nor edited', () => {
+    const at = new Date('2027-01-11T12:00:00Z')
+    expect(seriesOccurrenceStarts(moved(NEW_YORK, 7 * HOUR_MIN, 0), at)).toEqual([at])
+  })
+
+  it("adds where a rule edited from 09:00 to 10:00 generates on the slot's day (#570)", () => {
+    expect(
+      seriesOccurrenceStarts(moved(null, 10 * HOUR_MIN, 0), new Date('2027-01-04T09:00:00Z')),
+    ).toEqual([new Date('2027-01-04T09:00:00Z'), new Date('2027-01-04T10:00:00Z')])
+  })
+
+  it('resolves an edited time in the spring-forward gap as generation does: the gap’s end', () => {
+    // A 01:30 rule edited to 02:30: Google's 01:30 EST slot, the row at 03:00 EDT.
+    expect(
+      seriesOccurrenceStarts(
+        moved(NEW_YORK, 2 * HOUR_MIN + 30, 0),
+        new Date('2027-03-14T06:30:00Z'),
+      ),
+    ).toEqual([new Date('2027-03-14T06:30:00Z'), new Date('2027-03-14T07:00:00Z')])
+  })
+
+  it('keeps the edit on the same local day across midnight (23:30 edited to 00:30)', () => {
+    expect(seriesOccurrenceStarts(moved(null, 30, 0), new Date('2027-01-04T23:30:00Z'))).toEqual([
+      new Date('2027-01-04T23:30:00Z'),
+      new Date('2027-01-04T00:30:00Z'),
+    ])
+  })
+
+  it('reads the day where a move put the slot, then the edited rule on it', () => {
+    // Edited 09:00 to 10:00, then moved an hour by "All in series": the row is at 11:00.
+    expect(
+      seriesOccurrenceStarts(
+        moved(null, 11 * HOUR_MIN, HOUR_MIN),
+        new Date('2027-01-04T09:00:00Z'),
+      ),
+    ).toEqual([new Date('2027-01-04T10:00:00Z'), new Date('2027-01-04T11:00:00Z')])
+  })
+
+  it('adds nothing for a move alone, a day later across a DST change', () => {
+    const series = moved(NEW_YORK, 6 * HOUR_MIN, DAY_MIN)
+    const slot = new Date('2027-03-13T11:00:00Z')
+    expect(seriesOccurrenceStarts(series, slot)).toEqual(movedSeriesStarts(series, slot))
+    expect(seriesOccurrenceStarts(series, slot)).toEqual([new Date('2027-03-14T10:00:00Z')])
   })
 })

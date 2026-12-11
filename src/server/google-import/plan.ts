@@ -25,7 +25,7 @@ import {
   wallClockToUtc,
   type GenerationWindow,
 } from '@/lib/series-generation'
-import { movedSeriesStarts } from '@/lib/wall-clock-shift'
+import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GenerationOptions, GenerationPlan } from '@/server/generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
@@ -835,11 +835,12 @@ export function planSync(state: SyncState): SyncPlan {
     }
     // The occurrence stands where the series' rows stand: moved by any "All in
     // series" move since Google last wrote it (#496), where the moved rule
-    // generates it or, on a DST night, where the move's SQL put it (#504).
-    // The link keeps Google's own instant. Another link's row is never the
-    // occurrence (#513).
+    // generates it or, on a DST night, where the move's SQL put it (#504), and
+    // last where the series' rule as it stands now generates on that day, for
+    // a rule edit made in Cybond (#570). The link keeps Google's own instant.
+    // Another link's row is never the occurrence (#513).
     const series = state.series.get(seriesId)
-    const at = !original ? [] : series ? movedSeriesStarts(series, original) : [original]
+    const at = !original ? [] : series ? seriesOccurrenceStarts(series, original) : [original]
     const atSlot = seriesRowAt(seriesId, at, item.id)
     const slotFree = !atSlot || removeEvent(atSlot.id)
     const base = { recurringEventId: masterId, originalStartAt: original }

@@ -605,6 +605,65 @@ describe('planSync: Google changes', () => {
     })
   })
 
+  describe('a cancellation or an override after a rule edit in Cybond (#570)', () => {
+    // Google's 07:00 EST slot; the rule edit moved the series to 08:00 (13:00Z).
+    const id = 'gym0001_20270113T120000Z'
+    const slot = new Date('2027-01-13T12:00:00Z')
+    const edited = new Date('2027-01-13T13:00:00Z')
+    const instance: GoogleEvent = {
+      id,
+      etag: '"c"',
+      recurringEventId: 'gym0001',
+      originalStartTime: { dateTime: '2027-01-13T07:00:00-05:00' },
+    }
+    const planFor = (item: GoogleEvent, rows: [string, TargetEvent][]) =>
+      planSync(
+        state({
+          items: [item],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+          ]),
+          series: map([['s1', seriesRow('s1', { startMinutes: 480 })]]),
+          events: map(rows),
+        }),
+      )
+    const editedRow: [string, TargetEvent] = [
+      'ed',
+      event('ed', { seriesId: 's1', startAt: edited }),
+    ]
+
+    it("cancels the row where the edited rule generates on the slot's day", () => {
+      const p = planFor({ ...instance, status: 'cancelled' }, [editedRow])
+      expect(p.eventDeletes).toEqual(['ed'])
+      expect(linkOf(p, id)).toMatchObject({ kind: 'cancelled', originalStartAt: slot })
+    })
+
+    it('replaces that row with the override', () => {
+      const p = planFor(
+        {
+          ...instance,
+          status: 'confirmed',
+          summary: 'Gym (late)',
+          start: { dateTime: '2027-01-13T10:00:00-05:00' },
+          end: { dateTime: '2027-01-13T11:00:00-05:00' },
+        },
+        [editedRow],
+      )
+      expect(p.eventDeletes).toEqual(['ed'])
+      expect(p.eventInserts).toEqual([
+        expect.objectContaining({ seriesId: 's1', startAt: new Date('2027-01-13T15:00:00Z') }),
+      ])
+    })
+
+    it("tries Google's own instant first", () => {
+      const p = planFor({ ...instance, status: 'cancelled' }, [
+        editedRow,
+        ['own', event('own', { seriesId: 's1', startAt: slot })],
+      ])
+      expect(p.eventDeletes).toEqual(['own'])
+    })
+  })
+
   it('finds the occurrence the move put in the repeated hour of a fall-back night (#504)', () => {
     // A 00:30 EDT rule moved to 01:30. Before #555 the move's SQL read 01:30 as
     // standard time (06:30Z); the moved rule generates the first (05:30Z).
