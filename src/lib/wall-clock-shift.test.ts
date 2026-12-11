@@ -243,6 +243,23 @@ describe('seriesOccurrenceStarts', () => {
     ).toEqual([new Date('2027-01-04T10:00:00Z'), new Date('2027-01-04T11:00:00Z')])
   })
 
+  it('takes the first of a repeated time for an edit into the fall-back hour', () => {
+    // A 00:30 rule edited to 01:30: Google's 00:30 EDT slot, the row at 01:30 EDT.
+    expect(
+      seriesOccurrenceStarts(moved(NEW_YORK, HOUR_MIN + 30, 0), new Date('2027-11-07T04:30:00Z')),
+    ).toEqual([new Date('2027-11-07T04:30:00Z'), new Date('2027-11-07T05:30:00Z')])
+  })
+
+  it('reads the day where a move put the slot, then a later edit on it', () => {
+    // Moved from 09:00 to 10:00 by "All in series", then edited to 12:00.
+    expect(
+      seriesOccurrenceStarts(
+        moved(null, 12 * HOUR_MIN, HOUR_MIN),
+        new Date('2027-01-04T09:00:00Z'),
+      ),
+    ).toEqual([new Date('2027-01-04T10:00:00Z'), new Date('2027-01-04T12:00:00Z')])
+  })
+
   it('adds nothing for a move alone, a day later across a DST change', () => {
     const series = moved(NEW_YORK, 6 * HOUR_MIN, DAY_MIN)
     const slot = new Date('2027-03-13T11:00:00Z')

@@ -662,6 +662,44 @@ describe('planSync: Google changes', () => {
       ])
       expect(p.eventDeletes).toEqual(['own'])
     })
+
+    it('reads only the moved slots when the same run rewrites the series from Google', () => {
+      // Google moves the master to 09:00 and overrides one instance in one run;
+      // the old rule's 08:00 row of that day is fixed. It is not the occurrence:
+      // the override is created as when Google sends the two in separate runs.
+      const overrideId = 'gym0001_20270113T140000Z'
+      const p = planSync(
+        state({
+          items: [
+            {
+              ...GYM,
+              etag: '"new"',
+              start: { dateTime: '2026-11-02T09:00:00-05:00', timeZone: TZ },
+              end: { dateTime: '2026-11-02T10:00:00-05:00', timeZone: TZ },
+            },
+            {
+              id: overrideId,
+              etag: '"o"',
+              status: 'confirmed',
+              summary: 'Gym (late)',
+              recurringEventId: 'gym0001',
+              originalStartTime: { dateTime: '2027-01-13T09:00:00-05:00' },
+              start: { dateTime: '2027-01-13T11:00:00-05:00' },
+              end: { dateTime: '2027-01-13T12:00:00-05:00' },
+            },
+          ],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+          ]),
+          series: map([['s1', seriesRow('s1', { startMinutes: 480 })]]),
+          events: map([['fx', event('fx', { seriesId: 's1', startAt: edited, fixed: true })]]),
+        }),
+      )
+      expect(p.eventInserts).toEqual([
+        expect.objectContaining({ seriesId: 's1', startAt: new Date('2027-01-13T16:00:00Z') }),
+      ])
+      expect(linkOf(p, overrideId)).toMatchObject({ kind: 'override', state: 'active' })
+    })
   })
 
   it('finds the occurrence the move put in the repeated hour of a fall-back night (#504)', () => {

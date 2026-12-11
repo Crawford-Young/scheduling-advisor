@@ -26,7 +26,7 @@ export function wallClockShiftSeconds(timeZone: string, from: Date, to: Date): n
 /** The zone a series with none is moved in, as "All in series" moves it. */
 const DEFAULT_SERIES_TIME_ZONE = 'UTC'
 
-/** What `movedSeriesSlot` and `movedSeriesStarts` read of a series. */
+/** What `movedSeriesSlot`, `movedSeriesStarts` and `seriesOccurrenceStarts` read of a series. */
 export interface MovedSeries {
   readonly timeZone: string | null
   /** The rule's start, in minutes after local midnight, as moved. */
