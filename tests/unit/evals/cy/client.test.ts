@@ -21,6 +21,21 @@ import {
 } from '../../../../evals/cy/request'
 import { EvalRequestError, runTasks, type ModelResponse } from '../../../../evals/cy/runner'
 
+/**
+ * The ledger syncs the file and its directory to disk on every persist (open,
+ * reserve, settle: six fsyncs for one request), and a loaded CI disk can
+ * take seconds over that. Disk durability is the ledger's own tests' subject,
+ * not this file's, so a sync here is a no-op and the timing no longer rides
+ * on the runner's disk.
+ */
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    fsyncSync: (): void => undefined,
+  }
+})
+
 type GenerateResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
 type Content = GenerateResult['content']
 
