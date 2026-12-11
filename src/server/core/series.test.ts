@@ -206,6 +206,23 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // `clearAllMocks` keeps queued once-values, so a value one case queued and did not use would
+  // answer a later case. Reset every mock a case queues on, then put its default back.
+  for (const queued of [
+    mockInsertReturning,
+    mockSelectLimit,
+    mockUpdateReturning,
+    mockDeleteReturning,
+  ]) {
+    queued.mockReset()
+  }
+  mockSelectWhere.mockReset().mockReturnValue({ limit: mockSelectLimit, for: mockSelectFor })
+  mockPlanSeriesGeneration
+    .mockReset()
+    .mockResolvedValue({ rows: [], generatedThrough: PLANNED_MARK })
+  mockImportedSkipSlots.mockReset().mockResolvedValue(new Map())
+  mockLinkedStartsAfter.mockReset().mockResolvedValue(new Set())
+  mockBatch.mockReset().mockImplementation((queries: unknown[]) => Promise.all(queries))
 })
 
 /** What a create's plan answers by default: one row to insert, and the mark it ends at. */
@@ -982,12 +999,6 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
 // transaction), so a failure anywhere leaves both as they were: nothing is
 // put back, because nothing was written.
 describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
-  beforeEach(() => {
-    // `clearAllMocks` keeps queued once-values; an earlier case may leave one behind.
-    mockSelectLimit.mockReset()
-    mockUpdateReturning.mockReset()
-  })
-
   const failure = (text: string): Error =>
     Object.assign(new Error(`Failed query: update ... params: ${text}`), {
       name: 'DrizzleQueryError',
