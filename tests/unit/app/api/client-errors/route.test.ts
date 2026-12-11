@@ -200,6 +200,11 @@ describe('POST /api/client-errors', () => {
     expect(res.status).toBe(403)
   })
 
+  it('returns 415 when there is no content type at all', async () => {
+    const stub = { headers: new Headers(), text: vi.fn() } as unknown as NextRequest
+    expect((await POST(stub)).status).toBe(415)
+  })
+
   it('accepts a same-origin request', async () => {
     const stub = {
       headers: new Headers({ 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' }),

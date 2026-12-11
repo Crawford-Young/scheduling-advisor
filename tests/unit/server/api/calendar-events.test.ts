@@ -16,6 +16,7 @@ import { NextRequest } from 'next/server'
 import * as route from '@/app/api/calendar/events/route'
 import { POST } from '@/app/api/calendar/events/route'
 import { CalendarNotConnectedError } from '@/server/services/errors'
+import { logger } from '@/lib/logger'
 
 function postReq(): NextRequest {
   return new NextRequest('http://localhost/api/calendar/events', {
@@ -52,5 +53,28 @@ describe('/api/calendar/events', () => {
   it('401 unauthenticated', async () => {
     mockAuth.mockResolvedValue(null as never)
     expect((await POST(postReq())).status).toBe(401)
+  })
+  it('429 when rate limited', async () => {
+    mockLimit.mockResolvedValue({ success: false })
+    expect((await POST(postReq())).status).toBe(429)
+    expect(mockCreateEvent).not.toHaveBeenCalled()
+  })
+  it('400 for an invalid body', async () => {
+    const req = new NextRequest('http://localhost/api/calendar/events', {
+      method: 'POST',
+      body: JSON.stringify({ title: '' }),
+    })
+    expect((await POST(req)).status).toBe(400)
+    expect(mockCreateEvent).not.toHaveBeenCalled()
+  })
+  it('500 and logs when the service throws anything else', async () => {
+    mockCreateEvent.mockRejectedValue(new Error('boom'))
+    const res = await POST(postReq())
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'Failed to create event' })
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error) }),
+      'Failed to create calendar event',
+    )
   })
 })
