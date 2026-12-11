@@ -71,6 +71,7 @@ interface MockEventValues {
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
   readonly remindMinutesBefore?: number | null
+  readonly wallClockSlot?: { readonly startMinutes: number; readonly durationMin: number }
 }
 
 const EVENT_DETAILS: readonly DetailBlock[] = [
@@ -202,6 +203,17 @@ const SERIES_SUBMIT_SPRING_EDIT: MockEventValues = {
   startAt: '2026-03-08T06:00:00.000Z',
   endAt: '2026-03-08T08:00:00.000Z',
   recurrence: { freq: 'daily' },
+}
+
+// #609: 02:30–03:00 typed on the New York spring-forward day. 02:30 does not
+// exist, so the instant lands past the gap at 03:30 EDT, after the 03:00 EDT
+// end; the dialog sends the typed wall-clock slot alongside.
+const SERIES_SUBMIT_SPRING_GAP: MockEventValues = {
+  title: 'Spring gap',
+  startAt: '2026-03-08T07:30:00.000Z',
+  endAt: '2026-03-08T07:00:00.000Z',
+  recurrence: { freq: 'daily' },
+  wallClockSlot: { startMinutes: 150, durationMin: 30 },
 }
 
 vi.mock('@/lib/ui', () => ({
@@ -345,6 +357,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_SPRING_EDIT)}>
           series-save-spring-edit
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_SPRING_GAP)}>
+          series-save-spring-gap
         </button>
         <button type="button" onClick={() => onOpenChange(false)}>
           event-close
@@ -1331,6 +1346,17 @@ describe('useSeriesActions across a DST change (#393)', () => {
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     // 01:00–04:00 as shown: 180, not the 120 real minutes.
     expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 60, durationMin: 180 })
+  })
+
+  // #609: never the 03:30 start and −30 length the instants read as.
+  it('a time typed in the skipped hour stores the typed start and length', async () => {
+    vi.setSystemTime(new Date('2026-03-08T14:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-spring-gap' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 150, durationMin: 30 })
   })
 
   it('seeds a slot that crosses midnight onto the next local day', async () => {

@@ -43,6 +43,7 @@ import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 import { RepeatOnDays } from './repeat-on-days'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
+import { timeStringToMinutes } from '@/lib/time-of-day'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -126,6 +127,21 @@ export interface EventFormValues {
    * `showRepeatOn` is set, the event does not repeat, and a day is picked.
    */
   readonly repeatOn?: readonly number[]
+  /**
+   * The typed times as a wall-clock slot (#609). Emitted only for a timed,
+   * same-day slot whose typed start or end falls in a spring-forward gap:
+   * `startAt`/`endAt` then resolve past the gap and no longer read back as typed
+   * (02:30–03:00 on New York's change day builds 03:30–03:00 EDT). Its length is
+   * always positive. A series rule is wall-clock time, so only the series row
+   * dialog's save uses it; the create path and "All in series" do not yet (#616).
+   */
+  readonly wallClockSlot?: WallClockSlot
+}
+
+/** A slot on the local wall clock: minutes since midnight and its length. */
+export interface WallClockSlot {
+  readonly startMinutes: number
+  readonly durationMin: number
 }
 
 export interface EventFormDialogProps {
@@ -413,6 +429,28 @@ function sameTime(a: SeededTime, b: SeededTime): boolean {
     a.nthWeekday === b.nthWeekday &&
     sameDate(a.untilDate, b.untilDate)
   )
+}
+
+/**
+ * The typed slot when a typed time does not exist on the picked day (#609), else
+ * null: `buildIso` resolves a time in a spring-forward gap past the gap, so the
+ * instant reads back as a different time than the one typed. Null too for an
+ * all-day value (its edge times are not typed) and when the typed end is at or
+ * before the typed start (a stored-fixed overnight series), so the length is
+ * always positive.
+ */
+function gapSlot(
+  startAt: string,
+  endAt: string,
+  startTime: string,
+  endTime: string,
+  allDay: boolean,
+): WallClockSlot | null {
+  if (allDay) return null
+  if (toTimeSlot(startAt) === startTime && toTimeSlot(endAt) === endTime) return null
+  const startMinutes = timeStringToMinutes(startTime)
+  const durationMin = timeStringToMinutes(endTime) - startMinutes
+  return durationMin > 0 ? { startMinutes, durationMin } : null
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -845,10 +883,17 @@ export function EventFormDialog({
       ? { tracked: isTracked, weeklyTarget: isTracked ? (weeklyTarget ?? null) : null }
       : {}
 
+    const shownStart = allDay ? ALL_DAY_START_TIME : startTime
+    const shownEnd = allDay ? ALL_DAY_END_TIME : endTime
+    const startAt = buildIso(taskDate, shownStart)
+    const endAt = buildIso(taskDate, shownEnd)
+    const slot = gapSlot(startAt, endAt, shownStart, shownEnd, allDay)
+
     onSubmit({
       title,
-      startAt: buildIso(taskDate, allDay ? ALL_DAY_START_TIME : startTime),
-      endAt: buildIso(taskDate, allDay ? ALL_DAY_END_TIME : endTime),
+      startAt,
+      endAt,
+      ...(slot !== null ? { wallClockSlot: slot } : {}),
       allDay,
       fixed,
       color: color === DEFAULT_COLOR ? null : color,
