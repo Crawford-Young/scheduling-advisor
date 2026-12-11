@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
+import { settle } from '../support/settle'
 import {
   CHAT_FIXTURE_ID,
   CHAT_FIXTURE_TITLE,
@@ -166,6 +167,7 @@ async function expectListedAfter(page: Page, started: string): Promise<void> {
 
 async function shot(page: Page, name: string): Promise<void> {
   if (SCREENSHOT_DIR === undefined) return
+  await settle(page)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/${name}.png`, caret: 'initial' })
 }
 
