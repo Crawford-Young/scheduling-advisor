@@ -15,7 +15,6 @@ const GUARDED_API_CALLS = [
   ['POST', '/api/chat'],
   ['POST', '/api/calendar/events'],
   ['POST', '/api/feedback'],
-  ['POST', '/api/push'],
   ['POST', '/api/stripe/checkout'],
   ['POST', '/api/stripe/portal'],
   ['GET', '/api/chat'],

@@ -99,7 +99,7 @@ export function RemindersRow({
       }
       setEnabled(on)
       if (on) setDevice('active')
-      // The flag is already off, so nothing is sent; a failed unsubscribe is only reported.
+      // The flag is already off, so nothing is sent; a failed unsubscribe (a throw, or the hook rejecting on an `{ error }` answer) is only reported.
       if (!on) await unsubscribe().catch(reportError)
     } catch (error) {
       reportError(error)

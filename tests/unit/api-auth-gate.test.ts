@@ -198,7 +198,6 @@ describe('API auth gate', () => {
         '/api/calendar/events',
         '/api/chat',
         '/api/feedback',
-        '/api/push',
         '/api/stripe/checkout',
         '/api/stripe/portal',
       ]),

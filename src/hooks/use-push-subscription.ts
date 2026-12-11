@@ -20,7 +20,7 @@ export interface PushSubscriptionControls {
   readonly isSupported: boolean
   /** Call straight from the user's tap (see the function's own note). */
   readonly subscribe: (vapidPublicKey: string) => Promise<PushSubscribeOutcome>
-  /** Removes this device's subscription, if it has one. */
+  /** Removes this device's subscription, if it has one; rejects when the server removal fails. */
   readonly unsubscribe: () => Promise<void>
   /** Read-only: never prompts, so it is safe to call on mount. */
   readonly deviceState: () => Promise<PushDeviceState>
@@ -112,7 +112,9 @@ export function usePushSubscription(): PushSubscriptionControls {
     if (!subscription) return
 
     await subscription.unsubscribe()
-    await unsubscribeFromPush(subscription.endpoint)
+    const removed = await unsubscribeFromPush(subscription.endpoint)
+    // The browser is already unsubscribed; a refused server removal is the caller's to report.
+    if ('error' in removed) throw new Error('Could not remove this device from reminders')
   }
 
   return { isSupported, subscribe, unsubscribe, deviceState }
