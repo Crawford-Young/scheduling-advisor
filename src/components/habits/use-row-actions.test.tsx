@@ -216,6 +216,24 @@ const SERIES_SUBMIT_SPRING_GAP: MockEventValues = {
   wallClockSlot: { startMinutes: 150, durationMin: 30 },
 }
 
+// #619: an all-day save from the row dialog in America/Santiago. The dialog
+// builds local 00:00 and 23:59; on 2026-09-06 local 00:00 is skipped (clocks
+// jump to 01:00), so the start instant reads 01:00, one hour late.
+const SERIES_SUBMIT_ALL_DAY_GAP: MockEventValues = {
+  title: 'All day gap',
+  allDay: true,
+  startAt: '2026-09-06T04:00:00.000Z',
+  endAt: '2026-09-07T02:59:00.000Z',
+  recurrence: { freq: 'daily' },
+}
+const SERIES_SUBMIT_ALL_DAY_NORMAL: MockEventValues = {
+  title: 'All day normal',
+  allDay: true,
+  startAt: '2026-09-05T04:00:00.000Z',
+  endAt: '2026-09-06T03:59:00.000Z',
+  recurrence: { freq: 'daily' },
+}
+
 vi.mock('@/lib/ui', () => ({
   toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
@@ -360,6 +378,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_SPRING_GAP)}>
           series-save-spring-gap
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_ALL_DAY_GAP)}>
+          series-save-all-day-gap
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_ALL_DAY_NORMAL)}>
+          series-save-all-day-normal
         </button>
         <button type="button" onClick={() => onOpenChange(false)}>
           event-close
@@ -1357,6 +1381,21 @@ describe('useSeriesActions across a DST change (#393)', () => {
     await user.click(screen.getByRole('button', { name: 'series-save-spring-gap' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 150, durationMin: 30 })
+  })
+
+  // #619: the whole day is 0 / 1439 even where local midnight does not exist.
+  it.each([
+    ['series-save-all-day-normal', '2026-09-05'],
+    ['series-save-all-day-gap', '2026-09-06'],
+  ])('an all-day save (%s, %s) in Santiago stores 0 and 1439', async (button) => {
+    process.env.TZ = 'America/Santiago'
+    vi.setSystemTime(new Date('2026-09-05T15:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 0, durationMin: 1439 })
   })
 
   it('seeds a slot that crosses midnight onto the next local day', async () => {
