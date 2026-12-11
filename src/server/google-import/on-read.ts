@@ -4,6 +4,7 @@
 // it already verified, never from input.
 import { after } from 'next/server'
 import { googleErrorFields } from '@/lib/google-error'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 
@@ -22,7 +23,7 @@ export function syncAfterRead(userId: string): void {
     })
   } catch (err) {
     logger.warn(
-      { userId, errorName: errorName(err), ...googleErrorFields(err) },
+      { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
       'Could not schedule the Google sync',
     )
   }

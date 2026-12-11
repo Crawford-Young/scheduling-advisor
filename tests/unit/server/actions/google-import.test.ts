@@ -30,6 +30,7 @@ vi.mock('next/server', () => ({
   },
 }))
 
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import {
   refreshGoogleImportCalendars,
@@ -73,6 +74,11 @@ function expectNothingHostileLogged(): void {
   for (const secret of [CAL, TOKEN, 'googleapis', 'refused', 'Bearer']) {
     expect(logged).not.toContain(secret)
   }
+}
+
+/** A failed statement as drizzle throws it: the driver error wrapped in a DrizzleQueryError (#661). */
+function wrappedQueryError(): DrizzleQueryError {
+  return new DrizzleQueryError('select 1 where x = $1', [CAL], new RangeError('driver failure'))
 }
 
 beforeEach(() => {
@@ -414,5 +420,32 @@ describe('setGoogleImportCalendarSelected', () => {
       'Google import first sync threw',
     )
     expectNothingHostileLogged()
+  })
+})
+
+describe('logged error class of a failed statement (#661)', () => {
+  it('names the driver error, not DrizzleQueryError, on every failure site', async () => {
+    runs.syncUserCalendars.mockRejectedValueOnce(wrappedQueryError())
+    await syncGoogleImportNow()
+    manage.restoreImport.mockRejectedValueOnce(wrappedQueryError())
+    await restoreGoogleImport({ calendarId: CAL })
+    manage.refreshImportCalendars.mockRejectedValueOnce(wrappedQueryError())
+    await refreshGoogleImportCalendars()
+    manage.setImportCalendarSelected.mockRejectedValueOnce(wrappedQueryError())
+    await setGoogleImportCalendarSelected({ calendarId: CAL, selected: false })
+    manage.refreshImportCalendars.mockResolvedValueOnce({ calendars: 1, newlySelected: [CAL] })
+    sync.syncGoogleCalendar.mockRejectedValueOnce(wrappedQueryError())
+    await refreshGoogleImportCalendars()
+    await afterTasks[0]!()
+
+    const logged = logger.error.mock.calls.map(([fields, message]) => [fields.errorName, message])
+    expect(logged).toEqual([
+      ['RangeError', 'Google import sync now failed'],
+      ['RangeError', 'Google import restore failed'],
+      ['RangeError', 'Google import calendar refresh failed'],
+      ['RangeError', 'Google import calendar select failed'],
+      ['RangeError', 'Google import first sync threw'],
+    ])
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
   })
 })
