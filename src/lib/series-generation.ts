@@ -405,6 +405,20 @@ export function localDayKeys(timeZone: string | null, startAtMs: Iterable<number
   return keys
 }
 
+/**
+ * The local days (`localDayKeys`) of an imported series' skipped slots, keyed
+ * in the zone the slots were read in: the series' stored zone, which a zone
+ * edit has not yet replaced (#518). A series with none is not imported. A rule
+ * edit (`editRule`, src/server/core/series.ts) and the sweep (`generateEvents`,
+ * src/server/generation.ts) key them the same way (#569).
+ */
+export function skippedDays(
+  timeZone: string | null,
+  slots: ReadonlySet<number> | undefined,
+): Set<string> | undefined {
+  return slots === undefined ? undefined : localDayKeys(timeZone, slots)
+}
+
 // Whether a local calendar day satisfies the series' recurrence rule.
 function matchesRule(series: GenerationSeries, year: number, month: number, day: number): boolean {
   switch (series.freq) {

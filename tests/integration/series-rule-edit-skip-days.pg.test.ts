@@ -17,6 +17,7 @@ import { db } from '@/db'
 import { events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '51800000-0000-4000-8000-000000000518'
@@ -57,6 +58,12 @@ const SPRING_CREATED_AT = new Date('2027-02-20T12:00:00Z')
 const SPRING_DAY_BEFORE = new Date('2027-03-13T09:00:00Z')
 const SPRING_DAY_AFTER = new Date('2027-03-15T08:00:00Z')
 const SPRING_EDITED_START_MINUTES = 4 * 60
+/** The sweep case (#569): created and edited here, so the edit generates through 2027-02-04. */
+const SWEEP_EDITED_AT = new Date('2026-12-10T12:00:00Z')
+/** Google's EXDATE, at the old 09:00, past the edit's mark. */
+const SWEEP_EXDATE = new Date('2027-02-08T09:00:00Z')
+/** Two weeks after the edit: the sweep's window reaches the EXDATE's day. */
+const SWEEP_LATER_DAYS = 14
 
 interface Occurrence {
   readonly id: string
@@ -321,5 +328,48 @@ describe('a rule edit that moves an imported series’ time keeps Google’s day
     expect(starts).not.toContain(sameDate(0).toISOString())
     expect(starts).toContain(sameDate(-1).toISOString())
     expect(starts).toContain(sameDate(1).toISOString())
+  })
+})
+
+describe('a later sweep keeps Google’s days after a rule edit moved the time (#569)', () => {
+  it('leaves a skipped day past the edit’s mark empty at the new time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: SWEEP_EDITED_AT })
+    const created = await createSeriesFor(OWNER, {
+      title: 'Swim, edited an hour later',
+      freq: 'daily',
+      startMinutes: START_MINUTES,
+      durationMin: DURATION_MIN,
+      timeZone: 'UTC',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const id = created.data.id
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CAL,
+      etag: '"e1"',
+      googleEventId: `${MASTER}sweep`,
+      kind: 'series',
+      seriesId: id,
+      exdates: [SWEEP_EXDATE.toISOString()],
+    })
+    const edited = await updateSeriesFor(OWNER, { id, startMinutes: EDITED_START_MINUTES })
+    expect(edited).toHaveProperty('data')
+    // The edit's window ends before the EXDATE's day: the sweep reaches it.
+    expect(startsOnUtcDayOf(await pendingOf(id), SWEEP_EXDATE)).toEqual([])
+    const dayBefore = new Date(SWEEP_EXDATE.getTime() - MS_PER_DAY)
+    expect(startsOnUtcDayOf(await pendingOf(id), dayBefore)).toEqual([])
+
+    vi.setSystemTime(new Date(SWEEP_EDITED_AT.getTime() + SWEEP_LATER_DAYS * MS_PER_DAY))
+    await generateEvents(OWNER)
+
+    const after = await pendingOf(id)
+    expect(startsOnUtcDayOf(after, SWEEP_EXDATE)).toEqual([])
+    const dayAfter = new Date(SWEEP_EXDATE.getTime() + MS_PER_DAY)
+    expect(startsOnUtcDayOf(after, dayBefore)).toEqual([
+      new Date(dayBefore.getTime() + EDIT_MS).toISOString(),
+    ])
+    expect(startsOnUtcDayOf(after, dayAfter)).toEqual([
+      new Date(dayAfter.getTime() + EDIT_MS).toISOString(),
+    ])
   })
 })

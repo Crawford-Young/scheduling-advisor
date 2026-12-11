@@ -22,6 +22,7 @@ import {
   localDayStart,
   nextGeneratedThrough,
   resolveGenerationWindow,
+  skippedDays,
   type GenerationWindow,
   type KeptSpan,
 } from '@/lib/series-generation'
@@ -80,11 +81,12 @@ export interface GenerationOptions {
    */
   readonly skipStartAtMs?: ReadonlySet<number>
   /**
-   * A rule edit's rebuild of an imported series (#518): the local days, as
-   * `localDayKeys` keys, of the slots Google does not hold. A slot on one gets
-   * no occurrence whatever its time, so a new time never fills a day Google
-   * skips, nor stands beside an override on its original day. The sync and
-   * the sweep pass `skipStartAtMs` instead, matched by instant.
+   * An imported series' skipped slots by local day (#518): the days, as
+   * `localDayKeys` keys (`skippedDays`), of the slots Google does not hold. A
+   * slot on one gets no occurrence whatever its time, so a new time never
+   * fills a day Google skips, nor stands beside an override on its original
+   * day. A rule edit's rebuild and the sweep pass both (#569); the sync, which
+   * writes the series from Google, passes `skipStartAtMs` alone.
    */
   readonly skipLocalDays?: ReadonlySet<string>
 }
@@ -271,6 +273,11 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
  * this sweep, mark included, and the next sweep reads it afresh. The same
  * condition stops two sweeps that read the same row from both inserting.
  *
+ * An imported series skips Google's slots by instant and by local day
+ * (`skippedDays`, #569), as a rule edit does: an edit that moved the series'
+ * time leaves Google's slots at the old one, so a sweep that later reaches a
+ * skipped day past the edit's mark leaves it empty at the new time.
+ *
  * A series the sweep would not change (no row due, mark where it was) is not
  * written at all (#442), so its `updated_at` is left alone: an elapsed
  * bounded series or one generated ahead of the window. With nothing to
@@ -284,8 +291,10 @@ export async function generateEvents(userId: string): Promise<number> {
 
   let total = 0
   for (const series of rows) {
+    const slots = skipSlots.get(series.id)
     const plan = await planSeriesGeneration(series, now, window, {
-      skipStartAtMs: skipSlots.get(series.id),
+      skipStartAtMs: slots,
+      skipLocalDays: skippedDays(series.timeZone, slots),
     })
     if (changesNothing(series, plan)) continue
     const written = await writeGuardedGeneration(series, plan)
