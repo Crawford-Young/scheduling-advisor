@@ -1362,6 +1362,17 @@ export async function seedGoalsUser(): Promise<{ readonly id: string }> {
   return { id }
 }
 
+/** A goal's stored "Friends see" level; undefined when there is no such goal. */
+export async function goalShareLevel(
+  goalId: string,
+): Promise<(typeof schema.goals.$inferSelect)['shareLevel'] | undefined> {
+  const [row] = await db
+    .select({ shareLevel: schema.goals.shareLevel })
+    .from(schema.goals)
+    .where(eq(schema.goals.id, goalId))
+  return row?.shareLevel
+}
+
 export interface RunningGoalSeed {
   readonly title: string
   readonly measureName: string

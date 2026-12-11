@@ -8,6 +8,7 @@ import {
   deleteUser,
   executeRaw,
   firstRunState,
+  goalShareLevel,
   seedGoalsUser,
   seedMilestoneGoal,
   seedTimedEvent,
@@ -214,15 +215,16 @@ test.describe('friend goals on /u/[username]', () => {
     }).toPass()
     await page.getByRole('option', { name: 'Progress' }).click()
     await expect(control).toHaveText('Progress')
+    // The control shows its pick at once and saves in the background, as the
+    // owner (auth() reads the cookie). Wait until it is stored before the
+    // cookie swap: a save still unsent then goes out with no session or as the
+    // friend, or never goes out once the friend's visit unloads the page, and the
+    // goal stays private.
+    await expect.poll(() => goalShareLevel(goalId), { timeout: SETTLE_TIMEOUT_MS }).toBe('progress')
 
     await signInAs(context, baseURL!, people.friend)
-    // The save lands in the background; the friend's reload shows it once stored.
-    await expect(async () => {
-      await openProfile(page, people.profile)
-      await expect(goalsSection(page).getByText(PRIVATE_TITLE, { exact: true })).toBeVisible({
-        timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
-      })
-    }).toPass({ timeout: SETTLE_TIMEOUT_MS })
+    await openProfile(page, people.profile)
+    await expect(goalsSection(page).getByText(PRIVATE_TITLE, { exact: true })).toBeVisible()
   })
 
   for (const theme of THEMES) {
