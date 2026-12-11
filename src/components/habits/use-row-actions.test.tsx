@@ -1425,14 +1425,22 @@ describe('useSeriesActions across a DST change (#393)', () => {
     ['series-save-all-day-normal', '2026-09-05'],
     ['series-save-all-day-gap', '2026-09-06'],
   ])('an all-day save (%s, %s) in Santiago stores 0 and 1439', async (button) => {
+    const pinnedZone = process.env.TZ
     process.env.TZ = 'America/Santiago'
-    vi.setSystemTime(new Date('2026-09-05T15:00:00.000Z'))
-    const user = userEvent.setup()
-    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
-    await user.click(screen.getByRole('button', { name: 'edit-series' }))
-    await user.click(screen.getByRole('button', { name: button }))
-    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
-    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 0, durationMin: 1439 })
+    try {
+      vi.setSystemTime(new Date('2026-09-05T15:00:00.000Z'))
+      const user = userEvent.setup()
+      render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+      await user.click(screen.getByRole('button', { name: 'edit-series' }))
+      await user.click(screen.getByRole('button', { name: button }))
+      await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+      expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+        startMinutes: 0,
+        durationMin: 1439,
+      })
+    } finally {
+      process.env.TZ = pinnedZone
+    }
   })
 
   it('seeds a slot that crosses midnight onto the next local day', async () => {

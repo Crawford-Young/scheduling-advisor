@@ -336,7 +336,7 @@ const END_OF_DAY_MINUTE = 59
 const END_OF_DAY_SECOND = 59
 const END_OF_DAY_MS = 999
 /** An all-day series' stored length: local 00:00 to 23:59. */
-const ALL_DAY_DURATION_MIN = 1439
+const ALL_DAY_DURATION_MIN = END_OF_DAY_HOUR * MINUTES_PER_HOUR + END_OF_DAY_MINUTE
 
 /** Serialized series row consumed by the edit/delete controls. */
 export interface SeriesActionsRow {
