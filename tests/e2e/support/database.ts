@@ -16,6 +16,7 @@ import {
   DEV_TOKEN_ENC_KEY,
   E2E_DATABASE_URL,
   E2E_PG_URL,
+  FEEDBACK_ADMIN_IMAGE,
   FEEDBACK_ADMIN_USER,
   NEON_SHIM_SQL_URL,
   SEEDED_SESSION_EVENT_ID,
@@ -299,19 +300,62 @@ export async function seedLegacyUser(): Promise<void> {
 }
 
 /**
- * Inserts FEEDBACK_ADMIN_USER with a finished first run and an answered
- * sharing step, so the calendar shows straight away. Idempotent.
+ * Inserts FEEDBACK_ADMIN_USER with a finished first run, an answered sharing
+ * step and a cross-origin avatar (FEEDBACK_ADMIN_IMAGE), so the calendar
+ * shows straight away. Idempotent.
  */
 export async function seedFeedbackAdmin(): Promise<void> {
   const now = new Date()
   await db
     .insert(schema.users)
-    .values({ ...FEEDBACK_ADMIN_USER, firstRunDoneAt: now })
-    .onConflictDoUpdate({ target: schema.users.id, set: { firstRunDoneAt: now } })
+    .values({ ...FEEDBACK_ADMIN_USER, image: FEEDBACK_ADMIN_IMAGE, firstRunDoneAt: now })
+    .onConflictDoUpdate({
+      target: schema.users.id,
+      set: { image: FEEDBACK_ADMIN_IMAGE, firstRunDoneAt: now },
+    })
   await db
     .insert(schema.calendarPrefs)
     .values({ userId: FEEDBACK_ADMIN_USER.id, sharingSetupAt: now })
     .onConflictDoUpdate({ target: schema.calendarPrefs.userId, set: { sharingSetupAt: now } })
+}
+
+const MINUTES_PER_DAY = 24 * 60
+const DENSE_DAY_FIRST_START_MIN = 7 * 60
+const DENSE_EVENT_SPACING_MIN = 30
+const DENSE_EVENT_LENGTH_MIN = 45
+
+/**
+ * Fills the admin's week from `weekStart` (a UTC midnight) with `perDay`
+ * overlapping events a day, titled `<prefix> <day>-<n>`, as a Google import
+ * fills a calendar (#673). Replaces that prefix's rows first, so a retry
+ * starts over; no other spec reads the admin's events.
+ */
+export async function seedFeedbackAdminWeek(
+  prefix: string,
+  weekStart: Date,
+  perDay: number,
+): Promise<void> {
+  await db
+    .delete(schema.events)
+    .where(
+      and(
+        eq(schema.events.userId, FEEDBACK_ADMIN_USER.id),
+        like(schema.events.title, `${prefix}%`),
+      ),
+    )
+  const rows = Array.from({ length: DAYS_PER_WEEK * perDay }, (_, i) => {
+    const day = Math.floor(i / perDay)
+    const n = i % perDay
+    const startMin = day * MINUTES_PER_DAY + DENSE_DAY_FIRST_START_MIN + n * DENSE_EVENT_SPACING_MIN
+    const startAt = new Date(weekStart.getTime() + startMin * MS_PER_MINUTE)
+    return {
+      userId: FEEDBACK_ADMIN_USER.id,
+      title: `${prefix} ${day}-${n}`,
+      startAt,
+      endAt: new Date(startAt.getTime() + DENSE_EVENT_LENGTH_MIN * MS_PER_MINUTE),
+    }
+  })
+  await db.insert(schema.events).values(rows)
 }
 
 interface UsernameState {

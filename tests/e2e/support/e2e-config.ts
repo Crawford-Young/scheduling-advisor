@@ -105,6 +105,14 @@ export const FEEDBACK_ADMIN_USER: SeededUser = {
 }
 
 /**
+ * The admin's avatar, stored as Auth.js stores a Google `picture` (#673): a
+ * cross-origin https image, which the CSP's img-src shows and its connect-src
+ * refuses to fetch. The host never resolves, so the shell shows the fallback
+ * initial unless a spec routes the URL.
+ */
+export const FEEDBACK_ADMIN_IMAGE = 'https://avatar.example.test/a/e2e-admin=s96-c'
+
+/**
  * Placeholder GitHub App env, so the widget renders. The key is not a PEM, so
  * a submit fails with a config error before any request leaves the server.
  */
