@@ -14,7 +14,13 @@ const FAILURE_PREFIX = 'Feedback screenshot failed:'
 function isCrossOrigin(img: HTMLImageElement): boolean {
   // html-to-image skips data: URLs; a blob: URL carries this page's origin.
   if (img.src === '' || img.src.startsWith('data:')) return false
-  return new URL(img.src).origin !== window.location.origin
+  // An unparsable src can't be fetched either; leave it out rather than throw
+  // before the capture (and its failure log) ever runs.
+  try {
+    return new URL(img.src).origin !== window.location.origin
+  } catch {
+    return true
+  }
 }
 
 /** A failure's name for the log: never its message, which can hold a URL. */

@@ -67,6 +67,15 @@ describe('captureReportScreenshot', () => {
     ])
   })
 
+  it('leaves an image with an unparsable src out instead of failing before the capture', async () => {
+    const broken = addImage('http://[')
+
+    await expect(captureReportScreenshot()).resolves.toBe('data:image/png;base64,AAAA')
+
+    expect(excludedDuringCapture([broken])).toEqual([true])
+    expect(broken.hasAttribute(ATTR)).toBe(false)
+  })
+
   it('restores the page after the capture, keeping an exclusion that was already there', async () => {
     const avatar = addImage('https://lh3.googleusercontent.com/a/someone=s96-c')
     const ownWidget = addImage('https://example.test/widget.png', { [ATTR]: '' })
