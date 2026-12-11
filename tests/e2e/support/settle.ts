@@ -7,12 +7,14 @@ import type { Page } from '@playwright/test'
  * - the route's view transition (`document.activeViewTransition`);
  * - finite CSS and Web Animations (`document.getAnimations()`; infinite ones,
  *   spinners and the like, never finish and are skipped);
- * - `StaggerReveal`'s framer-motion items, which rise 8px and fade in on an
- *   index-staggered delay. Framer drives `y` and `opacity` through inline
- *   styles from its own frame loop, so `getAnimations()` cannot see them, and
- *   siblings in different items sit at different offsets mid-reveal: a gap
- *   between two such blocks reads short by a fraction of the 8px rise (#632).
- *   Framer ends each item on inline `opacity: 1; transform: none`.
+ * - the window before hydration. `StaggerReveal`'s items arrive in the server
+ *   HTML already at their start, inline `opacity: 0; transform: translateY(8px)`,
+ *   with no animation running yet, so the first two checks pass at once.
+ *   Hydration then starts framer's rise (WAAPI, which `getAnimations()` does
+ *   see), and boxes read one after another catch the item mid-move: a goal
+ *   headline's gaps read short by a fraction of a pixel or more (#632, shown by
+ *   a probe of the real StaggerReveal: SSR, then hydrate). Framer ends each item
+ *   on inline `opacity: 1; transform: none`, so waiting for that covers it.
  */
 export async function settle(page: Page): Promise<void> {
   await page.waitForFunction(() => {
