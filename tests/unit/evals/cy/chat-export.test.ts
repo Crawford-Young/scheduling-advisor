@@ -20,6 +20,7 @@ import {
   type ExportDeps,
   type QueryFn,
 } from '../../../../evals/cy/chat-export'
+import { workDuring } from './regex-work'
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 // Every value below is invented for this file; none belongs to a person or an account.
@@ -644,68 +645,93 @@ describe('scrub rules', () => {
   })
 })
 
-describe('scrub time', () => {
-  /** One unbroken line of this many characters per case. */
-  const HOSTILE_LENGTH = 1_048_576
+describe('scrub work', () => {
   /**
-   * Twice the input may take this many times as long: linear work doubles, a
-   * rule that rescans the line from every position quadruples (and takes
-   * minutes at this length). A ratio holds on a loaded machine, where a fixed
-   * number of milliseconds does not.
+   * Hostile lines: one unbroken token each, built to make a pattern that is
+   * tried from every position (or that backtracks inside a run) rescan it.
    */
-  const MAX_GROWTH = 3
-  /** Timer noise allowed on top, so a half that runs in a few milliseconds cannot fail the ratio. */
-  const SLACK_MS = 50
-  const RUNS = 2
+  const HOSTILE: readonly [string, (length: number) => string][] = [
+    ['one run of letters', (length) => repeated('a', length)],
+    ['a dotted chain', (length) => repeated('a.', length)],
+    ['hex groups joined by dashes', (length) => repeated('abcdef01-', length)],
+    ['digits and spaces, then a letter', (length) => `${repeated('1 ', length)}a`],
+    ['one run of digits, then a letter', (length) => `${repeated('1', length)}a`],
+    ['digits and brackets', (length) => repeated('1(', length)],
+    ['a number, then words', (length) => `1 ${repeated('ab ', length)}`],
+    ['numbers between words', (length) => repeated('12 ab cd ef gh ', length)],
+    ['at signs', (length) => repeated('@', length)],
+    ['letters and at signs', (length) => repeated('a@', length)],
+    ['dashes', (length) => repeated('-', length)],
+    ['www prefixes', (length) => repeated('www.', length)],
+    ['scheme marks', (length) => repeated('a://', length)],
+    ['dotted names before colons', (length) => repeated('ab.cd:', length)],
+    ['dotted names before slashes', (length) => repeated('a.b/', length)],
+    ['profile paths', (length) => repeated('/u/-', length)],
+    ['one long handle', (length) => `@${repeated('a', length)}`],
+    ['one long profile path', (length) => `/u/${repeated('a', length)}`],
+    ['short handles', (length) => repeated('@a ', length)],
+    ['short profile paths', (length) => repeated('/u/a ', length)],
+    ['the account name glued to itself', (length) => repeated('robin', length)],
+    ['name parts and spaces', (length) => repeated('robin  ', length)],
+    ['name parts and joiners', (length) => repeated('robin-quill,', length)],
+    ['words of marks', (length) => repeated('é.-_', length)],
+    ['words and spaces', (length) => repeated('ab ', length)],
+    // A token, then a long run of what may follow it but cannot end it.
+    ['a digit, then separators', (length) => `1${repeated(' (-', length)}x`],
+    ['a scheme, then punctuation', (length) => `a://${repeated('.,', length)}`],
+    ['www, then punctuation', (length) => `www.${repeated('.,', length)}`],
+    ['a handle, then dots and dashes', (length) => `@a${repeated('.-', length)}`],
+    ['the account name, then spaces', (length) => `robin${repeated(' ', length)}x`],
+    ['short words and numbers, as an address chain', (length) => repeated('ab.1 ', length)],
+    ['card lines', (length) => `[CONFIRMED] ${repeated(' — 2026-01-01 09:00–10:00 x', length)}`],
+  ]
+  /** The shorter line; the longer one is `GROWTH` times as long. */
+  const SHORT_LENGTH = 1_024
+  const GROWTH = 4
+  /**
+   * Linear work grows `GROWTH` times with the line, plus what a constant start
+   * or end of the line adds; a pattern that rescans the line from every
+   * position grows about `GROWTH` squared times.
+   */
+  const MAX_WORK_GROWTH = GROWTH + 1
+  /** Far more steps per character than any linear rule takes: past it, the scrub is not linear. */
+  const BUDGET_PER_CHARACTER = 2_000
+  /** A megabyte line per case, scrubbed for real, for what the step count does not see. */
+  const SMOKE_LENGTH = 1_048_576
+  /** About sixty times what the smoke takes on an idle machine. */
+  const SMOKE_TIMEOUT_MS = 120_000
 
-  /** The fastest of a few runs: the one least disturbed by whatever else the machine is doing. */
-  function fastest(line: string): number {
-    let best = Number.POSITIVE_INFINITY
-    for (let run = 0; run < RUNS; run += 1) {
-      const scrubber = createScrubber(IDENTITY)
-      const started = performance.now()
-      scrubber.scrub(line, FIXED_SHIFT_DAYS)
-      best = Math.min(best, performance.now() - started)
-    }
-    return best
+  function repeated(unit: string, length: number): string {
+    return unit.repeat(Math.ceil(length / unit.length))
   }
 
-  function repeated(unit: string): string {
-    return unit.repeat(Math.ceil(HOSTILE_LENGTH / unit.length))
+  /** The backtracking steps of every regular expression one scrub of `line` runs. */
+  function scrubSteps(line: string): number {
+    const scrubber = createScrubber(IDENTITY)
+    return workDuring(
+      () => scrubber.scrub(line, FIXED_SHIFT_DAYS),
+      line.length * BUDGET_PER_CHARACTER,
+    ).steps
   }
 
-  it.each([
-    ['one run of letters', repeated('a')],
-    ['a dotted chain', repeated('a.')],
-    ['hex groups joined by dashes', repeated('abcdef01-')],
-    ['digits and spaces, then a letter', `${repeated('1 ')}a`],
-    ['one run of digits, then a letter', `${repeated('1')}a`],
-    ['digits and brackets', repeated('1(')],
-    ['a number, then words', `1 ${repeated('ab ')}`],
-    ['numbers between words', repeated('12 ab cd ef gh ')],
-    ['at signs', repeated('@')],
-    ['letters and at signs', repeated('a@')],
-    ['dashes', repeated('-')],
-    ['www prefixes', repeated('www.')],
-    ['scheme marks', repeated('a://')],
-    ['dotted names before colons', repeated('ab.cd:')],
-    ['dotted names before slashes', repeated('a.b/')],
-    ['profile paths', repeated('/u/-')],
-    ['one long handle', `@${repeated('a')}`],
-    ['one long profile path', `/u/${repeated('a')}`],
-    ['short handles', repeated('@a ')],
-    ['short profile paths', repeated('/u/a ')],
-    ['the account name glued to itself', repeated('robin')],
-    ['name parts and spaces', repeated('robin  ')],
-    ['name parts and joiners', repeated('robin-quill,')],
-    ['words of marks', repeated('é.-_')],
-  ])('scrubs a long hostile line of %s in linear time', (_label, line) => {
-    const half = fastest(line.slice(0, line.length / 2))
-    const whole = fastest(line)
+  it.each(HOSTILE)('scrubs a hostile line of %s in work linear in its length', (_label, line) => {
+    const short = scrubSteps(line(SHORT_LENGTH))
+    const long = scrubSteps(line(SHORT_LENGTH * GROWTH))
 
-    expect(createScrubber(IDENTITY).scrub(line, FIXED_SHIFT_DAYS).length).toBeGreaterThan(0)
-    expect(whole).toBeLessThan(half * MAX_GROWTH + SLACK_MS)
+    expect(long).toBeLessThanOrEqual(short * MAX_WORK_GROWTH)
   })
+
+  it(
+    'scrubs a megabyte-long line of every hostile kind',
+    () => {
+      for (const [, line] of HOSTILE) {
+        expect(
+          createScrubber(IDENTITY).scrub(line(SMOKE_LENGTH), FIXED_SHIFT_DAYS).length,
+        ).toBeGreaterThan(0)
+      }
+    },
+    SMOKE_TIMEOUT_MS,
+  )
 })
 
 describe('exportChats', () => {
