@@ -38,7 +38,7 @@ const MS_PER_SECOND = 1000
 const SECONDS_PER_MINUTE = 60
 
 // `column`'s own wall clock in `zone`, a timestamp (NULL stays NULL).
-function ownWallClock(column: Column, zone: string): SQL {
+function ownWallClock(column: Column | SQL, zone: string): SQL {
   return sql`(${column} AT TIME ZONE ${zone})`
 }
 
@@ -47,8 +47,10 @@ function ownWallClock(column: Column, zone: string): SQL {
 // generation resolves that to the row's instant, else the row's own wall
 // clock. They part only where generation put a skipped rule time: a 02:30
 // rule's row on a spring-forward day stands at the gap's end, 03:00, and moved
-// an hour later the rule generates 03:30 there, not 04:00 (resized to an hour,
-// it ends at 03:30 too).
+// an hour later the rule generates 03:30 there, not 04:00. A resize parts them
+// where a gap moved the start back: Nuuk's 23:15 rule's row stands at 22:15,
+// and resized to 90 minutes ends at Sunday 00:45, not 23:45's gap end (a start
+// a gap moved forward is measured from where it landed either way, #584).
 function ruleWallClock(column: Column, zone: string, ruleMinutes: number): SQL {
   const ruleSlot = resolvedWallClock(sql`rule_wall`, zone, true)
   return sql`(SELECT CASE WHEN ${ruleSlot} = ${column} THEN rule_wall ELSE own_wall END
@@ -58,18 +60,27 @@ function ruleWallClock(column: Column, zone: string, ruleMinutes: number): SQL {
   ) AS rule_clock)`
 }
 
+// The wall clock `base` plus `secs`, a timestamp.
+function shifted(base: SQL, secs: number): SQL {
+  return sql`${base} + make_interval(secs => ${secs})`
+}
+
 // A start: the wall clock `base` in `zone` plus `secs`, resolved the way
 // generation's `wallClockToUtc` resolves a slot.
 function wallClockResolved(base: SQL, zone: string, secs: number): SQL {
-  return resolvedWallClock(sql`${base} + make_interval(secs => ${secs})`, zone, true)
+  return resolvedWallClock(shifted(base, secs), zone, true)
 }
 
-// An end: the wall clock `base` in `zone` plus `secs`, resolved the way
-// generation's `slotEnd` resolves one (#579): as a start, but a skipped time
-// always takes the gap's end, even when the gap ends the day, since an end has
-// no day to keep (generation's `endInstant`).
-function wallClockEnd(base: SQL, zone: string, secs: number): SQL {
-  return resolvedWallClock(sql`${base} + make_interval(secs => ${secs})`, zone, false)
+// An end: `secs` after `start` on the wall clock in `zone`, resolved the way
+// generation's `slotEnd` resolves one. It is measured from `asked`, the start's
+// wall clock as asked, or from `start`'s own wall clock when a gap moved the
+// start later (#584: a start asked at the skipped 02:30 stands at 03:00 EDT, and
+// 60 minutes end at 04:00, not 03:30); a start a day-ending gap moved back keeps
+// `asked`. A skipped end always takes the gap's end, even when the gap ends the
+// day, since an end has no day to keep (#579, generation's `endInstant`).
+function wallClockEnd(asked: SQL, start: Column | SQL, zone: string, secs: number): SQL {
+  const from = sql`GREATEST(${asked}, ${ownWallClock(start, zone)})`
+  return resolvedWallClock(shifted(from, secs), zone, false)
 }
 
 // The wall clock `wall` in `zone` as an instant, resolved the way generation's
@@ -105,8 +116,9 @@ function resolvedWallClock(wall: SQL, zone: string, keepDay: boolean): SQL {
   ) AS readings)`
 }
 
-// The end after `start`, as generation's `slotEnd`: the wall-clock `end` when
-// it is later, else `start` plus `length` seconds of real time.
+// A resized row's end after its stored `start`: the wall-clock `end` when it is
+// later, else `start` plus `length` seconds of real time. Only a start stored at
+// the second of a repeated hour needs it: its end reads at the first.
 function endAfter(start: Column | SQL, end: SQL, length: number): SQL {
   return sql`CASE WHEN ${end} > ${start} THEN ${end} ELSE ${start} + make_interval(secs => ${length}) END`
 }
@@ -124,7 +136,8 @@ function revalidateCalendar(): void {
  * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
  * plus the edited event's new wall-clock length in that zone (#393: each end
  * is the row's wall-clock start plus shift plus length, a gap row's start read
- * at the rule's own wall clock, #561 moves, #563 resizes), each start and end
+ * at the rule's own wall clock, #561 moves, #563 resizes; measured from the
+ * start's own wall clock where a gap moved it later, #584), each start and end
  * resolved as generation resolves a slot (ends #435, starts #555), in ONE
  * statement; a resize with no shift leaves each start as stored. `fields` are
  * written as given, to those rows and to the series row, and a time change moves the series' rule
@@ -239,15 +252,18 @@ export async function updateSeriesOccurrencesFor(
         // The end is that wall clock plus the length, on the wall clock.
         // A start stored at the second of a repeated hour can read an end at
         // the first, before it: that row keeps the length as real time.
-        time = { endAt: endAfter(events.startAt, wallClockEnd(from, zone, length), length) }
+        time = {
+          endAt: endAfter(events.startAt, wallClockEnd(from, events.startAt, zone, length), length),
+        }
       } else {
-        const newStart = wallClockResolved(from, zone, shift)
+        const asked = shifted(from, shift)
+        const newStart = resolvedWallClock(asked, zone, true)
         time = {
           startAt: newStart,
-          // A new start in a spring-forward's skipped hour resolves to the
-          // gap's end, at or past a wall-clock end in the gap: that row keeps
-          // the length as real time, like generation's `slotEnd`.
-          endAt: endAfter(newStart, wallClockEnd(from, zone, shift + length), length),
+          // Measured from the new start's own wall clock when a spring-forward
+          // moved it past `asked` (#584), so it always ends after it, as
+          // generation's `slotEnd` does.
+          endAt: wallClockEnd(asked, newStart, zone, length),
           // A moved start re-arms the reminder, as moveEvents and updateEvent do.
           reminderSentAt: null,
         }

@@ -328,9 +328,16 @@ function endInstant(timeZone: string, wallMs: number, resolved: Date): Date {
 // through `wallClockToUtc` like the start, so a slot that itself spans a DST
 // change ends at the right local time (01:00 + 120 min is 03:00 on both change
 // nights). The wall-clock sum may roll into the next local day. An end inside
-// any gap resolves to the gap's end (`endInstant`, #579), so a longer slot never
-// ends earlier. When the end resolves to or before the start (a mid-day gap
-// collapsing a short slot, 02:50 + 10 min), it keeps the real length.
+// any gap resolves to the gap's end (`endInstant`, #579). A start a gap moved
+// FORWARD (New York's 02:30 to 03:00 EDT) is measured from where it landed, its
+// own wall clock, not the skipped one (#584): 02:30 + 60 min runs 03:00–04:00
+// EDT. Measured from 02:30, a longer slot could end earlier (02:00 + 75 min at
+// 03:15, + 60 min at 04:00 by the real-length fallback it needed). A start moved
+// BACK (Nuuk's day-ending gap) keeps its asked wall clock, so every start is
+// measured from the later of the two and every other start is unchanged. A
+// first-reading wall clock never maps to an earlier instant than an earlier
+// wall clock does, so the end is always after the start: for any start, a
+// longer slot never ends earlier.
 function slotEnd(
   timeZone: string,
   day: { year: number; month: number; day: number },
@@ -339,8 +346,13 @@ function slotEnd(
   durationMin: number,
   start: Date,
 ): Date {
-  const wall = new Date(Date.UTC(day.year, day.month, day.day, hour, minute + durationMin))
-  const end = endInstant(
+  const landed = zonedWallClock(timeZone, start)
+  const from = Math.max(
+    Date.UTC(day.year, day.month, day.day, hour, minute),
+    Date.UTC(landed.year, landed.month, landed.day, landed.hour, landed.minute),
+  )
+  const wall = new Date(from + durationMin * MS_PER_MINUTE)
+  return endInstant(
     timeZone,
     wall.getTime(),
     wallClockToUtc(
@@ -354,9 +366,6 @@ function slotEnd(
       0,
     ),
   )
-  return end.getTime() > start.getTime()
-    ? end
-    : new Date(start.getTime() + durationMin * MS_PER_MINUTE)
 }
 
 // Weekday (0 = Sunday) of a local calendar date — Date.UTC as a pure calendar proxy.

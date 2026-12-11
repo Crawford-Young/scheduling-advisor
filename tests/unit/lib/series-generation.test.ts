@@ -815,12 +815,25 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
     },
   )
 
-  it('moves a start inside the gap to the gap end and keeps its end at the wall-clock sum', () => {
-    // 02:30 starts at 03:00 EDT (07:00Z); 02:30 + 60 min = 03:30 EDT = 07:30Z.
-    expect(endsOn(2 * 60 + 30, 60, '2026-03-08T00:00:00.000Z', '2026-03-09T00:00:00.000Z')).toEqual(
-      [{ start: iso('2026-03-08T07:00:00.000Z'), end: iso('2026-03-08T07:30:00.000Z') }],
-    )
-  })
+  // #584: a start inside the gap moves forward to its end, 03:00 EDT (07:00Z),
+  // and its end is measured from there, so the slot keeps its whole length and a
+  // longer one never ends earlier. Measured from the skipped wall clock, 02:30 +
+  // 60 min ended at 03:30 EDT, 02:00 + 75 min at 03:15 EDT (before + 60 min's
+  // 04:00 EDT), and 02:50 + 15 min at 03:05 EDT (before + 10 min's 03:10 EDT).
+  it.each([
+    { label: '02:30 + 60 min, not 03:30', startMinutes: 150, durationMin: 60, end: '08:00' },
+    { label: '02:00 + 60 min', startMinutes: 120, durationMin: 60, end: '08:00' },
+    { label: '02:00 + 75 min, not 03:15', startMinutes: 120, durationMin: 75, end: '08:15' },
+    { label: '02:50 + 10 min', startMinutes: 170, durationMin: 10, end: '07:10' },
+    { label: '02:50 + 15 min, not 03:05', startMinutes: 170, durationMin: 15, end: '07:15' },
+  ])(
+    'measures the end of a start the gap moves forward from 03:00 EDT: $label',
+    ({ startMinutes, durationMin, end }) => {
+      expect(
+        endsOn(startMinutes, durationMin, '2026-03-08T00:00:00.000Z', '2026-03-09T00:00:00.000Z'),
+      ).toEqual([{ start: iso('2026-03-08T07:00:00.000Z'), end: iso(`2026-03-08T${end}:00.000Z`) }])
+    },
+  )
 
   it('resolves an end inside a fall-back fold to the first of the repeated time', () => {
     // 00:30 EDT + 60 min = 01:30, which happens at 05:30Z (EDT) and 06:30Z (EST).
@@ -889,14 +902,6 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
     },
   )
 
-  it('never ends at or before its start when a gap collapses a short slot', () => {
-    // 02:50 + 10 min: both ends sit in the gap and resolve to 03:00 EDT (07:00Z).
-    // The slot keeps its real length instead of becoming empty.
-    expect(endsOn(2 * 60 + 50, 10, '2026-03-08T00:00:00.000Z', '2026-03-09T00:00:00.000Z')).toEqual(
-      [{ start: iso('2026-03-08T07:00:00.000Z'), end: iso('2026-03-08T07:10:00.000Z') }],
-    )
-  })
-
   // Nuuk's gap (Sat 23:00-24:00) ends the day, so a START inside it moves back
   // an hour to keep its day. An END has no day to keep (#579): inside any gap it
   // resolves to the gap's end, Sun 00:00 (UTC-1) = 01:00Z, as New York's 01:30 +
@@ -950,42 +955,45 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
   // #579: for a fixed start, a longer slot never ends earlier, and every slot
   // ends after its start. Every quarter-hour start of each change night (both
   // gaps and both repeated hours, New York and Nuuk) across quarter-hour lengths,
-  // but a start inside New York's mid-day gap: it moves forward to 03:00 EDT, so
-  // the real-length guard gives 02:00 + 60 min 08:00Z and + 75 min the wall-clock
-  // 03:15 EDT, 07:15Z, a limit the guard keeps (#584).
+  // and every minute of New York's mid-day gap across five-minute lengths
+  // (#584: a start there moves forward to 03:00 EDT, and 02:00 + 60 min once
+  // ended at 08:00Z, + 75 min at 07:15Z; 02:50 + 10 min at 07:10Z, + 15 at 07:05Z).
   const QUARTER_HOUR = 15
-  const NY_GAP = { from: 2 * 60, to: 3 * 60 }
+  const FIVE_MINUTES = 5
+  const NY_GAP_START = 2 * 60
+  const MINUTES_PER_HOUR = 60
   const MINUTES_PER_DAY = 24 * 60
   const LONGEST_SWEPT = 180
-  const sweptStarts = Array.from(
-    { length: MINUTES_PER_DAY / QUARTER_HOUR },
-    (_, i) => i * QUARTER_HOUR,
-  )
-  const sweptLengths = Array.from(
-    { length: LONGEST_SWEPT / QUARTER_HOUR },
-    (_, i) => (i + 1) * QUARTER_HOUR,
-  )
+  const steps = (count: number, step: number, first: number): number[] =>
+    Array.from({ length: count }, (_, i) => first + i * step)
+  const sweptStarts = steps(MINUTES_PER_DAY / QUARTER_HOUR, QUARTER_HOUR, 0)
+  const sweptLengths = steps(LONGEST_SWEPT / QUARTER_HOUR, QUARTER_HOUR, QUARTER_HOUR)
+  const nyGapStarts = steps(MINUTES_PER_HOUR, 1, NY_GAP_START)
+  const fineLengths = steps(LONGEST_SWEPT / FIVE_MINUTES, FIVE_MINUTES, FIVE_MINUTES)
+  const NY_SPRING = '2026-03-07T12:00:00.000Z'
   it.each([
-    { zone: NY, night: 'spring-forward', from: '2026-03-07T12:00:00.000Z', skip: NY_GAP },
-    { zone: NY, night: 'fall-back', from: '2026-10-31T12:00:00.000Z', skip: null },
-    { zone: NUUK, night: 'spring-forward', from: '2026-03-28T12:00:00.000Z', skip: null },
-    { zone: NUUK, night: 'fall-back', from: '2026-10-24T12:00:00.000Z', skip: null },
+    { zone: NY, night: 'spring-forward', from: NY_SPRING },
+    { zone: NY, night: 'spring-forward gap, every minute', from: NY_SPRING, fine: true },
+    { zone: NY, night: 'fall-back', from: '2026-10-31T12:00:00.000Z' },
+    { zone: NUUK, night: 'spring-forward', from: '2026-03-28T12:00:00.000Z' },
+    { zone: NUUK, night: 'fall-back', from: '2026-10-24T12:00:00.000Z' },
   ])('never ends a longer slot earlier than a shorter one ($zone $night)', (night) => {
-    const { zone, from, skip } = night
+    const { zone, from } = night
     // A real day from noon UTC holds each zone's whole change night.
     const to = new Date(new Date(from).getTime() + MS_PER_DAY).toISOString()
-    const starts = sweptStarts.filter((s) => skip === null || s < skip.from || s >= skip.to)
+    const starts = 'fine' in night ? nyGapStarts : sweptStarts
+    const lengths = 'fine' in night ? fineLengths : sweptLengths
     const violations: string[] = []
     for (const startMinutes of starts) {
-      const runs = sweptLengths.map((durationMin) =>
-        endsOn(startMinutes, durationMin, from, to, zone),
-      )
+      const runs = lengths.map((durationMin) => endsOn(startMinutes, durationMin, from, to, zone))
       runs[0]!.forEach(({ start }, slot) => {
         let previous = start
         for (const [i, run] of runs.entries()) {
           const { end } = run[slot]!
           if (end <= start || end < previous) {
-            violations.push(`${start} + ${sweptLengths[i]} min ends ${end}, after ${previous}`)
+            violations.push(
+              `rule ${startMinutes}: ${start} + ${lengths[i]} min ends ${end}, after ${previous}`,
+            )
           }
           previous = end
         }
