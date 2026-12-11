@@ -27,8 +27,14 @@ const MINUTES_PER_HOUR = 60
 const OLD_START_HOUR = 6
 const NEW_START_HOUR = 7
 const DURATION_MIN = 30
-const MS_PER_HOUR = 60 * 60 * 1000
+const MS_PER_MINUTE = 60 * 1000
+const MS_PER_HOUR = 60 * MS_PER_MINUTE
 const MS_PER_DAY = 24 * MS_PER_HOUR
+const SLOT_COUNT = 3
+const SLOT_YEAR = 2031
+/** `Date.UTC` month indices. */
+const JANUARY = 0
+const FEBRUARY = 1
 /** The sweep's horizon is 8 weeks: a swept mark lies beyond 7. */
 const SEVEN_WEEKS_MS = 7 * 7 * MS_PER_DAY
 
@@ -373,5 +379,37 @@ describe('the sweep against an "All in series" move (#446)', () => {
     expect(move()).toBe(true)
     expect(total).toBe(0)
     expect(new Set(await startHoursOf(id))).toEqual(new Set([NEW_START_HOUR]))
+  })
+})
+
+describe('two sweeps that read the same row', () => {
+  // #371: two sweeps that read the same row, each with the same occurrences to
+  // insert, leave one event per slot: the second claim finds the row moved.
+  it('inserts each slot once when two sweeps that read the same row both have rows to write', async () => {
+    const id = await seedUnsweptSeries()
+    const read = await seriesOf(id)
+    const slots = Array.from({ length: SLOT_COUNT }, (_, day) => {
+      const startAt = new Date(Date.UTC(SLOT_YEAR, JANUARY, 1 + day, OLD_START_HOUR))
+      return {
+        userId: OWNER,
+        seriesId: id,
+        title: 'Morning run',
+        startAt,
+        endAt: new Date(startAt.getTime() + DURATION_MIN * MS_PER_MINUTE),
+      }
+    })
+    const plan = { rows: slots, generatedThrough: new Date(Date.UTC(SLOT_YEAR, FEBRUARY, 1)) }
+
+    const first = await writeGuardedGeneration(read, plan)
+    const second = await writeGuardedGeneration(read, plan)
+
+    expect(first).toEqual({ claimed: true, inserted: SLOT_COUNT })
+    expect(second).toEqual({ claimed: false, inserted: 0 })
+    const stored = await db
+      .select({ startAt: events.startAt })
+      .from(events)
+      .where(and(eq(events.userId, OWNER), eq(events.seriesId, id)))
+    expect(stored).toHaveLength(SLOT_COUNT)
+    expect(new Set(stored.map((row) => row.startAt!.getTime())).size).toBe(SLOT_COUNT)
   })
 })
