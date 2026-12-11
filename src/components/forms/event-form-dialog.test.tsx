@@ -7,7 +7,7 @@ import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { EventFormDialog, TIME_GAP_ERROR } from './event-form-dialog'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
-import { editTimeFields } from './event-form-submit'
+import { editTimeFields, toRepeatOnCreateInputs } from './event-form-submit'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 // Radix Select relies on pointer-capture + scrollIntoView DOM APIs happy-dom
@@ -619,6 +619,183 @@ describe('timezone correctness — local wall-clock round-trip', () => {
 
       it('exports the error text the calendar toasts for "This event"', () => {
         expect(TIME_GAP_ERROR).toBe(GAP_ERROR)
+      })
+    })
+
+    // #624: each "Repeat on…" copy keeps the typed time on its own day, so a copy
+    // that lands on the change day (Sunday 2026-03-08) would move an hour later.
+    describe('a "Repeat on…" copy on the change day (#624)', () => {
+      const SUNDAY_GAP_ERROR = "This time doesn't exist on Sunday."
+      // Monday 2026-03-09 02:30–03:00 EDT: exists on Monday, not on Sunday.
+      const MONDAY = { startAt: '2026-03-09T06:30:00.000Z', endAt: '2026-03-09T07:00:00.000Z' }
+      // Monday 01:30–02:30 EDT: on Sunday only the end is in the gap.
+      const MONDAY_END_IN_GAP = {
+        startAt: '2026-03-09T05:30:00.000Z',
+        endAt: '2026-03-09T06:30:00.000Z',
+      }
+
+      function renderRepeatOn(
+        seed: Partial<EventFormValues>,
+        onSubmit = vi.fn(),
+        zone = 'America/New_York',
+      ): ReturnType<typeof userEvent.setup> {
+        process.env['TZ'] = zone
+        const user = userEvent.setup()
+        render(
+          <EventFormDialog
+            {...makeProps({
+              onSubmit,
+              use24h: true,
+              mode: 'create',
+              showRepeatOn: true,
+              initialValues: { title: 'Gap', ...seed },
+            })}
+          />,
+        )
+        return user
+      }
+
+      it('names the day and blocks Save when a ticked copy starts in the gap', async () => {
+        const onSubmit = vi.fn()
+        const user = renderRepeatOn(MONDAY, onSubmit)
+        expect(screen.queryByText(SUNDAY_GAP_ERROR)).not.toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: 'Sunday' }))
+        const error = screen.getByText(SUNDAY_GAP_ERROR)
+        expect(error).toHaveClass('text-destructive-text')
+        expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toHaveAttribute(
+          'aria-describedby',
+          expect.stringContaining(error.id),
+        )
+        const save = screen.getByRole('button', { name: /save/i })
+        expect(save).toBeDisabled()
+        expect(save).toHaveAccessibleDescription('Fix the time or the days to save.')
+        await user.click(save)
+        expect(onSubmit).not.toHaveBeenCalled()
+      })
+
+      it('points the Repeat on group at the error too', async () => {
+        const user = renderRepeatOn(MONDAY)
+        const group = screen.getByRole('group', { name: 'Repeat on' })
+        expect(group.getAttribute('aria-describedby')).not.toContain(' ')
+        await user.click(screen.getByRole('button', { name: 'Sunday' }))
+        const error = screen.getByText(SUNDAY_GAP_ERROR)
+        expect(group.getAttribute('aria-describedby')?.split(' ')).toContain(error.id)
+      })
+
+      // Nuuk springs forward at 23:00 on Saturday 2026-03-28: a later day of the week.
+      it('names a gap day later in the week (America/Nuuk, Monday 23:15, Saturday ticked)', async () => {
+        const onSubmit = vi.fn()
+        const user = renderRepeatOn(
+          { startAt: '2026-03-24T01:15:00.000Z', endAt: '2026-03-24T01:45:00.000Z' },
+          onSubmit,
+          'America/Nuuk',
+        )
+        await user.click(screen.getByRole('button', { name: 'Saturday' }))
+        expect(screen.getByText("This time doesn't exist on Saturday.")).toBeInTheDocument()
+        const save = screen.getByRole('button', { name: /save/i })
+        expect(save).toBeDisabled()
+        await user.click(save)
+        expect(onSubmit).not.toHaveBeenCalled()
+      })
+
+      it('clears the error once the date moves to another week, and saves', async () => {
+        // The date picker opens on today's month: pin today to the picked Monday.
+        vi.useFakeTimers({ toFake: ['Date'] })
+        try {
+          process.env['TZ'] = 'America/New_York'
+          vi.setSystemTime(new Date('2026-03-09T16:00:00.000Z'))
+          const onSubmit = vi.fn()
+          const user = renderRepeatOn(MONDAY, onSubmit)
+          await user.click(screen.getByRole('button', { name: 'Sunday' }))
+          expect(screen.getByText(SUNDAY_GAP_ERROR)).toBeInTheDocument()
+          await user.click(screen.getByRole('button', { name: 'March 9, 2026' }))
+          await user.click(screen.getByRole('button', { name: /^Monday, March 16th, 2026/ }))
+          expect(screen.queryByText(SUNDAY_GAP_ERROR)).not.toBeInTheDocument()
+          await user.click(screen.getByRole('button', { name: /save/i }))
+          await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+          const payload = onSubmit.mock.calls[0]![0] as EventFormValues
+          // Monday 2026-03-16 02:30–03:00 EDT; its Sunday copy is 2026-03-15, past the change.
+          expect(payload.startAt).toBe('2026-03-16T06:30:00.000Z')
+          expect(payload.endAt).toBe('2026-03-16T07:00:00.000Z')
+          expect(payload.repeatOn).toEqual([0])
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('blocks Save when only a ticked copy’s end is in the gap', async () => {
+        const user = renderRepeatOn(MONDAY_END_IN_GAP)
+        await user.click(screen.getByRole('button', { name: 'Sunday' }))
+        expect(screen.getByText(SUNDAY_GAP_ERROR)).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
+      })
+
+      it('saves once Sunday is unticked again', async () => {
+        const onSubmit = vi.fn()
+        const user = renderRepeatOn(MONDAY, onSubmit)
+        await user.click(screen.getByRole('button', { name: 'Sunday' }))
+        await user.click(screen.getByRole('button', { name: 'Sunday' }))
+        expect(screen.queryByText(SUNDAY_GAP_ERROR)).not.toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      })
+
+      it('saves a copy on a day where the time exists', async () => {
+        const onSubmit = vi.fn()
+        const user = renderRepeatOn(MONDAY, onSubmit)
+        await user.click(screen.getByRole('button', { name: 'Tuesday' }))
+        expect(screen.queryByText(/doesn't exist/)).not.toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+        expect((onSubmit.mock.calls[0]![0] as EventFormValues).repeatOn).toEqual([2])
+      })
+
+      it('saves once the time is changed to one that exists on Sunday', async () => {
+        const onSubmit = vi.fn()
+        const user = renderRepeatOn(MONDAY, onSubmit)
+        await user.click(screen.getByRole('button', { name: 'Sunday' }))
+        const start = screen.getByRole('spinbutton', { name: 'Start time hour' })
+        await user.clear(start)
+        await user.type(start, '03{Enter}')
+        const end = screen.getByRole('spinbutton', { name: 'End time hour' })
+        await user.clear(end)
+        await user.type(end, '04{Enter}')
+        expect(screen.queryByText(SUNDAY_GAP_ERROR)).not.toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+        // 03:30–04:00 EDT on Monday 2026-03-09, and the same wall time on Sunday 2026-03-08.
+        const stored = toRepeatOnCreateInputs(onSubmit.mock.calls[0]![0] as EventFormValues)
+        expect(stored.map(({ startAt, endAt }) => [startAt, endAt])).toEqual([
+          ['2026-03-08T07:30:00.000Z', '2026-03-08T08:00:00.000Z'],
+          ['2026-03-09T07:30:00.000Z', '2026-03-09T08:00:00.000Z'],
+        ])
+      })
+
+      it('lets an all-day event repeat onto the change day', async () => {
+        const onSubmit = vi.fn()
+        const user = renderRepeatOn({ ...MONDAY, allDay: true }, onSubmit)
+        await user.click(screen.getByRole('button', { name: 'Sunday' }))
+        expect(screen.queryByText(SUNDAY_GAP_ERROR)).not.toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: /save/i }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      })
+
+      // The picked day's own gap (#615) keeps its own message.
+      it('keeps the #615 message for the picked day’s own gap with a copy ticked', async () => {
+        const user = renderRepeatOn({
+          startAt: '2026-03-08T06:30:00.000Z',
+          endAt: '2026-03-08T07:00:00.000Z',
+        })
+        await user.click(screen.getByRole('button', { name: 'Monday' }))
+        const start = screen.getByRole('spinbutton', { name: 'Start time hour' })
+        await user.clear(start)
+        await user.type(start, '02{Enter}')
+        expect(screen.getByText(GAP_ERROR)).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /save/i })).toHaveAccessibleDescription(
+          'Fix the time to save.',
+        )
+        const group = screen.getByRole('group', { name: 'Repeat on' })
+        expect(group.getAttribute('aria-describedby')).not.toContain(' ')
       })
     })
 

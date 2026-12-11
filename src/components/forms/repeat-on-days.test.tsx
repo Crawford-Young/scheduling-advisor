@@ -63,6 +63,18 @@ describe('RepeatOnDays', () => {
     )
   })
 
+  it('adds an error to the description when given its id', () => {
+    render(
+      <>
+        <RepeatOnDays ownDay={0} value={[1]} onChange={vi.fn()} errorId="gap-error" />
+        <p id="gap-error">Not on Monday.</p>
+      </>,
+    )
+    expect(screen.getByRole('group', { name: 'Repeat on' })).toHaveAccessibleDescription(
+      'Each day you pick gets its own copy this week. Not on Monday.',
+    )
+  })
+
   it('has no axe violations', async () => {
     const { container } = render(
       <main>
