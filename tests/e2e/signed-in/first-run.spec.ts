@@ -55,6 +55,18 @@ async function openFirstRun(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Welcome to Cybond' })).toBeVisible()
 }
 
+/**
+ * Waits until the sharing answer is stored. The dialog saves in the background, so
+ * a reload or the user's deletion right after the click would abort or orphan it.
+ */
+async function expectSharingAnswered(userId: string): Promise<void> {
+  await expect
+    .poll(async () => (await readCalendarPrefs(userId))?.sharingSetupAt != null, {
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    .toBe(true)
+}
+
 async function expectNoAxeViolations(page: Page): Promise<void> {
   await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
     timeout: SETTLE_TIMEOUT_MS,
@@ -126,6 +138,7 @@ test.describe('first run', () => {
       await expect(sharing).toBeVisible()
       await expect.poll(async () => (await firstRunState(userId)).firstRunDoneAt).not.toBeNull()
       await sharing.getByRole('button', { name: 'Keep private' }).click()
+      await expectSharingAnswered(userId)
       await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeAttached()
       await page.reload()
       await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeAttached()
@@ -189,6 +202,7 @@ test.describe('first run', () => {
       await expect(sharing).toBeVisible()
       expect((await firstRunState(userId)).firstRunDoneAt).not.toBeNull()
       await sharing.getByRole('button', { name: 'Keep private' }).click()
+      await expectSharingAnswered(userId)
       await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeAttached()
     } finally {
       await deleteUser(userId)

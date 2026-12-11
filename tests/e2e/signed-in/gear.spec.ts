@@ -182,7 +182,16 @@ test.describe('at 375px', () => {
     await expect(gear(page).getByRole('button', { name: /^Remove kettlebell$/i })).toHaveCount(0)
     await expect(gear(page).getByRole('textbox', { name: 'Add gear' })).toHaveValue(' kettleBELL  ')
 
+    // The same words are already on screen from the typed add above, so they prove nothing
+    // about this click. Starting an add clears the alert (the old node is detached at once)
+    // and nothing client-side refuses a suggestion, so a NEW alert node with these words can
+    // only be the save's own refusal, answered by the server.
+    const staleAlert = await gear(page).getByRole('alert').elementHandle()
+    if (staleAlert === null) throw new Error('The earlier refusal is not showing')
     await gear(page).getByRole('button', { name: 'Add kettlebell to Workout' }).click()
+    await expect(async () =>
+      expect(await staleAlert.evaluate((n) => n.isConnected)).toBe(false),
+    ).toPass({ timeout: SETTLE_TIMEOUT_MS })
     await expect(gear(page).getByRole('alert')).toHaveText('Already in your gear, under Stretch')
     expect((await gearOf(me())).map((row) => [row.name, row.group])).toEqual([
       ['Bench', 'workout'],
