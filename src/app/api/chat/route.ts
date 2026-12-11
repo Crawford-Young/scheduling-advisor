@@ -1,4 +1,4 @@
-import { after, type NextRequest } from 'next/server'
+import type { NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
@@ -18,7 +18,6 @@ import {
 } from 'ai'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
-import { computeWeightedTokens } from '@/lib/chat/token-weights'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
 import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
@@ -29,23 +28,22 @@ import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
 import { isStoredTrailingUserTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
+import {
+  FAILED_FINISH_REASON,
+  REFUSED_FINISH_REASON,
+  safeLogError,
+  safeLogInfo,
+  settleCancelledTurn,
+  weighStep,
+  weighUsage,
+  type CompletedStep,
+} from '@/server/chat-settle'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 const MIN_CREDITS = 1
 type StreamPart = TextStreamPart<ToolSet>
-// The AI SDK's finish reason for an Anthropic `refusal` stop reason.
-const REFUSED_FINISH_REASON = 'content-filter'
-// The AI SDK's finish reason for a step whose provider stream errored, which
-// may come after part of a reply has streamed.
-const FAILED_FINISH_REASON = 'error'
 // The AI SDK's finish reason for a provider stream cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
-// The cut step of a cancelled turn has no usage; its delivered text is
-// charged as output at about this many characters per token, rounded down.
-const CHARS_PER_ESTIMATED_TOKEN = 4
-// A refused or failed step is a reply the user never got: never charged.
-const unpaidFinish = (finishReason: string): boolean =>
-  finishReason === REFUSED_FINISH_REASON || finishReason === FAILED_FINISH_REASON
 
 // The stream error types @ai-sdk/anthropic maps to a status (#540). A stream
 // error's `type` is logged only when it is one of these, never free text.
@@ -76,12 +74,6 @@ interface CancellableTransformer extends Transformer<StreamPart, StreamPart> {
   readonly cancel: (reason?: unknown) => void
 }
 
-// What a cancelled turn's charge reads off each completed step.
-interface CompletedStep {
-  readonly usage: LanguageModelUsage
-  readonly finishReason: string
-}
-
 // A finished turn's weighted usage before the tier multiplier, and whether it
 // had to be summed from the completed steps because the total would not weigh.
 interface FinishedTurnWeight {
@@ -90,18 +82,6 @@ interface FinishedTurnWeight {
 }
 // The usage log's `weighedFrom` value on that fallback; the field is absent otherwise.
 const WEIGHED_FROM_STEPS = 'steps'
-
-// Cache weighting only; the caller applies the tier multiplier and the single
-// Math.ceil. v7 usage carries the cache-class split in inputTokenDetails;
-// noCacheTokens is the net-of-cache input (mirrors the old promptTokens).
-function weighUsage(usage: LanguageModelUsage): number {
-  return computeWeightedTokens({
-    promptTokens: usage.inputTokenDetails.noCacheTokens ?? 0,
-    completionTokens: usage.outputTokens ?? 0,
-    cacheReadTokens: usage.inputTokenDetails.cacheReadTokens ?? 0,
-    cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? 0,
-  })
-}
 
 export async function POST(req: NextRequest): Promise<Response> {
   const session = await auth()
@@ -226,21 +206,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     settled = true
     return true
   }
-  // A settle guard logs what it caught by error name only, never the message,
-  // plus an id where one helps (never user content). The log must not undo the
-  // guard: a logger that throws here is swallowed, so the charge and the
-  // expiry bump after it still run (#433, #460).
-  const safeLogError = (
-    message: string,
-    err: unknown,
-    ids: Readonly<Record<string, string>> = {},
-  ): void => {
-    try {
-      logger.error({ errorName: errorName(err), ...ids }, message)
-    } catch {
-      // Nothing left to report to.
-    }
-  }
+  // The settle guards (safeLogError, safeLogInfo, weighStep) and the
+  // cancelled-turn settle live in src/server/chat-settle.ts (#530).
   // The two stream onError logs (#531): the error name plus, for the AI SDK's
   // APICallError only, its numeric status and retry flag, so overload,
   // rate-limit and auth failures can be told apart. An AI_RetryError (what a
@@ -271,20 +238,6 @@ export async function POST(req: NextRequest): Promise<Response> {
       // Nothing left to report to.
     }
   }
-  // An info log on the settle path: a throw from it is logged by name and
-  // cannot skip the charge or the expiry bump after it (#433, #460). Its
-  // fields are built inside the guard too, so a value that cannot be read
-  // (a step's usage, #523) costs only this log line.
-  const safeLogInfo = (
-    message: string,
-    buildFields: () => Readonly<Record<string, unknown>>,
-  ): void => {
-    try {
-      logger.info(buildFields(), message)
-    } catch (err) {
-      safeLogError(`Failed to log ${message}`, err)
-    }
-  }
   // Neither settle step throws: a failure, and a logger that throws while
   // reporting it, cannot skip what comes after (#460).
   const charge = async (total: number): Promise<void> => {
@@ -301,20 +254,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       safeLogError('Failed to bump conversation expiry', err, { conversationId })
     }
   }
-  // #390: the turn is already marked settled when its steps are weighed, so a
-  // step whose usage cannot be weighed must not take the whole charge with it.
-  // That step alone goes uncharged (an under-charge, never an over-charge) and
-  // is logged by error name only; the rest of the turn is still charged.
-  const weighStep = (step: CompletedStep, failureMessage: string): number => {
-    try {
-      return weighUsage(step.usage)
-    } catch (err) {
-      safeLogError(failureMessage, err)
-      return 0
-    }
-  }
-  // #433: the same for a finished turn. Its usage is the sum of its steps', so
-  // when the total cannot be weighed the steps are weighed one by one instead:
+  // #433: as weighStep does for one step (#390), so for a finished turn. Its
+  // usage is the sum of its steps', so when the total cannot be weighed the
+  // steps are weighed one by one instead:
   // the same charge, less any step that cannot be weighed either. The usage
   // log is flagged when that happened (a ruling recorded on #433).
   const weighFinishedTurn = (usage: LanguageModelUsage): FinishedTurnWeight => {
@@ -329,67 +271,23 @@ export async function POST(req: NextRequest): Promise<Response> {
       return { raw, fromSteps: true }
     }
   }
-  // #354: the user cancelled. Completed steps are charged their exact
-  // weighted usage, except a refused or failed one (#275, #335), which is
-  // only logged; the cut step has none, so its delivered text is charged
-  // as output only, floor(chars / 4) tokens. No input is charged for it, so
-  // this may under-charge but never over-charges. Nothing is stored. The
-  // response is already cancelled, so a serverless function may freeze: the
-  // work goes to after() as a promise, registered before any await.
-  // `cancelled` marks the stream-cancel path (#358) in the usage log.
-  const settleCancelledTurn = (
+  // #354: the user cancelled (src/server/chat-settle.ts). The cut step's text
+  // count is read here, as the turn settles. `cancelled` marks the
+  // stream-cancel path (#358) in the usage log.
+  const settleCancelled = (
     steps: readonly CompletedStep[],
     { cancelled }: { readonly cancelled: boolean },
   ): void => {
-    if (!settle()) return
-    const cutStepChars = stepChars
-    const cutStepOutputTokens = Math.floor(cutStepChars / CHARS_PER_ESTIMATED_TOKEN)
-    const rawWeighted =
-      steps
-        .filter((step) => !unpaidFinish(step.finishReason))
-        .reduce(
-          (sum, step) =>
-            sum + weighStep(step, 'Failed to weigh a cancelled step — step not charged'),
-          0,
-        ) +
-      computeWeightedTokens({
-        promptTokens: 0,
-        completionTokens: cutStepOutputTokens,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-      })
-    const total = Math.ceil(rawWeighted * tierConfig.multiplier)
-    const settleAbort = async (): Promise<void> => {
-      safeLogInfo('chat token usage', () => ({
-        completedStepUsage: steps.map((step) => step.usage),
-        weighted: total,
-        tier: tierConfig.tier,
-        mode: mode.name,
-        refused: false,
-        failed: false,
-        aborted: true,
-        cancelled,
-        estimated: true,
-        cutStepChars,
-        cutStepOutputTokens,
-      }))
-      if (total > 0) await charge(total)
-      await bumpExpiry()
-    }
-    // The work starts here, so it runs whether or not after() takes it; a
-    // throw from after() costs only the freeze protection (#390). Nothing
-    // holds the promise then, so its rejection is handled here (#433), before
-    // anything else in this catch can throw. Every step of the work is
-    // guarded, so no known fault rejects it (#523): this is a backstop.
-    const work = settleAbort()
-    try {
-      after(work)
-    } catch (err) {
-      work.catch((workErr: unknown) => {
-        safeLogError('Cancelled-turn settle failed', workErr)
-      })
-      safeLogError('Failed to register cancelled-turn settle with after()', err)
-    }
+    settleCancelledTurn(steps, {
+      settle,
+      cutStepChars: stepChars,
+      tier: tierConfig.tier,
+      multiplier: tierConfig.multiplier,
+      modeName: mode.name,
+      cancelled,
+      charge,
+      bumpExpiry,
+    })
   }
   const result = streamText({
     model: tierConfig.model,
@@ -423,7 +321,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     },
     // A disconnect while a read is pending (#354).
     onAbort: ({ steps }) => {
-      settleCancelledTurn(steps, { cancelled: false })
+      settleCancelled(steps, { cancelled: false })
     },
     onEnd: async ({ responseMessages, usage, finishReason }) => {
       if (!settle()) return
@@ -514,7 +412,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // The client left while the stream was backed up (#358): no read was
     // pending, so the SDK cancelled without onAbort or onEnd.
     cancel() {
-      settleCancelledTurn(completedSteps, { cancelled: true })
+      settleCancelled(completedSteps, { cancelled: true })
     },
   }
   return createUIMessageStreamResponse({
