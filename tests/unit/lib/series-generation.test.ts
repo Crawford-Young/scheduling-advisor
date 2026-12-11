@@ -964,6 +964,9 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
   const MINUTES_PER_HOUR = 60
   const MINUTES_PER_DAY = 24 * 60
   const LONGEST_SWEPT = 180
+  // Each case runs up to 2,160 day-long generations (every minute of New York's gap by 36
+  // lengths): about 4.5 s bare and twice that under CI coverage, past the 5 s default.
+  const SWEEP_TIMEOUT_MS = 30_000
   const steps = (count: number, step: number, first: number): number[] =>
     Array.from({ length: count }, (_, i) => first + i * step)
   const sweptStarts = steps(MINUTES_PER_DAY / QUARTER_HOUR, QUARTER_HOUR, 0)
@@ -977,30 +980,34 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
     { zone: NY, night: 'fall-back', from: '2026-10-31T12:00:00.000Z' },
     { zone: NUUK, night: 'spring-forward', from: '2026-03-28T12:00:00.000Z' },
     { zone: NUUK, night: 'fall-back', from: '2026-10-24T12:00:00.000Z' },
-  ])('never ends a longer slot earlier than a shorter one ($zone $night)', (night) => {
-    const { zone, from } = night
-    // A real day from noon UTC holds each zone's whole change night.
-    const to = new Date(new Date(from).getTime() + MS_PER_DAY).toISOString()
-    const starts = 'fine' in night ? nyGapStarts : sweptStarts
-    const lengths = 'fine' in night ? fineLengths : sweptLengths
-    const violations: string[] = []
-    for (const startMinutes of starts) {
-      const runs = lengths.map((durationMin) => endsOn(startMinutes, durationMin, from, to, zone))
-      runs[0]!.forEach(({ start }, slot) => {
-        let previous = start
-        for (const [i, run] of runs.entries()) {
-          const { end } = run[slot]!
-          if (end <= start || end < previous) {
-            violations.push(
-              `rule ${startMinutes}: ${start} + ${lengths[i]} min ends ${end}, after ${previous}`,
-            )
+  ])(
+    'never ends a longer slot earlier than a shorter one ($zone $night)',
+    (night) => {
+      const { zone, from } = night
+      // A real day from noon UTC holds each zone's whole change night.
+      const to = new Date(new Date(from).getTime() + MS_PER_DAY).toISOString()
+      const starts = 'fine' in night ? nyGapStarts : sweptStarts
+      const lengths = 'fine' in night ? fineLengths : sweptLengths
+      const violations: string[] = []
+      for (const startMinutes of starts) {
+        const runs = lengths.map((durationMin) => endsOn(startMinutes, durationMin, from, to, zone))
+        runs[0]!.forEach(({ start }, slot) => {
+          let previous = start
+          for (const [i, run] of runs.entries()) {
+            const { end } = run[slot]!
+            if (end <= start || end < previous) {
+              violations.push(
+                `rule ${startMinutes}: ${start} + ${lengths[i]} min ends ${end}, after ${previous}`,
+              )
+            }
+            previous = end
           }
-          previous = end
-        }
-      })
-    }
-    expect(violations).toEqual([])
-  })
+        })
+      }
+      expect(violations).toEqual([])
+    },
+    SWEEP_TIMEOUT_MS,
+  )
 })
 
 // #150: a wall time a spring-forward skips names no instant. It resolves to
