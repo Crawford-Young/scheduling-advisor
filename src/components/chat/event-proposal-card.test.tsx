@@ -7,6 +7,8 @@ import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import { localDayRange } from '@/lib/chat/day-range'
+import { createSeriesSchema } from '@/lib/schemas/series'
+import { generateSeriesSeeds } from '@/lib/series-generation'
 import type { DayEvent } from './day-proposal-preview'
 
 vi.mock('@/lib/ui', () => ({
@@ -715,11 +717,110 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
     return (createSeriesMock.mock.calls[0]![0] as { durationMin: unknown }).durationMin
   }
 
+  async function capturedSeries(
+    date: string,
+    start: string,
+    end: string,
+    recurrence: 'daily' | 'weekly' | 'monthly',
+  ): Promise<Record<string, unknown>> {
+    render(
+      <EventProposalCard
+        {...baseProps()}
+        date={date}
+        start={start}
+        end={end}
+        dayRange={localDayRange(date)}
+        recurrence={recurrence}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(createSeriesMock).toHaveBeenCalled())
+    return createSeriesMock.mock.calls[0]![0] as unknown as Record<string, unknown>
+  }
+
   it('stores 60 for 01:00-02:00 on a fall-back night, not the 120 real minutes', async () => {
     expect(await storedDuration('2026-11-01', '01:00', '02:00')).toBe(60)
   })
 
   it('stores 120 for 01:00-03:00 across a spring-forward, not the 60 real minutes', async () => {
     expect(await storedDuration('2026-03-08', '01:00', '03:00')).toBe(120)
+  })
+
+  // #628: a time typed in the skipped hour anchors where generation puts it.
+  it("anchors a 02:30 daily series on the spring-forward day at generation's 03:00 EDT (#628)", async () => {
+    const arg = await capturedSeries('2026-03-08', '02:30', '03:00', 'daily')
+    expect(arg.startMinutes).toBe(150)
+    expect(arg.anchorStartAt).toBe('2026-03-08T07:00:00.000Z')
+  })
+
+  it.each([
+    ['02:30', '03:00', 30],
+    ['02:30', '04:00', 90],
+    ['01:30', '02:30', 60],
+  ])('stores the typed length for %s-%s across the gap: %i (#628)', async (start, end, minutes) => {
+    const arg = await capturedSeries('2026-03-08', start!, end!, 'daily')
+    expect(arg.durationMin).toBe(minutes)
+    expect(createSeriesSchema.safeParse(arg).success).toBe(true)
+  })
+
+  it('generates the first day for a gap-typed daily series (#628)', async () => {
+    const arg = await capturedSeries('2026-03-08', '02:30', '03:00', 'daily')
+    const anchor = new Date(arg.anchorStartAt as string)
+    const seeds = generateSeriesSeeds({
+      series: {
+        title: 'T',
+        description: null,
+        location: null,
+        color: null,
+        visibility: 'private',
+        locationVisible: false,
+        descriptionVisible: false,
+        tracked: false,
+        weeklyTarget: null,
+        fixed: false,
+        remindMinutesBefore: null,
+        details: [],
+        freq: 'daily',
+        weekdays: null,
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+        startMinutes: arg.startMinutes as number,
+        durationMin: arg.durationMin as number,
+        timeZone: arg.timeZone as string,
+        until: null,
+        generatedThrough: new Date(anchor.getTime() - 60_000),
+      },
+      window: {
+        from: new Date(anchor.getTime() - 86_400_000),
+        to: new Date(anchor.getTime() + 3 * 86_400_000),
+      },
+    })
+    expect(seeds[0]!.startAt.toISOString()).toBe('2026-03-08T07:00:00.000Z')
+  })
+
+  describe('a gap that ends the day (Nuuk, 23:15 on Sat 2026-03-28)', () => {
+    let zone: string | undefined
+    beforeEach(() => {
+      zone = process.env['TZ']
+      process.env['TZ'] = 'America/Nuuk'
+    })
+    afterEach(() => {
+      if (zone === undefined) delete process.env['TZ']
+      else process.env['TZ'] = zone
+      process.env['TZ'] = 'America/New_York'
+    })
+
+    it('a weekly series without days repeats on the typed Saturday (#628)', async () => {
+      const arg = await capturedSeries('2026-03-28', '23:15', '23:45', 'weekly')
+      expect(arg.weekdays).toEqual([6])
+      expect(createSeriesSchema.safeParse(arg).success).toBe(true)
+    })
+
+    it('a monthly series repeats on the typed 28th (#628)', async () => {
+      const arg = await capturedSeries('2026-03-28', '23:15', '23:45', 'monthly')
+      expect(arg.dayOfMonth).toBe(28)
+    })
   })
 })

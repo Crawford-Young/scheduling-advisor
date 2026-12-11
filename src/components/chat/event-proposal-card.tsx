@@ -11,7 +11,7 @@ import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
-import { localWallClockMinutes } from '@/lib/local-wall-clock'
+import { wallClockSlotStart } from '@/components/forms/event-form-submit'
 import {
   ACCEPTED_BADGE_CLASS,
   CONFIRM_BUTTON_CLASS,
@@ -135,17 +135,20 @@ interface SeriesRuleFields {
 function buildSeriesRuleFields(
   recurrence: RecurrenceFrequency,
   recurrenceDays: readonly DayOfWeek[] | undefined,
-  anchorStart: Date,
+  date: string,
 ): SeriesRuleFields {
+  // The typed calendar date, never the built instant: a time in a gap that ends
+  // the day builds on the next day (#628). Noon is clear of any gap.
+  const [year, month, day] = date.split('-').map(Number)
   if (recurrence === 'weekly') {
     const tokens =
       recurrenceDays && recurrenceDays.length > 0
         ? recurrenceDays
-        : [WEEKDAY_ORDER[anchorStart.getDay()]!]
+        : [WEEKDAY_ORDER[new Date(year!, month! - 1, day!, 12).getDay()]!]
     return { weekdays: tokens.map((token) => WEEKDAY_ORDER.indexOf(token)) }
   }
   if (recurrence === 'monthly') {
-    return { dayOfMonth: anchorStart.getDate() }
+    return { dayOfMonth: day! }
   }
   return {}
 }
@@ -180,15 +183,23 @@ function buildSeriesInput(
   anchorStart: Date,
   durationMin: number,
 ): SeriesSubmitInput {
+  const startMinutes = minutesSinceMidnight(input.start)
+  // A time typed in a spring-forward gap builds past it, so the instant no longer
+  // reads as typed (#628): anchor where generation puts the slot, as the dialog does.
+  const anchorInstant = anchorStart.toISOString()
+  const inGap =
+    anchorStart.getHours() * MINUTES_PER_HOUR + anchorStart.getMinutes() !== startMinutes
   return {
     title: input.title,
     ...(input.description !== undefined && { description: input.description }),
     freq: input.recurrence,
-    ...buildSeriesRuleFields(input.recurrence, input.recurrenceDays, anchorStart),
-    startMinutes: minutesSinceMidnight(input.start),
+    ...buildSeriesRuleFields(input.recurrence, input.recurrenceDays, input.date),
+    startMinutes,
     durationMin,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    anchorStartAt: anchorStart.toISOString(),
+    anchorStartAt: inGap
+      ? wallClockSlotStart(anchorInstant, { startMinutes, durationMin })
+      : anchorInstant,
     until:
       input.recurrenceCount !== undefined
         ? localEndOfDay(computeUntilFromCount(input.date, input.recurrence, input.recurrenceCount))
@@ -297,7 +308,8 @@ export function EventProposalCard({
                 ...(recurrenceCount !== undefined && { recurrenceCount }),
               },
               anchorStart,
-              localWallClockMinutes(anchorStart.toISOString(), anchorEnd.toISOString()),
+              // The typed wall-clock length: the built instants misread a gap (#628).
+              minutesSinceMidnight(end) - minutesSinceMidnight(start),
             ),
           )
         : await createEvent({
