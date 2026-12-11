@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import path from 'path'
 import type { NextConfig } from 'next'
 
@@ -36,11 +37,27 @@ const securityHeaders = [
   },
 ]
 
+// Turbopack resolves only inside its root, so a checkout whose node_modules is
+// a symlink to another checkout (a `.claude/worktrees/<name>` worktree, #623)
+// needs the root widened to cover the link target. A normal install has a real
+// node_modules directory (CI, Vercel, a plain clone), where this returns the
+// original root unchanged, so production behaviour is the same.
+function resolveTurbopackRoot(): string {
+  const defaultRoot = path.join(import.meta.dirname, '..')
+  try {
+    const linkedRoot = path.dirname(realpathSync(path.join(import.meta.dirname, 'node_modules')))
+    // Only widen to an ancestor of this checkout; any other layout keeps the default.
+    return import.meta.dirname.startsWith(linkedRoot + path.sep) ? linkedRoot : defaultRoot
+  } catch {
+    return defaultRoot
+  }
+}
+
 const nextConfig: NextConfig = {
   // No experimental.viewTransition: Next removed the flag in 16.3, and view
   // transitions work in the App Router without configuration.
   turbopack: {
-    root: path.join(import.meta.dirname, '..'),
+    root: resolveTurbopackRoot(),
   },
   // /activities became /habits (habits slice 2), and /habits became /events
   // (cybond-specs#30). Permanent, and Next passes the query through, so an old
