@@ -801,14 +801,11 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
   })
 
   describe('a gap that ends the day (Nuuk, 23:15 on Sat 2026-03-28)', () => {
-    let zone: string | undefined
+    // The outer describe restores the original zone after every test.
     beforeEach(() => {
-      zone = process.env['TZ']
       process.env['TZ'] = 'America/Nuuk'
     })
     afterEach(() => {
-      if (zone === undefined) delete process.env['TZ']
-      else process.env['TZ'] = zone
       process.env['TZ'] = 'America/New_York'
     })
 

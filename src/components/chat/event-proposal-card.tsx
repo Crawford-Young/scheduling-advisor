@@ -97,6 +97,8 @@ const UNTIL_END_MS = 999
 // `until` from computeUntilFromCount is `'YYYY-MM-DD'` (1-based month); `Date`'s
 // month constructor arg is 0-based.
 const UNTIL_MONTH_OFFSET = 1
+// Noon on the typed date: no zone has a DST gap there (#628).
+const CLEAR_OF_ANY_GAP = '12:00'
 
 /** Local Date from a 'YYYY-MM-DD' date + 'HH:MM' time (wall-clock, host TZ). */
 function localDateTime(date: string, time: string): Date {
@@ -138,17 +140,17 @@ function buildSeriesRuleFields(
   date: string,
 ): SeriesRuleFields {
   // The typed calendar date, never the built instant: a time in a gap that ends
-  // the day builds on the next day (#628). Noon is clear of any gap.
-  const [year, month, day] = date.split('-').map(Number)
+  // the day builds on the next day (#628).
+  const typedDay = localDateTime(date, CLEAR_OF_ANY_GAP)
   if (recurrence === 'weekly') {
     const tokens =
       recurrenceDays && recurrenceDays.length > 0
         ? recurrenceDays
-        : [WEEKDAY_ORDER[new Date(year!, month! - 1, day!, 12).getDay()]!]
+        : [WEEKDAY_ORDER[typedDay.getDay()]!]
     return { weekdays: tokens.map((token) => WEEKDAY_ORDER.indexOf(token)) }
   }
   if (recurrence === 'monthly') {
-    return { dayOfMonth: day! }
+    return { dayOfMonth: typedDay.getDate() }
   }
   return {}
 }
