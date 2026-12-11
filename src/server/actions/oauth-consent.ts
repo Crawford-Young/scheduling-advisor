@@ -36,7 +36,13 @@ const PLAN_MESSAGE = 'Connecting apps needs a Cybond plan.'
 const RATE_LIMITED_MESSAGE = 'Too many requests'
 
 // Module-private: a 'use server' file may export ONLY async functions.
-type DecisionResult = { readonly redirectTo: string } | { readonly error: string }
+interface Decided {
+  readonly redirectTo: string
+}
+interface Refused {
+  readonly error: string
+}
+type DecisionResult = Decided | Refused
 
 const decisionSchema = z.strictObject({
   decision: z.enum(['allow', 'deny']),

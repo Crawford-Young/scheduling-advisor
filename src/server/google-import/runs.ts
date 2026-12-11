@@ -6,6 +6,8 @@ import { and, asc, count, desc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { googleImportCalendars } from '@/db/schema'
 import { SYNC_INTERVAL_MINUTES, type GoogleSyncTally } from '@/lib/google-import'
+import { googleErrorFields } from '@/lib/google-error'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
@@ -45,8 +47,8 @@ interface Round {
  * Syncs each calendar in turn, never two at once, each at its own `now`, and
  * starts none at or after `deadlineMs`. A thrown run (its claim or release
  * failed) counts as failed and the round goes on. Logs carry the internal user
- * id and the error's class name, never the calendar id (the primary
- * calendar's is the person's address).
+ * id, the error's class name and a Google refusal's status and reason, never
+ * the calendar id (the primary calendar's is the person's address).
  */
 async function syncEach(
   targets: readonly Target[],
@@ -70,7 +72,10 @@ async function syncEach(
       else skipped += 1
     } catch (err) {
       failed += 1
-      logger.error({ userId, errorName: errorName(err) }, 'Google calendar sync threw')
+      logger.error(
+        { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
+        'Google calendar sync threw',
+      )
     }
   }
   return { tally: { synced, failed, skipped, lostLease }, deferred: 0 }
@@ -143,7 +148,10 @@ export async function syncIfStale(
     logger.info({ userId, tally, deferred }, 'Synced stale Google calendars')
     return { kind: 'ran', tally, deferred }
   } catch (err) {
-    logger.error({ userId, errorName: errorName(err) }, 'Stale Google sync failed')
+    logger.error(
+      { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
+      'Stale Google sync failed',
+    )
     return { kind: 'error' }
   }
 }

@@ -11,6 +11,8 @@ import {
   type SelectImportCalendarResult,
   type SyncNowResult,
 } from '@/lib/google-import'
+import { googleErrorFields, isGoogleApiNotSetUp } from '@/lib/google-error'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
@@ -30,12 +32,17 @@ import { CalendarNotConnectedError } from '@/server/services/errors'
 // parsed by a strict schema, so an extra key such as a user id is refused. The cores (src/server/google-import,
 // plain server-only) scope every statement to the session user, so another
 // person's calendar id matches nothing. Rate-limited, failing OPEN: not a Cy,
-// AI or money path. Logs carry the user id and an error's class name only,
-// never the calendar id (the primary calendar's is the person's address) and
-// never an error message (a statement's message holds its bound values).
+// AI or money path. Logs carry the user id, an error's class name and, for a
+// Google refusal, its HTTP status and allowlisted reason (googleErrorFields)
+// only, never the calendar id (the primary calendar's is the person's address)
+// and never an error message (a statement's message holds its bound values).
+
+interface SignedIn {
+  readonly userId: string
+}
 
 /** The session user's id, or the refusal: signed out or over the rate limit. */
-async function caller(): Promise<{ readonly userId: string } | GoogleImportActionError> {
+async function caller(): Promise<SignedIn | GoogleImportActionError> {
   const session = await auth()
   const userId = session?.user?.id
   if (!userId) return { error: 'Sign in to continue', code: 'unauthorized' }
@@ -54,7 +61,14 @@ export async function syncGoogleImportNow(): Promise<SyncNowResult> {
     revalidatePath('/', 'layout')
     return { data: tally }
   } catch (err) {
-    logger.error({ userId: who.userId, errorName: errorName(err) }, 'Google import sync now failed')
+    logger.error(
+      {
+        userId: who.userId,
+        errorName: errorName(unwrapQueryError(err)),
+        ...googleErrorFields(err),
+      },
+      'Google import sync now failed',
+    )
     return { error: 'Sync failed, try again', code: 'failed' }
   }
 }
@@ -71,7 +85,14 @@ export async function restoreGoogleImport(input: unknown): Promise<RestoreImport
   try {
     await restoreImport(who.userId, parsed.data.calendarId, new Date())
   } catch (err) {
-    logger.error({ userId: who.userId, errorName: errorName(err) }, 'Google import restore failed')
+    logger.error(
+      {
+        userId: who.userId,
+        errorName: errorName(unwrapQueryError(err)),
+        ...googleErrorFields(err),
+      },
+      'Google import restore failed',
+    )
     return { error: 'Restore failed, try again', code: 'failed' }
   }
   revalidatePath('/settings')
@@ -83,7 +104,8 @@ export async function restoreGoogleImport(input: unknown): Promise<RestoreImport
  * calendar is pre-selected, every other new one is not, and a known one keeps
  * the caller's choice. A calendar it newly pre-selects starts its first sync
  * after the response, as a pick does. `not_connected` when the grant lacks the
- * import scopes.
+ * import scopes; `not_set_up` when Google answers that its Calendar API is off
+ * for Cybond (403 accessNotConfigured or SERVICE_DISABLED).
  */
 export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsResult> {
   const who = await caller()
@@ -95,10 +117,14 @@ export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsRe
     if (err instanceof CalendarNotConnectedError) {
       return { error: 'Allow import from Google Calendar first', code: 'not_connected' }
     }
+    const google = googleErrorFields(err)
     logger.error(
-      { userId: who.userId, errorName: errorName(err) },
+      { userId: who.userId, errorName: errorName(unwrapQueryError(err)), ...google },
       'Google import calendar refresh failed',
     )
+    if (isGoogleApiNotSetUp(google)) {
+      return { error: "Google Calendar access isn't set up for Cybond yet.", code: 'not_set_up' }
+    }
     return { error: 'Could not load your calendars, try again', code: 'failed' }
   }
   if (refreshed.newlySelected.length > 0) syncAfterPick(who.userId, refreshed.newlySelected)
@@ -130,7 +156,11 @@ export async function setGoogleImportCalendarSelected(
     )
   } catch (err) {
     logger.error(
-      { userId: who.userId, errorName: errorName(err) },
+      {
+        userId: who.userId,
+        errorName: errorName(unwrapQueryError(err)),
+        ...googleErrorFields(err),
+      },
       'Google import calendar select failed',
     )
     return { error: 'Could not save your choice, try again', code: 'failed' }
@@ -143,7 +173,8 @@ export async function setGoogleImportCalendarSelected(
 /**
  * Runs the calendars' syncs after the response, one at a time (never two at
  * once, as a round does). Never throws: a run that throws is logged by its
- * error's class name only, and the next calendar still runs.
+ * error's class name and Google's status and reason only, and the next
+ * calendar still runs.
  */
 function syncAfterPick(userId: string, calendarIds: readonly string[]): void {
   after(async () => {
@@ -151,7 +182,10 @@ function syncAfterPick(userId: string, calendarIds: readonly string[]): void {
       try {
         await syncGoogleCalendar(userId, calendarId, new Date())
       } catch (err) {
-        logger.error({ userId, errorName: errorName(err) }, 'Google import first sync threw')
+        logger.error(
+          { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
+          'Google import first sync threw',
+        )
       }
     }
   })

@@ -14,7 +14,13 @@ import { sessionUserId } from '@/server/session-user'
 const grantIdSchema = z.uuid()
 
 // Module-private: a 'use server' file may export ONLY async functions.
-type RevokeConnectionResult = { readonly ok: true } | { readonly error: string }
+interface Revoked {
+  readonly ok: true
+}
+interface Refused {
+  readonly error: string
+}
+type RevokeConnectionResult = Revoked | Refused
 
 /** Settings → Connected apps → Disconnect: ends the caller's own grant and its tokens. */
 export async function revokeConnection(grantId: unknown): Promise<RevokeConnectionResult> {

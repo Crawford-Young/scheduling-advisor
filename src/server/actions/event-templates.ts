@@ -31,9 +31,17 @@ import {
 // userId. Templates are OWNER-ONLY (tests/unit/event-templates-privacy.test.ts).
 // No log line carries a name or title.
 
-type RenameTemplateResult =
-  { readonly data: { readonly id: string; readonly name: string } } | TemplateFailure
-type DeleteTemplateResult = { readonly data: { readonly id: string } } | TemplateFailure
+interface TemplateRenamed {
+  readonly data: { readonly id: string; readonly name: string }
+}
+interface TemplateDeleted {
+  readonly data: { readonly id: string }
+}
+interface SignedIn {
+  readonly userId: string
+}
+type RenameTemplateResult = TemplateRenamed | TemplateFailure
+type DeleteTemplateResult = TemplateDeleted | TemplateFailure
 
 const UNAUTHORIZED: TemplateFailure = { error: 'Unauthorized', code: 'unauthorized' }
 const RATE_LIMITED: TemplateFailure = { error: 'Too many requests', code: 'rate_limited' }
@@ -47,7 +55,7 @@ const SETTINGS_PATH = '/settings'
 const CALENDAR_PATH = '/calendar'
 
 /** The session user's id when signed in and under the limit, else the refusal. */
-async function signedInUser(): Promise<{ readonly userId: string } | TemplateFailure> {
+async function signedInUser(): Promise<SignedIn | TemplateFailure> {
   const session = await auth()
   if (!session?.user?.id) return UNAUTHORIZED
   // Fails open: saving your own template costs no AI and no money.

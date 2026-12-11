@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The on-read sync's scheduling (cybond-specs#44): a read hands the sync to
@@ -46,5 +47,33 @@ describe('syncAfterRead', () => {
       'Could not schedule the Google sync',
     )
     expect(runs.syncIfStale).not.toHaveBeenCalled()
+  })
+
+  it("logs the driver error's class when after() throws a wrapped statement error (#661)", () => {
+    next.after.mockImplementationOnce(() => {
+      throw new DrizzleQueryError('select 1', [], new RangeError('driver failure'))
+    })
+    expect(() => syncAfterRead(USER)).not.toThrow()
+    expect(logger.warn).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'RangeError' },
+      'Could not schedule the Google sync',
+    )
+  })
+
+  it("adds a Google refusal's status and reason, never its message or URL (#656)", () => {
+    const url = 'https://www.googleapis.com/calendar/v3/calendars/person@example.test/events'
+    next.after.mockImplementationOnce(() => {
+      throw Object.assign(new Error(`refused at ${url}`), {
+        name: 'GaxiosError',
+        config: { url },
+        response: { status: 403, data: { error: { errors: [{ reason: 'forbidden' }] } } },
+      })
+    })
+    expect(() => syncAfterRead(USER)).not.toThrow()
+    expect(logger.warn).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'GaxiosError', httpStatus: 403, googleReason: 'forbidden' },
+      'Could not schedule the Google sync',
+    )
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/refused|googleapis|example\.test/)
   })
 })

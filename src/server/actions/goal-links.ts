@@ -15,13 +15,27 @@ import { MAX_LINKS_PER_GOAL, linkSeriesSchema, unlinkSeriesSchema } from '@/lib/
 // read back as the caller's own before the write (the series FK alone is not
 // user-scoped), and the upsert and delete bind the session user as well.
 
-type Failure = { error: unknown }
+interface Failure {
+  readonly error: unknown
+}
 interface LinkKey {
   readonly goalId: string
   readonly seriesId: string
 }
-type LinkResult = { data: LinkKey & { promptMeasureId: string | null } } | Failure
-type UnlinkResult = { data: LinkKey } | Failure
+interface PromptLink extends LinkKey {
+  readonly promptMeasureId: string | null
+}
+interface Linked {
+  readonly data: PromptLink
+}
+interface Unlinked {
+  readonly data: LinkKey
+}
+interface SignedIn {
+  readonly userId: string
+}
+type LinkResult = Linked | Failure
+type UnlinkResult = Unlinked | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
@@ -32,7 +46,7 @@ const MEASURE_NOT_FOUND = { error: 'Measure not found' } as const
 const LINK_NOT_FOUND = { error: 'Link not found' } as const
 const LINK_CAP = { error: `A goal can have ${MAX_LINKS_PER_GOAL} linked habits` } as const
 
-async function signedInUser(): Promise<{ userId: string } | Failure> {
+async function signedInUser(): Promise<SignedIn | Failure> {
   const session = await auth()
   if (!session?.user?.id) return UNAUTHORIZED
   // Fails open: editing your own goals costs no AI.

@@ -39,7 +39,12 @@ export interface GenerationOptions {
    * A rule edit's rebuild (#285): a local day that still holds a FIXED pending
    * occurrence of the series gets no new one, whatever the new time. An all-day
    * one holds its stored span instead of its start's local day (#291). Off for
-   * the sweep, where a fixed occurrence holds only its own instant.
+   * the sweep, where a fixed occurrence holds only its own instant. It relies
+   * on `skipStartedDay` being passed with it (#373): only that read sees an
+   * all-day occurrence under way from before the window's first local day, so
+   * alone it leaves such a span unheld. Every rebuild of an existing series
+   * passes the two together; a new series (the import's first plan) has no
+   * rows to read and passes `skipFixedDays` alone.
    */
   readonly skipFixedDays?: boolean
   /**
@@ -159,6 +164,13 @@ export async function planSeriesGeneration(
     // An all-day occurrence saved in another zone can start before the series'
     // local midnight and still be under way when the window opens (#301): it
     // is read too, and holds its own span rather than a local day.
+    //
+    // How all-day rows are held here (#373): a row that started on the window's
+    // first local day holds only that day (`keptStartAts`), like a timed one. A
+    // row that started before that day holds its whole stored span
+    // (`keptAllDaySpans`), by instants, never by day. The all-day arm has no
+    // lower bound on `startAt`: an event's length is not capped, so any bound
+    // would drop a span still under way and change which slots it holds.
     const dayStart = localDayStart(series.timeZone, window.from)
     const startedRows = await db
       .select({ startAt: events.startAt, endAt: events.endAt })

@@ -46,12 +46,15 @@ interface BirthYearSet {
 type ClearDayRatingResult = DayRatingCleared | Failure
 type ReadDayNoteResult = DayNoteRead | Failure
 type SetBirthYearResult = BirthYearSet | Failure
+interface SignedIn {
+  readonly userId: string
+}
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
 
 /** The session user's id when signed in and under the limit, else the refusal. */
-async function signedInUser(): Promise<{ userId: string } | Failure> {
+async function signedInUser(): Promise<SignedIn | Failure> {
   const session = await auth()
   if (!session?.user?.id) return UNAUTHORIZED
   // Fails open: rating your own day costs no AI.

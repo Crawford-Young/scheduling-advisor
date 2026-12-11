@@ -13,9 +13,14 @@ import { reportError } from '@/lib/report-error'
 /** `failed` is the database write. A limiter outage is not a failure: it fails open. */
 export type FirstRunErrorCode = 'unauthorized' | 'rate_limited' | 'failed'
 
-export type CompleteFirstRunResult =
-  | { readonly data: { readonly firstRunDoneAt: Date } }
-  | { readonly error: string; readonly code: FirstRunErrorCode }
+interface FirstRunDone {
+  readonly data: { readonly firstRunDoneAt: Date }
+}
+interface FirstRunFailure {
+  readonly error: string
+  readonly code: FirstRunErrorCode
+}
+export type CompleteFirstRunResult = FirstRunDone | FirstRunFailure
 
 /**
  * Finishing or skipping the first run (cybond-specs#16) stamps

@@ -15,7 +15,13 @@ import { revalidatePath } from 'next/cache'
 
 // Module-private: a 'use server' file may export ONLY async functions, so this
 // type stays here rather than being exported.
-type SetUsernameResult = { data: { username: string } } | { error: unknown }
+interface UsernameSet {
+  readonly data: { readonly username: string }
+}
+interface Failure {
+  readonly error: unknown
+}
+type SetUsernameResult = UsernameSet | Failure
 
 export async function setUsername(raw: string): Promise<SetUsernameResult> {
   const session = await auth()
