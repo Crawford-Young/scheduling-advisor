@@ -42,12 +42,13 @@ function ownWallClock(column: Column, zone: string): SQL {
   return sql`(${column} AT TIME ZONE ${zone})`
 }
 
-// The wall clock a move reads a row's `column` at (#561): the rule's own time
-// on the row's day, `ruleMinutes` after its midnight, when generation resolves
-// that to the row's instant, else the row's own wall clock. They part only
-// where generation put a skipped rule time: a 02:30 rule's row on a
-// spring-forward day stands at the gap's end, 03:00, and moved an hour later
-// the rule generates 03:30 there, not 04:00.
+// The wall clock a move or a resize reads a row's `column` at (#561, #563):
+// the rule's own time on the row's day, `ruleMinutes` after its midnight, when
+// generation resolves that to the row's instant, else the row's own wall
+// clock. They part only where generation put a skipped rule time: a 02:30
+// rule's row on a spring-forward day stands at the gap's end, 03:00, and moved
+// an hour later the rule generates 03:30 there, not 04:00 (resized to an hour,
+// it ends at 03:30 too).
 function ruleWallClock(column: Column, zone: string, ruleMinutes: number): SQL {
   const ruleSlot = resolvedWallClock(sql`rule_wall`, zone)
   return sql`(SELECT CASE WHEN ${ruleSlot} = ${column} THEN rule_wall ELSE own_wall END
@@ -113,7 +114,8 @@ function revalidateCalendar(): void {
  * occurrences and other series are never touched. A new time travels as a
  * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
  * plus the edited event's new wall-clock length in that zone (#393: each end
- * is the row's wall-clock start plus shift plus length), each start and end
+ * is the row's wall-clock start plus shift plus length, a gap row's start read
+ * at the rule's own wall clock, #561 moves, #563 resizes), each start and end
  * resolved as generation resolves a slot (ends #435, starts #555), in ONE
  * statement; a resize with no shift leaves each start as stored. `fields` are
  * written as given, to those rows and to the series row, and a time change moves the series' rule
@@ -218,24 +220,18 @@ export async function updateSeriesOccurrencesFor(
           .limit(1)
         if (fixedRows.length > 0) return { error: SERIES_FIXED_ERROR }
       }
+      // Each row is read at the rule's own time where generation put a skipped
+      // one (#561, #563), so it lands and ends where the edited rule generates
+      // it; the edited row is read at its own, so it lands where it was dropped.
+      const from = sql`CASE WHEN ${eq(events.id, eventId)} THEN ${ownWallClock(events.startAt, zone)} ELSE ${ruleWallClock(events.startAt, zone, series.startMinutes)} END`
       if (shift === 0) {
         // A plain resize never rewrites start_at: a start stored at the second
         // of a repeated hour would resolve to the first and move an hour.
-        // The end is the start's wall clock plus the length, on the wall clock.
+        // The end is that wall clock plus the length, on the wall clock.
         // A start stored at the second of a repeated hour can read an end at
         // the first, before it: that row keeps the length as real time.
-        time = {
-          endAt: endAfter(
-            events.startAt,
-            wallClockResolved(ownWallClock(events.startAt, zone), zone, length),
-            length,
-          ),
-        }
+        time = { endAt: endAfter(events.startAt, wallClockResolved(from, zone, length), length) }
       } else {
-        // Each row moves from the rule's own time where generation put a
-        // skipped one (#561), so it lands where the moved rule generates it;
-        // the edited row moves from its own, so it lands where it was dropped.
-        const from = sql`CASE WHEN ${eq(events.id, eventId)} THEN ${ownWallClock(events.startAt, zone)} ELSE ${ruleWallClock(events.startAt, zone, series.startMinutes)} END`
         const newStart = wallClockResolved(from, zone, shift)
         time = {
           startAt: newStart,
