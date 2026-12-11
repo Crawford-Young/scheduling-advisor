@@ -18,7 +18,16 @@ import { sessionUserId } from '@/server/session-user'
 // (src/server/core/series-edit.ts, cybond-specs#37).
 
 type EventRow = (typeof events)['$inferSelect']
-type Result<T> = { data: T } | { error: unknown }
+interface Ok<T> {
+  readonly data: T
+}
+interface Failure {
+  readonly error: unknown
+}
+interface Refused {
+  readonly error: string
+}
+type Result<T> = Ok<T> | Failure
 
 interface StoredRow {
   readonly id: string
@@ -34,7 +43,7 @@ async function ownedRows(
   userId: string,
   ids: readonly string[],
   allowFixed: boolean | undefined,
-): Promise<readonly StoredRow[] | { error: string }> {
+): Promise<readonly StoredRow[] | Refused> {
   const rows = await db
     .select({ id: events.id, fixed: events.fixed })
     .from(events)
@@ -81,7 +90,7 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
 }
 
 /** Deletes the selected events in one statement. */
-export async function deleteEvents(input: unknown): Promise<Result<{ count: number }>> {
+export async function deleteEvents(input: unknown): Promise<Result<{ readonly count: number }>> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
   const parsed = deleteEventsSchema.safeParse(input)

@@ -8,7 +8,13 @@ import { logger } from '@/lib/logger'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
 
-type DeleteExpiredEventsResult = { data: { deleted: number } } | { error: unknown }
+interface ExpiredDeleted {
+  readonly data: { readonly deleted: number }
+}
+interface Failure {
+  readonly error: unknown
+}
+type DeleteExpiredEventsResult = ExpiredDeleted | Failure
 
 /**
  * Deletes the current user's still-pending, UNTRACKED events (`tracked =

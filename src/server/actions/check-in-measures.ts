@@ -33,6 +33,16 @@ interface Logged {
   readonly data: { readonly saved: number }
 }
 type LogResult = Logged | Failure
+interface SignedIn {
+  readonly userId: string
+}
+interface MeasureValue {
+  readonly measureId: string
+  readonly value: number
+}
+interface CanonicalValues {
+  readonly values: readonly MeasureValue[]
+}
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
@@ -40,7 +50,7 @@ const NO_CHECK_IN = { error: 'Save the check-in first' } as const
 const NOT_ASKED = { error: 'This check-in does not ask for that measure' } as const
 const SAVE_FAILED = { error: 'Failed to save measures' } as const
 
-async function signedInUser(): Promise<{ userId: string } | Failure> {
+async function signedInUser(): Promise<SignedIn | Failure> {
   const session = await auth()
   if (!session?.user?.id) return UNAUTHORIZED
   // Fails open: logging your own value costs no AI.
@@ -74,8 +84,8 @@ async function askedMeasures(
 function canonicalValues(
   entries: readonly CheckInMeasureEntryInput[],
   asked: ReadonlyMap<string, MeasureDimension>,
-): { values: { measureId: string; value: number }[] } | Failure {
-  const values: { measureId: string; value: number }[] = []
+): CanonicalValues | Failure {
+  const values: MeasureValue[] = []
   for (const { measureId, value, unit } of entries) {
     const dimension = asked.get(measureId)
     if (dimension === undefined) return NOT_ASKED
