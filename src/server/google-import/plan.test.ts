@@ -606,8 +606,8 @@ describe('planSync: Google changes', () => {
   })
 
   it('finds the occurrence the move put in the repeated hour of a fall-back night (#504)', () => {
-    // A 00:30 EDT rule moved to 01:30. The move's SQL read 01:30 as standard
-    // time (06:30Z); the moved rule would have generated the first (05:30Z).
+    // A 00:30 EDT rule moved to 01:30. Before #555 the move's SQL read 01:30 as
+    // standard time (06:30Z); the moved rule generates the first (05:30Z).
     const id = 'gym0001_20271107T043000Z'
     const cancelledOn = (startAt: Date) =>
       planSync(

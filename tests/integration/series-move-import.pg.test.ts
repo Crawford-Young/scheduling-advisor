@@ -697,7 +697,7 @@ describe('an "All in series" move into a DST change keeps what Google holds (#49
     expect(await startsOnDayOf(id, FALL_SLOT)).toEqual([])
   })
 
-  it('cancels the row the move put in the repeated hour, and the day stays empty (#504)', async () => {
+  it('cancels a row a pre-#555 move left in the repeated hour, and the day stays empty (#504)', async () => {
     const master = `${MASTER}fallc`
     const id = await createDaily('Run at 00:30, cancelled', 30, FALL_UNDER_MARK_CREATED_AT)
     await db.insert(googleEventLinks).values({
@@ -714,8 +714,17 @@ describe('an "All in series" move into a DST change keeps what Google holds (#49
       .where(eq(googleImportCalendars.userId, OWNER))
 
     await moveFirst(id, MS_PER_HOUR)
-    // Postgres read the moved 01:30 as standard time: 01:30 EST.
-    expect(await startsOnDayOf(id, FALL_SLOT)).toEqual(['2027-11-07T06:30:00.000Z'])
+    // The move reads the moved 01:30 as generation does, the first: 01:30 EDT (#555).
+    expect(await startsOnDayOf(id, FALL_SLOT)).toEqual(['2027-11-07T05:30:00.000Z'])
+    // A move before #555 took Postgres's reading, standard time: 01:30 EST. The
+    // row stands there, as such a move left it.
+    const legacy = new Date('2027-11-07T06:30:00Z')
+    const planted = await db
+      .update(events)
+      .set({ startAt: legacy, endAt: new Date(legacy.getTime() + DURATION_MIN * MS_PER_MINUTE) })
+      .where(and(eq(events.seriesId, id), eq(events.startAt, new Date('2027-11-07T05:30:00Z'))))
+      .returning({ id: events.id })
+    expect(planted).toHaveLength(1)
 
     read.listGoogleEvents.mockResolvedValueOnce({
       kind: 'events',

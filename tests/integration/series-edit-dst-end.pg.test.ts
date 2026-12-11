@@ -10,7 +10,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // at different instants. Each case creates a daily series a few days before a
 // DST night, edits its first occurrence "All in series", then compares every
 // row's end with the slot generation builds from the edited rule. Start times
-// are not this file's subject: every start here stands outside the change.
+// are not this file's subject (`series-edit-dst-start.pg.test.ts` is, #555):
+// every start here stands outside the change, or is planted in it.
 // Only `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
@@ -253,23 +254,33 @@ describe('an "All in series" end in a DST change lands where generation puts it 
   })
 
   it('never ends a row at or before its start when its end reads earlier in the repeated hour', async () => {
-    // A move to 01:15 puts the night's row at Postgres's second 01:15 (EST,
-    // 06:15Z); a resize to 30 minutes then reads its end, 01:45, at the first
-    // occurrence, 05:45Z, before that start. It keeps the length as real time.
+    // The night's row stands at the second 01:15 (EST, 06:15Z): moved there on
+    // its own, or by an "All in series" move before #555. A resize to 30
+    // minutes then reads its end, 01:45, at the first occurrence, 05:45Z,
+    // before that start. It keeps the length as real time.
     const fall: DstCase = {
       now: NEW_YORK_FALL,
       zone: NEW_YORK,
-      startMinutes: 15,
-      durationMin: 30,
-      moveMin: 60,
+      startMinutes: 75,
+      durationMin: 60,
+      moveMin: 0,
       lengthMin: 30,
       nightStart: '2026-11-01T06:15:00Z',
       nightEnd: '2026-11-01T06:45:00Z',
     }
-    const id = await createDaily(fall, 'Run at 00:15, moved into the repeated hour')
-    await editFirst(id, fall.moveMin, 2 * fall.lengthMin)
+    const id = await createDaily(fall, 'Run at 01:15, one row at the second 01:15')
+    const second = new Date(fall.nightStart)
+    const planted = await db
+      .update(events)
+      .set({
+        startAt: second,
+        endAt: new Date(second.getTime() + fall.durationMin * MS_PER_MINUTE),
+      })
+      .where(and(eq(events.seriesId, id), eq(events.startAt, new Date('2026-11-01T05:15:00Z'))))
+      .returning({ id: events.id })
+    expect(planted).toHaveLength(1)
 
-    await editFirst(id, 0, fall.lengthMin)
+    await editFirst(id, fall.moveMin, fall.lengthMin)
 
     const night = (await pendingOf(id)).find(
       (row) => row.startAt.toISOString() === new Date(fall.nightStart).toISOString(),

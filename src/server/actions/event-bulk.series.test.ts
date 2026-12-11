@@ -186,11 +186,11 @@ const TARGETS = {
 
 /**
  * `column`'s wall clock in `zone` plus `secs`, resolved to an instant as
- * generation's `wallClockToUtc` resolves it (#435): a repeated time at its
- * first occurrence, a skipped one at the gap's end. Not Postgres's own
- * `AT TIME ZONE`, which reads both an hour later.
+ * generation's `wallClockToUtc` resolves it (ends #435, starts #555): a
+ * repeated time at its first occurrence, a skipped one at the gap's end. Not
+ * Postgres's own `AT TIME ZONE`, which reads both an hour later.
  */
-function generationEnd(column: string, zone: string, secs: number): unknown {
+function generationAt(column: string, zone: string, secs: number): unknown {
   return expect.objectContaining({
     op: 'sql',
     values: [expect.objectContaining({ op: 'sql', values: [column, zone, secs] }), zone],
@@ -200,8 +200,9 @@ function generationEnd(column: string, zone: string, secs: number): unknown {
 /**
  * A row's end (#393): the wall-clock end when it is after `start`, else
  * `start` plus the length as real time. A new start in a skipped hour
- * resolves an hour later, at or past the wall-clock end, and an end read at
- * the first of a repeated hour can stand before a start stored at the second.
+ * resolves to the gap's end, at or past a wall-clock end in the gap, and an
+ * end read at the first of a repeated hour can stand before a start stored at
+ * the second.
  */
 function endAfter(start: unknown, end: unknown, length: number): unknown {
   return expect.objectContaining({ op: 'sql', values: [end, start, end, start, length] })
@@ -209,18 +210,13 @@ function endAfter(start: unknown, end: unknown, length: number): unknown {
 
 /** A moved row's end: its wall clock plus the shift and the new length. */
 function movedEnd(zone: string, shift: number, length: number): unknown {
-  const start = wallClockShifted('events.startAt', zone, shift)
-  return endAfter(start, generationEnd('events.startAt', zone, shift + length), length)
+  const start = generationAt('events.startAt', zone, shift)
+  return endAfter(start, generationAt('events.startAt', zone, shift + length), length)
 }
 
 /** A resized row's end, from its start as stored. */
 function resizedEnd(zone: string, length: number): unknown {
-  return endAfter('events.startAt', generationEnd('events.startAt', zone, length), length)
-}
-
-/** `column` moved by `secs` on the wall clock in `zone`, as every occurrence is. */
-function wallClockShifted(column: string, zone: string, secs: number): unknown {
-  return expect.objectContaining({ op: 'sql', values: [column, zone, secs, zone] })
+  return endAfter('events.startAt', generationAt('events.startAt', zone, length), length)
 }
 
 /** `reminder_sent_at` cleared only where the row's lead time differs from `lead` (#509). */
@@ -339,11 +335,9 @@ describe('updateSeriesOccurrences — time', () => {
     expect(mockUpdate).toHaveBeenNthCalledWith(1, expect.objectContaining({ _: 'events' }))
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-    // Start: one wall-clock hour later in the series' zone, on every row.
-    const start = set.startAt as { text: string; values: unknown[] }
-    expect(start.text).toMatch(/AT TIME ZONE/)
-    expect(start.text).toMatch(/make_interval\(secs => \?/)
-    expect(start.values).toEqual(['events.startAt', 'America/New_York', HOUR_S, 'America/New_York'])
+    // Start: one wall-clock hour later in the series' zone, on every row,
+    // resolved as generation resolves a slot (#555).
+    expect(set.startAt).toEqual(generationAt('events.startAt', 'America/New_York', HOUR_S))
     // End: the row's own wall clock plus the shift and the edited event's new
     // wall-clock length (1.5 h), resolved in the series' zone (#393).
     expect(set.endAt).toEqual(movedEnd('America/New_York', HOUR_S, HOUR_S * 1.5))
@@ -358,17 +352,16 @@ describe('updateSeriesOccurrences — time', () => {
   it('shifts in UTC when the series has no zone', async () => {
     reads(edited(), null)
     await updateSeriesOccurrences(MOVE)
-    const start = mockUpdateSet.mock.calls[0]![0].startAt as { values: unknown[] }
-    expect(start.values).toEqual(['events.startAt', 'UTC', HOUR_S, 'UTC'])
+    const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(set.startAt).toEqual(generationAt('events.startAt', 'UTC', HOUR_S))
   })
 
   it('keeps the reminder armed on a resize that leaves the start alone', async () => {
     reads()
     await updateSeriesOccurrences({ ...MOVE, startAt: STORED_START })
     const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-    // No shift: start_at is never rewritten through AT TIME ZONE (Postgres
-    // reads an ambiguous fall-back hour as standard time and would move the
-    // row an hour); each end is the row's own start's wall clock plus the
+    // No shift: start_at is never rewritten (re-resolving a repeated hour would
+    // pick the first and move the row an hour); each end is the row's own start's wall clock plus the
     // new wall-clock length, resolved in the series' zone (#393).
     expect(set).not.toHaveProperty('startAt')
     expect(set.endAt).toEqual(resizedEnd('America/New_York', HOUR_S * 2.5))
@@ -434,7 +427,7 @@ describe('updateSeriesOccurrences — time', () => {
         ['2026-03-08T05:00:00.000Z', '2026-03-08T05:30:00.000Z'],
         [SPRING_0100, SPRING_0300],
       )
-      expect(set.startAt).toEqual(wallClockShifted('events.startAt', ZONE, HOUR_S))
+      expect(set.startAt).toEqual(generationAt('events.startAt', ZONE, HOUR_S))
       expect(set.endAt).toEqual(movedEnd(ZONE, HOUR_S, HOUR_S * 2))
       expect(rule).toMatchObject({ startMinutes: 120, durationMin: 120 })
     })
@@ -445,7 +438,7 @@ describe('updateSeriesOccurrences — time', () => {
         ['2026-11-01T04:00:00.000Z', '2026-11-01T04:30:00.000Z'],
         [FALL_0100, FALL_0200],
       )
-      expect(set.startAt).toEqual(wallClockShifted('events.startAt', ZONE, HOUR_S))
+      expect(set.startAt).toEqual(generationAt('events.startAt', ZONE, HOUR_S))
       expect(set.endAt).toEqual(movedEnd(ZONE, HOUR_S, HOUR_S))
       expect(rule).toMatchObject({ startMinutes: 120, durationMin: 60 })
     })
@@ -453,8 +446,9 @@ describe('updateSeriesOccurrences — time', () => {
     it('a move into the skipped hour never ends a row at or before its new start', async () => {
       // Stored 01:30–02:00 → moved to 03:30–04:00 EDT reads as +1 h on rows off
       // the change night; on it, 01:30 + 1 h is the skipped 02:30, which
-      // Postgres resolves to 03:30 EDT, past the 03:00 wall-clock end. The end
-      // must fall back to the new start plus the length as real time.
+      // generation resolves to the gap's end, 03:00 EDT, the 03:00 wall-clock
+      // end itself. The end must fall back to the new start plus the length as
+      // real time.
       const { set } = await edit(
         ['2026-03-07T06:30:00.000Z', '2026-03-07T07:00:00.000Z'],
         ['2026-03-07T07:30:00.000Z', '2026-03-07T08:00:00.000Z'],
@@ -528,12 +522,8 @@ describe('updateSeriesOccurrences — the series rule', () => {
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       startMinutes: 300,
       durationMin: 90,
-      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
-      generatedThrough: wallClockShifted(
-        'eventSeries.generatedThrough',
-        'America/New_York',
-        HOUR_S,
-      ),
+      startsAt: generationAt('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: generationAt('eventSeries.generatedThrough', 'America/New_York', HOUR_S),
       importOffsetMin: offsetAdded(60),
       updatedAt: SERIES_STAMP,
     })
@@ -552,16 +542,12 @@ describe('updateSeriesOccurrences — the series rule', () => {
     })
     const occurrence = mockUpdateSet.mock.calls[0]![0].startAt as { text: string }
     const series = mockUpdateSet.mock.calls[1]![0] as Record<string, { text: string }>
-    expect(series.generatedThrough).toEqual({
-      op: 'sql',
-      text: occurrence.text,
-      values: ['eventSeries.generatedThrough', 'UTC', -HOUR_S, 'UTC'],
-    })
-    expect(series.startsAt).toEqual({
-      op: 'sql',
-      text: occurrence.text,
-      values: ['eventSeries.startsAt', 'UTC', -HOUR_S, 'UTC'],
-    })
+    expect(series.generatedThrough?.text).toBe(occurrence.text)
+    expect(series.generatedThrough).toEqual(
+      generationAt('eventSeries.generatedThrough', 'UTC', -HOUR_S),
+    )
+    expect(series.startsAt?.text).toBe(occurrence.text)
+    expect(series.startsAt).toEqual(generationAt('eventSeries.startsAt', 'UTC', -HOUR_S))
     expect(series.importOffsetMin).toEqual(offsetAdded(-60))
   })
 
@@ -590,8 +576,8 @@ describe('updateSeriesOccurrences — the series rule', () => {
       startMinutes: 480,
       durationMin: 60,
       weekdays: [2],
-      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', 28 * HOUR_S),
-      generatedThrough: wallClockShifted(
+      startsAt: generationAt('eventSeries.startsAt', 'America/New_York', 28 * HOUR_S),
+      generatedThrough: generationAt(
         'eventSeries.generatedThrough',
         'America/New_York',
         28 * HOUR_S,
@@ -609,12 +595,8 @@ describe('updateSeriesOccurrences — the series rule', () => {
       title: 'Gym',
       startMinutes: 300,
       durationMin: 90,
-      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
-      generatedThrough: wallClockShifted(
-        'eventSeries.generatedThrough',
-        'America/New_York',
-        HOUR_S,
-      ),
+      startsAt: generationAt('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: generationAt('eventSeries.generatedThrough', 'America/New_York', HOUR_S),
       importOffsetMin: offsetAdded(60),
       updatedAt: SERIES_STAMP,
     })
@@ -696,12 +678,8 @@ describe('updateSeriesOccurrences — monthly and yearly series', () => {
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       startMinutes: 300,
       durationMin: 90,
-      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
-      generatedThrough: wallClockShifted(
-        'eventSeries.generatedThrough',
-        'America/New_York',
-        HOUR_S,
-      ),
+      startsAt: generationAt('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: generationAt('eventSeries.generatedThrough', 'America/New_York', HOUR_S),
       importOffsetMin: offsetAdded(60),
       updatedAt: SERIES_STAMP,
     })

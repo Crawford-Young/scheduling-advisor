@@ -61,9 +61,10 @@ function offsetMs(timeZone: string, instant: number): number {
 }
 
 // A wall clock (as UTC ms) to an instant as Postgres' `timestamp AT TIME ZONE`
-// resolves it: a repeated time on the offset after the change (the second,
-// standard one), a skipped time on the offset before it (an hour later). The
-// offsets a day either side stand for the two sides of a change.
+// resolves it, where "All in series" moved a row before #555: a repeated time on
+// the offset after the change (the second, standard one), a skipped time on the
+// offset before it (an hour later). The offsets a day either side stand for
+// the two sides of a change.
 function postgresInstant(timeZone: string, wall: number): Date {
   const before = offsetMs(timeZone, wall - MS_PER_DAY)
   const after = offsetMs(timeZone, wall + MS_PER_DAY)
@@ -103,13 +104,15 @@ export function movedSeriesSlot(series: MovedSeries, slot: Date): Date {
 /**
  * Every instant the occurrence of Google's `slot` can stand at on a series
  * moved in Cybond since, for a cancellation's or an override's match (#496):
- * where the moved rule generates it (`movedSeriesSlot`), and, when it differs,
- * where the move's SQL put the row that stood at the slot. The SQL reads the
- * row's own wall clock (03:00 for a 02:30 rule on a spring-forward day) and
- * resolves the moved one as Postgres does: a repeated time as standard (the
- * second), a skipped one an hour later (#504, src/server/core/series-edit.ts).
- * It is the offset applied once: a row an earlier move put in a skipped or
- * repeated hour and a later move moved again can sit elsewhere (#435).
+ * where the moved rule generates it (`movedSeriesSlot`), then, each when it
+ * differs from those before, where the move's SQL puts the row that stood at
+ * the slot, and where a move before #555 put it. The SQL reads the row's own
+ * wall clock (03:00 for a 02:30 rule on a spring-forward day) and resolves the
+ * moved one as generation does (#555, src/server/core/series-edit.ts); before
+ * #555 it resolved it as Postgres does: a repeated time as standard (the
+ * second), a skipped one an hour later (#504). It is the offset applied once:
+ * a row an earlier move put in a skipped or repeated hour and a later move
+ * moved again can sit elsewhere (#435).
  */
 export function movedSeriesStarts(series: MovedSeries, slot: Date): Date[] {
   const generated = movedSeriesSlot(series, slot)
@@ -117,6 +120,9 @@ export function movedSeriesStarts(series: MovedSeries, slot: Date): Date[] {
   const timeZone = series.timeZone ?? DEFAULT_SERIES_TIME_ZONE
   const wall =
     wallClockMs(timeZone, slot) + slot.getUTCMilliseconds() + series.importOffsetMin * MS_PER_MINUTE
-  const moved = postgresInstant(timeZone, wall)
-  return moved.getTime() === generated.getTime() ? [generated] : [generated, moved]
+  const starts = [generated]
+  for (const moved of [generationInstant(timeZone, wall), postgresInstant(timeZone, wall)]) {
+    if (!starts.some((start) => start.getTime() === moved.getTime())) starts.push(moved)
+  }
+  return starts
 }

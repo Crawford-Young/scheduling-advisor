@@ -131,8 +131,9 @@ describe('movedSeriesStarts', () => {
     ).toEqual([new Date('2027-01-11T12:00:00Z')])
   })
 
-  it('adds where the move’s SQL puts a row in the repeated hour: the second one (#504)', () => {
-    // Postgres reads 01:30 on the fall-back night as standard time, 01:30 EST.
+  it('keeps the pre-#555 reading of a row moved into the repeated hour: the second one (#504)', () => {
+    // The move now puts 01:30 at the first (05:30Z); rows moved before #555 sit at
+    // Postgres' standard-time reading, 01:30 EST (06:30Z).
     expect(
       movedSeriesStarts(moved(NEW_YORK, HOUR_MIN + 30, HOUR_MIN), new Date('2027-11-07T04:30:00Z')),
     ).toEqual([new Date('2027-11-07T05:30:00Z'), new Date('2027-11-07T06:30:00Z')])
@@ -155,21 +156,40 @@ describe('movedSeriesStarts', () => {
       new Date('2027-03-14T07:30:00Z'),
       new Date('2027-03-14T08:00:00Z'),
     ])
-    // 03:00 − 60 is 02:00, skipped: Postgres reads it on the offset before, 03:00 EDT.
+    // 03:00 − 60 is 02:00, skipped: the gap's end, 03:00 EDT (also Postgres' old reading).
     expect(movedSeriesStarts(moved(NEW_YORK, HOUR_MIN + 30, -HOUR_MIN), exdate)).toEqual([
       new Date('2027-03-14T06:30:00Z'),
       new Date('2027-03-14T07:00:00Z'),
     ])
   })
 
-  it('adds where the SQL puts a row moved into the skipped hour: an hour later', () => {
-    // 01:30 EST moved to 02:30: generation's gap end 03:00 EDT, Postgres' 03:30 EDT.
+  it('keeps the pre-#555 reading of a row moved into the skipped hour: an hour later', () => {
+    // 01:30 EST moved to 02:30: the gap end 03:00 EDT, where generation and the move
+    // now put it; rows moved before #555 sit at Postgres' 03:30 EDT.
     expect(
       movedSeriesStarts(
         moved(NEW_YORK, 2 * HOUR_MIN + 30, HOUR_MIN),
         new Date('2027-03-14T06:30:00Z'),
       ),
     ).toEqual([new Date('2027-03-14T07:00:00Z'), new Date('2027-03-14T07:30:00Z')])
+  })
+
+  it('adds where the SQL puts a row back in the gap, and where it put it before #555', () => {
+    // A 02:00 rule's row stands at 03:00 EDT; moved 55 minutes earlier the rule
+    // generates 01:05 EST, while the row's own 03:00 − 55 is the skipped 02:05:
+    // the move's SQL resolves it as generation does, to the gap's end, 03:00 EDT
+    // (#555); before #555 it took Postgres's reading, 02:05 EST (03:05 EDT).
+    const FIFTY_FIVE_MIN = 55
+    expect(
+      movedSeriesStarts(
+        moved(NEW_YORK, HOUR_MIN + 5, -FIFTY_FIVE_MIN),
+        new Date('2027-03-14T07:00:00Z'),
+      ),
+    ).toEqual([
+      new Date('2027-03-14T06:05:00Z'),
+      new Date('2027-03-14T07:00:00Z'),
+      new Date('2027-03-14T07:05:00Z'),
+    ])
   })
 
   it('keeps the seconds of a slot off the rule in the SQL reading too', () => {
