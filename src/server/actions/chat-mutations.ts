@@ -10,7 +10,13 @@ import { z } from 'zod'
 import { getSharingDefaults, resolveSharing } from '@/server/sharing-defaults'
 
 type EventRow = (typeof events)['$inferSelect']
-type CreateEventsResult = { data: EventRow[] } | { error: unknown }
+interface EventsCreated {
+  readonly data: EventRow[]
+}
+interface Failure {
+  readonly error: unknown
+}
+type CreateEventsResult = EventsCreated | Failure
 
 // Cap a single bulk call — the mass tool is a convenience for "schedule this a
 // few times", not a bulk-import endpoint. Kept module-private ('use server'

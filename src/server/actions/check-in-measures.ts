@@ -26,8 +26,13 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // the user), and the upsert's conflict update binds the user as well. The
 // entry's day is the session's start in the viewer's zone, never the client's.
 
-type Failure = { error: unknown }
-type LogResult = { data: { saved: number } } | Failure
+interface Failure {
+  readonly error: unknown
+}
+interface Logged {
+  readonly data: { readonly saved: number }
+}
+type LogResult = Logged | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const

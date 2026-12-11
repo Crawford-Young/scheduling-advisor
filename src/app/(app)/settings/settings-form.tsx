@@ -99,6 +99,15 @@ export function SettingsForm({
     timeZone: initialTimeZone,
   }))
   const [draft, setDraft] = useState<SettingsDraft>(baseline)
+  // A stored zone the page re-renders with becomes the saved one: on a first
+  // visit the browser capture writes after the page has read it (#369). An
+  // untouched select follows it; a zone picked since stays the draft.
+  const [seenTimeZone, setSeenTimeZone] = useState(initialTimeZone)
+  if (initialTimeZone !== seenTimeZone) {
+    setSeenTimeZone(initialTimeZone)
+    setBaseline({ ...baseline, timeZone: initialTimeZone })
+    if (draft.timeZone === baseline.timeZone) setDraft({ ...draft, timeZone: initialTimeZone })
+  }
   const [errors, setErrors] = useState<SaveErrors>({})
   // Keys the alert lines, so an identical repeated failure is announced again.
   const [attempt, setAttempt] = useState(0)

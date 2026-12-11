@@ -1,6 +1,7 @@
 // The two UTC values of `users.timezone` (#362), and what the browser capture
 // sends. Pure and light: `TimeZoneCapture` ships in every signed-in page's
-// client bundle, so this module never imports zod or the series schemas.
+// client bundle, so this module never imports zod or the series schemas
+// (held by tests/unit/lib/stored-time-zone-boundary.test.ts).
 import { FALLBACK_TIME_ZONE, ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
 
 /** The column default: a person who never set a zone. Only this one is captured over. */

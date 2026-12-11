@@ -1034,6 +1034,41 @@ describe('time zone', () => {
     expect(bar()).toBeNull()
   })
 
+  // When /settings is the first signed-in page, the capture writes after the
+  // page read the stored zone, and its revalidate re-renders the page (#369).
+  it('takes up a zone the page re-renders with, while the select is untouched', () => {
+    const { rerender } = renderForm({ initialTimeZone: '' })
+    rerender(
+      <main>
+        <SettingsForm {...DEFAULTS} initialTimeZone="Europe/Paris" />
+      </main>,
+    )
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('Europe/Paris')
+    expect(bar()).toBeNull()
+  })
+
+  it('keeps a pick made before the re-render, and saves it against the new zone', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockResolvedValueOnce({
+      data: { timeZone: 'Asia/Kolkata' },
+    })
+    const { rerender } = renderForm({ initialTimeZone: '' })
+    await selectOption(user, 'Time zone', 'Asia/Kolkata')
+    rerender(
+      <main>
+        <SettingsForm {...DEFAULTS} initialTimeZone="Europe/Paris" />
+      </main>,
+    )
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('Asia/Kolkata')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('Europe/Paris')
+    await selectOption(user, 'Time zone', 'Asia/Kolkata')
+    await save(user)
+    expect(timeZoneActions.setTimeZone).toHaveBeenCalledExactlyOnceWith({
+      timeZone: 'Asia/Kolkata',
+    })
+  })
+
   it('Discard puts the stored zone back', async () => {
     const user = userEvent.setup()
     renderForm()
