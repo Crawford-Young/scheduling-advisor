@@ -50,7 +50,7 @@ function ownWallClock(column: Column, zone: string): SQL {
 // an hour later the rule generates 03:30 there, not 04:00 (resized to an hour,
 // it ends at 03:30 too).
 function ruleWallClock(column: Column, zone: string, ruleMinutes: number): SQL {
-  const ruleSlot = resolvedWallClock(sql`rule_wall`, zone)
+  const ruleSlot = resolvedWallClock(sql`rule_wall`, zone, true)
   return sql`(SELECT CASE WHEN ${ruleSlot} = ${column} THEN rule_wall ELSE own_wall END
   FROM (
     SELECT own_wall, date_trunc('day', own_wall) + make_interval(mins => ${ruleMinutes}::int) AS rule_wall
@@ -58,10 +58,18 @@ function ruleWallClock(column: Column, zone: string, ruleMinutes: number): SQL {
   ) AS rule_clock)`
 }
 
-// A start or an end: the wall clock `base` in `zone` plus `secs`, resolved
-// the way generation's `wallClockToUtc` resolves a slot.
+// A start: the wall clock `base` in `zone` plus `secs`, resolved the way
+// generation's `wallClockToUtc` resolves a slot.
 function wallClockResolved(base: SQL, zone: string, secs: number): SQL {
-  return resolvedWallClock(sql`${base} + make_interval(secs => ${secs})`, zone)
+  return resolvedWallClock(sql`${base} + make_interval(secs => ${secs})`, zone, true)
+}
+
+// An end: the wall clock `base` in `zone` plus `secs`, resolved the way
+// generation's `slotEnd` resolves one (#579): as a start, but a skipped time
+// always takes the gap's end, even when the gap ends the day, since an end has
+// no day to keep (generation's `endInstant`).
+function wallClockEnd(base: SQL, zone: string, secs: number): SQL {
+  return resolvedWallClock(sql`${base} + make_interval(secs => ${secs})`, zone, false)
 }
 
 // The wall clock `wall` in `zone` as an instant, resolved the way generation's
@@ -70,17 +78,18 @@ function wallClockResolved(base: SQL, zone: string, secs: number): SQL {
 // later). 9:00 → 10:00 stays 10:00 across DST, and NULL stays NULL. `p` is
 // Postgres's reading and `f` the one on the offset in force 24 hours earlier
 // (real hours, so the session TimeZone never matters): a repeated time takes
-// the earlier of the two. A skipped time
-// (`p` reads back as another wall clock) takes the gap's end `t`, the first
-// whole minute that reads past it (offsets change on a whole minute), or,
-// when that is the next day, the time moved back by the gap's length (`m`,
-// read on the offset 24 hours later) if that is still on its own day.
-function resolvedWallClock(wall: SQL, zone: string): SQL {
+// the earlier of the two. A skipped time (`p` reads back as another wall clock)
+// takes the gap's end `t`, the first whole minute that reads past it (offsets
+// change on a whole minute), or, with `keepDay` (a start, not an end, #579),
+// when that is the next day, the time moved back by the gap's length (`m`, read
+// on the offset 24 hours later) if that is still on its own day.
+function resolvedWallClock(wall: SQL, zone: string, keepDay: boolean): SQL {
   return sql`(SELECT CASE
     WHEN p AT TIME ZONE tz = w THEN CASE WHEN f AT TIME ZONE tz = w THEN LEAST(f, p) ELSE p END
     ELSE (
       SELECT CASE
-        WHEN (t AT TIME ZONE tz)::date > w::date AND (m AT TIME ZONE tz)::date = w::date THEN m
+        WHEN keep_day AND (t AT TIME ZONE tz)::date > w::date AND (m AT TIME ZONE tz)::date = w::date
+          THEN m
         ELSE t
       END
       FROM (
@@ -89,10 +98,10 @@ function resolvedWallClock(wall: SQL, zone: string): SQL {
       ) AS gap
     )
   END FROM (
-    SELECT w, tz, w AT TIME ZONE tz AS p,
+    SELECT w, tz, keep_day, w AT TIME ZONE tz AS p,
       ((w - interval '24 hours') AT TIME ZONE tz) + interval '24 hours' AS f,
       ((w + interval '24 hours') AT TIME ZONE tz) - interval '24 hours' AS m
-    FROM (SELECT ${wall} AS w, ${zone}::text AS tz) AS wall_clock
+    FROM (SELECT ${wall} AS w, ${zone}::text AS tz, ${keepDay}::boolean AS keep_day) AS wall_clock
   ) AS readings)`
 }
 
@@ -230,7 +239,7 @@ export async function updateSeriesOccurrencesFor(
         // The end is that wall clock plus the length, on the wall clock.
         // A start stored at the second of a repeated hour can read an end at
         // the first, before it: that row keeps the length as real time.
-        time = { endAt: endAfter(events.startAt, wallClockResolved(from, zone, length), length) }
+        time = { endAt: endAfter(events.startAt, wallClockEnd(from, zone, length), length) }
       } else {
         const newStart = wallClockResolved(from, zone, shift)
         time = {
@@ -238,7 +247,7 @@ export async function updateSeriesOccurrencesFor(
           // A new start in a spring-forward's skipped hour resolves to the
           // gap's end, at or past a wall-clock end in the gap: that row keeps
           // the length as real time, like generation's `slotEnd`.
-          endAt: endAfter(newStart, wallClockResolved(from, zone, shift + length), length),
+          endAt: endAfter(newStart, wallClockEnd(from, zone, shift + length), length),
           // A moved start re-arms the reminder, as moveEvents and updateEvent do.
           reminderSentAt: null,
         }

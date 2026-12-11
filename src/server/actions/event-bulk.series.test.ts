@@ -192,13 +192,14 @@ function ownWall(column: string, zone: string): unknown {
 }
 
 /**
- * The wall clock `wall` in `zone` resolved to an instant as generation's
- * `wallClockToUtc` resolves it (ends #435, starts #555): a repeated time at its
- * first occurrence, a skipped one at the gap's end. Not Postgres's own
- * `AT TIME ZONE`, which reads both an hour later.
+ * The wall clock `wall` in `zone` resolved to an instant as generation resolves
+ * it (ends #435, starts #555): a repeated time at its first occurrence, a
+ * skipped one at the gap's end. Not Postgres's own `AT TIME ZONE`, which reads
+ * both an hour later. `keepDay` is a start's: moved back when the gap ends the
+ * day, where an end keeps the gap's end (#579, generation's `slotEnd`).
  */
-function resolvedAt(wall: unknown, zone: string): unknown {
-  return expect.objectContaining({ op: 'sql', values: [wall, zone] })
+function resolvedAt(wall: unknown, zone: string, keepDay = true): unknown {
+  return expect.objectContaining({ op: 'sql', values: [wall, zone, keepDay] })
 }
 
 /**
@@ -213,9 +214,14 @@ function ruleWall(column: string, zone: string, ruleMinutes: number): unknown {
   })
 }
 
-/** The wall clock `base` plus `secs`, resolved in `zone` as generation resolves it. */
+/** The wall clock `base` plus `secs`, resolved in `zone` as generation resolves a start. */
 function generationAt(base: unknown, zone: string, secs: number): unknown {
   return resolvedAt(expect.objectContaining({ op: 'sql', values: [base, secs] }), zone)
+}
+
+/** The wall clock `base` plus `secs`, resolved in `zone` as generation resolves an end (#579). */
+function generationEndAt(base: unknown, zone: string, secs: number): unknown {
+  return resolvedAt(expect.objectContaining({ op: 'sql', values: [base, secs] }), zone, false)
 }
 
 /** The wall clock a moved row moves from: its own on the edited row, else the rule's (#561). */
@@ -259,7 +265,11 @@ function movedEnd(
   ruleMinutes = STORED_START_MINUTES,
 ): unknown {
   const from = movedFrom(zone, ruleMinutes)
-  return endAfter(generationAt(from, zone, shift), generationAt(from, zone, shift + length), length)
+  return endAfter(
+    generationAt(from, zone, shift),
+    generationEndAt(from, zone, shift + length),
+    length,
+  )
 }
 
 /**
@@ -269,7 +279,7 @@ function movedEnd(
 function resizedEnd(zone: string, length: number, ruleMinutes = STORED_START_MINUTES): unknown {
   return endAfter(
     'events.startAt',
-    generationAt(movedFrom(zone, ruleMinutes), zone, length),
+    generationEndAt(movedFrom(zone, ruleMinutes), zone, length),
     length,
   )
 }

@@ -311,13 +311,26 @@ export function wallClockToUtc(
   return new Date(gapEnd)
 }
 
+// An end has no day to keep (#579): a wall clock that `wallClockToUtc` moved
+// back out of a gap that ends the day (it reads earlier than asked) resolves to
+// the gap's end instead, as an end in a mid-day gap does. Moved back by the
+// gap's length, the instant plus that length is the wall clock read on the old
+// offset, at or past the gap's end.
+function endInstant(timeZone: string, wallMs: number, resolved: Date): Date {
+  const read = zonedWallClock(timeZone, resolved)
+  const readMs = Date.UTC(read.year, read.month, read.day, read.hour, read.minute, read.second)
+  if (readMs >= wallMs) return resolved
+  const at = resolved.getTime()
+  return new Date(offsetChangeInstant(timeZone, at, at + wallMs - readMs))
+}
+
 // A slot's end (#370): its wall-clock start plus `durationMin` minutes, resolved
 // through `wallClockToUtc` like the start, so a slot that itself spans a DST
 // change ends at the right local time (01:00 + 120 min is 03:00 on both change
-// nights). The wall-clock sum may roll into the next local day. When the end
-// resolves to or before the start (a mid-day gap collapsing a short slot, or an
-// end a day-ending gap moves back, Nuuk 22:00 + 60 min), it keeps the real
-// length. A moved-back end still after the start is not caught (#579).
+// nights). The wall-clock sum may roll into the next local day. An end inside
+// any gap resolves to the gap's end (`endInstant`, #579), so a longer slot never
+// ends earlier. When the end resolves to or before the start (a mid-day gap
+// collapsing a short slot, 02:50 + 10 min), it keeps the real length.
 function slotEnd(
   timeZone: string,
   day: { year: number; month: number; day: number },
@@ -327,15 +340,19 @@ function slotEnd(
   start: Date,
 ): Date {
   const wall = new Date(Date.UTC(day.year, day.month, day.day, hour, minute + durationMin))
-  const end = wallClockToUtc(
+  const end = endInstant(
     timeZone,
-    wall.getUTCFullYear(),
-    wall.getUTCMonth(),
-    wall.getUTCDate(),
-    wall.getUTCHours(),
-    wall.getUTCMinutes(),
-    0,
-    0,
+    wall.getTime(),
+    wallClockToUtc(
+      timeZone,
+      wall.getUTCFullYear(),
+      wall.getUTCMonth(),
+      wall.getUTCDate(),
+      wall.getUTCHours(),
+      wall.getUTCMinutes(),
+      0,
+      0,
+    ),
   )
   return end.getTime() > start.getTime()
     ? end

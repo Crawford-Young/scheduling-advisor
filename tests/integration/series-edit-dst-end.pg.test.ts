@@ -3,9 +3,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // An "All in series" edit ends every row where generation would (#435), on a
 // real Postgres. A new end that falls in a fall-back's repeated hour or a
 // spring-forward's skipped hour is resolved by generation's rule
-// (`wallClockToUtc`): a repeated wall clock at its FIRST occurrence, a skipped
-// one at the gap's end (or moved back by the gap's length when the gap ends the
-// day). Postgres's own `AT TIME ZONE` takes the second occurrence and pushes a
+// (`slotEnd`): a repeated wall clock at its FIRST occurrence, a skipped one at
+// the gap's end, even when the gap ends the day (#579: an end has no day to
+// keep, unlike a start, which moves back by the gap's length). Postgres's own `AT TIME ZONE` takes the second occurrence and pushes a
 // skipped time an hour later, so before #435 the two paths placed the same end
 // at different instants. Each case creates a daily series a few days before a
 // DST night, edits its first occurrence "All in series", then compares every
@@ -218,7 +218,8 @@ describe('an "All in series" end in a DST change lands where generation puts it 
       },
     ],
     [
-      // The gap ends the day (Saturday 23:00 → Sunday 00:00): 23:15 moves back to 22:15 -02.
+      // The gap ends the day (Saturday 23:00 → Sunday 00:00): an end at 23:15 resolves to
+      // the gap's end, Sunday 00:00 -01, not moved back to 22:15 -02 as a start is (#579).
       'a resize into a gap that ends the day, Nuuk 2026-03-28',
       {
         now: '2026-03-25T15:00:00Z',
@@ -228,7 +229,35 @@ describe('an "All in series" end in a DST change lands where generation puts it 
         moveMin: 0,
         lengthMin: 75,
         nightStart: '2026-03-29T00:00:00Z',
-        nightEnd: '2026-03-29T00:15:00Z',
+        nightEnd: '2026-03-29T01:00:00Z',
+      },
+    ],
+    [
+      // 22:00 + 90 min is 23:30: the gap's end, 60 real minutes, not the moved-back 22:30 (#579).
+      'a resize to 90 minutes into a gap that ends the day, Nuuk 2026-03-28',
+      {
+        now: '2026-03-25T15:00:00Z',
+        zone: 'America/Nuuk',
+        startMinutes: 22 * 60,
+        durationMin: 30,
+        moveMin: 0,
+        lengthMin: 90,
+        nightStart: '2026-03-29T00:00:00Z',
+        nightEnd: '2026-03-29T01:00:00Z',
+      },
+    ],
+    [
+      // 21:00 moved to 22:00 and stretched to 90 min ends at 23:30: the gap's end (#579).
+      'a move that ends in a gap that ends the day, Nuuk 2026-03-28',
+      {
+        now: '2026-03-25T15:00:00Z',
+        zone: 'America/Nuuk',
+        startMinutes: 21 * 60,
+        durationMin: 60,
+        moveMin: 60,
+        lengthMin: 90,
+        nightStart: '2026-03-29T00:00:00Z',
+        nightEnd: '2026-03-29T01:00:00Z',
       },
     ],
     [

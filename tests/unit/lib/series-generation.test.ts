@@ -15,7 +15,8 @@ import {
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
-const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000
+const MS_PER_DAY = 24 * 60 * 60 * 1000
+const MS_PER_WEEK = 7 * MS_PER_DAY
 const NY = 'America/New_York'
 const SANTIAGO = 'America/Santiago'
 const BERLIN = 'Europe/Berlin'
@@ -896,25 +897,37 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
     )
   })
 
-  // Nuuk's gap (Sat 23:00-24:00) ends the day, so a start or an end inside it
-  // moves back an hour. Moved back to or before its start, the end falls back
-  // to the start plus the real length.
+  // Nuuk's gap (Sat 23:00-24:00) ends the day, so a START inside it moves back
+  // an hour to keep its day. An END has no day to keep (#579): inside any gap it
+  // resolves to the gap's end, Sun 00:00 (UTC-1) = 01:00Z, as New York's 01:30 +
+  // 60 min ends at 03:00 EDT. A moved-back end could stand before a shorter
+  // slot's end (22:00 + 90 min ended at 22:30, 30 real minutes).
   it.each([
     {
-      label: 'Sat 22:00 + 60 min, the end moved back onto the start',
+      label: 'Sat 22:00 + 90 min, 60 real minutes, not the moved-back 22:30',
+      startMinutes: 22 * 60,
+      durationMin: 90,
+      start: '2026-03-29T00:00:00.000Z', // 22:00 (UTC-2)
+    },
+    {
+      label: 'Sat 22:00 + 60 min, the skipped 23:00',
       startMinutes: 22 * 60,
       durationMin: 60,
       start: '2026-03-29T00:00:00.000Z', // 22:00 (UTC-2)
-      end: '2026-03-29T01:00:00.000Z', // Sun 00:00 (UTC-1), not the moved-back 22:00
     },
     {
-      label: 'Sat 22:45 + 30 min, the end moved back before the start',
+      label: 'Sat 22:45 + 30 min, 15 real minutes, not the moved-back 22:15',
       startMinutes: 22 * 60 + 45,
       durationMin: 30,
       start: '2026-03-29T00:45:00.000Z', // 22:45 (UTC-2)
-      end: '2026-03-29T01:15:00.000Z', // Sun 00:15 (UTC-1), not the moved-back 22:15
     },
-  ])('keeps the real length when the end is not after its start: $label', (row) => {
+    {
+      label: 'Sat 23:15 + 30 min, a start moved back to 22:15, 45 real minutes',
+      startMinutes: 23 * 60 + 15,
+      durationMin: 30,
+      start: '2026-03-29T00:15:00.000Z', // 22:15 (UTC-2)
+    },
+  ])('resolves an end inside a day-ending gap to the gap end: $label', (row) => {
     expect(
       endsOn(
         row.startMinutes,
@@ -923,7 +936,7 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
         '2026-03-29T12:00:00.000Z',
         NUUK,
       ),
-    ).toEqual([{ start: iso(row.start), end: iso(row.end) }])
+    ).toEqual([{ start: iso(row.start), end: iso('2026-03-29T01:00:00.000Z') }])
   })
 
   it('moves a start inside a day-ending gap back and ends it at the wall-clock sum (Nuuk)', () => {
@@ -932,6 +945,53 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
     expect(
       endsOn(23 * 60 + 15, 60, '2026-03-28T12:00:00.000Z', '2026-03-29T12:00:00.000Z', NUUK),
     ).toEqual([{ start: iso('2026-03-29T00:15:00.000Z'), end: iso('2026-03-29T01:15:00.000Z') }])
+  })
+
+  // #579: for a fixed start, a longer slot never ends earlier, and every slot
+  // ends after its start. Every quarter-hour start of each change night (both
+  // gaps and both repeated hours, New York and Nuuk) across quarter-hour lengths,
+  // but a start inside New York's mid-day gap: it moves forward to 03:00 EDT, so
+  // the real-length guard gives 02:00 + 60 min 08:00Z and + 75 min the wall-clock
+  // 03:15 EDT, 07:15Z, a limit the guard keeps (see the docs' DST bullet).
+  const QUARTER_HOUR = 15
+  const NY_GAP = { from: 2 * 60, to: 3 * 60 }
+  const MINUTES_PER_DAY = 24 * 60
+  const LONGEST_SWEPT = 180
+  const sweptStarts = Array.from(
+    { length: MINUTES_PER_DAY / QUARTER_HOUR },
+    (_, i) => i * QUARTER_HOUR,
+  )
+  const sweptLengths = Array.from(
+    { length: LONGEST_SWEPT / QUARTER_HOUR },
+    (_, i) => (i + 1) * QUARTER_HOUR,
+  )
+  it.each([
+    { zone: NY, night: 'spring-forward', from: '2026-03-07T12:00:00.000Z', skip: NY_GAP },
+    { zone: NY, night: 'fall-back', from: '2026-10-31T12:00:00.000Z', skip: null },
+    { zone: NUUK, night: 'spring-forward', from: '2026-03-28T12:00:00.000Z', skip: null },
+    { zone: NUUK, night: 'fall-back', from: '2026-10-24T12:00:00.000Z', skip: null },
+  ])('never ends a longer slot earlier than a shorter one ($zone $night)', (night) => {
+    const { zone, from, skip } = night
+    // A real day from noon UTC holds each zone's whole change night.
+    const to = new Date(new Date(from).getTime() + MS_PER_DAY).toISOString()
+    const starts = sweptStarts.filter((s) => skip === null || s < skip.from || s >= skip.to)
+    const violations: string[] = []
+    for (const startMinutes of starts) {
+      const runs = sweptLengths.map((durationMin) =>
+        endsOn(startMinutes, durationMin, from, to, zone),
+      )
+      runs[0]!.forEach(({ start }, slot) => {
+        let previous = start
+        for (const [i, run] of runs.entries()) {
+          const { end } = run[slot]!
+          if (end <= start || end < previous) {
+            violations.push(`${start} + ${sweptLengths[i]} min ends ${end}, after ${previous}`)
+          }
+          previous = end
+        }
+      })
+    }
+    expect(violations).toEqual([])
   })
 })
 
