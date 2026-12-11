@@ -30,12 +30,31 @@ import type { GenerationOptions, GenerationPlan } from '@/server/generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
-type SeriesInsert = (typeof eventSeries)['$inferInsert']
 /**
  * A series as the plan holds it, insert stamps left out: a new one takes the
  * columns' UTC default (#545), never the run's clock.
  */
 type PlannedSeries = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
+
+/** The columns a Google master sets on a series, complete, so a missing or extra one fails tsc. */
+type SeriesFields = Pick<
+  PlannedSeries,
+  | 'title'
+  | 'description'
+  | 'location'
+  | 'freq'
+  | 'weekdays'
+  | 'dayOfMonth'
+  | 'nthOrdinal'
+  | 'nthWeekday'
+  | 'month'
+  | 'startMinutes'
+  | 'durationMin'
+  | 'timeZone'
+  | 'until'
+  | 'startsAt'
+  | 'importOffsetMin'
+>
 type EventInsert = (typeof events)['$inferInsert']
 
 const MS_PER_MINUTE = 60_000
@@ -153,7 +172,7 @@ export interface SeriesGeneration {
 
 export interface SyncPlan {
   readonly seriesInserts: PlannedSeries[]
-  readonly seriesUpdates: { readonly id: string; readonly fields: Partial<SeriesInsert> }[]
+  readonly seriesUpdates: { readonly id: string; readonly fields: Partial<PlannedSeries> }[]
   /** Series whose upcoming, pending, unfixed, unlinked occurrences are deleted. */
   readonly seriesClears: string[]
   readonly eventDeletes: string[]
@@ -205,8 +224,8 @@ export function withGenerations(
   }
   return {
     ...plan,
-    seriesInserts: plan.seriesInserts.map((row) => ({ ...row, ...mark(row.id) })),
-    seriesUpdates: plan.seriesUpdates.map((u) => ({
+    seriesInserts: plan.seriesInserts.map((row): PlannedSeries => ({ ...row, ...mark(row.id) })),
+    seriesUpdates: plan.seriesUpdates.map((u): SyncPlan['seriesUpdates'][number] => ({
       ...u,
       fields: { ...u.fields, ...mark(u.id) },
     })),
@@ -596,7 +615,7 @@ export function planSync(state: SyncState): SyncPlan {
     return slots
   }
 
-  const seriesFields = (item: Item, mapped: MappedGoogleSeries): Partial<SeriesInsert> => {
+  const seriesFields = (item: Item, mapped: MappedGoogleSeries): SeriesFields => {
     const rule = mapped.rule
     return {
       title: clip(item.summary?.trim(), MAX_TITLE_LENGTH) ?? UNTITLED,
@@ -642,7 +661,7 @@ export function planSync(state: SyncState): SyncPlan {
 
   const createSeries = (item: Item, mapped: MappedGoogleSeries): void => {
     const id = state.newId()
-    const row = {
+    const row: PlannedSeries = {
       id,
       userId: state.userId,
       color: null,
@@ -656,7 +675,7 @@ export function planSync(state: SyncState): SyncPlan {
       remindMinutesBefore: null,
       generatedThrough: null,
       ...seriesFields(item, mapped),
-    } as PlannedSeries
+    }
     generate(row, item.id, mapped, false)
     plan.seriesInserts.push(row)
     counts.created++
@@ -674,7 +693,7 @@ export function planSync(state: SyncState): SyncPlan {
       write(linkWrite(link, { state: current ? 'detached' : 'suppressed' }, item.etag))
       return
     }
-    const updated = { ...current, ...seriesFields(item, mapped) } as PlannedSeries
+    const updated: PlannedSeries = { ...current, ...seriesFields(item, mapped) }
     clearSeries(current.id)
     generate(updated, item.id, mapped, true)
     plan.seriesUpdates.push({
