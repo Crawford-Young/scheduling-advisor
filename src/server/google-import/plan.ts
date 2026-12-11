@@ -224,8 +224,8 @@ export function withGenerations(
   }
   return {
     ...plan,
-    seriesInserts: plan.seriesInserts.map((row) => ({ ...row, ...mark(row.id) })),
-    seriesUpdates: plan.seriesUpdates.map((u) => ({
+    seriesInserts: plan.seriesInserts.map((row): PlannedSeries => ({ ...row, ...mark(row.id) })),
+    seriesUpdates: plan.seriesUpdates.map((u): SyncPlan['seriesUpdates'][number] => ({
       ...u,
       fields: { ...u.fields, ...mark(u.id) },
     })),
