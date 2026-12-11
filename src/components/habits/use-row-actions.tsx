@@ -335,6 +335,8 @@ const END_OF_DAY_HOUR = 23
 const END_OF_DAY_MINUTE = 59
 const END_OF_DAY_SECOND = 59
 const END_OF_DAY_MS = 999
+/** An all-day series' stored length: local 00:00 to 23:59. */
+const ALL_DAY_DURATION_MIN = END_OF_DAY_HOUR * MINUTES_PER_HOUR + END_OF_DAY_MINUTE
 
 /** Serialized series row consumed by the edit/delete controls. */
 export interface SeriesActionsRow {
@@ -583,10 +585,16 @@ export function useSeriesActions({
     // spring-forward gap does not read back from its instant (02:30–03:00 reads
     // 03:30–03:00), so the dialog's typed slot wins (#609; the create path's
     // `toSeriesSubmitInput` stores it too, #616).
-    const shownStartMinutes = values.wallClockSlot?.startMinutes ?? localMinutesOfDay(start)
-    const wallMinutes =
-      values.wallClockSlot?.durationMin ??
-      localWallClockMinutes(start.toISOString(), end.toISOString())
+    // An all-day value is the whole local day, 00:00–23:59, whatever the day's
+    // instants read: local midnight does not exist on a spring-forward-at-midnight
+    // day, and its start instant reads 01:00 (#619).
+    const shownStartMinutes = values.allDay
+      ? 0
+      : (values.wallClockSlot?.startMinutes ?? localMinutesOfDay(start))
+    const wallMinutes = values.allDay
+      ? ALL_DAY_DURATION_MIN
+      : (values.wallClockSlot?.durationMin ??
+        localWallClockMinutes(start.toISOString(), end.toISOString()))
     // A save that left the time as seeded stores the rule's own start and
     // length: on a DST change day the seed is shown up to an hour off wherever it
     // meets the skipped hour, and reading it back would rewrite the rule.
