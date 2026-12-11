@@ -44,6 +44,43 @@ function wallClockShifted(column: Column, zone: string, shift: number): SQL {
   return sql`((${column} AT TIME ZONE ${zone}) + make_interval(secs => ${shift})) AT TIME ZONE ${zone}`
 }
 
+// An END: `column`'s wall clock in `zone` plus `secs`, resolved the way
+// generation's `wallClockToUtc` resolves a slot (#435), not as Postgres's
+// `AT TIME ZONE` does (the second of a repeated hour, a skipped time an hour
+// later). `p` is Postgres's reading and `f` the one on the offset in force 24
+// hours earlier (real hours, so the session TimeZone never matters): a repeated time takes the earlier of the two. A skipped time
+// (`p` reads back as another wall clock) takes the gap's end `t`, the first
+// whole minute that reads past it (offsets change on a whole minute), or,
+// when that is the next day, the time moved back by the gap's length (`m`,
+// read on the offset 24 hours later) if that is still on its own day.
+function wallClockEnd(column: Column, zone: string, secs: number): SQL {
+  const wall = sql`(${column} AT TIME ZONE ${zone}) + make_interval(secs => ${secs})`
+  return sql`(SELECT CASE
+    WHEN p AT TIME ZONE tz = w THEN CASE WHEN f AT TIME ZONE tz = w THEN LEAST(f, p) ELSE p END
+    ELSE (
+      SELECT CASE
+        WHEN (t AT TIME ZONE tz)::date > w::date AND (m AT TIME ZONE tz)::date = w::date THEN m
+        ELSE t
+      END
+      FROM (
+        SELECT min(g) AS t FROM generate_series(date_trunc('minute', m), p, interval '1 minute') AS g
+        WHERE g AT TIME ZONE tz > w
+      ) AS gap
+    )
+  END FROM (
+    SELECT w, tz, w AT TIME ZONE tz AS p,
+      ((w - interval '24 hours') AT TIME ZONE tz) + interval '24 hours' AS f,
+      ((w + interval '24 hours') AT TIME ZONE tz) - interval '24 hours' AS m
+    FROM (SELECT ${wall} AS w, ${zone}::text AS tz) AS wall_clock
+  ) AS readings)`
+}
+
+// The end after `start`, as generation's `slotEnd`: the wall-clock `end` when
+// it is later, else `start` plus `length` seconds of real time.
+function endAfter(start: Column | SQL, end: SQL, length: number): SQL {
+  return sql`CASE WHEN ${end} > ${start} THEN ${end} ELSE ${start} + make_interval(secs => ${length}) END`
+}
+
 function revalidateCalendar(): void {
   revalidatePath('/calendar')
   revalidatePath('/events')
@@ -56,8 +93,9 @@ function revalidateCalendar(): void {
  * occurrences and other series are never touched. A new time travels as a
  * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
  * plus the edited event's new wall-clock length in that zone (#393: each end
- * is the row's wall-clock start plus shift plus length), in ONE statement; a
- * resize with no shift leaves each start as stored. `fields` are written as given, to
+ * is the row's wall-clock start plus shift plus length, resolved as generation
+ * resolves a slot's end, #435), in ONE statement; a resize with no shift
+ * leaves each start as stored. `fields` are written as given, to
  * those rows and to the series row, and a time change moves the series' rule
  * the same way (`shiftSeriesRule`), so occurrences generated later match, and
  * its `startsAt` and `generatedThrough` by the same wall-clock shift, so no
@@ -164,16 +202,19 @@ export async function updateSeriesOccurrencesFor(
         // A plain resize never rewrites start_at through AT TIME ZONE: Postgres
         // reads an ambiguous fall-back hour as standard time and would move it.
         // The end is the start's wall clock plus the length, on the wall clock.
-        time = { endAt: wallClockShifted(events.startAt, zone, length) }
+        // A start stored at the second of a repeated hour can read an end at
+        // the first, before it: that row keeps the length as real time.
+        time = {
+          endAt: endAfter(events.startAt, wallClockEnd(events.startAt, zone, length), length),
+        }
       } else {
         const newStart = wallClockShifted(events.startAt, zone, shift)
-        const wallEnd = wallClockShifted(events.startAt, zone, shift + length)
         time = {
           startAt: newStart,
           // A new start in a spring-forward's skipped hour resolves an hour
           // later, at or past the wall-clock end: that row keeps the length as
           // real time, like generation's `slotEnd`.
-          endAt: sql`CASE WHEN ${wallEnd} > ${newStart} THEN ${wallEnd} ELSE ${newStart} + make_interval(secs => ${length}) END`,
+          endAt: endAfter(newStart, wallClockEnd(events.startAt, zone, shift + length), length),
           // A moved start re-arms the reminder, as moveEvents and updateEvent do.
           reminderSentAt: null,
         }
