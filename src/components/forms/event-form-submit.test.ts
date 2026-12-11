@@ -10,8 +10,10 @@ import {
   toEventCreateInput,
   toRepeatOnCreateInputs,
   toSeriesSubmitInput,
+  type SeriesSubmitInput,
 } from './event-form-submit'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { generateSeriesSeeds } from '@/lib/series-generation'
 
 const ORIGINAL_TZ = process.env['TZ']
 const SUITE_TZ = 'America/New_York'
@@ -332,6 +334,109 @@ describe('toSeriesSubmitInput', () => {
       recurrence: { freq: 'daily' },
     })
     expect(input.durationMin).toBe(90)
+  })
+})
+
+// #616: a time typed in a spring-forward gap builds an instant past the gap
+// (`buildIso`, the local Date constructor), so the dialog sends the typed slot
+// too. The rule stores it as typed, and the anchor is where generation puts
+// that slot on its own day, so the first day's occurrence is generated.
+describe('toSeriesSubmitInput with a time typed in a spring-forward gap (#616)', () => {
+  // createSeriesFor seeds generation's high-water mark one minute before the
+  // anchor (`anchorMark`, src/server/core/series.ts); generation then keeps
+  // only the slots strictly after it.
+  const ANCHOR_MARK_MS = 60_000
+  const DAYS_GENERATED = 2
+  const MS_PER_DAY = 86_400_000
+
+  // Each [startAt, endAt] generation makes for the input's first days, from
+  // `dayStart` (the typed day's local midnight), as a create's generation would.
+  function firstOccurrences(input: SeriesSubmitInput, dayStart: string): string[][] {
+    const from = new Date(dayStart)
+    const seeds = generateSeriesSeeds({
+      series: {
+        title: input.title,
+        description: null,
+        location: null,
+        color: null,
+        visibility: 'busy',
+        locationVisible: false,
+        descriptionVisible: false,
+        tracked: false,
+        weeklyTarget: null,
+        fixed: false,
+        remindMinutesBefore: null,
+        details: [],
+        freq: input.freq,
+        weekdays: input.weekdays ?? null,
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+        startMinutes: input.startMinutes,
+        durationMin: input.durationMin,
+        timeZone: input.timeZone,
+        until: input.until,
+        generatedThrough: new Date(new Date(input.anchorStartAt).getTime() - ANCHOR_MARK_MS),
+      },
+      window: { from, to: new Date(from.getTime() + DAYS_GENERATED * MS_PER_DAY) },
+    })
+    return seeds.map((seed) => [seed.startAt.toISOString(), seed.endAt.toISOString()])
+  }
+
+  it('stores 02:30–03:00 on the New York change day as typed and generates that day', () => {
+    // 02:30 is skipped: the dialog builds 03:30 EDT (07:30Z); 03:00 EDT is 07:00Z.
+    const input = toSeriesSubmitInput({
+      title: 'Run',
+      startAt: new Date(2026, 2, 8, 2, 30).toISOString(),
+      endAt: new Date(2026, 2, 8, 3, 0).toISOString(),
+      wallClockSlot: { startMinutes: 150, durationMin: 30 },
+      recurrence: { freq: 'daily' },
+    })
+    expect(input).toMatchObject({ startMinutes: 150, durationMin: 30 })
+    // Generation puts 02:30 at the gap's end, 03:00 EDT.
+    expect(input.anchorStartAt).toBe('2026-03-08T07:00:00.000Z')
+    expect(firstOccurrences(input, '2026-03-08T05:00:00.000Z')).toEqual([
+      ['2026-03-08T07:00:00.000Z', '2026-03-08T07:30:00.000Z'],
+      ['2026-03-09T06:30:00.000Z', '2026-03-09T07:00:00.000Z'],
+    ])
+  })
+
+  it('stores 23:15–23:45 on the Nuuk change day as typed and generates that day', () => {
+    process.env['TZ'] = NUUK
+    // Nuuk's gap runs 23:00–24:00 on Saturday 2026-03-28: the dialog builds
+    // 23:15 as Sunday 00:15 (01:15Z), and generation moves it back by the
+    // gap's length to keep its day, Saturday 22:15 (00:15Z).
+    const input = toSeriesSubmitInput({
+      title: 'Run',
+      startAt: new Date(2026, 2, 28, 23, 15).toISOString(),
+      endAt: new Date(2026, 2, 28, 23, 45).toISOString(),
+      wallClockSlot: { startMinutes: 1395, durationMin: 30 },
+      recurrence: { freq: 'daily' },
+    })
+    expect(input).toMatchObject({ startMinutes: 1395, durationMin: 30 })
+    expect(input.anchorStartAt).toBe('2026-03-29T00:15:00.000Z')
+    // The first slot's end is in the gap too, so it ends where the gap does.
+    expect(firstOccurrences(input, '2026-03-28T02:00:00.000Z')).toEqual([
+      ['2026-03-29T00:15:00.000Z', '2026-03-29T01:00:00.000Z'],
+      ['2026-03-30T00:15:00.000Z', '2026-03-30T00:45:00.000Z'],
+    ])
+  })
+
+  it('keeps the anchor at the typed start when only the end is in the gap', () => {
+    // 01:30 EST (06:30Z) exists; the typed 02:00 end builds 03:00 EDT.
+    const input = toSeriesSubmitInput({
+      title: 'Run',
+      startAt: new Date(2026, 2, 8, 1, 30).toISOString(),
+      endAt: new Date(2026, 2, 8, 2, 0).toISOString(),
+      wallClockSlot: { startMinutes: 90, durationMin: 30 },
+      recurrence: { freq: 'daily' },
+    })
+    expect(input).toMatchObject({
+      startMinutes: 90,
+      durationMin: 30,
+      anchorStartAt: '2026-03-08T06:30:00.000Z',
+    })
   })
 })
 

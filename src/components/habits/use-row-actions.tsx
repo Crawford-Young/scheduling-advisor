@@ -584,7 +584,7 @@ export function useSeriesActions({
     // The time as typed, on the local clock (#393): a time typed in a
     // spring-forward gap does not read back from its instant (02:30–03:00 reads
     // 03:30–03:00), so the dialog's typed slot wins (#609; the create path's
-    // `toSeriesSubmitInput` still reads the instants, #616).
+    // `toSeriesSubmitInput` stores it too, #616).
     // An all-day value is the whole local day, 00:00–23:59, whatever the day's
     // instants read: local midnight does not exist on a spring-forward-at-midnight
     // day, and its start instant reads 01:00 (#619).
