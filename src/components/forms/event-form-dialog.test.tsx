@@ -2964,6 +2964,129 @@ describe('fixed switch', () => {
     expect(saveButton).toBeDisabled()
     expect(saveButton).toHaveAccessibleDescription('Fix the end time to save.')
   })
+
+  describe('the inline time error with Fixed on (#625)', () => {
+    const ORIGINAL_TZ = process.env['TZ']
+    const ORDER_ERROR = 'End time must be after the start time.'
+    const GAP_ERROR = "This time doesn't exist on this day."
+    // 01:30 EST to 03:00 EDT on the New York spring-forward day.
+    const GAP_DAY = { startAt: '2026-03-08T06:30:00.000Z', endAt: '2026-03-08T07:00:00.000Z' }
+
+    afterEach(() => {
+      if (ORIGINAL_TZ === undefined) {
+        delete process.env['TZ']
+      } else {
+        process.env['TZ'] = ORIGINAL_TZ
+      }
+    })
+
+    function expectDescribedBy(error: HTMLElement): void {
+      expect(error).toHaveClass('text-destructive-text')
+      for (const name of ['Start time hour', 'End time hour', 'End time minute']) {
+        const field = screen.getByRole('spinbutton', { name })
+        expect(field).toBeDisabled()
+        expect(field).toHaveAttribute('aria-describedby', error.id)
+        expect(field).not.toHaveAttribute('aria-invalid')
+      }
+      expect(error.parentElement).toContainElement(
+        screen.getByRole('spinbutton', { name: 'End time hour' }),
+      )
+    }
+
+    it('shows end at or before start for a non-fixed row switched to Fixed', async () => {
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...editProps({ initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT } })}
+        />,
+      )
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      expectDescribedBy(screen.getByText(ORDER_ERROR))
+    })
+
+    it('shows end at or before start for a new event with Fixed on', async () => {
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...makeProps({
+            mode: 'create',
+            initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT },
+          })}
+        />,
+      )
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      expectDescribedBy(screen.getByText(ORDER_ERROR))
+    })
+
+    it('shows a typed spring-forward gap time once Fixed is switched on (#615)', async () => {
+      process.env['TZ'] = 'America/New_York'
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...makeProps({
+            mode: 'create',
+            use24h: true,
+            initialValues: { title: 'Gap', ...GAP_DAY },
+          })}
+        />,
+      )
+      const start = screen.getByRole('spinbutton', { name: 'Start time hour' })
+      await user.clear(start)
+      await user.type(start, '02{Enter}')
+      const end = screen.getByRole('spinbutton', { name: 'End time hour' })
+      await user.clear(end)
+      await user.type(end, '03{Enter}')
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      expectDescribedBy(screen.getByText(GAP_ERROR))
+      expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
+    })
+
+    it('shows a Repeat on gap day inline, and every id the group names resolves (#624)', async () => {
+      process.env['TZ'] = 'America/New_York'
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...makeProps({
+            mode: 'create',
+            use24h: true,
+            showRepeatOn: true,
+            initialValues: {
+              title: 'Gap',
+              startAt: '2026-03-09T06:30:00.000Z',
+              endAt: '2026-03-09T07:00:00.000Z',
+            },
+          })}
+        />,
+      )
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      await user.click(screen.getByRole('button', { name: 'Sunday' }))
+      const error = screen.getByText("This time doesn't exist on Sunday.")
+      expectDescribedBy(error)
+      const ids = screen
+        .getByRole('group', { name: 'Repeat on' })
+        .getAttribute('aria-describedby')!
+        .split(' ')
+      expect(ids).toContain(error.id)
+      for (const id of ids) expect(document.getElementById(id)).not.toBeNull()
+      expect(document.querySelectorAll(`[id="${error.id}"]`)).toHaveLength(1)
+    })
+  })
+
+  it('shows no inline time error for a stored-fixed row that stays fixed (#625)', () => {
+    render(
+      <EventFormDialog
+        {...editProps({
+          initialValues: {
+            title: 'Night shift',
+            startAt: '2025-06-18T22:00:00.000Z',
+            endAt: '2025-06-19T02:00:00.000Z',
+            fixed: true,
+          },
+        })}
+      />,
+    )
+    expect(screen.queryByText('End time must be after the start time.')).toBeNull()
+  })
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
