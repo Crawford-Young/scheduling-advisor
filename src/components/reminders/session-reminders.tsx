@@ -65,6 +65,11 @@ function whenLabel(startAt: string, started: boolean): string {
   return started || msUntil(startAt) <= 0 ? `Started at ${time}` : `Starts at ${time}`
 }
 
+/** A click Next leaves to the browser (new tab, window or download): modified, or not the primary button. */
+function opensNewTab(event: React.MouseEvent): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0
+}
+
 /** Focus `main` (made focusable without joining the tab order) so focus never drops to body. */
 function focusMain(): void {
   const main = document.querySelector('main')
@@ -87,6 +92,7 @@ function focusMain(): void {
  * arrives (a session page already showing is treated as a dismiss). A refetch that removes or
  * replaces the card while focus is in it hands focus to `main`, as does a
  * route change to a `data-no-fab` page, which hides the card under it.
+ * A modified (incl. Alt) or middle click is left to the browser and leaves the card and focus alone.
  * "Starts at" turns to "Started at" on a timer set for the start. A failed
  * fetch shows nothing.
  */
@@ -237,7 +243,11 @@ export function SessionReminders(): React.JSX.Element {
               <Link
                 href={sessionHref(current)}
                 aria-label={`Open session: ${current.title}`}
-                onClick={() => open(current)}
+                onClick={(event) => {
+                  // A new-tab click leaves this tab, its card and its focus as they are.
+                  if (opensNewTab(event)) return
+                  open(current)
+                }}
               >
                 Open session
               </Link>

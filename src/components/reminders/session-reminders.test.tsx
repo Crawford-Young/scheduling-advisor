@@ -435,6 +435,34 @@ describe('SessionReminders', () => {
     expect(window.localStorage.getItem(REMINDER_DISMISSALS_KEY)).toContain('event-1@')
   })
 
+  it.each([
+    ['Ctrl', { ctrlKey: true }],
+    ['Cmd', { metaKey: true }],
+    ['Shift', { shiftKey: true }],
+    ['Alt', { altKey: true }],
+    ['middle (click event)', { button: 1 }],
+  ])('keeps the card and focus on a %s-click that opens a new tab', async (_name, init) => {
+    render(<SessionReminders />)
+    const link = await screen.findByRole('link', { name: 'Open session: Strength' })
+    link.addEventListener('click', (e) => e.preventDefault())
+    link.focus()
+    fireEvent.click(link, init)
+    expect(screen.getByText('Strength')).toBeInTheDocument()
+    expect(link).toHaveFocus()
+    expect(window.localStorage.getItem(REMINDER_DISMISSALS_KEY)).toBeNull()
+  })
+
+  // A guard on React and browser behaviour: onClick never fires on auxclick.
+  it('keeps the card and focus on a middle-click (auxclick)', async () => {
+    render(<SessionReminders />)
+    const link = await screen.findByRole('link', { name: 'Open session: Strength' })
+    link.focus()
+    fireEvent(link, new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+    expect(screen.getByText('Strength')).toBeInTheDocument()
+    expect(link).toHaveFocus()
+    expect(window.localStorage.getItem(REMINDER_DISMISSALS_KEY)).toBeNull()
+  })
+
   it('shows a dismissed reminder again once its event moves', async () => {
     const { rerender } = render(<SessionReminders />)
     await userEvent.click(await screen.findByRole('button', { name: 'Dismiss reminder: Strength' }))
