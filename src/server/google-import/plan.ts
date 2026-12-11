@@ -25,7 +25,7 @@ import {
   wallClockToUtc,
   type GenerationWindow,
 } from '@/lib/series-generation'
-import { movedSeriesStarts } from '@/lib/wall-clock-shift'
+import { movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GenerationOptions, GenerationPlan } from '@/server/generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
@@ -687,6 +687,9 @@ export function planSync(state: SyncState): SyncPlan {
     )
   }
 
+  /** The series this run rewrites from Google: `state.series` still holds their old rule. */
+  const rewrittenSeries = new Set<string>()
+
   const updateSeries = (link: LinkRow, item: Item, mapped: MappedGoogleSeries): void => {
     const current = state.series.get(link.seriesId!)
     if (!current || current.fixed) {
@@ -694,6 +697,7 @@ export function planSync(state: SyncState): SyncPlan {
       return
     }
     const updated: PlannedSeries = { ...current, ...seriesFields(item, mapped) }
+    rewrittenSeries.add(current.id)
     clearSeries(current.id)
     generate(updated, item.id, mapped, true)
     plan.seriesUpdates.push({
@@ -835,11 +839,16 @@ export function planSync(state: SyncState): SyncPlan {
     }
     // The occurrence stands where the series' rows stand: moved by any "All in
     // series" move since Google last wrote it (#496), where the moved rule
-    // generates it or, on a DST night, where the move's SQL put it (#504).
+    // generates it or, on a DST night, where the move's SQL put it (#504), and
+    // last where the series' rule as it stands now generates on that day, for
+    // a rule edit made in Cybond (#570). Not when this run rewrites the series
+    // from Google: its stored rule is the old one, and a row there (a fixed one
+    // the clear keeps) is not the occurrence, however Google batched the two.
     // The link keeps Google's own instant. Another link's row is never the
     // occurrence (#513).
     const series = state.series.get(seriesId)
-    const at = !original ? [] : series ? movedSeriesStarts(series, original) : [original]
+    const starts = rewrittenSeries.has(seriesId) ? movedSeriesStarts : seriesOccurrenceStarts
+    const at = !original ? [] : series ? starts(series, original) : [original]
     const atSlot = seriesRowAt(seriesId, at, item.id)
     const slotFree = !atSlot || removeEvent(atSlot.id)
     const base = { recurringEventId: masterId, originalStartAt: original }
