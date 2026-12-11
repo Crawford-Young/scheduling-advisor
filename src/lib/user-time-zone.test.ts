@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CHOSEN_UTC_TIME_ZONE, DEFAULT_USER_TIME_ZONE } from './stored-time-zone'
+import { resolveViewerTimeZone } from './viewer-time-zone'
 import {
   settingsTimeZone,
   storedZoneFor,
@@ -52,10 +53,28 @@ describe('settingsTimeZone', () => {
     expect(settingsTimeZone(CHOSEN_UTC_TIME_ZONE)).toBe('UTC')
   })
 
-  it.each([DEFAULT_USER_TIME_ZONE, 'Mars/Phobos', '+02:00', undefined])(
+  it.each([DEFAULT_USER_TIME_ZONE, 'Mars/Phobos', 'UTC+2', '', undefined])(
     'reads %j as unset, so picking UTC still saves a choice',
     (value) => {
       expect(settingsTimeZone(value)).toBe(UNSET_TIME_ZONE)
+    },
+  )
+
+  // Only a hand-written row can hold a raw offset: the actions refuse one. The
+  // MCP uses it as Intl spells it, so Settings shows that offset, not unset (#369).
+  it.each([
+    ['+02:00', '+02:00'],
+    ['-0500', '-05:00'],
+    ['-05', '-05:00'],
+  ])('shows a stored raw offset %j as the MCP uses it, %j', (stored, shown) => {
+    expect(settingsTimeZone(stored)).toBe(shown)
+  })
+
+  // The stored values tests/integration/mcp-writes.pg.test.ts pins for the MCP.
+  it.each(['+02:00', '-0500', '-05', 'Etc/GMT-2', 'UTC+2', 'Not/AZone', '', 'Etc/UTC', 'UTC'])(
+    'agrees with the zone the MCP uses for a stored %j (unset shows as UTC)',
+    (stored) => {
+      expect(settingsTimeZone(stored) || DEFAULT_USER_TIME_ZONE).toBe(resolveViewerTimeZone(stored))
     },
   )
 })

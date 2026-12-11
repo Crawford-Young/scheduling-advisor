@@ -106,6 +106,13 @@ describe('captureTimeZone', () => {
     expect(params).toEqual([USER, 'UTC'])
   })
 
+  // When /settings is the first signed-in page, the capture writes after that
+  // page has read the stored zone; revalidating re-renders it with the capture.
+  it('re-renders /settings once it has written, so Settings shows the captured zone', async () => {
+    await captureTimeZone({ timeZone: 'America/New_York' })
+    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/settings')
+  })
+
   it('leaves a zone the person already has: the guarded update matches no row', async () => {
     mockReturning.mockResolvedValueOnce([])
     expect(await captureTimeZone({ timeZone: 'America/New_York' })).toEqual({
@@ -117,6 +124,7 @@ describe('captureTimeZone', () => {
   it('never writes the default itself', async () => {
     expect(await captureTimeZone({ timeZone: 'Etc/UTC' })).toEqual({ data: { written: false } })
     expect(mockUpdate).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 

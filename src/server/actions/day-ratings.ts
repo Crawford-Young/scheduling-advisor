@@ -31,10 +31,21 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // readDayNote is the one read here: it returns the caller's own note for one
 // date and nothing else, and no log line carries the date or the note.
 
-type Failure = { error: unknown }
-type ClearDayRatingResult = { data: { date: string } } | Failure
-type ReadDayNoteResult = { data: { note: string | null } } | Failure
-type SetBirthYearResult = { data: { birthYear: number | null } } | Failure
+interface Failure {
+  readonly error: unknown
+}
+interface DayRatingCleared {
+  readonly data: { readonly date: string }
+}
+interface DayNoteRead {
+  readonly data: { readonly note: string | null }
+}
+interface BirthYearSet {
+  readonly data: { readonly birthYear: number | null }
+}
+type ClearDayRatingResult = DayRatingCleared | Failure
+type ReadDayNoteResult = DayNoteRead | Failure
+type SetBirthYearResult = BirthYearSet | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const

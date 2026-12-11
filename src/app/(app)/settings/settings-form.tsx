@@ -55,7 +55,7 @@ interface SettingsFormProps extends CalendarInitial {
   readonly initialBirthYear: number | null
   readonly initialMassUnit: MassUnit
   readonly initialDistanceUnit: DistanceUnit
-  /** The stored `users.timezone` as `settingsTimeZone` reads it: canonical, empty while unset (#362). */
+  /** The stored `users.timezone` as `settingsTimeZone` reads it: canonical, empty while unset (#362); a raw offset as Intl spells it (`-05:00`) when a hand-written row holds one. */
   readonly initialTimeZone: string
   /** The zones the Time zone select offers; holds a set `initialTimeZone`. */
   readonly timeZoneOptions: readonly string[]
@@ -99,6 +99,15 @@ export function SettingsForm({
     timeZone: initialTimeZone,
   }))
   const [draft, setDraft] = useState<SettingsDraft>(baseline)
+  // A stored zone the page re-renders with becomes the saved one: on a first
+  // visit the browser capture writes after the page has read it (#369). An
+  // untouched select follows it; a zone picked since stays the draft.
+  const [seenTimeZone, setSeenTimeZone] = useState(initialTimeZone)
+  if (initialTimeZone !== seenTimeZone) {
+    setSeenTimeZone(initialTimeZone)
+    setBaseline({ ...baseline, timeZone: initialTimeZone })
+    if (draft.timeZone === baseline.timeZone) setDraft({ ...draft, timeZone: initialTimeZone })
+  }
   const [errors, setErrors] = useState<SaveErrors>({})
   // Keys the alert lines, so an identical repeated failure is announced again.
   const [attempt, setAttempt] = useState(0)
@@ -211,7 +220,9 @@ export function SettingsForm({
           failed.timeZone = TIME_ZONE_ERROR
         }
       }
-      setBaseline(saved)
+      // A zone the page re-rendered with mid-save stays the baseline's unless
+      // this save wrote one.
+      setBaseline((prev) => (timeZoneDirty ? saved : { ...saved, timeZone: prev.timeZone }))
       setErrors(failed)
       if (Object.keys(failed).length === 0) toast.success('Settings saved.')
       // Re-render the server props: the sidebar and other pages pick up the

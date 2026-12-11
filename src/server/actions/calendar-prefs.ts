@@ -16,7 +16,13 @@ import { DEFAULT_SLEEP_MINUTES, DEFAULT_WAKE_MINUTES } from '@/lib/calendar-wind
 
 const remindersEnabledSchema = z.strictObject({ enabled: z.boolean() })
 
-type RemindersEnabledResult = { data: { remindersEnabled: boolean } } | { error: string }
+interface Refused {
+  readonly error: string
+}
+interface RemindersEnabledSet {
+  readonly data: { readonly remindersEnabled: boolean }
+}
+type RemindersEnabledResult = RemindersEnabledSet | Refused
 
 // One field per save: the Me tab's controls apply at once (cybond-specs#17).
 const sharingDefaultsSchema = z
@@ -31,7 +37,11 @@ interface SharingDefaults {
   readonly shareDetailsByDefault?: boolean
 }
 
-export type SharingDefaultsResult = { data: SharingDefaults } | { error: string }
+interface SharingDefaultsSet {
+  readonly data: SharingDefaults
+}
+
+export type SharingDefaultsResult = SharingDefaultsSet | Refused
 
 export async function upsertCalendarPrefs(input: unknown) {
   const session = await auth()
