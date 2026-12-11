@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   HORIZON_WEEKS,
   generateSeriesSeeds,
+  localDayKeys,
   localDayStart,
   nextGeneratedThrough,
   resolveGenerationWindow,
@@ -608,6 +609,65 @@ describe('generateSeriesSeeds — kept occurrences on a DST night (keptStartAts)
         expected,
       )
     }
+  })
+})
+
+// #518: a rule edit on an imported series skips Google's days, not its instants.
+describe('localDayKeys', () => {
+  it('keys each instant by its local calendar day in the zone, UTC when none', () => {
+    // 03:00 UTC on Jan 7 is 22:00 on Jan 6 in New York.
+    const instant = Date.parse('2026-01-07T03:00:00.000Z')
+    expect(localDayKeys(NY, [instant])).toEqual(
+      localDayKeys(null, [Date.parse('2026-01-06T12:00:00.000Z')]),
+    )
+    expect(localDayKeys(null, [instant])).not.toEqual(localDayKeys(NY, [instant]))
+  })
+
+  it('keys two instants on one local day once', () => {
+    const day = [Date.parse('2026-01-06T09:00:00.000Z'), Date.parse('2026-01-06T23:59:00.000Z')]
+    expect(localDayKeys(null, day).size).toBe(1)
+  })
+
+  it('keys the spring-forward slot of a skipped time on its own day', () => {
+    // A 02:30 rule's slot on Mar 8 stands at the gap's end, 03:00 EDT.
+    expect(localDayKeys(NY, [Date.parse('2026-03-08T07:00:00.000Z')])).toEqual(
+      localDayKeys(NY, [Date.parse('2026-03-08T15:00:00.000Z')]),
+    )
+  })
+})
+
+describe('generateSeriesSeeds — skipped local days (skipLocalDays, #518)', () => {
+  const window: GenerationWindow = {
+    from: new Date('2026-01-05T00:00:00.000Z'),
+    to: new Date('2026-01-09T00:00:00.000Z'),
+  }
+
+  it('skips a slot on a skipped local day, at any time of day', () => {
+    // Google skips Jan 6 at 09:00; the rule now stands at 10:00.
+    const series = makeSeries({ freq: 'daily', startMinutes: 600 })
+    const skipLocalDays = localDayKeys(null, [Date.parse('2026-01-06T09:00:00.000Z')])
+    expect(starts(generateSeriesSeeds({ series, window, skipLocalDays }))).toEqual([
+      iso('2026-01-05T10:00:00.000Z'),
+      iso('2026-01-07T10:00:00.000Z'),
+      iso('2026-01-08T10:00:00.000Z'),
+    ])
+  })
+
+  it('matches the key against the slot’s local day in the series’ own zone', () => {
+    // Jan 6 in New York, keyed there; the series has moved to Tokyo, where
+    // its Jan 6 slot is 10:00 JST (01:00 UTC).
+    const series = makeSeries({ freq: 'daily', startMinutes: 600, timeZone: 'Asia/Tokyo' })
+    const skipLocalDays = localDayKeys(NY, [Date.parse('2026-01-07T03:00:00.000Z')])
+    expect(starts(generateSeriesSeeds({ series, window, skipLocalDays }))).toEqual([
+      iso('2026-01-05T01:00:00.000Z'),
+      iso('2026-01-07T01:00:00.000Z'),
+      iso('2026-01-08T01:00:00.000Z'),
+    ])
+  })
+
+  it('skips nothing with no skipped day', () => {
+    const series = makeSeries({ freq: 'daily', startMinutes: 600 })
+    expect(generateSeriesSeeds({ series, window, skipLocalDays: new Set() })).toHaveLength(4)
   })
 })
 

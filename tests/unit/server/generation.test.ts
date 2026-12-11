@@ -52,7 +52,7 @@ vi.mock('@/server/google-import/skip-slots', () => ({ importedSkipSlots: mockImp
 
 import { generateEventsForSeries, generateEvents, planSeriesGeneration } from '@/server/generation'
 import { SERIES_STAMP } from '@/server/series-stamp'
-import { resolveGenerationWindow } from '@/lib/series-generation'
+import { localDayKeys, resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
 import { events, eventSeries } from '@/db/schema'
@@ -530,6 +530,21 @@ describe('generateEventsForSeries', () => {
     const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
     const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).toContain('2026-01-12T10:00:00.000Z')
+  })
+
+  it('with skipLocalDays, leaves a skipped local day empty at any time (#518)', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z')
+    const series = makeSeriesRow({ id: 'series-1' })
+    // Google skipped Monday the 12th at 09:00; the rule now stands at 10:00.
+    const skipLocalDays = localDayKeys(null, [Date.parse('2026-01-12T09:00:00.000Z')])
+
+    await generateEventsForSeries(series, now, undefined, { skipLocalDays })
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    expect(starts).toContain('2026-01-05T10:00:00.000Z')
+    expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).toContain('2026-01-19T10:00:00.000Z')
   })
 
   it('generates into a caller-supplied window, past days included (#26 day series)', async () => {

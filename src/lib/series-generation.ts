@@ -120,6 +120,14 @@ export interface GenerateSeriesSeedsArgs {
    * (inclusive) is skipped instead, wherever the series' own day boundary falls.
    */
   readonly keptAllDaySpans?: readonly KeptSpan[]
+  /**
+   * Local calendar days, as `localDayKeys` keys, that get no slot whatever its
+   * time (#518): a rule edit on an imported series keys Google's skipped slots
+   * by the day they stand on, in the zone they stand in, so a new time never
+   * fills a day Google skips. A key is a calendar date, matched against the
+   * slot's local date in the series' own zone.
+   */
+  readonly skipLocalDays?: ReadonlySet<string>
 }
 
 export interface KeptSpan {
@@ -385,6 +393,18 @@ function localDayKey(day: { year: number; month: number; day: number }): string 
   return `${day.year}-${day.month}-${day.day}`
 }
 
+/**
+ * The local calendar days (in `timeZone`, UTC when null) of `startAtMs`, as
+ * `skipLocalDays` keys (#518). A slot generation resolves stays on its own
+ * date across a DST change (`wallClockToUtc`), so its key is its rule's day.
+ */
+export function localDayKeys(timeZone: string | null, startAtMs: Iterable<number>): Set<string> {
+  const zone = timeZone ?? DEFAULT_TIME_ZONE
+  const keys = new Set<string>()
+  for (const ms of startAtMs) keys.add(localDayKey(zonedWallClock(zone, new Date(ms))))
+  return keys
+}
+
 // Whether a local calendar day satisfies the series' recurrence rule.
 function matchesRule(series: GenerationSeries, year: number, month: number, day: number): boolean {
   switch (series.freq) {
@@ -442,13 +462,15 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
         0,
       )
       const t = slotStart.getTime()
+      const dayKey = localDayKey(cursor)
       if (
         t > highWaterMark.getTime() &&
         t >= window.from.getTime() &&
         t < window.to.getTime() &&
         (series.until === null || t <= series.until.getTime()) &&
         !existingStartAtMs?.has(t) &&
-        !keptDays.has(localDayKey(cursor)) &&
+        !keptDays.has(dayKey) &&
+        !args.skipLocalDays?.has(dayKey) &&
         !keptSpans.some((span) => t >= span.from && t <= span.to)
       ) {
         seeds.push({
