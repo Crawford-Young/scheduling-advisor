@@ -134,6 +134,8 @@ export interface EventFormValues {
    * (02:30–03:00 on New York's change day builds 03:30–03:00 EDT). Its length is
    * always positive. A series rule is wall-clock time, so only the series row
    * dialog's save uses it; the create path and "All in series" do not yet (#616).
+   * A one-off event can't be saved with such a time (#615): the form shows
+   * "This time doesn't exist on this day." and Save stays disabled.
    */
   readonly wallClockSlot?: WallClockSlot
 }
@@ -311,10 +313,12 @@ function sessionsPerWeek(freq: SeriesFreq | 'none', weekdays: readonly number[])
 // ─── Save-blocking reasons ──────────────────────────────────────────────────
 
 const TIME_ORDER_ERROR = 'End time must be after the start time.'
+const TIME_GAP_ERROR = "This time doesn't exist on this day."
 const BLOCKED_REASON = {
   title: 'Add a title to save.',
   date: 'Pick a date to save.',
   timeOrder: 'Fix the end time to save.',
+  timeGap: 'Fix the time to save.',
   weekdays: 'Pick at least one repeat day.',
   weeklyTarget: `Set a weekly target from ${MIN_WEEKLY_TARGET} to ${MAX_WEEKLY_TARGET}.`,
 } as const
@@ -323,6 +327,7 @@ interface SaveBlockers {
   readonly titleMissing: boolean
   readonly dateMissing: boolean
   readonly timeOrderInvalid: boolean
+  readonly timeInGap: boolean
   readonly weekdaysMissing: boolean
   readonly weeklyTargetInvalid: boolean
 }
@@ -332,6 +337,7 @@ function saveBlockedReason(blockers: SaveBlockers): string | null {
   if (blockers.titleMissing) return BLOCKED_REASON.title
   if (blockers.dateMissing) return BLOCKED_REASON.date
   if (blockers.timeOrderInvalid) return BLOCKED_REASON.timeOrder
+  if (blockers.timeInGap) return BLOCKED_REASON.timeGap
   if (blockers.weekdaysMissing) return BLOCKED_REASON.weekdays
   if (blockers.weeklyTargetInvalid) return BLOCKED_REASON.weeklyTarget
   return null
@@ -451,6 +457,21 @@ function gapSlot(
   const startMinutes = timeStringToMinutes(startTime)
   const durationMin = timeStringToMinutes(endTime) - startMinutes
   return durationMin > 0 ? { startMinutes, durationMin } : null
+}
+
+/** The instants Save sends for the picked day, and the typed slot when it is in a gap. */
+interface BuiltTime {
+  readonly startAt: string
+  readonly endAt: string
+  readonly slot: WallClockSlot | null
+}
+
+function buildTime(date: Date, startTime: string, endTime: string, allDay: boolean): BuiltTime {
+  const shownStart = allDay ? ALL_DAY_START_TIME : startTime
+  const shownEnd = allDay ? ALL_DAY_END_TIME : endTime
+  const startAt = buildIso(date, shownStart)
+  const endAt = buildIso(date, shownEnd)
+  return { startAt, endAt, slot: gapSlot(startAt, endAt, shownStart, shownEnd, allDay) }
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -778,7 +799,7 @@ export function EventFormDialog({
   const colorLabelId = React.useId()
   const blockedReasonId = React.useId()
   const keptFixedLineId = React.useId()
-  const timeOrderErrorId = React.useId()
+  const timeErrorId = React.useId()
 
   // Times are zero-padded 24h `HH:MM` slots, so string order is time order. The
   // form has one date, so an end at or before the start can never be valid. Not
@@ -786,10 +807,18 @@ export function EventFormDialog({
   // overnight row reads end before start), so there is nothing to fix. A new or
   // non-fixed row with Fixed switched on sends the time it shows, so it is checked.
   const timeOrderInvalid = !(storedFixed && fixed) && !allDay && endTime <= startTime
+  const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
+  // A series stores a typed slot in a spring-forward gap as typed (#609), but a
+  // one-off event is just its instants, which would land up to an hour later
+  // than typed (#615): it can't be saved there. Exempt like the order check.
+  const repeats = showRecurrence && freq !== 'none'
+  const timeInGap = !repeats && !(storedFixed && fixed) && built?.slot != null
+  const timeError = timeOrderInvalid ? TIME_ORDER_ERROR : timeInGap ? TIME_GAP_ERROR : null
   const blockedReason = saveBlockedReason({
     titleMissing: title.trim() === '',
     dateMissing: !taskDate,
     timeOrderInvalid,
+    timeInGap,
     weekdaysMissing: freq === 'weekly' && weekdays.length === 0,
     weeklyTargetInvalid: isTracked && !isValidWeeklyTarget(weeklyTarget),
   })
@@ -867,7 +896,7 @@ export function EventFormDialog({
 
     // A date is required in both modes — all-day events map to real 00:00–23:59
     // instants of the picked local day so the library can place them.
-    if (!taskDate) return
+    if (built === null) return
 
     // Blank checklist items (a template seeds empty ones) are dropped, not errors.
     const savedDetails = dropBlankChecklistItems(details)
@@ -883,11 +912,7 @@ export function EventFormDialog({
       ? { tracked: isTracked, weeklyTarget: isTracked ? (weeklyTarget ?? null) : null }
       : {}
 
-    const shownStart = allDay ? ALL_DAY_START_TIME : startTime
-    const shownEnd = allDay ? ALL_DAY_END_TIME : endTime
-    const startAt = buildIso(taskDate, shownStart)
-    const endAt = buildIso(taskDate, shownEnd)
-    const slot = gapSlot(startAt, endAt, shownStart, shownEnd, allDay)
+    const { startAt, endAt, slot } = built
 
     onSubmit({
       title,
@@ -1098,7 +1123,7 @@ export function EventFormDialog({
             onValueChange={setTaskDate}
           />
         ) : (
-          // The error hugs the End time it explains (6px, the label-to-control step).
+          // The error hugs the times it explains (6px, the label-to-control step).
           <div className="flex flex-col gap-1.5">
             <TaskTimeFields
               date={taskDate}
@@ -1109,12 +1134,12 @@ export function EventFormDialog({
               onEndTimeChange={setEndTime}
               showDate
               use24h={use24h}
-              aria-invalid={timeOrderInvalid || undefined}
-              aria-describedby={timeOrderInvalid ? timeOrderErrorId : undefined}
+              aria-invalid={timeError !== null || undefined}
+              aria-describedby={timeError !== null ? timeErrorId : undefined}
             />
-            {timeOrderInvalid && (
-              <p id={timeOrderErrorId} className="text-destructive-text text-sm">
-                {TIME_ORDER_ERROR}
+            {timeError !== null && (
+              <p id={timeErrorId} className="text-destructive-text text-sm">
+                {timeError}
               </p>
             )}
           </div>
