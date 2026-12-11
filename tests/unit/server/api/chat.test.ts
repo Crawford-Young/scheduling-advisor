@@ -81,8 +81,6 @@ vi.mock('@/lib/chat/system-prompt', () => ({
 // them so the route test never loads the real action/query graph.
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn().mockResolvedValue({}),
-  updateEvent: vi.fn().mockResolvedValue({}),
-  deleteEvent: vi.fn().mockResolvedValue({}),
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn().mockResolvedValue({}) }))
 // tools.ts reads goals through this session-bound module; keep its graph out of the route test.

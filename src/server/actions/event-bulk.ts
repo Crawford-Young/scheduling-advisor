@@ -13,8 +13,8 @@ import { sessionUserId } from '@/server/session-user'
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
 // is a client-callable POST: identity comes only from auth() inside (through
 // sessionUserId), and every read and write is scoped to the session user. Cy
-// never calls these: its tools go through updateEvent/deleteEvent behind
-// refuseFixed. "All in series" is a thin wrapper over the shared core
+// never calls these: its update and delete go through
+// src/server/chat-event-writes.ts, guarded in the write. "All in series" is a thin wrapper over the shared core
 // (src/server/core/series-edit.ts, cybond-specs#37).
 
 type EventRow = (typeof events)['$inferSelect']

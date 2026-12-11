@@ -448,6 +448,22 @@ describe('updateEvent', () => {
       )
     })
 
+    // #257: Cy's update carries `fixed = false` in its WHERE; the app's passes
+    // no option, so its UPDATE binds the id and the owner alone.
+    it('the UPDATE binds only the id and the owner: no fixed condition from Cy’s path', async () => {
+      mockUpdateReturning.mockResolvedValueOnce([eventRow({ fixed: true, title: 'Renamed' })])
+
+      await updateEvent({ id: VALID_ID, title: 'Renamed' })
+
+      expect(mockUpdateWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.id', val: VALID_ID },
+          { op: 'eq', col: 'events.userId', val: 'user-123' },
+        ],
+      })
+    })
+
     it('treats a time value equal to the stored one as no change', async () => {
       const result = await updateEvent({
         id: VALID_ID,
@@ -862,5 +878,23 @@ describe('deleteEvent', () => {
     const result = await deleteEvent({ id: VALID_ID })
 
     expect(result).toEqual({ error: 'Not found' })
+  })
+
+  // #257: Cy's delete refuses a goal's done event (and a fixed one) in the
+  // statement's own WHERE. The app's delete passes no option, so the person
+  // can still delete either here: the DELETE binds the id and the owner alone.
+  it("deletes a goal's done event or a fixed one: the DELETE binds only the id and the owner", async () => {
+    const result = await deleteEvent({ id: VALID_ID })
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.id', val: VALID_ID },
+        { op: 'eq', col: 'events.userId', val: 'user-123' },
+      ],
+    })
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 })
