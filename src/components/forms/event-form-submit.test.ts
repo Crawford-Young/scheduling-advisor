@@ -324,6 +324,19 @@ describe('toSeriesSubmitInput', () => {
     expect(input).toMatchObject({ startMinutes: 60, durationMin: 120 })
   })
 
+  // #609: 02:30–03:00 typed on that day. The instants read 03:30–03:00 EDT, so
+  // the dialog's typed slot is what the rule stores.
+  it('stores the typed slot when a typed time falls in the spring-forward gap', () => {
+    const input = toSeriesSubmitInput({
+      title: 'Run',
+      startAt: '2026-03-08T07:30:00.000Z',
+      endAt: '2026-03-08T07:00:00.000Z',
+      recurrence: { freq: 'daily' },
+      wallClockSlot: { startMinutes: 150, durationMin: 30 },
+    })
+    expect(input).toMatchObject({ startMinutes: 150, durationMin: 30 })
+  })
+
   it('counts a wall-clock duration that runs past midnight', () => {
     const input = toSeriesSubmitInput({
       title: 'Shift',

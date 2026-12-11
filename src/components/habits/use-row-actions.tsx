@@ -568,9 +568,13 @@ export function useSeriesActions({
     // The dialog blocks submit without a date, so `startAt` is always set here.
     const start = new Date(values.startAt!)
     const end = values.endAt ? new Date(values.endAt) : start
-    const shownStartMinutes = localMinutesOfDay(start)
-    // The length as shown, on the local clock (#393), like `toSeriesSubmitInput`.
-    const wallMinutes = localWallClockMinutes(start.toISOString(), end.toISOString())
+    // The time as typed, on the local clock (#393), like `toSeriesSubmitInput`: a
+    // time typed in a spring-forward gap does not read back from its instant
+    // (02:30–03:00 reads 03:30–03:00), so the dialog's typed slot wins (#609).
+    const shownStartMinutes = values.wallClockSlot?.startMinutes ?? localMinutesOfDay(start)
+    const wallMinutes =
+      values.wallClockSlot?.durationMin ??
+      localWallClockMinutes(start.toISOString(), end.toISOString())
     // A save that left the time as seeded stores the rule's own start and
     // length: on a DST change day the seed is shown up to an hour off wherever it
     // meets the skipped hour, and reading it back would rewrite the rule.

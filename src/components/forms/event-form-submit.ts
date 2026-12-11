@@ -238,8 +238,10 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     nthOrdinal: recurrence.nthOrdinal,
     nthWeekday: recurrence.nthWeekday,
     month: recurrence.month,
-    startMinutes: localMinutesSinceMidnight(startAt),
-    durationMin: localWallClockMinutes(startAt, endAt),
+    // A time typed in a spring-forward gap does not read back from its instant
+    // (#609): the dialog's typed slot is the rule's wall-clock time then.
+    startMinutes: values.wallClockSlot?.startMinutes ?? localMinutesSinceMidnight(startAt),
+    durationMin: values.wallClockSlot?.durationMin ?? localWallClockMinutes(startAt, endAt),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     anchorStartAt: startAt,
     until: recurrence.until ? localEndOfDay(recurrence.until) : null,

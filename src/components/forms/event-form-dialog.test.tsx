@@ -406,6 +406,52 @@ describe('timezone correctness — local wall-clock round-trip', () => {
     expect(payload.startAt).toBe('2025-06-15T14:00:00.000Z')
     expect(payload.endAt).toBe('2025-06-15T14:30:00.000Z')
   })
+
+  // #609: on the New York spring-forward day (2026-03-08) 02:00–03:00 does not
+  // exist, so a time typed there resolves past the gap; the typed slot rides along.
+  describe('a time typed in a spring-forward gap (TZ=America/New_York)', () => {
+    async function typeAndSave(
+      startHour: string,
+      endHour: string,
+      seed: { readonly startAt: string; readonly endAt: string },
+    ): Promise<EventFormValues> {
+      process.env['TZ'] = 'America/New_York'
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...makeProps({ onSubmit, use24h: true, initialValues: { title: 'Gap', ...seed } })}
+        />,
+      )
+      const start = screen.getByRole('spinbutton', { name: 'Start time hour' })
+      await user.clear(start)
+      await user.type(start, `${startHour}{Enter}`)
+      const end = screen.getByRole('spinbutton', { name: 'End time hour' })
+      await user.clear(end)
+      await user.type(end, `${endHour}{Enter}`)
+      await user.click(screen.getByRole('button', { name: /save/i }))
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      return onSubmit.mock.calls[0]![0] as EventFormValues
+    }
+
+    // 01:30 EST to 03:00 EDT; only the hours are retyped, so the minutes stay :30 and :00.
+    const SEED = { startAt: '2026-03-08T06:30:00.000Z', endAt: '2026-03-08T07:00:00.000Z' }
+
+    it('sends the typed start and length when the start is in the gap', async () => {
+      const payload = await typeAndSave('02', '03', SEED)
+      expect(payload.wallClockSlot).toEqual({ startMinutes: 150, durationMin: 30 })
+    })
+
+    it('sends the typed start and length when the end is in the gap', async () => {
+      const payload = await typeAndSave('01', '02', SEED)
+      expect(payload.wallClockSlot).toEqual({ startMinutes: 90, durationMin: 30 })
+    })
+
+    it('sends no slot when both typed times exist on the day', async () => {
+      const payload = await typeAndSave('03', '04', SEED)
+      expect(payload).not.toHaveProperty('wallClockSlot')
+    })
+  })
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
