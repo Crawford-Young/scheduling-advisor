@@ -2,6 +2,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { dayRatings } from '@/db/schema'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { dayRatingDateError, setDayRatingSchema, type DayRating } from '@/lib/day-rating'
@@ -63,7 +64,7 @@ export async function setDayRatingFor(
       })
   } catch (error) {
     // The name only: a driver error holds the statement and its bound values, a note included.
-    logger.error({ userId, errorName: errorName(error) }, 'setDayRating failed')
+    logger.error({ userId, errorName: errorName(unwrapQueryError(error)) }, 'setDayRating failed')
     // A write that carried a note is a note save: the editor shows this as is.
     return { error: note === undefined ? RATING_SAVE_FAILED : NOTE_SAVE_FAILED }
   }
