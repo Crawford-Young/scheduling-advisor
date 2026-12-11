@@ -4,7 +4,6 @@ import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
-import type { WallClockSlot } from '@/lib/wall-clock-slot'
 
 // Sunday-first weekday index, matching Postgres/JS `Date#getDay()` (0-6).
 const MIN_WEEKDAY = 0
@@ -145,10 +144,11 @@ type SeriesBase = z.infer<typeof seriesBaseShape>
  * in a spring-forward gap, its start bounded as the rule's own `startMinutes`
  * and its length to one day (#631).
  */
-export const wallClockSlotSchema: z.ZodType<WallClockSlot, WallClockSlot> = seriesBaseShape
+export const wallClockSlotSchema = seriesBaseShape
   .pick({ startMinutes: true })
   .extend({ durationMin: z.number().int().positive().max(MAX_SLOT_DURATION_MIN) })
   .strict()
+  .readonly()
 
 // Enforce per-freq field validity — fields belonging to another frequency are
 // rejected outright, so a stored rule is unambiguous.

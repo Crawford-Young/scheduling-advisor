@@ -631,9 +631,23 @@ describe('wallClockSlotSchema durationMin (#631)', () => {
     )
   })
 
-  it("leaves createSeries' own length unbounded above", () => {
+  it("leaves the rule's own length unbounded above", () => {
     expect(
       createSeriesSchema.safeParse({ ...base, freq: 'daily', durationMin: 1441 }).success,
+    ).toBe(true)
+    expect(
+      updateSeriesSchema.safeParse({ id: crypto.randomUUID(), durationMin: 1441 }).success,
+    ).toBe(true)
+    const day = {
+      title: 'Drag',
+      startMinutes: 540,
+      weekdays: [1],
+      anchorStartAt: '2027-01-04T09:00:00Z',
+      until: '2027-01-04T10:00:00Z',
+    }
+    expect(
+      createDaySeriesSchema.safeParse({ ...day, timeZone: 'America/New_York', durationMin: 1441 })
+        .success,
     ).toBe(true)
   })
 })
