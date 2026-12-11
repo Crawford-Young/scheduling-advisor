@@ -3,7 +3,7 @@ import path from 'node:path'
 import ts from 'typescript'
 
 // Shared by the source-scanning boundary tests (server-core-boundary.test.ts,
-// gear-privacy.test.ts): reading a module's syntax tree, the specifiers it
+// gear-privacy.test.ts, event-templates-privacy.test.ts): reading a module's syntax tree, the specifiers it
 // imports and the source files those resolve to. Not a test file itself.
 
 export const ROOT = path.resolve(__dirname, '../../..')
@@ -17,6 +17,28 @@ export const RESOLVE_SUFFIXES = ['', '.ts', '.tsx', '/index.ts', '/index.tsx'] a
 export const JS_EXTENSION = /\.(?:m?js|jsx)$/
 /** Stands for the part of a dynamic import's specifier that is not literal text. */
 export const WILDCARD = '*'
+
+/** Cross-user, Cy and MCP files the owner-only privacy scans must be seen to read, so they cannot quietly go empty. */
+export const MUST_BE_SCANNED = [
+  'src/app/(app)/u/[username]/page.tsx',
+  'src/app/api/chat/route.ts',
+  'src/lib/chat/context-builder.ts',
+  'src/lib/chat/system-prompt.ts',
+  'src/lib/chat/tools.ts',
+  'src/lib/mcp/untrusted-content.ts',
+  'src/server/actions/chat-mutations.ts',
+  'src/server/actions/conversations.ts',
+  'src/server/actions/friends.ts',
+  'src/server/actions/profile.ts',
+  'src/server/actions/search.ts',
+  'src/server/core/events.ts',
+  'src/server/core/reads.ts',
+  'src/server/mcp/read-tools.ts',
+  'src/server/mcp/server.ts',
+  'src/server/queries/conversations.ts',
+  'src/server/queries/friends.ts',
+  'src/server/queries/profile.ts',
+] as const
 
 export function parse(file: string, source: string): ts.SourceFile {
   return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)

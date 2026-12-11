@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import SettingsPage from './page'
+import SettingsLoading from './loading'
 
 const authMock = vi.hoisted(() => vi.fn())
 const findUserMock = vi.hoisted(() => vi.fn())
@@ -266,6 +267,18 @@ describe('SettingsPage', () => {
     for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps', 'My templates']) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
     }
+  })
+
+  // loading.tsx draws the page's sections as skeletons, one group per section.
+  // It drifted once (My templates was added without it). Row counts depend on
+  // the user's data, so only the groups are pinned.
+  it('is mirrored by loading.tsx: one skeleton group per section', async () => {
+    await renderPage()
+    const sectionCount = document.querySelectorAll('section').length
+    cleanup()
+
+    const { container } = render(<SettingsLoading />)
+    expect(container.querySelectorAll('.space-y-6 > div')).toHaveLength(sectionCount)
   })
 
   // #128: a browser-local choice, one row inside the Profile card — no card,

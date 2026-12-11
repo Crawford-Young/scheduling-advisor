@@ -3,6 +3,7 @@ import path from 'node:path'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import {
+  MUST_BE_SCANNED,
   ROOT,
   SOURCE_FILE,
   SRC,
@@ -58,28 +59,6 @@ const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
   'src/server/actions/gear.ts': { imports: ['src/lib/gear.ts'], namesTable: true },
   'src/server/queries/gear.ts': { imports: ['src/lib/gear.ts'], namesTable: true },
 }
-
-/** Cross-user, Cy and MCP files the scan must be seen to read, so it cannot quietly go empty. */
-const MUST_BE_SCANNED = [
-  'src/app/(app)/u/[username]/page.tsx',
-  'src/app/api/chat/route.ts',
-  'src/lib/chat/context-builder.ts',
-  'src/lib/chat/system-prompt.ts',
-  'src/lib/chat/tools.ts',
-  'src/lib/mcp/untrusted-content.ts',
-  'src/server/actions/chat-mutations.ts',
-  'src/server/actions/conversations.ts',
-  'src/server/actions/friends.ts',
-  'src/server/actions/profile.ts',
-  'src/server/actions/search.ts',
-  'src/server/core/events.ts',
-  'src/server/core/reads.ts',
-  'src/server/mcp/read-tools.ts',
-  'src/server/mcp/server.ts',
-  'src/server/queries/conversations.ts',
-  'src/server/queries/friends.ts',
-  'src/server/queries/profile.ts',
-]
 
 /** Every source file under each of these must be in the scanned set. */
 const MUST_BE_SCANNED_WHOLE = [
