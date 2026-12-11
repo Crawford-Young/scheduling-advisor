@@ -308,7 +308,12 @@ test('closing the ?edit= dialog drops the param, and following the link again re
   // The way a user follows it again: global search's Habits group.
   const search = page.getByRole('combobox', { name: 'Global search' })
   await search.fill(EVENTS_TABLE_TITLES.standup)
-  await page.getByRole('option', { name: EVENTS_TABLE_TITLES.standup }).click()
+  // The same title also lists its occurrences under Events (they go to the
+  // calendar), so pick the one in the Habits group.
+  await page
+    .getByRole('group', { name: 'Habits' })
+    .getByRole('option', { name: EVENTS_TABLE_TITLES.standup })
+    .click()
   await expect(page).toHaveURL(editUrl)
   await expect(dialog).toBeVisible()
 })
