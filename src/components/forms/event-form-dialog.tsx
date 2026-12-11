@@ -132,8 +132,9 @@ export interface EventFormValues {
    * same-day slot whose typed start or end falls in a spring-forward gap:
    * `startAt`/`endAt` then resolve past the gap and no longer read back as typed
    * (02:30–03:00 on New York's change day builds 03:30–03:00 EDT). Its length is
-   * always positive. A series rule is wall-clock time, so only the series row
-   * dialog's save uses it; the create path and "All in series" do not yet (#616).
+   * always positive. A series rule is wall-clock time, so the series row
+   * dialog's save and the create path (`toSeriesSubmitInput`) use it; "All in
+   * series" does not yet (#616).
    * A one-off event can't be saved with such a time (#615): the form shows
    * "This time doesn't exist on this day." and Save stays disabled.
    */

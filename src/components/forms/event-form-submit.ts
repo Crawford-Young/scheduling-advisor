@@ -2,12 +2,17 @@
 // createSeries action inputs. Shared by the calendar's Add menu (Event /
 // Habit) and the Events page's "New habit" button. All day math reads
 // LOCAL Date getters, per the local-wall-clock invariant.
-import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
+import type {
+  EventFormRecurrence,
+  EventFormValues,
+  WallClockSlot,
+} from '@/components/forms/event-form-dialog'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import { shiftLocalDays } from '@/lib/calendar-shift'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
+import { wallClockToUtc } from '@/lib/series-generation'
 
 const MINUTES_PER_HOUR = 60
 const MS_PER_MINUTE = 60 * 1000
@@ -210,15 +215,35 @@ function localEndOfDay(dateStr: string): Date {
 }
 
 /**
+ * Where generation starts a slot typed in a spring-forward gap (#616), in the
+ * browser's zone, through `wallClockToUtc` (New York's 02:30 at the gap's end,
+ * 03:00 EDT; Nuuk's 23:15 moved back to 22:15 to keep its day). `startAt` is the instant the dialog built from the
+ * typed start, past the gap; one typed in a gap that ends the day builds on the
+ * next day, reading earlier than typed, so the slot's day is the one before.
+ */
+export function wallClockSlotStart(startAt: string, slot: WallClockSlot): string {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const built = new Date(startAt)
+  const dayBack = localMinutesSinceMidnight(startAt) < slot.startMinutes ? 1 : 0
+  const day = { year: built.getFullYear(), month: built.getMonth(), day: built.getDate() - dayBack }
+  const hour = Math.floor(slot.startMinutes / MINUTES_PER_HOUR)
+  const minute = slot.startMinutes % MINUTES_PER_HOUR
+  return wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0).toISOString()
+}
+
+/**
  * A recurrence-bearing create submit → createSeries' input. Rule fields are
  * copied straight from the already fully-formed EventFormRecurrence (never
  * rebuilt). `values.startAt`/`endAt` are always real instants here —
- * EventFormDialog refuses to submit without a date.
+ * EventFormDialog refuses to submit without a date. A time typed in a
+ * spring-forward gap (#616) stores the typed `wallClockSlot`, anchored where
+ * generation puts it, so the first day's occurrence is past the anchor's mark.
  */
 export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput {
   const recurrence = values.recurrence!
   const startAt = values.startAt!
   const endAt = values.endAt!
+  const slot = values.wallClockSlot
   return {
     title: values.title,
     description: values.description ?? null,
@@ -238,10 +263,10 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     nthOrdinal: recurrence.nthOrdinal,
     nthWeekday: recurrence.nthWeekday,
     month: recurrence.month,
-    startMinutes: localMinutesSinceMidnight(startAt),
-    durationMin: localWallClockMinutes(startAt, endAt),
+    startMinutes: slot?.startMinutes ?? localMinutesSinceMidnight(startAt),
+    durationMin: slot?.durationMin ?? localWallClockMinutes(startAt, endAt),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    anchorStartAt: startAt,
+    anchorStartAt: slot ? wallClockSlotStart(startAt, slot) : startAt,
     until: recurrence.until ? localEndOfDay(recurrence.until) : null,
   }
 }
