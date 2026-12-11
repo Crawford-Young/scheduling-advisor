@@ -37,19 +37,44 @@ export { SERIES_EDIT_FAILED }
 const MS_PER_SECOND = 1000
 const SECONDS_PER_MINUTE = 60
 
-// A start or an end: `column`'s wall clock in `zone` plus `secs`, resolved the
-// way generation's `wallClockToUtc` resolves a slot (ends #435, starts #555),
-// not as Postgres's `AT TIME ZONE` does (the second of a repeated hour, a
-// skipped time an hour later). 9:00 → 10:00 stays 10:00 across DST, and NULL
-// stays NULL. `p` is Postgres's reading and `f` the one on the offset in force
-// 24 hours earlier (real hours, so the session TimeZone never matters): a
-// repeated time takes the earlier of the two. A skipped time
+// `column`'s own wall clock in `zone`, a timestamp (NULL stays NULL).
+function ownWallClock(column: Column, zone: string): SQL {
+  return sql`(${column} AT TIME ZONE ${zone})`
+}
+
+// The wall clock a move reads a row's `column` at (#561): the rule's own time
+// on the row's day, `ruleMinutes` after its midnight, when generation resolves
+// that to the row's instant, else the row's own wall clock. They part only
+// where generation put a skipped rule time: a 02:30 rule's row on a
+// spring-forward day stands at the gap's end, 03:00, and moved an hour later
+// the rule generates 03:30 there, not 04:00.
+function ruleWallClock(column: Column, zone: string, ruleMinutes: number): SQL {
+  const ruleSlot = resolvedWallClock(sql`rule_wall`, zone)
+  return sql`(SELECT CASE WHEN ${ruleSlot} = ${column} THEN rule_wall ELSE own_wall END
+  FROM (
+    SELECT own_wall, date_trunc('day', own_wall) + make_interval(mins => ${ruleMinutes}::int) AS rule_wall
+    FROM (SELECT ${ownWallClock(column, zone)} AS own_wall) AS own_clock
+  ) AS rule_clock)`
+}
+
+// A start or an end: the wall clock `base` in `zone` plus `secs`, resolved
+// the way generation's `wallClockToUtc` resolves a slot.
+function wallClockResolved(base: SQL, zone: string, secs: number): SQL {
+  return resolvedWallClock(sql`${base} + make_interval(secs => ${secs})`, zone)
+}
+
+// The wall clock `wall` in `zone` as an instant, resolved the way generation's
+// `wallClockToUtc` resolves a slot (ends #435, starts #555), not as Postgres's
+// `AT TIME ZONE` does (the second of a repeated hour, a skipped time an hour
+// later). 9:00 → 10:00 stays 10:00 across DST, and NULL stays NULL. `p` is
+// Postgres's reading and `f` the one on the offset in force 24 hours earlier
+// (real hours, so the session TimeZone never matters): a repeated time takes
+// the earlier of the two. A skipped time
 // (`p` reads back as another wall clock) takes the gap's end `t`, the first
 // whole minute that reads past it (offsets change on a whole minute), or,
 // when that is the next day, the time moved back by the gap's length (`m`,
 // read on the offset 24 hours later) if that is still on its own day.
-function wallClockResolved(column: Column, zone: string, secs: number): SQL {
-  const wall = sql`(${column} AT TIME ZONE ${zone}) + make_interval(secs => ${secs})`
+function resolvedWallClock(wall: SQL, zone: string): SQL {
   return sql`(SELECT CASE
     WHEN p AT TIME ZONE tz = w THEN CASE WHEN f AT TIME ZONE tz = w THEN LEAST(f, p) ELSE p END
     ELSE (
@@ -200,20 +225,24 @@ export async function updateSeriesOccurrencesFor(
         // A start stored at the second of a repeated hour can read an end at
         // the first, before it: that row keeps the length as real time.
         time = {
-          endAt: endAfter(events.startAt, wallClockResolved(events.startAt, zone, length), length),
+          endAt: endAfter(
+            events.startAt,
+            wallClockResolved(ownWallClock(events.startAt, zone), zone, length),
+            length,
+          ),
         }
       } else {
-        const newStart = wallClockResolved(events.startAt, zone, shift)
+        // Each row moves from the rule's own time where generation put a
+        // skipped one (#561), so it lands where the moved rule generates it;
+        // the edited row moves from its own, so it lands where it was dropped.
+        const from = sql`CASE WHEN ${eq(events.id, eventId)} THEN ${ownWallClock(events.startAt, zone)} ELSE ${ruleWallClock(events.startAt, zone, series.startMinutes)} END`
+        const newStart = wallClockResolved(from, zone, shift)
         time = {
           startAt: newStart,
           // A new start in a spring-forward's skipped hour resolves to the
           // gap's end, at or past a wall-clock end in the gap: that row keeps
           // the length as real time, like generation's `slotEnd`.
-          endAt: endAfter(
-            newStart,
-            wallClockResolved(events.startAt, zone, shift + length),
-            length,
-          ),
+          endAt: endAfter(newStart, wallClockResolved(from, zone, shift + length), length),
           // A moved start re-arms the reminder, as moveEvents and updateEvent do.
           reminderSentAt: null,
         }
@@ -222,14 +251,22 @@ export async function updateSeriesOccurrencesFor(
       rule = {
         ...rulePatch,
         // The series' first start and its high-water mark move with the
-        // occurrences, resolved the same way (#555), so generation picks up
-        // where they left off. Google's skipped slots follow by the offset, in
-        // minutes as the rule rounds them (#474, `importedSkipSlots`); a sync
-        // from Google sets it to 0.
+        // occurrences, read and resolved the same way (#555, #561), so
+        // generation picks up where they left off. Google's skipped slots follow
+        // by the offset, in minutes as the rule rounds them (#474,
+        // `importedSkipSlots`); a sync from Google sets it to 0.
         ...(shift !== 0
           ? {
-              startsAt: wallClockResolved(eventSeries.startsAt, zone, shift),
-              generatedThrough: wallClockResolved(eventSeries.generatedThrough, zone, shift),
+              startsAt: wallClockResolved(
+                ruleWallClock(eventSeries.startsAt, zone, series.startMinutes),
+                zone,
+                shift,
+              ),
+              generatedThrough: wallClockResolved(
+                ruleWallClock(eventSeries.generatedThrough, zone, series.startMinutes),
+                zone,
+                shift,
+              ),
               importOffsetMin: sql`${eventSeries.importOffsetMin} + ${Math.round(shift / SECONDS_PER_MINUTE)}`,
             }
           : {}),

@@ -104,13 +104,14 @@ export function movedSeriesSlot(series: MovedSeries, slot: Date): Date {
 /**
  * Every instant the occurrence of Google's `slot` can stand at on a series
  * moved in Cybond since, for a cancellation's or an override's match (#496):
- * where the moved rule generates it (`movedSeriesSlot`), then, each when it
- * differs from those before, where the move's SQL puts the row that stood at
- * the slot, and where a move before #555 put it. The SQL reads the row's own
- * wall clock (03:00 for a 02:30 rule on a spring-forward day) and resolves the
- * moved one as generation does (#555, src/server/core/series-edit.ts); before
- * #555 it resolved it as Postgres does: a repeated time as standard (the
- * second), a skipped one an hour later (#504). It is the offset applied once:
+ * where the moved rule generates it (`movedSeriesSlot`, where the move's SQL
+ * puts every row but the edited one since #561), then, each when it differs
+ * from those before, the row's own wall clock moved and resolved as generation
+ * does (03:00 for a 02:30 rule on a spring-forward day: where the SQL puts the
+ * edited row, and put every row between #555 and #561,
+ * src/server/core/series-edit.ts), and where a move before #555 put it, which
+ * resolved it as Postgres does: a repeated time as standard (the second), a
+ * skipped one an hour later (#504). It is the offset applied once:
  * a row an earlier move put in a skipped or repeated hour and a later move
  * moved again can sit elsewhere (#435).
  */
