@@ -3,7 +3,7 @@ import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibilit
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
-import { resolveTimeZone } from '@/lib/viewer-time-zone'
+import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
 
 // Sunday-first weekday index, matching Postgres/JS `Date#getDay()` (0-6).
 const MIN_WEEKDAY = 0
@@ -30,10 +30,6 @@ const MAX_START_MINUTES = 1439
 // Longest real IANA zone id ("America/Argentina/Buenos_Aires") is 32 chars; 64
 // leaves headroom while rejecting obviously-garbage input.
 const MAX_TIME_ZONE_LENGTH = 64
-
-// A zone name starts with a letter. Intl also reads a raw offset ("-0500",
-// "+02:00"), which Postgres refuses or reads with the opposite sign (#299).
-const ZONE_NAME_START = /^[A-Za-z]/
 
 // Node's ICU resolves some zones to a pre-rename spelling that a Postgres built
 // on a tzdata without the backward links refuses (`time zone "Asia/Calcutta"
@@ -70,6 +66,8 @@ const CURRENT_ZONE_NAME: Readonly<Record<string, string>> = {
 /**
  * The zone spelling a series stores: the name `resolveTimeZone` returns, in its
  * current IANA spelling, or null for a raw offset or anything Intl refuses.
+ * Postgres refuses a raw offset ("-0500", "+02:00") or reads it with the
+ * opposite sign (#299), so `ZONE_NAME_START` guards both input and output.
  * Pure: it never asks a database. Intl's resolved names are IANA names, and
  * `AT TIME ZONE` reads an IANA name the same way Intl does.
  */
