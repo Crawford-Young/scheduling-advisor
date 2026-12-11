@@ -682,6 +682,7 @@ describe('scrub work', () => {
     ['www, then punctuation', (length) => `www.${repeated('.,', length)}`],
     ['a handle, then dots and dashes', (length) => `@a${repeated('.-', length)}`],
     ['the account name, then spaces', (length) => `robin${repeated(' ', length)}x`],
+    ['short words and numbers, as an address chain', (length) => repeated('ab.1 ', length)],
     ['card lines', (length) => `[CONFIRMED] ${repeated(' — 2026-01-01 09:00–10:00 x', length)}`],
   ]
   /** The shorter line; the longer one is `GROWTH` times as long. */
