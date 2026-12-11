@@ -289,6 +289,30 @@ test('/habits redirects here and ?edit= opens that series’ edit dialog', async
   )
 })
 
+test('closing the ?edit= dialog drops the param, and following the link again reopens it (#617)', async ({
+  page,
+  eventsUser,
+}) => {
+  const editUrl = new RegExp(`/events\\?edit=${eventsUser.seriesIds.standup}$`)
+  await openEvents(page, `/events?edit=${eventsUser.seriesIds.standup}`)
+  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  await expect(dialog).toBeVisible()
+
+  // Escape is a no-op until hydration; retry until the dialog really closes.
+  await expect(async () => {
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+  }).toPass()
+  await expect(page).not.toHaveURL(/[?&]edit=/)
+
+  // The way a user follows it again: global search's Habits group.
+  const search = page.getByRole('combobox', { name: 'Global search' })
+  await search.fill(EVENTS_TABLE_TITLES.standup)
+  await page.getByRole('option', { name: EVENTS_TABLE_TITLES.standup }).click()
+  await expect(page).toHaveURL(editUrl)
+  await expect(dialog).toBeVisible()
+})
+
 test('an ?edit= id that is not one of the viewer’s series is ignored', async ({ page }) => {
   await openEvents(page, '/events?edit=00000000-0000-4000-8000-000000000000')
   await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)

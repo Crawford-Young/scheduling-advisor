@@ -380,7 +380,11 @@ export interface UseSeriesActionsArgs {
   readonly use24h?: boolean
   /** Auto-open the edit dialog on mount — the `/events?edit=<seriesId>` deep link. */
   readonly initialEditOpen?: boolean
-  /** Called when the edit dialog closes (dismissed or saved) — the deep link drops `?edit=` (#617). */
+  /**
+   * Called when the edit dialog closes (dismissed or saved) — the deep link drops `?edit=` (#617).
+   * It may be called more than once (e.g. dismissed while a save is pending, then the save
+   * succeeds); callers guard against repeats.
+   */
   readonly onEditClosed?: () => void
   /** Account default for the Shared flag of blocks added in the edit dialog. */
   readonly shareDetailsByDefault?: boolean

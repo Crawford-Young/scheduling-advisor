@@ -1085,6 +1085,16 @@ describe('useSeriesActions', () => {
     await waitFor(() => expect(onEditClosed).toHaveBeenCalledTimes(1))
   })
 
+  it('does not call onEditClosed when the save fails (#617)', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: 'Not found' })
+    const user = userEvent.setup()
+    const onEditClosed = vi.fn()
+    render(<SeriesHarness series={makeSeries()} initialEditOpen onEditClosed={onEditClosed} />)
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not save series'))
+    expect(onEditClosed).not.toHaveBeenCalled()
+  })
+
   it('shows tracking in the series edit dialog, seeded from the series', async () => {
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries({ tracked: false, weeklyTarget: null })} />)
