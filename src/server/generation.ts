@@ -1,13 +1,12 @@
 // Plain module — deliberately NO 'use server' directive. Every export from a
 // 'use server' file is a client-callable POST endpoint; `generateEvents`
-// takes a caller-supplied `userId`, and `generateEventsForSeries` and
-// `planSeriesGeneration` trust a caller-supplied series row (no ownership
-// predicate on the mark UPDATE; rows stamp `userId` straight from the row) —
-// any of them reached as an endpoint is arbitrary cross-user event injection. Import-only surface:
+// takes a caller-supplied `userId`, and `planSeriesGeneration` trusts a
+// caller-supplied series row (its rows stamp `userId` straight from the row) —
+// either reached as an endpoint is arbitrary cross-user event injection. Import-only surface:
 // only `src/server/actions/event-generation.ts`'s zero-arg, auth-derived
-// `safeGenerateEvents()`, the series CRUD actions (`src/server/actions/series.ts`,
-// A4) and the Google import sync (plain, server-only, src/server/google-import)
-// may call in. The sweep's own write lives in `src/server/guarded-generation.ts`,
+// `safeGenerateEvents()`, the series create and rule edit (plain, server-only,
+// `src/server/core/series.ts`) and the Google import sync (plain, server-only,
+// src/server/google-import) may call in. The sweep's own write lives in `src/server/guarded-generation.ts`,
 // plain and import-only for the same reason.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
@@ -16,7 +15,6 @@ import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { importedSkipSlots } from '@/server/google-import/skip-slots'
 import { writeGuardedGeneration } from '@/server/guarded-generation'
-import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   generateSeriesSeeds,
   localDayStart,
@@ -92,53 +90,24 @@ export interface GenerationOptions {
 }
 
 /**
- * Generates and persists a single series' due events for the sliding 8-week
- * window anchored at `now`, then advances its high-water mark
- * (`generatedThrough`) via `nextGeneratedThrough` — even when zero seeds are
- * due, so a fully-elapsed or between-occurrence series' mark still tracks
- * forward (or pins at `until`) and a repeat sweep at the same instant is
- * idempotent. Called by the series creates (immediate, single series —
- * `src/server/core/series.ts`), on a row no one else can have edited yet. Its
- * INSERT and its id-only mark UPDATE are unconditional, so it must NOT run on
- * a row read earlier that an edit could have changed since: the bulk sweep
- * below plans with the same reads and writes through `writeGuardedGeneration`
- * instead (#386).
+ * One series' generation, read but not written: the rows to insert and the
+ * mark to store, `nextGeneratedThrough` (a mark that never moves backwards,
+ * moved on even when no row is due, so a repeat at the same instant adds
+ * nothing). The callers write it themselves, each in its own statement or
+ * batch: a create (src/server/core/series.ts) inserts the row already marked
+ * and its occurrences in one batch (#375), a rule edit sends both with its own
+ * series UPDATE and DELETE (#295), and the sweep below writes through
+ * `writeGuardedGeneration` (#386).
  *
  * Dedupe guard: an existing PENDING event within the window counts as
  * "already generated" when it carries this series' `seriesId`. (The old
  * 0021-transition `activityId` arm went with the column in migration 0028:
  * rows from the retired activity-schedule sweep all lie months in the past,
- * outside any window this sweep generates into.)
+ * outside any window this generates into.)
  *
- * `window` overrides the sliding window: `createDaySeries` passes the dragged
- * span itself (cybond-specs#26), so dragged days already behind `now`, or
- * past the 8-week horizon, still generate. The mark never moves backwards.
- *
- * `options.skipFixedDays` and `options.skipStartedDay` are the rule edit's (see
- * `GenerationOptions`).
- */
-export async function generateEventsForSeries(
-  series: SeriesRow,
-  now: Date,
-  window: GenerationWindow = resolveGenerationWindow(now),
-  options: GenerationOptions = {},
-): Promise<number> {
-  const plan = await planSeriesGeneration(series, now, window, options)
-
-  if (plan.rows.length > 0) await db.insert(events).values(plan.rows)
-
-  await db
-    .update(eventSeries)
-    .set({ generatedThrough: plan.generatedThrough, updatedAt: SERIES_STAMP })
-    .where(eq(eventSeries.id, series.id))
-
-  return plan.rows.length
-}
-
-/**
- * What `generateEventsForSeries` would write, read but not written: the rows
- * to insert and the mark to store. A rule edit (src/server/core/series.ts)
- * sends both in one batch with its own series UPDATE and DELETE (#295).
+ * `window` overrides the sliding 8-week window: `createDaySeries` passes the
+ * dragged span itself (cybond-specs#26), so dragged days already behind `now`,
+ * or past the 8-week horizon, still generate.
  */
 export async function planSeriesGeneration(
   // The stamps are never read: the import plans a new series without them (#545).

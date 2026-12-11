@@ -1,18 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-// cybond-specs#8: generateEventsForSeries stamps the visibility fill fields
-// onto every inserted occurrence.
+// cybond-specs#8: planSeriesGeneration stamps the visibility fill fields onto
+// every occurrence it plans.
 
 const mockSelectWhere = vi.hoisted(() => vi.fn().mockResolvedValue([]))
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
-const mockInsertValues = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
-const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
-const mockUpdateWhere = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
-const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
-const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
 
-vi.mock('@/db', () => ({ db: { select: mockSelect, insert: mockInsert, update: mockUpdate } }))
+vi.mock('@/db', () => ({ db: { select: mockSelect } }))
 vi.mock('@/db/schema', () => ({
   eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId' },
   events: {
@@ -34,7 +29,7 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
-import { generateEventsForSeries } from '@/server/generation'
+import { planSeriesGeneration } from '@/server/generation'
 
 function seriesRow(overrides: Record<string, unknown>): never {
   return {
@@ -65,7 +60,7 @@ function seriesRow(overrides: Record<string, unknown>): never {
   } as never
 }
 
-describe('generateEventsForSeries — sharing fill fields', () => {
+describe('planSeriesGeneration — sharing fill fields', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it.each([
@@ -73,12 +68,11 @@ describe('generateEventsForSeries — sharing fill fields', () => {
     [false, true],
     [true, true],
     [false, false],
-  ])('stamps locationVisible=%s descriptionVisible=%s on every inserted row', async (loc, desc) => {
-    await generateEventsForSeries(
+  ])('stamps locationVisible=%s descriptionVisible=%s on every planned row', async (loc, desc) => {
+    const { rows } = await planSeriesGeneration(
       seriesRow({ locationVisible: loc, descriptionVisible: desc }),
       new Date('2026-01-05T00:00:00.000Z'),
     )
-    const rows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) {
       expect(row).toMatchObject({ locationVisible: loc, descriptionVisible: desc })
@@ -87,21 +81,23 @@ describe('generateEventsForSeries — sharing fill fields', () => {
 
   it('stamps the series block shared flags onto each occurrence unchanged', async () => {
     const details = [{ id: 'n1', kind: 'note', text: 'x', shared: true }]
-    await generateEventsForSeries(
+    const { rows } = await planSeriesGeneration(
       seriesRow({ locationVisible: false, descriptionVisible: false, details }),
       new Date('2026-01-05T00:00:00.000Z'),
     )
-    const rows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) expect(row.details).toEqual(details)
   })
 })
 
-describe('generateEventsForSeries — fixed fill field (cybond-specs#9)', () => {
+describe('planSeriesGeneration — fixed fill field (cybond-specs#9)', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it.each([true, false])('stamps fixed=%s on every inserted row', async (fixed) => {
-    await generateEventsForSeries(seriesRow({ fixed }), new Date('2026-01-05T00:00:00.000Z'))
-    const rows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+  it.each([true, false])('stamps fixed=%s on every planned row', async (fixed) => {
+    const { rows } = await planSeriesGeneration(
+      seriesRow({ fixed }),
+      new Date('2026-01-05T00:00:00.000Z'),
+    )
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) expect(row).toMatchObject({ fixed })
   })
