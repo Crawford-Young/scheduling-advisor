@@ -13,15 +13,18 @@ export const FALLBACK_TIME_ZONE = 'UTC'
 /** Longest accepted value. The longest IANA name is 32 characters. */
 export const MAX_TIME_ZONE_LENGTH = 64
 const SECONDS_PER_YEAR = 365 * 24 * 60 * 60
+/** A zone name starts with a letter; Intl also reads a raw offset (`+05:30`), which names no zone. */
+const ZONE_NAME_START = /^[A-Za-z]/
 
 /**
  * The zone Intl resolves `value` to, or null when it names none. Intl is the
  * judge, not `Intl.supportedValuesOf('timeZone')`: that list holds one
  * spelling per zone and leaves out valid names (`Asia/Kolkata`, `US/Eastern`,
- * `Etc/UTC`, `GMT`). Intl reads a name in any letter case.
+ * `Etc/UTC`, `GMT`). Intl reads a name in any letter case. A raw offset is
+ * refused here, as the series and MCP paths refuse it (#601).
  */
 export function resolveTimeZone(value: string | undefined): string | null {
-  if (!value || value.length > MAX_TIME_ZONE_LENGTH) return null
+  if (!value || value.length > MAX_TIME_ZONE_LENGTH || !ZONE_NAME_START.test(value)) return null
   try {
     return new Intl.DateTimeFormat(undefined, { timeZone: value }).resolvedOptions().timeZone
   } catch {

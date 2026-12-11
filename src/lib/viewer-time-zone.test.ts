@@ -34,6 +34,13 @@ describe('resolveTimeZone', () => {
     expect(resolveTimeZone(undefined)).toBeNull()
     expect(resolveTimeZone('a'.repeat(MAX_TIME_ZONE_LENGTH + 1))).toBeNull()
   })
+
+  it.each(['+05:30', '-05:00', '+0200', '-08'])(
+    'answers null for the raw offset %s, which Intl reads but is no zone name',
+    (offset) => {
+      expect(resolveTimeZone(offset)).toBeNull()
+    },
+  )
 })
 
 describe('resolveViewerTimeZone', () => {
@@ -54,6 +61,11 @@ describe('resolveViewerTimeZone', () => {
 
   it('falls back to UTC for a name that is not a zone', () => {
     expect(resolveViewerTimeZone('Not/AZone')).toBe('UTC')
+  })
+
+  it('falls back to UTC for an offset cookie', () => {
+    expect(resolveViewerTimeZone('+05:30')).toBe('UTC')
+    expect(resolveViewerTimeZone('-05:00')).toBe('UTC')
   })
 
   it('falls back to UTC for hostile values', () => {
