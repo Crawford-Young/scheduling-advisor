@@ -3,6 +3,7 @@ import {
   movedSeriesSlot,
   movedSeriesStarts,
   seriesOccurrenceStarts,
+  typedSlotMove,
   wallClockShiftSeconds,
 } from './wall-clock-shift'
 
@@ -265,5 +266,77 @@ describe('seriesOccurrenceStarts', () => {
     const slot = new Date('2027-03-13T11:00:00Z')
     expect(seriesOccurrenceStarts(series, slot)).toEqual(movedSeriesStarts(series, slot))
     expect(seriesOccurrenceStarts(series, slot)).toEqual([new Date('2027-03-14T10:00:00Z')])
+  })
+})
+
+// #616: "All in series" with a time typed in a spring-forward gap. No instant
+// reads the typed wall clock, so the move is measured from the edited row's
+// rule wall clock to the typed slot itself.
+describe('typedSlotMove', () => {
+  const NEW_YORK = 'America/New_York'
+  const NUUK = 'America/Nuuk'
+  const MIN_S = 60
+
+  it('moves a 09:00 rule to New York 02:30 for 30 minutes on the change day', () => {
+    // Sun Mar 8 09:00 EDT is 13:00Z; the typed 02:30 stands at the gap's end, 03:00 EDT (07:00Z).
+    expect(
+      typedSlotMove(
+        NEW_YORK,
+        540,
+        new Date('2026-03-08T13:00:00Z'),
+        new Date('2026-03-08T07:00:00Z'),
+        { startMinutes: 150, durationMin: 30 },
+      ),
+    ).toEqual({ shiftSeconds: -6.5 * HOUR_S, lengthSeconds: 30 * MIN_S })
+  })
+
+  it('moves a 13:15 rule to Nuuk 23:15, which generation moves back to 22:15', () => {
+    // Sat Mar 28 13:15 (UTC-2) is 15:15Z; 22:15 (UTC-2) is Sun 00:15Z.
+    expect(
+      typedSlotMove(NUUK, 795, new Date('2026-03-28T15:15:00Z'), new Date('2026-03-29T00:15:00Z'), {
+        startMinutes: 1395,
+        durationMin: 30,
+      }),
+    ).toEqual({ shiftSeconds: 10 * HOUR_S, lengthSeconds: 30 * MIN_S })
+  })
+
+  it("reads a skipped rule's row at the rule's own time, not where it stands", () => {
+    // A 02:30 rule's change-day row stands at 03:00 EDT; 02:45 typed there
+    // stands at 03:00 EDT too, yet the rule moves by 15 minutes.
+    expect(
+      typedSlotMove(
+        NEW_YORK,
+        150,
+        new Date('2026-03-08T07:00:00Z'),
+        new Date('2026-03-08T07:00:00Z'),
+        { startMinutes: 165, durationMin: 45 },
+      ),
+    ).toEqual({ shiftSeconds: 15 * MIN_S, lengthSeconds: 45 * MIN_S })
+  })
+
+  it("reads a row moved off its rule at the row's own wall clock", () => {
+    // A 09:00 rule's row moved alone to 10:00 EDT (14:00Z).
+    expect(
+      typedSlotMove(
+        NEW_YORK,
+        540,
+        new Date('2026-03-08T14:00:00Z'),
+        new Date('2026-03-08T07:00:00Z'),
+        { startMinutes: 150, durationMin: 30 },
+      ),
+    ).toEqual({ shiftSeconds: -7.5 * HOUR_S, lengthSeconds: 30 * MIN_S })
+  })
+
+  it("is null when the start is not where the series' zone generates the slot", () => {
+    // Typed in New York, but the series runs on London time: 02:30 there is 02:30Z.
+    expect(
+      typedSlotMove(
+        'Europe/London',
+        540,
+        new Date('2026-03-08T09:00:00Z'),
+        new Date('2026-03-08T07:00:00Z'),
+        { startMinutes: 150, durationMin: 30 },
+      ),
+    ).toBeNull()
   })
 })

@@ -1,6 +1,8 @@
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
+import type { OccurrenceMove } from '@/lib/series-rule-shift'
 
 const MS_PER_SECOND = 1000
+const SECONDS_PER_MINUTE = 60
 const MS_PER_MINUTE = 60 * MS_PER_SECOND
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
@@ -156,4 +158,42 @@ export function seriesOccurrenceStarts(series: MovedSeries, slot: Date): Date[] 
     0,
   )
   return starts.some((start) => start.getTime() === rule.getTime()) ? starts : [...starts, rule]
+}
+
+/** A slot on the wall clock: minutes after local midnight and its length. */
+export interface TypedSlot {
+  readonly startMinutes: number
+  readonly durationMin: number
+}
+
+/**
+ * "All in series" with a time typed in a spring-forward gap (#616): the move
+ * from the edited row to the typed `slot`, or null when `start` is not where
+ * generation puts the slot on its day in `timeZone` (a browser in another zone
+ * typed it), so the caller moves by the instants. No instant reads a skipped
+ * wall clock, so the shift runs from the row's wall clock as a move reads it
+ * (the rule's own time where generation put it, else the row's own, #561) to
+ * the typed wall clock itself, and the length is the typed one: the moved
+ * rule stores the slot as typed (New York's 02:30 for 30 minutes, not the
+ * 03:00 it stands at; Nuuk's 23:15, not 22:15).
+ */
+export function typedSlotMove(
+  timeZone: string,
+  ruleMinutes: number,
+  edited: Date,
+  start: Date,
+  slot: TypedSlot,
+): OccurrenceMove | null {
+  const day = zonedWallClock(timeZone, start)
+  const typed = Date.UTC(day.year, day.month, day.day) + slot.startMinutes * MS_PER_MINUTE
+  if (generationInstant(timeZone, typed).getTime() !== start.getTime()) return null
+  const from = ruleWallMs(
+    timeZone,
+    { timeZone, startMinutes: ruleMinutes, importOffsetMin: 0 },
+    edited,
+  )
+  return {
+    shiftSeconds: (typed - from) / MS_PER_SECOND,
+    lengthSeconds: slot.durationMin * SECONDS_PER_MINUTE,
+  }
 }

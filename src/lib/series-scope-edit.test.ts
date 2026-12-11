@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { seriesScopeEdit, type SeriesScopeRow } from './series-scope-edit'
 
 // cybond-specs#26 part 2: an edit-dialog save on a series occurrence asks
@@ -199,5 +199,118 @@ describe('seriesScopeEdit', () => {
 
   it('sends no time for a legacy save without a date', () => {
     expect(seriesScopeEdit({ ...UNTOUCHED, startAt: null, endAt: null }, ROW)).toBeNull()
+  })
+})
+
+// #616: a time typed in a spring-forward gap builds instants past the gap
+// (the local Date constructor), so the dialog sends the typed slot too. "All
+// in series" carries it with the instants generation puts it at, in the
+// browser's zone: where the series' rule lands once it stores the slot.
+describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
+  const ORIGINAL_TZ = process.env['TZ']
+  afterEach(() => {
+    if (ORIGINAL_TZ === undefined) delete process.env['TZ']
+    else process.env['TZ'] = ORIGINAL_TZ
+  })
+
+  it('sends New York 02:30–03:00 at 03:00–03:30 EDT, with the typed slot', () => {
+    process.env['TZ'] = 'America/New_York'
+    const slot = { startMinutes: 150, durationMin: 30 }
+    // A 09:00–10:00 EDT row on the change day (13:00Z–14:00Z).
+    const row: SeriesScopeRow = {
+      ...ROW,
+      start: '2026-03-08T13:00:00.000Z',
+      end: '2026-03-08T14:00:00.000Z',
+    }
+    expect(
+      seriesScopeEdit(
+        {
+          ...UNTOUCHED,
+          startAt: new Date(2026, 2, 8, 2, 30).toISOString(),
+          endAt: new Date(2026, 2, 8, 3, 0).toISOString(),
+          wallClockSlot: slot,
+        },
+        row,
+      ),
+    ).toEqual({
+      startAt: '2026-03-08T07:00:00.000Z',
+      endAt: '2026-03-08T07:30:00.000Z',
+      allDay: false,
+      wallClockSlot: slot,
+      fields: {},
+    })
+  })
+
+  it('sends Nuuk 23:15–23:45 at 22:15 and the gap end, keeping its day', () => {
+    process.env['TZ'] = 'America/Nuuk'
+    const slot = { startMinutes: 1395, durationMin: 30 }
+    // 13:15–14:15 (UTC-2) on Saturday 2026-03-28, whose 23:00–00:00 is skipped.
+    const row: SeriesScopeRow = {
+      ...ROW,
+      start: '2026-03-28T15:15:00.000Z',
+      end: '2026-03-28T16:15:00.000Z',
+    }
+    expect(
+      seriesScopeEdit(
+        {
+          ...UNTOUCHED,
+          startAt: new Date(2026, 2, 28, 23, 15).toISOString(),
+          endAt: new Date(2026, 2, 28, 23, 45).toISOString(),
+          wallClockSlot: slot,
+        },
+        row,
+      ),
+    ).toEqual({
+      startAt: '2026-03-29T00:15:00.000Z',
+      endAt: '2026-03-29T01:00:00.000Z',
+      allDay: false,
+      wallClockSlot: slot,
+      fields: {},
+    })
+  })
+
+  it("counts a typed slot as a change even where its instants are the row's", () => {
+    process.env['TZ'] = 'America/New_York'
+    // A 02:30 rule's change-day row stands at 03:00–03:30 EDT; 02:45–03:15
+    // typed there stands at the same instants, but the rule moves.
+    const row: SeriesScopeRow = {
+      ...ROW,
+      start: '2026-03-08T07:00:00.000Z',
+      end: '2026-03-08T07:30:00.000Z',
+    }
+    const slot = { startMinutes: 165, durationMin: 30 }
+    expect(
+      seriesScopeEdit(
+        {
+          ...UNTOUCHED,
+          startAt: new Date(2026, 2, 8, 2, 45).toISOString(),
+          endAt: new Date(2026, 2, 8, 3, 15).toISOString(),
+          wallClockSlot: slot,
+        },
+        row,
+      ),
+    ).toEqual({
+      startAt: '2026-03-08T07:00:00.000Z',
+      endAt: '2026-03-08T07:30:00.000Z',
+      allDay: false,
+      wallClockSlot: slot,
+      fields: {},
+    })
+  })
+
+  it('sends no time or slot while a stored fixed event stays fixed', () => {
+    process.env['TZ'] = 'America/New_York'
+    expect(
+      seriesScopeEdit(
+        {
+          ...UNTOUCHED,
+          fixed: true,
+          startAt: new Date(2026, 2, 8, 2, 30).toISOString(),
+          endAt: new Date(2026, 2, 8, 3, 0).toISOString(),
+          wallClockSlot: { startMinutes: 150, durationMin: 30 },
+        },
+        { ...ROW, fixed: true },
+      ),
+    ).toBeNull()
   })
 })

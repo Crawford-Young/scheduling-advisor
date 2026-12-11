@@ -231,6 +231,7 @@ interface MockEventFormValues {
   readonly details?: readonly unknown[]
   readonly remindMinutesBefore?: number | null
   readonly repeatOn?: readonly number[]
+  readonly wallClockSlot?: { readonly startMinutes: number; readonly durationMin: number }
 }
 
 interface MockEventFormDialogProps {
@@ -246,6 +247,7 @@ interface MockEventFormDialogProps {
   readonly myTemplates?: readonly { readonly name: string }[]
   readonly onSaveAsTemplate?: (name: string) => Promise<unknown>
   readonly imported?: boolean
+  readonly seriesOccurrence?: boolean
 }
 
 // The library event the popover Edit action delivers; id matches EVENTS[0].
@@ -305,6 +307,26 @@ function untouchedSubmit(initial: Partial<MockEventFormValues> | undefined): Moc
     title: initial!.title!,
     startAt: initial!.allDay ? day(start, 0, 0) : day(start, start.getHours(), start.getMinutes()),
     endAt: initial!.allDay ? day(end, 23, 59) : day(end, end.getHours(), end.getMinutes()),
+  }
+}
+
+/**
+ * #616: evt-1 retimed to 02:30–03:00 on New York's spring-forward day, as the
+ * dialog emits it: the local Date constructor builds the skipped 02:30 at
+ * 03:30 EDT, so the typed slot travels beside the instants. Built at click
+ * time, in the zone the test sets.
+ */
+function gapSubmit(): MockEventFormValues {
+  return {
+    title: 'Test event',
+    startAt: new Date(2026, 2, 8, 2, 30).toISOString(),
+    endAt: new Date(2026, 2, 8, 3, 0).toISOString(),
+    wallClockSlot: { startMinutes: 150, durationMin: 30 },
+    allDay: false,
+    color: null,
+    location: 'Gym',
+    description: 'leg day',
+    visibility: 'public',
   }
 }
 
@@ -849,7 +871,9 @@ vi.mock('@/lib/ui', () => {
   }
 })
 
-vi.mock('@/components/forms/event-form-dialog', () => ({
+vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
+  TIME_GAP_ERROR: (await importOriginal<typeof import('@/components/forms/event-form-dialog')>())
+    .TIME_GAP_ERROR,
   EventFormDialog: (props: MockEventFormDialogProps) =>
     props.open ? (
       <div
@@ -879,6 +903,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
         data-imported={String(props.imported ?? '')}
+        data-series-occurrence={String(props.seriesOccurrence ?? '')}
       >
         <button type="button" onClick={() => void props.onSaveAsTemplate?.('Kept name')}>
           event-form-save-as-template
@@ -891,6 +916,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => props.onSubmit(untouchedSubmit(props.initialValues))}>
           event-form-save-untouched
+        </button>
+        <button type="button" onClick={() => props.onSubmit(gapSubmit())}>
+          event-form-save-gap
         </button>
         <button type="button" onClick={() => props.onSubmit(STUB_EDIT_VALUES_MIN)}>
           event-form-save-min
@@ -3224,6 +3252,81 @@ describe('CalendarClient — This event / All in series', () => {
     expect(updateEventMock).not.toHaveBeenCalled()
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  // #616 / #615: the dialog lets a series occurrence through with a time typed
+  // in a spring-forward gap; only "All in series" can store it (as the rule's
+  // typed slot). "This event" would store the instants past the gap, so it is
+  // refused like a one-off's gap time.
+  describe('a time typed in a spring-forward gap', () => {
+    const ORIGINAL_TZ = process.env['TZ']
+    beforeEach(() => {
+      process.env['TZ'] = 'America/New_York'
+    })
+    afterEach(() => {
+      if (ORIGINAL_TZ === undefined) delete process.env['TZ']
+      else process.env['TZ'] = ORIGINAL_TZ
+    })
+
+    it("tells the edit dialog it is a series occurrence, and not for a one-off's", async () => {
+      const user = userEvent.setup()
+      renderSeries()
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      expect(await screen.findByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+        'data-series-occurrence',
+        'true',
+      )
+      cleanup()
+      renderClient()
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      expect(await screen.findByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+        'data-series-occurrence',
+        'false',
+      )
+    })
+
+    it('"All in series" sends the typed slot at the instants generation puts it', async () => {
+      const user = userEvent.setup()
+      renderSeries()
+
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(await screen.findByRole('button', { name: 'event-form-save-gap' }))
+      await screen.findByText(EDIT_QUESTION)
+      await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+      // 02:30 stands at the gap's end, 03:00 EDT (07:00Z), and ends 30 minutes on.
+      await waitFor(() =>
+        expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          startAt: '2026-03-08T07:00:00.000Z',
+          endAt: '2026-03-08T07:30:00.000Z',
+          allDay: false,
+          wallClockSlot: { startMinutes: 150, durationMin: 30 },
+        }),
+      )
+      expect(updateEventMock).not.toHaveBeenCalled()
+      await waitFor(() => expect(token()).toBe('1'))
+    })
+
+    it('"This event" refuses the gap time, stores nothing and re-seeds the grid', async () => {
+      const user = userEvent.setup()
+      renderSeries()
+
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(await screen.findByRole('button', { name: 'event-form-save-gap' }))
+      await screen.findByText(EDIT_QUESTION)
+      await user.click(screen.getByRole('button', { name: 'This event' }))
+
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith("This time doesn't exist on this day."),
+      )
+      await waitFor(() => expect(token()).toBe('1'))
+      await settle()
+      expect(updateEventMock).not.toHaveBeenCalled()
+      expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+      expect(refreshMock).not.toHaveBeenCalled()
+      expect(token()).toBe('1')
+    })
   })
 
   it('sends a fields-only edit without a time', async () => {

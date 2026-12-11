@@ -133,10 +133,11 @@ export interface EventFormValues {
    * `startAt`/`endAt` then resolve past the gap and no longer read back as typed
    * (02:30–03:00 on New York's change day builds 03:30–03:00 EDT). Its length is
    * always positive. A series rule is wall-clock time, so the series row
-   * dialog's save and the create path (`toSeriesSubmitInput`) use it; "All in
-   * series" does not yet (#616).
+   * dialog's save, the create path (`toSeriesSubmitInput`) and the calendar's
+   * "All in series" (`seriesScopeEdit`, #616) use it.
    * A one-off event can't be saved with such a time (#615): the form shows
-   * "This time doesn't exist on this day." and Save stays disabled.
+   * "This time doesn't exist on this day." and Save stays disabled; a series
+   * occurrence's "This event" is refused by the calendar instead (#616).
    */
   readonly wallClockSlot?: WallClockSlot
 }
@@ -207,6 +208,14 @@ export interface EventFormDialogProps {
    * switch; Google leaves a fixed row alone, so the note follows the switch.
    */
   readonly imported?: boolean
+  /**
+   * An edit only (#616): the row is an occurrence of a series, which the
+   * calendar's edit dialog cannot tell from its hidden recurrence control. A
+   * time typed in a spring-forward gap is then let through with its
+   * `wallClockSlot`, for "All in series" to store as the rule's slot; the
+   * calendar refuses it for "This event" with `TIME_GAP_ERROR`.
+   */
+  readonly seriesOccurrence?: boolean
   /**
    * The person's own templates (cybond-specs#31), listed above the built-in
    * four in "Add from template". Picking one fills title, duration, color and
@@ -314,7 +323,8 @@ function sessionsPerWeek(freq: SeriesFreq | 'none', weekdays: readonly number[])
 // ─── Save-blocking reasons ──────────────────────────────────────────────────
 
 const TIME_ORDER_ERROR = 'End time must be after the start time.'
-const TIME_GAP_ERROR = "This time doesn't exist on this day."
+/** A one-off time a spring-forward skips (#615); the calendar toasts it for "This event" (#616). */
+export const TIME_GAP_ERROR = "This time doesn't exist on this day."
 const BLOCKED_REASON = {
   title: 'Add a title to save.',
   date: 'Pick a date to save.',
@@ -619,6 +629,7 @@ export function EventFormDialog({
   shareDetailsByDefault = false,
   keptFixedCount = 0,
   imported = false,
+  seriesOccurrence = false,
   myTemplates,
   onSaveAsTemplate,
 }: EventFormDialogProps): React.JSX.Element {
@@ -811,9 +822,10 @@ export function EventFormDialog({
   const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a
   // one-off event is just its instants, which would land up to an hour later
-  // than typed (#615): it can't be saved there. Exempt like the order check.
-  const repeats = showRecurrence && freq !== 'none'
-  const timeInGap = !repeats && !(storedFixed && fixed) && built?.slot != null
+  // than typed (#615): it can't be saved there. Exempt like the order check,
+  // and for a series occurrence, whose "All in series" stores the slot (#616).
+  const keepsSlot = (showRecurrence && freq !== 'none') || seriesOccurrence
+  const timeInGap = !keepsSlot && !(storedFixed && fixed) && built?.slot != null
   const timeError = timeOrderInvalid ? TIME_ORDER_ERROR : timeInGap ? TIME_GAP_ERROR : null
   const blockedReason = saveBlockedReason({
     titleMissing: title.trim() === '',
