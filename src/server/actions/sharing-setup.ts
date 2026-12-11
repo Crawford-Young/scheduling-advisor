@@ -33,9 +33,14 @@ interface SharingSetupAnswer {
  */
 export type SharingSetupErrorCode = 'unauthorized' | 'rate_limited' | 'failed' | 'invalid'
 
-export type SharingSetupResult =
-  | { readonly data: SharingSetupAnswer }
-  | { readonly error: string; readonly code: SharingSetupErrorCode }
+interface SharingSetupAnswered {
+  readonly data: SharingSetupAnswer
+}
+interface SharingSetupFailure {
+  readonly error: string
+  readonly code: SharingSetupErrorCode
+}
+export type SharingSetupResult = SharingSetupAnswered | SharingSetupFailure
 
 /**
  * Records the answer to the one-time sharing setup step: sets

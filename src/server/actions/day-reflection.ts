@@ -23,7 +23,13 @@ const START_FAILED = 'Failed to start the chat'
 const MIN_REFLECTION_CREDITS = 1
 const CONVERSATION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
-type StartReflectionChatResult = { data: { id: string } } | { error: string }
+interface ChatStarted {
+  readonly data: { readonly id: string }
+}
+interface Refused {
+  readonly error: string
+}
+type StartReflectionChatResult = ChatStarted | Refused
 
 /**
  * Saves the caller's day check-in. A thin wrapper (cybond-specs#37): identity

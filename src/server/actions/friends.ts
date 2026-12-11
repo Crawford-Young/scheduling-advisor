@@ -10,8 +10,17 @@ import { logger } from '@/lib/logger'
 import { sendFriendRequestSchema, friendshipTargetSchema } from '@/lib/schemas/friends'
 import { getFriendshipBetween, type FriendshipRow } from '@/server/queries/friends'
 
-type FriendActionResult = { data: FriendshipRow } | { error: unknown }
-type FriendDeleteResult = { data: { success: boolean } } | { error: unknown }
+interface FriendshipSaved {
+  readonly data: FriendshipRow
+}
+interface FriendshipDeleted {
+  readonly data: { readonly success: boolean }
+}
+interface Failure {
+  readonly error: unknown
+}
+type FriendActionResult = FriendshipSaved | Failure
+type FriendDeleteResult = FriendshipDeleted | Failure
 
 const FRIENDS_PATH = '/friends'
 

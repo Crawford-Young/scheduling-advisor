@@ -36,8 +36,12 @@ import { CalendarNotConnectedError } from '@/server/services/errors'
 // only, never the calendar id (the primary calendar's is the person's address)
 // and never an error message (a statement's message holds its bound values).
 
+interface SignedIn {
+  readonly userId: string
+}
+
 /** The session user's id, or the refusal: signed out or over the rate limit. */
-async function caller(): Promise<{ readonly userId: string } | GoogleImportActionError> {
+async function caller(): Promise<SignedIn | GoogleImportActionError> {
   const session = await auth()
   const userId = session?.user?.id
   if (!userId) return { error: 'Sign in to continue', code: 'unauthorized' }
