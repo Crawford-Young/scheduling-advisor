@@ -17,6 +17,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { settle } from '../support/settle'
 
 // cybond-specs#39 slice 3 against the real database: a stored goal edited at
 // /goals/[goalId]/edit. The save is `updateGoal`, which keeps each target's
@@ -105,20 +106,6 @@ async function seedGoal(userId: string, title: string): Promise<string> {
     checkpointDueOn: daysFromToday(CHECKPOINT_IN_DAYS),
   })
   return goalId
-}
-
-/**
- * Resolves once the route's reveal is over: its view transition and the page's
- * finite fade-ins (a box or a colour mid-fade reads the wrong frame).
- */
-async function settle(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      !(document as Document & { activeViewTransition?: unknown }).activeViewTransition &&
-      document
-        .getAnimations()
-        .every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity),
-  )
 }
 
 async function open(page: Page, path: string, heading: string, theme: Theme): Promise<void> {

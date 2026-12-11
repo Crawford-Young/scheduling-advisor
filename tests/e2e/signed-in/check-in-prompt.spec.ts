@@ -15,6 +15,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { settle } from '../support/settle'
 
 // cybond-specs#29 follow-up: the calendar's evening "Check in on today" card
 // and the Me page's "Daily check-in" row, both pointing at the day check-in on
@@ -84,20 +85,6 @@ async function openCalendar(page: Page, theme: Theme = 'dark'): Promise<void> {
   await page.goto(`/calendar?view=day&date=${today()}`)
   await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   await settle(page)
-}
-
-/**
- * Resolves once the route's reveal is over: its view transition and the page's
- * finite fade-ins (a box or a screenshot mid-fade measures the wrong frame).
- */
-async function settle(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      !(document as Document & { activeViewTransition?: unknown }).activeViewTransition &&
-      document
-        .getAnimations()
-        .every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity),
-  )
 }
 
 /**

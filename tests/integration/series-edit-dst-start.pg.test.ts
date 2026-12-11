@@ -15,8 +15,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // generation put a skipped rule time (a 02:30 rule's 03:00 EDT) moves from
 // the rule's own time, as the moved rule generates it (#561), and an "All in
 // series" resize with no move ends that row from the rule's time too (#563). A slot
-// typed in a gap (02:30 on New York's change day) is stored as typed, the rule at the
-// typed slot and every row where generation puts it (#616). Only
+// typed in a gap (02:30 on New York's change day, 23:15 in Nuuk's day-ending gap, #631)
+// is stored as typed, the rule at the typed slot and every row where generation puts it (#616). Only
 // `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
@@ -375,6 +375,10 @@ describe('a row at a skipped rule time is resized from the rule’s own time (#5
 })
 
 describe('an "All in series" slot typed in a spring-forward gap is stored as typed (#616)', () => {
+  const NUUK = 'America/Nuuk'
+  /** Nuuk's rule as created, 13:15, and the slot typed in its day-ending gap, 23:15. */
+  const NUUK_RULE_MINUTES = 13 * 60 + 15
+  const NUUK_TYPED_MINUTES = 23 * 60 + 15
   /** A daily 09:00 hour in New York, created before the change day (2026-03-08). */
   async function createNineAm(title: string): Promise<string> {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-03-05T17:00:00Z') })
@@ -390,12 +394,15 @@ describe('an "All in series" slot typed in a spring-forward gap is stored as typ
     return created.data.id
   }
 
-  /** The pending rows by their New York day, as ISO start and end. */
-  async function slotsByDay(seriesId: string): Promise<Map<string, [string, string]>> {
+  /** The pending rows by their day in `timeZone` (New York when left out), as ISO start and end. */
+  async function slotsByDay(
+    seriesId: string,
+    timeZone = NEW_YORK,
+  ): Promise<Map<string, [string, string]>> {
     const rows = await pendingOf(seriesId)
     return new Map(
       rows.map((row) => [
-        row.startAt.toLocaleDateString('en-CA', { timeZone: NEW_YORK }),
+        row.startAt.toLocaleDateString('en-CA', { timeZone }),
         [row.startAt.toISOString(), row.endAt.toISOString()],
       ]),
     )
@@ -437,6 +444,49 @@ describe('an "All in series" slot typed in a spring-forward gap is stored as typ
     expect(days.get('2026-03-07')).toEqual(['2026-03-07T07:30:00.000Z', '2026-03-07T08:00:00.000Z'])
     expect(days.get('2026-03-08')).toEqual(['2026-03-08T07:00:00.000Z', '2026-03-08T07:30:00.000Z'])
     expect(days.get('2026-03-09')).toEqual(['2026-03-09T06:30:00.000Z', '2026-03-09T07:00:00.000Z'])
+    const generated = await generatedSlots(id)
+    for (const [start, end] of days.values())
+      expect({ start, end }).toEqual({ start, end: generated.get(start) })
+  })
+
+  it('stores a Nuuk 13:15 rule at 23:15 for 30 minutes, typed in a gap that ends the day', async () => {
+    // Nuuk's 2026-03-28 gap ends the day (Saturday 23:00 -02 → Sunday 00:00 -01).
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-03-25T15:00:00Z') })
+    const created = await createSeriesFor(OWNER, {
+      title: 'the Nuuk gap slot typed',
+      freq: 'daily',
+      startMinutes: NUUK_RULE_MINUTES,
+      durationMin: 60,
+      timeZone: NUUK,
+      anchorStartAt: '2026-03-25T15:15:00Z',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const id = created.data.id
+    const changeDay = (await pendingOf(id)).find(
+      (row) => row.startAt.toISOString() === '2026-03-28T15:15:00.000Z',
+    )
+    expect(changeDay).toBeDefined()
+    // 23:15 typed on Saturday stands at 22:15 -02 (Sunday 00:15Z), as generation
+    // moves a slot in a day-ending gap back; its 23:45 end at the gap's end (01:00Z).
+    const moved = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: changeDay!.id,
+      startAt: '2026-03-29T00:15:00.000Z',
+      endAt: '2026-03-29T01:00:00.000Z',
+      allDay: false,
+      wallClockSlot: { startMinutes: NUUK_TYPED_MINUTES, durationMin: 30 },
+    })
+    expect(moved).toHaveProperty('data')
+
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    expect(series).toMatchObject({ startMinutes: NUUK_TYPED_MINUTES, durationMin: 30 })
+    const edited = (await pendingOf(id)).find((row) => row.id === changeDay!.id)
+    expect([edited?.startAt.toISOString(), edited?.endAt.toISOString()]).toEqual([
+      '2026-03-29T00:15:00.000Z',
+      '2026-03-29T01:00:00.000Z',
+    ])
+    const days = await slotsByDay(id, NUUK)
+    expect(days.get('2026-03-27')).toEqual(['2026-03-28T01:15:00.000Z', '2026-03-28T01:45:00.000Z'])
+    expect(days.get('2026-03-29')).toEqual(['2026-03-30T00:15:00.000Z', '2026-03-30T00:45:00.000Z'])
     const generated = await generatedSlots(id)
     for (const [start, end] of days.values())
       expect({ start, end }).toEqual({ start, end: generated.get(start) })

@@ -20,6 +20,7 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 import { recordServerActions } from '../support/server-actions'
+import { settle } from '../support/settle'
 
 // cybond-specs#34 against the real database: rate a day on /reflections and on
 // the calendar's evening card, see it coloured in the year heatmap, set and
@@ -188,20 +189,6 @@ async function expectNoAxeViolations(page: Page): Promise<void> {
 
 async function pinTheme(page: Page, theme: Theme): Promise<void> {
   await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-}
-
-/**
- * Resolves once the route's reveal is over: its view transition and the page's
- * finite fade-ins (a box or a colour mid-fade reads the wrong frame).
- */
-async function settle(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      !(document as Document & { activeViewTransition?: unknown }).activeViewTransition &&
-      document
-        .getAnimations()
-        .every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity),
-  )
 }
 
 async function openReflections(page: Page, theme: Theme = 'dark'): Promise<void> {

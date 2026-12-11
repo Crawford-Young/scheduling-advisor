@@ -7,6 +7,7 @@ import {
   keptFixedOccurrencesSchema,
   createDaySeriesSchema,
   canonicalSeriesTimeZone,
+  wallClockSlotSchema,
 } from '@/lib/schemas/series'
 
 const base = {
@@ -619,5 +620,34 @@ describe('keptFixedOccurrencesSchema (#481)', () => {
     ]) {
       expect(keptFixedOccurrencesSchema.safeParse(input).success).toBe(false)
     }
+  })
+})
+
+describe('wallClockSlotSchema durationMin (#631)', () => {
+  it('takes a slot of up to one day and refuses a longer one', () => {
+    expect(wallClockSlotSchema.safeParse({ startMinutes: 0, durationMin: 1440 }).success).toBe(true)
+    expect(wallClockSlotSchema.safeParse({ startMinutes: 0, durationMin: 1441 }).success).toBe(
+      false,
+    )
+  })
+
+  it("leaves the rule's own length unbounded above", () => {
+    expect(
+      createSeriesSchema.safeParse({ ...base, freq: 'daily', durationMin: 1441 }).success,
+    ).toBe(true)
+    expect(
+      updateSeriesSchema.safeParse({ id: crypto.randomUUID(), durationMin: 1441 }).success,
+    ).toBe(true)
+    const day = {
+      title: 'Drag',
+      startMinutes: 540,
+      weekdays: [1],
+      anchorStartAt: '2027-01-04T09:00:00Z',
+      until: '2027-01-04T10:00:00Z',
+    }
+    expect(
+      createDaySeriesSchema.safeParse({ ...day, timeZone: 'America/New_York', durationMin: 1441 })
+        .success,
+    ).toBe(true)
   })
 })
