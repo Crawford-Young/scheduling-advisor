@@ -1178,6 +1178,56 @@ describe('planSync: Google changes', () => {
     expect(linkOf(fixedOverride, item.id!)).toMatchObject({ state: 'detached', eventId: 'ov' })
   })
 
+  it.each([
+    ['a completed row', 'completed', NOW],
+    // The run's `now` lies weeks past the row: older than the pending read's window.
+    ['a pending row older than the window', 'pending', new Date('2027-03-01T00:00:00Z')],
+  ] as const)(
+    '%s at the slot holds it: the override is suppressed, a cancellation keeps it (#420)',
+    (_label, status, now) => {
+      const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+      const at = {
+        now,
+        links: map<LinkRow>([
+          ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+        ]),
+        events: map([
+          ['h', event('h', { seriesId: 's1', startAt: new Date('2027-01-15T12:00:00Z'), status })],
+        ]),
+      }
+      const override = planSync(state({ ...at, items: [item] }))
+      expect(override.eventInserts).toEqual([])
+      expect(override.eventDeletes).toEqual([])
+      expect(linkOf(override, item.id!)).toMatchObject({
+        kind: 'override',
+        state: 'suppressed',
+        eventId: null,
+      })
+      const cancel = planSync(state({ ...at, items: [{ ...item, status: 'cancelled' }] }))
+      expect(cancel.eventDeletes).toEqual([])
+      expect(linkOf(cancel, item.id!)).toMatchObject({ kind: 'cancelled', seriesId: 's1' })
+    },
+  )
+
+  it('a held row holds its slot even beside a changeable row at the same instant (#420)', () => {
+    const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    const slot = new Date('2027-01-15T12:00:00Z')
+    const links = map<LinkRow>([
+      ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+    ])
+    for (const held of [{ status: 'completed' as const }, { fixed: true }]) {
+      // The changeable row comes first: a pending row the person dragged onto the slot.
+      const events = map([
+        ['dragged', event('dragged', { seriesId: 's1', startAt: slot })],
+        ['held', event('held', { seriesId: 's1', startAt: slot, ...held })],
+      ])
+      const p = planSync(state({ items: [item], links, events }))
+      expect(p.eventDeletes).toEqual([])
+      expect(p.eventInserts).toEqual([])
+      expect(linkOf(p, item.id!)).toMatchObject({ state: 'suppressed', eventId: null })
+    }
+  })
+
   it('ignores a child whose master is unknown, dead or has lost its series', () => {
     const child = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
     for (const master of [

@@ -1,0 +1,289 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+// A Google override or cancellation of an imported series' instance whose
+// occurrence the sync must not replace, against a real Postgres (#420,
+// docs/agents/google-import.md): a completed occurrence, upcoming or past, and
+// one older than FIRST_SYNC_PAST_DAYS. The row at the slot holds it, as a past
+// pending row does: the override's link is suppressed and no event is created
+// beside the row, and a cancellation never deletes it. The series is imported
+// by a real full-list sync; only `next/cache`, `server-only` and the Google
+// read client are mocked.
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+const read = vi.hoisted(() => ({
+  listGoogleCalendars: vi.fn(),
+  listGoogleEvents: vi.fn(),
+  listGoogleInstances: vi.fn(),
+}))
+vi.mock('@/server/services/impl/google-calendar-read', () => read)
+
+import { and, asc, eq, gte, lt } from 'drizzle-orm'
+import { db } from '@/db'
+import { events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import { syncGoogleCalendar } from '@/server/google-import/sync'
+import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import { resetDatabase } from '../e2e/support/database'
+
+const OWNER = '42000000-0000-4000-8000-000000000420'
+const MS_PER_MINUTE = 60_000
+const MS_PER_HOUR = 60 * MS_PER_MINUTE
+const MS_PER_DAY = 24 * MS_PER_HOUR
+const DAYS_PER_WEEK = 7
+const MS_PER_WEEK = DAYS_PER_WEEK * MS_PER_DAY
+const MONDAY = 1
+/** Google's rule: Mondays 09:00 UTC. */
+const START_MINUTES = 9 * 60
+const DURATION_MIN = 30
+/** The master began this many weeks ago, so its past slots are its own. */
+const MASTER_WEEKS_BACK = 10
+/** The upcoming week the test completes, counted from the first upcoming one. */
+const CHANGED_WEEK = 3
+/**
+ * A past week inside the state read's window, counted back from the next
+ * Monday slot, which is from 9 hours to 7 days 9 hours away: two weeks back is
+ * always at least six days past, whatever the day and hour the suite runs at
+ * (one week back is today's still-upcoming slot on a Monday before 09:00 UTC).
+ */
+const IN_WINDOW_WEEKS = 2
+/** The first whole week before the state read's window (`now - FIRST_SYNC_PAST_DAYS`). */
+const OUT_OF_WINDOW_WEEKS = Math.ceil(FIRST_SYNC_PAST_DAYS / DAYS_PER_WEEK) + 1
+/** Google moved the overridden instance three hours after its slot. */
+const OVERRIDE_MOVE_MS = 3 * MS_PER_HOUR
+
+interface Row {
+  readonly id: string
+  readonly startAt: Date
+  readonly status: string
+}
+
+beforeAll(async () => {
+  await resetDatabase()
+  await db
+    .insert(users)
+    .values({ id: OWNER, email: 'pg-420@example.test', name: 'Owner', username: 'pg_420' })
+})
+
+afterEach(() => {
+  read.listGoogleEvents.mockReset()
+  read.listGoogleInstances.mockReset()
+})
+
+/** Every row of the series, any status, on the UTC day of `slot`. */
+async function rowsOnDayOf(seriesId: string, slot: Date): Promise<Row[]> {
+  const midnight = Math.floor(slot.getTime() / MS_PER_DAY) * MS_PER_DAY
+  const rows = await db
+    .select({ id: events.id, startAt: events.startAt, status: events.status })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, OWNER),
+        eq(events.seriesId, seriesId),
+        gte(events.startAt, new Date(midnight)),
+        lt(events.startAt, new Date(midnight + MS_PER_DAY)),
+      ),
+    )
+    .orderBy(asc(events.startAt))
+  return rows.map((row) => ({ id: row.id, startAt: row.startAt!, status: row.status }))
+}
+
+/** The first Monday 09:00 UTC at least a day from now. */
+function nextMondaySlot(): Date {
+  const midnight = Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY
+  let at = midnight + MS_PER_DAY + START_MINUTES * MS_PER_MINUTE
+  while (new Date(at).getUTCDay() !== MONDAY) at += MS_PER_DAY
+  return new Date(at)
+}
+
+function utc(instant: Date): { dateTime: string; timeZone: string } {
+  return { dateTime: instant.toISOString(), timeZone: 'UTC' }
+}
+
+/** An instant as an iCalendar UTC date-time (`20270101T090000Z`). */
+function icalUtc(instant: Date): string {
+  return instant
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}/, '')
+}
+
+/**
+ * A weekly Monday 09:00 UTC master that began weeks ago, imported by a
+ * full-list first sync of its own calendar; the imported series' id.
+ */
+async function importSeries(calendarId: string, master: string): Promise<string> {
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId,
+    summary: 'Person',
+    timeZone: 'UTC',
+    accessRole: 'owner',
+    selected: true,
+  })
+  const first = new Date(nextMondaySlot().getTime() - MASTER_WEEKS_BACK * MS_PER_WEEK)
+  read.listGoogleEvents.mockResolvedValueOnce({
+    kind: 'events',
+    events: [
+      {
+        id: master,
+        etag: '"m1"',
+        status: 'confirmed',
+        summary: 'Gym',
+        start: utc(first),
+        end: utc(new Date(first.getTime() + DURATION_MIN * MS_PER_MINUTE)),
+        recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO'],
+      },
+    ],
+    nextSyncToken: `${master}-token-1`,
+  })
+  read.listGoogleInstances.mockResolvedValue([])
+  expect(await syncGoogleCalendar(OWNER, calendarId, new Date())).toMatchObject({
+    kind: 'synced',
+  })
+  const link = await linkOf(master)
+  expect(link).toMatchObject({ kind: 'series', state: 'active' })
+  return link!.seriesId!
+}
+
+/** An incremental sync listing one changed instance. */
+async function syncChange(calendarId: string, item: GoogleEvent, token: string): Promise<void> {
+  read.listGoogleEvents.mockResolvedValueOnce({
+    kind: 'events',
+    events: [item],
+    nextSyncToken: token,
+  })
+  read.listGoogleInstances.mockResolvedValue([])
+  expect(await syncGoogleCalendar(OWNER, calendarId, new Date())).toMatchObject({
+    kind: 'synced',
+  })
+}
+
+async function linkOf(googleEventId: string) {
+  const [row] = await db
+    .select()
+    .from(googleEventLinks)
+    .where(
+      and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.googleEventId, googleEventId)),
+    )
+  return row
+}
+
+/** Google's override of the instance at `slot`, moved three hours later. */
+function overrideOf(master: string, slot: Date, etag: string): GoogleEvent {
+  const start = new Date(slot.getTime() + OVERRIDE_MOVE_MS)
+  return {
+    id: `${master}_${icalUtc(slot)}`,
+    etag,
+    status: 'confirmed',
+    summary: 'Gym (late)',
+    recurringEventId: master,
+    originalStartTime: utc(slot),
+    start: utc(start),
+    end: utc(new Date(start.getTime() + DURATION_MIN * MS_PER_MINUTE)),
+  }
+}
+
+/** The series' upcoming occurrence of week `CHANGED_WEEK`, marked completed in Cybond. */
+async function completeUpcoming(seriesId: string): Promise<Row> {
+  const slot = new Date(nextMondaySlot().getTime() + CHANGED_WEEK * MS_PER_WEEK)
+  const [row] = await rowsOnDayOf(seriesId, slot)
+  expect(row).toMatchObject({ startAt: slot, status: 'pending' })
+  await db.update(events).set({ status: 'completed' }).where(eq(events.id, row!.id))
+  return { ...row!, status: 'completed' }
+}
+
+/** A row of the series `weeksBack` weeks before the next Monday slot, as an earlier sweep left it. */
+async function plantPast(seriesId: string, weeksBack: number, status: 'pending' | 'completed') {
+  const slot = new Date(nextMondaySlot().getTime() - weeksBack * MS_PER_WEEK)
+  expect(await rowsOnDayOf(seriesId, slot)).toEqual([])
+  const [row] = await db
+    .insert(events)
+    .values({
+      userId: OWNER,
+      seriesId,
+      title: 'Gym',
+      startAt: slot,
+      endAt: new Date(slot.getTime() + DURATION_MIN * MS_PER_MINUTE),
+      status,
+    })
+    .returning({ id: events.id, startAt: events.startAt, status: events.status })
+  return { id: row!.id, startAt: row!.startAt!, status: row!.status }
+}
+
+/** The override's link: suppressed, with no target and Google's own slot. */
+async function expectSuppressed(master: string, slot: Date): Promise<void> {
+  expect(await linkOf(`${master}_${icalUtc(slot)}`)).toMatchObject({
+    kind: 'override',
+    state: 'suppressed',
+    eventId: null,
+    seriesId: null,
+    recurringEventId: master,
+    originalStartAt: slot,
+  })
+}
+
+describe('a Google override of an occurrence the sync may not replace (#420)', () => {
+  it('an upcoming completed occurrence holds its slot, through a later change too', async () => {
+    const calendarId = 'completed@example.com'
+    const master = 'gym0420c'
+    const seriesId = await importSeries(calendarId, master)
+    const completed = await completeUpcoming(seriesId)
+
+    await syncChange(calendarId, overrideOf(master, completed.startAt, '"o1"'), `${master}-t2`)
+
+    expect(await rowsOnDayOf(seriesId, completed.startAt)).toEqual([completed])
+    await expectSuppressed(master, completed.startAt)
+
+    // Google changes the override again: the suppressed link is never written.
+    await syncChange(calendarId, overrideOf(master, completed.startAt, '"o2"'), `${master}-t3`)
+
+    expect(await rowsOnDayOf(seriesId, completed.startAt)).toEqual([completed])
+    await expectSuppressed(master, completed.startAt)
+    expect(await linkOf(`${master}_${icalUtc(completed.startAt)}`)).toMatchObject({ etag: '"o1"' })
+  })
+
+  it.each([
+    ['a completed occurrence two weeks ago', IN_WINDOW_WEEKS, 'completed'],
+    ['a pending occurrence older than the window', OUT_OF_WINDOW_WEEKS, 'pending'],
+    ['a completed occurrence older than the window', OUT_OF_WINDOW_WEEKS, 'completed'],
+  ] as const)('%s holds its slot', async (_label, weeksBack, status) => {
+    const calendarId = `past-${weeksBack}-${status}@example.com`
+    const master = `gym0420p${weeksBack}${status[0]}`
+    const seriesId = await importSeries(calendarId, master)
+    const planted = await plantPast(seriesId, weeksBack, status)
+
+    await syncChange(calendarId, overrideOf(master, planted.startAt, '"o1"'), `${master}-t2`)
+
+    expect(await rowsOnDayOf(seriesId, planted.startAt)).toEqual([planted])
+    await expectSuppressed(master, planted.startAt)
+  })
+
+  it('a cancellation of a completed occurrence keeps the row and skips the slot', async () => {
+    const calendarId = 'cancel-completed@example.com'
+    const master = 'gym0420x'
+    const seriesId = await importSeries(calendarId, master)
+    const completed = await completeUpcoming(seriesId)
+    const childId = `${master}_${icalUtc(completed.startAt)}`
+
+    await syncChange(
+      calendarId,
+      {
+        id: childId,
+        etag: '"c1"',
+        status: 'cancelled',
+        recurringEventId: master,
+        originalStartTime: utc(completed.startAt),
+      },
+      `${master}-t2`,
+    )
+
+    expect(await rowsOnDayOf(seriesId, completed.startAt)).toEqual([completed])
+    expect(await linkOf(childId)).toMatchObject({
+      kind: 'cancelled',
+      state: 'active',
+      seriesId,
+      originalStartAt: completed.startAt,
+    })
+  })
+})

@@ -17,17 +17,20 @@ import {
 } from '@/lib/google-import'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
+import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import {
   eventFields,
   fallbackExpansions,
   generationOptions,
+  instantOf,
   matchKey,
   planSync,
   withGenerations,
   type FetchedExpansion,
   type LinkRow,
   type SyncPlan,
+  type SyncState,
   type TargetEvent,
 } from '@/server/google-import/plan'
 import { notLinked } from '@/server/google-import/skip-slots'
@@ -232,6 +235,87 @@ function withoutCopies(
   return items.filter((item) => ![item.id, item.recurringEventId].some(elsewhere))
 }
 
+/** A Cybond event as the plan reads it (`TargetEvent`). */
+const eventColumns = {
+  id: events.id,
+  seriesId: events.seriesId,
+  startAt: events.startAt,
+  endAt: events.endAt,
+  allDay: events.allDay,
+  status: events.status,
+  fixed: events.fixed,
+}
+
+/**
+ * Whether `applyChild` may look up the occurrence at this child's slot, read
+ * conservatively from `applyItem` and `applyChild`: never for a cancellation
+ * (it never deletes a row the sync may not change) or for an unchanged etag;
+ * with no link of its own here, or with a live link (`active`) other than an
+ * override, which is rewritten where it stands: a cancelled instance Google
+ * restores looks up its slot again.
+ */
+function needsSlot(item: GoogleEvent, link: LinkRow | undefined): boolean {
+  if (item.status === 'cancelled') return false
+  if (!link) return true
+  return link.state === 'active' && link.kind !== 'override' && link.etag !== item.etag
+}
+
+/**
+ * The rows at each listed override's slot on its linked series (#420), of any
+ * status and age: at every instant `applyChild` may find the occurrence at
+ * (`seriesOccurrenceStarts`, which holds `movedSeriesStarts`). Only for a child
+ * the plan may look a slot up for (`needsSlot`), under a stored `active` series
+ * master link. The pending read
+ * sees neither a completed row nor one older than FIRST_SYNC_PAST_DAYS, so
+ * without this the plan would take such a slot as free and create the override
+ * beside its row; seen, the row holds the slot as a past pending one does, and
+ * the override's link is suppressed. A cancellation reads nothing: it never
+ * deletes a row the sync may not change. Read per series, in chunks of
+ * `INSERT_CHUNK` starts.
+ */
+async function readSlotRows(
+  userId: string,
+  items: readonly GoogleEvent[],
+  stored: Pick<SyncState, 'links' | 'series'>,
+  timeZone: string,
+): Promise<TargetEvent[]> {
+  const starts = new Map<string, Set<number>>()
+  for (const item of items) {
+    // An item with no id never reaches the plan (`normalise`).
+    if (!item.id || !item.recurringEventId || !needsSlot(item, stored.links.get(item.id))) continue
+    const master = stored.links.get(item.recurringEventId)
+    const series =
+      master?.kind === 'series' && master.state === 'active' && master.seriesId !== null
+        ? stored.series.get(master.seriesId)
+        : undefined
+    const original = instantOf(item.originalStartTime, timeZone)
+    if (!series || !original) continue
+    const own = starts.get(series.id) ?? new Set<number>()
+    for (const start of seriesOccurrenceStarts(series, original)) own.add(start.getTime())
+    starts.set(series.id, own)
+  }
+  const rows: TargetEvent[] = []
+  for (const [seriesId, own] of starts) {
+    for (const chunk of chunks([...own])) {
+      const found = await db
+        .select(eventColumns)
+        .from(events)
+        .where(
+          and(
+            eq(events.userId, userId),
+            eq(events.seriesId, seriesId),
+            inArray(
+              events.startAt,
+              chunk.map((ms) => new Date(ms)),
+            ),
+          ),
+        )
+      rows.push(...(found as TargetEvent[]))
+    }
+  }
+  return rows
+}
+
 /** The calendar's links and every Cybond row the plan may touch. */
 async function readState(userId: string, calendarId: string, now: Date) {
   const linkRows = await db
@@ -249,15 +333,6 @@ async function readState(userId: string, calendarId: string, now: Date) {
     })
     .from(googleEventLinks)
     .where(ownLinks(userId, calendarId))
-  const eventColumns = {
-    id: events.id,
-    seriesId: events.seriesId,
-    startAt: events.startAt,
-    endAt: events.endAt,
-    allDay: events.allDay,
-    status: events.status,
-    fixed: events.fixed,
-  }
   // Every join is on id AND user_id: a link never surfaces another person's row.
   const targets = await db
     .select(eventColumns)
@@ -475,8 +550,10 @@ async function run(
     const stored = await readState(userId, calendarId, now)
     const copies = await readCopies(userId, calendarId, listedChanges.items)
     const kept = withoutCopies(listedChanges.items, stored.links, copies)
+    const held = await readSlotRows(userId, kept, stored, timeZone)
     return {
       ...stored,
+      events: new Map([...stored.events, ...held.map((row) => [row.id, row] as const)]),
       items: kept,
       matches: firstSync ? await readMatches(userId, kept, timeZone) : new Map<string, string>(),
     }
