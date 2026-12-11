@@ -11,6 +11,7 @@
 // backslash and no fragment. The authorize route also re-writes its query with
 // `URLSearchParams`, which percent-encodes every `/`, `:` and `\`, so its
 // callbackUrl never holds `//` either.
+import { isSameOriginPath } from '@/lib/same-origin-path'
 
 export const DEFAULT_LOGIN_REDIRECT = '/'
 export const LOGIN_PATH = '/login'
@@ -47,7 +48,7 @@ function isUnder(pathname: string, root: string): boolean {
 
 export function loginCallbackTarget(raw: string | readonly string[] | undefined): string {
   if (typeof raw !== 'string' || raw.length > MAX_CALLBACK_LENGTH) return DEFAULT_LOGIN_REDIRECT
-  if (!raw.startsWith('/') || raw.includes('//') || UNSAFE.test(raw)) {
+  if (!isSameOriginPath(raw) || raw.includes('//') || UNSAFE.test(raw)) {
     return DEFAULT_LOGIN_REDIRECT
   }
   const queryStart = raw.indexOf('?')
