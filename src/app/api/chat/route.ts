@@ -45,8 +45,9 @@ type StreamPart = TextStreamPart<ToolSet>
 // The AI SDK's finish reason for a provider stream cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
 
-// The stream error types @ai-sdk/anthropic maps to a status (#540). A stream
-// error's `type` is logged only when it is one of these, never free text.
+// The stream error types @ai-sdk/anthropic maps to a status, plus Anthropic's
+// documented `timeout_error` (504), which the SDK does not map (#540, #547). A
+// stream error's `type` is logged only when it is one of these, never free text.
 const PROVIDER_ERROR_TYPES: ReadonlySet<unknown> = new Set([
   'api_error',
   'overloaded_error',
@@ -57,6 +58,7 @@ const PROVIDER_ERROR_TYPES: ReadonlySet<unknown> = new Set([
   'not_found_error',
   'billing_error',
   'invalid_request_error',
+  'timeout_error',
 ])
 const isProviderErrorType = (value: unknown): value is string => PROVIDER_ERROR_TYPES.has(value)
 
