@@ -294,7 +294,8 @@ test('closing the ?edit= dialog drops the param, and following the link again re
   eventsUser,
 }) => {
   const editUrl = new RegExp(`/events\\?edit=${eventsUser.seriesIds.mobility}$`)
-  await openEvents(page, `/events?edit=${eventsUser.seriesIds.mobility}`)
+  // Wait on the dialog, not the heading: an open modal hides the h1.
+  await page.goto(`/events?edit=${eventsUser.seriesIds.mobility}`)
   const dialog = page.getByRole('dialog', { name: 'Edit event' })
   await expect(dialog).toBeVisible()
 
@@ -316,7 +317,9 @@ test('closing the ?edit= dialog drops the param, and following the link again re
     .getByRole('option', { name: EVENTS_TABLE_TITLES.mobility })
     .click()
   await expect(page).toHaveURL(editUrl)
-  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(
+    EVENTS_TABLE_TITLES.mobility,
+  )
 })
 
 test('an ?edit= id that is not one of the viewer’s series is ignored', async ({ page }) => {
