@@ -10,10 +10,11 @@ dev:
 test:
     pnpm exec vitest run --coverage
 
-# Run E2E tests; extra arguments go to Playwright (CI passes --shard=n/total)
+# Run E2E tests; extra arguments go to Playwright (CI passes --shard=n/total).
+# No deps check: from a .claude/worktrees checkout it would relink the main node_modules (#640).
 [positional-arguments]
 e2e *args:
-    pnpm exec playwright test "$@"
+    pnpm --config.verify-deps-before-run=false exec playwright test "$@"
 
 # Run the Postgres integration tests (needs E2E_PG_URL: a disposable local database, wiped)
 integration:

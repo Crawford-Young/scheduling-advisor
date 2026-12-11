@@ -104,7 +104,10 @@ export default defineConfig({
   webServer: [
     ...helperServers,
     {
-      command: 'pnpm dev',
+      // No deps check: from a .claude/worktrees checkout (node_modules a symlink to the
+      // main checkout's) pnpm would reinstall and repoint the main links into the worktree (#640).
+      // Needed when Playwright starts directly; under `pnpm exec` pnpm already skips it for children.
+      command: 'pnpm --config.verify-deps-before-run=false dev',
       url: `${BASE_URL}/api/health`,
       reuseExistingServer: !process.env.CI,
       timeout: WEB_SERVER_TIMEOUT_MS,
