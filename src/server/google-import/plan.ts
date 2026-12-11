@@ -31,6 +31,11 @@ import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type SeriesInsert = (typeof eventSeries)['$inferInsert']
+/**
+ * A series as the plan holds it, insert stamps left out: a new one takes the
+ * columns' UTC default (#545), never the run's clock.
+ */
+type PlannedSeries = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
 type EventInsert = (typeof events)['$inferInsert']
 
 const MS_PER_MINUTE = 60_000
@@ -132,7 +137,7 @@ export type EventFields = Pick<
  */
 export interface SeriesGeneration {
   /** The series as this run stores it, its mark reset so the whole window is planned. */
-  readonly series: SeriesRow
+  readonly series: PlannedSeries
   readonly window: GenerationWindow
   /** Slots Google does not hold: EXDATEs, cancelled and moved instances (epoch ms). */
   readonly skipStartAtMs: ReadonlySet<number>
@@ -147,7 +152,7 @@ export interface SeriesGeneration {
 }
 
 export interface SyncPlan {
-  readonly seriesInserts: SeriesRow[]
+  readonly seriesInserts: PlannedSeries[]
   readonly seriesUpdates: { readonly id: string; readonly fields: Partial<SeriesInsert> }[]
   /** Series whose upcoming, pending, unfixed, unlinked occurrences are deleted. */
   readonly seriesClears: string[]
@@ -622,7 +627,7 @@ export function planSync(state: SyncState): SyncPlan {
 
   /** Asks sync.ts for a series' occurrences over the rule-edit window, skipping Google's missing slots. */
   const generate = (
-    series: SeriesRow,
+    series: PlannedSeries,
     masterId: string,
     mapped: MappedGoogleSeries,
     rebuild: boolean,
@@ -650,10 +655,8 @@ export function planSync(state: SyncState): SyncPlan {
       fixed: false,
       remindMinutesBefore: null,
       generatedThrough: null,
-      createdAt: now,
-      updatedAt: now,
       ...seriesFields(item, mapped),
-    } as SeriesRow
+    } as PlannedSeries
     generate(row, item.id, mapped, false)
     plan.seriesInserts.push(row)
     counts.created++
@@ -671,7 +674,7 @@ export function planSync(state: SyncState): SyncPlan {
       write(linkWrite(link, { state: current ? 'detached' : 'suppressed' }, item.etag))
       return
     }
-    const updated = { ...current, ...seriesFields(item, mapped), updatedAt: now } as SeriesRow
+    const updated = { ...current, ...seriesFields(item, mapped) } as PlannedSeries
     clearSeries(current.id)
     generate(updated, item.id, mapped, true)
     plan.seriesUpdates.push({

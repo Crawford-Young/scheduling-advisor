@@ -131,7 +131,8 @@ export async function generateEventsForSeries(
  * sends both in one batch with its own series UPDATE and DELETE (#295).
  */
 export async function planSeriesGeneration(
-  series: SeriesRow,
+  // The stamps are never read: the import plans a new series without them (#545).
+  series: Omit<SeriesRow, 'createdAt' | 'updatedAt'>,
   now: Date,
   window: GenerationWindow = resolveGenerationWindow(now),
   options: GenerationOptions = {},
