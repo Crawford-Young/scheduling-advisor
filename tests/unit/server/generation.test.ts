@@ -917,4 +917,23 @@ describe('imported series skip slots', () => {
     expect(second.map((r) => r.startAt)).toContainEqual(slot)
     vi.useRealTimers()
   })
+
+  // #569: a rule edit moved the series' time, so Google's slot still stands at
+  // the old one; the sweep skips its day, as the edit did (`skippedDays`).
+  it('the sweep skips the day of a slot at another time, in the series’ zone', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    // Monday 22:00 in New York, already Tuesday in UTC; the rule is Mondays at 10:00.
+    const oldSlot = new Date('2026-01-13T03:00:00.000Z')
+    const newSlot = new Date('2026-01-12T15:00:00.000Z')
+    mockImportedSkipSlots.mockResolvedValueOnce(new Map([['s1', new Set([oldSlot.getTime()])]]))
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow({ id: 's1', timeZone: 'America/New_York' }),
+      makeSeriesRow({ id: 's2', timeZone: 'America/New_York' }),
+    ])
+    await generateEvents('user-123')
+    expect(guardedPlan(0).rows.map((r) => r.startAt)).not.toContainEqual(newSlot)
+    expect(guardedPlan(1).rows.map((r) => r.startAt)).toContainEqual(newSlot)
+    vi.useRealTimers()
+  })
 })
