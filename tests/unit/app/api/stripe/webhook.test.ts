@@ -156,6 +156,94 @@ describe('POST /api/stripe/webhook', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
+  function completed(object: Record<string, unknown>): void {
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'checkout.session.completed',
+      data: { object: { client_reference_id: 'user-123', ...object } },
+    })
+  }
+
+  it('checkout subscription without a customer or subscription id sets only the plan', async () => {
+    completed({
+      customer: null,
+      mode: 'subscription',
+      subscription: null,
+      metadata: { tier: 'pro' },
+    })
+    expect((await POST(makeRequest())).status).toBe(200)
+    expect(mockSetUpdate).toHaveBeenCalledWith({ plan: 'pro' })
+    expect(mockRetrieveSubscription).not.toHaveBeenCalled()
+  })
+
+  it('checkout subscription whose Stripe subscription has no period end keeps the reset date', async () => {
+    mockRetrieveSubscription.mockResolvedValueOnce({ items: { data: [] } })
+    completed({
+      customer: 'cus_abc',
+      mode: 'subscription',
+      subscription: 'sub_1',
+      metadata: { tier: 'pro' },
+    })
+    await POST(makeRequest())
+    expect(mockSetUpdate).toHaveBeenCalledWith({ plan: 'pro', stripeCustomerId: 'cus_abc' })
+  })
+
+  it('checkout subscription with an unknown tier credits zero tokens', async () => {
+    completed({ customer: null, mode: 'subscription', subscription: null, metadata: { tier: 'x' } })
+    await POST(makeRequest())
+    expect(mockValuesInsert).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'monthly_grant', amount: 0 }),
+    )
+  })
+
+  it.each([
+    ['subscription without metadata', { mode: 'subscription' }],
+    ['subscription metadata without a tier', { mode: 'subscription', metadata: {} }],
+    ['payment without metadata', { mode: 'payment' }],
+    ['payment with a non-positive credit count', { mode: 'payment', metadata: { credits: '0' } }],
+    ['payment with a non-numeric credit count', { mode: 'payment', metadata: { credits: 'x' } }],
+    ['another mode', { mode: 'setup', metadata: { tier: 'pro', credits: '5' } }],
+  ])('checkout %s changes nothing', async (_label, object) => {
+    completed(object)
+    expect((await POST(makeRequest())).status).toBe(200)
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('invoice.paid for a plan with no credit grant credits nothing', async () => {
+    mockWhereSelect.mockReturnValueOnce({
+      limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'legacy' }]),
+    })
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'invoice.paid',
+      data: { object: { customer: 'cus_abc', subscription: 'sub_123' } },
+    })
+    expect((await POST(makeRequest())).status).toBe(200)
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('invoice.paid with no period end on the subscription leaves the reset date alone', async () => {
+    mockWhereSelect.mockReturnValueOnce({
+      limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
+    })
+    mockRetrieveSubscription.mockResolvedValueOnce({ items: { data: [] } })
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'invoice.paid',
+      data: { object: { customer: 'cus_abc', subscription: 'sub_123' } },
+    })
+    await POST(makeRequest())
+    expect(mockInsert).toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('subscription.updated with no price at all changes nothing while active', async () => {
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'customer.subscription.updated',
+      data: { object: { customer: 'cus_abc', status: 'active', items: { data: [] } } },
+    })
+    await POST(makeRequest())
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
   it('handles invoice.paid — credits monthly_grant for active subscriber', async () => {
     mockWhereSelect.mockReturnValueOnce({
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),

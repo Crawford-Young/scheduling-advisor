@@ -120,6 +120,15 @@ describe('POST /api/stripe/checkout', () => {
     })
   })
 
+  it('sends no customer_email when the session has none', async () => {
+    vi.mocked(auth).mockResolvedValueOnce({ user: { id: 'user-123' } } as never)
+    const res = await POST(makeRequest({ type: 'pack', pack: 'small' }))
+    expect(res.status).toBe(200)
+    expect(mockSessionCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ customer_email: undefined }),
+    )
+  })
+
   it('creates a card-only payment session for a pack', async () => {
     const res = await POST(makeRequest({ type: 'pack', pack: 'large' }))
     expect(res.status).toBe(200)
