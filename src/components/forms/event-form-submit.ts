@@ -12,7 +12,7 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import { shiftLocalDays } from '@/lib/calendar-shift'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
-import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
+import { wallClockToUtc } from '@/lib/series-generation'
 
 const MINUTES_PER_HOUR = 60
 const MS_PER_MINUTE = 60 * 1000
@@ -215,26 +215,20 @@ function localEndOfDay(dateStr: string): Date {
 }
 
 /**
- * Where generation puts a slot typed in a spring-forward gap (#616), in the
- * browser's zone: its start through `wallClockToUtc` (New York's 02:30 at the
- * gap's end, 03:00 EDT; Nuuk's 23:15 moved back to 22:15 to keep its day) and
- * its end through `slotEnd`. `startAt` is the instant the dialog built from the
+ * Where generation starts a slot typed in a spring-forward gap (#616), in the
+ * browser's zone, through `wallClockToUtc` (New York's 02:30 at the gap's end,
+ * 03:00 EDT; Nuuk's 23:15 moved back to 22:15 to keep its day). `startAt` is the instant the dialog built from the
  * typed start, past the gap; one typed in a gap that ends the day builds on the
  * next day, reading earlier than typed, so the slot's day is the one before.
  */
-export function wallClockSlotTimes(
-  startAt: string,
-  slot: WallClockSlot,
-): { readonly startAt: string; readonly endAt: string } {
+export function wallClockSlotStart(startAt: string, slot: WallClockSlot): string {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const built = new Date(startAt)
   const dayBack = localMinutesSinceMidnight(startAt) < slot.startMinutes ? 1 : 0
   const day = { year: built.getFullYear(), month: built.getMonth(), day: built.getDate() - dayBack }
   const hour = Math.floor(slot.startMinutes / MINUTES_PER_HOUR)
   const minute = slot.startMinutes % MINUTES_PER_HOUR
-  const start = wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0)
-  const end = slotEnd(timeZone, day, hour, minute, slot.durationMin, start)
-  return { startAt: start.toISOString(), endAt: end.toISOString() }
+  return wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0).toISOString()
 }
 
 /**
@@ -272,7 +266,7 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     startMinutes: slot?.startMinutes ?? localMinutesSinceMidnight(startAt),
     durationMin: slot?.durationMin ?? localWallClockMinutes(startAt, endAt),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    anchorStartAt: slot ? wallClockSlotTimes(startAt, slot).startAt : startAt,
+    anchorStartAt: slot ? wallClockSlotStart(startAt, slot) : startAt,
     until: recurrence.until ? localEndOfDay(recurrence.until) : null,
   }
 }
