@@ -13,7 +13,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // day's occurrence an hour later "All in series", then compares every row with
 // the slot generation builds from the moved rule. A row that stands where
 // generation put a skipped rule time (a 02:30 rule's 03:00 EDT) moves from
-// the rule's own time, as the moved rule generates it (#561). Only
+// the rule's own time, as the moved rule generates it (#561), and an "All in
+// series" resize with no move ends that row from the rule's time too (#563). Only
 // `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
@@ -32,6 +33,8 @@ const MS_PER_MINUTE = 60_000
 const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE
 const NEW_YORK = 'America/New_York'
 const MOVE_MIN = 60
+/** The edited row's own resize in the #563 edited-row case. */
+const EDIT_RESIZE_MIN = 30
 
 interface Occurrence {
   readonly id: string
@@ -54,6 +57,8 @@ interface DstCase {
   readonly nightEnd: string
   /** The move, in minutes of real time on the day after: an hour later when left out. */
   readonly moveMin?: number
+  /** Minutes added to the day after's end on top of the move: none when left out. */
+  readonly resizeMin?: number
 }
 
 beforeAll(async () => {
@@ -112,13 +117,13 @@ async function createAnchored(dst: DstCase, title: string): Promise<string> {
 }
 
 /** "All in series" on the day after the night (a plain day: wall clock = real time). */
-async function moveDayAfter(seriesId: string, moveMin = MOVE_MIN): Promise<void> {
+async function moveDayAfter(seriesId: string, moveMin = MOVE_MIN, resizeMin = 0): Promise<void> {
   const [, dayAfter] = await pendingOf(seriesId)
   const shift = moveMin * MS_PER_MINUTE
   const moved = await updateSeriesOccurrencesFor(OWNER, {
     eventId: dayAfter!.id,
     startAt: new Date(dayAfter!.startAt.getTime() + shift).toISOString(),
-    endAt: new Date(dayAfter!.endAt.getTime() + shift).toISOString(),
+    endAt: new Date(dayAfter!.endAt.getTime() + shift + resizeMin * MS_PER_MINUTE).toISOString(),
   })
   expect(moved).toHaveProperty('data')
 }
@@ -139,13 +144,13 @@ async function generatedSlots(seriesId: string): Promise<Map<string, string>> {
 }
 
 /**
- * Moves the day after the night "All in series", then compares the night's row,
+ * Moves (or resizes, #563) the day after the night "All in series", then compares the night's row,
  * the series' marks and every row with the slot generation builds from the moved rule.
  */
 async function movesLikeGeneration(title: string, dst: DstCase): Promise<void> {
   const id = await createAnchored(dst, title)
 
-  await moveDayAfter(id, dst.moveMin)
+  await moveDayAfter(id, dst.moveMin, dst.resizeMin)
 
   // Soft: the night's row and the series' marks each report, whichever is off.
   const rows = await pendingOf(id)
@@ -294,5 +299,74 @@ describe('a row at a skipped rule time moves from the rule’s own time (#561)',
     ])
     const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
     expect(series?.startMinutes).toBe(3 * 60 + 30)
+  })
+})
+
+describe('a row at a skipped rule time is resized from the rule’s own time (#563)', () => {
+  it.each<[string, DstCase]>([
+    [
+      // The 02:30 rule's row stands at the gap's end, 03:00 EDT. Resized to 60 minutes
+      // the rule generates 03:00–03:30 EDT (02:30 + 1 h); the row's own 03:00 + 1 h is 04:00.
+      'a 02:30 rule resized to an hour, New York 2026-03-08',
+      {
+        now: '2026-03-05T17:00:00Z',
+        startMinutes: 150,
+        durationMin: 30,
+        anchor: '2026-03-08T07:00:00Z',
+        nightStart: '2026-03-08T07:00:00Z',
+        nightEnd: '2026-03-08T07:30:00Z',
+        moveMin: 0,
+        resizeMin: 30,
+      },
+    ],
+    [
+      // Nuuk's gap ends the day: the 23:15 rule's row stands at 22:15 (-02). Resized to
+      // 90 minutes the rule generates Sunday 00:45 (-01); the row's own 22:15 + 90 min is 23:45.
+      'a 23:15 rule resized to 90 minutes, Nuuk 2026-03-28',
+      {
+        now: '2026-03-25T15:00:00Z',
+        zone: 'America/Nuuk',
+        startMinutes: 23 * 60 + 15,
+        durationMin: 30,
+        anchor: '2026-03-29T00:15:00Z',
+        nightStart: '2026-03-29T00:15:00Z',
+        nightEnd: '2026-03-29T01:45:00Z',
+        moveMin: 0,
+        resizeMin: 60,
+      },
+    ],
+  ])('%s', movesLikeGeneration)
+
+  it('ends the edited row where it was dropped, the rest on the resized rule', async () => {
+    const id = await createAnchored(
+      {
+        now: '2026-03-05T17:00:00Z',
+        startMinutes: 150,
+        durationMin: 30,
+        anchor: '2026-03-08T07:00:00Z',
+        nightStart: '2026-03-08T07:00:00Z',
+        nightEnd: '2026-03-08T07:30:00Z',
+      },
+      'the night row resized itself',
+    )
+    // The 02:30 rule's night row, shown at 03:00–03:30 EDT, dragged to end at
+    // 04:00 EDT: one wall-clock hour long, so the rule lasts 60 minutes.
+    const [night, dayAfter] = await pendingOf(id)
+    const resized = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: night!.id,
+      startAt: night!.startAt.toISOString(),
+      endAt: new Date(night!.endAt.getTime() + EDIT_RESIZE_MIN * MS_PER_MINUTE).toISOString(),
+    })
+    expect(resized).toHaveProperty('data')
+
+    const rows = await pendingOf(id)
+    expect(
+      rows.slice(0, 2).map((row) => [row.id, row.startAt.toISOString(), row.endAt.toISOString()]),
+    ).toEqual([
+      [night!.id, '2026-03-08T07:00:00.000Z', '2026-03-08T08:00:00.000Z'],
+      [dayAfter!.id, '2026-03-09T06:30:00.000Z', '2026-03-09T07:30:00.000Z'],
+    ])
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    expect(series).toMatchObject({ startMinutes: 150, durationMin: 60 })
   })
 })
