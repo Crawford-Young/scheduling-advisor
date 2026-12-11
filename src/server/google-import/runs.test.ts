@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The rounds of calendar syncs (cybond-specs#44): one person's "Sync now", and
@@ -54,6 +55,11 @@ function googleRefusal(): Error {
     config: { url },
     response: { status: 401, data: { error: { errors: [{ reason: 'authError' }] } } },
   })
+}
+
+/** A failed statement as drizzle throws it: the driver error wrapped in a DrizzleQueryError. */
+function wrappedQueryError(): DrizzleQueryError {
+  return new DrizzleQueryError('select 1 where x = $1', [CAL], new RangeError('driver failure'))
 }
 
 /** Nothing of the refusal's message, URL, calendar id or token reached a log. */
@@ -179,6 +185,16 @@ describe('syncUserCalendars', () => {
       'Google calendar sync threw',
     )
     expectNoRefusalText()
+  })
+
+  it("logs the driver error's class when a calendar's run throws a wrapped statement error (#661)", async () => {
+    proxy.rows = [[USER, CAL]]
+    engine.syncGoogleCalendar.mockRejectedValueOnce(wrappedQueryError())
+    await syncUserCalendars(USER, clockOf(T1))
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'RangeError' },
+      'Google calendar sync threw',
+    )
   })
 
   it('defaults to the wall clock', async () => {
@@ -338,6 +354,15 @@ describe('syncIfStale', () => {
       'Stale Google sync failed',
     )
     expectNoRefusalText()
+  })
+
+  it("logs the driver error's class when the read fails inside drizzle's wrapper (#661)", async () => {
+    proxy.fail = new RangeError(`connection lost for ${CAL}`)
+    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'error' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'RangeError' },
+      'Stale Google sync failed',
+    )
   })
 
   it('defaults to the wall clock', async () => {

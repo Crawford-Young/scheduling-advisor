@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The on-read sync's scheduling (cybond-specs#44): a read hands the sync to
@@ -46,6 +47,17 @@ describe('syncAfterRead', () => {
       'Could not schedule the Google sync',
     )
     expect(runs.syncIfStale).not.toHaveBeenCalled()
+  })
+
+  it("logs the driver error's class when after() throws a wrapped statement error (#661)", () => {
+    next.after.mockImplementationOnce(() => {
+      throw new DrizzleQueryError('select 1', [], new RangeError('driver failure'))
+    })
+    expect(() => syncAfterRead(USER)).not.toThrow()
+    expect(logger.warn).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'RangeError' },
+      'Could not schedule the Google sync',
+    )
   })
 
   it("adds a Google refusal's status and reason, never its message or URL (#656)", () => {
