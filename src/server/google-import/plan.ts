@@ -121,7 +121,10 @@ export interface SyncState {
   readonly items: readonly GoogleEvent[]
   /** Every link of this calendar, by Google id. */
   readonly links: ReadonlyMap<string, LinkRow>
-  /** Link targets and the pending occurrences of linked series, by id. */
+  /**
+   * Link targets, the pending occurrences of linked series, and the series'
+   * rows of any status and age at a listed override's slot (#420), by id.
+   */
   readonly events: ReadonlyMap<string, TargetEvent>
   /** The series linked masters point at, by id. */
   readonly series: ReadonlyMap<string, SeriesRow>
@@ -447,7 +450,10 @@ export function planSync(state: SyncState): SyncPlan {
   /**
    * The series' row at the first of `instants` (tried in order) that holds
    * one, leaving out a row another link names (#513): an override Google moved
-   * there is its own link's to change. `ownId`'s link may name the row.
+   * there is its own link's to change. `ownId`'s link may name the row. Of
+   * several rows at one instant, one the sync may not change (completed, fixed
+   * or past) comes first (#420): it holds the slot, so a pending row dragged
+   * beside it is never deleted for an override that would then be suppressed.
    */
   const seriesRowAt = (
     seriesId: string,
@@ -458,7 +464,8 @@ export function planSync(state: SyncState): SyncPlan {
       (e) => e.seriesId === seriesId && (rowLinks.get(e.id) ?? ownId) === ownId,
     )
     for (const at of instants) {
-      const row = rows.find((e) => e.startAt?.getTime() === at.getTime())
+      const here = rows.filter((e) => e.startAt?.getTime() === at.getTime())
+      const row = here.find((e) => !changeable(e, now)) ?? here[0]
       if (row) return row
     }
     return undefined

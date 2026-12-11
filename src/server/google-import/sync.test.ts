@@ -149,6 +149,8 @@ interface Scenario {
   readonly targets?: unknown[][]
   readonly series?: unknown[][]
   readonly occurrences?: unknown[][]
+  /** The rows at a listed override's slot (#420). */
+  readonly slotRows?: unknown[][]
   readonly matches?: unknown[][]
   /** Google ids another of the person's calendars links. */
   readonly copies?: unknown[][]
@@ -162,6 +164,7 @@ const LINK_READ = /^select "google_event_id", .* from "google_event_links" where
 const TARGET_READ = /^select .* from "google_event_links" inner join "events" /
 const SERIES_READ = /^select .* from "google_event_links" inner join "event_series" /
 const OCCURRENCE_READ = /^select .* from "events" where .*"events"\."series_id" in /
+const SLOT_READ = /^select .* from "events" where .*"events"\."series_id" = /
 const MATCH_READ = /^select "id", "title", "start_at" from "events" where /
 const COPY_READ = /^select "google_event_id" from "google_event_links" where /
 const GUARD = /^with "guard" as \(update "google_import_calendars" /
@@ -180,6 +183,7 @@ function play(scenario: Scenario): void {
     if (TARGET_READ.test(call.sql)) return scenario.targets ?? []
     if (SERIES_READ.test(call.sql)) return scenario.series ?? []
     if (OCCURRENCE_READ.test(call.sql)) return scenario.occurrences ?? []
+    if (SLOT_READ.test(call.sql)) return scenario.slotRows ?? []
     if (MATCH_READ.test(call.sql)) return scenario.matches ?? []
     if (COPY_READ.test(call.sql)) return scenario.copies ?? []
     if (GUARD.test(call.sql)) return [[1]]
@@ -639,6 +643,159 @@ describe('the state read', () => {
       'pending',
       new Date(NOW.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY).toISOString(),
     ])
+  })
+
+  describe('the rows at a listed override’s slot (#420)', () => {
+    const GYM_LINK = ['gym', 'series', 'active', null, SERIES, null, null, '"gym"', '[]', null]
+    const UTC_SERIES = seriesColumns({ timeZone: 'UTC', importOffsetMin: 0 })
+    /** Google's override of the 14:00 UTC slot, moved an hour later. */
+    const override = (id: string, slot: string): GoogleEvent => ({
+      id,
+      etag: `"${id}"`,
+      status: 'confirmed',
+      summary: 'Gym',
+      recurringEventId: 'gym',
+      originalStartTime: { dateTime: slot },
+      start: { dateTime: '2026-01-06T15:00:00Z' },
+      end: { dateTime: '2026-01-06T15:30:00Z' },
+    })
+
+    it('reads the series’ rows at each candidate start, any status and age, for the plan', async () => {
+      read.listGoogleEvents.mockResolvedValueOnce(
+        listed([
+          override('gym_a', '2026-01-06T14:00:00Z'),
+          override('gym_b', '2026-01-07T14:00:00Z'),
+          // A cancellation never deletes a held row, so it reads nothing.
+          { id: 'gym_c', etag: '"c"', status: 'cancelled', recurringEventId: 'gym' },
+          // A master this calendar does not link as a series has no rows to read.
+          { ...override('team_a', '2026-01-06T14:00:00Z'), recurringEventId: 'team' },
+        ]),
+      )
+      const completed = [
+        EVENT,
+        SERIES,
+        '2026-01-06 14:00:00+00',
+        '2026-01-06 14:30:00+00',
+        false,
+        'completed',
+        false,
+      ]
+      play({ links: [GYM_LINK], series: [UTC_SERIES], slotRows: [completed] })
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      const [slots, ...more] = callsMatching(SLOT_READ)
+      expect(more).toEqual([])
+      expect(shape(slots!.sql)).toMatch(
+        /where \("events"\."user_id" = \? and "events"\."series_id" = \? and "events"\."start_at" in \(\?, \?, \?, \?\)\)$/,
+      )
+      // Each slot as it stands (Google's own instant, the series having no
+      // offset) and where the rule now generates on that day (09:00 UTC).
+      expect(slots!.params).toEqual([
+        USER,
+        SERIES,
+        '2026-01-06T14:00:00.000Z',
+        '2026-01-06T09:00:00.000Z',
+        '2026-01-07T14:00:00.000Z',
+        '2026-01-07T09:00:00.000Z',
+      ])
+      const state = vi.mocked(planSync).mock.calls[0]![0]
+      expect(state.events.get(EVENT)).toMatchObject({ status: 'completed', seriesId: SERIES })
+      // The completed row holds its slot: no override event is created beside
+      // it. The other slot holds no row, so its override is imported.
+      const plan = vi.mocked(planSync).mock.results[0]!.value as SyncPlan
+      expect(plan.links.find((link) => link.googleEventId === 'gym_a')).toMatchObject({
+        kind: 'override',
+        state: 'suppressed',
+        eventId: null,
+      })
+      expect(plan.eventInserts).toHaveLength(1)
+    })
+
+    it('reads a series’ starts in chunks of 500', async () => {
+      const days = Array.from({ length: 251 }, (_, i) =>
+        new Date(Date.UTC(2026, 0, 6 + i, 14)).toISOString(),
+      )
+      read.listGoogleEvents.mockResolvedValueOnce(
+        listed(days.map((slot, i) => override(`gym_${i}`, slot))),
+      )
+      play({ links: [GYM_LINK], series: [UTC_SERIES] })
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      expect(callsMatching(SLOT_READ).map((call) => call.params.length - 2)).toEqual([500, 2])
+    })
+
+    it('sends no slot read for a child the plan never looks up a slot for', async () => {
+      const child = (id: string, kind: string, state: string, etag = '"old"'): unknown[] => [
+        id,
+        kind,
+        state,
+        null,
+        SERIES,
+        'gym',
+        '2026-01-06T14:00:00.000Z',
+        etag,
+        '[]',
+        null,
+      ]
+      read.listGoogleEvents.mockResolvedValueOnce(
+        listed([
+          // No slot to read at, and no id (the plan never sees it).
+          { ...override('gym_a', '2026-01-06T14:00:00Z'), originalStartTime: undefined },
+          { ...override('gym_x', '2026-01-10T14:00:00Z'), id: undefined },
+          // A linked override is rewritten where it stands; a link the sync no
+          // longer writes, or one whose etag is unchanged, is left alone.
+          override('gym_ov', '2026-01-07T14:00:00Z'),
+          override('gym_detached', '2026-01-08T14:00:00Z'),
+          override('gym_same', '2026-01-09T14:00:00Z'),
+          // A master link the sync no longer writes takes no child.
+          { ...override('held_a', '2026-01-06T14:00:00Z'), recurringEventId: 'held' },
+        ]),
+      )
+      play({
+        links: [
+          GYM_LINK,
+          ['held', 'series', 'detached', null, SERIES, null, null, '"held"', '[]', null],
+          child('gym_ov', 'override', 'active'),
+          child('gym_detached', 'cancelled', 'detached'),
+          child('gym_same', 'cancelled', 'active', '"gym_same"'),
+        ],
+        series: [UTC_SERIES],
+      })
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      expect(callsMatching(SLOT_READ)).toEqual([])
+    })
+
+    it('reads the slot of a cancelled instance Google restores', async () => {
+      read.listGoogleEvents.mockResolvedValueOnce(
+        listed([override('gym_back', '2026-01-06T14:00:00Z')]),
+      )
+      play({
+        links: [
+          GYM_LINK,
+          [
+            'gym_back',
+            'cancelled',
+            'active',
+            null,
+            SERIES,
+            'gym',
+            '2026-01-06T14:00:00.000Z',
+            '"old"',
+            '[]',
+            null,
+          ],
+        ],
+        series: [UTC_SERIES],
+      })
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      expect(callsMatching(SLOT_READ)).toHaveLength(1)
+    })
   })
 
   it('sends no occurrence read when the calendar links no series', async () => {
