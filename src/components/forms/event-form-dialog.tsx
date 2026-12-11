@@ -583,6 +583,8 @@ interface FixedTimeFieldsProps {
   readonly onEndTimeChange: (time: string) => void
   readonly allDay: boolean
   readonly use24h: boolean
+  /** The id of the inline time error, when one shows: the times are described by it. */
+  readonly errorId?: string | undefined
 }
 
 /**
@@ -600,6 +602,7 @@ function FixedTimeFields({
   onEndTimeChange,
   allDay,
   use24h,
+  errorId,
 }: FixedTimeFieldsProps): React.JSX.Element {
   const dateId = React.useId()
   return (
@@ -622,6 +625,7 @@ function FixedTimeFields({
               use24h={use24h}
               size="md"
               disabled
+              aria-describedby={errorId}
             />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -633,6 +637,7 @@ function FixedTimeFields({
               use24h={use24h}
               size="md"
               disabled
+              aria-describedby={errorId}
             />
           </div>
         </>
@@ -1156,15 +1161,24 @@ export function EventFormDialog({
         </div>
 
         {fixed ? (
-          <FixedTimeFields
-            date={taskDate}
-            startTime={startTime}
-            onStartTimeChange={setStartTime}
-            endTime={endTime}
-            onEndTimeChange={setEndTime}
-            allDay={allDay}
-            use24h={use24h}
-          />
+          // A row not stored fixed still sends the time it shows, so its error shows here too (#625).
+          <div className="flex flex-col gap-1.5">
+            <FixedTimeFields
+              date={taskDate}
+              startTime={startTime}
+              onStartTimeChange={setStartTime}
+              endTime={endTime}
+              onEndTimeChange={setEndTime}
+              allDay={allDay}
+              use24h={use24h}
+              errorId={timeError !== null ? timeErrorId : undefined}
+            />
+            {timeError !== null && (
+              <p id={timeErrorId} className="text-destructive-text text-sm">
+                {timeError}
+              </p>
+            )}
+          </div>
         ) : allDay ? (
           <LabelledDatePicker
             id={dateFieldId}
