@@ -402,6 +402,7 @@ function SeriesHarness(props: {
   series: SeriesActionsRow
   use24h?: boolean
   initialEditOpen?: boolean
+  onEditClosed?: () => void
   shareDetailsByDefault?: boolean
 }): React.JSX.Element {
   const { isPending, openEdit, openDelete, dialogs } = useSeriesActions(props)
@@ -1041,6 +1042,15 @@ describe('useSeriesActions', () => {
     render(<SeriesHarness series={makeSeries()} initialEditOpen />)
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(screen.getByTestId('evt-title')).toHaveTextContent('Stretch')
+  })
+
+  it('calls onEditClosed when the edit dialog closes (#617)', async () => {
+    const user = userEvent.setup()
+    const onEditClosed = vi.fn()
+    render(<SeriesHarness series={makeSeries()} initialEditOpen onEditClosed={onEditClosed} />)
+    expect(onEditClosed).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'event-close' }))
+    expect(onEditClosed).toHaveBeenCalledTimes(1)
   })
 
   it('shows tracking in the series edit dialog, seeded from the series', async () => {
