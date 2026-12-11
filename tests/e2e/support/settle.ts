@@ -7,14 +7,20 @@ import type { Page } from '@playwright/test'
  * - the route's view transition (`document.activeViewTransition`);
  * - finite CSS and Web Animations (`document.getAnimations()`; infinite ones,
  *   spinners and the like, never finish and are skipped);
- * - the window before hydration. `StaggerReveal`'s items arrive in the server
- *   HTML already at their start, inline `opacity: 0; transform: translateY(8px)`,
- *   with no animation running yet, so the first two checks pass at once.
- *   Hydration then starts framer's rise (WAAPI, which `getAnimations()` does
- *   see), and boxes read one after another catch the item mid-move: a goal
- *   headline's gaps read short by a fraction of a pixel or more (#632, shown by
- *   a probe of the real StaggerReveal: SSR, then hydrate). Framer ends each item
- *   on inline `opacity: 1; transform: none`, so waiting for that covers it.
+ * - framer's rise. `StaggerReveal`'s items arrive in the server HTML already
+ *   at their start, faded out at inline `transform: translateY(8px)`, with no
+ *   animation running yet, so the first two checks pass at once. Hydration
+ *   then starts the rise, whose `y` framer steps on the main thread by
+ *   rewriting the inline `translateY(…px)` (invisible to `getAnimations()`),
+ *   and boxes read one after another catch the item mid-move: a goal
+ *   headline's gaps read short by a fraction of a pixel or more (#632). Framer
+ *   ends each item on inline `transform: none`, so no element may still carry
+ *   an inline opacity beside a lone px `translateY`.
+ *
+ * The third check matches framer's own output, not any inline opacity and
+ * transform: Radix's hidden form inputs (a Checkbox or Switch inside a form)
+ * sit permanently at inline `opacity: 0; transform: translateX(-100%)`, and a
+ * check on every such element never resolved on the goal edit page (#634).
  */
 export async function settle(page: Page): Promise<void> {
   await page.waitForFunction(() => {
@@ -25,11 +31,9 @@ export async function settle(page: Page): Promise<void> {
       .getAnimations()
       .some((a) => a.playState === 'running' && a.effect?.getTiming().iterations !== Infinity)
     if (animating) return false
-    return ![
-      ...document.querySelectorAll<HTMLElement>('[style*="opacity"][style*="transform"]'),
-    ].some((el) => {
-      const computed = getComputedStyle(el)
-      return computed.transform !== 'none' || computed.opacity !== '1'
-    })
+    const framerRise = /^translateY\(-?[\d.e+-]+px\)$/
+    return ![...document.querySelectorAll<HTMLElement>('[style*="translateY("]')].some(
+      (el) => el.style.opacity !== '' && framerRise.test(el.style.transform),
+    )
   })
 }
