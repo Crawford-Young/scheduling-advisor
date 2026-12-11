@@ -418,12 +418,19 @@ describe('timezone correctness — local wall-clock round-trip', () => {
       endHour: string,
       seed: Partial<EventFormValues>,
       onSubmit = vi.fn(),
+      zone = 'America/New_York',
+      extraProps: Partial<Parameters<typeof makeProps>[0]> = {},
     ): Promise<ReturnType<typeof userEvent.setup>> {
-      process.env['TZ'] = 'America/New_York'
+      process.env['TZ'] = zone
       const user = userEvent.setup()
       render(
         <EventFormDialog
-          {...makeProps({ onSubmit, use24h: true, initialValues: { title: 'Gap', ...seed } })}
+          {...makeProps({
+            onSubmit,
+            use24h: true,
+            initialValues: { title: 'Gap', ...seed },
+            ...extraProps,
+          })}
         />,
       )
       const start = screen.getByRole('spinbutton', { name: 'Start time hour' })
@@ -498,6 +505,70 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         await typeHours('02', '01', ONE_OFF)
         expect(screen.getByText('End time must be after the start time.')).toBeInTheDocument()
         expect(screen.queryByText(GAP_ERROR)).not.toBeInTheDocument()
+      })
+
+      // 2026-11-01 New York falls back: 01:00–02:00 happens twice but never goes missing.
+      describe('on a fall-back day', () => {
+        const FALL_BACK_DAY = {
+          startAt: '2026-11-01T14:30:00.000Z',
+          endAt: '2026-11-01T15:00:00.000Z',
+        }
+        const FALL_BACK_LATE = {
+          startAt: '2026-11-01T14:30:00.000Z',
+          endAt: '2026-11-01T15:30:00.000Z',
+        }
+
+        it('does not flag 01:30–02:00 and still saves', async () => {
+          const onSubmit = vi.fn()
+          const user = await typeHours('01', '02', FALL_BACK_DAY, onSubmit)
+          expect(screen.queryByText(GAP_ERROR)).not.toBeInTheDocument()
+          const save = screen.getByRole('button', { name: /save/i })
+          expect(save).toBeEnabled()
+          await user.click(save)
+          await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+        })
+
+        it('does not flag 00:30–01:30 and still saves', async () => {
+          const onSubmit = vi.fn()
+          const user = await typeHours('00', '01', FALL_BACK_LATE, onSubmit)
+          expect(screen.queryByText(GAP_ERROR)).not.toBeInTheDocument()
+          const save = screen.getByRole('button', { name: /save/i })
+          expect(save).toBeEnabled()
+          await user.click(save)
+          await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+        })
+      })
+
+      // Nuuk springs forward at 23:00 on 2026-03-28, so the gap runs to the end of the day.
+      describe('on a day whose gap runs to midnight (America/Nuuk)', () => {
+        // 13:15–13:45 local (UTC-2); only the hours are retyped.
+        const NUUK_DAY = { startAt: '2026-03-28T15:15:00.000Z', endAt: '2026-03-28T15:45:00.000Z' }
+
+        it('shows the error for 23:15–23:45', async () => {
+          await typeHours('23', '23', NUUK_DAY, vi.fn(), 'America/Nuuk')
+          expect(screen.getByText(GAP_ERROR)).toBeInTheDocument()
+          expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
+        })
+
+        it('shows no error for 22:15–22:45', async () => {
+          await typeHours('22', '22', NUUK_DAY, vi.fn(), 'America/Nuuk')
+          expect(screen.queryByText(GAP_ERROR)).not.toBeInTheDocument()
+          expect(screen.getByRole('button', { name: /save/i })).toBeEnabled()
+        })
+      })
+
+      // The calendar edit and one-off row dialogs hide the recurrence control.
+      it('blocks Save for a seeded edit without the recurrence control, not stored fixed', async () => {
+        const onSubmit = vi.fn()
+        const user = await typeHours('02', '03', ONE_OFF, onSubmit, 'America/New_York', {
+          mode: 'edit',
+          showRecurrence: false,
+        })
+        expect(screen.getByText(GAP_ERROR)).toBeInTheDocument()
+        const save = screen.getByRole('button', { name: /save/i })
+        expect(save).toBeDisabled()
+        await user.click(save)
+        expect(onSubmit).not.toHaveBeenCalled()
       })
 
       // A row stored fixed that stays fixed sends no time, so there is nothing to fix.
