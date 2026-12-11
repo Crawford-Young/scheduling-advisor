@@ -571,7 +571,7 @@ export function useSeriesActions({
     // The time as typed, on the local clock (#393): a time typed in a
     // spring-forward gap does not read back from its instant (02:30–03:00 reads
     // 03:30–03:00), so the dialog's typed slot wins (#609; the create path's
-    // `toSeriesSubmitInput` still reads the instants, #616).
+    // `toSeriesSubmitInput` stores it too, #616).
     const shownStartMinutes = values.wallClockSlot?.startMinutes ?? localMinutesOfDay(start)
     const wallMinutes =
       values.wallClockSlot?.durationMin ??
