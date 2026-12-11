@@ -314,8 +314,10 @@ export function wallClockToUtc(
 // A slot's end (#370): its wall-clock start plus `durationMin` minutes, resolved
 // through `wallClockToUtc` like the start, so a slot that itself spans a DST
 // change ends at the right local time (01:00 + 120 min is 03:00 on both change
-// nights). The wall-clock sum may roll into the next local day. When a gap
-// collapses a short slot onto its start, the end keeps the real length.
+// nights). The wall-clock sum may roll into the next local day. When the end
+// resolves to or before the start (a mid-day gap collapsing a short slot, or an
+// end a day-ending gap moves back, Nuuk 22:00 + 60 min), it keeps the real
+// length. A moved-back end still after the start is not caught (#579).
 function slotEnd(
   timeZone: string,
   day: { year: number; month: number; day: number },

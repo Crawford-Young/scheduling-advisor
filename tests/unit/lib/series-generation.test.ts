@@ -749,8 +749,9 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
     durationMin: number,
     from: string,
     to: string,
+    timeZone: string = NY,
   ): { start: string; end: string }[] {
-    const series = makeSeries({ freq: 'daily', timeZone: NY, startMinutes, durationMin })
+    const series = makeSeries({ freq: 'daily', timeZone, startMinutes, durationMin })
     const seeds = generateSeriesSeeds({
       series,
       window: { from: new Date(from), to: new Date(to) },
@@ -788,12 +789,104 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
     ])
   })
 
-  it('resolves an end inside the spring-forward gap to the first instant after it', () => {
-    // 23:00 EST + 180 min = Sun 02:00, which does not exist: 03:00 EDT = 07:00Z.
-    expect(endsOn(23 * 60, 180, '2026-03-07T12:00:00.000Z', '2026-03-08T12:00:00.000Z')).toEqual([
-      { start: iso('2026-03-08T04:00:00.000Z'), end: iso('2026-03-08T07:00:00.000Z') },
+  // Each end below is 30 real minutes short of `start + durationMin`, which is
+  // where a real-minute end (before #370) would put it: 07:30Z, 03:30 EDT.
+  it.each([
+    {
+      label: '01:30 + 60 min',
+      startMinutes: 90,
+      durationMin: 60,
+      start: '2026-03-08T06:30:00.000Z',
+    },
+    {
+      label: 'Sat 23:30 + 180 min',
+      startMinutes: 23 * 60 + 30,
+      durationMin: 180,
+      start: '2026-03-08T04:30:00.000Z',
+    },
+  ])(
+    'resolves an end inside the spring-forward gap to the instant it ends ($label)',
+    ({ startMinutes, durationMin, start }) => {
+      // The wall-clock sum is Sun 02:30, which does not exist: 03:00 EDT = 07:00Z.
+      expect(
+        endsOn(startMinutes, durationMin, '2026-03-07T12:00:00.000Z', '2026-03-08T12:00:00.000Z'),
+      ).toEqual([{ start: iso(start), end: iso('2026-03-08T07:00:00.000Z') }])
+    },
+  )
+
+  it('moves a start inside the gap to the gap end and keeps its end at the wall-clock sum', () => {
+    // 02:30 starts at 03:00 EDT (07:00Z); 02:30 + 60 min = 03:30 EDT = 07:30Z.
+    expect(endsOn(2 * 60 + 30, 60, '2026-03-08T00:00:00.000Z', '2026-03-09T00:00:00.000Z')).toEqual(
+      [{ start: iso('2026-03-08T07:00:00.000Z'), end: iso('2026-03-08T07:30:00.000Z') }],
+    )
+  })
+
+  it('resolves an end inside a fall-back fold to the first of the repeated time', () => {
+    // 00:30 EDT + 60 min = 01:30, which happens at 05:30Z (EDT) and 06:30Z (EST).
+    expect(endsOn(30, 60, '2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z')).toEqual([
+      { start: iso('2026-11-01T04:30:00.000Z'), end: iso('2026-11-01T05:30:00.000Z') },
     ])
   })
+
+  // A slot a day or more long ends at its wall-clock end, the start plus the
+  // duration on the clock, so its real length gains or loses the changed hour.
+  const SAT_10_00 = 10 * 60
+  const ONE_DAY = 24 * 60
+  const ONE_DAY_AND_AN_HOUR = 25 * 60
+  const TWO_DAYS = 48 * 60
+  it.each([
+    // Sat 10:00 EST (15:00Z) across the spring-forward: 23 real hours to Sun 10:00.
+    {
+      durationMin: ONE_DAY,
+      from: '2026-03-07',
+      start: '2026-03-07T15:00:00.000Z',
+      end: '2026-03-08T14:00:00.000Z',
+      local: 'Sun 10:00 EDT',
+    },
+    {
+      durationMin: ONE_DAY_AND_AN_HOUR,
+      from: '2026-03-07',
+      start: '2026-03-07T15:00:00.000Z',
+      end: '2026-03-08T15:00:00.000Z',
+      local: 'Sun 11:00 EDT',
+    },
+    {
+      durationMin: TWO_DAYS,
+      from: '2026-03-07',
+      start: '2026-03-07T15:00:00.000Z',
+      end: '2026-03-09T14:00:00.000Z',
+      local: 'Mon 10:00 EDT',
+    },
+    // Sat 10:00 EDT (14:00Z) across the fall-back: 25 real hours to Sun 10:00.
+    {
+      durationMin: ONE_DAY,
+      from: '2026-10-31',
+      start: '2026-10-31T14:00:00.000Z',
+      end: '2026-11-01T15:00:00.000Z',
+      local: 'Sun 10:00 EST',
+    },
+    {
+      durationMin: ONE_DAY_AND_AN_HOUR,
+      from: '2026-10-31',
+      start: '2026-10-31T14:00:00.000Z',
+      end: '2026-11-01T16:00:00.000Z',
+      local: 'Sun 11:00 EST',
+    },
+    {
+      durationMin: TWO_DAYS,
+      from: '2026-10-31',
+      start: '2026-10-31T14:00:00.000Z',
+      end: '2026-11-02T15:00:00.000Z',
+      local: 'Mon 10:00 EST',
+    },
+  ])(
+    'ends a $durationMin-minute slot from Sat $from 10:00 at its wall-clock end, $local',
+    ({ durationMin, from, start, end }) => {
+      expect(
+        endsOn(SAT_10_00, durationMin, `${from}T12:00:00.000Z`, `${from}T23:00:00.000Z`),
+      ).toEqual([{ start: iso(start), end: iso(end) }])
+    },
+  )
 
   it('never ends at or before its start when a gap collapses a short slot', () => {
     // 02:50 + 10 min: both ends sit in the gap and resolve to 03:00 EDT (07:00Z).
@@ -801,6 +894,44 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
     expect(endsOn(2 * 60 + 50, 10, '2026-03-08T00:00:00.000Z', '2026-03-09T00:00:00.000Z')).toEqual(
       [{ start: iso('2026-03-08T07:00:00.000Z'), end: iso('2026-03-08T07:10:00.000Z') }],
     )
+  })
+
+  // Nuuk's gap (Sat 23:00-24:00) ends the day, so a start or an end inside it
+  // moves back an hour. Moved back to or before its start, the end falls back
+  // to the start plus the real length.
+  it.each([
+    {
+      label: 'Sat 22:00 + 60 min, the end moved back onto the start',
+      startMinutes: 22 * 60,
+      durationMin: 60,
+      start: '2026-03-29T00:00:00.000Z', // 22:00 (UTC-2)
+      end: '2026-03-29T01:00:00.000Z', // Sun 00:00 (UTC-1), not the moved-back 22:00
+    },
+    {
+      label: 'Sat 22:45 + 30 min, the end moved back before the start',
+      startMinutes: 22 * 60 + 45,
+      durationMin: 30,
+      start: '2026-03-29T00:45:00.000Z', // 22:45 (UTC-2)
+      end: '2026-03-29T01:15:00.000Z', // Sun 00:15 (UTC-1), not the moved-back 22:15
+    },
+  ])('keeps the real length when the end is not after its start: $label', (row) => {
+    expect(
+      endsOn(
+        row.startMinutes,
+        row.durationMin,
+        '2026-03-28T12:00:00.000Z',
+        '2026-03-29T12:00:00.000Z',
+        NUUK,
+      ),
+    ).toEqual([{ start: iso(row.start), end: iso(row.end) }])
+  })
+
+  it('moves a start inside a day-ending gap back and ends it at the wall-clock sum (Nuuk)', () => {
+    // Sat 23:15 moves back to 22:15 (UTC-2) = 00:15Z; 23:15 + 60 min = Sun 00:15
+    // (UTC-1) = 01:15Z, 60 real minutes on.
+    expect(
+      endsOn(23 * 60 + 15, 60, '2026-03-28T12:00:00.000Z', '2026-03-29T12:00:00.000Z', NUUK),
+    ).toEqual([{ start: iso('2026-03-29T00:15:00.000Z'), end: iso('2026-03-29T01:15:00.000Z') }])
   })
 })
 
