@@ -325,11 +325,16 @@ function sessionsPerWeek(freq: SeriesFreq | 'none', weekdays: readonly number[])
 const TIME_ORDER_ERROR = 'End time must be after the start time.'
 /** A one-off time a spring-forward skips (#615); the calendar toasts it for "This event" (#616). */
 export const TIME_GAP_ERROR = "This time doesn't exist on this day."
+/** A ticked "Repeat on…" day whose copy's time a spring-forward skips (#624). */
+function repeatOnGapError(day: number): string {
+  return `This time doesn't exist on ${DAY_FULL[day]}.`
+}
 const BLOCKED_REASON = {
   title: 'Add a title to save.',
   date: 'Pick a date to save.',
   timeOrder: 'Fix the end time to save.',
   timeGap: 'Fix the time to save.',
+  repeatOnGap: 'Fix the time or the days to save.',
   weekdays: 'Pick at least one repeat day.',
   weeklyTarget: `Set a weekly target from ${MIN_WEEKLY_TARGET} to ${MAX_WEEKLY_TARGET}.`,
 } as const
@@ -339,6 +344,7 @@ interface SaveBlockers {
   readonly dateMissing: boolean
   readonly timeOrderInvalid: boolean
   readonly timeInGap: boolean
+  readonly repeatOnInGap: boolean
   readonly weekdaysMissing: boolean
   readonly weeklyTargetInvalid: boolean
 }
@@ -349,6 +355,7 @@ function saveBlockedReason(blockers: SaveBlockers): string | null {
   if (blockers.dateMissing) return BLOCKED_REASON.date
   if (blockers.timeOrderInvalid) return BLOCKED_REASON.timeOrder
   if (blockers.timeInGap) return BLOCKED_REASON.timeGap
+  if (blockers.repeatOnInGap) return BLOCKED_REASON.repeatOnGap
   if (blockers.weekdaysMissing) return BLOCKED_REASON.weekdays
   if (blockers.weeklyTargetInvalid) return BLOCKED_REASON.weeklyTarget
   return null
@@ -483,6 +490,31 @@ function buildTime(date: Date, startTime: string, endTime: string, allDay: boole
   const startAt = buildIso(date, shownStart)
   const endAt = buildIso(date, shownEnd)
   return { startAt, endAt, slot: gapSlot(startAt, endAt, shownStart, shownEnd, allDay) }
+}
+
+/**
+ * The first ticked "Repeat on…" weekday whose copy's typed start or end does not
+ * exist on its own day (#624), else null. `toRepeatOnCreateInputs` keeps the
+ * typed time on each weekday of the picked day's Sunday-first week, so a copy on
+ * a spring-forward day would land up to an hour later than typed, like a one-off
+ * typed in the gap (#615). Checked through the same `buildTime` as the picked day.
+ */
+function firstRepeatOnGapDay(
+  date: Date,
+  days: readonly number[],
+  startTime: string,
+  endTime: string,
+  allDay: boolean,
+): number | null {
+  const gapDay = days.find((day) => {
+    const copyDate = new Date(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate() + day - date.getDay(),
+    )
+    return buildTime(copyDate, startTime, endTime, allDay).slot !== null
+  })
+  return gapDay ?? null
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -826,12 +858,23 @@ export function EventFormDialog({
   // and for a series occurrence, whose "All in series" stores the slot (#616).
   const keepsSlot = (showRecurrence && freq !== 'none') || seriesOccurrence
   const timeInGap = !keepsSlot && !(storedFixed && fixed) && built?.slot != null
-  const timeError = timeOrderInvalid ? TIME_ORDER_ERROR : timeInGap ? TIME_GAP_ERROR : null
+  // Each ticked "Repeat on…" copy is a one-off on its own day, refused the same way (#624).
+  const repeatOnGapDay =
+    repeatOnShown && taskDate
+      ? firstRepeatOnGapDay(taskDate, repeatOn, startTime, endTime, allDay)
+      : null
+  // Shown only when no error about the picked day's own time comes first.
+  const repeatOnError =
+    !timeOrderInvalid && !timeInGap && repeatOnGapDay !== null
+      ? repeatOnGapError(repeatOnGapDay)
+      : null
+  const timeError = timeOrderInvalid ? TIME_ORDER_ERROR : timeInGap ? TIME_GAP_ERROR : repeatOnError
   const blockedReason = saveBlockedReason({
     titleMissing: title.trim() === '',
     dateMissing: !taskDate,
     timeOrderInvalid,
     timeInGap,
+    repeatOnInGap: repeatOnGapDay !== null,
     weekdaysMissing: freq === 'weekly' && weekdays.length === 0,
     weeklyTargetInvalid: isTracked && !isValidWeeklyTarget(weeklyTarget),
   })
@@ -1185,7 +1228,12 @@ export function EventFormDialog({
             </div>
 
             {repeatOnShown && (
-              <RepeatOnDays ownDay={anchor.getDay()} value={repeatOn} onChange={setRepeatOn} />
+              <RepeatOnDays
+                ownDay={anchor.getDay()}
+                value={repeatOn}
+                onChange={setRepeatOn}
+                errorId={repeatOnError !== null ? timeErrorId : undefined}
+              />
             )}
 
             {freq === 'weekly' && (

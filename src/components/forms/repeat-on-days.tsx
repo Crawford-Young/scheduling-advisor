@@ -20,6 +20,8 @@ export interface RepeatOnDaysProps {
   /** The extra weekdays picked so far (never the own day). */
   readonly value: readonly number[]
   readonly onChange: (days: number[]) => void
+  /** The id of an error about the picked days (#624), added to the group's description. */
+  readonly errorId?: string
 }
 
 /**
@@ -28,7 +30,12 @@ export interface RepeatOnDaysProps {
  * one-off copy at the same time (`toRepeatOnCreateInputs`); nothing repeats.
  * 44px toggles in a wrapping row, so all seven fit a 375px phone.
  */
-export function RepeatOnDays({ ownDay, value, onChange }: RepeatOnDaysProps): React.JSX.Element {
+export function RepeatOnDays({
+  ownDay,
+  value,
+  onChange,
+  errorId,
+}: RepeatOnDaysProps): React.JSX.Element {
   const labelId = React.useId()
   const hintId = React.useId()
 
@@ -41,7 +48,7 @@ export function RepeatOnDays({ ownDay, value, onChange }: RepeatOnDaysProps): Re
     <div
       role="group"
       aria-labelledby={labelId}
-      aria-describedby={hintId}
+      aria-describedby={errorId === undefined ? hintId : `${hintId} ${errorId}`}
       className="flex flex-col gap-1.5"
     >
       <span id={labelId} className="text-sm leading-none font-medium">
