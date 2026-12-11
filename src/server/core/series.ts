@@ -16,6 +16,7 @@ import {
 } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import {
+  localDayKeys,
   nextGeneratedThrough,
   resolveGenerationWindow,
   ruleEditWindow,
@@ -343,6 +344,18 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
 }
 
 /**
+ * The local days (`localDayKeys`) of an imported series' skipped slots, keyed
+ * in the zone the slots were read in: the series' stored zone, which a zone
+ * edit has not yet replaced (#518). A series with none is not imported.
+ */
+function skippedDays(
+  timeZone: string | null,
+  slots: ReadonlySet<number> | undefined,
+): Set<string> | undefined {
+  return slots === undefined ? undefined : localDayKeys(timeZone, slots)
+}
+
+/**
  * A rule change (#295): the new rule, the DELETE of the upcoming occurrences,
  * the rebuilt ones and the generation mark go in ONE `db.batch`, which neon-http
  * sends as one transaction, so the edit applies fully or not at all.
@@ -380,8 +393,11 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * DELETE, when only kept rows are left to match, as a `fixed` change with no
  * rule change reaches every upcoming occurrence (cybond-specs#9). A series
  * that was never imported has none of this. A skipped slot is matched by its
- * exact instant, so an edit that moves the series' time fills a skipped day
- * at the new time (#475).
+ * local day as well as its instant (#518): Google's slots stand at the series'
+ * old time, so the rebuild skips their days (`skippedDays`), and a new time, zone
+ * or weekday never fills a day Google skips nor stands beside an override on
+ * its original day. An override Google moved to another day holds only its
+ * own instant there (#475), beside that day's own occurrence, as in Google.
  *
  * Every kept row, linked or fixed on its own, still carries the old reminder
  * lead time when this call changes it: the batch gives it the new one after
@@ -425,6 +441,7 @@ async function editRule(
       skipStartedDay: true,
       replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
       skipStartAtMs: skipSlots.get(seriesId),
+      skipLocalDays: skippedDays(current.timeZone, skipSlots.get(seriesId)),
     })
     const [[updated]] = await db.batch([
       db
