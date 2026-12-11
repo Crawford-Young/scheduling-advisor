@@ -9,13 +9,13 @@ import type { Page } from '@playwright/test'
  *   spinners and the like, never finish and are skipped);
  * - framer's rise. `StaggerReveal`'s items arrive in the server HTML already
  *   at their start, faded out at inline `transform: translateY(8px)`, with no
- *   animation running yet, so the first two checks pass at once. Hydration
- *   then starts the rise, whose `y` framer steps on the main thread by
- *   rewriting the inline `translateY(…px)` (invisible to `getAnimations()`),
- *   and boxes read one after another catch the item mid-move: a goal
- *   headline's gaps read short by a fraction of a pixel or more (#632). Framer
- *   ends each item on inline `transform: none`, so no element may still carry
- *   an inline opacity beside a lone px `translateY`.
+ *   animation running yet, so the first two checks pass at once. Framer builds
+ *   each item's WAAPI rise only after hydration and its stagger delay, and
+ *   until then the item still sits at that inline start, so boxes read in
+ *   that window catch it before or mid-move: a goal headline's gaps read short
+ *   by a fraction of a pixel or more (#632). Framer ends each item on inline
+ *   `transform: none`, so no element may still carry an inline opacity beside
+ *   a lone px `translateY`.
  *
  * The third check matches framer's own output, not any inline opacity and
  * transform: Radix's hidden form inputs (a Checkbox or Switch inside a form)
