@@ -1,4 +1,5 @@
 // @vitest-environment node
+import './no-fsync'
 import {
   copyFileSync,
   existsSync,
