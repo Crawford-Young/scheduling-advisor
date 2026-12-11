@@ -289,6 +289,39 @@ test('/habits redirects here and ?edit= opens that series’ edit dialog', async
   )
 })
 
+test('closing the ?edit= dialog drops the param, and following the link again reopens it (#617)', async ({
+  page,
+  eventsUser,
+}) => {
+  const editUrl = new RegExp(`/events\\?edit=${eventsUser.seriesIds.mobility}$`)
+  // Wait on the dialog, not the heading: an open modal hides the h1.
+  await page.goto(`/events?edit=${eventsUser.seriesIds.mobility}`)
+  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  await expect(dialog).toBeVisible()
+
+  // Escape is a no-op until hydration; retry until the dialog really closes.
+  await expect(async () => {
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+  }).toPass()
+  await expect(page).not.toHaveURL(/[?&]edit=/)
+
+  // The way a user follows it again: global search's Habits group, which
+  // lists tracked series only (mobility is tracked; standup is not).
+  const search = page.getByRole('combobox', { name: 'Global search' })
+  await search.fill(EVENTS_TABLE_TITLES.mobility)
+  // The same title also lists its occurrences under Events (they go to the
+  // calendar), so pick the one in the Habits group.
+  await page
+    .getByRole('group', { name: 'Habits' })
+    .getByRole('option', { name: EVENTS_TABLE_TITLES.mobility })
+    .click()
+  await expect(page).toHaveURL(editUrl)
+  await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(
+    EVENTS_TABLE_TITLES.mobility,
+  )
+})
+
 test('an ?edit= id that is not one of the viewer’s series is ignored', async ({ page }) => {
   await openEvents(page, '/events?edit=00000000-0000-4000-8000-000000000000')
   await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
