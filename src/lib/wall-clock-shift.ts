@@ -40,7 +40,8 @@ function mod(n: number, m: number): number {
 }
 
 // A wall clock (as UTC ms) to an instant as generation resolves it
-// (`wallClockToUtc`): a skipped time at the gap's end, a repeated one first.
+// (`wallClockToUtc`): a skipped time at the gap's end when the gap is mid-day,
+// moved back by the gap's length when it ends the day (Nuuk, #150), a repeated one first.
 function generationInstant(timeZone: string, wall: number): Date {
   const at = new Date(wall)
   return wallClockToUtc(
@@ -136,8 +137,9 @@ export function movedSeriesStarts(series: MovedSeries, slot: Date): Date[] {
  * generates on the local day the moved slot falls on (#570). A rule edit in
  * Cybond moves `startMinutes` but not `importOffsetMin`, so only that last
  * instant finds a row the edit rebuilt at its new time. It resolves the time
- * as generation does (`wallClockToUtc`: a skipped time at the gap's end, a
- * repeated one first), in the series' zone (UTC when it has none).
+ * as generation does (`wallClockToUtc`: a skipped time at the gap's end in a
+ * mid-day gap, moved back by the gap's length in one that ends the day, a repeated
+ * one first), in the series' zone (UTC when it has none).
  */
 export function seriesOccurrenceStarts(series: MovedSeries, slot: Date): Date[] {
   const starts = movedSeriesStarts(series, slot)
