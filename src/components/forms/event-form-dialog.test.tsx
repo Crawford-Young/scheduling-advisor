@@ -451,6 +451,55 @@ describe('timezone correctness — local wall-clock round-trip', () => {
       const payload = await typeAndSave('03', '04', SEED)
       expect(payload).not.toHaveProperty('wallClockSlot')
     })
+
+    // A stored-fixed series may end before it starts (an overnight shift); a
+    // slot would carry a negative length, so none is sent.
+    it('sends no slot when the typed end is before the typed start', async () => {
+      process.env['TZ'] = 'America/New_York'
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...makeProps({
+            onSubmit,
+            use24h: true,
+            mode: 'edit',
+            initialValues: {
+              title: 'Night shift',
+              fixed: true,
+              startAt: '2026-03-09T02:00:00.000Z',
+              endAt: '2026-03-09T06:30:00.000Z',
+            },
+          })}
+        />,
+      )
+      await user.click(screen.getByRole('button', { name: /save/i }))
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('wallClockSlot')
+    })
+
+    // 2026-09-06 in Santiago has no 00:00: all-day's midnight start is in the gap.
+    it('sends no slot for an all-day save on a day whose midnight is in a gap', async () => {
+      process.env['TZ'] = 'America/Santiago'
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...makeProps({
+            onSubmit,
+            initialValues: {
+              title: 'Holiday',
+              allDay: true,
+              startAt: '2026-09-06T12:00:00.000Z',
+              endAt: '2026-09-07T02:59:00.000Z',
+            },
+          })}
+        />,
+      )
+      await user.click(screen.getByRole('button', { name: /save/i }))
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('wallClockSlot')
+    })
   })
 })
 
