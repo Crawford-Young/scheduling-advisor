@@ -630,6 +630,10 @@ const FALL_SLOT = new Date('2027-11-07T04:30:00Z')
 /** Created so the fall-back day lies past the mark (the EXDATE) or under it (the cancel). */
 const FALL_PAST_MARK_CREATED_AT = new Date('2027-09-04T12:00:00Z')
 const FALL_UNDER_MARK_CREATED_AT = new Date('2027-10-20T12:00:00Z')
+/** Created so the spring-forward day lies under the mark, for the cancel (#559). */
+const SPRING_UNDER_MARK_CREATED_AT = new Date('2027-02-20T12:00:00Z')
+/** #559's move: 55 minutes earlier, so the 02:00 rule's moved 01:05 is not skipped. */
+const SPRING_EARLIER_MS = 55 * MS_PER_MINUTE
 
 describe('an "All in series" move into a DST change keeps what Google holds (#497, #504)', () => {
   it.each([
@@ -695,6 +699,57 @@ describe('an "All in series" move into a DST change keeps what Google holds (#49
     ])
     await lengthen(id)
     expect(await startsOnDayOf(id, FALL_SLOT)).toEqual([])
+  })
+
+  it('cancels the spring-forward row of a 02:00 rule moved 55 minutes earlier (#559, #561)', async () => {
+    const master = `${MASTER}springc`
+    const id = await createDaily('Run at 02:00, cancelled', 2 * 60, SPRING_UNDER_MARK_CREATED_AT)
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CAL,
+      etag: '"e1"',
+      googleEventId: master,
+      kind: 'series',
+      seriesId: id,
+    })
+    await db
+      .update(googleImportCalendars)
+      .set({ syncToken: SEEDED_SYNC_TOKEN })
+      .where(eq(googleImportCalendars.userId, OWNER))
+    // The 02:00 rule's spring-forward row stands at the gap's end, 03:00 EDT.
+    expect(await startsOnDayOf(id, SPRING_EXDATE)).toEqual([SPRING_EXDATE.toISOString()])
+
+    await moveFirst(id, -SPRING_EARLIER_MS)
+    // The move puts it where the moved rule generates 01:05: 01:05 EST (#561).
+    expect(await startsOnDayOf(id, SPRING_EXDATE)).toEqual(['2027-03-14T06:05:00.000Z'])
+
+    read.listGoogleEvents.mockResolvedValueOnce({
+      kind: 'events',
+      events: [
+        {
+          id: `${master}_${icalUtc(SPRING_EXDATE)}`,
+          etag: '"c1"',
+          status: 'cancelled',
+          recurringEventId: master,
+          originalStartTime: { dateTime: '2027-03-14T03:00:00-04:00', timeZone: NEW_YORK },
+        },
+      ] satisfies GoogleEvent[],
+      nextSyncToken: 'token-after-spring-cancel',
+    })
+    read.listGoogleInstances.mockResolvedValue([])
+    expect(await syncGoogleCalendar(OWNER, CAL, new Date())).toMatchObject({ kind: 'synced' })
+
+    expect(await startsOnDayOf(id, SPRING_EXDATE)).toEqual([])
+    // The days either side keep the moved rule's 01:05 (EST, then EDT).
+    expect(await startsOnDayOf(id, new Date('2027-03-13T06:05:00Z'))).toEqual([
+      '2027-03-13T06:05:00.000Z',
+    ])
+    expect(await startsOnDayOf(id, new Date('2027-03-15T05:05:00Z'))).toEqual([
+      '2027-03-15T05:05:00.000Z',
+    ])
+    // A rule edit rebuilds the day at the moved rule's 01:05 EST: Google's slot skips it.
+    await lengthen(id)
+    expect(await startsOnDayOf(id, SPRING_EXDATE)).toEqual([])
   })
 
   it('cancels a row a pre-#555 move left in the repeated hour, and the day stays empty (#504)', async () => {
