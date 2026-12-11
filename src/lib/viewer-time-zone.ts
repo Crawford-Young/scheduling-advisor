@@ -34,8 +34,8 @@ export function resolveViewerTimeZone(value: string | undefined): string {
   return resolveTimeZone(value) ?? FALLBACK_TIME_ZONE
 }
 
-/** A zone name starts with a letter; Intl also reads a raw offset (`+05:30`). */
-const ZONE_NAME_START = /^[A-Za-z]/
+/** A zone name starts with a letter; Intl also reads a raw offset (`+05:30`), which is no name. */
+export const ZONE_NAME_START = /^[A-Za-z]/
 
 /**
  * The `tz` cookie's zone: as `resolveViewerTimeZone`, but a raw offset falls

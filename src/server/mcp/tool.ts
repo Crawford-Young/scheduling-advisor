@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   MAX_TIME_ZONE_LENGTH,
+  ZONE_NAME_START,
   resolveTimeZone,
   resolveViewerTimeZone,
 } from '@/lib/viewer-time-zone'
@@ -248,9 +249,6 @@ export function dateInput(): z.ZodString {
     .max(DATE_LENGTH, { abort: true })
     .check(z.iso.date({ abort: true }))
 }
-
-/** A zone name starts with a letter. Intl also reads a raw offset (`+23:59`), which is no name. */
-const ZONE_NAME_START = /^[A-Za-z]/
 
 /**
  * A read tool's zone: an IANA name Intl knows, never a raw UTC offset. Its
