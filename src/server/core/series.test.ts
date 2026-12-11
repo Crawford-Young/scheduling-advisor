@@ -117,6 +117,7 @@ import { revalidatePath } from 'next/cache'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { localDayKeys } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
@@ -624,7 +625,22 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
       skipStartedDay: true,
       replacing: { after: expect.any(Date), keepFixed: true, keptStartAtMs: new Set() },
       skipStartAtMs: SLOTS,
+      skipLocalDays: localDayKeys(null, SLOTS),
     })
+  })
+
+  it('keys the skipped slots by their day in the zone they stand in, not the edited one (#518)', async () => {
+    // 03:00 UTC on Mar 4 is 22:00 on Mar 3 in New York, and 12:00 on Mar 4 in Tokyo.
+    const slots = new Set([Date.parse('2026-03-04T03:00:00.000Z')])
+    mockImportedSkipSlots.mockResolvedValueOnce(new Map([[SERIES_ID, slots]]))
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
+
+    const options = mockPlanSeriesGeneration.mock.calls[0]![3]
+    expect(options.skipLocalDays).toEqual(localDayKeys('America/New_York', slots))
+    expect(options.skipLocalDays).not.toEqual(localDayKeys('Asia/Tokyo', slots))
   })
 
   it('plans with the instants of the linked events its DELETE keeps, read for this user and series', async () => {
@@ -661,7 +677,9 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
 
     await ruleEdit()
 
-    expect(mockPlanSeriesGeneration.mock.calls[0]![3].skipStartAtMs).toBeUndefined()
+    const options = mockPlanSeriesGeneration.mock.calls[0]![3]
+    expect(options.skipStartAtMs).toBeUndefined()
+    expect(options.skipLocalDays).toBeUndefined()
   })
 
   it('reads the slots before the plan, and the plan before the one batch', async () => {

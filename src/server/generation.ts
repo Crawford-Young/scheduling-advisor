@@ -79,6 +79,14 @@ export interface GenerationOptions {
    * `google_event_links` by `importedSkipSlots` for the sweep, and by the sync.
    */
   readonly skipStartAtMs?: ReadonlySet<number>
+  /**
+   * A rule edit's rebuild of an imported series (#518): the local days, as
+   * `localDayKeys` keys, of the slots Google does not hold. A slot on one gets
+   * no occurrence whatever its time, so a new time never fills a day Google
+   * skips, nor stands beside an override on its original day. The sync and
+   * the sweep pass `skipStartAtMs` instead, matched by instant.
+   */
+  readonly skipLocalDays?: ReadonlySet<string>
 }
 
 /**
@@ -214,6 +222,7 @@ export async function planSeriesGeneration(
     existingStartAtMs,
     keptStartAts,
     keptAllDaySpans,
+    skipLocalDays: options.skipLocalDays,
   })
 
   return {
