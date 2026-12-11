@@ -210,6 +210,10 @@ describe('updateChatEvent', () => {
         details,
       }),
     )
+    // Every listed key reaches the write, so a key added to the list without
+    // its assignment in coreUpdateInput fails here.
+    const written = Object.keys(mockUpdateSet.mock.calls[0]?.[0] as Record<string, unknown>)
+    expect(written).toEqual(expect.arrayContaining([...CHAT_EVENT_UPDATE_KEYS]))
   })
 
   it('passes a validation error through unchanged', async () => {
@@ -236,10 +240,10 @@ describe('the keys updateChatEvent forwards', () => {
     const schemaKeys = Object.keys(CHAT_TOOL_DEFINITIONS.updateEvent.inputSchema.shape)
     const toolKeys = schemaKeys.filter((key) => key !== 'addDetails' && key !== 'id')
 
-    expect([...CHAT_EVENT_UPDATE_KEYS, 'id'].filter((key) => key !== 'details').sort()).toEqual(
-      [...toolKeys, 'id'].sort(),
+    expect(CHAT_EVENT_UPDATE_KEYS.filter((key) => key !== 'details').sort()).toEqual(
+      toolKeys.sort(),
     )
-    expect(schemaKeys).toContain('addDetails')
+    expect(schemaKeys).toEqual(expect.arrayContaining(['id', 'addDetails']))
     expect(CHAT_EVENT_UPDATE_KEYS).toContain('details')
   })
 })

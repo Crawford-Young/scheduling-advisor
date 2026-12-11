@@ -45,36 +45,43 @@ export interface ChatEventUpdate {
 }
 
 /**
- * Every `ChatEventUpdate` key besides `id`, the ones coreUpdateInput forwards.
- * A test ties this list to the updateEvent tool schema (`addDetails` arrives as
- * `details`), and the type check below ties it to the interface.
+ * Every `ChatEventUpdate` key besides `id`, the ones coreUpdateInput forwards:
+ * `satisfies` makes a key missing from or extra to the interface a type error,
+ * and tests tie the list to the updateEvent tool schema (`addDetails` arrives
+ * as `details`) and to the fields the update writes.
  */
-export const CHAT_EVENT_UPDATE_KEYS = [
-  'title',
-  'startAt',
-  'endAt',
-  'allDay',
-  'color',
-  'location',
-  'description',
-  'status',
-  'details',
-] as const satisfies readonly (keyof ChatEventUpdate)[]
+const FORWARDED_UPDATE_KEYS = {
+  title: true,
+  startAt: true,
+  endAt: true,
+  allDay: true,
+  color: true,
+  location: true,
+  description: true,
+  status: true,
+  details: true,
+} as const satisfies Record<Exclude<keyof ChatEventUpdate, 'id'>, true>
 
-// Compile-time: a key added to ChatEventUpdate but not listed above is a type error.
-type UnlistedUpdateKey = Exclude<
-  keyof ChatEventUpdate,
-  'id' | (typeof CHAT_EVENT_UPDATE_KEYS)[number]
->
-const ALL_UPDATE_KEYS_LISTED: [UnlistedUpdateKey] extends [never] ? true : never = true
-void ALL_UPDATE_KEYS_LISTED
+export const CHAT_EVENT_UPDATE_KEYS = Object.keys(
+  FORWARDED_UPDATE_KEYS,
+) as readonly (keyof typeof FORWARDED_UPDATE_KEYS)[]
 
-/** The core's input built field by field, so no other key a caller holds can reach it. */
+/**
+ * The core's input built field by field, so no other key a caller holds can
+ * reach it. Explicit assignments, not a loop: the boundary scan
+ * (tests/unit/server-core-boundary.test.ts) reads each key it can see.
+ */
 function coreUpdateInput(update: ChatEventUpdate): Record<string, unknown> {
   const input: Record<string, unknown> = { id: update.id }
-  for (const key of CHAT_EVENT_UPDATE_KEYS) {
-    if (update[key] !== undefined) input[key] = update[key]
-  }
+  if (update.title !== undefined) input.title = update.title
+  if (update.startAt !== undefined) input.startAt = update.startAt
+  if (update.endAt !== undefined) input.endAt = update.endAt
+  if (update.allDay !== undefined) input.allDay = update.allDay
+  if (update.color !== undefined) input.color = update.color
+  if (update.location !== undefined) input.location = update.location
+  if (update.description !== undefined) input.description = update.description
+  if (update.status !== undefined) input.status = update.status
+  if (update.details !== undefined) input.details = update.details
   return input
 }
 
