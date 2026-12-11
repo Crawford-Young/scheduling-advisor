@@ -213,7 +213,6 @@ describe('proxy handler', () => {
       '/api/chat',
       '/api/calendar/events',
       '/api/feedback',
-      '/api/push',
       '/api/stripe/checkout',
       '/api/stripe/portal',
       '/api/no-such-route',

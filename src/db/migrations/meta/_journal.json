@@ -316,6 +316,13 @@
       "when": 1796918310615,
       "tag": "0044_series_import_offset",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796947453498,
+      "tag": "0045_series_insert_stamp_utc",
+      "breakpoints": true
     }
   ]
 }

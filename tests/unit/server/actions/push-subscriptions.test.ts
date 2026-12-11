@@ -24,7 +24,9 @@ vi.mock('@/auth', () => ({
 
 vi.mock('@/db', () => ({ db: { insert: mockInsert, delete: mockDelete } }))
 vi.mock('@/db/schema', () => ({ pushSubscriptions: {} }))
+vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
 
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subscriptions'
 
 const validSub = {
@@ -33,9 +35,12 @@ const validSub = {
   auth: 'auth-key',
 }
 
-describe('subscribeToPush', () => {
-  beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(checkRateLimit).mockResolvedValue('ok')
+})
 
+describe('subscribeToPush', () => {
   it('upserts subscription with valid input', async () => {
     const result = await subscribeToPush(validSub)
     expect(result).toMatchObject({ data: { endpoint: 'https://fcm.example.com/abc' } })
@@ -71,7 +76,12 @@ describe('subscribeToPush', () => {
 })
 
 describe('unsubscribeFromPush', () => {
-  beforeEach(() => vi.clearAllMocks())
+  it('returns the invalid-input error for a malformed endpoint, without deleting', async () => {
+    const result = await unsubscribeFromPush('not-a-url')
+    expect(result).toHaveProperty('error')
+    expect(result).not.toEqual({ error: 'Too many requests' })
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
 
   it('deletes subscription by endpoint', async () => {
     const result = await unsubscribeFromPush('https://fcm.example.com/abc')
@@ -84,5 +94,48 @@ describe('unsubscribeFromPush', () => {
     vi.mocked(auth).mockResolvedValueOnce(null as never)
     const result = await unsubscribeFromPush('https://fcm.example.com/abc')
     expect(result).toMatchObject({ error: 'Unauthorized' })
+  })
+})
+
+const ENDPOINT = 'https://fcm.example.com/abc'
+
+describe.each([
+  ['subscribeToPush', () => subscribeToPush(validSub)],
+  ['unsubscribeFromPush', () => unsubscribeFromPush(ENDPOINT)],
+])('%s rate limiting', (_name, call) => {
+  it('refuses a signed-out caller before the limiter or any query', async () => {
+    const { auth } = await import('@/auth')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await call()).toEqual({ error: 'Unauthorized' })
+    expect(checkRateLimit).not.toHaveBeenCalled()
+  })
+
+  it('keys the limiter on the session user', async () => {
+    await call()
+    expect(checkRateLimit).toHaveBeenCalledWith('user-123')
+  })
+
+  it('refuses over the limit without touching the table', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValue('limited')
+    expect(await call()).toEqual({ error: 'Too many requests' })
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('refuses only a limited caller: an unreachable limiter still lets the call through', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValue('unavailable')
+    expect(await call()).toHaveProperty('data')
+  })
+})
+
+describe('the limiter runs before the input is parsed', () => {
+  it('subscribeToPush answers Too many requests to a limited caller with bad input', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValue('limited')
+    expect(await subscribeToPush({ endpoint: 'not-a-url' })).toEqual({ error: 'Too many requests' })
+  })
+
+  it('unsubscribeFromPush answers Too many requests to a limited caller with bad input', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValue('limited')
+    expect(await unsubscribeFromPush('not-a-url')).toEqual({ error: 'Too many requests' })
   })
 })

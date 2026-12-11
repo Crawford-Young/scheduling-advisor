@@ -189,6 +189,16 @@ describe('usePushSubscription', () => {
     expect(mockUnsubscribeFromPush).toHaveBeenCalledWith('https://push.example.com/sub')
   })
 
+  it('unsubscribe rejects when the server refuses the removal, so the caller reports it', async () => {
+    setupPushManager({ subscription: makePushSubscription('https://push.example.com/sub') })
+    mockUnsubscribeFromPush.mockResolvedValueOnce({ error: 'Too many requests' })
+    const { result } = renderHook(() => usePushSubscription())
+
+    await act(async () => {
+      await expect(result.current.unsubscribe()).rejects.toThrow('Could not remove this device')
+    })
+  })
+
   it('unsubscribe is no-op when no active subscription', async () => {
     setupPushManager({ subscription: null })
     const { result } = renderHook(() => usePushSubscription())
