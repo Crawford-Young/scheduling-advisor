@@ -122,9 +122,9 @@ export interface GenerateSeriesSeedsArgs {
   readonly keptAllDaySpans?: readonly KeptSpan[]
   /**
    * Local calendar days, as `localDayKeys` keys, that get no slot whatever its
-   * time (#518): a rule edit on an imported series keys Google's skipped slots
-   * by the day they stand on, in the zone they stand in, so a new time never
-   * fills a day Google skips. A key is a calendar date, matched against the
+   * time (#518, #569): a rule edit or the sweep on an imported series keys
+   * Google's skipped slots by the day they stand on, in the zone they stand in,
+   * so a new time never fills a day Google skips. A key is a calendar date, matched against the
    * slot's local date in the series' own zone.
    */
   readonly skipLocalDays?: ReadonlySet<string>

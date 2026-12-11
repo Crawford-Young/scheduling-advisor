@@ -14,10 +14,12 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
+import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { ruleEditWindow, wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
-import { generateEvents } from '@/server/generation'
+import { generateEvents, planSeriesGeneration } from '@/server/generation'
+import { generationOptions } from '@/server/google-import/plan'
+import { importedSkipSlots } from '@/server/google-import/skip-slots'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '51800000-0000-4000-8000-000000000518'
@@ -371,5 +373,59 @@ describe('a later sweep keeps Google’s days after a rule edit moved the time (
     expect(startsOnUtcDayOf(after, dayAfter)).toEqual([
       new Date(dayAfter.getTime() + EDIT_MS).toISOString(),
     ])
+  })
+})
+
+describe('known limit: Google changed the time and kept an old-time exception (#569, #575)', () => {
+  // Pins today's behaviour, not a requirement. Nothing stored tells a Google-side
+  // time change from a Cybond edit, so the sweep keys this stale slot's day too,
+  // while the sync's rebuild (instants alone) fills that day at the new time.
+  // #575 verifies whether Google keeps such an exception at all.
+  it('the sync plan fills the stale slot’s day and the sweep past its window leaves it empty', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: SWEEP_EDITED_AT })
+    // The series as the sync writes it from Google: the rule already at 10:00.
+    const created = await createSeriesFor(OWNER, {
+      title: 'Swim, moved in Google',
+      freq: 'daily',
+      startMinutes: EDITED_START_MINUTES,
+      durationMin: DURATION_MIN,
+      timeZone: 'UTC',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const id = created.data.id
+    const link = { userId: OWNER, calendarId: CAL, etag: '"e1"' }
+    await db.insert(googleEventLinks).values([
+      { ...link, googleEventId: `${MASTER}stale`, kind: 'series', seriesId: id, exdates: [] },
+      {
+        ...link,
+        googleEventId: `${MASTER}stale_c`,
+        kind: 'cancelled',
+        seriesId: id,
+        recurringEventId: `${MASTER}stale`,
+        // Google's cancelled instance, still at the old 09:00.
+        originalStartAt: SWEEP_EXDATE,
+      },
+    ])
+    const newSlot = new Date(SWEEP_EXDATE.getTime() + EDIT_MS)
+
+    const later = new Date(SWEEP_EDITED_AT.getTime() + SWEEP_LATER_DAYS * MS_PER_DAY)
+    vi.setSystemTime(later)
+    const [row] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    if (!row) throw new Error('the series row is missing')
+    const window = ruleEditWindow(later, row)
+    const slots = (await importedSkipSlots(OWNER)).get(id) ?? new Set<number>()
+    const syncPlan = await planSeriesGeneration(
+      { ...row, generatedThrough: null },
+      later,
+      window,
+      generationOptions(
+        { series: row, window, skipStartAtMs: slots, keptStartAtMs: new Set(), rebuild: true },
+        later,
+      ),
+    )
+    expect(syncPlan.rows.map((r) => r.startAt?.toISOString())).toContain(newSlot.toISOString())
+
+    await generateEvents(OWNER)
+    expect(startsOnUtcDayOf(await pendingOf(id), SWEEP_EXDATE)).toEqual([])
   })
 })
