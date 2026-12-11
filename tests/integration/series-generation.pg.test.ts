@@ -58,7 +58,7 @@ async function rebuildBeside(kept: KeptRow): Promise<string[]> {
 
   // The rule edit sends the plan's rows in its own batch (src/server/core/series.ts).
   const plan = await planSeriesGeneration(series!, NOW, WINDOW, RULE_EDIT)
-  await db.insert(events).values(plan.rows)
+  if (plan.rows.length > 0) await db.insert(events).values(plan.rows)
 
   const rows = await db
     .select({ startAt: events.startAt })
@@ -98,16 +98,16 @@ describe('a rule edit beside an all-day occurrence already under way (#301)', ()
     expect(starts).toEqual([JAN_8_SLOT])
   })
 
-  it('an all-day span that ended before the window opens holds nothing', async () => {
+  it('a several-day all-day span begun days before the window still holds its slots', async () => {
     const starts = await rebuildBeside({
-      startAt: TOKYO_JAN_7.startAt,
-      endAt: new Date('2026-01-07T11:59:00.000Z'),
+      startAt: new Date('2026-01-03T15:00:00.000Z'),
+      endAt: new Date('2026-01-08T14:59:00.000Z'),
       allDay: true,
-      fixed: true,
+      fixed: false,
       status: 'pending',
     })
 
-    expect(starts).toEqual([JAN_7_SLOT, JAN_8_SLOT])
+    expect(starts).toEqual([])
   })
 
   it('a timed occurrence over the same span keeps the local-day rule: its day is Jan 6', async () => {
