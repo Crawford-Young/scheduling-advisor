@@ -41,6 +41,39 @@ import { CalendarNotConnectedError } from '@/server/services/errors'
 
 const CAL = 'person@example.com'
 const TALLY = { synced: 2, failed: 0, skipped: 1, lostLease: 0 }
+const TOKEN = 'ya29.secret-token'
+const URL_WITH_CAL = `https://www.googleapis.com/calendar/v3/calendars/${CAL}/events?access_token=${TOKEN}`
+
+/**
+ * Google's refusal as googleapis throws it (#656): a GaxiosError whose message,
+ * config and body name the calendar, the URL and the token. Only the status
+ * and the allowlisted reason may reach a log.
+ */
+function googleRefusal(status: number, reason: string, field: 'reason' | 'status' = 'reason') {
+  return Object.assign(new Error(`${URL_WITH_CAL} refused for ${CAL}`), {
+    name: 'GaxiosError',
+    config: { url: URL_WITH_CAL, headers: { Authorization: `Bearer ${TOKEN}` } },
+    response: {
+      status,
+      data: {
+        error: {
+          code: status,
+          message: `Calendar ${CAL} refused`,
+          ...(field === 'reason' ? { errors: [{ reason, message: URL_WITH_CAL }] } : {}),
+          ...(field === 'status' ? { status: reason } : {}),
+        },
+      },
+    },
+  })
+}
+
+/** Nothing of the error's own text, its URL, the calendar id or the token was logged. */
+function expectNothingHostileLogged(): void {
+  const logged = JSON.stringify(logger.error.mock.calls)
+  for (const secret of [CAL, TOKEN, 'googleapis', 'refused', 'Bearer']) {
+    expect(logged).not.toContain(secret)
+  }
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -92,6 +125,21 @@ describe('syncGoogleImportNow', () => {
     )
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
   })
+
+  it("logs Google's status and reason when the round throws a Google refusal", async () => {
+    runs.syncUserCalendars.mockRejectedValueOnce(googleRefusal(429, 'rateLimitExceeded'))
+    expect(await syncGoogleImportNow()).toEqual({ error: 'Sync failed, try again', code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      {
+        userId: 'u1',
+        errorName: 'GaxiosError',
+        httpStatus: 429,
+        googleReason: 'rateLimitExceeded',
+      },
+      'Google import sync now failed',
+    )
+    expectNothingHostileLogged()
+  })
 })
 
 describe('restoreGoogleImport', () => {
@@ -132,6 +180,16 @@ describe('restoreGoogleImport', () => {
       { userId: 'u1', errorName: 'TypeError' },
       'Google import restore failed',
     )
+  })
+
+  it("logs Google's status and reason when the restore throws a Google refusal", async () => {
+    manage.restoreImport.mockRejectedValueOnce(googleRefusal(404, 'notFound'))
+    expect(await restoreGoogleImport({ calendarId: CAL })).toMatchObject({ code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'GaxiosError', httpStatus: 404, googleReason: 'notFound' },
+      'Google import restore failed',
+    )
+    expectNothingHostileLogged()
   })
 })
 
@@ -197,6 +255,63 @@ describe('refreshGoogleImportCalendars', () => {
     )
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
   })
+
+  it.each([
+    ['accessNotConfigured', googleRefusal(403, 'accessNotConfigured')],
+    ['SERVICE_DISABLED', googleRefusal(403, 'SERVICE_DISABLED', 'status')],
+  ])('answers not_set_up when Google says the API is off (403, %s)', async (reason, error) => {
+    manage.refreshImportCalendars.mockRejectedValueOnce(error)
+    expect(await refreshGoogleImportCalendars()).toEqual({
+      error: "Google Calendar access isn't set up for Cybond yet.",
+      code: 'not_set_up',
+    })
+    expect(afterTasks).toEqual([])
+    expect(revalidatePath).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      {
+        userId: 'u1',
+        errorName: 'GaxiosError',
+        httpStatus: 403,
+        googleReason: reason,
+      },
+      'Google import calendar refresh failed',
+    )
+    expectNothingHostileLogged()
+  })
+
+  it.each([
+    ['a 401', googleRefusal(401, 'authError'), 'authError'],
+    [
+      'a 403 for another reason',
+      googleRefusal(403, 'insufficientPermissions'),
+      'insufficientPermissions',
+    ],
+    [
+      'the API-off reason on another status',
+      googleRefusal(400, 'accessNotConfigured'),
+      'accessNotConfigured',
+    ],
+    ['a reason off the list', googleRefusal(403, 'keyInvalid'), 'other'],
+  ])(
+    "keeps today's message for %s, logging Google's status and reason",
+    async (_l, error, reason) => {
+      manage.refreshImportCalendars.mockRejectedValueOnce(error)
+      expect(await refreshGoogleImportCalendars()).toEqual({
+        error: 'Could not load your calendars, try again',
+        code: 'failed',
+      })
+      expect(logger.error).toHaveBeenCalledWith(
+        {
+          userId: 'u1',
+          errorName: 'GaxiosError',
+          httpStatus: error.response.status,
+          googleReason: reason,
+        },
+        'Google import calendar refresh failed',
+      )
+      expectNothingHostileLogged()
+    },
+  )
 })
 
 describe('setGoogleImportCalendarSelected', () => {
@@ -245,6 +360,18 @@ describe('setGoogleImportCalendarSelected', () => {
     },
   )
 
+  it("logs Google's status and reason when the write throws a Google refusal", async () => {
+    manage.setImportCalendarSelected.mockRejectedValueOnce(googleRefusal(403, 'forbidden'))
+    expect(
+      await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true }),
+    ).toMatchObject({ code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'GaxiosError', httpStatus: 403, googleReason: 'forbidden' },
+      'Google import calendar select failed',
+    )
+    expectNothingHostileLogged()
+  })
+
   it("starts the selected calendar's first sync after the response, not an hour later", async () => {
     await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
     expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
@@ -270,5 +397,22 @@ describe('setGoogleImportCalendarSelected', () => {
       'Google import first sync threw',
     )
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+
+  it("logs Google's status and reason when a first sync throws a Google refusal", async () => {
+    sync.syncGoogleCalendar.mockRejectedValueOnce(googleRefusal(401, 'UNAUTHENTICATED', 'status'))
+    await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
+
+    await expect(afterTasks[0]!()).resolves.toBeUndefined()
+    expect(logger.error).toHaveBeenCalledWith(
+      {
+        userId: 'u1',
+        errorName: 'GaxiosError',
+        httpStatus: 401,
+        googleReason: 'UNAUTHENTICATED',
+      },
+      'Google import first sync threw',
+    )
+    expectNothingHostileLogged()
   })
 })

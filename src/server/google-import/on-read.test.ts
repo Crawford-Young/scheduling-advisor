@@ -47,4 +47,21 @@ describe('syncAfterRead', () => {
     )
     expect(runs.syncIfStale).not.toHaveBeenCalled()
   })
+
+  it("adds a Google refusal's status and reason, never its message or URL (#656)", () => {
+    const url = 'https://www.googleapis.com/calendar/v3/calendars/person@example.test/events'
+    next.after.mockImplementationOnce(() => {
+      throw Object.assign(new Error(`refused at ${url}`), {
+        name: 'GaxiosError',
+        config: { url },
+        response: { status: 403, data: { error: { errors: [{ reason: 'forbidden' }] } } },
+      })
+    })
+    expect(() => syncAfterRead(USER)).not.toThrow()
+    expect(logger.warn).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'GaxiosError', httpStatus: 403, googleReason: 'forbidden' },
+      'Could not schedule the Google sync',
+    )
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/refused|googleapis|example\.test/)
+  })
 })

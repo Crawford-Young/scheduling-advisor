@@ -3,6 +3,7 @@
 // it takes the caller's `userId`, which every caller takes from the identity
 // it already verified, never from input.
 import { after } from 'next/server'
+import { googleErrorFields } from '@/lib/google-error'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 
@@ -20,6 +21,9 @@ export function syncAfterRead(userId: string): void {
       return syncIfStale(userId)
     })
   } catch (err) {
-    logger.warn({ userId, errorName: errorName(err) }, 'Could not schedule the Google sync')
+    logger.warn(
+      { userId, errorName: errorName(err), ...googleErrorFields(err) },
+      'Could not schedule the Google sync',
+    )
   }
 }
