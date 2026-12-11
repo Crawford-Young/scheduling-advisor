@@ -23,6 +23,7 @@ import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
+import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -449,16 +450,14 @@ function buildSeriesAnchor(series: SeriesActionsRow): {
     day = Math.min(series.dayOfMonth ?? 1, daysInMonth(year, month))
   }
 
-  const start = new Date(year, month, day, hours, minutes)
-  // `durationMin` is wall-clock minutes (#393): the end is the start's local
-  // time plus that, never real minutes, which read an hour off on a DST day.
-  const wallEnd = new Date(year, month, day, hours, minutes + series.durationMin)
-  // A start in a spring-forward's skipped hour resolves an hour later, at or
-  // past that end: the slot then keeps its length as real time.
-  const end =
-    wallEnd.getTime() > start.getTime()
-      ? wallEnd
-      : new Date(start.getTime() + series.durationMin * MS_PER_MINUTE)
+  // Start and end resolve as generation resolves a slot (#589): the start
+  // through `wallClockToUtc` (a start in a spring-forward's skipped hour lands
+  // at the gap's end), the end `durationMin` wall-clock minutes after the later
+  // of the asked wall clock and where the start landed (`slotEnd`, #584), so the
+  // dialog seeds the end generation produces.
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const start = wallClockToUtc(timeZone, year, month, day, hours, minutes, 0, 0)
+  const end = slotEnd(timeZone, { year, month, day }, hours, minutes, series.durationMin, start)
   return { startAt: start.toISOString(), endAt: end.toISOString() }
 }
 
@@ -569,7 +568,7 @@ export function useSeriesActions({
     // The length as shown, on the local clock (#393), like `toSeriesSubmitInput`.
     const wallMinutes = localWallClockMinutes(start.toISOString(), end.toISOString())
     // A save that left the time as seeded stores the rule's own start and
-    // length: on a DST change day the seed is shown an hour off wherever it
+    // length: on a DST change day the seed is shown up to an hour off wherever it
     // meets the skipped hour, and reading it back would rewrite the rule.
     const seed = buildSeriesAnchor(series)
     const timeUntouched =

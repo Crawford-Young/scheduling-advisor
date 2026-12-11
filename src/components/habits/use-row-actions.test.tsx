@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, beforeAll, afterAll, afterEach } from 'vitest'
 import {
@@ -1195,11 +1195,11 @@ describe('useSeriesActions across a DST change (#393)', () => {
   })
 
   it('keeps the length of a slot that starts in the skipped hour (02:30 + 30 min)', async () => {
-    // 02:30 does not exist on 2026-03-08: the start resolves to 03:30 EDT,
-    // past the 03:00 wall-clock end. The end follows the start by 30 minutes.
+    // 02:30 does not exist on 2026-03-08: the start resolves to the gap's end,
+    // 03:00 EDT, as generation resolves it (#589). The end follows by 30 minutes.
     const { start, end, payload } = await seedAndSave('2026-03-08T14:00:00.000Z', 30, 150)
-    expect(start.toISOString()).toBe('2026-03-08T07:30:00.000Z')
-    expect(end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
+    expect(start.toISOString()).toBe('2026-03-08T07:00:00.000Z')
+    expect(end.toISOString()).toBe('2026-03-08T07:30:00.000Z')
     expect(payload).toMatchObject({ durationMin: 30 })
   })
 
@@ -1208,6 +1208,30 @@ describe('useSeriesActions across a DST change (#393)', () => {
     expect(start.toISOString()).toBe('2026-03-08T07:00:00.000Z')
     expect(end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
     expect(payload).toMatchObject({ durationMin: 60 })
+  })
+
+  // #589: the seed ends where generation's `slotEnd` does (#584): `durationMin`
+  // after the later of the asked wall clock and where the start landed.
+  it('seeds 02:30 + 60 min as 03:00–04:00 EDT on the spring-forward day', async () => {
+    const { start, end } = await seedAndSave('2026-03-08T14:00:00.000Z', 60, 150)
+    expect(start.toISOString()).toBe('2026-03-08T07:00:00.000Z')
+    expect(end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
+  })
+
+  it('seeds 01:30 + 60 min ending at the gap end, 03:00 EDT, on the spring-forward day', async () => {
+    const { start, end } = await seedAndSave('2026-03-08T14:00:00.000Z', 60, 90)
+    expect(start.toISOString()).toBe('2026-03-08T06:30:00.000Z')
+    expect(end.toISOString()).toBe('2026-03-08T07:00:00.000Z')
+  })
+
+  it('seeds 02:00 + 75 min ending later than 02:00 + 60 min on the spring-forward day', async () => {
+    const sixty = await seedAndSave('2026-03-08T14:00:00.000Z', 60, 120)
+    updateSeriesMock.mockClear()
+    cleanup()
+    const seventyFive = await seedAndSave('2026-03-08T14:00:00.000Z', 75, 120)
+    expect(sixty.end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
+    expect(seventyFive.end.toISOString()).toBe('2026-03-08T08:15:00.000Z')
+    expect(seventyFive.end.getTime()).toBeGreaterThan(sixty.end.getTime())
   })
 
   it('stores the real length when the repeated hour makes the wall clock run backwards', async () => {
@@ -1221,7 +1245,7 @@ describe('useSeriesActions across a DST change (#393)', () => {
   })
 
   // The anchor is today, so on a change day a slot that starts or ends in the
-  // skipped hour is SHOWN an hour off. Saving without touching the time must
+  // skipped hour is SHOWN up to an hour off. Saving without touching the time must
   // still store the rule as it was: start and length.
   it.each([
     ['spring-forward', '2026-03-08T14:00:00.000Z'],
