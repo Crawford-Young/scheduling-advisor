@@ -1,5 +1,6 @@
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 import type { OccurrenceMove } from '@/lib/series-rule-shift'
+import type { WallClockSlot } from '@/lib/wall-clock-slot'
 
 const MS_PER_SECOND = 1000
 const SECONDS_PER_MINUTE = 60
@@ -160,12 +161,6 @@ export function seriesOccurrenceStarts(series: MovedSeries, slot: Date): Date[] 
   return starts.some((start) => start.getTime() === rule.getTime()) ? starts : [...starts, rule]
 }
 
-/** A slot on the wall clock: minutes after local midnight and its length. */
-export interface TypedSlot {
-  readonly startMinutes: number
-  readonly durationMin: number
-}
-
 /**
  * "All in series" with a time typed in a spring-forward gap (#616): the move
  * from the edited row to the typed `slot`, or null when `start` is not where
@@ -182,7 +177,7 @@ export function typedSlotMove(
   ruleMinutes: number,
   edited: Date,
   start: Date,
-  slot: TypedSlot,
+  slot: WallClockSlot,
 ): OccurrenceMove | null {
   const day = zonedWallClock(timeZone, start)
   const typed = Date.UTC(day.year, day.month, day.day) + slot.startMinutes * MS_PER_MINUTE

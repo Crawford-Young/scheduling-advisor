@@ -900,7 +900,7 @@ describe('updateSeriesOccurrences — a slot typed in a spring-forward gap (#616
     sent: Readonly<Record<string, unknown>>,
   ): Promise<{ set: Record<string, unknown>; series: Record<string, unknown> }> {
     reads(edited({ startAt: new Date(stored[0]), endAt: new Date(stored[1]) }), zone, [], rule)
-    expect(await updateSeriesOccurrences({ eventId: EVENT, ...sent })).toEqual({
+    expect(await updateSeriesOccurrences({ eventId: EVENT, allDay: false, ...sent })).toEqual({
       data: { count: 2 },
     })
     return {
@@ -1013,6 +1013,7 @@ describe('updateSeriesOccurrences — a slot typed in a spring-forward gap (#616
     reads()
     await updateSeriesOccurrences({
       ...MOVE,
+      allDay: false,
       wallClockSlot: { startMinutes: 150, durationMin: 30 },
     })
     const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
@@ -1021,15 +1022,17 @@ describe('updateSeriesOccurrences — a slot typed in a spring-forward gap (#616
     expect(mockUpdateSet.mock.calls[1]![0]).toMatchObject({ startMinutes: 300, durationMin: 90 })
   })
 
-  it('refuses a slot without a time, on an all-day edit, or out of range, before reading', async () => {
+  it('refuses a slot without a timed edit said outright, or out of range, before reading', async () => {
     const slot = { startMinutes: 150, durationMin: 30 }
+    const timed = { ...MOVE, allDay: false }
     for (const input of [
       { eventId: EVENT, wallClockSlot: slot, fields: { title: 'Run' } },
       { ...MOVE, allDay: true, wallClockSlot: slot },
-      { ...MOVE, wallClockSlot: { startMinutes: 150, durationMin: 0 } },
-      { ...MOVE, wallClockSlot: { startMinutes: 1440, durationMin: 30 } },
-      { ...MOVE, wallClockSlot: { startMinutes: 150 } },
-      { ...MOVE, wallClockSlot: { ...slot, timeZone: NY } },
+      { ...MOVE, wallClockSlot: slot },
+      { ...timed, wallClockSlot: { startMinutes: 150, durationMin: 0 } },
+      { ...timed, wallClockSlot: { startMinutes: 1440, durationMin: 30 } },
+      { ...timed, wallClockSlot: { startMinutes: 150 } },
+      { ...timed, wallClockSlot: { ...slot, timeZone: NY } },
     ]) {
       const result = await updateSeriesOccurrences(input)
       expect(result, JSON.stringify(input)).toHaveProperty('error')

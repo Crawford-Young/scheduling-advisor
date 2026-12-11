@@ -1,12 +1,13 @@
 // "All in series" from an edit-dialog save (cybond-specs#26 part 2): what the
 // save changed on one series occurrence, as updateSeriesOccurrences' input.
 // Pure and client-safe. Day math reads LOCAL Date getters (local-wall-clock).
-import type { EventFormValues, WallClockSlot } from '@/components/forms/event-form-dialog'
+import type { EventFormValues } from '@/components/forms/event-form-dialog'
 import { editTimeFields, wallClockSlotStart } from '@/components/forms/event-form-submit'
 import { slotEnd, zonedWallClock } from '@/lib/series-generation'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { WallClockSlot } from '@/lib/wall-clock-slot'
 
 const MS_PER_MINUTE = 60 * 1000
 const MINUTES_PER_HOUR = 60

@@ -4,6 +4,7 @@ import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
+import type { WallClockSlot } from '@/lib/wall-clock-slot'
 
 // Sunday-first weekday index, matching Postgres/JS `Date#getDay()` (0-6).
 const MIN_WEEKDAY = 0
@@ -26,6 +27,11 @@ const MAX_MONTH = 12
 // Minutes-since-midnight, local wall-clock in the series' `timeZone`.
 const MIN_START_MINUTES = 0
 const MAX_START_MINUTES = 1439
+
+// A slot typed on the wall clock (#616) lasts at most one day (#631); the
+// rule's own `durationMin` (createSeries) keeps no upper bound.
+const MINUTES_PER_DAY = 24 * 60
+const MAX_SLOT_DURATION_MIN = MINUTES_PER_DAY
 
 // Longest real IANA zone id ("America/Argentina/Buenos_Aires") is 32 chars; 64
 // leaves headroom while rejecting obviously-garbage input.
@@ -136,11 +142,12 @@ type SeriesBase = z.infer<typeof seriesBaseShape>
 
 /**
  * A rule's slot as typed (#616): "All in series" sends it beside a time typed
- * in a spring-forward gap, bounded as the rule's own `startMinutes` and
- * `durationMin`.
+ * in a spring-forward gap, its start bounded as the rule's own `startMinutes`
+ * and its length to one day (#631).
  */
-export const wallClockSlotSchema = seriesBaseShape
-  .pick({ startMinutes: true, durationMin: true })
+export const wallClockSlotSchema: z.ZodType<WallClockSlot, WallClockSlot> = seriesBaseShape
+  .pick({ startMinutes: true })
+  .extend({ durationMin: z.number().int().positive().max(MAX_SLOT_DURATION_MIN) })
   .strict()
 
 // Enforce per-freq field validity — fields belonging to another frequency are

@@ -7,6 +7,7 @@ import {
   keptFixedOccurrencesSchema,
   createDaySeriesSchema,
   canonicalSeriesTimeZone,
+  wallClockSlotSchema,
 } from '@/lib/schemas/series'
 
 const base = {
@@ -619,5 +620,20 @@ describe('keptFixedOccurrencesSchema (#481)', () => {
     ]) {
       expect(keptFixedOccurrencesSchema.safeParse(input).success).toBe(false)
     }
+  })
+})
+
+describe('wallClockSlotSchema durationMin (#631)', () => {
+  it('takes a slot of up to one day and refuses a longer one', () => {
+    expect(wallClockSlotSchema.safeParse({ startMinutes: 0, durationMin: 1440 }).success).toBe(true)
+    expect(wallClockSlotSchema.safeParse({ startMinutes: 0, durationMin: 1441 }).success).toBe(
+      false,
+    )
+  })
+
+  it("leaves createSeries' own length unbounded above", () => {
+    expect(
+      createSeriesSchema.safeParse({ ...base, freq: 'daily', durationMin: 1441 }).success,
+    ).toBe(true)
   })
 })
