@@ -5,8 +5,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // spring-forward's skipped hour is resolved by generation's rule
 // (`slotEnd`): a repeated wall clock at its FIRST occurrence, a skipped one at
 // the gap's end, even when the gap ends the day (#579: an end has no day to
-// keep, unlike a start, which moves back by the gap's length). Postgres's own `AT TIME ZONE` takes the second occurrence and pushes a
-// skipped time an hour later, so before #435 the two paths placed the same end
+// keep, unlike a start, which moves back by the gap's length). Postgres's own
+// `AT TIME ZONE` takes the second occurrence and pushes a skipped time an hour
+// later, so before #435 the two paths placed the same end
 // at different instants. Each case creates a daily series a few days before a
 // DST night, edits its first occurrence "All in series", then compares every
 // row's end with the slot generation builds from the edited rule. Start times

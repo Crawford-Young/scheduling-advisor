@@ -952,7 +952,7 @@ describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
   // gaps and both repeated hours, New York and Nuuk) across quarter-hour lengths,
   // but a start inside New York's mid-day gap: it moves forward to 03:00 EDT, so
   // the real-length guard gives 02:00 + 60 min 08:00Z and + 75 min the wall-clock
-  // 03:15 EDT, 07:15Z, a limit the guard keeps (see the docs' DST bullet).
+  // 03:15 EDT, 07:15Z, a limit the guard keeps (#584).
   const QUARTER_HOUR = 15
   const NY_GAP = { from: 2 * 60, to: 3 * 60 }
   const MINUTES_PER_DAY = 24 * 60
