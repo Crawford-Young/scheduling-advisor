@@ -507,6 +507,12 @@ describe('updateSeriesSchema', () => {
     expect(r.success).toBe(false)
   })
 
+  // #609: a non-positive length is refused before any read or write.
+  it.each([0, -30])('rejects durationMin %i', (durationMin) => {
+    const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), durationMin })
+    expect(r.success).toBe(false)
+  })
+
   it('accepts an updated freq without the per-freq cross-field rules', () => {
     // updateSeriesSchema does not carry superRefine — merge-then-revalidate in the action.
     const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), freq: 'weekly' })
