@@ -201,18 +201,33 @@ interface WallClock {
   readonly second: number
 }
 
+// One formatter per zone: constructing an Intl.DateTimeFormat is far costlier than
+// formatting with it, and zoneOffsetMs's searches call zonedWallClock thousands of
+// times. A zone Intl rejects throws from the constructor before anything is set, so
+// no broken entry is ever cached.
+const wallClockFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function wallClockFormatter(timeZone: string): Intl.DateTimeFormat {
+  let formatter = wallClockFormatters.get(timeZone)
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })
+    wallClockFormatters.set(timeZone, formatter)
+  }
+  return formatter
+}
+
 /** Local wall-clock (calendar + time-of-day) of a UTC instant in `timeZone`. */
 export function zonedWallClock(timeZone: string, instant: Date): WallClock {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(instant)
+  const parts = wallClockFormatter(timeZone).formatToParts(instant)
   // Non-null: the fixed set of options above always yields every part below —
   // no defensive fallback branch needed (guaranteed by Intl's contract, not
   // by any external input this module receives).
