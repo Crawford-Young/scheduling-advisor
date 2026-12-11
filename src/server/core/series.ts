@@ -16,10 +16,10 @@ import {
 } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import {
-  localDayKeys,
   nextGeneratedThrough,
   resolveGenerationWindow,
   ruleEditWindow,
+  skippedDays,
   type GenerationWindow,
 } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
@@ -341,18 +341,6 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
   )
   if ('data' in result) logger.info({ userId, seriesId: result.data.id }, 'Day series created')
   return result
-}
-
-/**
- * The local days (`localDayKeys`) of an imported series' skipped slots, keyed
- * in the zone the slots were read in: the series' stored zone, which a zone
- * edit has not yet replaced (#518). A series with none is not imported.
- */
-function skippedDays(
-  timeZone: string | null,
-  slots: ReadonlySet<number> | undefined,
-): Set<string> | undefined {
-  return slots === undefined ? undefined : localDayKeys(timeZone, slots)
 }
 
 /**

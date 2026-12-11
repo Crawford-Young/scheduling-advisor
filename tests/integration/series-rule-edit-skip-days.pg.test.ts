@@ -14,9 +14,12 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
+import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { ruleEditWindow, wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { generateEvents, planSeriesGeneration } from '@/server/generation'
+import { generationOptions } from '@/server/google-import/plan'
+import { importedSkipSlots } from '@/server/google-import/skip-slots'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '51800000-0000-4000-8000-000000000518'
@@ -57,6 +60,12 @@ const SPRING_CREATED_AT = new Date('2027-02-20T12:00:00Z')
 const SPRING_DAY_BEFORE = new Date('2027-03-13T09:00:00Z')
 const SPRING_DAY_AFTER = new Date('2027-03-15T08:00:00Z')
 const SPRING_EDITED_START_MINUTES = 4 * 60
+/** The sweep case (#569): created and edited here, so the edit generates through 2027-02-04. */
+const SWEEP_EDITED_AT = new Date('2026-12-10T12:00:00Z')
+/** Google's EXDATE, at the old 09:00, past the edit's mark. */
+const SWEEP_EXDATE = new Date('2027-02-08T09:00:00Z')
+/** Two weeks after the edit: the sweep's window reaches the EXDATE's day. */
+const SWEEP_LATER_DAYS = 14
 
 interface Occurrence {
   readonly id: string
@@ -321,5 +330,102 @@ describe('a rule edit that moves an imported series’ time keeps Google’s day
     expect(starts).not.toContain(sameDate(0).toISOString())
     expect(starts).toContain(sameDate(-1).toISOString())
     expect(starts).toContain(sameDate(1).toISOString())
+  })
+})
+
+describe('a later sweep keeps Google’s days after a rule edit moved the time (#569)', () => {
+  it('leaves a skipped day past the edit’s mark empty at the new time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: SWEEP_EDITED_AT })
+    const created = await createSeriesFor(OWNER, {
+      title: 'Swim, edited an hour later',
+      freq: 'daily',
+      startMinutes: START_MINUTES,
+      durationMin: DURATION_MIN,
+      timeZone: 'UTC',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const id = created.data.id
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CAL,
+      etag: '"e1"',
+      googleEventId: `${MASTER}sweep`,
+      kind: 'series',
+      seriesId: id,
+      exdates: [SWEEP_EXDATE.toISOString()],
+    })
+    const edited = await updateSeriesFor(OWNER, { id, startMinutes: EDITED_START_MINUTES })
+    expect(edited).toHaveProperty('data')
+    // The edit's window ends before the EXDATE's day: the sweep reaches it.
+    expect(startsOnUtcDayOf(await pendingOf(id), SWEEP_EXDATE)).toEqual([])
+    const dayBefore = new Date(SWEEP_EXDATE.getTime() - MS_PER_DAY)
+    expect(startsOnUtcDayOf(await pendingOf(id), dayBefore)).toEqual([])
+
+    vi.setSystemTime(new Date(SWEEP_EDITED_AT.getTime() + SWEEP_LATER_DAYS * MS_PER_DAY))
+    await generateEvents(OWNER)
+
+    const after = await pendingOf(id)
+    expect(startsOnUtcDayOf(after, SWEEP_EXDATE)).toEqual([])
+    const dayAfter = new Date(SWEEP_EXDATE.getTime() + MS_PER_DAY)
+    expect(startsOnUtcDayOf(after, dayBefore)).toEqual([
+      new Date(dayBefore.getTime() + EDIT_MS).toISOString(),
+    ])
+    expect(startsOnUtcDayOf(after, dayAfter)).toEqual([
+      new Date(dayAfter.getTime() + EDIT_MS).toISOString(),
+    ])
+  })
+})
+
+describe('known limit: Google changed the time and kept an old-time exception (#569, #575)', () => {
+  // Pins today's behaviour, not a requirement. Nothing stored tells a Google-side
+  // time change from a Cybond edit, so the sweep keys this stale slot's day too,
+  // while the sync's rebuild (instants alone) fills that day at the new time.
+  // #575 verifies whether Google keeps such an exception at all.
+  it('the sync plan fills the stale slot’s day and the sweep past its window leaves it empty', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: SWEEP_EDITED_AT })
+    // The series as the sync writes it from Google: the rule already at 10:00.
+    const created = await createSeriesFor(OWNER, {
+      title: 'Swim, moved in Google',
+      freq: 'daily',
+      startMinutes: EDITED_START_MINUTES,
+      durationMin: DURATION_MIN,
+      timeZone: 'UTC',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const id = created.data.id
+    const link = { userId: OWNER, calendarId: CAL, etag: '"e1"' }
+    await db.insert(googleEventLinks).values([
+      { ...link, googleEventId: `${MASTER}stale`, kind: 'series', seriesId: id, exdates: [] },
+      {
+        ...link,
+        googleEventId: `${MASTER}stale_c`,
+        kind: 'cancelled',
+        seriesId: id,
+        recurringEventId: `${MASTER}stale`,
+        // Google's cancelled instance, still at the old 09:00.
+        originalStartAt: SWEEP_EXDATE,
+      },
+    ])
+    const newSlot = new Date(SWEEP_EXDATE.getTime() + EDIT_MS)
+
+    const later = new Date(SWEEP_EDITED_AT.getTime() + SWEEP_LATER_DAYS * MS_PER_DAY)
+    vi.setSystemTime(later)
+    const [row] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    if (!row) throw new Error('the series row is missing')
+    const window = ruleEditWindow(later, row)
+    const slots = (await importedSkipSlots(OWNER)).get(id) ?? new Set<number>()
+    const syncPlan = await planSeriesGeneration(
+      { ...row, generatedThrough: null },
+      later,
+      window,
+      generationOptions(
+        { series: row, window, skipStartAtMs: slots, keptStartAtMs: new Set(), rebuild: true },
+        later,
+      ),
+    )
+    expect(syncPlan.rows.map((r) => r.startAt?.toISOString())).toContain(newSlot.toISOString())
+
+    await generateEvents(OWNER)
+    expect(startsOnUtcDayOf(await pendingOf(id), SWEEP_EXDATE)).toEqual([])
   })
 })

@@ -122,9 +122,9 @@ export interface GenerateSeriesSeedsArgs {
   readonly keptAllDaySpans?: readonly KeptSpan[]
   /**
    * Local calendar days, as `localDayKeys` keys, that get no slot whatever its
-   * time (#518): a rule edit on an imported series keys Google's skipped slots
-   * by the day they stand on, in the zone they stand in, so a new time never
-   * fills a day Google skips. A key is a calendar date, matched against the
+   * time (#518, #569): a rule edit or the sweep on an imported series keys
+   * Google's skipped slots by the day they stand on, in the zone they stand in,
+   * so a new time never fills a day Google skips. A key is a calendar date, matched against the
    * slot's local date in the series' own zone.
    */
   readonly skipLocalDays?: ReadonlySet<string>
@@ -403,6 +403,20 @@ export function localDayKeys(timeZone: string | null, startAtMs: Iterable<number
   const keys = new Set<string>()
   for (const ms of startAtMs) keys.add(localDayKey(zonedWallClock(zone, new Date(ms))))
   return keys
+}
+
+/**
+ * The local days (`localDayKeys`) of an imported series' skipped slots, keyed
+ * in the zone the slots were read in: the series' stored zone, which a zone
+ * edit has not yet replaced (#518). A series with none is not imported. A rule
+ * edit (`editRule`, src/server/core/series.ts) and the sweep (`generateEvents`,
+ * src/server/generation.ts) key them the same way (#569).
+ */
+export function skippedDays(
+  timeZone: string | null,
+  slots: ReadonlySet<number> | undefined,
+): Set<string> | undefined {
+  return slots === undefined ? undefined : localDayKeys(timeZone, slots)
 }
 
 // Whether a local calendar day satisfies the series' recurrence rule.
