@@ -1123,6 +1123,81 @@ describe('wallClockToUtc — repeated fall-back hour (#294)', () => {
   })
 })
 
+const MS_PER_HOUR = 60 * 60 * 1000
+
+/**
+ * Runs `fn` with `zone` read through `offsetAt` (UTC ms → offset ms) instead of
+ * the tzdb, for two changes closer together than any real zone has them today
+ * (#380). `zonedWallClock` caches its formatter per zone, so each name used here
+ * must be used nowhere else.
+ */
+function withSyntheticZone<T>(zone: string, offsetAt: (utcMs: number) => number, fn: () => T): T {
+  const Real = Intl.DateTimeFormat
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const Fake = function (...args: ConstructorParameters<typeof Real>) {
+    if (args[1]?.timeZone !== zone) return new Real(...args)
+    return {
+      formatToParts(instant: Date): Intl.DateTimeFormatPart[] {
+        const at = Math.floor(instant.getTime() / 1000) * 1000
+        const wall = new Date(at + offsetAt(at))
+        return [
+          { type: 'year', value: String(wall.getUTCFullYear()) },
+          { type: 'month', value: pad(wall.getUTCMonth() + 1) },
+          { type: 'day', value: pad(wall.getUTCDate()) },
+          { type: 'hour', value: pad(wall.getUTCHours()) },
+          { type: 'minute', value: pad(wall.getUTCMinutes()) },
+          { type: 'second', value: pad(wall.getUTCSeconds()) },
+        ]
+      },
+    }
+  } as unknown as typeof Real
+  vi.stubGlobal('Intl', { ...Intl, DateTimeFormat: Fake })
+  try {
+    return fn()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+}
+
+// #380: `firstReading`'s `earlier < found` guard and its call from the
+// recorrected branch only change an answer when two offset changes fall within
+// about a day of each other; the closest pair in tzdb 2026e is four days apart
+// (Africa/Freetown, 1939). Synthetic zones pin both.
+describe('wallClockToUtc — two changes hours apart (synthetic zones, #380)', () => {
+  it('keeps the first reading when the zone was on the later offset a day before', () => {
+    // UTC-5, with six hours of UTC-4 from 2026-01-10 00:00Z to 06:00Z: 01:00 on
+    // the 10th happens at 05:00Z (UTC-4) and again at 06:00Z (UTC-5). The offset
+    // a day before is UTC-5, whose reading (06:00Z) is the second one.
+    const start = Date.parse('2026-01-10T00:00:00Z')
+    const end = Date.parse('2026-01-10T06:00:00Z')
+    const offsetAt = (t: number): number => (t >= start && t < end ? -4 : -5) * MS_PER_HOUR
+    withSyntheticZone('Test/Six_Hour_Summer', offsetAt, () => {
+      const second = zonedWallClock('Test/Six_Hour_Summer', new Date('2026-01-10T06:00:00Z'))
+      expect(second).toEqual({ year: 2026, month: 0, day: 10, hour: 1, minute: 0, second: 0 })
+      expect(wallClockToUtc('Test/Six_Hour_Summer', 2026, 0, 10, 1, 0, 0, 0)).toEqual(
+        new Date('2026-01-10T05:00:00.000Z'),
+      )
+    })
+  })
+
+  it('takes the first reading when the guess straddles two fall-backs', () => {
+    // UTC+3 → UTC+2 at 2026-01-10 00:00Z → UTC+1 at 02:00Z: 02:00 on the 10th
+    // happens at 23:00Z on the 9th (UTC+3) and again at 00:00Z (UTC+2). The guess
+    // reads UTC+1 and its correction UTC+2, so the recorrected branch finds the
+    // second reading and must still look a day back for the first.
+    const first = Date.parse('2026-01-10T00:00:00Z')
+    const second = Date.parse('2026-01-10T02:00:00Z')
+    const offsetAt = (t: number): number => (t < first ? 3 : t < second ? 2 : 1) * MS_PER_HOUR
+    withSyntheticZone('Test/Double_Fall_Back', offsetAt, () => {
+      const later = zonedWallClock('Test/Double_Fall_Back', new Date('2026-01-10T00:00:00Z'))
+      expect(later).toEqual({ year: 2026, month: 0, day: 10, hour: 2, minute: 0, second: 0 })
+      expect(wallClockToUtc('Test/Double_Fall_Back', 2026, 0, 10, 2, 0, 0, 0)).toEqual(
+        new Date('2026-01-09T23:00:00.000Z'),
+      )
+    })
+  })
+})
+
 describe('generateSeriesSeeds — a slot inside a repeated fall-back hour (#294)', () => {
   it('places a daily 02:30 in Berlin on its first occurrence', () => {
     const series = makeSeries({ freq: 'daily', timeZone: BERLIN, startMinutes: 2 * 60 + 30 })

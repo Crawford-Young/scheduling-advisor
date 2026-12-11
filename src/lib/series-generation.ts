@@ -274,6 +274,11 @@ function offsetChangeInstant(timeZone: string, before: number, after: number): n
 // of the change the guess lands (New York's 01:30Z is before it, Berlin's 02:30Z
 // after), so try the offset in force a day earlier: if it also maps back to
 // the wall-clock, that earlier instant is the first occurrence (#294).
+// Defensive in tzdb 2026e (#380): the `earlier < found` guard, and this call
+// from wallClockToUtc's recorrected branch, only change an answer when two
+// offset changes fall within about a day of each other, and the closest pair in
+// any zone is four days apart (Africa/Freetown, 1939). Both are pinned by
+// synthetic zones in series-generation.test.ts, for a zone that changes twice.
 function firstReading(timeZone: string, guess: number, found: number): number {
   const earlierOffset = zoneOffsetMs(timeZone, new Date(guess - MS_PER_DAY))
   const earlier = guess - earlierOffset
