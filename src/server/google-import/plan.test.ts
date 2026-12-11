@@ -4,6 +4,7 @@ import page1 from '../../../tests/fixtures/google/events.first-sync.page-1.json'
 import page2 from '../../../tests/fixtures/google/events.first-sync.page-2.json'
 import incremental from '../../../tests/fixtures/google/events.incremental.json'
 import type { eventSeries } from '@/db/schema'
+import { GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
 import { ruleEditWindow } from '@/lib/series-generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import {
@@ -14,6 +15,7 @@ import {
   instantOf,
   generationOptions,
   matchKey,
+  needsSlot,
   planSync,
   withGenerations,
   type FetchedExpansion,
@@ -1225,6 +1227,118 @@ describe('planSync: Google changes', () => {
       expect(p.eventDeletes).toEqual([])
       expect(p.eventInserts).toEqual([])
       expect(linkOf(p, item.id!)).toMatchObject({ state: 'suppressed', eventId: null })
+    }
+  })
+
+  it('a cancellation leaves a changeable row standing beside a fixed one at its slot (known limit, #577, #300)', () => {
+    // Which of the two is the slot's own row needs each row's original slot (#300):
+    // the fixed row (pending, so the sync's pending read holds it) is taken, and
+    // the changeable pending row stays.
+    const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    const slot = new Date('2027-01-15T12:00:00Z')
+    const links = map<LinkRow>([
+      ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+    ])
+    const events = map([
+      ['pending', event('pending', { seriesId: 's1', startAt: slot })],
+      ['fixed', event('fixed', { seriesId: 's1', startAt: slot, fixed: true })],
+    ])
+    const p = planSync(state({ items: [{ ...item, status: 'cancelled' }], links, events }))
+    expect(p.eventDeletes).toEqual([])
+    expect(p.eventUpdates).toEqual([])
+    expect(linkOf(p, item.id!)).toMatchObject({
+      kind: 'cancelled',
+      state: 'active',
+      seriesId: 's1',
+      eventId: null,
+    })
+  })
+
+  it("a cancellation beside a completed row deletes the slot's pending row: the sync never reads the completed one for it (#577)", () => {
+    // State as sync.ts builds it for a cancellation: `needsSlot` is false, so no
+    // slot read, and the pending read leaves the completed row at the slot out.
+    const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    const slot = new Date('2027-01-15T12:00:00Z')
+    const p = planSync(
+      state({
+        items: [{ ...item, status: 'cancelled' }],
+        links: map<LinkRow>([
+          ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+        ]),
+        events: map([['pending', event('pending', { seriesId: 's1', startAt: slot })]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual(['pending'])
+    expect(linkOf(p, item.id!)).toMatchObject({ kind: 'cancelled', state: 'active' })
+  })
+
+  it('a completed row at its slot changes the plan of no child needsSlot leaves out (#577)', () => {
+    // sync.ts reads the slot's rows of any status and age only where `needsSlot`
+    // says so: for any other child, a completed row there beside a changeable
+    // one must change nothing.
+    const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    const slot = new Date('2027-01-15T12:00:00Z')
+    const master = link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })
+    const own = event('own', { seriesId: 's1' })
+    const loose = event('loose', { seriesId: 's1', startAt: slot })
+    const held = event('held', { seriesId: 's1', startAt: slot, status: 'completed' })
+    const links: (LinkRow | undefined)[] = [undefined]
+    for (const kind of [...GOOGLE_LINK_KINDS, 'unknown'])
+      for (const linkState of GOOGLE_LINK_STATES)
+        for (const etag of [item.etag!, '"old"'])
+          for (const target of [true, false]) {
+            const byEvent = !['series', 'cancelled', 'fallback'].includes(kind)
+            links.push(
+              link(item.id!, {
+                kind,
+                state: linkState,
+                etag,
+                recurringEventId: 'gym0001',
+                eventId: target && byEvent ? own.id : null,
+                seriesId: target && !byEvent ? 's2' : null,
+              }),
+            )
+          }
+    const plan = (status: string, childLink: LinkRow | undefined, rows: TargetEvent[]) =>
+      planSync(
+        state({
+          items: [{ ...item, status }],
+          links: map<LinkRow>([
+            ['gym0001', master],
+            ...(childLink ? [[item.id!, childLink] as [string, LinkRow]] : []),
+          ]),
+          events: map([own, ...rows].map((r) => [r.id, r] as [string, TargetEvent])),
+          newId: () => 'new',
+        }),
+      )
+    for (const status of ['confirmed', 'cancelled'])
+      for (const childLink of links) {
+        if (status === 'cancelled') {
+          // Left out on purpose: a cancellation reaches `seriesRowAt`, but it only
+          // deletes a changeable row, so the pending read is safe for it (never a
+          // held row deleted), though not always the same plan (#587). A fixed
+          // pending row at its slot is in that read whenever it is upcoming (an
+          // older one stands at a past instant, where no row is changeable); a
+          // completed row is never read for it, so the cancel deletes the
+          // changeable row at its slot (pinned above).
+          expect(needsSlot({ ...item, status }, childLink)).toBe(false)
+          continue
+        }
+        if (needsSlot({ ...item, status }, childLink)) continue
+        expect(
+          plan(status, childLink, [held, loose]),
+          `${childLink?.kind} ${childLink?.state} ${childLink?.etag} ${childLink?.eventId}`,
+        ).toEqual(plan(status, childLink, [loose]))
+      }
+    // Not vacuous: a new override and a changed live event link look their slot up,
+    // and the completed row there changes their plan.
+    const changedEvent = links.find(
+      (l) => l?.kind === 'event' && l.state === 'active' && l.etag === '"old"' && l.eventId,
+    )
+    for (const childLink of [undefined, changedEvent]) {
+      expect(plan('confirmed', childLink, [held, loose])).not.toEqual(
+        plan('confirmed', childLink, [loose]),
+      )
     }
   })
 
