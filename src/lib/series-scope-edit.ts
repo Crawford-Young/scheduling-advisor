@@ -74,7 +74,12 @@ function timeChanged(start: string, end: string, allDay: boolean, row: SeriesSco
 // 03:00 EDT, Nuuk's 23:15 at 22:15), the end through `slotEnd` (03:30 EDT; the
 // gap's end, Sunday 00:00, for Nuuk's 23:45). The dialog's own instants land
 // past the gap, up to an hour off, and can even end before they start.
-function slotTimes(startAt: string, slot: WallClockSlot): { startAt: string; endAt: string } {
+interface SlotTimes {
+  readonly startAt: string
+  readonly endAt: string
+}
+
+function slotTimes(startAt: string, slot: WallClockSlot): SlotTimes {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const start = wallClockSlotStart(startAt, slot)
   const end = slotEnd(
