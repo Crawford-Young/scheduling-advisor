@@ -18,9 +18,17 @@ import { storedZoneFor, userTimeZoneSchema } from '@/lib/user-time-zone'
 // `UTC` is the unset default the capture may replace; a picked UTC is stored
 // as `Etc/UTC`, which the capture's guard never matches.
 
-type Failure = { error: unknown }
-type CaptureTimeZoneResult = { data: { written: boolean } } | Failure
-type SetTimeZoneResult = { data: { timeZone: string } } | Failure
+interface Failure {
+  readonly error: unknown
+}
+interface Captured {
+  readonly data: { readonly written: boolean }
+}
+interface ZoneSet {
+  readonly data: { readonly timeZone: string }
+}
+type CaptureTimeZoneResult = Captured | Failure
+type SetTimeZoneResult = ZoneSet | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
@@ -43,7 +51,9 @@ async function signedInZone(
 /**
  * Stores the browser's zone while the stored one is still the default UTC. The
  * UPDATE's WHERE carries `timezone = 'UTC'`, so it never overwrites a zone the
- * person chose, even one saved between the page's read and this call.
+ * person chose, even one saved between the page's read and this call. A write
+ * revalidates /settings, and Next re-renders whichever page is open once (for a
+ * new user usually /calendar, once per user), so /settings picks the zone up (#369).
  */
 export async function captureTimeZone(input: unknown): Promise<CaptureTimeZoneResult> {
   const caller = await signedInZone(input)
@@ -54,7 +64,11 @@ export async function captureTimeZone(input: unknown): Promise<CaptureTimeZoneRe
     .set({ timezone: caller.timeZone })
     .where(and(eq(users.id, caller.userId), eq(users.timezone, DEFAULT_USER_TIME_ZONE)))
     .returning({ timezone: users.timezone })
-  return { data: { written: rows.length > 0 } }
+  const written = rows.length > 0
+  // Revalidating inside an action re-renders the open page, not only /settings;
+  // /settings may be it, and it read the zone before this ran.
+  if (written) revalidatePath('/settings')
+  return { data: { written } }
 }
 
 /**

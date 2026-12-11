@@ -213,8 +213,14 @@ describe('SettingsPage', () => {
   )
 
   it('shows UTC when the stored zone names none', async () => {
-    await renderPage({ timezone: '+02:00' })
+    await renderPage({ timezone: 'UTC+2' })
     expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+  })
+
+  // #369: a hand-written raw offset shows as the zone the MCP uses, not as unset.
+  it('shows a stored raw offset as Intl spells it', async () => {
+    await renderPage({ timezone: '-0500' })
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('-05:00')
   })
 
   it('falls back to kg and km with no user row', async () => {

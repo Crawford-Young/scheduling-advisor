@@ -31,7 +31,13 @@ const saveCheckInSchema = z.strictObject({
 
 const SAVE_FAILED = 'Failed to save check-in'
 
-type SaveCheckInResult = { data: { savedAt: string } } | { error: unknown }
+interface CheckInSaved {
+  readonly data: { readonly savedAt: string }
+}
+interface Failure {
+  readonly error: unknown
+}
+type SaveCheckInResult = CheckInSaved | Failure
 
 function resolveRoute(plan: SessionPlan, routeId: string | undefined): SessionRoute | string {
   if (routeId === undefined) {
