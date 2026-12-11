@@ -77,7 +77,7 @@ async function seriesOf(seriesId: string): Promise<StoredSeries> {
 
 /**
  * Stamps the row an hour ahead of every clock, as a write in the same
- * millisecond, or one pushed a step ahead (#456), leaves it to the next.
+ * millisecond, or one pushed a step ahead, leaves it to the next.
  */
 async function stampAhead(seriesId: string): Promise<Date> {
   const ahead = new Date(Date.now() + MS_PER_HOUR)

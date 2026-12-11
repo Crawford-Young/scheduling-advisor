@@ -1483,7 +1483,6 @@ describe('a series write never runs without its whole condition (#291)', () => {
   it('updateSeriesFor: a fixed change sends nothing at all and asks for a retry (#387)', async () => {
     loseUpcomingCondition()
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
 
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
 
