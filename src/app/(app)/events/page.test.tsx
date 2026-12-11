@@ -104,19 +104,27 @@ vi.mock('@/components/events/events-table', () => ({
     </div>
   ),
 }))
-vi.mock('@/components/events/edit-series-deep-link', () => ({
-  EditSeriesDeepLink: ({
-    series,
-  }: {
-    series: { id: string; title: string; imported?: boolean }
-  }) => (
-    <div
-      data-testid="deep-link"
-      data-id={series.id}
-      data-imported={String(series.imported)}
-    >{`Editing ${series.title}`}</div>
-  ),
-}))
+vi.mock('@/components/events/edit-series-deep-link', async () => {
+  const { useState } = await import('react')
+  return {
+    EditSeriesDeepLink: function EditSeriesDeepLinkMock({
+      series,
+    }: {
+      series: { id: string; title: string; imported?: boolean }
+    }) {
+      // Mount-time state, as the real dialog's seed and open flag are (#610).
+      const [mountedId] = useState(series.id)
+      return (
+        <div
+          data-testid="deep-link"
+          data-id={series.id}
+          data-mounted-id={mountedId}
+          data-imported={String(series.imported)}
+        >{`Editing ${series.title}`}</div>
+      )
+    },
+  }
+})
 vi.mock('@/components/ads/member-ad', () => ({ MemberAd: () => <div data-testid="member-ad" /> }))
 vi.mock('@/lib/ui', () => ({
   StaggerReveal: ({ children, className }: { children: React.ReactNode; className?: string }) => (
@@ -350,6 +358,15 @@ describe('EventsPage', () => {
     await renderPage({ edit: VALID_UUID })
     expect(getSeriesByIdForUserMock).toHaveBeenCalledWith('user-1', VALID_UUID)
     expect(screen.getByTestId('deep-link')).toHaveAttribute('data-id', VALID_UUID)
+  })
+
+  it('remounts the ?edit= dialog when the link moves to another series', async () => {
+    const OTHER_UUID = '22222222-2222-4222-8222-222222222222'
+    getSeriesByIdForUserMock.mockResolvedValueOnce(seriesRowDb({ id: VALID_UUID, title: 'Swim' }))
+    const { rerender } = await renderPage({ edit: VALID_UUID })
+    getSeriesByIdForUserMock.mockResolvedValueOnce(seriesRowDb({ id: OTHER_UUID, title: 'Run' }))
+    rerender(await EventsPage({ searchParams: Promise.resolve({ edit: OTHER_UUID }) }))
+    expect(screen.getByTestId('deep-link')).toHaveAttribute('data-mounted-id', OTHER_UUID)
   })
 
   it('ignores ?edit= naming no series of theirs', async () => {
