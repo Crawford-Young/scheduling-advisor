@@ -5,7 +5,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // occurrences, the rebuilt occurrences and the generation mark go to Neon as
 // ONE `db.batch` (one transaction). A failure after the DELETE (here a trigger
 // that refuses the rebuilt rows' INSERT) must leave the old occurrences and
-// the old rule where they were. Only `next/cache` and `server-only` are mocked.
+// the old rule where they were. A save that changes the reminder or `fixed` and
+// no rule is one batch too (#387): the same trigger, on UPDATE, refuses its
+// carry to the occurrences. Only `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -25,6 +27,8 @@ const DURATION_MIN = 30
 const FIXED_INDEX = 2
 const ISO_DATE_LENGTH = 10
 const REFUSED = 'rule edit refused by the test trigger'
+const OLD_REMINDER_LEAD_MIN = 30
+const REMINDER_LEAD_MIN = 10
 
 /** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
 const send = globalThis.fetch
@@ -155,5 +159,87 @@ describe('a series rule edit is all or nothing (#295)', () => {
     expect(row.generatedThrough!.getTime()).toBeGreaterThanOrEqual(
       rebuilt.at(-1)!.startAt!.getTime(),
     )
+  })
+})
+
+/** Each upcoming pending occurrence's reminder: its lead time and whether it was sent. */
+async function remindersOf(seriesId: string) {
+  return db
+    .select({
+      id: events.id,
+      remindMinutesBefore: events.remindMinutesBefore,
+      reminderSentAt: events.reminderSentAt,
+    })
+    .from(events)
+    .where(
+      and(
+        eq(events.seriesId, seriesId),
+        eq(events.status, 'pending'),
+        gt(events.startAt, new Date()),
+      ),
+    )
+    .orderBy(asc(events.startAt))
+}
+
+// A save that changes the reminder or `fixed` and no rule (#387): the series
+// row and the carry to its upcoming occurrences are ONE batch, so a refused
+// carry leaves the row as it was, with nothing put back after it.
+describe('a fixed or reminder save is all or nothing (#387)', () => {
+  it('a refused carry leaves the series row and every occurrence as they were', async () => {
+    const { id } = await seedSeries('Swim, refused reminder')
+    const rowBefore = await seriesRowOf(id)
+    const before = await remindersOf(id)
+    expect(before.length).toBeGreaterThan(0)
+    await executeRaw(
+      `CREATE TRIGGER refuse_rebuild BEFORE UPDATE ON events FOR EACH ROW WHEN (NEW.series_id = '${id}') EXECUTE FUNCTION refuse_rebuild()`,
+    )
+    const batches = recordBatches()
+
+    const result = await updateSeriesFor(OWNER, { id, remindMinutesBefore: REMINDER_LEAD_MIN })
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    // One request: the series row, then the carry that was refused.
+    expect(batches).toHaveLength(1)
+    expect(batches[0]!.map((statement) => statement.split(' ').slice(0, 2).join(' '))).toEqual([
+      'update "event_series"',
+      'update "events"',
+    ])
+    expect(await remindersOf(id)).toEqual(before)
+    expect(await seriesRowOf(id)).toEqual(rowBefore)
+  })
+
+  it('applies fully: the series row and every upcoming occurrence take the new lead time', async () => {
+    const { id } = await seedSeries('Swim, applied reminder')
+
+    const result = await updateSeriesFor(OWNER, { id, remindMinutesBefore: REMINDER_LEAD_MIN })
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesRowOf(id)).remindMinutesBefore).toBe(REMINDER_LEAD_MIN)
+    const after = await remindersOf(id)
+    expect(after.length).toBeGreaterThan(0)
+    for (const row of after) expect(row.remindMinutesBefore).toBe(REMINDER_LEAD_MIN)
+  })
+
+  it('a rule edit that changes the lead time gives it, re-armed, to the kept fixed occurrence (#480)', async () => {
+    const { id, fixedId } = await seedSeries('Swim, rule and reminder')
+    await db
+      .update(events)
+      .set({ remindMinutesBefore: OLD_REMINDER_LEAD_MIN, reminderSentAt: new Date() })
+      .where(eq(events.id, fixedId))
+
+    const result = await updateSeriesFor(OWNER, {
+      id,
+      startMinutes: NEW_START_HOUR * MINUTES_PER_HOUR,
+      remindMinutesBefore: REMINDER_LEAD_MIN,
+    })
+
+    expect(result).toHaveProperty('data')
+    const after = await remindersOf(id)
+    expect(after).toContainEqual({
+      id: fixedId,
+      remindMinutesBefore: REMINDER_LEAD_MIN,
+      reminderSentAt: null,
+    })
+    for (const row of after) expect(row.remindMinutesBefore).toBe(REMINDER_LEAD_MIN)
   })
 })

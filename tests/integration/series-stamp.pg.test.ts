@@ -20,7 +20,6 @@ import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { generateEvents } from '@/server/generation'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resetDatabase } from '../e2e/support/database'
-import { justBefore, restoreFetch } from './support/race'
 
 const OWNER = '47300000-0000-4000-8000-000000000473'
 const MINUTES_PER_HOUR = 60
@@ -31,8 +30,6 @@ const MS_PER_HOUR = 60 * 60 * 1000
 /** The least step the sweep's millisecond guard sees. */
 const STEP_MS = 1
 const REMINDER_LEAD_MIN = 10
-/** A series edit's carry of `fixed` or the reminder to the occurrences. */
-const OCCURRENCES_UPDATE = 'update "events"'
 /** UTC+14 all year: a naive `now()` here lands fourteen hours ahead of UTC. */
 const FAR_EAST_ZONE = 'Pacific/Kiritimati'
 
@@ -53,7 +50,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.useRealTimers()
-  restoreFetch()
   await db.delete(events).where(eq(events.userId, OWNER))
   await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
 })
@@ -89,8 +85,8 @@ async function stampAhead(seriesId: string): Promise<Date> {
   return ahead
 }
 
-function after(stamp: Date, steps = 1): Date {
-  return new Date(stamp.getTime() + steps * STEP_MS)
+function after(stamp: Date): Date {
+  return new Date(stamp.getTime() + STEP_MS)
 }
 
 describe('two writes on a frozen clock', () => {
@@ -182,23 +178,14 @@ describe('every series write moves a stamp that stands ahead of the clock', () =
     expect((await seriesOf(id)).updatedAt).toEqual(after(ahead))
   })
 
-  it('the revert after a failed carry, a step past the write it undoes (#456)', async () => {
+  it('a reminder save, in its one batch with the carry (#387)', async () => {
     const id = await seedSeries()
     const ahead = await stampAhead(id)
-    let written: StoredSeries | undefined
-    const carry = justBefore(OCCURRENCES_UPDATE, async () => {
-      written = await seriesOf(id)
-      throw new Error('the carry to the occurrences failed')
-    })
 
     const result = await updateSeriesFor(OWNER, { id, remindMinutesBefore: REMINDER_LEAD_MIN })
 
-    expect(result).toEqual({ error: expect.any(String) })
-    expect(carry()).toBe(false)
-    expect(written!.updatedAt).toEqual(after(ahead))
-    const reverted = await seriesOf(id)
-    expect(reverted.remindMinutesBefore).toBeNull()
-    expect(reverted.updatedAt).toEqual(after(ahead, 2))
+    expect(result).toEqual({ data: expect.objectContaining({ updatedAt: after(ahead) }) })
+    expect((await seriesOf(id)).updatedAt).toEqual(after(ahead))
   })
 
   it('an "All in series" move (#446)', async () => {
