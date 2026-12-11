@@ -18,6 +18,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { settle } from '../support/settle'
 
 // cybond-specs#39 slice 2 against the real database: link a habit to a weekly
 // distance goal, check its occurrence in with a distance on /reflections and
@@ -64,20 +65,6 @@ const DISTANCE_FIELD = `${MEASURE} (km), ${HABIT}`
 /** The date the server reads "today" as (the dev server and the user both run in UTC). */
 function today(): string {
   return new Date().toISOString().slice(0, 10)
-}
-
-/**
- * Resolves once the route's reveal is over: its view transition and the page's
- * finite fade-ins (a box or a colour mid-fade reads the wrong frame).
- */
-async function settle(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      !(document as Document & { activeViewTransition?: unknown }).activeViewTransition &&
-      document
-        .getAnimations()
-        .every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity),
-  )
 }
 
 async function open(page: Page, path: string, heading: RegExp | string): Promise<void> {
