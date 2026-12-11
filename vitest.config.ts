@@ -19,7 +19,9 @@ export default defineConfig({
         'evals/cy/export-chats.mjs',
         'evals/cy/fixtures/**',
         'evals/cy/rubric.md',
-        'src/app/**',
+        'src/app/**/*.tsx',
+        // Static assets the app router serves from src/app (icons, global CSS).
+        'src/app/**/*.{png,ico,css,svg}',
         'src/components/providers/**',
         'src/auth.ts',
         'src/env.ts',
