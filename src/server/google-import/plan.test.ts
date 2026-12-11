@@ -1278,6 +1278,9 @@ describe('planSync: Google changes', () => {
     // Google changed the master's rule: this run rewrites the series.
     const changedMaster = INCREMENTAL.find((i) => i.id === 'gym0001')!
     const own = event('own', { seriesId: 's1' })
+    // Each case plans every link shape twice per slot, and the rewrite case
+    // regenerates the series each time: about 4 s on CI under coverage.
+    const PROPERTY_TIMEOUT_MS = 30_000
     const links: (LinkRow | undefined)[] = [undefined]
     for (const kind of [...GOOGLE_LINK_KINDS, 'unknown'])
       for (const linkState of GOOGLE_LINK_STATES)
@@ -1315,56 +1318,62 @@ describe('planSync: Google changes', () => {
         [changedMaster],
         2,
       ],
-    ] as const)('%s', (_label, series, masters, candidateCount) => {
-      const candidates = seriesOccurrenceStarts(series, original)
-      expect(candidates).toHaveLength(candidateCount)
-      const loose = candidates.map((at, i) => event(`loose-${i}`, { seriesId: 's1', startAt: at }))
-      const helds = [
-        // The run's `now` lies weeks past the old row: older than the pending read.
-        ['completed', 'completed', NOW],
-        ['old pending', 'pending', new Date('2027-03-01T00:00:00Z')],
-      ] as const
-      for (const [heldLabel, status, now] of helds) {
-        const plan = (
-          childStatus: string,
-          childLink: LinkRow | undefined,
-          rows: readonly TargetEvent[],
-        ) =>
-          planSync(
-            state({
-              now,
-              items: [...masters, { ...item, status: childStatus }],
-              links: map<LinkRow>([
-                ['gym0001', master],
-                ...(childLink ? [[item.id!, childLink] as [string, LinkRow]] : []),
-              ]),
-              series: map([['s1', series]]),
-              events: map([own, ...rows].map((r) => [r.id, r] as [string, TargetEvent])),
-              newId: () => 'new',
-            }),
-          )
-        for (const childStatus of ['confirmed', 'cancelled'])
-          for (const childLink of links) {
-            const selected = needsSlot({ ...item, status: childStatus }, childLink)
-            let changed = false
-            for (const [k, at] of candidates.entries())
-              for (const base of [[], loose]) {
-                const held = event('held', { seriesId: 's1', startAt: at, status })
-                const withHeld = plan(childStatus, childLink, [...base, held])
-                const without = plan(childStatus, childLink, base)
-                const label = `${heldLabel} at candidate ${k}, ${base.length} loose: ${childStatus} ${childLink?.kind} ${childLink?.state} ${childLink?.etag} ${childLink?.eventId}`
-                if (!selected) expect(withHeld, label).toEqual(without)
-                else changed ||= JSON.stringify(withHeld) !== JSON.stringify(without)
+    ] as const)(
+      '%s',
+      (_label, series, masters, candidateCount) => {
+        const candidates = seriesOccurrenceStarts(series, original)
+        expect(candidates).toHaveLength(candidateCount)
+        const loose = candidates.map((at, i) =>
+          event(`loose-${i}`, { seriesId: 's1', startAt: at }),
+        )
+        const helds = [
+          // The run's `now` lies weeks past the old row: older than the pending read.
+          ['completed', 'completed', NOW],
+          ['old pending', 'pending', new Date('2027-03-01T00:00:00Z')],
+        ] as const
+        for (const [heldLabel, status, now] of helds) {
+          const plan = (
+            childStatus: string,
+            childLink: LinkRow | undefined,
+            rows: readonly TargetEvent[],
+          ) =>
+            planSync(
+              state({
+                now,
+                items: [...masters, { ...item, status: childStatus }],
+                links: map<LinkRow>([
+                  ['gym0001', master],
+                  ...(childLink ? [[item.id!, childLink] as [string, LinkRow]] : []),
+                ]),
+                series: map([['s1', series]]),
+                events: map([own, ...rows].map((r) => [r.id, r] as [string, TargetEvent])),
+                newId: () => 'new',
+              }),
+            )
+          for (const childStatus of ['confirmed', 'cancelled'])
+            for (const childLink of links) {
+              const selected = needsSlot({ ...item, status: childStatus }, childLink)
+              let changed = false
+              for (const [k, at] of candidates.entries())
+                for (const base of [[], loose]) {
+                  const held = event('held', { seriesId: 's1', startAt: at, status })
+                  const withHeld = plan(childStatus, childLink, [...base, held])
+                  const without = plan(childStatus, childLink, base)
+                  const label = `${heldLabel} at candidate ${k}, ${base.length} loose: ${childStatus} ${childLink?.kind} ${childLink?.state} ${childLink?.etag} ${childLink?.eventId}`
+                  if (!selected) expect(withHeld, label).toEqual(without)
+                  else changed ||= JSON.stringify(withHeld) !== JSON.stringify(without)
+                }
+              // Not vacuous: a new override always looks its slot up, and so does a
+              // new cancellation, which only a held row it may not delete can stop.
+              const probe = childLink === undefined
+              if (probe && (childStatus === 'confirmed' || status === 'completed')) {
+                expect(changed, `${heldLabel}: ${childStatus} with no link`).toBe(true)
               }
-            // Not vacuous: a new override always looks its slot up, and so does a
-            // new cancellation, which only a held row it may not delete can stop.
-            const probe = childLink === undefined
-            if (probe && (childStatus === 'confirmed' || status === 'completed')) {
-              expect(changed, `${heldLabel}: ${childStatus} with no link`).toBe(true)
             }
-          }
-      }
-    })
+        }
+      },
+      PROPERTY_TIMEOUT_MS,
+    )
   })
 
   it('ignores a child whose master is unknown, dead or has lost its series', () => {
