@@ -2982,7 +2982,10 @@ const MCP_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     '@/server/mcp/tool',
     'zod',
   ],
+  // #667: the failure log names the driver error under a failed query.
   'src/server/mcp/server.ts': [
+    '@/lib/db-errors',
+    '@/lib/log-error',
     '@/lib/logger',
     '@/lib/mcp/answer-budget',
     '@/lib/site-routes',
