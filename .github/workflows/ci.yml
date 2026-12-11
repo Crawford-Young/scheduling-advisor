@@ -26,6 +26,45 @@ jobs:
       - run: just test
       - run: pnpm audit --audit-level=high
 
+  # The production build (`next build`), which no other job runs: e2e serves
+  # `pnpm dev`, so a break that only a production build shows would pass every
+  # check. Placeholder env only, never a repo secret: the build validates the
+  # server env (src/env.ts) while collecting page data but calls nothing.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: check
+    env:
+      DATABASE_URL: postgresql://test:test@localhost:5432/test
+      AUTH_SECRET: build-placeholder-secret-at-least-32-chars-long
+      AUTH_GOOGLE_ID: build-placeholder-google-id
+      AUTH_GOOGLE_SECRET: build-placeholder-google-secret
+      # base64 of 32 zero bytes: a valid key shape
+      TOKEN_ENC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      UPSTASH_REDIS_REST_URL: https://build-placeholder.upstash.io
+      UPSTASH_REDIS_REST_TOKEN: build-placeholder-redis-token
+      VAPID_PRIVATE_KEY: build-placeholder-vapid-private
+      VAPID_EMAIL: build-placeholder@example.com
+      ANTHROPIC_API_KEY: sk-ant-build-placeholder
+      STRIPE_SECRET_KEY: sk_test_build_placeholder
+      STRIPE_WEBHOOK_SECRET: whsec_build_placeholder
+      STRIPE_PRICE_ID_STARTER: price_build_starter
+      STRIPE_PRICE_ID_GROWTH: price_build_growth
+      STRIPE_PRICE_ID_PRO: price_build_pro
+      STRIPE_PACK_PRICE_ID_SMALL: price_build_pack_small
+      STRIPE_PACK_PRICE_ID_MEDIUM: price_build_pack_medium
+      STRIPE_PACK_PRICE_ID_LARGE: price_build_pack_large
+      NEXT_PUBLIC_VAPID_PUBLIC_KEY: build-placeholder-vapid-public
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm version comes from package.json's packageManager field
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
   # The MCP write statements against a real Postgres, through the Neon shim.
   # Its own job so no browser shard waits on it (it wipes its database).
   integration:
@@ -134,16 +173,16 @@ jobs:
 
   # Branch protection requires a check named exactly `e2e`. This job is that
   # check: it runs even when a job it needs failed, was cancelled or was
-  # skipped, and passes only when the integration job and every shard
-  # succeeded. Without `always()` it would be skipped, and a skipped required
+  # skipped, and passes only when the integration job, the build job and
+  # every shard succeeded. Without `always()` it would be skipped, and a skipped required
   # check lets the merge through.
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [integration, e2e-shard]
+    needs: [integration, build, e2e-shard]
     if: always()
     steps:
-      - name: Require the integration job and every e2e shard
+      - name: Require the integration job, the build job and every e2e shard
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

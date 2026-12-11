@@ -12,6 +12,7 @@ import {
   type SyncNowResult,
 } from '@/lib/google-import'
 import { googleErrorFields, isGoogleApiNotSetUp } from '@/lib/google-error'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
@@ -61,7 +62,11 @@ export async function syncGoogleImportNow(): Promise<SyncNowResult> {
     return { data: tally }
   } catch (err) {
     logger.error(
-      { userId: who.userId, errorName: errorName(err), ...googleErrorFields(err) },
+      {
+        userId: who.userId,
+        errorName: errorName(unwrapQueryError(err)),
+        ...googleErrorFields(err),
+      },
       'Google import sync now failed',
     )
     return { error: 'Sync failed, try again', code: 'failed' }
@@ -81,7 +86,11 @@ export async function restoreGoogleImport(input: unknown): Promise<RestoreImport
     await restoreImport(who.userId, parsed.data.calendarId, new Date())
   } catch (err) {
     logger.error(
-      { userId: who.userId, errorName: errorName(err), ...googleErrorFields(err) },
+      {
+        userId: who.userId,
+        errorName: errorName(unwrapQueryError(err)),
+        ...googleErrorFields(err),
+      },
       'Google import restore failed',
     )
     return { error: 'Restore failed, try again', code: 'failed' }
@@ -110,7 +119,7 @@ export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsRe
     }
     const google = googleErrorFields(err)
     logger.error(
-      { userId: who.userId, errorName: errorName(err), ...google },
+      { userId: who.userId, errorName: errorName(unwrapQueryError(err)), ...google },
       'Google import calendar refresh failed',
     )
     if (isGoogleApiNotSetUp(google)) {
@@ -147,7 +156,11 @@ export async function setGoogleImportCalendarSelected(
     )
   } catch (err) {
     logger.error(
-      { userId: who.userId, errorName: errorName(err), ...googleErrorFields(err) },
+      {
+        userId: who.userId,
+        errorName: errorName(unwrapQueryError(err)),
+        ...googleErrorFields(err),
+      },
       'Google import calendar select failed',
     )
     return { error: 'Could not save your choice, try again', code: 'failed' }
@@ -170,7 +183,7 @@ function syncAfterPick(userId: string, calendarIds: readonly string[]): void {
         await syncGoogleCalendar(userId, calendarId, new Date())
       } catch (err) {
         logger.error(
-          { userId, errorName: errorName(err), ...googleErrorFields(err) },
+          { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
           'Google import first sync threw',
         )
       }
