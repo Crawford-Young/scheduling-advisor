@@ -20,6 +20,7 @@ vi.mock('@/db/schema', () => ({
     userId: 'events.userId',
     startAt: 'events.startAt',
     details: 'events.details',
+    fixed: 'events.fixed',
   },
 }))
 vi.mock('drizzle-orm', () => ({
@@ -33,12 +34,16 @@ vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn(),
-  updateEvent: vi.fn(),
-  deleteEvent: vi.fn(),
-}))
+vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+// #257: Cy's update and delete write through this plain module, which hands the
+// core the session user and `{ unlessFixed: true }` (its own suite reads the
+// statements); here it is mocked and its answers are relayed.
+vi.mock('@/server/chat-event-writes', () => ({
+  CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
+  updateChatEvent: vi.fn(),
+  deleteChatEvent: vi.fn(),
+}))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ getSharingDefaults: vi.fn() }))
 // The on-read Google sync (cybond-specs#44): the real scheduling module runs,
@@ -51,7 +56,8 @@ vi.mock('@/server/google-import/runs', () => ({ syncIfStale: syncIfStaleMock }))
 import { reportMessage } from '@/lib/report-error'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
-import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
+import { createEvent } from '@/server/actions/events'
+import { updateChatEvent, deleteChatEvent } from '@/server/chat-event-writes'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { buildChatTools, pickTools, CHAT_TOOL_NAMES, type ChatToolSet } from '@/lib/chat/tools'
@@ -91,9 +97,8 @@ describe('buildChatTools (habits model)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'private', shareDetails: false })
-    // Cy's updateEvent/deleteEvent first read the target row (id AND user_id)
-    // and refuse a fixed one; by default the row is not fixed.
-    mockLimit.mockResolvedValue([{ fixed: false }])
+    // updateEvent's details read (id AND user_id); by default the row is not fixed.
+    mockLimit.mockResolvedValue([{ fixed: false, details: [] }])
   })
 
   it('exposes exactly the 13 tools, getHabits, getGoals and proposeMeasureEntry included and no habit create tool', () => {
@@ -706,10 +711,10 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('updateEvent returns the built shape, never the raw row', async () => {
-      vi.mocked(updateEvent).mockResolvedValueOnce({ data: actionRow('e1') } as never)
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: actionRow('e1') } as never)
       const params = { id: FIXED_EVENT_ID, title: 'Renamed' }
       const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', params)
-      expect(updateEvent).toHaveBeenCalledWith(params)
+      expect(updateChatEvent).toHaveBeenCalledWith('u1', params)
       expect(result).toEqual({ data: builtEvent('e1') })
       expectNoLeak(result)
     })
@@ -718,7 +723,7 @@ describe('buildChatTools (habits model)', () => {
       '%s passes an action error through unchanged',
       async (name) => {
         const error = { error: { fieldErrors: { title: ['Required'] } } }
-        vi.mocked(name === 'createEvent' ? createEvent : updateEvent).mockResolvedValueOnce(
+        vi.mocked(name === 'createEvent' ? createEvent : updateChatEvent).mockResolvedValueOnce(
           error as never,
         )
         await expect(
@@ -845,10 +850,10 @@ describe('buildChatTools (habits model)', () => {
     }
     const EXERCISE = { id: 'x1', kind: 'exercise', plan: PLAN }
 
-    // The fixed-event read comes first (a non-fixed row), then the details read.
+    // The one read before the write: the stored list, and the fixed flag so a
+    // fixed event is refused before its list is merged.
     function storedDetails(details: unknown): void {
-      mockLimit.mockResolvedValueOnce([{ fixed: false }])
-      mockLimit.mockResolvedValueOnce([{ details }])
+      mockLimit.mockResolvedValueOnce([{ fixed: false, details }])
     }
 
     it('takes addDetails, and has no details field that could replace the list', () => {
@@ -864,7 +869,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it("appends after the event's stored list, read scoped to the caller", async () => {
-      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       storedDetails([LINK])
 
       const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
@@ -874,7 +879,7 @@ describe('buildChatTools (habits model)', () => {
       })
 
       expect(result).toMatchObject({ data: { id: EVENT_ID } })
-      expect(mockSelect).toHaveBeenCalledWith({ details: 'events.details' })
+      expect(mockSelect).toHaveBeenCalledWith({ details: 'events.details', fixed: 'events.fixed' })
       expect(mockWhere).toHaveBeenLastCalledWith({
         op: 'and',
         args: [
@@ -883,7 +888,7 @@ describe('buildChatTools (habits model)', () => {
         ],
       })
       expect(mockLimit).toHaveBeenCalledWith(1)
-      expect(updateEvent).toHaveBeenCalledWith({
+      expect(updateChatEvent).toHaveBeenCalledWith('u1', {
         id: EVENT_ID,
         title: 'Renamed',
         details: [
@@ -894,29 +899,28 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('treats a row with no details yet (null) as an empty list', async () => {
-      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       storedDetails(null)
       await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
         id: EVENT_ID,
         addDetails: [NOTE],
       })
-      expect(updateEvent).toHaveBeenCalledWith({
+      expect(updateChatEvent).toHaveBeenCalledWith('u1', {
         id: EVENT_ID,
         details: [{ ...NOTE, shared: false }],
       })
     })
 
     it('reads no details and sends none when addDetails is absent', async () => {
-      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       await execute(buildChatTools('u1', 'UTC'), 'updateEvent', { id: EVENT_ID, title: 'Renamed' })
-      // Only the fixed-event read (cybond-specs#9) runs; never the details read.
-      expect(mockSelect).toHaveBeenCalledTimes(1)
-      expect(mockSelect).not.toHaveBeenCalledWith({ details: 'events.details' })
-      expect(updateEvent).toHaveBeenCalledWith({ id: EVENT_ID, title: 'Renamed' })
+      // No read stands in front of the write: its own WHERE holds the fixed check.
+      expect(mockSelect).not.toHaveBeenCalled()
+      expect(updateChatEvent).toHaveBeenCalledWith('u1', { id: EVENT_ID, title: 'Renamed' })
     })
 
     it('drops a malformed diagram from an addition, reports it, and still appends', async () => {
-      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       storedDetails([NOTE])
       const badDiagram = {
         ...EXERCISE,
@@ -933,7 +937,7 @@ describe('buildChatTools (habits model)', () => {
         id: EVENT_ID,
         addDetails: [badDiagram],
       })
-      const sent = vi.mocked(updateEvent).mock.calls[0]![0] as { details: unknown[] }
+      const sent = vi.mocked(updateChatEvent).mock.calls[0]![1] as { details: readonly unknown[] }
       expect(sent.details).toEqual([
         { ...NOTE, shared: false },
         { ...EXERCISE, shared: false },
@@ -948,7 +952,7 @@ describe('buildChatTools (habits model)', () => {
       })
       expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
       expect(mockSelect).not.toHaveBeenCalled()
-      expect(updateEvent).not.toHaveBeenCalled()
+      expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -968,12 +972,12 @@ describe('buildChatTools (habits model)', () => {
           addDetails: added,
         })
         expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
-        expect(updateEvent).not.toHaveBeenCalled()
+        expect(updateChatEvent).not.toHaveBeenCalled()
       },
     )
 
     it('repairs a stored plan with an invalid diagram, appends, and stores the repaired list', async () => {
-      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       storedDetails([
         {
           ...EXERCISE,
@@ -992,7 +996,7 @@ describe('buildChatTools (habits model)', () => {
         addDetails: [NOTE],
       })
       expect(result).toMatchObject({ data: { id: EVENT_ID } })
-      const sent = vi.mocked(updateEvent).mock.calls[0]![0] as { details: unknown[] }
+      const sent = vi.mocked(updateChatEvent).mock.calls[0]![1] as { details: readonly unknown[] }
       expect(sent.details).toEqual([
         { ...EXERCISE, shared: false },
         { ...NOTE, shared: false },
@@ -1007,7 +1011,7 @@ describe('buildChatTools (habits model)', () => {
         addDetails: [NOTE],
       })
       expect(result).toEqual({ error: expect.stringMatching(/stored details are invalid/) })
-      expect(updateEvent).not.toHaveBeenCalled()
+      expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
     it('refuses to add to an event whose stored list is invalid, rather than overwrite it', async () => {
@@ -1017,29 +1021,27 @@ describe('buildChatTools (habits model)', () => {
         addDetails: [NOTE],
       })
       expect(result).toEqual({ error: expect.stringMatching(/stored details are invalid/) })
-      expect(updateEvent).not.toHaveBeenCalled()
+      expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
     it("returns Not found for an event that isn't the caller's, writing nothing", async () => {
-      // The fixed-event read finds no row, so the details read never runs.
       mockLimit.mockResolvedValueOnce([])
       const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
         id: EVENT_ID,
         addDetails: [NOTE],
       })
       expect(result).toEqual({ error: 'Not found' })
-      expect(updateEvent).not.toHaveBeenCalled()
+      expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
-    it('returns Not found, writing nothing, when the row is gone by the details read', async () => {
-      mockLimit.mockResolvedValueOnce([{ fixed: false }])
-      mockLimit.mockResolvedValueOnce([])
+    it('refuses a fixed event at the details read, before its list is merged, writing nothing', async () => {
+      mockLimit.mockResolvedValueOnce([{ fixed: true, details: [{ id: 'z', kind: 'video' }] }])
       const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
         id: EVENT_ID,
         addDetails: [NOTE],
       })
-      expect(result).toEqual({ error: 'Not found' })
-      expect(updateEvent).not.toHaveBeenCalled()
+      expect(result).toEqual({ error: 'That event is fixed; you can change it yourself.' })
+      expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
     it('rejects a malformed id before the database', async () => {
@@ -1049,7 +1051,7 @@ describe('buildChatTools (habits model)', () => {
       })
       expect(result).toEqual({ error: 'Not found' })
       expect(mockSelect).not.toHaveBeenCalled()
-      expect(updateEvent).not.toHaveBeenCalled()
+      expect(updateChatEvent).not.toHaveBeenCalled()
     })
   })
 
@@ -1101,16 +1103,17 @@ describe('buildChatTools (habits model)', () => {
 
     it('updateEvent stamps the default on appended blocks only, never on stored ones', async () => {
       sharing(true)
-      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
-      mockLimit.mockResolvedValueOnce([{ fixed: false }])
-      mockLimit.mockResolvedValueOnce([{ details: [{ ...NOTE, id: 'old', shared: false }] }])
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      mockLimit.mockResolvedValueOnce([
+        { fixed: false, details: [{ ...NOTE, id: 'old', shared: false }] },
+      ])
       await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
         id: EVENT_ID,
         addDetails: [NOTE],
       })
       expect(getSharingDefaults).toHaveBeenCalledTimes(1)
-      const sent = vi.mocked(updateEvent).mock.calls[0]![0] as {
-        details: { id: string; shared: boolean }[]
+      const sent = vi.mocked(updateChatEvent).mock.calls[0]![1] as {
+        details: readonly { id: string; shared: boolean }[]
       }
       expect(sent.details.map((b) => [b.id, b.shared])).toEqual([
         ['old', false],
@@ -1125,16 +1128,20 @@ describe('buildChatTools (habits model)', () => {
     })
   })
 
-  it('deleteEvent delegates to the events action', async () => {
-    vi.mocked(deleteEvent).mockResolvedValueOnce({ data: { success: true } } as never)
+  it('deleteEvent writes through the chat event writes as the session user', async () => {
+    vi.mocked(deleteChatEvent).mockResolvedValueOnce({ data: { success: true } })
     const all = buildChatTools('u1', 'UTC')
-    const params = { id: FIXED_EVENT_ID }
-    await expect(execute(all, 'deleteEvent', params)).resolves.toEqual({ data: { success: true } })
-    expect(deleteEvent).toHaveBeenCalledWith(params)
+    await expect(execute(all, 'deleteEvent', { id: FIXED_EVENT_ID })).resolves.toEqual({
+      data: { success: true },
+    })
+    expect(deleteChatEvent).toHaveBeenCalledWith('u1', FIXED_EVENT_ID)
   })
 
+  // cybond-specs#9, #257: the fixed check is the write's own (its WHERE), so no
+  // read stands in front of it that an edit in the app could slip past.
   describe('fixed events (cybond-specs#9)', () => {
     const RELAY = 'That event is fixed; you can change it yourself.'
+    const GOAL_DONE = 'That event marks one of your goals as done; you can delete it in the app.'
 
     it("updateEvent's input schema has no fixed or locked key", () => {
       const schema = buildChatTools('u1', 'UTC').updateEvent.inputSchema as z.ZodTypeAny
@@ -1150,70 +1157,51 @@ describe('buildChatTools (habits model)', () => {
       expect(json).not.toMatch(/"fixed"|"locked"/)
     })
 
-    it('updateEvent refuses a fixed event with the relay message and never calls the action', async () => {
-      mockLimit.mockResolvedValueOnce([{ fixed: true }])
-      const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
-        id: FIXED_EVENT_ID,
-        title: 'Moved',
-        startAt: '2026-06-04T11:00:00.000Z',
-      })
+    it('updateEvent relays the write’s fixed refusal, with no read in front of the write', async () => {
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ error: RELAY })
+      const params = { id: FIXED_EVENT_ID, title: 'Moved', startAt: '2026-06-04T11:00:00.000Z' }
+      const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', params)
       expect(result).toEqual({ error: RELAY })
-      expect(updateEvent).not.toHaveBeenCalled()
+      expect(updateChatEvent).toHaveBeenCalledWith('u1', params)
+      expect(mockSelect).not.toHaveBeenCalled()
     })
 
-    it('updateEvent refuses a fixed event even for a non-time edit', async () => {
-      mockLimit.mockResolvedValueOnce([{ fixed: true }])
-      const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
-        id: FIXED_EVENT_ID,
-        title: 'Renamed',
-      })
-      expect(result).toEqual({ error: RELAY })
-      expect(updateEvent).not.toHaveBeenCalled()
-    })
-
-    it('updateEvent reads the row scoped to id AND the session user', async () => {
-      mockLimit.mockResolvedValueOnce([{ fixed: true }])
-      await execute(buildChatTools('u1', 'UTC'), 'updateEvent', { id: FIXED_EVENT_ID, title: 'x' })
-      expect(mockWhere).toHaveBeenCalledWith({
-        op: 'and',
-        args: [
-          { op: 'eq', col: 'events.id', val: FIXED_EVENT_ID },
-          { op: 'eq', col: 'events.userId', val: 'u1' },
-        ],
-      })
-    })
-
-    it('updateEvent returns Not found, writing nothing, when the read finds no row', async () => {
-      mockLimit.mockResolvedValueOnce([])
+    it('updateEvent relays Not found for an event that is not the caller’s', async () => {
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ error: 'Not found' })
       const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
         id: FIXED_EVENT_ID,
         title: 'x',
       })
       expect(result).toEqual({ error: 'Not found' })
-      expect(updateEvent).not.toHaveBeenCalled()
     })
 
-    it('deleteEvent refuses a fixed event with the relay message and never calls the action', async () => {
-      mockLimit.mockResolvedValueOnce([{ fixed: true }])
+    it.each(['updateEvent', 'deleteEvent'] as const)(
+      '%s answers Not found for a malformed id, writing nothing',
+      async (name) => {
+        const result = await execute(buildChatTools('u1', 'UTC'), name, { id: 'e1', title: 'x' })
+        expect(result).toEqual({ error: 'Not found' })
+        expect(updateChatEvent).not.toHaveBeenCalled()
+        expect(deleteChatEvent).not.toHaveBeenCalled()
+        expect(mockSelect).not.toHaveBeenCalled()
+      },
+    )
+
+    it('deleteEvent relays the write’s fixed refusal, with no read in front of the write', async () => {
+      vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error: RELAY })
       const result = await execute(buildChatTools('u1', 'UTC'), 'deleteEvent', {
         id: FIXED_EVENT_ID,
       })
       expect(result).toEqual({ error: RELAY })
-      expect(deleteEvent).not.toHaveBeenCalled()
-      expect(mockWhere).toHaveBeenCalledWith({
-        op: 'and',
-        args: [
-          { op: 'eq', col: 'events.id', val: FIXED_EVENT_ID },
-          { op: 'eq', col: 'events.userId', val: 'u1' },
-        ],
-      })
+      expect(deleteChatEvent).toHaveBeenCalledWith('u1', FIXED_EVENT_ID)
+      expect(mockSelect).not.toHaveBeenCalled()
     })
 
-    it('deleteEvent still deletes a non-fixed event', async () => {
-      vi.mocked(deleteEvent).mockResolvedValueOnce({ data: { success: true } } as never)
-      mockLimit.mockResolvedValueOnce([{ fixed: false }])
-      await execute(buildChatTools('u1', 'UTC'), 'deleteEvent', { id: FIXED_EVENT_ID })
-      expect(deleteEvent).toHaveBeenCalledWith({ id: FIXED_EVENT_ID })
+    it("deleteEvent relays the refusal of a goal's done event", async () => {
+      vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error: GOAL_DONE })
+      const result = await execute(buildChatTools('u1', 'UTC'), 'deleteEvent', {
+        id: FIXED_EVENT_ID,
+      })
+      expect(result).toEqual({ error: GOAL_DONE })
     })
   })
 
@@ -1308,8 +1296,8 @@ describe('buildChatTools (habits model)', () => {
 })
 
 // cybond-specs#19: the calendar's bulk actions take `allowFixed` after a
-// person confirmed a fixed event. Cy must never reach them: its tools go
-// through updateEvent/deleteEvent behind refuseFixed.
+// person confirmed a fixed event. Cy must never reach them: its update and
+// delete go through src/server/chat-event-writes.ts, guarded in the write.
 describe('chat tools module boundary', () => {
   it('never imports the bulk event actions (static, re-export or dynamic)', () => {
     const source = readFileSync(join(process.cwd(), 'src/lib/chat/tools.ts'), 'utf8')

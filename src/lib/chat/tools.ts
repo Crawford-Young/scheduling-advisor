@@ -8,7 +8,8 @@ import { listHabits, toHabitToolSummary } from '@/lib/habits'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
-import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
+import { createEvent } from '@/server/actions/events'
+import { CHAT_FIXED_REFUSAL, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { cleanModelDetails } from '@/lib/chat/model-details'
@@ -108,7 +109,6 @@ function toEventToolResult(
 const NOT_FOUND: ToolError = { error: 'Not found' }
 const NOT_SIGNED_IN: ToolError = { error: 'Not signed in' }
 const MEASURE_NOT_FOUND: ToolError = { error: 'Measure not found' }
-const FIXED_REFUSAL: ToolError = { error: 'That event is fixed; you can change it yourself.' }
 const eventIdSchema = z.guid()
 
 const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
@@ -133,40 +133,27 @@ function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
 }
 
 /**
- * Refuses a fixed event before Cy's updateEvent/deleteEvent reach the action
- * (cybond-specs#9): reads `fixed` by id AND the session user, so another
- * user's event reads as Not found. Null means the edit may proceed.
- */
-async function refuseFixed(userId: string, eventId: string): Promise<ToolError | null> {
-  if (!eventIdSchema.safeParse(eventId).success) return NOT_FOUND
-  const [row] = await db
-    .select({ fixed: events.fixed })
-    .from(events)
-    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
-    .limit(1)
-  if (row === undefined) return NOT_FOUND
-  return row.fixed ? FIXED_REFUSAL : null
-}
-
-/**
  * The caller's stored list with `added` appended, re-validated whole (caps,
  * unique ids, one exercise block), or a tool error. Cy sees only summaries,
  * so it may only append: a stored list that no longer parses is refused
- * rather than overwritten. Read and write are two requests (neon-http has no
- * transactions), so a concurrent edit between them can be overwritten.
+ * rather than overwritten. A fixed event is refused here, before the merge;
+ * the write still carries the fixed check itself. Read and write are two
+ * requests (neon-http has no transactions), so a concurrent edit between them
+ * can be overwritten.
  */
 async function appendDetails(
   userId: string,
   eventId: string,
   added: readonly DetailBlock[],
 ): Promise<DetailBlock[] | ToolError> {
-  // `eventId` is a guid already: refuseFixed validated it before this read.
+  // `eventId` is a guid already: the tool validated it before this read.
   const [row] = await db
-    .select({ details: events.details })
+    .select({ details: events.details, fixed: events.fixed })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
   if (row === undefined) return NOT_FOUND
+  if (row.fixed) return { error: CHAT_FIXED_REFUSAL }
   // The same diagram repair stored reads apply (#96), so a plan whose only fault is a
   // now-invalid diagram still accepts an append, and the write stores the repaired list.
   const stored = parseModelDetailBlocks(row.details ?? [], () => undefined)
@@ -188,14 +175,16 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
 
 /**
  * Chat tool factory. `userId` is the route's already-authenticated session id
- * (never client-supplied) and is used ONLY to scope reads: getWeekSchedule,
- * getHabits, updateEvent's and deleteEvent's fixed-event check, updateEvent's
- * read of the stored details it appends to, and the user's sharing default for
- * model-written blocks. `timeZone` is the viewer's validated zone (the route's
+ * (never client-supplied). It scopes the reads (getWeekSchedule, getHabits,
+ * updateEvent's read of the stored details it appends to, and the user's
+ * sharing default for model-written blocks) and is the identity of
+ * updateEvent's and deleteEvent's writes, which go through
+ * src/server/chat-event-writes.ts with the fixed check in the statement's own
+ * WHERE (#257). `timeZone` is the viewer's validated zone (the route's
  * `getViewerTimeZone`, #85): getWeekSchedule and getHabits count weeks in it,
- * and proposeMeasureEntry reads "today" in it. Every write goes through a
- * 'use server' action that re-derives identity from auth() itself; the propose
- * tools write nothing. Event mutation tools return the built
+ * and proposeMeasureEntry reads "today" in it. createEvent and createEvents go
+ * through a 'use server' action that re-derives identity from auth() itself;
+ * the propose tools write nothing. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows.
  */
 export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
@@ -298,21 +287,20 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
             ? undefined
             : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
         if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
-        const refused = await refuseFixed(userId, fields.id)
-        if (refused !== null) return refused
-        if (cleaned === undefined) return toEventToolResult(await updateEvent(fields))
+        if (!eventIdSchema.safeParse(fields.id).success) return NOT_FOUND
+        if (cleaned === undefined) return toEventToolResult(await updateChatEvent(userId, fields))
         // A present raw list always cleans to a present list.
         const details = await appendDetails(userId, fields.id, cleaned.details!)
         return isToolError(details)
           ? details
-          : toEventToolResult(await updateEvent({ ...fields, details }))
+          : toEventToolResult(await updateChatEvent(userId, { ...fields, details }))
       },
     }),
     deleteEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.deleteEvent,
-      execute: async (props) => {
-        const refused = await refuseFixed(userId, props.id)
-        return refused ?? deleteEvent(props)
+      execute: async ({ id }) => {
+        if (!eventIdSchema.safeParse(id).success) return NOT_FOUND
+        return deleteChatEvent(userId, id)
       },
     }),
   }
