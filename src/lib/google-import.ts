@@ -45,6 +45,16 @@ export type GoogleLinkKind = (typeof GOOGLE_LINK_KINDS)[number]
 export const GOOGLE_LINK_STATES = ['active', 'suppressed', 'detached'] as const
 export type GoogleLinkState = (typeof GOOGLE_LINK_STATES)[number]
 
+/**
+ * The etag a deselect stores on the links it releases (#377): `detached`, with
+ * `released_at` set, so another selected calendar holding the same meeting
+ * moves the link instead of importing a copy. Every read of a deselected link
+ * compares against this one value. Google's etags are quoted (a missing one
+ * reads ''), so no listed item's etag ever equals it, and a moved link is
+ * always rewritten from its new calendar's copy.
+ */
+export const DESELECTED_ETAG = 'deselected'
+
 /** Google's `calendarList` access roles. Also a CHECK on `google_import_calendars`. */
 export const GOOGLE_CALENDAR_ACCESS_ROLES = ['owner', 'writer', 'reader', 'freeBusyReader'] as const
 export type GoogleCalendarAccessRole = (typeof GOOGLE_CALENDAR_ACCESS_ROLES)[number]
