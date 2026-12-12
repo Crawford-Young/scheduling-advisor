@@ -683,6 +683,24 @@ describe('updateSeries', () => {
     expect(result).toEqual({ data: seriesRow({ title: 'Renamed' }) })
   })
 
+  it('saves the "Uses gear" switch on the session user’s series, touching nothing else (#758)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ usesGear: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ usesGear: false })])
+
+    // A client-supplied userId is ignored: identity comes from auth() alone.
+    const result = await updateSeries({ id: VALID_ID, usesGear: false, userId: 'someone-else' })
+
+    expect(result).toEqual({ data: seriesRow({ usesGear: false }) })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ usesGear: false }))
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('userId')
+    expect(vi.mocked(eq).mock.calls).toContainEqual([eventSeries.userId, 'user-123'])
+    expect(vi.mocked(eq).mock.calls).not.toContainEqual([eventSeries.userId, 'someone-else'])
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+  })
+
   it('fill-only edit (visibility) updates the row, does not delete events, and does not regenerate (V3)', async () => {
     const current = seriesRow()
     mockSelectLimit.mockResolvedValueOnce([current])
