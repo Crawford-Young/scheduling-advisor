@@ -2131,7 +2131,6 @@ const SQL_FOLD_WORDS: ReadonlySet<string> = new Set([
 const SQL_FOLD_LEADS: ReadonlySet<string> = new Set([
   ...SQL_FOLD_WORDS,
   'exists',
-  'case',
   'when',
   'where',
   'on',
@@ -6619,6 +6618,12 @@ describe('goals privacy', () => {
           9,
         ],
         ['a sql column of not alone', sqlColumn('not ${goalDoneTie(userId)}'), 'goalDoneTie', 9],
+        [
+          'a sql column of a simple case on the value',
+          sqlColumn('case ${goalDoneTie(userId)} when true then 1 else 0 end'),
+          'goalDoneTie',
+          9,
+        ],
         [
           'a sql column of coalesce()',
           sqlColumn('coalesce(${goalDoneTie(userId)}, false)'),
