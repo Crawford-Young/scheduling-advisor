@@ -45,8 +45,18 @@ interface SectionView {
   readonly suggestions: readonly string[]
 }
 
-/** What the status region says: a saved add (titled when shown) or a removed name. */
-type Said = { readonly added: SavedGearItem } | { readonly removed: string } | null
+/** A saved add the status region announces (titled when shown). */
+interface SaidAdded {
+  readonly added: SavedGearItem
+}
+
+/** A removed name the status region announces. */
+interface SaidRemoved {
+  readonly removed: string
+}
+
+/** What the status region says: a saved add, a removed name, or nothing. */
+type Said = SaidAdded | SaidRemoved | null
 
 interface Notice {
   /** Keys the alert, so a repeat of the same message is announced again. */
