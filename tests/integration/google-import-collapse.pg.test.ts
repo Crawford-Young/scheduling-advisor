@@ -673,9 +673,15 @@ describe('collapseDuplicates on Postgres: system stamps are not edits (#377 PR 2
 
   it('keeps the live copy when the generation sweep extended a detached one', async () => {
     await importedTwice()
+    // A deselect releases A's link (#377 PR3), which takes it out of the collapse; the reselect
+    // un-releases it, leaving the detached, unreleased link this case is about.
     await setImportCalendarSelected(OWNER, CAL_A, false, new Date())
+    expect((await linkIn(CAL_A)).releasedAt).not.toBeNull()
+    expect(await planned()).toEqual([])
+    await setImportCalendarSelected(OWNER, CAL_A, true, new Date())
     const a = await linkIn(CAL_A)
     expect(a.state).toBe('detached')
+    expect(a.releasedAt).toBeNull()
     // Time passes: the window moves on, so the sweep has occurrences to add.
     await db
       .update(eventSeries)
