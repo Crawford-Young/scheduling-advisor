@@ -273,7 +273,13 @@ export interface GoalEditFields extends Pick<GoalDraftFields, 'kind' | 'targetDa
   readonly today: string
 }
 
-export type UpdateResult = { readonly input: UpdateGoalRequest } | { readonly errors: DraftErrors }
+interface UpdateBuilt {
+  readonly input: UpdateGoalRequest
+}
+interface UpdateInvalid {
+  readonly errors: DraftErrors
+}
+export type UpdateResult = UpdateBuilt | UpdateInvalid
 
 /**
  * The edit form's state as `updateGoal` input, or the field errors that stop

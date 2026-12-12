@@ -35,7 +35,13 @@ import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
 // check-in guard and revalidation live here, so every caller shares one write
 // path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
-export type SaveDayCheckInResult = { data: { savedAt: string } } | { error: unknown }
+interface DayCheckInSaved {
+  readonly data: { readonly savedAt: string }
+}
+interface Failure {
+  readonly error: unknown
+}
+export type SaveDayCheckInResult = DayCheckInSaved | Failure
 
 const SAVE_FAILED = 'Failed to save check-in'
 export const EVENT_NOT_FOUND = 'Event not found'

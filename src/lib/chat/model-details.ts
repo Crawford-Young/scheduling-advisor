@@ -8,9 +8,15 @@ import { parseModelDetailBlocks, type DetailBlock } from '@/lib/schemas/detail-b
 // only that diagram (reported); anything else invalid fails the whole list, so
 // a tool call never writes part of what the model sent.
 
-export type ModelDetailsResult =
-  | { readonly ok: true; readonly details: DetailBlock[] | undefined }
-  | { readonly ok: false; readonly error: string }
+interface ModelDetailsOk {
+  readonly ok: true
+  readonly details: DetailBlock[] | undefined
+}
+interface ModelDetailsError {
+  readonly ok: false
+  readonly error: string
+}
+export type ModelDetailsResult = ModelDetailsOk | ModelDetailsError
 
 // A block is hidden from other people unless shared (cybond-specs#8).
 const DEFAULT_SHARED = false

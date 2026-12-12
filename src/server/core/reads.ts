@@ -91,7 +91,13 @@ const NUL = String.fromCodePoint(0)
 /** Hour, minute, second and millisecond of the start of a day. */
 const MIDNIGHT = [0, 0, 0, 0] as const
 
-export type ReadResult<T> = { data: T } | { error: unknown }
+interface ReadData<T> {
+  readonly data: T
+}
+interface Failure {
+  readonly error: unknown
+}
+export type ReadResult<T> = ReadData<T> | Failure
 
 /** One event as the MCP read tools report it. Sharing, colour and reminder fields never leave. */
 export interface McpEvent {

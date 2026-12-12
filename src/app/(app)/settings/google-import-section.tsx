@@ -8,6 +8,7 @@ import {
   canImportCalendar,
   importSummaryText,
   syncTallyText,
+  type GoogleImportDone,
   type GoogleImportRefusal,
   type ImportCalendarView,
 } from '@/lib/google-import'
@@ -94,7 +95,7 @@ export function GoogleImportSection({
 
   /** Runs one action, shows what it says, and refreshes the page either way. */
   function run<T>(
-    action: () => Promise<{ readonly data: T } | GoogleImportRefusal>,
+    action: () => Promise<GoogleImportDone<T> | GoogleImportRefusal>,
     success: (data: T) => string,
   ): void {
     startTransition(async () => {

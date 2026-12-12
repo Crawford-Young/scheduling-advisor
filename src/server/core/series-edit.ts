@@ -27,7 +27,13 @@ import { SERIES_STAMP } from '@/server/series-stamp'
 // and write is scoped to that id. tests/unit/server-core-boundary.test.ts
 // enforces the boundary.
 
-export type SeriesEditResult = { data: { count: number } } | { error: unknown }
+interface SeriesEdited {
+  readonly data: { readonly count: number }
+}
+interface Failure {
+  readonly error: unknown
+}
+export type SeriesEditResult = SeriesEdited | Failure
 
 export const NOT_FOUND = 'Not found'
 export const FIXED_EVENT_ERROR = 'This event is fixed'
