@@ -49,6 +49,7 @@ describe('mapGoogleRecurrence: supported rules', () => {
       timeZone: NY,
       until: null,
       exdates: [],
+      rdates: [],
     })
   })
 
@@ -301,6 +302,152 @@ describe('mapGoogleRecurrence: EXDATE', () => {
   })
 })
 
+// RFC 5545 PERIOD: a start and its end (or length).
+const PERIOD = '20270120T150000Z/20270120T160000Z'
+
+describe('mapGoogleRecurrence: RDATE', () => {
+  function rdatesOf(recurrence: readonly string[], overrides = {}): Date[] {
+    return [...series(mapGoogleRecurrence(master(recurrence, overrides), NY)).rdates]
+  }
+
+  // The owner's two masters (#756): a weekend series that also runs Nov 2-6
+  // (the week after New York leaves DST on Nov 1), and the weekday series
+  // whose evenings that week Google excludes.
+  const OWNER_WEEKEND: GoogleRecurringMaster = {
+    start: { dateTime: '2026-10-24T09:00:00-04:00', timeZone: NY },
+    end: { dateTime: '2026-10-24T09:30:00-04:00', timeZone: NY },
+    recurrence: [
+      'RDATE;TZID=America/New_York:20261102T090000,20261103T090000,20261104T090000,20261105T090000,20261106T090000',
+      'RRULE:FREQ=WEEKLY;BYDAY=SA,SU',
+    ],
+  }
+  const OWNER_WEEKDAY: GoogleRecurringMaster = {
+    start: { dateTime: '2026-10-23T18:00:00-04:00', timeZone: NY },
+    end: { dateTime: '2026-10-23T18:30:00-04:00', timeZone: NY },
+    recurrence: [
+      'EXDATE;TZID=America/New_York:20261102T180000,20261103T180000,20261104T180000,20261105T180000,20261106T180000',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+    ],
+  }
+  const nov = (day: number, hourUtc: number): Date =>
+    new Date(Date.UTC(2026, 10, day, hourUtc, 0, 0))
+
+  it("maps the owner's weekend master with its five extra weekday mornings", () => {
+    expect(series(mapGoogleRecurrence(OWNER_WEEKEND, NY))).toEqual({
+      rule: { freq: 'weekly', weekdays: [0, 6] },
+      startsAt: new Date('2026-10-24T13:00:00Z'),
+      startMinutes: 540,
+      durationMin: 30,
+      timeZone: NY,
+      until: null,
+      exdates: [],
+      // 09:00 EST, after the Nov 1 change: 14:00 UTC.
+      rdates: [nov(2, 14), nov(3, 14), nov(4, 14), nov(5, 14), nov(6, 14)],
+    })
+  })
+
+  it("maps the owner's weekday master with its five evenings excluded and no rdates", () => {
+    const m = series(mapGoogleRecurrence(OWNER_WEEKDAY, NY))
+    expect(m.rule).toEqual({ freq: 'weekly', weekdays: [1, 2, 3, 4, 5] })
+    expect(m.startMinutes).toBe(1080)
+    expect(m.durationMin).toBe(30)
+    expect(m.exdates).toEqual([nov(2, 23), nov(3, 23), nov(4, 23), nov(5, 23), nov(6, 23)])
+    expect(m.rdates).toEqual([])
+  })
+
+  it('reads several RDATE lines with several values, sorted and deduplicated', () => {
+    expect(
+      rdatesOf([
+        'RRULE:FREQ=WEEKLY;BYDAY=MO',
+        'RDATE;TZID=America/New_York:20270120T150000,20270106T150000',
+        'RDATE;TZID=America/New_York:20270113T150000,20270106T150000',
+      ]),
+    ).toEqual([
+      new Date('2027-01-06T20:00:00Z'),
+      new Date('2027-01-13T20:00:00Z'),
+      new Date('2027-01-20T20:00:00Z'),
+    ])
+  })
+
+  it('reads a UTC value as the instant it names and a floating one in the master zone', () => {
+    expect(
+      rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE:20270106T150000Z', 'RDATE:20270107T150000']),
+    ).toEqual([new Date('2027-01-06T15:00:00Z'), new Date('2027-01-07T20:00:00Z')])
+  })
+
+  it('reads a TZID that differs from the master zone in its own zone', () => {
+    expect(
+      rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE;TZID=Europe/London:20270106T150000']),
+    ).toEqual([new Date('2027-01-06T15:00:00Z')])
+  })
+
+  it('ignores a parameter with no value', () => {
+    expect(rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE;X-FLAG:20270106T150000Z'])).toEqual([
+      new Date('2027-01-06T15:00:00Z'),
+    ])
+  })
+
+  it('accepts an explicit VALUE=DATE-TIME', () => {
+    expect(
+      rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE;VALUE=DATE-TIME:20270106T150000Z']),
+    ).toEqual([new Date('2027-01-06T15:00:00Z')])
+  })
+
+  it('leaves out an RDATE that an EXDATE excludes', () => {
+    expect(
+      rdatesOf([
+        'RRULE:FREQ=WEEKLY;BYDAY=MO',
+        'RDATE:20270106T150000Z,20270107T150000Z',
+        'EXDATE:20270107T150000Z',
+      ]),
+    ).toEqual([new Date('2027-01-06T15:00:00Z')])
+  })
+
+  it('collapses an RDATE onto the rule occurrence at the same instant (RFC 5545)', () => {
+    // Monday 2027-01-11 09:00 New York is the rule's own slot.
+    expect(rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE:20270111T140000Z'])).toEqual([])
+  })
+
+  it.each<[string, string, string]>([
+    ['another time on a rule day', 'RRULE:FREQ=WEEKLY;BYDAY=MO', '20270111T150000Z'],
+    ['a rule slot before the master starts', 'RRULE:FREQ=WEEKLY;BYDAY=MO', '20261228T140000Z'],
+    [
+      'a rule slot after UNTIL',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20270112T000000Z',
+      '20270118T140000Z',
+    ],
+    ['a rule slot past COUNT', 'RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=2', '20270118T140000Z'],
+    ['a rule time with seconds', 'RRULE:FREQ=WEEKLY;BYDAY=MO', '20270111T140030Z'],
+  ])('keeps an RDATE on %s', (_name, rrule, value) => {
+    const instant = new Date(
+      `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T${value.slice(9, 11)}:${value.slice(11, 13)}:${value.slice(13, 15)}Z`,
+    )
+    expect(rdatesOf([rrule, `RDATE:${value}`])).toEqual([instant])
+  })
+
+  it('lets an EXDATE remove an RDATE on its own rule slot too', () => {
+    expect(
+      rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'EXDATE:20270111T140000Z', 'RDATE:20270111T140000Z']),
+    ).toEqual([])
+  })
+
+  it('an all-day master with an RDATE still falls back as all-day', () => {
+    const allDay = master(['RRULE:FREQ=WEEKLY', 'RDATE;VALUE=DATE:20270106'], {
+      start: { date: '2027-01-04' },
+      end: { date: '2027-01-05' },
+    })
+    expect(reasonOf(mapGoogleRecurrence(allDay, NY))).toBe('all-day')
+  })
+
+  it('a PERIOD RDATE on an all-day master is still all-day', () => {
+    const allDay = master(['RRULE:FREQ=WEEKLY', `RDATE;VALUE=PERIOD:${PERIOD}`], {
+      start: { date: '2027-01-04' },
+      end: { date: '2027-01-05' },
+    })
+    expect(reasonOf(mapGoogleRecurrence(allDay, NY))).toBe('all-day')
+  })
+})
+
 describe('mapGoogleRecurrence: unsupported rules fall back with a reason', () => {
   const monday25 = {
     start: at('2027-01-25T09:00:00-05:00'),
@@ -327,7 +474,9 @@ describe('mapGoogleRecurrence: unsupported rules fall back with a reason', () =>
     ['HOURLY', ['RRULE:FREQ=HOURLY'], 'sub-daily'],
     ['MINUTELY', ['RRULE:FREQ=MINUTELY;INTERVAL=30'], 'sub-daily'],
     ['SECONDLY', ['RRULE:FREQ=SECONDLY'], 'sub-daily'],
-    ['RDATE', ['RRULE:FREQ=DAILY', 'RDATE;TZID=America/New_York:20270120T090000'], 'rdate'],
+    ['a date RDATE', ['RRULE:FREQ=DAILY', 'RDATE;VALUE=DATE:20270120'], 'rdate'],
+    ['a bare date RDATE value', ['RRULE:FREQ=DAILY', 'RDATE:20270120T150000Z,20270121'], 'rdate'],
+    ['a PERIOD RDATE', ['RRULE:FREQ=DAILY', `RDATE;VALUE=PERIOD:${PERIOD}`], 'rdate-period'],
     ['EXRULE', ['RRULE:FREQ=DAILY', 'EXRULE:FREQ=WEEKLY;BYDAY=SA'], 'exrule'],
     ['no recurrence lines', [], 'no-rrule'],
     ['only an EXDATE', ['EXDATE:20270105T140000Z'], 'no-rrule'],
@@ -414,6 +563,10 @@ describe('mapGoogleRecurrence: unsupported rules fall back with a reason', () =>
     ['an unreadable EXDATE', ['RRULE:FREQ=DAILY', 'EXDATE:tomorrow']],
     ['an EXDATE in an unknown zone', ['RRULE:FREQ=DAILY', 'EXDATE;TZID=Not/AZone:20270105T090000']],
     ['a line with no value', ['RRULE:FREQ=DAILY', 'EXDATE']],
+    ['an unreadable RDATE', ['RRULE:FREQ=DAILY', 'RDATE:next week']],
+    ['an impossible RDATE date', ['RRULE:FREQ=DAILY', 'RDATE:20270231T090000']],
+    ['an RDATE in an unknown zone', ['RRULE:FREQ=DAILY', 'RDATE;TZID=Not/AZone:20270105T150000']],
+    ['an RDATE line with no value', ['RRULE:FREQ=DAILY', 'RDATE']],
     ['an unknown line', ['RRULE:FREQ=DAILY', 'X-FOO:bar']],
   ])('%s is malformed', (_name, recurrence) => {
     expect(reasonOf(mapGoogleRecurrence(master(recurrence), NY))).toBe('malformed')
@@ -421,6 +574,7 @@ describe('mapGoogleRecurrence: unsupported rules fall back with a reason', () =>
 
   it.each<[string, Partial<GoogleRecurringMaster>]>([
     ['no start', { start: null }],
+    ['a start with neither date nor dateTime', { start: {} }],
     ['no end', { end: undefined }],
     ['an end with no dateTime', { end: { date: '2027-01-05' } }],
     ['an unreadable start', { start: at('not a time') }],

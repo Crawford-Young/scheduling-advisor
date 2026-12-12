@@ -5,10 +5,11 @@ import page2 from '../../../tests/fixtures/google/events.first-sync.page-2.json'
 import incremental from '../../../tests/fixtures/google/events.incremental.json'
 import type { eventSeries } from '@/db/schema'
 import { DESELECTED_ETAG, GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
-import { ruleEditWindow } from '@/lib/series-generation'
+import { generateSeriesSeeds, ruleEditWindow } from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import {
+  RDATE_ETAG,
   UNTITLED,
   eventFields,
   expansionWindow,
@@ -3050,5 +3051,488 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
 
   it('plans no move without donors', () => {
     expect(planSync(later({ items: [DENTIST] })).moves).toEqual([])
+  })
+})
+
+describe('planSync: RDATE occurrences (#756)', () => {
+  // The owner's pair: a weekend series that also runs the mornings of Nov 2-6
+  // (the week after New York leaves DST on Nov 1), and the weekday evening
+  // series whose evenings that week Google excludes.
+  const RDATE_NOW = new Date('2026-10-25T12:00:00Z')
+  const nov = (day: number, hourUtc: number): Date =>
+    new Date(Date.UTC(2026, 10, day, hourUtc, 0, 0))
+  const MORNINGS = [2, 3, 4, 5, 6].map((day) => nov(day, 14))
+  const EVENINGS = [2, 3, 4, 5, 6].map((day) => nov(day, 23))
+  const HALF_HOUR_MS = 30 * 60_000
+  const WEEKEND: GoogleEvent = {
+    id: 'weekend0001',
+    etag: '"w1"',
+    status: 'confirmed',
+    summary: 'Stretch',
+    description: 'Mat by the window',
+    location: 'Living room',
+    iCalUID: 'weekend0001@google.com',
+    start: { dateTime: '2026-10-24T09:00:00-04:00', timeZone: TZ },
+    end: { dateTime: '2026-10-24T09:30:00-04:00', timeZone: TZ },
+    recurrence: [
+      'RDATE;TZID=America/New_York:20261102T090000,20261103T090000,20261104T090000,20261105T090000,20261106T090000',
+      'RRULE:FREQ=WEEKLY;BYDAY=SA,SU',
+    ],
+  }
+  const WEEKDAY: GoogleEvent = {
+    id: 'weekday0001',
+    etag: '"d1"',
+    status: 'confirmed',
+    summary: 'Walk',
+    iCalUID: 'weekday0001@google.com',
+    start: { dateTime: '2026-10-23T18:00:00-04:00', timeZone: TZ },
+    end: { dateTime: '2026-10-23T18:30:00-04:00', timeZone: TZ },
+    recurrence: [
+      'EXDATE;TZID=America/New_York:20261102T180000,20261103T180000,20261104T180000,20261105T180000,20261106T180000',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+    ],
+  }
+  /** Google's instance id for a timed occurrence of the weekend master. */
+  const instanceId = (at: Date): string =>
+    `weekend0001_${at.toISOString().replaceAll(/[-:]|\.\d{3}/g, '')}`
+  const sentinel = (at: Date, eventId: string | null, fields: Partial<LinkRow> = {}): LinkRow =>
+    link(instanceId(at), {
+      kind: 'override',
+      eventId,
+      recurringEventId: 'weekend0001',
+      originalStartAt: at,
+      etag: RDATE_ETAG,
+      ...fields,
+    })
+  /** A weekend series already imported, its five mornings linked to rows m2..m6. */
+  function imported(
+    overrides: { links?: [string, LinkRow][]; events?: [string, TargetEvent][] } = {},
+  ): Pick<SyncState, 'links' | 'events' | 'series'> {
+    return {
+      links: map<LinkRow>([
+        ['weekend0001', link('weekend0001', { kind: 'series', seriesId: 'sw', etag: '"w0"' })],
+        ...MORNINGS.map((at, i): [string, LinkRow] => [instanceId(at), sentinel(at, `m${i + 2}`)]),
+        ...(overrides.links ?? []),
+      ]),
+      events: map<TargetEvent>([
+        ...MORNINGS.map((at, i): [string, TargetEvent] => [
+          `m${i + 2}`,
+          event(`m${i + 2}`, {
+            seriesId: 'sw',
+            startAt: at,
+            endAt: new Date(at.getTime() + HALF_HOUR_MS),
+          }),
+        ]),
+        ...(overrides.events ?? []),
+      ]),
+      series: map([
+        [
+          'sw',
+          seriesRow('sw', {
+            title: 'Stretch',
+            weekdays: [0, 6],
+            startMinutes: 540,
+            durationMin: 30,
+            startsAt: new Date('2026-10-24T13:00:00Z'),
+          }),
+        ],
+      ]),
+    }
+  }
+  const child = (at: Date, fields: Partial<GoogleEvent> = {}): GoogleEvent => ({
+    id: instanceId(at),
+    etag: '"c1"',
+    status: 'confirmed',
+    summary: 'Stretch (long)',
+    iCalUID: 'weekend0001@google.com',
+    recurringEventId: 'weekend0001',
+    originalStartTime: { dateTime: at.toISOString(), timeZone: TZ },
+    start: { dateTime: at.toISOString(), timeZone: TZ },
+    end: { dateTime: new Date(at.getTime() + 2 * HALF_HOUR_MS).toISOString(), timeZone: TZ },
+    ...fields,
+  })
+  const startsOf = (p: ReturnType<typeof planSync>): number[] =>
+    p.eventInserts.map((row) => row.startAt!.getTime()).sort((a, b) => a - b)
+
+  it('imports both masters as series: the five mornings join the weekend one, no duplicates', () => {
+    const p = planSync(state({ now: RDATE_NOW, items: [WEEKEND, WEEKDAY] }))
+    expect(p.seriesInserts).toHaveLength(2)
+    const weekendId = linkOf(p, 'weekend0001')!.seriesId
+    const weekdayId = linkOf(p, 'weekday0001')!.seriesId
+    expect(p.seriesInserts.map((row) => row.id)).toEqual([weekendId, weekdayId])
+    expect(p.eventInserts).toHaveLength(MORNINGS.length)
+    MORNINGS.forEach((at, i) => {
+      const row = p.eventInserts[i]!
+      expect(row).toMatchObject({
+        userId: 'u1',
+        seriesId: weekendId,
+        title: 'Stretch',
+        description: 'Mat by the window',
+        location: 'Living room',
+        startAt: at,
+        endAt: new Date(at.getTime() + HALF_HOUR_MS),
+        allDay: false,
+        status: 'pending',
+        fixed: false,
+      })
+      expect(linkOf(p, instanceId(at))).toEqual({
+        googleEventId: instanceId(at),
+        kind: 'override',
+        state: 'active',
+        eventId: row.id,
+        seriesId: null,
+        recurringEventId: 'weekend0001',
+        originalStartAt: at,
+        etag: RDATE_ETAG,
+        exdates: [],
+        expandedThrough: null,
+        icalUid: 'weekend0001@google.com',
+      })
+    })
+    expect(instanceId(MORNINGS[0]!)).toBe('weekend0001_20261102T140000Z')
+    expect(p.summary.created).toBe(2 + MORNINGS.length)
+    expect(p.linkDeletes).toEqual([])
+
+    // What generation then adds, read through the options sync.ts passes:
+    // Nov 2-6 hold exactly the five mornings, and no weekday evening.
+    const generated = p.generations.flatMap((g) =>
+      generateSeriesSeeds({
+        series: g.series,
+        window: g.window,
+        existingStartAtMs: generationOptions(g, RDATE_NOW).skipStartAtMs,
+      }).map((seed) => seed.startAt.getTime()),
+    )
+    const all = [...generated, ...startsOf(p)]
+    const week = all.filter((t) => t >= nov(2, 5).getTime() && t < nov(7, 5).getTime())
+    expect(week.sort((a, b) => a - b)).toEqual(MORNINGS.map((d) => d.getTime()))
+    expect(new Set(all).size).toBe(all.length)
+    for (const evening of EVENINGS) expect(all).not.toContain(evening.getTime())
+    // The weekend rule still runs: Saturday Oct 31 and Sunday Nov 8, 09:00.
+    expect(all).toContain(new Date('2026-10-31T13:00:00Z').getTime())
+    expect(all).toContain(nov(8, 14).getTime())
+  })
+
+  it('imports only the RDATEs strictly after now', () => {
+    const p = planSync(state({ now: nov(4, 14), items: [WEEKEND] }))
+    expect(startsOf(p)).toEqual([nov(5, 14).getTime(), nov(6, 14).getTime()])
+    expect(linkOf(p, instanceId(nov(4, 14)))).toBeUndefined()
+  })
+
+  it.each<[string, Partial<GoogleEvent>]>([
+    ['under the id Cybond expects', {}],
+    ['under another id', { id: 'weekend0001_other' }],
+  ])('leaves an RDATE Google lists an exception for in the same run to it, %s', (_n, fields) => {
+    const moved = new Date(nov(3, 14).getTime() + 2 * HALF_HOUR_MS)
+    const p = planSync(
+      state({
+        now: RDATE_NOW,
+        items: [
+          WEEKEND,
+          child(nov(3, 14), {
+            ...fields,
+            start: { dateTime: moved.toISOString() },
+            end: { dateTime: new Date(moved.getTime() + HALF_HOUR_MS).toISOString() },
+          }),
+        ],
+      }),
+    )
+    expect(startsOf(p)).toEqual(
+      [nov(2, 14), moved, nov(4, 14), nov(5, 14), nov(6, 14)].map((d) => d.getTime()),
+    )
+    const own = linkOf(p, fields.id ?? instanceId(nov(3, 14)))!
+    expect(own).toMatchObject({ kind: 'override', etag: '"c1"', originalStartAt: nov(3, 14) })
+    expect(p.links.filter((l) => l.kind === 'override')).toHaveLength(MORNINGS.length)
+  })
+
+  it('leaves out an RDATE Google cancelled in the same run', () => {
+    const p = planSync(
+      state({ now: RDATE_NOW, items: [WEEKEND, child(nov(3, 14), { status: 'cancelled' })] }),
+    )
+    expect(startsOf(p)).not.toContain(nov(3, 14).getTime())
+    expect(p.eventInserts).toHaveLength(MORNINGS.length - 1)
+    expect(linkOf(p, instanceId(nov(3, 14)))).toMatchObject({ kind: 'cancelled', etag: '"c1"' })
+  })
+
+  it('leaves an RDATE a stored Google exception of the master already holds', () => {
+    const p = planSync(
+      state({
+        now: RDATE_NOW,
+        firstSync: false,
+        items: [WEEKEND],
+        links: map<LinkRow>([
+          [
+            'weekend0001_x',
+            link('weekend0001_x', {
+              kind: 'cancelled',
+              recurringEventId: 'weekend0001',
+              originalStartAt: nov(4, 14),
+            }),
+          ],
+        ]),
+      }),
+    )
+    expect(startsOf(p)).not.toContain(nov(4, 14).getTime())
+    expect(p.eventInserts).toHaveLength(MORNINGS.length - 1)
+  })
+
+  it('a later Google exception under the expected id rewrites the RDATE row as an override', () => {
+    const p = planSync(
+      state({ now: RDATE_NOW, firstSync: false, items: [child(nov(3, 14))], ...imported() }),
+    )
+    expect(p.eventInserts).toEqual([])
+    expect(p.eventUpdates).toEqual([
+      {
+        id: 'm3',
+        fields: expect.objectContaining({ title: 'Stretch (long)', startAt: nov(3, 14) }),
+      },
+    ])
+    expect(linkOf(p, instanceId(nov(3, 14)))).toMatchObject({ eventId: 'm3', etag: '"c1"' })
+    expect(p.linkDeletes).toEqual([])
+  })
+
+  describe('a Google exception under another id takes the RDATE link over', () => {
+    const other = (fields: Partial<GoogleEvent> = {}): GoogleEvent =>
+      child(nov(3, 14), { id: 'weekend0001_other', ...fields })
+
+    it('rewrites the row under its own id and drops the RDATE link', () => {
+      const p = planSync(
+        state({ now: RDATE_NOW, firstSync: false, items: [other()], ...imported() }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(p.eventUpdates).toEqual([
+        { id: 'm3', fields: expect.objectContaining({ title: 'Stretch (long)' }) },
+      ])
+      expect(linkOf(p, 'weekend0001_other')).toMatchObject({
+        kind: 'override',
+        state: 'active',
+        eventId: 'm3',
+        recurringEventId: 'weekend0001',
+        originalStartAt: nov(3, 14),
+        etag: '"c1"',
+      })
+      expect(linkOf(p, instanceId(nov(3, 14)))).toBeUndefined()
+      expect(p.linkDeletes).toEqual([instanceId(nov(3, 14))])
+    })
+
+    it('deletes the row of a cancelled one and keeps the slot cancelled', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [other({ status: 'cancelled' })],
+          ...imported(),
+        }),
+      )
+      expect(p.eventDeletes).toEqual(['m3'])
+      expect(linkOf(p, 'weekend0001_other')).toMatchObject({
+        kind: 'cancelled',
+        seriesId: 'sw',
+        originalStartAt: nov(3, 14),
+      })
+      expect(p.linkDeletes).toEqual([instanceId(nov(3, 14))])
+    })
+
+    it('keeps a fixed row and detaches the link it moves under the new id', () => {
+      const fixed = event('m3', { seriesId: 'sw', startAt: nov(3, 14), fixed: true })
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [other()],
+          ...imported({ events: [['m3', fixed]] }),
+        }),
+      )
+      expect(p.eventUpdates).toEqual([])
+      expect(p.eventInserts).toEqual([])
+      expect(linkOf(p, 'weekend0001_other')).toMatchObject({ state: 'detached', eventId: 'm3' })
+      expect(p.linkDeletes).toEqual([instanceId(nov(3, 14))])
+    })
+
+    it('never brings back a row the person deleted', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [other()],
+          ...imported({ links: [[instanceId(nov(3, 14)), sentinel(nov(3, 14), null)]] }),
+        }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(linkOf(p, 'weekend0001_other')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(p.linkDeletes).toEqual([instanceId(nov(3, 14))])
+    })
+
+    it('leaves a detached RDATE link and its row alone', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [other()],
+          ...imported({
+            links: [[instanceId(nov(3, 14)), sentinel(nov(3, 14), 'm3', { state: 'detached' })]],
+          }),
+        }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(p.eventUpdates).toEqual([])
+      expect(linkOf(p, 'weekend0001_other')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(p.linkDeletes).toEqual([])
+    })
+  })
+
+  describe('a weekend master Google changed', () => {
+    const edited = (recurrence: string[] = [...WEEKEND.recurrence!]): GoogleEvent => ({
+      ...WEEKEND,
+      etag: '"w2"',
+      summary: 'Stretch more',
+      recurrence,
+    })
+
+    it('rewrites each upcoming RDATE row and keeps it out of the rebuild', () => {
+      const p = planSync(
+        state({ now: RDATE_NOW, firstSync: false, items: [edited()], ...imported() }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2', 'm3', 'm4', 'm5', 'm6'])
+      expect(p.eventUpdates[0]!.fields).toEqual({
+        title: 'Stretch more',
+        description: 'Mat by the window',
+        location: 'Living room',
+        startAt: nov(2, 14),
+        endAt: new Date(nov(2, 14).getTime() + HALF_HOUR_MS),
+        allDay: false,
+      })
+      for (const at of MORNINGS)
+        expect(linkOf(p, instanceId(at))).toMatchObject({ etag: RDATE_ETAG })
+      const kept = p.generations[0]!.keptStartAtMs
+      for (const at of MORNINGS) expect(kept.has(at.getTime())).toBe(true)
+    })
+
+    it('drops a removed RDATE: its row and link go, a held row stays with its link detached', () => {
+      const fixed = event('m4', { seriesId: 'sw', startAt: nov(4, 14), fixed: true })
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited(['RRULE:FREQ=WEEKLY;BYDAY=SA,SU', 'RDATE:20261102T140000Z'])],
+          ...imported({ events: [['m4', fixed]] }),
+        }),
+      )
+      expect([...p.eventDeletes].sort()).toEqual(['m3', 'm5', 'm6'])
+      expect([...p.linkDeletes].sort()).toEqual(
+        [nov(3, 14), nov(5, 14), nov(6, 14)].map(instanceId).sort(),
+      )
+      expect(linkOf(p, instanceId(nov(4, 14)))).toMatchObject({ state: 'detached', eventId: 'm4' })
+      expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2'])
+    })
+
+    it('adds a new RDATE and leaves a past one, a suppressed one and a Google one as they are', () => {
+      // Sunday Nov 1, 10:00: off the 09:00 rule, and already past.
+      const past = nov(1, 15)
+      const p = planSync(
+        state({
+          now: new Date('2026-11-02T00:00:00Z'),
+          firstSync: false,
+          items: [
+            edited([
+              ...WEEKEND.recurrence!,
+              'RDATE:20261101T150000Z,20261110T150000Z,20261111T150000Z,20261112T150000Z',
+            ]),
+          ],
+          ...imported({
+            links: [
+              [instanceId(past), sentinel(past, 'p1')],
+              [instanceId(nov(11, 15)), sentinel(nov(11, 15), null, { state: 'suppressed' })],
+              [instanceId(nov(12, 15)), sentinel(nov(12, 15), 'g1', { etag: '"google"' })],
+            ],
+            events: [
+              ['p1', event('p1', { seriesId: 'sw', startAt: past })],
+              ['g1', event('g1', { seriesId: 'sw', startAt: nov(12, 16) })],
+            ],
+          }),
+        }),
+      )
+      expect(startsOf(p)).toEqual([nov(10, 15).getTime()])
+      expect(linkOf(p, instanceId(nov(10, 15)))).toMatchObject({ etag: RDATE_ETAG })
+      const touched = p.eventUpdates.map((u) => u.id)
+      expect(touched).not.toContain('p1')
+      expect(touched).not.toContain('g1')
+      expect(linkOf(p, instanceId(past))).toBeUndefined()
+      expect(linkOf(p, instanceId(nov(11, 15)))).toBeUndefined()
+      expect(linkOf(p, instanceId(nov(12, 15)))).toBeUndefined()
+      expect(p.eventDeletes).toEqual([])
+    })
+
+    it('marks a target-less RDATE link suppressed and never recreates its row', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited()],
+          ...imported({ links: [[instanceId(nov(3, 14)), sentinel(nov(3, 14), null)]] }),
+        }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(linkOf(p, instanceId(nov(3, 14)))).toMatchObject({ state: 'suppressed' })
+    })
+
+    it('leaves the RDATEs of a fixed series alone', () => {
+      const base = imported()
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited()],
+          ...base,
+          series: map([['sw', { ...base.series.get('sw')!, fixed: true }]]),
+        }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(p.eventUpdates).toEqual([])
+      expect(p.linkDeletes).toEqual([])
+    })
+  })
+
+  describe('a fallback weekend master that maps once RDATE is read', () => {
+    const instance = (at: Date, eventId: string): LinkRow =>
+      link(instanceId(at), {
+        kind: 'instance',
+        eventId,
+        recurringEventId: 'weekend0001',
+        originalStartAt: at,
+      })
+
+    it('replaces its expanded RDATE instances with RDATE rows, keeping a held one', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [{ ...WEEKEND, etag: '"w2"' }],
+          links: map<LinkRow>([
+            ['weekend0001', link('weekend0001', { kind: 'fallback' })],
+            [instanceId(nov(2, 14)), instance(nov(2, 14), 'i2')],
+            [instanceId(nov(3, 14)), instance(nov(3, 14), 'i3')],
+          ]),
+          events: map([
+            ['i2', event('i2', { startAt: nov(2, 14) })],
+            ['i3', event('i3', { startAt: nov(3, 14), fixed: true })],
+          ]),
+        }),
+      )
+      expect(p.eventDeletes).toEqual(['i2'])
+      expect(startsOf(p)).toEqual(
+        [nov(2, 14), nov(4, 14), nov(5, 14), nov(6, 14)].map((d) => d.getTime()),
+      )
+      expect(linkOf(p, instanceId(nov(2, 14)))).toMatchObject({
+        kind: 'override',
+        state: 'active',
+        etag: RDATE_ETAG,
+      })
+      expect(linkOf(p, instanceId(nov(3, 14)))).toMatchObject({
+        kind: 'instance',
+        state: 'detached',
+        eventId: 'i3',
+      })
+    })
   })
 })

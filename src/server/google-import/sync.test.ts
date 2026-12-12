@@ -1819,6 +1819,7 @@ describe('the batch', () => {
           icalUid: 'dentist@example.test',
         },
       ],
+      linkDeletes: [],
       uidFills: [{ googleEventId: 'gym', icalUid: 'gym@example.test' }],
       moves: [],
       generations: [],
@@ -1905,6 +1906,34 @@ describe('the batch', () => {
     // Every link is stamped with the run's own instant, so a later edit of its row shows (#733).
     expect(batchCalls()[8]!.params).toContain(NOW.toISOString())
     expect(statements[8]).not.toMatch(/, default\)/)
+  })
+
+  it('deletes the links the plan drops before it writes the others (#756 RDATE)', async () => {
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...everyWrite(),
+      linkDeletes: ['weekend_20261103T140000Z'],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    // After the event writes, before the upsert that may hand the row to another id.
+    expect(statements[8]).toBe(
+      'delete from "google_event_links" where (("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."calendar_id" = ?)' +
+        ' and "google_event_links"."google_event_id" in (?)' +
+        ' and "google_event_links"."kind" in (?, ?)' +
+        ' and "google_event_links"."state" = ?)',
+    )
+    expect(batchCalls()[8]!.params).toEqual([
+      USER,
+      CAL,
+      'weekend_20261103T140000Z',
+      'instance',
+      'override',
+      'active',
+    ])
+    expect(statements[9]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('never writes another calendar’s token or lease (review 6 Major: no relist)', async () => {

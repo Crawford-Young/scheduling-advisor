@@ -23,7 +23,9 @@ import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@
 import {
   HORIZON_WEEKS,
   ruleEditWindow,
+  slotEnd,
   wallClockToUtc,
+  zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
 import { movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
@@ -65,6 +67,12 @@ const MS_PER_WEEK = 7 * MS_PER_DAY
 export const FALLBACK_SLIDE_MS = MS_PER_DAY
 /** The title an untitled Google event gets. */
 export const UNTITLED = '(No title)'
+/**
+ * The etag of an RDATE occurrence's link (#756): an `override` the import made
+ * itself, not one Google sent. Google's etags are quoted, so a later Google
+ * exception of that instance never matches it and is always applied.
+ */
+export const RDATE_ETAG = 'rdate'
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 
 /** A stored `google_event_links` row, as the sync reads it. */
@@ -230,6 +238,12 @@ export interface SyncPlan {
   readonly eventInserts: EventInsert[]
   readonly eventUpdates: { readonly id: string; readonly fields: EventFields }[]
   readonly links: LinkWrite[]
+  /**
+   * Google ids of stored active `instance` or `override` links the batch
+   * deletes before it writes `links`: an RDATE link Google dropped, or one a
+   * Google exception under another id takes over (its row moves to that id).
+   */
+  readonly linkDeletes: string[]
   /** Null iCalUIDs of stored links filled from this run's items: the upsert skips a non-active one. */
   readonly uidFills: UidFill[]
   /** Donor links the batch moves here before its other writes, each one the plan writes. */
@@ -401,6 +415,16 @@ function isLive(link: LinkRow): boolean {
     link.state === 'active' &&
     (link.kind === 'fallback' || link.eventId !== null || link.seriesId !== null)
   )
+}
+
+/** An RDATE occurrence's link, which the import wrote itself (`RDATE_ETAG`). */
+function isRdateLink(link: LinkRow): boolean {
+  return link.kind === 'override' && link.etag === RDATE_ETAG
+}
+
+/** Google's id for a timed instance of `masterId` starting at `at`: `<masterId>_YYYYMMDDTHHMMSSZ`. */
+function instanceIdOf(masterId: string, at: Date): string {
+  return `${masterId}_${at.toISOString().replaceAll(/[-:]|\.\d{3}/g, '')}`
 }
 
 function isKnownKind(kind: string): kind is GoogleLinkKind {
@@ -623,6 +647,7 @@ export function planSync(input: SyncState): SyncPlan {
     eventInserts: [],
     eventUpdates: [],
     links: [],
+    linkDeletes: [],
     uidFills: [],
     moves: [],
     generations: [],
@@ -802,13 +827,8 @@ export function planSync(input: SyncState): SyncPlan {
     }
   }
 
-  const createEvent = (
-    item: Item,
-    fields: EventFields,
-    kind: 'event' | 'override' | 'instance',
-    extra: Partial<LinkWrite> = {},
-    seriesId: string | null = null,
-  ): void => {
+  /** Inserts a pending Cybond row for an imported item; its id. */
+  const insertEvent = (fields: EventFields, seriesId: string | null): string => {
     const id = state.newId()
     plan.eventInserts.push({
       id,
@@ -826,6 +846,17 @@ export function planSync(input: SyncState): SyncPlan {
       updatedAt: now,
     })
     counts.created++
+    return id
+  }
+
+  const createEvent = (
+    item: Item,
+    fields: EventFields,
+    kind: 'event' | 'override' | 'instance',
+    extra: Partial<LinkWrite> = {},
+    seriesId: string | null = null,
+  ): void => {
+    const id = insertEvent(fields, seriesId)
     if (kind === 'instance') counts.fallbackEvents++
     write(fresh(item.id, kind, item.etag, { ...extra, eventId: id }))
   }
@@ -834,28 +865,30 @@ export function planSync(input: SyncState): SyncPlan {
    * Rewrites a live event link's target, or detaches the link when the target
    * must stay (fixed, past or completed: `changeable`). True when rewritten.
    */
-  const updateEvent = (link: LinkRow, item: Item, fields: EventFields): boolean => {
+  const updateEvent = (link: LinkRow, etag: string, fields: EventFields): boolean => {
     const event = state.events.get(link.eventId!)
     if (!event || !changeable(event, now)) {
-      write(linkWrite(link, { state: event ? 'detached' : 'suppressed' }, item.etag))
+      write(linkWrite(link, { state: event ? 'detached' : 'suppressed' }, etag))
       return false
     }
     plan.eventUpdates.push({ id: event.id, fields: { ...fields } })
     counts.updated++
-    write(linkWrite(link, {}, item.etag))
+    write(linkWrite(link, {}, etag))
     return true
   }
 
-  /** Slots of a series master that Google does not hold: EXDATEs, cancelled and moved instances. */
-  const skipSlots = (masterId: string, mapped: MappedGoogleSeries): Set<number> => {
-    const slots = new Set(mapped.exdates.map((d) => d.getTime()))
+  /**
+   * The original slots of a master's listed children and of its stored
+   * `override` and `cancelled` links, the import's own RDATE links only with
+   * `withRdates`. An old fallback master's `instance` slots are free once it
+   * becomes a series (the same kinds as skip-slots.ts reads).
+   */
+  const instanceSlots = (masterId: string, withRdates: boolean): Set<number> => {
+    const slots = new Set<number>()
     for (const link of state.links.values()) {
-      // Only kept and skipped slots: an old fallback master's `instance` slots are
-      // free once it becomes a series (the same kinds as skip-slots.ts reads).
       const slotKind = link.kind === 'override' || link.kind === 'cancelled'
-      if (slotKind && link.recurringEventId === masterId && link.originalStartAt) {
-        slots.add(link.originalStartAt.getTime())
-      }
+      if (!slotKind || link.recurringEventId !== masterId || !link.originalStartAt) continue
+      if (withRdates || !isRdateLink(link)) slots.add(link.originalStartAt.getTime())
     }
     for (const item of items) {
       const original = instantOf(item.originalStartTime, timeZone)
@@ -864,12 +897,24 @@ export function planSync(input: SyncState): SyncPlan {
     return slots
   }
 
+  /** Slots of a series master that Google does not hold: EXDATEs, cancelled and moved instances. */
+  const skipSlots = (masterId: string, mapped: MappedGoogleSeries): Set<number> => {
+    const slots = instanceSlots(masterId, true)
+    for (const exdate of mapped.exdates) slots.add(exdate.getTime())
+    return slots
+  }
+
+  /** A master's title, description and location, as its series and RDATE rows hold them. */
+  const masterText = (item: Item): Pick<SeriesFields, 'title' | 'description' | 'location'> => ({
+    title: clip(item.summary?.trim(), MAX_TITLE_LENGTH) ?? UNTITLED,
+    description: clip(item.description, MAX_DESCRIPTION_LENGTH),
+    location: clip(item.location, MAX_LOCATION_LENGTH),
+  })
+
   const seriesFields = (item: Item, mapped: MappedGoogleSeries): SeriesFields => {
     const rule = mapped.rule
     return {
-      title: clip(item.summary?.trim(), MAX_TITLE_LENGTH) ?? UNTITLED,
-      description: clip(item.description, MAX_DESCRIPTION_LENGTH),
-      location: clip(item.location, MAX_LOCATION_LENGTH),
+      ...masterText(item),
       freq: rule.freq,
       weekdays: rule.freq === 'weekly' ? [...rule.weekdays] : null,
       dayOfMonth: 'dayOfMonth' in rule ? rule.dayOfMonth : null,
@@ -934,6 +979,58 @@ export function planSync(input: SyncState): SyncPlan {
         exdates: mapped.exdates.map((d) => d.toISOString()),
       }),
     )
+    applyRdates(item, mapped, id)
+  }
+
+  /** An RDATE occurrence's row: the master's text, at `at`, as long as the series' slots. */
+  const rdateFields = (item: Item, mapped: MappedGoogleSeries, at: Date): EventFields => {
+    const wall = zonedWallClock(mapped.timeZone, at)
+    return {
+      ...masterText(item),
+      startAt: at,
+      endAt: slotEnd(mapped.timeZone, wall, wall.hour, wall.minute, mapped.durationMin, at),
+      allDay: false,
+    }
+  }
+
+  /**
+   * A series master's RDATE occurrences (#756). Each one after `now` is a row
+   * in the series with an `override` link under Google's instance id and
+   * `RDATE_ETAG`, so generation never fills its slot and a later Google
+   * exception of it rewrites it as any override. One a listed child or a stored
+   * exception of the master holds is that item's. A stored RDATE link is
+   * rewritten from the master (a target-less one marked suppressed, a detached
+   * or suppressed one left), and one Google dropped goes with its row, or is
+   * detached when the row must stay. A past one is never touched. A fallback
+   * instance this run just retired at that id gives way to the RDATE row.
+   */
+  const applyRdates = (item: Item, mapped: MappedGoogleSeries, seriesId: string): void => {
+    const held = instanceSlots(item.id, false)
+    for (const at of mapped.rdates) {
+      if (at.getTime() <= now.getTime() || held.has(at.getTime())) continue
+      const id = instanceIdOf(item.id, at)
+      const prior = current(id)
+      const retiredHere =
+        written.get(id)?.state === 'suppressed' && state.links.get(id)?.state === 'active'
+      if (!prior || retiredHere) {
+        const eventId = insertEvent(rdateFields(item, mapped, at), seriesId)
+        const extra = { recurringEventId: item.id, originalStartAt: at }
+        write(
+          fresh(id, 'override', RDATE_ETAG, { ...extra, eventId, icalUid: item.iCalUID ?? null }),
+        )
+      } else if (isRdateLink(prior) && prior.state === 'active') {
+        if (prior.eventId === null) write(linkWrite(prior, { state: 'suppressed' }))
+        else updateEvent(prior, RDATE_ETAG, rdateFields(item, mapped, at))
+      }
+    }
+    const wanted = new Set(mapped.rdates.map((d) => d.getTime()))
+    for (const link of state.links.values()) {
+      if (link.recurringEventId !== item.id || !isRdateLink(link) || link.state !== 'active')
+        continue
+      if (wanted.has(link.originalStartAt?.getTime() ?? Number.NaN)) continue
+      if (removeEvent(link.eventId)) plan.linkDeletes.push(link.googleEventId)
+      else write(linkWrite(link, { state: 'detached' }))
+    }
   }
 
   /** The series this run rewrites from Google: `state.series` still holds their old rule. */
@@ -955,6 +1052,7 @@ export function planSync(input: SyncState): SyncPlan {
     })
     counts.updated++
     write(linkWrite(link, { exdates: mapped.exdates.map((d) => d.toISOString()) }, item.etag))
+    applyRdates(item, mapped, current.id)
   }
 
   /**
@@ -995,7 +1093,7 @@ export function planSync(input: SyncState): SyncPlan {
     const fields = eventFields(item, timeZone)
     if (fields === null) return
     if (link && link.kind === 'event') {
-      updateEvent(link, item, fields)
+      updateEvent(link, item.etag, fields)
       return
     }
     if (link && !retire(link)) {
@@ -1038,24 +1136,57 @@ export function planSync(input: SyncState): SyncPlan {
     write(linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now }, etag))
   }
 
+  /**
+   * The stored RDATE link of `masterId` at `original` that a child Google lists
+   * under another id takes over (#756): the link is deleted and its row goes
+   * on under the child's id, so the occurrence is never imported twice. Null
+   * when that link is not active (its row is held or gone): the child's own
+   * link is written suppressed, and nothing else changes.
+   */
+  const takeRdateLink = (
+    item: Item,
+    masterId: string,
+    original: Date,
+  ): LinkRow | null | undefined => {
+    const taken = [...state.links.values()].find(
+      (l) =>
+        isRdateLink(l) &&
+        l.recurringEventId === masterId &&
+        l.originalStartAt?.getTime() === original.getTime() &&
+        !written.has(l.googleEventId) &&
+        !plan.linkDeletes.includes(l.googleEventId),
+    )
+    if (!taken) return undefined
+    if (taken.state !== 'active') {
+      const extra = { recurringEventId: masterId, originalStartAt: original }
+      write(fresh(item.id, 'override', item.etag, { ...extra, state: 'suppressed' }))
+      return null
+    }
+    plan.linkDeletes.push(taken.googleEventId)
+    return { ...taken, googleEventId: item.id }
+  }
+
   /** An instance of a master (an override, a cancellation, or a fallback instance). */
-  const applyChild = (item: Item, masterId: string, link: LinkRow | undefined): void => {
+  const applyChild = (item: Item, masterId: string, stored: LinkRow | undefined): void => {
     const master = current(masterId)
     if (!master || master.state !== 'active') return
     const original = instantOf(item.originalStartTime, timeZone)
     const cancelled = item.status === 'cancelled'
     if (master.kind === 'fallback') {
-      applyInstance(item, masterId, link, original)
+      applyInstance(item, masterId, stored, original)
       return
     }
     if (master.kind !== 'series' || master.seriesId === null) return
     const seriesId = master.seriesId
+    const taken = stored || !original ? undefined : takeRdateLink(item, masterId, original)
+    if (taken === null) return
+    const link = stored ?? taken
     if (link && !cancelled && link.kind === 'override') {
       // Only a move clears the new start: a loose row the person put beside
       // the override in Cybond stays through an edit that leaves it in place.
       const from = state.events.get(link.eventId!)?.startAt?.getTime()
       const fields = eventFields(item, timeZone)
-      if (!fields || !updateEvent(link, item, fields)) return
+      if (!fields || !updateEvent(link, item.etag, fields)) return
       if (fields.startAt!.getTime() !== from) clearSlot(seriesId, fields.startAt!)
       return
     }
@@ -1105,7 +1236,7 @@ export function planSync(input: SyncState): SyncPlan {
     const fields = eventFields(item, timeZone)
     if (fields === null) return
     if (link) {
-      updateEvent(link, item, fields)
+      updateEvent(link, item.etag, fields)
       return
     }
     createEvent(item, fields, 'instance', {

@@ -925,6 +925,22 @@ function batchOf(
         ),
     )
   }
+  // Dropped links go first (#756): the upsert below may hand one's row to another
+  // Google id, and an event is named by one link at most (`event_id` is unique).
+  for (const ids of chunks(plan.linkDeletes)) {
+    writes.push(
+      db
+        .delete(googleEventLinks)
+        .where(
+          and(
+            ownLinks(userId, calendarId),
+            inArray(googleEventLinks.googleEventId, ids),
+            inArray(googleEventLinks.kind, ['instance', 'override']),
+            eq(googleEventLinks.state, 'active'),
+          ),
+        ),
+    )
+  }
   for (const rows of chunks(plan.links)) {
     writes.push(
       db
