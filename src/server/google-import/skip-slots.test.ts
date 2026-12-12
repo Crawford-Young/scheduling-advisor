@@ -13,6 +13,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
+import { generateSeriesSeeds, skippedDays, type GenerationSeries } from '@/lib/series-generation'
 import {
   foldSkipSlots,
   importedSkipSlots,
@@ -46,6 +47,7 @@ function row(fields: Partial<SkipSlotRow> & Pick<SkipSlotRow, 'seriesId'>): Skip
   return {
     exdates: [],
     originalStartAt: null,
+    startsAt: null,
     timeZone: 'UTC',
     startMinutes: 0,
     importOffsetMin: 0,
@@ -124,7 +126,140 @@ describe('foldSkipSlots', () => {
   })
 })
 
+describe('foldSkipSlots: only a slot on the rule’s own time skips (#756)', () => {
+  const NY = 'America/New_York'
+  // Google's master: daily at 09:00 New York, first on Saturday 24 October (EDT).
+  const STARTS_AT = new Date('2026-10-24T13:00:00Z')
+  // An RDATE on a rule day at another time: Thursday 3 December, 15:00 EST.
+  const RDATE = new Date('2026-12-03T20:00:00Z')
+  // Google's exception of Friday 4 December's 09:00 EST occurrence.
+  const EXCEPTION = new Date('2026-12-04T14:00:00Z')
+  const RULE_MINUTES = 9 * HOUR_MIN
+  const EDITED_MINUTES = 10 * HOUR_MIN
+
+  /** The master's two children, as the sweep reads them, on a series stored as `fields` says. */
+  function children(fields: Partial<SkipSlotRow> = {}): SkipSlotRow[] {
+    const base = { seriesId: 's1', timeZone: NY, startsAt: STARTS_AT, startMinutes: RULE_MINUTES }
+    return [
+      row({ ...base, originalStartAt: RDATE, ...fields }),
+      row({ ...base, originalStartAt: EXCEPTION, ...fields }),
+    ]
+  }
+
+  function series(startMinutes: number): GenerationSeries {
+    return {
+      title: 'Walk',
+      description: null,
+      location: null,
+      color: null,
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      tracked: false,
+      weeklyTarget: null,
+      fixed: false,
+      remindMinutesBefore: null,
+      details: [],
+      freq: 'daily',
+      weekdays: null,
+      dayOfMonth: null,
+      nthOrdinal: null,
+      nthWeekday: null,
+      month: null,
+      startMinutes,
+      durationMin: 30,
+      timeZone: NY,
+      until: null,
+      generatedThrough: new Date('2026-12-01T00:00:00Z'),
+    }
+  }
+
+  /**
+   * The starts a sweep or a rule edit generates from 1 to 6 December, given the
+   * folded slots: as instants and as local days, as src/server/generation.ts passes them.
+   */
+  function generated(startMinutes: number, rows: readonly SkipSlotRow[]): string[] {
+    const slots = foldSkipSlots(rows).get('s1')
+    return generateSeriesSeeds({
+      series: series(startMinutes),
+      window: { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-06T00:00:00Z') },
+      existingStartAtMs: slots,
+      skipLocalDays: skippedDays(NY, slots),
+    }).map((seed) => seed.startAt.toISOString())
+  }
+
+  it('skips an exception’s rule slot but not an RDATE’s slot off the rule’s time', () => {
+    expect(foldSkipSlots(children()).get('s1')).toEqual(new Set([EXCEPTION.getTime()]))
+  })
+
+  it('a sweep keeps the rule occurrence on an RDATE’s day and skips the exception’s', () => {
+    const starts = generated(RULE_MINUTES, children())
+    expect(starts).toContain('2026-12-03T14:00:00.000Z')
+    expect(starts).not.toContain('2026-12-04T14:00:00.000Z')
+  })
+
+  it('a rule edit to 10:00 keeps the RDATE’s day and still empties the exception’s (#518)', () => {
+    // The edit moved the rule, not the series' first start: Google's time is read from that.
+    const starts = generated(EDITED_MINUTES, children({ startMinutes: EDITED_MINUTES }))
+    expect(starts).toContain('2026-12-03T15:00:00.000Z')
+    expect(starts).not.toContain('2026-12-04T15:00:00.000Z')
+  })
+
+  it('reads Google’s time back from a series moved in Cybond by its offset (#474)', () => {
+    // "All in series" an hour later moved the first start and the rule with it.
+    const moved = children({
+      startsAt: new Date(STARTS_AT.getTime() + HOUR_MIN * 60_000),
+      startMinutes: EDITED_MINUTES,
+      importOffsetMin: HOUR_MIN,
+    })
+    expect(foldSkipSlots(moved).get('s1')).toEqual(
+      new Set([Date.parse('2026-12-04T15:00:00.000Z')]),
+    )
+  })
+
+  it('reads a series with no zone in UTC', () => {
+    const rows = [
+      row({ seriesId: 's1', timeZone: null, startsAt: B, originalStartAt: A }),
+      row({ seriesId: 's1', timeZone: null, startsAt: B, originalStartAt: new Date(EX) }),
+    ]
+    expect(foldSkipSlots(rows).get('s1')).toEqual(new Set([A.getTime(), Date.parse(EX)]))
+    const off = row({ seriesId: 's1', timeZone: null, startsAt: B, originalStartAt: RDATE })
+    expect(foldSkipSlots([off]).get('s1')).toEqual(new Set())
+  })
+
+  it('keeps every EXDATE, which Google only ever writes on a rule slot', () => {
+    const rows = [row({ seriesId: 's1', timeZone: NY, startsAt: STARTS_AT, exdates: [EX] })]
+    expect(foldSkipSlots(rows).get('s1')).toEqual(new Set([Date.parse(EX)]))
+  })
+})
+
 describe('importedSkipSlots', () => {
+  it('reads each series’ first start, for the rule’s own time in Google’s frame (#756)', async () => {
+    mockWhere.mockResolvedValueOnce([])
+    await importedSkipSlots('user-1')
+    expect(db.select).toHaveBeenCalledWith(
+      expect.objectContaining({ startsAt: eventSeries.startsAt }),
+    )
+  })
+
+  it('leaves out the RDATE link of a calendar deselected with its rows kept (#756)', async () => {
+    // A deselect releases the link (`detached`, etag 'deselected'); its series and rows stay,
+    // so the sweep still reads it, by its slot alone: never by its state or its etag.
+    mockWhere.mockResolvedValueOnce([
+      row({
+        seriesId: 's1',
+        timeZone: 'America/New_York',
+        startsAt: new Date('2026-10-24T13:00:00Z'),
+        startMinutes: 9 * HOUR_MIN,
+        originalStartAt: new Date('2026-12-03T20:00:00Z'),
+      }),
+    ])
+    const slots = await importedSkipSlots('user-1')
+    expect(slots.get('s1')).toEqual(new Set())
+    const on = (mockLeftJoin.mock.calls[0] as unknown as [unknown, SQL])[1]
+    expect(rendered(on)).not.toMatch(/etag|state/)
+  })
+
   it("reads the user's series masters joined to their series and children, once", async () => {
     mockWhere.mockResolvedValueOnce([row({ seriesId: 's1', exdates: [EX], originalStartAt: A })])
     const slots = await importedSkipSlots('user-1')

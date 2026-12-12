@@ -305,6 +305,7 @@ describe('planSync: first sync', () => {
       title: 'Team sync',
     })
     expect(plan.summary).toMatchObject({ fallbackEvents: 1, fallbackMasters: 2 })
+    expect(plan.fallbackReasons).toEqual({ interval: 1, 'all-day': 1 })
   })
 
   it("imports the 'none'-marked card insert and the all-day one-off", () => {
@@ -1676,9 +1677,45 @@ describe('planSync: kind changes', () => {
     const seriesId = p.seriesInserts[0]!.id
     expect(p.eventDeletes).toEqual([])
     expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId }])
+    // A delta never says the row's text is the master's: it stays an override.
+    expect(p.linkDeletes).toEqual([])
+    expect(linkOf(p, 'gym0001_x')).toMatchObject({ kind: 'override', eventId: 'i1' })
+    expect(linkOf(p, 'gym0001')).toMatchObject({ kind: 'series', seriesId })
+  })
+
+  it('in a full list, an unlisted instance exactly on its slot becomes a plain occurrence', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        items: [{ ...GYM, etag: '"new"' }],
+        links: map<LinkRow>([
+          ['gym0001', fallbackMaster],
+          ['gym0001_x', instanceLink],
+        ]),
+        events: map([['i1', event('i1')]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual([])
     expect(p.linkDeletes).toEqual(['gym0001_x'])
     expect(linkOf(p, 'gym0001_x')).toBeUndefined()
-    expect(linkOf(p, 'gym0001')).toMatchObject({ kind: 'series', seriesId })
+  })
+
+  it('counts why each listed master falls back, a stored fallback included', () => {
+    const period = (id: string): GoogleEvent => ({
+      ...GYM,
+      id,
+      recurrence: ['RDATE;VALUE=PERIOD:20270201T120000Z/PT1H', 'RRULE:FREQ=WEEKLY;BYDAY=MO'],
+    })
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [period('gym0001'), period('gym0002'), { ...GYM, id: 'gym0003' }],
+        links: map<LinkRow>([['gym0001', fallbackMaster]]),
+      }),
+    )
+    expect(p.summary.fallbackMasters).toBe(2)
+    expect(p.fallbackReasons).toEqual({ 'rdate-period': 2 })
   })
 
   it('a fallback master that loses its rule becomes a one-off; a fixed instance is detached', () => {
@@ -3214,6 +3251,21 @@ describe('planSync: RDATE occurrences (#756)', () => {
     expect(all).toContain(nov(8, 14).getTime())
   })
 
+  it('imports a date-only RDATE at the master’s local start time, past the DST change', () => {
+    // 09:00 EDT on 24 October; 2 and 3 November are on EST, so 09:00 is 14:00 UTC.
+    const dated = {
+      ...WEEKEND,
+      recurrence: ['RDATE;VALUE=DATE:20261102,20261103', 'RRULE:FREQ=WEEKLY;BYDAY=SA,SU'],
+    }
+    const p = planSync(state({ now: RDATE_NOW, items: [dated] }))
+    expect(startsOf(p)).toEqual([nov(2, 14).getTime(), nov(3, 14).getTime()])
+    expect(linkOf(p, instanceId(nov(2, 14)))).toMatchObject({
+      kind: 'override',
+      etag: RDATE_ETAG,
+      originalStartAt: nov(2, 14),
+    })
+  })
+
   it('imports only the RDATEs strictly after now', () => {
     const p = planSync(state({ now: nov(4, 14), items: [WEEKEND] }))
     expect(startsOf(p)).toEqual([nov(5, 14).getTime(), nov(6, 14).getTime()])
@@ -3495,6 +3547,49 @@ describe('planSync: RDATE occurrences (#756)', () => {
     })
   })
 
+  it('moves a deselected calendar’s RDATE links with their master: no second row (#377)', () => {
+    const base = imported()
+    const donors: DonorLink[] = [...base.links.values()].map((l, i) => ({
+      ...l,
+      googleEventId: `a-${l.googleEventId}`,
+      recurringEventId: l.recurringEventId === null ? null : 'a-weekend0001',
+      state: 'detached',
+      etag: DESELECTED_ETAG,
+      icalUid: 'weekend0001@google.com',
+      id: `l${i}`,
+      calendarId: 'a@example.com',
+      createdAt: RDATE_NOW,
+    }))
+    const p = planSync(
+      state({
+        now: RDATE_NOW,
+        firstSync: false,
+        items: [WEEKEND],
+        donors,
+        events: base.events,
+        series: base.series,
+      }),
+    )
+    expect(p.eventInserts).toEqual([])
+    expect(p.seriesInserts).toEqual([])
+    expect(p.moves).toEqual(
+      donors.map((d, i) => ({
+        linkId: d.id,
+        fromCalendarId: 'a@example.com',
+        googleEventId: i === 0 ? 'weekend0001' : instanceId(MORNINGS[i - 1]!),
+        recurringEventId: i === 0 ? null : 'weekend0001',
+      })),
+    )
+    MORNINGS.forEach((at, i) => {
+      expect(linkOf(p, instanceId(at))).toMatchObject({
+        state: 'active',
+        eventId: `m${i + 2}`,
+        etag: RDATE_ETAG,
+      })
+    })
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2', 'm3', 'm4', 'm5', 'm6'])
+  })
+
   describe('a fallback weekend master that maps once RDATE is read', () => {
     const instance = (at: Date, eventId: string): LinkRow =>
       link(instanceId(at), {
@@ -3519,6 +3614,7 @@ describe('planSync: RDATE occurrences (#756)', () => {
         state({
           now: RDATE_NOW,
           firstSync: false,
+          fullList: true,
           items: [{ ...WEEKEND, etag: '"w2"' }],
           links: map<LinkRow>([
             ['weekend0001', link('weekend0001', { kind: 'fallback' })],
@@ -3566,6 +3662,45 @@ describe('planSync: RDATE occurrences (#756)', () => {
       // The stored link under another id gives its row to Google's instance id.
       expect(p.linkDeletes).toEqual(['weekend0001_x5'])
       expect(p.generations[0]!.skipStartAtMs.has(movedTo.getTime())).toBe(true)
+    })
+
+    it('in a delta, keeps each unlisted instance as an override with its link (#756)', () => {
+      // A delta lists only what changed, so a row's text (a text-only Google
+      // exception it was imported from) is unknown: no row turns plain.
+      const saturday = nov(7, 14)
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [{ ...WEEKEND, etag: '"w2"' }],
+          links: map<LinkRow>([
+            ['weekend0001', link('weekend0001', { kind: 'fallback', etag: '"w1"' })],
+            [instanceId(saturday), instance(saturday, 'ex')],
+            [instanceId(nov(2, 14)), instance(nov(2, 14), 'i2')],
+          ]),
+          events: map([row('ex', saturday), row('i2', nov(2, 14))]),
+        }),
+      )
+      const seriesId = linkOf(p, 'weekend0001')!.seriesId!
+      expect(p.eventDeletes).toEqual([])
+      expect(p.eventUpdates).toEqual([])
+      expect(p.adoptions).toEqual(['ex', 'i2'].map((eventId) => ({ eventId, seriesId })))
+      expect(p.linkDeletes).toEqual([])
+      for (const [at, eventId] of [
+        [saturday, 'ex'],
+        [nov(2, 14), 'i2'],
+      ] as const) {
+        expect(linkOf(p, instanceId(at))).toMatchObject({
+          kind: 'override',
+          state: 'active',
+          eventId,
+          originalStartAt: at,
+          etag: '"old"',
+        })
+      }
+      expect(startsOf(p)).not.toContain(nov(2, 14).getTime())
+      const skip = p.generations[0]!.skipStartAtMs
+      expect(skip.has(saturday.getTime())).toBe(true)
     })
 
     it("turns the owner's pair, both stored as fallbacks, into two series with no duplicate", () => {

@@ -86,7 +86,6 @@ export interface MappedGoogleSeries {
  *   29 February): Google skips the short month, Cybond would clamp into it.
  * - `bysetpos`, `exrule`, `rule-part` (any other BY part, or one the
  *   frequency cannot take): rule features Cybond has no field for.
- * - `rdate`: a date-only RDATE on a timed master (no time to place it at).
  *   `rdate-period`: an RDATE `VALUE=PERIOD` (a start with its own length).
  * - `all-day`: a series has no all-day form.
  * - `start-off-rule`: the master starts on a day its rule does not produce
@@ -104,7 +103,6 @@ export type RruleUnsupportedReason =
   | 'ordinal'
   | 'month-day'
   | 'bysetpos'
-  | 'rdate'
   | 'rdate-period'
   | 'exrule'
   | 'rule-part'
@@ -479,13 +477,18 @@ function untilFor(
   return endOfDay(zone, lastOccurrenceDay(rule, start, n))
 }
 
+/** A bare date's instant in an EXDATE or an RDATE: that day at the series' start time in `zone`. */
+function atStartTime(zone: string, startMinutes: number): (day: CalendarDay) => Date {
+  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
+  const minute = startMinutes % MINUTES_PER_HOUR
+  return (day) => wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
+}
+
 function exdatesFor(
   lines: readonly DateLine[],
   zone: string,
   startMinutes: number,
 ): Outcome<Date[]> {
-  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
-  const minute = startMinutes % MINUTES_PER_HOUR
   const exdates: Date[] = []
   for (const line of lines) {
     const tzid = line.params.get('TZID')
@@ -493,14 +496,26 @@ function exdatesFor(
     if (lineZone === null) return 'malformed'
     for (const value of line.values) {
       // A bare date names that day's occurrence, at the series' start time.
-      const instant = icalInstant(value, lineZone, (day) =>
-        wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0),
-      )
+      const instant = icalInstant(value, lineZone, atStartTime(zone, startMinutes))
       if (!instant) return 'malformed'
       exdates.push(instant)
     }
   }
   return exdates.sort((a, b) => a.getTime() - b.getTime())
+}
+
+/**
+ * Whether `instant` stands at a rule's time of day, `startMinutes` in
+ * `timeZone`, where generation resolves that day's slot (`wallClockToUtc`, a
+ * spring-forward gap included): the time half of a rule slot. The sweep's
+ * skipped slots read it too (src/server/google-import/skip-slots.ts, #756).
+ */
+export function atRuleTime(instant: Date, timeZone: string, startMinutes: number): boolean {
+  const day = zonedWallClock(timeZone, instant)
+  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
+  const minute = startMinutes % MINUTES_PER_HOUR
+  const slot = wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0)
+  return slot.getTime() === instant.getTime()
 }
 
 /** Whether `instant` is the rule's own occurrence: on a rule day, at the series' start time. */
@@ -512,18 +527,18 @@ function isRuleSlot(
   const { startsAt, until, startMinutes, timeZone } = bounds
   const t = instant.getTime()
   if (t < startsAt.getTime() || (until !== null && t > until.getTime())) return false
-  const day = zonedWallClock(timeZone, instant)
-  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
-  const minute = startMinutes % MINUTES_PER_HOUR
-  const slot = wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0)
-  return slot.getTime() === t && startsOnRule(rule, day)
+  return (
+    atRuleTime(instant, timeZone, startMinutes) &&
+    startsOnRule(rule, zonedWallClock(timeZone, instant))
+  )
 }
 
 /**
  * The RDATE instants of a timed master: a TZID value in its zone, a `Z` one in
- * UTC, a floating one in the master's zone. Never approximated: a date-only
- * value has no time to place it at (`rdate`), and a PERIOD carries its own
- * length (`rdate-period`), so either falls back.
+ * UTC, a floating one in the master's zone, and a date-only one (`VALUE=DATE`
+ * or a bare date) on that day at the series' start time in the master's zone,
+ * as an EXDATE's. A PERIOD carries its own length (`rdate-period`), so it
+ * falls back.
  */
 function rdatesFor(
   lines: readonly DateLine[],
@@ -536,15 +551,13 @@ function rdatesFor(
   for (const line of lines) {
     const kind = line.params.get('VALUE')?.toUpperCase()
     if (kind === 'PERIOD') return 'rdate-period'
-    if (kind === 'DATE') return 'rdate'
     const tzid = line.params.get('TZID')
     const lineZone = tzid === undefined ? zone : canonicalSeriesTimeZone(tzid)
     if (lineZone === null) return 'malformed'
     for (const value of line.values) {
-      const parsed = parseIcalTime(value)
-      if (!parsed) return 'malformed'
-      if (!parsed.time) return 'rdate'
-      instants.add(timedInstant(parsed, parsed.time, lineZone).getTime())
+      const instant = icalInstant(value, lineZone, atStartTime(zone, bounds.startMinutes))
+      if (!instant) return 'malformed'
+      instants.add(instant.getTime())
     }
   }
   for (const exdate of exdates) instants.delete(exdate.getTime())

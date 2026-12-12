@@ -431,6 +431,43 @@ describe('mapGoogleRecurrence: RDATE', () => {
     ).toEqual([])
   })
 
+  it('places a VALUE=DATE RDATE at the series’ start time in its zone, as an EXDATE', () => {
+    // Wednesday 20 January, 09:00 EST.
+    expect(rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE;VALUE=DATE:20270120'])).toEqual([
+      new Date('2027-01-20T14:00:00Z'),
+    ])
+  })
+
+  it('places a bare date value beside a timed one on the same line', () => {
+    // Thursday 21 January, 09:00 EST.
+    expect(rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE:20270120T150000Z,20270121'])).toEqual([
+      new Date('2027-01-20T15:00:00Z'),
+      new Date('2027-01-21T14:00:00Z'),
+    ])
+  })
+
+  it('places a date RDATE past a DST change at the same local time', () => {
+    // Wednesday 17 March 2027 is on EDT: 09:00 is 13:00 UTC.
+    expect(rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE;VALUE=DATE:20270317'])).toEqual([
+      new Date('2027-03-17T13:00:00Z'),
+    ])
+  })
+
+  it('places a date RDATE with a TZID at the start time in the series’ zone', () => {
+    expect(
+      rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE;VALUE=DATE;TZID=Asia/Tokyo:20270120']),
+    ).toEqual([new Date('2027-01-20T14:00:00Z')])
+  })
+
+  it('collapses a date RDATE on a rule day onto that day’s occurrence', () => {
+    expect(rdatesOf(['RRULE:FREQ=WEEKLY;BYDAY=MO', 'RDATE;VALUE=DATE:20270111'])).toEqual([])
+  })
+
+  it('reads a malformed date RDATE as malformed', () => {
+    const mapped = mapGoogleRecurrence(master(['RRULE:FREQ=DAILY', 'RDATE;VALUE=DATE:2027013']), NY)
+    expect(reasonOf(mapped)).toBe('malformed')
+  })
+
   it('an all-day master with an RDATE still falls back as all-day', () => {
     const allDay = master(['RRULE:FREQ=WEEKLY', 'RDATE;VALUE=DATE:20270106'], {
       start: { date: '2027-01-04' },
@@ -474,8 +511,6 @@ describe('mapGoogleRecurrence: unsupported rules fall back with a reason', () =>
     ['HOURLY', ['RRULE:FREQ=HOURLY'], 'sub-daily'],
     ['MINUTELY', ['RRULE:FREQ=MINUTELY;INTERVAL=30'], 'sub-daily'],
     ['SECONDLY', ['RRULE:FREQ=SECONDLY'], 'sub-daily'],
-    ['a date RDATE', ['RRULE:FREQ=DAILY', 'RDATE;VALUE=DATE:20270120'], 'rdate'],
-    ['a bare date RDATE value', ['RRULE:FREQ=DAILY', 'RDATE:20270120T150000Z,20270121'], 'rdate'],
     ['a PERIOD RDATE', ['RRULE:FREQ=DAILY', `RDATE;VALUE=PERIOD:${PERIOD}`], 'rdate-period'],
     ['EXRULE', ['RRULE:FREQ=DAILY', 'EXRULE:FREQ=WEEKLY;BYDAY=SA'], 'exrule'],
     ['no recurrence lines', [], 'no-rrule'],

@@ -1597,6 +1597,20 @@ describe('fallback masters and generation', () => {
     })
   })
 
+  it('logs how many masters fell back for each reason, and nothing that names one', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([FALLBACK_MASTER]))
+    read.listGoogleInstances.mockResolvedValueOnce([FALLBACK_INSTANCE])
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const synced = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === 'Google calendar synced')
+    expect(synced?.[0]).toMatchObject({ fallbackReasons: { interval: 1 } })
+    const line = JSON.stringify(synced)
+    for (const secret of [CAL, 'team', 'Team sync', '"team"']) expect(line).not.toContain(secret)
+  })
+
   it('plans a new series through planSeriesGeneration and stores its mark', async () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed([DAILY_MASTER]))
 
@@ -1918,6 +1932,7 @@ describe('the batch', () => {
       generations: [],
       summary: EMPTY_SUMMARY,
       unknownKinds: 0,
+      fallbackReasons: {},
     }
   }
 

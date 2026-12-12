@@ -1199,6 +1199,7 @@ async function run(
       adopted: listedItems.length - listedChanges.items.length,
       copies: listedItems.length - items.length,
       expansions: expansions.length,
+      fallbackReasons: plan.fallbackReasons,
       links: plan.links.length,
       moved: plan.moves.length,
       remap,

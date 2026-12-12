@@ -19,6 +19,7 @@ import {
   mapGoogleRecurrence,
   type GoogleEventDateTime,
   type MappedGoogleSeries,
+  type RruleUnsupportedReason,
 } from '@/lib/google-rrule'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
@@ -265,6 +266,8 @@ export interface SyncPlan {
   readonly summary: GoogleImportSummary
   /** Links whose stored kind this code does not know: left alone. */
   readonly unknownKinds: number
+  /** How many of the run's masters fell back, by why the mapper could not repeat them. */
+  readonly fallbackReasons: Partial<Record<RruleUnsupportedReason, number>>
 }
 
 /** The first-sync match key: an exact title and start instant. */
@@ -658,6 +661,27 @@ export function withDonors(
   for (const expansion of expansions) {
     for (const instance of normalise(expansion.instances)) take(instance, expansion.masterId)
   }
+  // A moved master's RDATE links move with it (#756): Google never lists an
+  // RDATE occurrence, so each is taken by the master's iCalUID and the RDATE,
+  // planned as the import's own RDATE link, so its row is rewritten, never copied.
+  for (const item of listed) {
+    if (!donated.has(item.id) || !isMaster(item)) continue
+    const mapping = mapGoogleRecurrence(item, timeZone)
+    if (mapping.kind !== 'series') continue
+    for (const at of mapping.series.rdates) {
+      const rdate: Item = {
+        ...item,
+        id: instanceIdOf(item.id, at),
+        recurringEventId: item.id,
+        originalStartTime: { dateTime: at.toISOString() },
+      }
+      take(rdate, item.id)
+      const taken = merged.get(rdate.id)
+      if (donated.has(rdate.id) && taken?.kind === 'override') {
+        merged.set(rdate.id, { ...taken, etag: RDATE_ETAG })
+      }
+    }
+  }
   return { links: merged, donated }
 }
 
@@ -682,6 +706,7 @@ export function planSync(input: SyncState): SyncPlan {
     generations: [],
     summary: { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
     unknownKinds: 0,
+    fallbackReasons: {},
   }
   const counts: Counts = { ...plan.summary }
   let unknownKinds = 0
@@ -1041,11 +1066,13 @@ export function planSync(input: SyncState): SyncPlan {
    * slot Google holds (the rule's, bar an EXDATE, or an RDATE) joins the
    * series (`adoptions`), whatever its status or age, and is never moved: one
    * exactly where the series puts it, untouched since the sync and no listed
-   * child's, becomes a plain occurrence (its link goes; an RDATE one takes an
-   * RDATE link under Google's instance id), any other an override (its link
-   * retagged, keeping its row, original start and etag). A row off the rule
-   * goes as a gone master's instance does, or stays with its link detached when
-   * it must (`changeable`) or the person edited it. Every adopted row's original
+   * child's, in a full list (one a delta leaves out may be a text-only Google
+   * exception: only a full list says its text is the master's), becomes a plain
+   * occurrence (its link goes; an RDATE one takes an RDATE link under Google's
+   * instance id), any other an override (its link retagged, keeping its row,
+   * original start and etag). A row off the rule goes as a gone master's
+   * instance does, or stays with its link detached when it must (`changeable`)
+   * or the person edited it. Every adopted row's original
    * slot and start, and the original slot of a link with no live row, are held
    * (`heldSlots`), so neither generation nor `applyRdates` fills them.
    */
@@ -1088,6 +1115,7 @@ export function planSync(input: SyncState): SyncPlan {
       hold(row.startAt)
       plan.adoptions.push({ eventId: row.id, seriesId: series.id })
       const exact =
+        state.fullList &&
         !listed.has(link.googleEventId) &&
         !row.editedSinceSync &&
         !row.allDay &&
@@ -1180,7 +1208,7 @@ export function planSync(input: SyncState): SyncPlan {
       return
     }
     if (link && mapping.kind === 'unsupported' && link.kind === 'fallback') {
-      applyFallback(item, link)
+      applyFallback(item, link, mapping.reason)
       return
     }
     if (link?.kind === 'fallback' && mapping.kind === 'series') {
@@ -1192,10 +1220,16 @@ export function planSync(input: SyncState): SyncPlan {
       return
     }
     if (mapping.kind === 'series') createSeries(item, mapping.series)
-    else applyFallback(item, undefined)
+    else applyFallback(item, undefined, mapping.reason)
   }
 
-  const applyFallback = (item: Item, link: LinkRow | undefined): void => {
+  const applyFallback = (
+    item: Item,
+    link: LinkRow | undefined,
+    reason: RruleUnsupportedReason,
+  ): void => {
+    const reasons = plan.fallbackReasons
+    reasons[reason] = (reasons[reason] ?? 0) + 1
     const expansion = state.expansions.find((e) => e.masterId === item.id)
     write(
       fresh(item.id, 'fallback', item.etag, {
