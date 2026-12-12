@@ -227,6 +227,30 @@ function scriptKindOf(file: string): ts.ScriptKind {
   if (/\.[cm]?js$/.test(file)) return ts.ScriptKind.JS
   return ts.ScriptKind.TSX
 }
+/**
+ * Results by file, then by source text (fixtures hand a path sources of their own). Every entry's
+ * walk re-visits the modules the others share, so each file is parsed and each rule run once.
+ */
+type SourceCache<T> = Map<string, Map<string, T>>
+/** `compute()`'s result for a file and source: computed on the first call, then reused. */
+function cachedFor<T>(cache: SourceCache<T>, file: string, source: string, compute: () => T): T {
+  let bySource = cache.get(file)
+  if (bySource === undefined) {
+    bySource = new Map()
+    cache.set(file, bySource)
+  }
+  if (bySource.has(source)) return bySource.get(source) as T
+  const result = compute()
+  bySource.set(source, result)
+  return result
+}
+const TREE_CACHE: SourceCache<ts.SourceFile> = new Map()
+/** A source parsed as `file` (its script kind from the extension), once per file and source. */
+function parsed(source: string, file: string): ts.SourceFile {
+  return cachedFor(TREE_CACHE, file, source, () =>
+    ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file)),
+  )
+}
 /** The schema module's repo path (no extension). */
 const SCHEMA_PATH = 'src/db/schema'
 
@@ -264,13 +288,18 @@ function isLoadCall(node: ts.CallExpression): boolean {
   )
 }
 
+const GOAL_TABLE_CACHE: SourceCache<readonly GoalTableUse[]> = new Map()
 /**
  * The goal tables a source (living at `file`) value-imports or value-re-exports from the schema
  * module, matched by resolved path; type-only names are left out, and `export *`, a namespace or
  * default import, and a `require`, `import()` or `import =` of the schema name them all.
  */
-function valueGoalTables(source: string, file: string): GoalTableUse[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+function valueGoalTables(source: string, file: string): readonly GoalTableUse[] {
+  return cachedFor(GOAL_TABLE_CACHE, file, source, () => scanGoalTables(source, file))
+}
+/** `valueGoalTables`, uncached. */
+function scanGoalTables(source: string, file: string): GoalTableUse[] {
+  const tree = parsed(source, file)
   const fromSchema = (specifier: ts.Expression | undefined): boolean =>
     specifier !== undefined && ts.isStringLiteral(specifier) && namesSchema(specifier, file)
   const valueNames = (bindings: ts.NamedImportsOrExports): string[] =>
@@ -398,7 +427,7 @@ function importsName(
  * aside), so the namespace can be neither exported, read nor passed anywhere else.
  */
 function schemaNamespaceEscapes(source: string, file: string): number[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const tree = parsed(source, file)
   const locals = new Set<string>()
   for (const statement of tree.statements) {
     if (!ts.isImportDeclaration(statement) || !namesSchema(statement.moduleSpecifier, file))
@@ -510,12 +539,17 @@ function isSchemaFile(file: string): boolean {
   return file.replace(/\.(?:[cm]?[jt]sx?)$/, '').replace(/\/index$/, '') === SCHEMA_PATH
 }
 
+const RAW_TABLE_CACHE: SourceCache<readonly string[]> = new Map()
 /**
  * The goal tables a source names in raw SQL, each with its line: every string and template text
  * (module specifiers and comments aside) is read against `RAW_GOAL_TABLE_SQL`.
  */
-function rawGoalTableNames(source: string, file: string): string[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+function rawGoalTableNames(source: string, file: string): readonly string[] {
+  return cachedFor(RAW_TABLE_CACHE, file, source, () => scanRawGoalTableNames(source, file))
+}
+/** `rawGoalTableNames`, uncached. */
+function scanRawGoalTableNames(source: string, file: string): string[] {
+  const tree = parsed(source, file)
   const found: string[] = []
   const isSpecifier = (node: ts.Node): boolean =>
     ts.isImportDeclaration(node.parent) ||
@@ -758,10 +792,12 @@ function foreignDialectLoad(source: string, file: string): string | undefined {
   )
 }
 
+const CONSTRUCTOR_CACHE: SourceCache<readonly number[]> = new Map()
 /** The 1-based lines where a source takes a table constructor from drizzle-orm (see `drizzleNameLines`). */
-function tableConstructorLines(source: string, file: string): number[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
-  return drizzleNameLines(tree, TABLE_CONSTRUCTORS)
+function tableConstructorLines(source: string, file: string): readonly number[] {
+  return cachedFor(CONSTRUCTOR_CACHE, file, source, () =>
+    drizzleNameLines(parsed(source, file), TABLE_CONSTRUCTORS),
+  )
 }
 
 /** Whether an identifier only names a member or declaration, so it is not a use of a binding. */
@@ -779,7 +815,7 @@ function valueSpecifiers(source: string, file: string): LoadScan {
   const cacheKey = `${scriptKindOf(file)}:${source}`
   const cached = SPECIFIER_CACHE.get(cacheKey)
   if (cached !== undefined) return cached
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const tree = parsed(source, file)
   const found: string[] = []
   const unfollowable: string[] = []
   const fail = (node: ts.Node, reason: string): void => {
@@ -873,7 +909,7 @@ function schemaLocals(tree: ts.SourceFile, file: string, table: string): Readonl
 
 /** The local names `source` binds to the schema's `table`, and its top-level function `functionName`. */
 function guardFile(source: string, file: string, table: string, functionName: string): GuardFile {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const tree = parsed(source, file)
   return {
     tree,
     locals: schemaLocals(tree, file, table),
@@ -911,7 +947,7 @@ function guardCallLine(
   functionName: string,
   callerName: string,
 ): number | undefined {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const tree = parsed(source, file)
   const guard = topLevelFunction(tree, functionName)
   const caller = topLevelFunction(tree, callerName)
   const body = caller?.body
@@ -1048,7 +1084,7 @@ function functionEscapeLine(
   file: string,
   functionName: string,
 ): number | undefined {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const tree = parsed(source, file)
   return escapeLine(tree, topLevelFunction(tree, functionName), functionName)
 }
 
@@ -1365,7 +1401,7 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
   const cacheKey = `${scriptKindOf(file)}:${file}:${source}`
   const cached = RELATIONAL_CACHE.get(cacheKey)
   if (cached !== undefined) return cached
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const tree = parsed(source, file)
   const fromDb = (specifier: ts.Expression | undefined): boolean =>
     specifier !== undefined &&
     ts.isStringLiteralLike(specifier) &&
@@ -1705,7 +1741,7 @@ const RELATIONS_NAMES: ReadonlySet<string> = new Set(['relations', 'defineRelati
  * a `relations` property handed to `drizzle()`.
  */
 function relationsLines(source: string, file: string): number[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const tree = parsed(source, file)
   const lines = new Set<number>(drizzleNameLines(tree, RELATIONS_NAMES))
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
