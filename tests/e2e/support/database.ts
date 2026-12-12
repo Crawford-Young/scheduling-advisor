@@ -2204,3 +2204,30 @@ export async function seedReminderUser(): Promise<{
   if (!event) throw new Error('seedReminderUser: the events were not inserted')
   return { id, eventId: event.id }
 }
+
+/** The one event `seedOvernightUser` makes, the UTC day it starts on and its start. */
+export const OVERNIGHT_EVENT_TITLE = 'Night shift'
+export const OVERNIGHT_EVENT_DAY = '2026-03-11'
+export const OVERNIGHT_EVENT_START = `${OVERNIGHT_EVENT_DAY}T23:20:00Z`
+const OVERNIGHT_EVENT_MINUTES = 70
+
+/**
+ * A fresh user with one event that crosses midnight (UTC): 23:20 on
+ * `OVERNIGHT_EVENT_DAY` to 00:30 the next day, so the calendar draws it as two
+ * chips, the second its after-midnight part (#671). Fixed dates, so the chips
+ * are the same at any hour. Delete it with `deleteUser`.
+ */
+export async function seedOvernightUser(): Promise<{ readonly id: string }> {
+  const { id } = await seedNewUser()
+  await db.update(schema.users).set({ firstRunDoneAt: new Date() }).where(eq(schema.users.id, id))
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date() })
+  await db.insert(schema.events).values({
+    userId: id,
+    title: OVERNIGHT_EVENT_TITLE,
+    startAt: new Date(OVERNIGHT_EVENT_START),
+    endAt: new Date(
+      new Date(OVERNIGHT_EVENT_START).getTime() + OVERNIGHT_EVENT_MINUTES * MINUTE_MS,
+    ),
+  })
+  return { id }
+}
