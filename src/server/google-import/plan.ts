@@ -206,12 +206,6 @@ export interface SyncPlan {
   readonly links: LinkWrite[]
   /** Null iCalUIDs of stored links filled from this run's items: the upsert skips a non-active one. */
   readonly uidFills: UidFill[]
-  /**
-   * Google deleted an item this calendar owned, and this run suppresses or
-   * releases its link (#377): another selected calendar may have skipped a copy
-   * of it, so sync.ts clears their tokens and leases and each lists in full next.
-   */
-  readonly relistOthers: boolean
   readonly generations: SeriesGeneration[]
   readonly summary: GoogleImportSummary
   /** Links whose stored kind this code does not know: left alone. */
@@ -531,14 +525,12 @@ export function planSync(state: SyncState): SyncPlan {
     eventUpdates: [],
     links: [],
     uidFills: [],
-    relistOthers: false,
     generations: [],
     summary: { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
     unknownKinds: 0,
   }
   const counts: Counts = { ...plan.summary }
   let unknownKinds = 0
-  let relistOthers = false
   const written = new Map<string, LinkWrite>()
   /** Each listed item's iCalUID (the run's items and expanded instances), by Google id. */
   const uids = new Map<string, string>()
@@ -927,9 +919,9 @@ export function planSync(state: SyncState): SyncPlan {
    * never matters; a fixed series stays whole, so its children's rows stay too.
    * An ended series' link is detached (its past rows stay) and released (#377):
    * it holds none of the meeting's upcoming rows, so it no longer owns the item,
-   * and a copy in another calendar (a move in Google) comes in there. A freed
-   * one-off or master (suppressed or released) asks for `relistOthers`, since
-   * a calendar that skipped its copy never lists that copy again by itself.
+   * and a copy in another calendar (a move in Google) comes in there: that
+   * calendar's next run adopts it (sync.ts), since its delta never lists the
+   * unchanged copy it skipped again.
    */
   const applyDelete = (link: LinkRow, etag: string): void => {
     const removed = retire(link)
@@ -939,8 +931,6 @@ export function planSync(state: SyncState): SyncPlan {
       write(linkWrite(link, { state: 'detached' }, etag))
       return
     }
-    // A fallback instance never owned its meeting alone: its master still does.
-    if (link.kind !== 'instance') relistOthers = true
     if (link.kind === 'series') {
       write(linkWrite(link, { state: 'detached', releasedAt: now }, etag))
       return
@@ -1143,6 +1133,5 @@ export function planSync(state: SyncState): SyncPlan {
     })),
     summary: { ...counts },
     unknownKinds,
-    relistOthers,
   }
 }

@@ -10,6 +10,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 const read = vi.hoisted(() => ({
   listGoogleCalendars: vi.fn(),
   listGoogleEvents: vi.fn(),
+  listGoogleEventsByUid: vi.fn(),
   listGoogleInstances: vi.fn(),
 }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
@@ -24,7 +25,11 @@ import {
   setImportCalendarSelected,
 } from '@/server/google-import/manage'
 import { syncIfStale } from '@/server/google-import/runs'
-import { SYNC_LEASE_MS, syncGoogleCalendar } from '@/server/google-import/sync'
+import {
+  MAX_ADOPTIONS_PER_RUN,
+  SYNC_LEASE_MS,
+  syncGoogleCalendar,
+} from '@/server/google-import/sync'
 import { justBefore, restoreFetch } from './support/race'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
@@ -45,6 +50,7 @@ const DENTIST_START = new Date('2027-01-07T20:30:00Z')
 const OVERRIDE_ID = 'gym0001_20270113T120000Z'
 const TEAM_INSTANCE_ID = 'teamsync0001_20270112T150000Z'
 const LEASE_HELD_MS = 60_000
+const HOUR_MS = 60 * 60_000
 const REFUSED = 'link write refused by the test trigger'
 /** One millisecond: the least step SERIES_STAMP moves a stamp past the one the row held (#473). */
 const STAMP_STEP_MS = 1
@@ -166,6 +172,8 @@ beforeEach(async () => {
   vi.clearAllMocks()
   // A planted calendar has no colour, so each run reads calendarList once (#674).
   read.listGoogleCalendars.mockResolvedValue([])
+  // No copy of a released meeting in the calendar a run looks it up in (#377 adoption).
+  read.listGoogleEventsByUid.mockResolvedValue([])
   read.listGoogleInstances.mockImplementation(async (_userId: string, args: { eventId: string }) =>
     args.eventId === 'teamsync0001' ? TEAM_INSTANCES : [],
   )
@@ -1456,29 +1464,45 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
     await syncGoogleCalendar(OWNER, CAL, NOW)
     read.listGoogleEvents.mockResolvedValueOnce(listed([conference], TOKEN_1))
     await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
-    await db.update(googleEventLinks).set({ icalUid: null })
-    // Google moves the dentist to the second calendar.
+    // The second calendar's links as they stood before #377: its next run is a backfill list.
+    await db
+      .update(googleEventLinks)
+      .set({ icalUid: null })
+      .where(eq(googleEventLinks.calendarId, OTHER_CAL))
+    // Google moves the dentist to the second calendar: a cancel in the first one's
+    // delta. The second's backfill list holds it once; its delta after that never does.
+    const moved = { id: 'dentist0001', etag: '"moved"', status: 'cancelled' } as GoogleEvent
     read.listGoogleEvents.mockImplementation(
       async (_userId: string, args: { calendarId: string; syncToken: string | null }) =>
         args.calendarId === CAL
-          ? listed(args.syncToken === null ? [GYM] : [], TOKEN_2)
-          : listed([DENTIST, conference], TOKEN_2),
+          ? listed([moved], TOKEN_2)
+          : listed(args.syncToken === null ? [DENTIST, conference] : [], TOKEN_2),
+    )
+    read.listGoogleEventsByUid.mockImplementation(
+      async (_userId: string, args: { calendarId: string; iCalUID: string }) =>
+        args.calendarId === OTHER_CAL && args.iCalUID === DENTIST.iCalUID ? [DENTIST] : [],
     )
     // The second calendar's backfill list runs first: the first's link still owns it.
     await syncGoogleCalendar(OWNER, OTHER_CAL, LATER)
     expect(await linkOf('dentist0001', OTHER_CAL)).toBeUndefined()
     expect(await calendarState(OTHER_CAL)).toMatchObject({ syncToken: TOKEN_1 })
 
-    // The first calendar's list misses it: suppressed and released, and the second relisted.
+    // The first calendar's delta cancels it: suppressed and released. The second
+    // calendar's token is never touched.
     await syncGoogleCalendar(OWNER, CAL, LATER)
     expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', releasedAt: LATER })
-    expect(await calendarState(OTHER_CAL)).toMatchObject({ syncToken: null })
+    expect(await calendarState(OTHER_CAL)).toMatchObject({ syncToken: TOKEN_1 })
 
+    // Released at the instant of its last run, so the next one still adopts it.
     await syncGoogleCalendar(OWNER, OTHER_CAL, LATER)
     expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
       calendarId: OTHER_CAL,
-      syncToken: null,
+      syncToken: TOKEN_1,
       now: LATER,
+    })
+    expect(read.listGoogleEventsByUid).toHaveBeenCalledWith(OWNER, {
+      calendarId: OTHER_CAL,
+      iCalUID: DENTIST.iCalUID,
     })
     expect(await linkOf('dentist0001', OTHER_CAL)).toMatchObject({
       state: 'active',
@@ -1486,6 +1510,7 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
     })
     expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(1)
     read.listGoogleEvents.mockReset()
+    read.listGoogleEventsByUid.mockReset()
   })
 
   it('backfills the iCalUID of links written before #377 with one full list, then reads from the token', async () => {
@@ -1598,67 +1623,50 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
       })
     }
 
-    describe('a Google delete relists the person’s other calendars, so a copy they skipped comes in (review 4 Major)', () => {
-      /** Another selected calendar, leased by a run in flight: the relist frees it too. */
-      const leaseOther = () =>
-        db
-          .update(googleImportCalendars)
-          .set({ syncLockedUntil: new Date(Date.now() + LEASE_HELD_MS) })
-          .where(
-            and(
-              eq(googleImportCalendars.userId, OWNER),
-              eq(googleImportCalendars.calendarId, OTHER_CAL),
-            ),
-          )
-      /** A calendar the person deselected keeps its token: it gets no run. */
-      const DESELECTED = 'old@example.com'
-      const addDeselected = async (): Promise<void> => {
-        await addCalendar(DESELECTED)
-        await db
-          .update(googleImportCalendars)
-          .set({ selected: false, syncToken: TOKEN_1 })
-          .where(
-            and(
-              eq(googleImportCalendars.userId, OWNER),
-              eq(googleImportCalendars.calendarId, DESELECTED),
-            ),
-          )
-      }
-      /** The other calendar's next run: a full list, which imports its copy. */
-      const relisted = async (copy: GoogleEvent): Promise<void> => {
+    describe('a Google delete in one calendar lets the other calendars adopt a copy they skipped (review 4 and 6 Major)', () => {
+      /** The other calendar's next run: from its own token, plus a lookup of the released meeting. */
+      const adopted = async (copy: GoogleEvent): Promise<void> => {
+        // Never touched by the first calendar's run: no relist, no full list.
         expect(await calendarState(OTHER_CAL)).toMatchObject({
-          syncToken: null,
+          syncToken: TOKEN_1,
           syncLockedUntil: null,
         })
-        expect(await calendarState(DESELECTED)).toMatchObject({ syncToken: TOKEN_1 })
-        read.listGoogleEvents.mockResolvedValueOnce(listed([copy], 'token-3'))
+        // Its delta never lists the unchanged copy again; the lookup finds it.
+        read.listGoogleEvents.mockResolvedValueOnce(listed([], 'token-3'))
+        read.listGoogleEventsByUid.mockResolvedValueOnce([copy])
         expect(await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)).toMatchObject({
           kind: 'synced',
         })
         expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
           calendarId: OTHER_CAL,
-          syncToken: null,
+          syncToken: TOKEN_1,
           now: LATEST,
+        })
+        expect(read.listGoogleEventsByUid).toHaveBeenCalledExactlyOnceWith(OWNER, {
+          calendarId: OTHER_CAL,
+          iCalUID: copy.iCalUID,
+        })
+        expect(await calendarState(OTHER_CAL)).toMatchObject({
+          syncToken: 'token-3',
+          lastSyncedAt: LATEST,
         })
       }
 
       it('a series under another Google id, in a calendar whose token is already past it', async () => {
         await addCalendar(OTHER_CAL)
-        await addDeselected()
         await firstSync()
         read.listGoogleEvents.mockResolvedValueOnce(listed([shared(GYM, 'gym-b')], TOKEN_1))
         await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
         expect(await linkOf('gym-b', OTHER_CAL)).toBeUndefined()
         expect(await calendarState(OTHER_CAL)).toMatchObject({ syncToken: TOKEN_1 })
 
-        await leaseOther()
         read.listGoogleEvents.mockResolvedValueOnce(listed([cancelledGym], TOKEN_2))
         await syncGoogleCalendar(OWNER, CAL, LATER)
         expect(await linkOf('gym0001')).toMatchObject({ state: 'detached', releasedAt: LATER })
         // The run's own calendar keeps the token it was answered.
         expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2 })
 
-        await relisted(shared(GYM, 'gym-b'))
+        await adopted(shared(GYM, 'gym-b'))
         const other = await linkOf('gym-b', OTHER_CAL)
         expect(other).toMatchObject({ kind: 'series', state: 'active', icalUid: GYM.iCalUID })
         await expectUpcomingGymOf(other!.seriesId!)
@@ -1666,26 +1674,29 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
 
       it('a one-off under the same iCalUID', async () => {
         await addCalendar(OTHER_CAL)
-        await addDeselected()
         read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST], TOKEN_1))
         await syncGoogleCalendar(OWNER, CAL, NOW)
         read.listGoogleEvents.mockResolvedValueOnce(listed([shared(DENTIST, 'dentist-b')], TOKEN_1))
         await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
         expect(await linkOf('dentist-b', OTHER_CAL)).toBeUndefined()
 
-        await leaseOther()
         const gone = { id: 'dentist0001', etag: '"gone"', status: 'cancelled' } as GoogleEvent
         read.listGoogleEvents.mockResolvedValueOnce(listed([gone], TOKEN_2))
         await syncGoogleCalendar(OWNER, CAL, LATER)
         expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
 
-        await relisted(shared(DENTIST, 'dentist-b'))
+        await adopted(shared(DENTIST, 'dentist-b'))
         expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
           kind: 'event',
           state: 'active',
           icalUid: DENTIST.iCalUID,
         })
         expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(1)
+
+        // Owned by this calendar now: a later run looks nothing up.
+        read.listGoogleEvents.mockResolvedValueOnce(listed([], 'token-4'))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, new Date(LATEST.getTime() + HOUR_MS))
+        expect(read.listGoogleEventsByUid).toHaveBeenCalledTimes(1)
       })
 
       it('never brings back a meeting the person deleted in Cybond (review 5)', async () => {
@@ -1698,24 +1709,168 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
         await db.delete(events).where(eq(events.id, (await linkOf('dentist0001'))!.eventId!))
 
         // Google still lists the dentist here (its link is marked suppressed) and
-        // deletes the gym, which relists the other calendar.
+        // deletes the gym, which releases the gym alone.
         read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST, cancelledGym], TOKEN_2))
         await syncGoogleCalendar(OWNER, CAL, LATER)
         expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', releasedAt: null })
         expect(await linkOf('gym0001')).toMatchObject({ releasedAt: LATER })
-        expect(await calendarState(OTHER_CAL)).toMatchObject({ syncToken: null })
 
+        // Even a copy of the dentist a lookup or the delta answers stays out.
         read.listGoogleEvents.mockResolvedValueOnce(
           listed([shared(DENTIST, 'dentist-b')], 'token-3'),
         )
+        read.listGoogleEventsByUid.mockResolvedValue([shared(DENTIST, 'dentist-b')])
         await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)
-        expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
-          calendarId: OTHER_CAL,
-          syncToken: null,
-          now: LATEST,
-        })
+        expect(read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)).toEqual([
+          GYM.iCalUID,
+        ])
         expect(await linkOf('dentist-b', OTHER_CAL)).toBeUndefined()
         expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(0)
+      })
+
+      it('applies a cancel pending in its own delta while another calendar deletes something else (review 6 Major)', async () => {
+        await addCalendar(OTHER_CAL)
+        const conference = FIRST.find((item) => item.id === 'conference0001')!
+        read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST], TOKEN_1))
+        await syncGoogleCalendar(OWNER, CAL, NOW)
+        read.listGoogleEvents.mockResolvedValueOnce(listed([conference], TOKEN_1))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+        const link = (await linkOf('conference0001', OTHER_CAL))!
+        // The person edits the imported conference (#733: a full list would keep it).
+        await db
+          .update(events)
+          .set({ title: 'Conference (mine)', updatedAt: LATER })
+          .where(eq(events.id, link.eventId!))
+
+        // An unrelated Google delete in the first calendar, in the same round.
+        const gone = { id: 'dentist0001', etag: '"gone"', status: 'cancelled' } as GoogleEvent
+        read.listGoogleEvents.mockResolvedValueOnce(listed([gone], TOKEN_2))
+        await syncGoogleCalendar(OWNER, CAL, LATER)
+        expect(await linkOf('dentist0001')).toMatchObject({ releasedAt: LATER })
+        expect(await calendarState(OTHER_CAL)).toMatchObject({
+          syncToken: TOKEN_1,
+          syncLockedUntil: null,
+        })
+
+        // Google cancels the conference in the second calendar: its delta holds the stub.
+        const cancelled = { id: 'conference0001', etag: '"x"', status: 'cancelled' } as GoogleEvent
+        read.listGoogleEvents.mockResolvedValueOnce(listed([cancelled], 'token-3'))
+        expect(await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)).toMatchObject({
+          kind: 'synced',
+        })
+        expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
+          calendarId: OTHER_CAL,
+          syncToken: TOKEN_1,
+          now: LATEST,
+        })
+        expect(await eventById(link.eventId)).toBeUndefined()
+        expect(await linkOf('conference0001', OTHER_CAL)).toMatchObject({
+          state: 'suppressed',
+          eventId: null,
+          releasedAt: LATEST,
+        })
+        expect(await calendarState(OTHER_CAL)).toMatchObject({ syncToken: 'token-3' })
+      })
+
+      it('looks a released meeting up once: a release older than its last run is not read again', async () => {
+        await addCalendar(OTHER_CAL)
+        read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST], TOKEN_1))
+        await syncGoogleCalendar(OWNER, CAL, NOW)
+        read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+        const gone = { id: 'dentist0001', etag: '"gone"', status: 'cancelled' } as GoogleEvent
+        read.listGoogleEvents.mockResolvedValueOnce(listed([gone], TOKEN_2))
+        await syncGoogleCalendar(OWNER, CAL, LATER)
+
+        // The second calendar holds no copy: one lookup finds nothing.
+        read.listGoogleEvents.mockResolvedValue(listed([], 'token-3'))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)
+        expect(read.listGoogleEventsByUid).toHaveBeenCalledExactlyOnceWith(OWNER, {
+          calendarId: OTHER_CAL,
+          iCalUID: DENTIST.iCalUID,
+        })
+        await syncGoogleCalendar(OWNER, OTHER_CAL, new Date(LATEST.getTime() + HOUR_MS))
+        expect(read.listGoogleEventsByUid).toHaveBeenCalledTimes(1)
+        read.listGoogleEvents.mockReset()
+      })
+
+      it('caps the lookups per run; the rest wait for the next run', async () => {
+        await addCalendar(OTHER_CAL)
+        read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+        const uids = Array.from(
+          { length: MAX_ADOPTIONS_PER_RUN + 1 },
+          (_, i) => `released-${String(i).padStart(2, '0')}@example.test`,
+        )
+        const releasedAt = (i: number) => new Date(LATER.getTime() + i)
+        await db.insert(googleEventLinks).values(
+          uids.map((icalUid, i) => ({
+            userId: OWNER,
+            calendarId: CAL,
+            googleEventId: `released-${i}`,
+            kind: 'event' as const,
+            state: 'suppressed' as const,
+            etag: '"gone"',
+            icalUid,
+            releasedAt: releasedAt(i),
+          })),
+        )
+
+        read.listGoogleEvents.mockResolvedValue(listed([], 'token-3'))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)
+        expect(read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)).toEqual(
+          uids.slice(0, MAX_ADOPTIONS_PER_RUN),
+        )
+        // Its token advances; its stored last run is the first release it left out.
+        expect(await calendarState(OTHER_CAL)).toMatchObject({
+          syncToken: 'token-3',
+          lastSyncedAt: releasedAt(MAX_ADOPTIONS_PER_RUN),
+        })
+
+        read.listGoogleEventsByUid.mockClear()
+        await syncGoogleCalendar(OWNER, OTHER_CAL, new Date(LATEST.getTime() + HOUR_MS))
+        expect(read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)).toEqual([
+          uids[MAX_ADOPTIONS_PER_RUN],
+        ])
+        read.listGoogleEvents.mockReset()
+      })
+
+      it("never reads another person's released links", async () => {
+        const STRANGER = '6a000000-0000-4000-8000-0000000000aa'
+        await db.insert(users).values({
+          id: STRANGER,
+          email: 'pg-import-stranger@example.test',
+          name: 'Robin Quill',
+          username: 'pg_import_stranger',
+        })
+        try {
+          await db.insert(googleImportCalendars).values({
+            userId: STRANGER,
+            calendarId: OTHER_CAL,
+            summary: OTHER_CAL,
+            timeZone: 'America/New_York',
+            accessRole: 'owner',
+            selected: true,
+          })
+          await db.insert(googleEventLinks).values({
+            userId: STRANGER,
+            calendarId: OTHER_CAL,
+            googleEventId: 'theirs',
+            kind: 'event',
+            state: 'suppressed',
+            etag: '"gone"',
+            icalUid: DENTIST.iCalUID,
+            releasedAt: LATER,
+          })
+          read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+          await syncGoogleCalendar(OWNER, CAL, NOW)
+
+          read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_2))
+          await syncGoogleCalendar(OWNER, CAL, LATEST)
+          expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+        } finally {
+          await db.delete(users).where(eq(users.id, STRANGER))
+        }
       })
     })
   })
@@ -1771,4 +1926,26 @@ describe('#733: a full list never deletes a row the person moved', () => {
       expect(await linkOf('dentist0001')).toMatchObject({ state: 'active', eventId: link.eventId })
     })
   }
+
+  it('never deletes a row the person moves while the run is in flight (review 6 m4)', async () => {
+    await firstSync()
+    const link = (await linkOf('dentist0001'))!
+    const movedTo = new Date(DENTIST_START.getTime() + MS_PER_DAY)
+    // A 410 resync whose full list no longer holds the dentist: the plan retires it.
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockResolvedValueOnce(listed(withoutDentist, TOKEN_2))
+    // After the state read, just before the batch: the person moves the row.
+    const moved = justBefore('with "guard"', () =>
+      db
+        .update(events)
+        .set({ startAt: movedTo, updatedAt: new Date(LATER.getTime() + 60_000) })
+        .where(eq(events.id, link.eventId!)),
+    )
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    expect(moved()).toBe(true)
+    expect(await eventById(link.eventId)).toMatchObject({ startAt: movedTo })
+  })
 })

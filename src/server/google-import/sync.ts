@@ -5,8 +5,24 @@
 // reads the state, and sends every write as ONE `db.batch` (neon-http runs it
 // as one transaction, all or nothing). State machine: docs/agents/google-import.md.
 import { randomUUID } from 'node:crypto'
-import { and, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
+import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import {
@@ -44,6 +60,7 @@ import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   listGoogleCalendars,
   listGoogleEvents,
+  listGoogleEventsByUid,
   listGoogleInstances,
   type GoogleCalendarListEntry,
   type GoogleEvent,
@@ -58,11 +75,16 @@ const MS_PER_DAY = 86_400_000
 /** Rows per multi-row INSERT, well under Postgres' bound-parameter limit. */
 const INSERT_CHUNK = 500
 /**
+ * The most released meetings one run looks up in its calendar (#377 adoption):
+ * one Google list each. The rest wait for the next run (`readAdoptable`).
+ */
+export const MAX_ADOPTIONS_PER_RUN = 25
+/**
  * The link states elsewhere that own a Google item (one import per item per
  * person), in every run, unless the link is released (#377). `active` and
  * `detached` hold their row; an unreleased `suppressed` link is a row the person
  * deleted in Cybond (or a first-sync match), and that delete must stick, so a
- * copy in another calendar never brings it back, through a relist, a 410
+ * copy in another calendar never brings it back, through an adoption, a 410
  * resync or a backfill list alike. A link Google's delete freed is released
  * (`applyDelete`, `retireChildren`) and owns nothing, so a move comes in.
  * docs/agents/google-import.md.
@@ -307,15 +329,91 @@ async function readUidOwners(
   return owned
 }
 
+/** The meetings a run adopts, and the release the next run reads from when some must wait. */
+interface Adoptable {
+  readonly uids: readonly string[]
+  /** The first deferred meeting's release: null when none was deferred. */
+  readonly deferredFrom: Date | null
+}
+
 /**
- * One import per Google item per person: an item another calendar links
- * `active` or `detached` is skipped here (never imported twice), as is an
- * instance whose master is. So is the same meeting under another Google id
- * (#377): an item whose uid key another calendar holds, its iCalUID for a
- * one-off or master, its iCalUID and original start for an instance, so other
- * instances of the meeting still come in. An item this calendar links itself
- * keeps syncing, so a copy imported before this rule is never orphaned. The
- * first calendar to import an item owns it until its link there is suppressed.
+ * The meetings another of the person's calendars released (Google's delete
+ * there, as in a move) at or after `since`, this calendar's last run (#377
+ * adoption): one-offs and masters only, since an instance's meeting is its
+ * master's, and only those no unreleased owning link of the person holds
+ * anywhere, so a Cybond delete still sticks and a meeting another calendar
+ * already took is never looked up. `>=`, not `>`: a release stamped at the
+ * same instant as this calendar's last run may have landed after it, and one
+ * more lookup is cheaper than a lost meeting. At most `MAX_ADOPTIONS_PER_RUN`,
+ * oldest release first; past it, `deferredFrom` is the first one left out,
+ * which the run stores as its last sync so the next run reads from there.
+ */
+async function readAdoptable(userId: string, calendarId: string, since: Date): Promise<Adoptable> {
+  const owner = alias(googleEventLinks, 'owner')
+  const firstRelease = sql<Date>`min(${googleEventLinks.releasedAt})`.mapWith(
+    googleEventLinks.releasedAt,
+  )
+  const rows = await db
+    .select({ icalUid: googleEventLinks.icalUid, releasedAt: firstRelease })
+    .from(googleEventLinks)
+    .where(
+      and(
+        eq(googleEventLinks.userId, userId),
+        ne(googleEventLinks.calendarId, calendarId),
+        gte(googleEventLinks.releasedAt, since),
+        isNotNull(googleEventLinks.icalUid),
+        isNull(googleEventLinks.recurringEventId),
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(owner)
+            .where(
+              and(
+                eq(owner.userId, googleEventLinks.userId),
+                eq(owner.icalUid, googleEventLinks.icalUid),
+                isNull(owner.recurringEventId),
+                inArray(owner.state, OWNING_STATES),
+                isNull(owner.releasedAt),
+              ),
+            ),
+        ),
+      ),
+    )
+    .groupBy(googleEventLinks.icalUid)
+    .orderBy(firstRelease, googleEventLinks.icalUid)
+    .limit(MAX_ADOPTIONS_PER_RUN + 1)
+  return {
+    // `ical_uid is not null` above.
+    uids: rows.slice(0, MAX_ADOPTIONS_PER_RUN).map((row) => row.icalUid!),
+    deferredFrom: rows[MAX_ADOPTIONS_PER_RUN]?.releasedAt ?? null,
+  }
+}
+
+/** The listed items, then each looked-up item whose Google id none before it has. */
+function withAdopted(
+  listed: readonly GoogleEvent[],
+  adopted: readonly GoogleEvent[],
+): GoogleEvent[] {
+  const seen = new Set(listed.map((item) => item.id))
+  const out = [...listed]
+  for (const item of adopted) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    out.push(item)
+  }
+  return out
+}
+
+/**
+ * One import per Google item per person: an item another calendar owns
+ * (`OWNING_STATES`, unreleased: `readCopies`) is skipped here (never imported
+ * twice), as is an instance whose master is. So is the same meeting under
+ * another Google id (#377): an item whose uid key another calendar owns, its
+ * iCalUID for a one-off or master, its iCalUID and original start for an
+ * instance, so other instances of the meeting still come in. An item this
+ * calendar links itself keeps syncing, so a copy imported before this rule is
+ * never orphaned. The first calendar to import an item owns it until Google's
+ * delete there releases its link; a Cybond delete (unreleased) owns it for good.
  */
 function withoutCopies(
   items: readonly GoogleEvent[],
@@ -518,6 +616,8 @@ function batchOf(
   nextSyncToken: string,
   plan: SyncPlan,
   backgroundColor: string | null,
+  /** The stored last sync: the run's `now`, or the first adoption it deferred. */
+  syncedAt: Date,
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const own = ownCalendar(userId, calendarId)
   const guard = db.$with('guard').as(
@@ -526,7 +626,7 @@ function batchOf(
       .set({
         syncToken: nextSyncToken,
         firstSyncedAt: sql`coalesce(${googleImportCalendars.firstSyncedAt}, ${now})`,
-        lastSyncedAt: now,
+        lastSyncedAt: syncedAt,
         lastSummary: plan.summary,
         lastError: null,
         lastErrorAt: null,
@@ -580,17 +680,18 @@ function batchOf(
   }
   if (plan.eventDeletes.length > 0) {
     writes.push(
-      db
-        .delete(events)
-        .where(
-          and(
-            eq(events.userId, userId),
-            inArray(events.id, plan.eventDeletes),
-            eq(events.fixed, false),
-            eq(events.status, 'pending'),
-            gt(events.startAt, now),
-          ),
+      db.delete(events).where(
+        and(
+          eq(events.userId, userId),
+          inArray(events.id, plan.eventDeletes),
+          eq(events.fixed, false),
+          eq(events.status, 'pending'),
+          gt(events.startAt, now),
+          // Not edited after the run began (a move mid-run): judged by the run's
+          // own `now`, the clock every sync stamp uses, not the database's.
+          lte(events.updatedAt, now),
         ),
+      ),
     )
   }
   for (const rows of chunks(plan.eventInserts)) writes.push(db.insert(events).values(rows))
@@ -676,24 +777,6 @@ function batchOf(
         ),
     )
   }
-  // Google deleted an item this calendar owned (#377): another selected calendar
-  // may have skipped a copy of it, and its token is past that copy, so it lists
-  // in full next run. Clearing the lease too rolls back a run of it in flight,
-  // which would otherwise store its token over the cleared one.
-  if (plan.relistOthers) {
-    writes.push(
-      db
-        .update(googleImportCalendars)
-        .set({ syncToken: null, syncLockedUntil: null, updatedAt: now })
-        .where(
-          and(
-            eq(googleImportCalendars.userId, userId),
-            ne(googleImportCalendars.calendarId, calendarId),
-            eq(googleImportCalendars.selected, true),
-          ),
-        ),
-    )
-  }
   return [
     db
       .with(guard)
@@ -714,6 +797,7 @@ async function run(
     readonly firstSyncedAt: Date | null
     readonly timeZone: string | null
     readonly backgroundColor: string | null
+    readonly lastSyncedAt: Date | null
   },
   readCalendarList: CalendarListReader,
 ): Promise<GoogleImportSummary> {
@@ -734,10 +818,27 @@ async function run(
     now,
   )
   const { nextSyncToken, fullList } = listedChanges
+  // Adoption (#377): a copy this calendar skipped while another calendar owned
+  // its meeting is never in its delta again, so each meeting released since its
+  // last run is looked up here by iCalUID. A full list holds every copy already,
+  // and a calendar that never finished a run lists in full.
+  const since = fullList ? null : claimed.lastSyncedAt
+  const adoptable =
+    since === null
+      ? { uids: [], deferredFrom: null }
+      : await at('read', () => readAdoptable(userId, calendarId, since))
+  const lookedUp = await at('list', async () => {
+    const out: GoogleEvent[] = []
+    for (const iCalUID of adoptable.uids) {
+      out.push(...(await listGoogleEventsByUid(userId, { calendarId, iCalUID })))
+    }
+    return out
+  })
+  const listedItems = withAdopted(listedChanges.items, lookedUp)
   const { items, ...state } = await at('read', async () => {
-    const copies = await readCopies(userId, calendarId, listedChanges.items)
-    const owned = await readUidOwners(userId, calendarId, listedChanges.items)
-    const kept = withoutCopies(listedChanges.items, stored.links, copies, owned, timeZone)
+    const copies = await readCopies(userId, calendarId, listedItems)
+    const owned = await readUidOwners(userId, calendarId, listedItems)
+    const kept = withoutCopies(listedItems, stored.links, copies, owned, timeZone)
     const held = await readSlotRows(userId, kept, stored, timeZone)
     return {
       ...stored,
@@ -781,13 +882,26 @@ async function run(
   // `needsUidBackfill` asked about.
   const keptToken = uidBackfill ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
-    db.batch(batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor)),
+    db.batch(
+      batchOf(
+        userId,
+        calendarId,
+        lease,
+        now,
+        keptToken,
+        plan,
+        backgroundColor,
+        adoptable.deferredFrom ?? now,
+      ),
+    ),
   )
   logger.info(
     {
       userId,
       items: listedChanges.items.length,
-      copies: listedChanges.items.length - items.length,
+      adoptLookups: adoptable.uids.length,
+      adopted: listedItems.length - listedChanges.items.length,
+      copies: listedItems.length - items.length,
       expansions: expansions.length,
       links: plan.links.length,
       uidBackfill,
@@ -838,6 +952,7 @@ export async function syncGoogleCalendar(
       firstSyncedAt: googleImportCalendars.firstSyncedAt,
       timeZone: googleImportCalendars.timeZone,
       backgroundColor: googleImportCalendars.backgroundColor,
+      lastSyncedAt: googleImportCalendars.lastSyncedAt,
     })
   if (!claimed) {
     logger.info({ userId }, 'Google calendar sync skipped: not selected or leased')

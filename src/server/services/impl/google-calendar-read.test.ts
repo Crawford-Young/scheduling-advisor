@@ -44,6 +44,7 @@ import {
   MAX_LIST_PAGES,
   listGoogleCalendars,
   listGoogleEvents,
+  listGoogleEventsByUid,
   listGoogleInstances,
 } from '@/server/services/impl/google-calendar-read'
 import { CalendarNotConnectedError } from '@/server/services/errors'
@@ -298,6 +299,50 @@ describe('google-calendar-read', () => {
       expect(
         await listGoogleInstances(userId, { calendarId, eventId: 'm', timeMin, timeMax }),
       ).toEqual([])
+    })
+  })
+
+  describe('listGoogleEventsByUid (#377 adoption)', () => {
+    const iCalUID = 'meeting@example.test'
+
+    it("pages one meeting's live items in the calendar, masters unexpanded, with no window or token", async () => {
+      const master = { id: 'm', iCalUID, recurrence: ['RRULE:FREQ=DAILY'] }
+      const override = { id: 'm_1', iCalUID, recurringEventId: 'm' }
+      mockEventsList
+        .mockResolvedValueOnce({ data: { items: [master], nextPageToken: 'p2' } })
+        .mockResolvedValueOnce({ data: { items: [override] } })
+
+      expect(await listGoogleEventsByUid(userId, { calendarId, iCalUID })).toEqual([
+        master,
+        override,
+      ])
+      expect(mockEventsList.mock.calls[0]![0]).toEqual({
+        calendarId,
+        iCalUID,
+        singleEvents: false,
+        maxResults: EVENTS_PAGE_SIZE,
+        pageToken: undefined,
+      })
+      expect(mockEventsList.mock.calls[1]![0]).toMatchObject({ iCalUID, pageToken: 'p2' })
+    })
+
+    it('reads a page with no items as empty', async () => {
+      mockEventsList.mockResolvedValueOnce({ data: {} })
+      expect(await listGoogleEventsByUid(userId, { calendarId, iCalUID })).toEqual([])
+    })
+
+    it('rethrows a Google error, and refuses a connection without the import scopes', async () => {
+      mockEventsList.mockRejectedValueOnce(gaxiosError(500, {}))
+      await expect(listGoogleEventsByUid(userId, { calendarId, iCalUID })).rejects.toThrow()
+
+      mockFindFirst.mockResolvedValueOnce({
+        access_token: 'at',
+        refresh_token: 'rt',
+        scope: `openid ${OWNED}`,
+      })
+      await expect(listGoogleEventsByUid(userId, { calendarId, iCalUID })).rejects.toBeInstanceOf(
+        CalendarNotConnectedError,
+      )
     })
   })
 })
