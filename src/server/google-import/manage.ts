@@ -26,6 +26,7 @@ import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/
 import {
   GOOGLE_CALENDAR_ACCESS_ROLES,
   MAX_CALENDAR_ID_LENGTH,
+  googleCalendarColor,
   type GoogleCalendarAccessRole,
   type ImportCalendarView,
   type ImportDisconnectMode,
@@ -104,6 +105,7 @@ function calendarRow(userId: string, entry: GoogleCalendarListEntry): CalendarRo
     timeZone: entry.timeZone ?? null,
     accessRole: entry.accessRole,
     isPrimary,
+    backgroundColor: googleCalendarColor(entry.backgroundColor),
     // Only on insert: the conflict update below never touches `selected`.
     selected: isPrimary && PRESELECT_ROLES.includes(entry.accessRole),
   }
@@ -112,8 +114,8 @@ function calendarRow(userId: string, entry: GoogleCalendarListEntry): CalendarRo
 /**
  * Refreshes `userId`'s calendar list from Google (`calendarList`) into the state
  * rows: a new calendar is added unselected, except an owned or writable primary
- * (the default is primary only); a known one gets its name, zone, role and
- * primary flag updated and keeps the person's choice. A calendar Google no
+ * (the default is primary only); a known one gets its name, zone, role,
+ * primary flag and colour updated and keeps the person's choice. A calendar Google no
  * longer lists keeps its row (its links and kept rows with it). Returns how
  * many calendars were stored and the ones this refresh inserted pre-selected,
  * whose first sync the caller starts at once.
@@ -139,6 +141,7 @@ export async function refreshImportCalendars(
         timeZone: sql.raw('excluded.time_zone'),
         accessRole: sql.raw('excluded.access_role'),
         isPrimary: sql.raw('excluded.is_primary'),
+        backgroundColor: sql.raw('excluded.background_color'),
         updatedAt: now,
       },
     })

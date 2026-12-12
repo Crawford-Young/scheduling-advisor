@@ -204,7 +204,7 @@ describe('refreshImportCalendars', () => {
     expect(rest).toEqual([])
     expect(upsert!.sql).toMatch(/^insert into "google_import_calendars" \(/)
     expect(upsert!.sql).toMatch(
-      /on conflict \("user_id","calendar_id"\) do update set "summary" = excluded\.summary, "time_zone" = excluded\.time_zone, "access_role" = excluded\.access_role, "is_primary" = excluded\.is_primary, "updated_at" = \$\d+ returning /,
+      /on conflict \("user_id","calendar_id"\) do update set "summary" = excluded\.summary, "time_zone" = excluded\.time_zone, "access_role" = excluded\.access_role, "is_primary" = excluded\.is_primary, "background_color" = excluded\.background_color, "updated_at" = \$\d+ returning /,
     )
     // `selected` is set on insert only: a refresh never re-selects or drops a choice.
     expect(upsert!.sql.split('do update')[1]!.split(' returning ')[0]).not.toContain('"selected"')
@@ -258,6 +258,32 @@ describe('refreshImportCalendars', () => {
       [team, true, false],
     ])
     expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 2, newlySelected: [] })
+  })
+
+  it("stores each calendar's colour as a #rrggbb hex, and null for anything else", async () => {
+    read.listGoogleCalendars.mockResolvedValueOnce([
+      { id: CAL, summary: 'Me', primary: true, accessRole: 'owner', backgroundColor: '#D50000' },
+      { id: 'team@example.com', summary: 'Team', accessRole: 'writer', backgroundColor: '#f6bf26' },
+      { id: 'odd@example.com', summary: 'Odd', accessRole: 'reader', backgroundColor: 'red' },
+      { id: 'none@example.com', summary: 'None', accessRole: 'reader' },
+    ])
+    await refreshImportCalendars(USER, NOW)
+    const [upsert] = proxy.calls
+    const columns = upsert!.sql.match(/^insert into "google_import_calendars" \(([^)]*)\)/)![1]!
+    const names = columns.split(', ').map((name) => name.replaceAll('"', ''))
+    const at = names.indexOf('background_color')
+    expect(at).toBeGreaterThan(-1)
+    // One row per listed calendar, its values in column order (a default is sent as SQL).
+    const values = upsert!.sql.split(' values ')[1]!.split(' on conflict ')[0]!
+    const rows = values.slice(1, -1).split('), (')
+    expect(rows).toHaveLength(4)
+    const colours = rows.map((row) => {
+      const cell = row.split(', ')[at]!
+      return cell === 'default' ? 'default' : upsert!.params[Number(cell.slice(1)) - 1]
+    })
+    expect(colours).toEqual(['#d50000', '#f6bf26', null, null])
+    // A refresh rewrites the colour, as it does the name: the calendar may have been recoloured.
+    expect(upsert!.sql).toContain('"background_color" = excluded.background_color')
   })
 
   it('sends nothing when Google lists no calendar it can store', async () => {

@@ -20,9 +20,13 @@ const proxy = vi.hoisted(() => ({
   calls: [] as Call[],
   respond: (() => []) as (call: Call) => unknown[][],
 }))
-const read = vi.hoisted(() => ({ listGoogleEvents: vi.fn(), listGoogleInstances: vi.fn() }))
+const read = vi.hoisted(() => ({
+  listGoogleCalendars: vi.fn(),
+  listGoogleEvents: vi.fn(),
+  listGoogleInstances: vi.fn(),
+}))
 
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
 vi.mock('@/server/google-import/plan', async (importOriginal) => {
@@ -107,18 +111,28 @@ function batchCalls(): Call[] {
   return start === -1 ? [] : proxy.calls.slice(start + 1)
 }
 
-/** The claimed row: token, first sync, zone, in the claim's RETURNING order. */
+/** The claimed row: token, first sync, zone, colour, in the claim's RETURNING order. */
 interface Claimed {
   readonly syncToken: string | null
   readonly firstSyncedAt: string | null
   readonly timeZone: string | null
+  /** The stored calendar colour (#674); null asks for the one-off calendarList backfill. */
+  readonly backgroundColor: string | null
 }
 
-const FIRST_RUN: Claimed = { syncToken: null, firstSyncedAt: null, timeZone: 'America/New_York' }
+/** A colour a refresh already stored: no run reads calendarList for it. */
+const STORED_COLOR = '#4986e7'
+const FIRST_RUN: Claimed = {
+  syncToken: null,
+  firstSyncedAt: null,
+  timeZone: 'America/New_York',
+  backgroundColor: STORED_COLOR,
+}
 const LATER_RUN: Claimed = {
   syncToken: OLD_TOKEN,
   firstSyncedAt: STAMP,
   timeZone: 'America/New_York',
+  backgroundColor: STORED_COLOR,
 }
 
 /** One `event_series` row as the driver answers it: a value per column, in column order. */
@@ -176,7 +190,15 @@ function play(scenario: Scenario): void {
     if (CLAIM.test(call.sql)) {
       // The database computes the lease: it answers the value it stored.
       return claimed
-        ? [[LEASE.toISOString(), claimed.syncToken, claimed.firstSyncedAt, claimed.timeZone]]
+        ? [
+            [
+              LEASE.toISOString(),
+              claimed.syncToken,
+              claimed.firstSyncedAt,
+              claimed.timeZone,
+              claimed.backgroundColor,
+            ],
+          ]
         : []
     }
     if (LINK_READ.test(call.sql)) return scenario.links ?? []
@@ -234,6 +256,7 @@ const FALLBACK_INSTANCE: GoogleEvent = {
 function logged(): string {
   return JSON.stringify([
     ...vi.mocked(logger.info).mock.calls,
+    ...vi.mocked(logger.warn).mock.calls,
     ...vi.mocked(logger.error).mock.calls,
   ])
 }
@@ -265,10 +288,12 @@ describe('the lease', () => {
         ' and "google_import_calendars"."selected" = ?' +
         ' and ("google_import_calendars"."sync_locked_until" is null' +
         ' or "google_import_calendars"."sync_locked_until" < now()))' +
-        ' returning "sync_locked_until", "sync_token", "first_synced_at", "time_zone"',
+        ' returning "sync_locked_until", "sync_token", "first_synced_at", "time_zone",' +
+        ' "background_color"',
     ])
     expect(proxy.calls[0]!.params).toEqual([USER, CAL, true])
     expect(read.listGoogleEvents).not.toHaveBeenCalled()
+    expect(read.listGoogleCalendars).not.toHaveBeenCalled()
     expect(logger.info).toHaveBeenCalledWith(
       { userId: USER },
       'Google calendar sync skipped: not selected or leased',
@@ -340,6 +365,97 @@ describe('the lease', () => {
     expect(
       batchCalls().filter((call) => !/^update "google_import_calendars"/.test(call.sql)),
     ).toEqual([guard])
+  })
+})
+
+describe('the calendar colour backfill (#674)', () => {
+  const UNCOLOURED: Claimed = { ...LATER_RUN, backgroundColor: null }
+
+  /** The guard's SET clause, its placeholders made one mark. */
+  function guardSet(): string {
+    const [guard] = batchCalls()
+    return shape(guard!.sql).split(' where ')[0]!
+  }
+
+  it('reads calendarList for no calendar that already has a colour', async () => {
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'synced',
+      summary: EMPTY_SUMMARY,
+    })
+    expect(read.listGoogleCalendars).not.toHaveBeenCalled()
+    expect(guardSet()).not.toContain('background_color')
+  })
+
+  it("fills a null colour once from calendarList, in the run's lease-guarded batch", async () => {
+    play({ claimed: UNCOLOURED })
+    read.listGoogleCalendars.mockResolvedValueOnce([
+      { id: 'team@example.com', accessRole: 'writer', backgroundColor: '#16a765' },
+      { id: CAL, accessRole: 'owner', backgroundColor: '#D50000' },
+    ])
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'synced',
+      summary: EMPTY_SUMMARY,
+    })
+
+    expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
+    expect(read.listGoogleCalendars).toHaveBeenCalledWith(USER)
+    // This calendar's colour only, lower-cased, and only if the guard still holds the lease.
+    expect(guardSet()).toContain('"background_color" = ?')
+    const [guard] = batchCalls()
+    expect(guard!.params).toContain('#d50000')
+    expect(guard!.params).not.toContain('#16a765')
+    // Nothing but the run's own statements: the colour rides in the guard.
+    expect(callsMatching(/"background_color" = /)).toEqual([guard])
+    expect(logged()).not.toContain(CAL)
+    expect(logged()).not.toContain('#d50000')
+  })
+
+  it.each([
+    ['an invalid colour', [{ id: CAL, accessRole: 'owner', backgroundColor: 'red' }]],
+    ['no colour', [{ id: CAL, accessRole: 'owner' }]],
+    ['no entry for the calendar', [{ id: 'team@example.com', backgroundColor: '#16a765' }]],
+    ['an empty list', []],
+  ])('stores nothing for %s and syncs as before', async (_case, entries) => {
+    play({ claimed: UNCOLOURED })
+    read.listGoogleCalendars.mockResolvedValueOnce(entries)
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'synced',
+      summary: EMPTY_SUMMARY,
+    })
+    expect(guardSet()).not.toContain('background_color')
+    expect(logger.warn).not.toHaveBeenCalled()
+  })
+
+  it('never fails the run when calendarList fails: it logs the class name and syncs', async () => {
+    play({ claimed: UNCOLOURED })
+    read.listGoogleCalendars.mockRejectedValueOnce(
+      Object.assign(failure('GaxiosError'), {
+        response: {
+          status: 403,
+          data: { error: { errors: [{ reason: 'insufficientPermissions' }] } },
+        },
+      }),
+    )
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'synced',
+      summary: EMPTY_SUMMARY,
+    })
+    expect(guardSet()).not.toContain('background_color')
+    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
+    expect(logger.warn).toHaveBeenCalledWith(
+      {
+        userId: USER,
+        errorName: 'GaxiosError',
+        httpStatus: 403,
+        googleReason: 'insufficientPermissions',
+      },
+      'Google calendar colour backfill failed',
+    )
+    expect(logged()).not.toContain(CAL)
+    expect(logged()).not.toContain('must never be stored')
   })
 })
 

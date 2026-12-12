@@ -99,6 +99,23 @@ export const selectImportCalendarSchema = z.strictObject({
   selected: z.boolean(),
 })
 
+/**
+ * A calendar's colour as stored (#674): calendarList's `backgroundColor` when
+ * it is a `#rrggbb` hex, lower-cased. Google sends one for every calendar; the
+ * check keeps anything else (a CSS keyword, a function, markup) out of a column
+ * the calendar page will put in a style.
+ */
+const calendarColorSchema = z
+  .string()
+  .regex(/^#[0-9a-f]{6}$/i)
+  .transform((hex) => hex.toLowerCase())
+
+/** The storable colour of a calendarList entry, or null for anything that is not `#rrggbb`. */
+export function googleCalendarColor(value: unknown): string | null {
+  const parsed = calendarColorSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
 /** Whether a calendar can be picked: a free/busy calendar's events cannot be listed. */
 export function canImportCalendar(accessRole: GoogleCalendarAccessRole): boolean {
   return accessRole !== 'freeBusyReader'

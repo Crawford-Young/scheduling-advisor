@@ -1,0 +1,1 @@
+ALTER TABLE "google_import_calendars" ADD COLUMN "background_color" text;
