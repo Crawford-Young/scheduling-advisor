@@ -182,7 +182,7 @@ const FILE_SUFFIXES: readonly string[] = [
   '/index.js',
   '/index.mjs',
 ]
-/** Imports that load an asset, not code: leaves of the walk, neither followed nor failed on. */
+/** Imports that load an asset, not code: when nothing resolves, a leaf of the walk (neither followed nor failed on). */
 const ASSET_SPECIFIER =
   /\.(?:css|scss|sass|less|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|txt|md)$/i
 /** Generous time for the real-repo walk under a loaded full run. */
@@ -319,7 +319,7 @@ function transitiveGoalReach(
     if (tables.length > 0)
       return `${chain.join(' -> ')} (imports or re-exports ${tables.join(', ')} from @/db/schema)`
     for (const specifier of valueSpecifiers(source, file)) {
-      if (!isRepoSpecifier(specifier) || ASSET_SPECIFIER.test(specifier)) continue
+      if (!isRepoSpecifier(specifier)) continue
       const base = resolveSpecifier(specifier, file)
       if (stopAt.has(base) || seen.has(base)) continue
       seen.add(base)
@@ -327,6 +327,7 @@ function transitiveGoalReach(
       const next = FILE_SUFFIXES.map((suffix) => `${base}${suffix}`).find(
         (candidate) => read(candidate) !== undefined,
       )
+      if (next === undefined && ASSET_SPECIFIER.test(specifier)) continue
       if (next === undefined) return `${file} imports ${specifier}, which resolves to no file`
       queue.push({ file: next, source: read(next) as string, chain: [...chain, next] })
     }
@@ -406,6 +407,8 @@ describe('goals privacy', () => {
       ],
       ['a default import with type names', "import d, { type A } from '@/server/queries/goals'"],
       ['a dynamic import', "export const g = () => import('@/server/queries/goals')"],
+      ['a require call', "export const g = require('@/server/queries/goals')"],
+      ['an import-equals require', "import g = require('@/server/queries/goals')"],
       [
         'a dynamic import with options',
         "export const m = () => import('@/server/queries/goals', { with: {} })",
@@ -427,6 +430,11 @@ describe('goals privacy', () => {
       [
         'export * from the schema',
         "export * from '@/db/schema'",
+        'goals, measures, goalTargets, measureEntries, goalSeriesLinks',
+      ],
+      [
+        'export * as ns from the schema',
+        "export * as db from '@/db/schema'",
         'goals, measures, goalTargets, measureEntries, goalSeriesLinks',
       ],
       ['a relative schema path', "export { goalTargets } from '../../db/schema'", 'goalTargets'],
@@ -533,16 +541,37 @@ describe('goals privacy', () => {
     })
 
     it('catches a schema re-export in the consumer itself, and ignores non-goal and type-only ones', () => {
-      expect(transitiveGoalReach(consumer, "export * from '@/db/schema'", fixture({}))).toContain(
-        consumer,
+      expect(
+        transitiveGoalReach(consumer, "export * from '@/db/schema'", fixture(SCHEMA_STUB)),
+      ).toBe(
+        `${consumer} (imports or re-exports goals, measures, goalTargets, measureEntries, goalSeriesLinks from @/db/schema)`,
       )
       const files = {
         [consumer]: "import { g } from '@/lib/goals/view'",
         'src/lib/goals/view.ts':
-          "export { events } from '@/db/schema'\nexport type { goals } from '@/db/schema'\nexport { type goals as g } from '@/db/schema'",
+          "export { events } from '@/db/schema'\nexport type { goals } from '@/db/schema'\nexport { type goals as g } from '@/db/schema'\nimport type { goals as t } from '@/db/schema'",
         'src/db/schema.ts': 'export const goals = 1',
       }
       expect(run(files)).toBeNull()
+    })
+
+    it('resolves an asset-looking specifier to a code file first, and only then treats it as a leaf', () => {
+      const files = {
+        [consumer]: "import './notes.md'",
+        'src/lib/chat/notes.md.ts': "export * from '@/server/queries/goals'",
+        ...GOAL_STUB,
+      }
+      expect(run(files)).toBe(
+        `${consumer} -> src/lib/chat/notes.md.ts -> src/server/queries/goals (goal module)`,
+      )
+      expect(run({ [consumer]: "import './notes.md'" })).toBeNull()
+    })
+
+    it('parses a .tsx file as TSX, not TS', () => {
+      const source = "export const a = <b>don't</b>; export * from '@/server/queries/goals'"
+      expect(transitiveGoalReach('src/components/chat/x.tsx', source, fixture(GOAL_STUB))).toBe(
+        'src/components/chat/x.tsx -> src/server/queries/goals (goal module)',
+      )
     })
 
     it('fails on a repo specifier that resolves to no file, naming importer and specifier', () => {
