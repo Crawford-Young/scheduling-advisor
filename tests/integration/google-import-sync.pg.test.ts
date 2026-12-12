@@ -158,6 +158,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   vi.clearAllMocks()
+  // A planted calendar has no colour, so each run reads calendarList once (#674).
+  read.listGoogleCalendars.mockResolvedValue([])
   read.listGoogleInstances.mockImplementation(async (_userId: string, args: { eventId: string }) =>
     args.eventId === 'teamsync0001' ? TEAM_INSTANCES : [],
   )
@@ -169,6 +171,36 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await executeRaw('DROP TRIGGER IF EXISTS refuse_link_write ON google_event_links')
+})
+
+describe('the calendar colour backfill (#674)', () => {
+  it('fills a null colour from calendarList with the run, then never reads it again', async () => {
+    read.listGoogleCalendars.mockResolvedValue([
+      { id: CAL, accessRole: 'owner', backgroundColor: '#F6BF26' },
+    ])
+    read.listGoogleEvents.mockResolvedValue(listed([], TOKEN_1))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    expect(await calendarState()).toMatchObject({ backgroundColor: '#f6bf26' })
+    expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
+
+    read.listGoogleEvents.mockResolvedValue(listed([], TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+    expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
+    expect(await calendarState()).toMatchObject({ backgroundColor: '#f6bf26', syncToken: TOKEN_2 })
+  })
+
+  it('leaves the colour null when calendarList fails, and the run still syncs', async () => {
+    read.listGoogleCalendars.mockRejectedValue(gone())
+    read.listGoogleEvents.mockResolvedValue(listed([], TOKEN_1))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    expect(await calendarState()).toMatchObject({
+      backgroundColor: null,
+      syncToken: TOKEN_1,
+      lastError: null,
+    })
+  })
 })
 
 describe('first sync', () => {

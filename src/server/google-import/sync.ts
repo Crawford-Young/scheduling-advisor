@@ -12,6 +12,7 @@ import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/
 import {
   FIRST_SYNC_PAST_DAYS,
   MAX_IMPORT_ERROR_LENGTH,
+  googleCalendarColor,
   type GoogleImportSummary,
 } from '@/lib/google-import'
 import { unwrapQueryError } from '@/lib/db-errors'
@@ -38,6 +39,7 @@ import {
 import { notLinked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
+  listGoogleCalendars,
   listGoogleEvents,
   listGoogleInstances,
   type GoogleEvent,
@@ -118,6 +120,26 @@ function ownCalendar(userId: string, calendarId: string): SQL {
 /** Every link of the calendar, scoped to its owner. */
 function ownLinks(userId: string, calendarId: string): SQL {
   return and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.calendarId, calendarId))!
+}
+
+/**
+ * The calendar's colour from calendarList (#674), for a row stored with none: a
+ * one-off backfill for calendars picked before the column existed, so a run
+ * on a calendar that has its colour never reads calendarList. Best effort: a
+ * failure is logged by its class name (never the calendar id) and the run goes
+ * on without a colour, to try again next run.
+ */
+async function backfillColor(userId: string, calendarId: string): Promise<string | null> {
+  try {
+    const listed = await listGoogleCalendars(userId)
+    return googleCalendarColor(listed.find((entry) => entry.id === calendarId)?.backgroundColor)
+  } catch (err) {
+    logger.warn(
+      { userId, errorName: failureName(err), ...googleErrorFields(err) },
+      'Google calendar colour backfill failed',
+    )
+    return null
+  }
 }
 
 /**
@@ -389,6 +411,7 @@ function batchOf(
   now: Date,
   nextSyncToken: string,
   plan: SyncPlan,
+  backgroundColor: string | null,
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const own = ownCalendar(userId, calendarId)
   const guard = db.$with('guard').as(
@@ -401,6 +424,8 @@ function batchOf(
         lastSummary: plan.summary,
         lastError: null,
         lastErrorAt: null,
+        // A backfilled colour lands only with the run that read it, under its lease.
+        ...(backgroundColor === null ? {} : { backgroundColor }),
         updatedAt: now,
       })
       // Still this run's lease, and still selected: a deselect, a disconnect or a
@@ -524,9 +549,12 @@ async function run(
     readonly syncToken: string | null
     readonly firstSyncedAt: Date | null
     readonly timeZone: string | null
+    readonly backgroundColor: string | null
   },
 ): Promise<GoogleImportSummary> {
   const timeZone = claimed.timeZone ?? FALLBACK_TIME_ZONE
+  const backgroundColor =
+    claimed.backgroundColor === null ? await backfillColor(userId, calendarId) : null
   const firstSync = claimed.firstSyncedAt === null
   const listedChanges = await listChanges(userId, calendarId, claimed.syncToken, now)
   const { nextSyncToken, fullList } = listedChanges
@@ -571,7 +599,9 @@ async function run(
   )
   const generated = await at('generate', () => generate(planned, now))
   const plan = await at('plan', async () => withGenerations(planned, generated))
-  await at('write', () => db.batch(batchOf(userId, calendarId, lease, now, nextSyncToken, plan)))
+  await at('write', () =>
+    db.batch(batchOf(userId, calendarId, lease, now, nextSyncToken, plan, backgroundColor)),
+  )
   logger.info(
     {
       userId,
@@ -621,6 +651,7 @@ export async function syncGoogleCalendar(
       syncToken: googleImportCalendars.syncToken,
       firstSyncedAt: googleImportCalendars.firstSyncedAt,
       timeZone: googleImportCalendars.timeZone,
+      backgroundColor: googleImportCalendars.backgroundColor,
     })
   if (!claimed) {
     logger.info({ userId }, 'Google calendar sync skipped: not selected or leased')

@@ -763,6 +763,9 @@ export const googleImportCalendars = pgTable(
     lastErrorAt: timestamp('last_error_at', { withTimezone: true, mode: 'date' }),
     lastSummary: jsonb('last_summary').$type<GoogleImportSummary>(),
     syncLockedUntil: timestamp('sync_locked_until', { withTimezone: true, mode: 'date' }),
+    // Google's calendar colour (calendarList `backgroundColor`, #674): a
+    // `#rrggbb` hex checked by its writers (`googleCalendarColor`), or null.
+    backgroundColor: text('background_color'),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },

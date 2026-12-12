@@ -79,6 +79,12 @@ describe('googleImportCalendars', () => {
     expect(t.lastSummary.notNull).toBe(false)
     expect(t.lastSummary.getSQLType()).toBe('jsonb')
     expect(t.syncLockedUntil.notNull).toBe(false)
+    // Google's calendar colour (#674): nullable text with no default, a #rrggbb
+    // hex validated by the writer; null renders as before.
+    expect(t.backgroundColor.name).toBe('background_color')
+    expect(t.backgroundColor.getSQLType()).toBe('text')
+    expect(t.backgroundColor.notNull).toBe(false)
+    expect(t.backgroundColor.hasDefault).toBe(false)
     expect(t.createdAt.notNull).toBe(true)
     expect(t.updatedAt.notNull).toBe(true)
   })

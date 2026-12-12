@@ -5,6 +5,7 @@ import {
   NO_CYBOND_EVENT,
   canImportCalendar,
   eventFollowsGoogle,
+  googleCalendarColor,
   hasCybondEventRow,
   importSummaryText,
   isCybondInserted,
@@ -77,6 +78,38 @@ describe('selectImportCalendarSchema', () => {
     expect(
       selectImportCalendarSchema.safeParse({ calendarId: 'primary', selected: true }).success,
     ).toBe(false)
+  })
+})
+
+describe('googleCalendarColor', () => {
+  it('keeps a #rrggbb hex, lower-cased, as calendarList sends it', () => {
+    // Google's own calendar colours (calendarList `backgroundColor`).
+    for (const hex of ['#ac725e', '#d06b64', '#f83a22', '#fa573c', '#16a765', '#4986e7', '#9fe1e7'])
+      expect(googleCalendarColor(hex)).toBe(hex)
+    expect(googleCalendarColor('#D50000')).toBe('#d50000')
+    expect(googleCalendarColor('#F6bF26')).toBe('#f6bf26')
+  })
+
+  it('reads anything else as no colour', () => {
+    for (const value of [
+      '#fff',
+      'd50000',
+      '#d500001',
+      '#d5000',
+      '#gggggg',
+      ' #d50000',
+      '#d50000 ',
+      '#d50000\n',
+      'red',
+      'rgb(213, 0, 0)',
+      'url(x)',
+      '',
+      null,
+      undefined,
+      0xd50000,
+      { hex: '#d50000' },
+    ])
+      expect(googleCalendarColor(value)).toBeNull()
   })
 })
 

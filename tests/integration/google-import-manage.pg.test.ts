@@ -488,6 +488,51 @@ describe('the picker (slice 3b)', () => {
     expect(byId.get(BUSY)).toMatchObject({ selected: false })
   })
 
+  it("stores each calendar's colour on add, rewrites it on refresh, and stores null for a non-hex (#674)", async () => {
+    await db
+      .insert(users)
+      .values({ id: NEWCOMER, email: PRIMARY, name: 'Newcomer' })
+      .onConflictDoNothing()
+    await db.delete(googleImportCalendars).where(eq(googleImportCalendars.userId, NEWCOMER))
+    read.listGoogleCalendars.mockResolvedValue([
+      {
+        id: PRIMARY,
+        summary: 'Me',
+        primary: true,
+        accessRole: 'owner',
+        backgroundColor: '#D50000',
+      },
+      { id: TEAM, summary: 'Team', accessRole: 'writer', backgroundColor: 'red' },
+    ])
+    await refreshImportCalendars(NEWCOMER, NOW)
+    const colours = async () =>
+      new Map((await newcomerCalendars()).map((row) => [row.calendarId, row.backgroundColor]))
+    expect(await colours()).toEqual(
+      new Map([
+        [PRIMARY, '#d50000'],
+        [TEAM, null],
+      ]),
+    )
+
+    read.listGoogleCalendars.mockResolvedValue([
+      {
+        id: PRIMARY,
+        summary: 'Me',
+        primary: true,
+        accessRole: 'owner',
+        backgroundColor: '#f6bf26',
+      },
+      { id: TEAM, summary: 'Team', accessRole: 'writer', backgroundColor: '#16a765' },
+    ])
+    await refreshImportCalendars(NEWCOMER, LATER)
+    expect(await colours()).toEqual(
+      new Map([
+        [PRIMARY, '#f6bf26'],
+        [TEAM, '#16a765'],
+      ]),
+    )
+  })
+
   it("selects and deselects the caller's calendar only", async () => {
     await setImportCalendarSelected(OWNER, CAL, false, NOW)
     await setImportCalendarSelected(OWNER, CAL, true, NOW)
