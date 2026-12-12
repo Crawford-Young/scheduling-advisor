@@ -1821,6 +1821,7 @@ describe('the batch', () => {
       ],
       linkDeletes: [],
       uidFills: [{ googleEventId: 'gym', icalUid: 'gym@example.test' }],
+      adoptions: [],
       moves: [],
       generations: [],
       summary: EMPTY_SUMMARY,

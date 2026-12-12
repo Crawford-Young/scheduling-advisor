@@ -22,6 +22,7 @@ import {
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
   HORIZON_WEEKS,
+  generateSeriesSeeds,
   ruleEditWindow,
   slotEnd,
   wallClockToUtc,
@@ -229,6 +230,15 @@ export interface SeriesGeneration {
   readonly rebuild: boolean
 }
 
+/**
+ * A stored fallback instance's row the batch moves into a new series (#756):
+ * it sets the row's `series_id`, so the row, its id and what hangs off it stay.
+ */
+export interface Adoption {
+  readonly eventId: string
+  readonly seriesId: string
+}
+
 export interface SyncPlan {
   readonly seriesInserts: PlannedSeries[]
   readonly seriesUpdates: { readonly id: string; readonly fields: Partial<PlannedSeries> }[]
@@ -246,6 +256,8 @@ export interface SyncPlan {
   readonly linkDeletes: string[]
   /** Null iCalUIDs of stored links filled from this run's items: the upsert skips a non-active one. */
   readonly uidFills: UidFill[]
+  /** Rows of a fallback master's instances that join the series it now maps to (#756). */
+  readonly adoptions: Adoption[]
   /** Donor links the batch moves here before its other writes, each one the plan writes. */
   readonly moves: LinkMove[]
   readonly generations: SeriesGeneration[]
@@ -649,6 +661,7 @@ export function planSync(input: SyncState): SyncPlan {
     links: [],
     linkDeletes: [],
     uidFills: [],
+    adoptions: [],
     moves: [],
     generations: [],
     summary: { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
@@ -878,13 +891,21 @@ export function planSync(input: SyncState): SyncPlan {
   }
 
   /**
+   * The slots an old fallback master's `instance` links hold once it becomes a
+   * series (#756), by master id: each adopted row's original slot and start,
+   * and the original slot of an instance link with no live row.
+   */
+  const heldSlots = new Map<string, Set<number>>()
+  /** Instance links this run retags as overrides (#756): the same run's children read these. */
+  const retagged = new Map<string, LinkWrite>()
+
+  /**
    * The original slots of a master's listed children and of its stored
    * `override` and `cancelled` links, the import's own RDATE links only with
-   * `withRdates`. An old fallback master's `instance` slots are free once it
-   * becomes a series (the same kinds as skip-slots.ts reads).
+   * `withRdates`, and the slots its adopted `instance` rows hold (`heldSlots`).
    */
   const instanceSlots = (masterId: string, withRdates: boolean): Set<number> => {
-    const slots = new Set<number>()
+    const slots = new Set<number>(heldSlots.get(masterId))
     for (const link of state.links.values()) {
       const slotKind = link.kind === 'override' || link.kind === 'cancelled'
       if (!slotKind || link.recurringEventId !== masterId || !link.originalStartAt) continue
@@ -953,7 +974,7 @@ export function planSync(input: SyncState): SyncPlan {
     })
   }
 
-  const createSeries = (item: Item, mapped: MappedGoogleSeries): void => {
+  const createSeries = (item: Item, mapped: MappedGoogleSeries, adopt = false): void => {
     const id = state.newId()
     const row: PlannedSeries = {
       id,
@@ -970,6 +991,7 @@ export function planSync(input: SyncState): SyncPlan {
       generatedThrough: null,
       ...seriesFields(item, mapped),
     }
+    if (adopt) adoptRows(item, mapped, row)
     generate(row, item.id, mapped, false)
     plan.seriesInserts.push(row)
     counts.created++
@@ -982,14 +1004,90 @@ export function planSync(input: SyncState): SyncPlan {
     applyRdates(item, mapped, id)
   }
 
-  /** An RDATE occurrence's row: the master's text, at `at`, as long as the series' slots. */
-  const rdateFields = (item: Item, mapped: MappedGoogleSeries, at: Date): EventFields => {
+  /** An RDATE occurrence's end: as long as the series' slots, from `at`. */
+  const rdateEnd = (mapped: MappedGoogleSeries, at: Date): Date => {
     const wall = zonedWallClock(mapped.timeZone, at)
-    return {
-      ...masterText(item),
-      startAt: at,
-      endAt: slotEnd(mapped.timeZone, wall, wall.hour, wall.minute, mapped.durationMin, at),
-      allDay: false,
+    return slotEnd(mapped.timeZone, wall, wall.hour, wall.minute, mapped.durationMin, at)
+  }
+
+  /** An RDATE occurrence's row: the master's text, at `at`, as long as the series' slots. */
+  const rdateFields = (item: Item, mapped: MappedGoogleSeries, at: Date): EventFields => ({
+    ...masterText(item),
+    startAt: at,
+    endAt: rdateEnd(mapped, at),
+    allDay: false,
+  })
+
+  /**
+   * A stored fallback master that now maps to a series (#756) keeps its
+   * instances' rows, so a row with user data (check-ins hang off its id) is
+   * never deleted and imported again. Each live `instance` link's row at a
+   * slot Google holds (the rule's, bar an EXDATE, or an RDATE) joins the
+   * series (`adoptions`), whatever its status or age, and is never moved: one
+   * exactly where the series puts it, untouched since the sync and no listed
+   * child's, becomes a plain occurrence (its link goes; an RDATE one takes an
+   * RDATE link under Google's instance id), any other an override (its link
+   * retagged, keeping its row, original start and etag). A row off the rule
+   * goes as a gone master's instance does, or stays with its link detached when
+   * it must (`changeable`) or the person edited it. Every adopted row's original
+   * slot and start, and the original slot of a link with no live row, are held
+   * (`heldSlots`), so neither generation nor `applyRdates` fills them.
+   */
+  const adoptRows = (item: Item, mapped: MappedGoogleSeries, series: PlannedSeries): void => {
+    const held = new Set<number>()
+    heldSlots.set(item.id, held)
+    const hold = (at: Date | null): void => {
+      if (at) held.add(at.getTime())
+    }
+    const listed = new Set(items.map((i) => i.id))
+    const exdates = new Set(mapped.exdates.map((d) => d.getTime()))
+    const rdates = new Set(mapped.rdates.map((d) => d.getTime()))
+    /** Where the series' occurrence at `at` ends, or undefined when the series has none there. */
+    const slotEndAt = (at: Date): Date | undefined => {
+      if (rdates.has(at.getTime())) return rdateEnd(mapped, at)
+      if (at < mapped.startsAt || exdates.has(at.getTime())) return undefined
+      const window = { from: at, to: new Date(at.getTime() + 1) }
+      return generateSeriesSeeds({ series, window }).find(
+        (seed) => seed.startAt.getTime() === at.getTime(),
+      )?.endAt
+    }
+    for (const link of state.links.values()) {
+      if (link.recurringEventId !== item.id || link.kind !== 'instance') continue
+      const at = link.originalStartAt
+      const row = link.eventId === null ? undefined : state.events.get(link.eventId)
+      if (link.state !== 'active' || !row) {
+        hold(at)
+        continue
+      }
+      const end = at && slotEndAt(at)
+      if (!at || !end) {
+        write(
+          !row.editedSinceSync && removeEvent(row.id)
+            ? linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now })
+            : linkWrite(link, { state: 'detached' }),
+        )
+        continue
+      }
+      hold(at)
+      hold(row.startAt)
+      plan.adoptions.push({ eventId: row.id, seriesId: series.id })
+      const exact =
+        !listed.has(link.googleEventId) &&
+        !row.editedSinceSync &&
+        !row.allDay &&
+        row.startAt?.getTime() === at.getTime() &&
+        row.endAt?.getTime() === end.getTime()
+      if (!exact) {
+        const override = linkWrite(link, { kind: 'override' })
+        retagged.set(link.googleEventId, override)
+        write(override)
+      } else if (rdates.has(at.getTime())) {
+        const id = instanceIdOf(item.id, at)
+        if (id !== link.googleEventId) plan.linkDeletes.push(link.googleEventId)
+        write(linkWrite(link, { googleEventId: id, kind: 'override' }, RDATE_ETAG))
+      } else {
+        plan.linkDeletes.push(link.googleEventId)
+      }
     }
   }
 
@@ -1001,8 +1099,8 @@ export function planSync(input: SyncState): SyncPlan {
    * exception of the master holds is that item's. A stored RDATE link is
    * rewritten from the master (a target-less one marked suppressed, a detached
    * or suppressed one left), and one Google dropped goes with its row, or is
-   * detached when the row must stay. A past one is never touched. A fallback
-   * instance this run just retired at that id gives way to the RDATE row.
+   * detached when the row must stay. A past one is never touched, nor one an
+   * adopted fallback instance holds (`adoptRows`).
    */
   const applyRdates = (item: Item, mapped: MappedGoogleSeries, seriesId: string): void => {
     const held = instanceSlots(item.id, false)
@@ -1010,9 +1108,7 @@ export function planSync(input: SyncState): SyncPlan {
       if (at.getTime() <= now.getTime() || held.has(at.getTime())) continue
       const id = instanceIdOf(item.id, at)
       const prior = current(id)
-      const retiredHere =
-        written.get(id)?.state === 'suppressed' && state.links.get(id)?.state === 'active'
-      if (!prior || retiredHere) {
+      if (!prior) {
         const eventId = insertEvent(rdateFields(item, mapped, at), seriesId)
         const extra = { recurringEventId: item.id, originalStartAt: at }
         write(
@@ -1058,7 +1154,8 @@ export function planSync(input: SyncState): SyncPlan {
   /**
    * A master (recurrence) that is new or changed. A kind change retires the old
    * target through `retire`, so a series that becomes a fallback keeps its
-   * `override` and `cancelled` links active until the master is deleted.
+   * `override` and `cancelled` links active until the master is deleted. A
+   * fallback master that now maps to a series keeps its rows (`adoptRows`).
    */
   const applyMaster = (item: Item, link: LinkRow | undefined): void => {
     const mapping = mapGoogleRecurrence(item, timeZone)
@@ -1068,6 +1165,10 @@ export function planSync(input: SyncState): SyncPlan {
     }
     if (link && mapping.kind === 'unsupported' && link.kind === 'fallback') {
       applyFallback(item, link)
+      return
+    }
+    if (link?.kind === 'fallback' && mapping.kind === 'series') {
+      createSeries(item, mapping.series, true)
       return
     }
     if (link && !retire(link)) {
@@ -1247,7 +1348,7 @@ export function planSync(input: SyncState): SyncPlan {
 
   /** Routes one listed item: skip, suppress, or apply by its shape. */
   const applyItem = (item: Item): void => {
-    const link = state.links.get(item.id)
+    const link = retagged.get(item.id) ?? state.links.get(item.id)
     if (link && !isKnownKind(link.kind)) {
       unknownKinds++
       return
@@ -1258,7 +1359,12 @@ export function planSync(input: SyncState): SyncPlan {
       if (link.state === 'active') write(linkWrite(link, { state: 'suppressed' }))
       return
     }
-    if (link && link.etag === item.etag) return
+    // A fallback master the mapper now reads converts under an unchanged etag (#756).
+    const remapped =
+      link?.kind === 'fallback' &&
+      isMaster(item) &&
+      mapGoogleRecurrence(item, timeZone).kind === 'series'
+    if (link && link.etag === item.etag && !remapped) return
     if (item.recurringEventId) {
       applyChild(item, item.recurringEventId, link)
     } else if (item.status === 'cancelled') {
@@ -1344,6 +1450,12 @@ export function planSync(input: SyncState): SyncPlan {
       keep(event.seriesId, moved.get(event.id) ?? event.startAt)
     }
     for (const row of plan.eventInserts) keep(row.seriesId, row.startAt)
+    // An adopted row's event still has no series id in `state.events` (#756).
+    for (const { eventId, seriesId } of plan.adoptions) {
+      const event = state.events.get(eventId)!
+      if (event.status === 'pending' && !deleted.has(eventId))
+        keep(seriesId, moved.get(eventId) ?? event.startAt)
+    }
     return kept
   }
 
@@ -1368,6 +1480,7 @@ export function planSync(input: SyncState): SyncPlan {
   }
   return {
     ...plan,
+    adoptions: plan.adoptions.filter((a) => !plan.eventDeletes.includes(a.eventId)),
     generations: generations.map((g) => ({
       ...g,
       keptStartAtMs: kept.get(g.series.id) ?? new Set<number>(),
