@@ -43,7 +43,6 @@ import {
   deleteConversation,
   setConversationTitle,
   setConversationModel,
-  bumpConversationExpiry,
   getLatestConversation,
   getConversationMessagesAction,
 } from '@/server/actions/conversations'
@@ -324,43 +323,6 @@ describe('setConversationModel', () => {
   it('is a no-op if conversation does not exist', async () => {
     mockSelectWhere.mockResolvedValueOnce([])
     await setConversationModel('missing-id', 'sonnet')
-    expect(mockUpdate).not.toHaveBeenCalled()
-  })
-})
-
-// ── bumpConversationExpiry ────────────────────────────────────────────────────
-describe('bumpConversationExpiry', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mockSelectWhere.mockResolvedValue([{ id: 'conv-1', userId: 'user-1' }])
-    mockUpdateWhere.mockResolvedValue(undefined)
-  })
-
-  it('sets expiresAt 30 days from now', async () => {
-    const before = Date.now()
-    await bumpConversationExpiry('conv-1')
-    const after = Date.now()
-    const { expiresAt } = (mockUpdateSet.mock.calls[0] as unknown as [{ expiresAt: Date }])[0]
-    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000
-    expect(expiresAt.getTime()).toBeGreaterThanOrEqual(before + thirtyDaysMs - 1000)
-    expect(expiresAt.getTime()).toBeLessThanOrEqual(after + thirtyDaysMs + 1000)
-  })
-
-  it('updates the correct conversation', async () => {
-    await bumpConversationExpiry('conv-1')
-    expect(mockUpdate).toHaveBeenCalledOnce()
-  })
-
-  it('throws Unauthorized if unauthenticated', async () => {
-    const { auth } = await import('@/auth')
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vi.mocked(auth).mockResolvedValueOnce(null as any)
-    await expect(bumpConversationExpiry('conv-1')).rejects.toThrow('Unauthorized')
-  })
-
-  it('is a no-op if conversation does not exist or caller does not own it', async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: 'conv-1', userId: 'other-user' }])
-    await bumpConversationExpiry('conv-1')
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 })
