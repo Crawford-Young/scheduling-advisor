@@ -2,11 +2,11 @@ import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
 import {
-  deleteEventsTitled,
   eventsTitled,
   seededEventStart,
   seedUserEvents,
   type StoredUserEvent,
+  freshPrefix,
 } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
 import { recordServerActions } from '../support/server-actions'
@@ -23,6 +23,8 @@ const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
+// Every title this spec seeds starts with it.
+const TITLE_SCOPE = 'E2E select'
 const DAYS_PER_WEEK = 7
 const DRAG_STEPS = 10
 // A press this far in from a chip's left edge lands on its title.
@@ -57,12 +59,13 @@ const WEEKS = {
   escape: 7,
   month: 8,
   longPress: 9,
-  axe: 10,
-  shiftChipDrag: 11,
-  shiftChipClick: 12,
-  longPressRelease: 14,
-  longPressTap: 15,
-  monthLongPress: 16,
+  shiftChipDrag: 10,
+  shiftChipClick: 11,
+  longPressRelease: 12,
+  longPressTap: 13,
+  monthLongPress: 14,
+  // Four weeks: one per layout and theme (`axe + layout * themes + theme`).
+  axe: 15,
 } as const
 
 /** The Sunday (00:00 UTC) of the test's own week. */
@@ -84,13 +87,6 @@ function dayOf(event: StoredUserEvent): string {
 function startOf(event: StoredUserEvent): number {
   if (event.startAt === null) throw new Error(`${event.title} has no start`)
   return event.startAt.getTime()
-}
-
-/** A prefix unique to this test, cleared first so a retry starts over. */
-async function freshPrefix(slug: string): Promise<string> {
-  const prefix = `E2E select ${slug}`
-  await deleteEventsTitled(prefix)
-  return prefix
 }
 
 interface OpenOptions {
@@ -295,7 +291,7 @@ test.describe('at 1280px', () => {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('plain drag')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'plain drag')
     const sunday = await sundayOf(WEEKS.plainDrag)
     const region = await openCalendar(page, 'week', sunday)
     const calls = recordServerActions(page)
@@ -317,7 +313,7 @@ test.describe('at 1280px', () => {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('shift drag')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'shift drag')
     const sunday = await sundayOf(WEEKS.shiftDrag)
     const region = await openCalendar(page, 'week', sunday)
     const calls = recordServerActions(page)
@@ -348,7 +344,7 @@ test.describe('at 1280px', () => {
   // that press a plain one, so a Shift drag on an event is an ordinary move.
   test('a Shift drag on an existing event moves it, with no copies', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('shift chip drag')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'shift chip drag')
     const sunday = await sundayOf(WEEKS.shiftChipDrag)
     const [first] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'week', sunday)
@@ -383,7 +379,7 @@ test.describe('at 1280px', () => {
 
   test('a Shift click on an event opens its popover and changes nothing', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('shift chip click')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'shift chip click')
     const sunday = await sundayOf(WEEKS.shiftChipClick)
     const [first] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'week', sunday)
@@ -409,7 +405,7 @@ test.describe('at 1280px', () => {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('toolbar')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'toolbar')
     const sunday = await sundayOf(WEEKS.toolbar)
     const [first, second] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'week', sunday)
@@ -453,7 +449,7 @@ test.describe('at 1280px', () => {
 
   test('dragging one of two selected events moves both in one call', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('group drag')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'group drag')
     const sunday = await sundayOf(WEEKS.groupDrag)
     const [first, second] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'week', sunday)
@@ -477,7 +473,7 @@ test.describe('at 1280px', () => {
 
   test('declining the fixed question leaves a fixed event as it was', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('fixed decline')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'fixed decline')
     const sunday = await sundayOf(WEEKS.fixedDecline)
     const [fixed, other] = await seedPair(prefix, sunday, { first: true })
     const region = await openCalendar(page, 'week', sunday)
@@ -521,7 +517,7 @@ test.describe('at 1280px', () => {
 
   test('accepting the fixed question moves, edits and deletes a fixed event', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('fixed accept')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'fixed accept')
     const sunday = await sundayOf(WEEKS.fixedAccept)
     const [fixed, other] = await seedPair(prefix, sunday, { first: true })
     const region = await openCalendar(page, 'week', sunday)
@@ -560,7 +556,7 @@ test.describe('at 1280px', () => {
 
   test('Escape and a press on an empty cell clear the selection', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('escape')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'escape')
     const sunday = await sundayOf(WEEKS.escape)
     const [first, second] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'week', sunday)
@@ -580,7 +576,7 @@ test.describe('at 1280px', () => {
 
   test('Month is read-only: Ctrl+click on an event selects nothing', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('month')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'month')
     const sunday = await sundayOf(WEEKS.month)
     const [first] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'month', sunday)
@@ -602,7 +598,7 @@ test.describe('at 375px', () => {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('repeat on')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'repeat on')
     const sunday = await sundayOf(WEEKS.repeatOn)
     const monday = sunday + DAY_MS
     // Monday 10:20, so the new event defaults to Monday 11:00-12:00.
@@ -654,7 +650,7 @@ test.describe('at 375px with touch', () => {
 
   test('a long-press selects an event and shows the toolbar', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('long press')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'long press')
     const sunday = await sundayOf(WEEKS.longPress)
     const [first] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, '3day', sunday + DAY_MS)
@@ -673,7 +669,7 @@ test.describe('at 375px with touch', () => {
 
   test('a long-press released over another chip opens no popover', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('release over')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'release over')
     const sunday = await sundayOf(WEEKS.longPressRelease)
     const [first, second] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'week', sunday)
@@ -695,7 +691,7 @@ test.describe('at 375px with touch', () => {
 
   test('a tap right after a long-press still opens its popover', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('tap after')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'tap after')
     const sunday = await sundayOf(WEEKS.longPressTap)
     const [first, second] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'week', sunday)
@@ -718,7 +714,7 @@ test.describe('at 375px with touch', () => {
 
   test('Month: a long-press on a pill selects nothing and opens nothing', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('pill press')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'pill press')
     const sunday = await sundayOf(WEEKS.monthLongPress)
     const [first] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, 'month', sunday)
@@ -752,7 +748,7 @@ for (const [layout, [width, viewport, view]] of AXE_LAYOUTS.entries()) {
         page,
       }) => {
         test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-        const prefix = await freshPrefix(`axe ${width} ${theme}`)
+        const prefix = await freshPrefix(TITLE_SCOPE, `axe ${width} ${theme}`)
         const sunday = await sundayOf(WEEKS.axe + layout * THEMES.length + themeIndex)
         const [fixed, other] = await seedPair(prefix, sunday, { first: true })
         const region = await openCalendar(page, view, sunday + DAY_MS, { theme })

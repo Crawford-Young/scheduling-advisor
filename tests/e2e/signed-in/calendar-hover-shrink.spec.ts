@@ -1,11 +1,11 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import {
-  deleteEventsTitled,
   eventsTitled,
   seededEventStart,
   seedUserEvents,
   type StoredUserEvent,
+  freshPrefix,
 } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
 import { recordServerActions } from '../support/server-actions'
@@ -22,9 +22,11 @@ const SETTLE_TIMEOUT_MS = 10_000
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
+// Every title this spec seeds starts with it.
+const TITLE_SCOPE = 'E2E hover shrink'
 const DAYS_PER_WEEK = 7
 const DRAG_STEPS = 10
-// Weeks after the seeded one: past calendar-select (6-18) and calendar-series-scope (30-35).
+// Weeks after the seeded one: past calendar-select (6-24) and calendar-series-scope (30-39).
 const FIRST_FREE_WEEK = 40
 // The anchor event: Monday 10:00-12:00 UTC, inside the default 9-17 window.
 const ANCHOR_HOUR_UTC = 10
@@ -66,13 +68,6 @@ async function sundayOf(week: number): Promise<number> {
 
 function isoDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10)
-}
-
-/** A prefix unique to this test, cleared first so a retry starts over. */
-async function freshPrefix(slug: string): Promise<string> {
-  const prefix = `E2E hover shrink ${slug}`
-  await deleteEventsTitled(prefix)
-  return prefix
 }
 
 /** Seeds the anchor event on the test week's Monday and returns its start. */
@@ -144,7 +139,7 @@ test.describe('at 1280px with a mouse', () => {
       page,
     }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      const prefix = await freshPrefix(view)
+      const prefix = await freshPrefix(TITLE_SCOPE, view)
       const anchor = `${prefix} anchor`
       const created = `${prefix} beside`
       const sunday = await sundayOf(WEEKS[view])
@@ -205,7 +200,7 @@ test.describe('at 375px with touch', () => {
 
   test("a tap on an event's right edge opens it and never shrinks the chip", async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('touch')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'touch')
     const anchor = `${prefix} anchor`
     const sunday = await sundayOf(WEEKS.touch)
     const anchorStart = await seedAnchor(anchor, sunday)
