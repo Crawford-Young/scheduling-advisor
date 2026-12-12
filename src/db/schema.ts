@@ -774,6 +774,13 @@ export const googleImportCalendars = pgTable(
     // Google's calendar colour (calendarList `backgroundColor`, #674): a
     // `#rrggbb` hex checked by its writers (`googleCalendarColor`), or null.
     backgroundColor: text('background_color'),
+    // Adoption cursor (#377): the (released_at, id) keyset of the last released
+    // google_event_links row this calendar looked up. No FK: it outlives the link.
+    adoptCursorReleasedAt: timestamp('adopt_cursor_released_at', {
+      withTimezone: true,
+      mode: 'date',
+    }),
+    adoptCursorLinkId: uuid('adopt_cursor_link_id'),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
