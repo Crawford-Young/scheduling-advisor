@@ -78,18 +78,21 @@ const GOAL_MODULE_PATHS: ReadonlySet<string> = new Set([
 ])
 const MEASURES_ACTIONS_PATH = 'src/server/actions/measures'
 const CY_GOALS_PATH = 'src/server/queries/cy-goals'
-/** Modules the transitive scan does not enter, with the one importer each may be entered from: Cy's session-bound read (slice 4), reached only by the chat tools module. */
+/** The Cy read's file (not its extensionless base), so a `cy-goals/index.ts` is still walked. */
+const CY_GOALS_FILE = `${CY_GOALS_PATH}.ts`
+/** Modules the transitive scan does not enter, with the one importer each may be skipped from (keyed by file path): Cy's session-bound read (slice 4), reached only by the chat tools module. */
 const TRANSITIVE_STOP_AT: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  [CY_GOALS_PATH, new Set(['src/lib/chat/tools.ts'])],
+  [CY_GOALS_FILE, new Set(['src/lib/chat/tools.ts'])],
 ])
 /**
- * The one goal-table value import (an import declaration only: never a re-export) allowed in an intermediate, by file (repo path with its
- * extension) and symbol: `goals` in `src/server/core/events.ts`, inside an owner-bound
+ * The one goal-table value import (an import declaration only: never a re-export) allowed in an
+ * intermediate, by file (repo path with its extension), symbol and the one non-exported function
+ * every reference to it must sit in: `goals` in `notGoalDoneEvent` of `src/server/core/events.ts`, inside an owner-bound
  * `NOT EXISTS (... goals.user_id = userId)` guard that blocks deleting a goal's done event and
  * returns no goal data. The walk still enters the file; any other goal import there is caught.
  */
-const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['src/server/core/events.ts', new Set(['goals'])],
+const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ['src/server/core/events.ts', new Map([['goals', 'notGoalDoneEvent']])],
 ])
 /** Every root the importer scans read. */
 const SCANNED_ROOTS = ['src', 'evals', 'scripts'] as const
@@ -288,21 +291,58 @@ function valueGoalTables(source: string, file: string): GoalTableUse[] {
 }
 
 /** Parsed results by source text: the chains share most of their modules. */
-const SPECIFIER_CACHE = new Map<string, string[]>()
+const SPECIFIER_CACHE = new Map<string, LoadScan>()
 const SOURCE_CACHE = new Map<string, string | undefined>()
 
-/** The module specifiers a source loads as values: type-only imports and re-exports are left out. */
-function valueSpecifiers(source: string, file: string): string[] {
+/** What a source loads as values: the specifiers to follow, and loads the walk cannot follow. */
+interface LoadScan {
+  readonly specifiers: readonly string[]
+  readonly unfollowable: readonly string[]
+}
+
+/** A call argument with parentheses, `as`, `satisfies`, `<T>` casts and `!` peeled off. */
+function unwrapExpression(expression: ts.Expression): ts.Expression {
+  let current = expression
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isNonNullExpression(current) ||
+    ts.isTypeAssertionExpression(current)
+  )
+    current = current.expression
+  return current
+}
+
+/** Whether an identifier only names a member or declaration, so it is not a use of a binding. */
+function isNamePosition(node: ts.Identifier): boolean {
+  const parent = node.parent
+  return (
+    (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+    (ts.isPropertyAssignment(parent) && parent.name === node) ||
+    (ts.isImportSpecifier(parent) && (parent.name === node || parent.propertyName === node))
+  )
+}
+
+/** The loads of a source: value imports and re-exports, import(), require(); anything else fails closed. */
+function valueSpecifiers(source: string, file: string): LoadScan {
   const cacheKey = `${scriptKindOf(file)}:${source}`
   const cached = SPECIFIER_CACHE.get(cacheKey)
   if (cached !== undefined) return cached
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
   const found: string[] = []
+  const unfollowable: string[] = []
+  const fail = (node: ts.Node, reason: string): void => {
+    const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1
+    unfollowable.push(`${reason} at line ${line}`)
+  }
   const typeOnly = (bindings: ts.NamedImportsOrExports | ts.NamespaceImport | undefined): boolean =>
     bindings !== undefined &&
     !ts.isNamespaceImport(bindings) &&
     bindings.elements.length > 0 &&
     bindings.elements.every((element) => element.isTypeOnly)
+  const isRequireCallee = (node: ts.Node): boolean =>
+    ts.isCallExpression(node.parent) && node.parent.expression === node
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause
@@ -325,21 +365,103 @@ function valueSpecifiers(source: string, file: string): string[] {
       !node.isTypeOnly
     ) {
       found.push(node.moduleReference.expression.text)
-    } else if (
-      ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === 'require')) &&
-      node.arguments.length >= 1 &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.arguments.length === 1) &&
-      ts.isStringLiteralLike(node.arguments[0] as ts.Expression)
-    ) {
-      found.push((node.arguments[0] as ts.StringLiteralLike).text)
+    } else if (ts.isCallExpression(node)) {
+      const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword
+      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require'
+      const isModuleRequire =
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'module' &&
+        node.expression.name.text === 'require'
+      if (isModuleRequire) fail(node, 'a module.require call')
+      else if (isImport || isRequire) {
+        const argument =
+          node.arguments[0] === undefined ? undefined : unwrapExpression(node.arguments[0])
+        if (argument !== undefined && ts.isStringLiteralLike(argument)) found.push(argument.text)
+        else fail(node, `a non-literal ${isImport ? 'import()' : 'require()'} argument`)
+      }
+    } else if (ts.isIdentifier(node)) {
+      if (node.text === 'createRequire') fail(node, 'a createRequire reference')
+      else if (
+        node.text === 'require' &&
+        !isNamePosition(node) &&
+        !isRequireCallee(node) &&
+        !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)
+      )
+        fail(node, 'a require reference that is not a direct call')
     }
     ts.forEachChild(node, visit)
   }
   visit(tree)
-  SPECIFIER_CACHE.set(cacheKey, found)
-  return found
+  const scan: LoadScan = { specifiers: found, unfollowable }
+  SPECIFIER_CACHE.set(cacheKey, scan)
+  return scan
+}
+
+/**
+ * The 1-based lines where the schema import of `table` in `source` is used outside the one
+ * non-exported top-level function `functionName`. The function counts as exported by `export`,
+ * `export { f }` or `export default f`, and then none of its references are inside.
+ */
+function escapingReferences(
+  source: string,
+  file: string,
+  table: string,
+  functionName: string,
+): number[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const locals = new Set<string>()
+  for (const statement of tree.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
+      continue
+    if (!isRepoSpecifier(statement.moduleSpecifier.text)) continue
+    if (resolveSpecifier(statement.moduleSpecifier.text, file) !== SCHEMA_PATH) continue
+    const bindings = statement.importClause?.namedBindings
+    if (bindings === undefined || !ts.isNamedImports(bindings)) continue
+    for (const element of bindings.elements)
+      if ((element.propertyName ?? element.name).text === table) locals.add(element.name.text)
+  }
+  const guard = tree.statements.find(
+    (statement): statement is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(statement) && statement.name?.text === functionName,
+  )
+  const guardExported =
+    guard !== undefined &&
+    (ts.getCombinedModifierFlags(guard) & ts.ModifierFlags.Export) === 0 &&
+    tree.statements.some(
+      (statement) =>
+        (ts.isExportDeclaration(statement) &&
+          statement.moduleSpecifier === undefined &&
+          statement.exportClause !== undefined &&
+          ts.isNamedExports(statement.exportClause) &&
+          statement.exportClause.elements.some(
+            (element) => (element.propertyName ?? element.name).text === functionName,
+          )) ||
+        (ts.isExportAssignment(statement) &&
+          ts.isIdentifier(statement.expression) &&
+          statement.expression.text === functionName),
+    )
+  const lines: number[] = []
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isIdentifier(node) &&
+      locals.has(node.text) &&
+      !isNamePosition(node) &&
+      !ts.isImportClause(node.parent) &&
+      !(node === guard?.name)
+    ) {
+      const inside =
+        guard !== undefined &&
+        !guardExported &&
+        (ts.getCombinedModifierFlags(guard) & ts.ModifierFlags.Export) === 0 &&
+        node.pos >= guard.pos &&
+        node.end <= guard.end
+      if (!inside) lines.push(tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return lines
 }
 
 /**
@@ -356,7 +478,7 @@ function transitiveGoalReach(
   entrySource: string,
   read: (file: string) => string | undefined,
   stopAt: ReadonlyMap<string, ReadonlySet<string>> = TRANSITIVE_STOP_AT,
-  allowedTables: ReadonlyMap<string, ReadonlySet<string>> = TRANSITIVE_ALLOWED_TABLES,
+  allowedTables: ReadonlyMap<string, ReadonlyMap<string, string>> = TRANSITIVE_ALLOWED_TABLES,
 ): string | null {
   const seen = new Set<string>([entry])
   const queue: WalkNode[] = [{ file: entry, source: entrySource, chain: [entry] }]
@@ -367,15 +489,25 @@ function transitiveGoalReach(
       .map((use) => use.name)
     if (tables.length > 0)
       return `${chain.join(' -> ')} (imports or re-exports ${tables.join(', ')} from @/db/schema)`
-    for (const specifier of valueSpecifiers(source, file)) {
+    const { specifiers, unfollowable } = valueSpecifiers(source, file)
+    if (unfollowable.length > 0)
+      return `${chain.join(' -> ')} (cannot follow ${unfollowable[0] as string})`
+    for (const [table, functionName] of allowedTables.get(file) ?? []) {
+      const [line] = escapingReferences(source, file, table, functionName)
+      if (line !== undefined)
+        return `${chain.join(' -> ')} (${table} is referenced outside ${functionName} at line ${line})`
+    }
+    for (const specifier of specifiers) {
       if (!isRepoSpecifier(specifier)) continue
       const base = resolveSpecifier(specifier, file)
-      if (stopAt.get(base)?.has(file) === true || seen.has(base)) continue
+      const directoryOnly = specifier === '.' || specifier === '..' || specifier.endsWith('/')
+      const next = FILE_SUFFIXES.filter((suffix) => !directoryOnly || suffix.startsWith('/index'))
+        .map((suffix) => `${base}${suffix}`)
+        .find((candidate) => read(candidate) !== undefined)
+      if (next !== undefined && stopAt.get(next)?.has(file) === true) continue
+      if (seen.has(base)) continue
       seen.add(base)
       if (GOAL_MODULE_PATHS.has(base)) return `${[...chain, base].join(' -> ')} (goal module)`
-      const next = FILE_SUFFIXES.map((suffix) => `${base}${suffix}`).find(
-        (candidate) => read(candidate) !== undefined,
-      )
       if (next === undefined && ASSET_SPECIFIER.test(specifier)) continue
       if (next === undefined) return `${file} imports ${specifier}, which resolves to no file`
       queue.push({ file: next, source: read(next) as string, chain: [...chain, next] })
@@ -609,9 +741,148 @@ describe('goals privacy', () => {
         reason,
       )
       expect(run(files("import { goals as g } from '@/db/schema'\nexport default g"))).toBe(reason)
+    })
+
+    describe('the core/events allowance holds only inside notGoalDoneEvent', () => {
+      const core = 'src/server/core/events.ts'
+      const guardFn =
+        'function notGoalDoneEvent(userId: string) {\n  return sql`${goals.userId} = ${userId} ${goals}`\n}'
+      const withImport = (rest: string) => ({
+        [consumer]: "import { e } from '@/server/core/events'",
+        [core]: `import { events, goals } from '@/db/schema'\n${rest}`,
+        ...SCHEMA_STUB,
+      })
+      const escape = (line: number) =>
+        `${consumer} -> ${core} (goals is referenced outside notGoalDoneEvent at line ${line})`
+
+      it('passes the clean file', () => {
+        expect(
+          run(withImport(`${guardFn}\nexport const d = () => notGoalDoneEvent('u')`)),
+        ).toBeNull()
+      })
+
+      it.each([
+        ['an exported constant', 'export const t = goals', 5],
+        ['an exported object holding it', 'export default { goals }', 5],
+        ['an exported function returning it', 'export function t() {\n  return goals\n}', 6],
+        ['a local copy that is exported', 'const g = goals\nexport { g }', 5],
+      ])('fails on %s, naming the line', (_name, rest, line) => {
+        expect(run(withImport(`${guardFn}\n${rest}`))).toBe(escape(line))
+      })
+
+      it('fails on a reference when the guard function is exported', () => {
+        expect(run(withImport(`export ${guardFn}`))).toBe(escape(3))
+        expect(run(withImport(`${guardFn}\nexport { notGoalDoneEvent }`))).toBe(escape(3))
+        expect(run(withImport(`${guardFn}\nexport default notGoalDoneEvent`))).toBe(escape(3))
+      })
+    })
+
+    describe('loads the walk cannot follow fail closed', () => {
+      const fails = (body: string, reason: string, line = 1) =>
+        expect(run(viaView(body, GOAL_STUB))).toBe(
+          `${consumer} -> ${VIEW} (cannot follow ${reason} at line ${line})`,
+        )
+
+      it('fails on a non-literal import() or require() argument', () => {
+        fails(
+          "export const m = (n: string) => import('@/server/' + n)",
+          'a non-literal import() argument',
+        )
+        fails(
+          'export const m = (n: string) => import(`@/server/${n}`)',
+          'a non-literal import() argument',
+        )
+        fails('export const m = (n: string) => import(n)', 'a non-literal import() argument')
+        fails('export const m = (n: string) => require(n)', 'a non-literal require() argument')
+        fails(
+          "\nexport const m = (n: string) => require('@/' + n)",
+          'a non-literal require() argument',
+          2,
+        )
+        fails('export const m = () => import()', 'a non-literal import() argument')
+      })
+
+      it('fails on a bare require, createRequire or module.require', () => {
+        fails('export const r = require', 'a require reference that is not a direct call')
+        fails(
+          "export const r = (require)('@/server/queries/goals')",
+          'a require reference that is not a direct call',
+        )
+        fails("import { createRequire } from 'node:module'", 'a createRequire reference')
+        fails("export const r = module.require('@/server/queries/goals')", 'a module.require call')
+      })
+
+      it('follows parenthesised, cast and non-null literals instead of failing', () => {
+        for (const body of [
+          "export const m = () => import(('@/server/queries/goals'))",
+          "export const m = () => import('@/server/queries/goals' as string)",
+          "export const m = () => require('@/server/queries/goals' as const)",
+          "export const m = () => require(('@/server/queries/goals')!)",
+          "export const m = () => import('@/server/queries/goals' satisfies string)",
+        ])
+          expect(run(viaView(body, GOAL_STUB))).toBe(
+            `${consumer} -> ${VIEW} -> src/server/queries/goals (goal module)`,
+          )
+      })
+
+      it('is not tripped by a member or a local named require', () => {
+        expect(
+          run(viaView('export const a = { require: 1 }\nexport const b = a.require', GOAL_STUB)),
+        ).toBeNull()
+      })
+    })
+
+    it('resolves `.` and `..` as directories, never as a sibling file', () => {
+      const files = {
+        [consumer]: "import { a } from '.'",
+        'src/lib/chat.ts': 'export const clean = 1',
+        'src/lib/chat/index.ts': "export * from '@/server/queries/goals'",
+        ...GOAL_STUB,
+      }
+      expect(run(files)).toBe(
+        `${consumer} -> src/lib/chat/index.ts -> src/server/queries/goals (goal module)`,
+      )
       expect(
-        run(files("import { goals } from '@/db/schema'\nexport type { goals as G }")),
+        run({
+          ...files,
+          [consumer]: "import { a } from '..'",
+          'src/lib/index.ts': 'export const c = 1',
+          'src/lib/chat/index.ts': '',
+        }),
       ).toBeNull()
+      expect(
+        run({ [consumer]: "import { a } from '.'", 'src/lib/chat.ts': 'export const c = 1' }),
+      ).toBe(`${consumer} imports ., which resolves to no file`)
+    })
+
+    it('walks a cy-goals/index.ts, since only the cy-goals.ts file is sanctioned', () => {
+      const files = {
+        'src/lib/chat/tools.ts': "import { c } from '@/server/queries/cy-goals'",
+        'src/server/queries/cy-goals/index.ts': "export * from '@/server/queries/goals'",
+        ...GOAL_STUB,
+      }
+      expect(
+        transitiveGoalReach(
+          'src/lib/chat/tools.ts',
+          files['src/lib/chat/tools.ts'],
+          fixture(files),
+        ),
+      ).toBe(
+        'src/lib/chat/tools.ts -> src/server/queries/cy-goals/index.ts -> src/server/queries/goals (goal module)',
+      )
+    })
+
+    it('catches a second importer of the Cy read even when the chat tools module is walked first', () => {
+      const files = {
+        [consumer]: "import './tools'\nimport './other'",
+        'src/lib/chat/tools.ts': "import { c } from '@/server/queries/cy-goals'",
+        'src/lib/chat/other.ts': "import { c } from '@/server/queries/cy-goals'",
+        'src/server/queries/cy-goals.ts': "import { getGoals } from '@/server/queries/goals'",
+        ...GOAL_STUB,
+      }
+      expect(run(files)).toBe(
+        `${consumer} -> src/lib/chat/other.ts -> src/server/queries/cy-goals.ts -> src/server/queries/goals (goal module)`,
+      )
     })
 
     it('enters the sanctioned Cy read only from the chat tools module', () => {
