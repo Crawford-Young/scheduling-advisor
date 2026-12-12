@@ -41,6 +41,7 @@ type EntryResult = EntrySaved | Failure
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
 const SAVE_FAILED = { error: 'Failed to save entry' } as const
+const DELETE_FAILED = { error: 'Failed to delete entry' } as const
 const NOON_HOUR = 12
 
 async function signedInUser(): Promise<SignedIn | Failure> {
@@ -131,12 +132,24 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
 
 /** Edits one of the caller's entries: value (in `unit`), day and note. */
 export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
-  const caller = await signedInUser()
+  let caller: SignedIn | Failure
+  try {
+    caller = await signedInUser()
+  } catch (error) {
+    logger.error({ error }, 'updateMeasureEntry sign-in check failed')
+    return SAVE_FAILED
+  }
   if ('error' in caller) return caller
   const parsed = updateMeasureEntrySchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
   const { id, measureId, value, unit, date, note } = parsed.data
-  const zone = await getViewerTimeZone()
+  let zone: string
+  try {
+    zone = await getViewerTimeZone()
+  } catch (error) {
+    logger.error({ error }, 'updateMeasureEntry viewer zone failed')
+    return SAVE_FAILED
+  }
   const now = new Date()
   const today = localDateKey(now, zone)
   const dateError = entryDateError(date, today)
@@ -144,16 +157,22 @@ export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
 
   const owned = and(eq(measureEntries.id, id), eq(measureEntries.userId, caller.userId))
   // The composite (measure_id, user_id) FK makes the measure the caller's too.
-  const [entry] = await db
-    .select({
-      measureId: measureEntries.measureId,
-      localDate: measureEntries.localDate,
-      dimension: measures.dimension,
-    })
-    .from(measureEntries)
-    .innerJoin(measures, eq(measures.id, measureEntries.measureId))
-    .where(owned)
-    .limit(1)
+  let entry: { measureId: string; localDate: string; dimension: MeasureDimension } | undefined
+  try {
+    ;[entry] = await db
+      .select({
+        measureId: measureEntries.measureId,
+        localDate: measureEntries.localDate,
+        dimension: measures.dimension,
+      })
+      .from(measureEntries)
+      .innerJoin(measures, eq(measures.id, measureEntries.measureId))
+      .where(owned)
+      .limit(1)
+  } catch (error) {
+    logger.error({ error }, 'updateMeasureEntry entry read failed')
+    return SAVE_FAILED
+  }
   if (!entry || (measureId !== undefined && measureId !== entry.measureId)) {
     return { error: 'Entry not found' }
   }
@@ -190,7 +209,13 @@ export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
 
 /** Deletes one of the caller's entries. */
 export async function deleteMeasureEntry(input: unknown): Promise<EntryResult> {
-  const caller = await signedInUser()
+  let caller: SignedIn | Failure
+  try {
+    caller = await signedInUser()
+  } catch (error) {
+    logger.error({ error }, 'deleteMeasureEntry sign-in check failed')
+    return DELETE_FAILED
+  }
   if ('error' in caller) return caller
   const parsed = deleteMeasureEntrySchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
