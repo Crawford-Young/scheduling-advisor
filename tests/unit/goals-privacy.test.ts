@@ -221,6 +221,10 @@ const ASSET_SPECIFIER =
   /\.(?:css|scss|sass|less|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|txt|md)$/i
 /** Generous time for the real-repo walk under a loaded full run. */
 const TRANSITIVE_SCAN_TIMEOUT_MS = 30_000
+/** A generous bound for a linear SQL scan of a long text (a quadratic one took over 15 s). */
+const LINEAR_SCAN_BOUND_MS = 3_000
+/** Time a slow SQL scan may take before it fails on its bound rather than the default timeout. */
+const SLOW_SCAN_TIMEOUT_MS = 60_000
 /** One file on the walk: where it is, what it holds, and how the walk got there. */
 interface WalkNode {
   readonly file: string
@@ -562,8 +566,7 @@ const RAW_GOAL_TABLE_SQL: readonly RegExp[] = [
   /\b(measure_entries|goal_targets|goal_series_links)\b/i,
   /\b(?:from|join|into|update|table)\s+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(goals|measures)\b/i,
   /\b(goals|measures)"?\s*\.\s*"?[a-z]+_[a-z_]+/i,
-  // A comma-list FROM (`from events e, goals`), each earlier item a name with an optional alias.
-  /\bfrom\s+(?:[^\s,;()]+(?:\s+(?:as\s+)?[a-z_]\w*)?\s*,\s*)+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(goals|measures)\b/i,
+  // A comma-list FROM (`from events e, goals`) is read by `SqlListReader`, in linear time.
   // A goals or measures column qualified by its table, with the columns read from the schema.
   ...[...WORD_TABLE_COLUMNS].map(([table, { columns }]) => goalColumnPattern(table, columns)),
 ]
@@ -1037,54 +1040,141 @@ function calleeRoot(callee: ts.Expression): ts.Identifier | undefined {
   return ts.isIdentifier(root) ? root : undefined
 }
 
+/** A function with a body: a declaration, method, accessor, constructor, arrow or function expression. */
+function isRunnable(node: ts.Node): node is ts.FunctionLikeDeclaration {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isGetAccessor(node) ||
+    ts.isSetAccessor(node) ||
+    ts.isConstructorDeclaration(node) ||
+    isInlineFunction(node)
+  )
+}
+
+/** Whether a node is an arrow or function expression, an inline function. */
+function isInlineFunction(node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression {
+  return ts.isArrowFunction(node) || ts.isFunctionExpression(node)
+}
+
+/** The outermost node that only wraps `node` in parentheses or casts (`(f as F)` of `f`). */
+function pastCasts(node: ts.Node): ts.Node {
+  let at = node
+  while (isCastWrapper(at.parent)) at = at.parent
+  return at
+}
+
+/** The function a node sits in, if any. */
+function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefined {
+  let at = node.parent
+  while (at !== undefined && !isRunnable(at)) at = at.parent
+  return at
+}
+
+/**
+ * The name a function is called by in its file: a declaration's, method's or accessor's own name,
+ * or the variable, property or class field an inline function initializes; else undefined.
+ */
+function functionName(fn: ts.FunctionLikeDeclaration): string | undefined {
+  if (!isInlineFunction(fn)) return fn.name === undefined ? undefined : keyText(fn.name)
+  const holder = pastCasts(fn).parent
+  return ts.isVariableDeclaration(holder) ||
+    ts.isPropertyAssignment(holder) ||
+    ts.isPropertyDeclaration(holder)
+    ? keyText(holder.name)
+    : undefined
+}
+
+/** Whether a template has any literal text around its values (`${n} goals`, not `${t}`). */
+function hasText(template: ts.TemplateExpression): boolean {
+  return (
+    template.head.text !== '' || template.templateSpans.some((span) => span.literal.text !== '')
+  )
+}
+
+/** Whether an expression is literal text: a non-empty string, or a template with text in it. */
+function isText(expression: ts.Expression): boolean {
+  const bare = unwrapExpression(expression)
+  return ts.isTemplateExpression(bare)
+    ? hasText(bare)
+    : ts.isStringLiteralLike(bare) && bare.text !== ''
+}
+
 /**
  * Whether a string flows on into SQL, as a predicate over a file's literals. Past casts, `?:`
- * branches, `??`/`||`/`&&`, `+` and an untagged template, a value flows when it is: a `sql`
- * template value; a `new` argument; an argument of a SQL sink (a `SQL_SINK_CALLS` name, a call off
- * `sql`, `db`, `tx` or a name imported or loaded from drizzle-orm or `@/db`, or a local function
- * one of whose parameters flows); an argument of any other call whose own result flows; or held by
- * a binding, default or assignment target whose name (file-wide, scopes not told apart) is used
- * where a value flows. The string itself (or a name holding it, not a call's result) also flows
- * as a return, an arrow body, an export, a class field or an enum member. Array elements, object
- * values, JSX, comparisons, case labels, element keys and types are not flows.
+ * branches, `??`/`||`/`&&`, `+`, an untagged template and a method call on it (`t.trim()`, a
+ * derived value from there), a value flows when it is: a `sql` template value; a `new` argument;
+ * a tagged template's text handed on (``String.raw`goals` ``); an argument of a SQL sink (a
+ * `SQL_SINK_CALLS` name, a call off `sql`, `db`, `tx`, a name imported or loaded from drizzle-orm
+ * or `@/db`, or a local alias or destructure of any of those, or a local function, method or
+ * inline function one of whose parameters flows); an argument of a call handed such an inline
+ * function or local function (a callback); an argument of any other call whose own result flows;
+ * held by a binding, default or assignment target whose name (file-wide, scopes not told apart) is
+ * used where a value flows; or returned (or an arrow body) from a function a call of which, in
+ * the file, flows (by name, as a member call `o.t()` too, called in place, or handed to a call).
+ * The string itself (a name holding it, or a function returning it, but not a call's other result
+ * nor the string set in other text, as in `Your ${'goals'}` or `n + ' goals'`) also flows as an
+ * export, a class field or an enum member. Array elements, object values, JSX, comparisons, case
+ * labels, element keys and types are not flows.
  */
 function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boolean {
-  const refs = new Map<string, ts.Identifier[]>()
+  const refs = new Map<string, ts.Node[]>()
+  /** Member reads by name (`o.t`, `o['t']`), for a method or getter used off a receiver. */
+  const members = new Map<string, ts.Node[]>()
   const exported = new Set<string>()
+  /** Each function name's parameters, merged over every function of that name. */
   const functions = new Map<string, string[]>()
   const sinkNames = new Set<string>()
+  /** Names bound to a member chain or destructure of another name (`const r = sql.raw`). */
+  const aliases: { readonly names: readonly string[]; readonly root: string }[] = []
+  const add = <T>(map: Map<string, T[]>, key: string, items: readonly T[]): void => {
+    const list = map.get(key)
+    if (list === undefined) map.set(key, [...items])
+    else list.push(...items)
+  }
   const fromSqlModule = (specifier: string): boolean =>
     isDrizzleModule(specifier) ||
     (isRepoSpecifier(specifier) && resolveSpecifier(specifier, file).startsWith(DB_PATH))
+  const parameterNames = (fn: ts.SignatureDeclaration): string[] =>
+    fn.parameters.flatMap((parameter) => boundNames(parameter.name))
   const collect = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && !declaresName(node) && !ts.isPartOfTypeNode(node)) {
-      const named = refs.get(node.text) ?? []
-      named.push(node)
-      refs.set(node.text, named)
-    }
+    if (ts.isIdentifier(node) && !declaresName(node) && !ts.isPartOfTypeNode(node))
+      add(refs, node.text, [node])
+    const member = ts.isPropertyAccessExpression(node)
+      ? node.name.text
+      : ts.isElementAccessExpression(node)
+        ? literalKey(node.argumentExpression)
+        : undefined
+    if (member !== undefined) add(members, member, [node])
     if (
       ts.isVariableStatement(node) &&
       node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) === true
     )
       for (const each of node.declarationList.declarations)
         for (const name of boundNames(each.name)) exported.add(name)
-    const fn =
-      ts.isVariableDeclaration(node) && node.initializer && unwrapExpression(node.initializer)
-    if (ts.isFunctionDeclaration(node) && node.name !== undefined)
-      functions.set(
-        node.name.text,
-        node.parameters.flatMap((p) => boundNames(p.name)),
-      )
-    else if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      fn &&
-      (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))
+    if (isRunnable(node)) {
+      const named = functionName(node)
+      if (named !== undefined) add(functions, named, parameterNames(node))
+    }
+    const target = ts.isVariableDeclaration(node)
+      ? node.name
+      : isAssignment(node)
+        ? unwrapExpression(node.left)
+        : undefined
+    const value = ts.isVariableDeclaration(node)
+      ? node.initializer
+      : isAssignment(node)
+        ? node.right
+        : undefined
+    const root = value === undefined ? undefined : calleeRoot(value)
+    if (
+      root !== undefined &&
+      target !== undefined &&
+      (ts.isIdentifier(target) ||
+        ts.isObjectBindingPattern(target) ||
+        ts.isArrayBindingPattern(target))
     )
-      functions.set(
-        node.name.text,
-        fn.parameters.flatMap((p) => boundNames(p.name)),
-      )
+      aliases.push({ names: boundNames(target), root: root.text })
     const clause = ts.isImportDeclaration(node) ? node.importClause : undefined
     if (
       ts.isImportDeclaration(node) &&
@@ -1106,6 +1196,18 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     ts.forEachChild(node, collect)
   }
   collect(tree)
+  // A local alias of a sink root is one too, through any chain of aliases.
+  for (let grown = true; grown;) {
+    grown = false
+    for (const { names, root } of aliases)
+      if (
+        (SQL_SINK_ROOTS.has(root) || sinkNames.has(root)) &&
+        names.some((name) => !sinkNames.has(name))
+      ) {
+        for (const name of names) sinkNames.add(name)
+        grown = true
+      }
+  }
   const settled = new Map<string, boolean>()
   /** Memoised by key, and false while a cycle is still being judged. */
   const memo = (key: string, judge: () => boolean): boolean => {
@@ -1120,14 +1222,25 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     memo(`fn:${name}`, () =>
       (functions.get(name) ?? []).some((parameter) => nameFlows(parameter, false)),
     )
+  const parametersFlow = (fn: ts.SignatureDeclaration): boolean =>
+    parameterNames(fn).some((parameter) => nameFlows(parameter, false))
   const isSink = (callee: ts.Expression): boolean => {
+    const bare = unwrapExpression(callee)
+    if (isInlineFunction(bare)) return parametersFlow(bare)
     const name = calleeName(callee)
     const root = calleeRoot(callee)
     return (
-      (name !== undefined && SQL_SINK_CALLS.has(name)) ||
+      (name !== undefined && (SQL_SINK_CALLS.has(name) || isSinkFunction(name))) ||
       (root !== undefined &&
         (SQL_SINK_ROOTS.has(root.text) || sinkNames.has(root.text) || isSinkFunction(root.text)))
     )
+  }
+  /** Whether a call argument is a function whose parameters flow, so the call is a sink. */
+  const isSinkCallback = (argument: ts.Expression): boolean => {
+    const bare = unwrapExpression(argument)
+    return isInlineFunction(bare)
+      ? parametersFlow(bare)
+      : ts.isIdentifier(bare) && isSinkFunction(bare.text)
   }
   /** Whether a name's value flows: `direct` when it holds the string itself, not a call's result. */
   const nameFlows = (name: string, direct: boolean): boolean =>
@@ -1136,40 +1249,83 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
       () =>
         (direct && exported.has(name)) || (refs.get(name) ?? []).some((ref) => flows(ref, direct)),
     )
+  /** Whether a call of the function named `name` flows, by name or as a member (`o.t()`). */
+  const calledFlows = (name: string, direct: boolean): boolean =>
+    memo(`call:${direct}:${name}`, () =>
+      [...(refs.get(name) ?? []), ...(members.get(name) ?? [])].some((ref) => {
+        const at = pastCasts(ref)
+        const parent = at.parent
+        if (ts.isCallExpression(parent) && parent.expression === at) return flows(parent, direct)
+        if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name))
+          return calledFlows(parent.name.text, direct)
+        // A getter read, or the function handed on: its value flows only into a sink.
+        return flows(at, false)
+      }),
+    )
+  /** Whether what a function returns flows: a call of it, by name, in place, or as a callback. */
+  const resultFlows = (fn: ts.FunctionLikeDeclaration, direct: boolean): boolean =>
+    memo(`ret:${direct}:${fn.pos}`, () => {
+      const name = functionName(fn)
+      if (name !== undefined) return calledFlows(name, direct)
+      const at = pastCasts(fn)
+      return ts.isCallExpression(at.parent) && at.parent.expression === at
+        ? flows(at.parent, direct)
+        : flows(at, false)
+    })
   const flows = (value: ts.Node, direct: boolean): boolean => {
     let node = value
     let parent = node.parent
+    // Whether `node` is still the string itself rather than a value derived from it.
+    let whole = direct
     for (;;) {
       if (
         isCastWrapper(parent) ||
         (ts.isConditionalExpression(parent) && parent.condition !== node) ||
-        (ts.isBinaryExpression(parent) &&
-          (LOGICAL_OPERATORS.has(parent.operatorToken.kind) ||
-            parent.operatorToken.kind === ts.SyntaxKind.PlusToken))
+        (ts.isBinaryExpression(parent) && LOGICAL_OPERATORS.has(parent.operatorToken.kind))
       ) {
+        node = parent
+        parent = node.parent
+      } else if (
+        ts.isBinaryExpression(parent) &&
+        parent.operatorToken.kind === ts.SyntaxKind.PlusToken
+      ) {
+        if (isText(parent.left === node ? parent.right : parent.left)) whole = false
         node = parent
         parent = node.parent
       } else if (ts.isTemplateSpan(parent) && parent.expression === node) {
         const tagged = parent.parent.parent
         if (ts.isTaggedTemplateExpression(tagged)) return isSink(tagged.tag) || flows(tagged, false)
+        if (hasText(parent.parent)) whole = false
         node = parent.parent
         parent = node.parent
+      } else if (
+        (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+        parent.expression === node &&
+        ts.isCallExpression(parent.parent) &&
+        parent.parent.expression === parent
+      ) {
+        // A method called on it (`t.trim()`): its result is derived from the string.
+        node = parent.parent
+        parent = node.parent
+        whole = false
       } else break
     }
+    if (ts.isTaggedTemplateExpression(parent) && parent.template === node)
+      return isSink(parent.tag) || flows(parent, false)
     if (ts.isNewExpression(parent))
       return parent.arguments?.includes(node as ts.Expression) === true
     if (ts.isCallExpression(parent))
       return (
         parent.arguments.includes(node as ts.Expression) &&
-        (isSink(parent.expression) || flows(parent, false))
+        (isSink(parent.expression) || parent.arguments.some(isSinkCallback) || flows(parent, false))
       )
     if (
       (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) &&
       parent.initializer === node
     )
-      return boundNames(parent.name).some((name) => nameFlows(name, direct))
+      return boundNames(parent.name).some((name) => nameFlows(name, whole))
     if (ts.isShorthandPropertyAssignment(parent) && parent.objectAssignmentInitializer === node)
-      return nameFlows(parent.name.text, direct)
+      return nameFlows(parent.name.text, whole)
     if (
       ts.isBinaryExpression(parent) &&
       parent.right === node &&
@@ -1177,15 +1333,18 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     ) {
       const target = unwrapExpression(parent.left)
       return (
-        (ts.isIdentifier(target) ? nameFlows(target.text, direct) : direct) || flows(parent, direct)
+        (ts.isIdentifier(target) ? nameFlows(target.text, whole) : whole) || flows(parent, whole)
       )
     }
+    if (ts.isReturnStatement(parent)) {
+      const fn = enclosingFunction(parent)
+      return fn !== undefined && resultFlows(fn, whole)
+    }
+    if (ts.isArrowFunction(parent) && parent.body === node) return resultFlows(parent, whole)
     return (
-      direct &&
+      whole &&
       (((ts.isPropertyDeclaration(parent) || ts.isEnumMember(parent)) &&
         parent.initializer === node) ||
-        ts.isReturnStatement(parent) ||
-        (ts.isArrowFunction(parent) && parent.body === node) ||
         ts.isExportAssignment(parent) ||
         ts.isExportSpecifier(parent))
     )
@@ -3266,6 +3425,16 @@ const RELATIONAL_UNFOLLOWABLE: ReadonlyArray<readonly [string, string, string, n
     'Object used as a value',
     2,
   ],
+  // #720 second review: goals.md names these value uses; `typeof x === 'object'` is the way out.
+  ['typeof Object in a value', 'export const t = typeof Object', 'Object used as a value', 2],
+  ['typeof Reflect in a value', 'export const t = typeof Reflect', 'Reflect used as a value', 2],
+  [
+    'an instanceof Object test',
+    'export const isObject = (x: unknown) => x instanceof Object',
+    'Object used as a value',
+    2,
+  ],
+  ['Object in an array', 'export const ctors = [Object, Array]', 'Object used as a value', 2],
   [
     'a reflective read of Object',
     "export const O = Reflect.get(globalThis, 'Object')",
@@ -3392,6 +3561,7 @@ const RELATIONAL_CLEAN: readonly string[] = [
   'export const bare = (o: object) => Object.setPrototypeOf(o, null)',
   'export const code = (err: unknown) => (Object(err) as { code?: unknown }).code',
   'export const keys = (o: object) => [Object.keys(o), Object.entries(o)]',
+  "export const isObject = (x: unknown) => typeof x === 'object' && x !== null",
 ]
 
 describe('goals privacy', () => {
@@ -3791,6 +3961,15 @@ describe('goals privacy', () => {
         "const label = 'goals'\nexport const s = (n: number) => plural(n, 'goal', label)",
         "const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)\nexport const s = (n: number) => plural(n, 'goal', 'goals')",
         "export const p = (dir: string) => path.join(dir, 'goals')",
+        // #720 second review: a returned UI word whose function's result reaches no SQL sink in the
+        // file, and a goal word set inside other text.
+        "export const label = (n: number) => `${n} ${n === 1 ? 'goal' : 'goals'}`",
+        "export function title(k: string): string {\n  switch (k) {\n    case 'g':\n      return 'goals'\n    default:\n      return ''\n  }\n}",
+        "export const tab = (p: URLSearchParams) => p.get('tab') ?? 'goals'",
+        "const T = 'goals'\nexport const t = () => T",
+        "function noun(n: number): string {\n  return n === 1 ? 'goal' : 'goals'\n}\nexport const s = (n: number) => `${n} ${noun(n)}`",
+        "export const heading = 'Your ' + 'goals'",
+        "export const heading = `Your ${'goals'}`",
       ])('passes %s', (body) => {
         expect(
           run(viaView(body, { 'src/server/queries/goals-label.ts': 'export const x = 1' })),
@@ -3819,23 +3998,49 @@ describe('goals privacy', () => {
           2,
         ],
         ['an assignment', "let t = ''\nt = 'goals'\nexport const q = sql.raw(t)", 'goals', 2],
-        ['a logical assignment', "export const f = (t?: string) => (t ??= 'goals')", 'goals', 1],
+        [
+          'a logical assignment',
+          "const f = (t?: string) => (t ??= 'goals')\nexport const q = sql.raw(f())",
+          'goals',
+          1,
+        ],
         [
           'a default in a destructuring assignment',
           "let t\n;({ t = 'measures' } = o)\nexport const q = sql.raw(t)",
           'measures',
           2,
         ],
-        ['a return', "export function n() {\n  return 'goals'\n}", 'goals', 2],
-        ['an arrow body', "export const n = () => 'measures'", 'measures', 1],
+        // #720 second review: a return or arrow body flows only through a call in the same file.
+        [
+          'a return',
+          "export function n() {\n  return 'goals'\n}\nexport const q = sql.raw(n())",
+          'goals',
+          2,
+        ],
+        [
+          'an arrow body',
+          "export const n = () => 'measures'\nexport const q = sql.raw(n())",
+          'measures',
+          1,
+        ],
         [
           'a cast ternary branch',
-          "export const n = (f: boolean) => (f ? 'goals' : 'events') as string",
+          "export const n = (f: boolean) => (f ? 'goals' : 'events') as string\nexport const q = sql.raw(n(true))",
           'goals',
           1,
         ],
-        ['a ?? fallback', "export const n = (t?: string) => t ?? 'measures'", 'measures', 1],
-        ['a || fallback', "export const n = (t?: string) => t || ('goals' as const)", 'goals', 1],
+        [
+          'a ?? fallback',
+          "const n = (t?: string) => t ?? 'measures'\nexport const q = sql.raw(n())",
+          'measures',
+          1,
+        ],
+        [
+          'a || fallback',
+          "const n = (t?: string) => t || ('goals' as const)\nexport const q = sql.raw(n())",
+          'goals',
+          1,
+        ],
         ['a quoted, qualified name', 'export const t = \'"public"."goals"\'', 'goals', 1],
         ['a name in capitals', "export const t = 'GOALS'", 'goals', 1],
         ['a class field', "export class T {\n  name = 'goals'\n}", 'goals', 2],
@@ -3892,11 +4097,98 @@ describe('goals privacy', () => {
           'goals',
           2,
         ],
-        ['a binding returned', "const t = 'goals'\nexport const f = () => t", 'goals', 1],
+        [
+          'a binding returned',
+          "const t = 'goals'\nexport const f = () => t\nexport const q = sql.raw(f())",
+          'goals',
+          1,
+        ],
         ['a binding exported by name', "const t = 'measures'\nexport { t }", 'measures', 1],
         [
           'a binding copied into one handed to sql.raw',
           "const t = 'goals'\nconst u = t\nexport const q = sql.raw(u)",
+          'goals',
+          1,
+        ],
+        // #720 second review: sinks held in a local name, inline wrappers and method receivers.
+        ['a held sql.raw', "const r = sql.raw\nexport const q = r('goals')", 'goals', 2],
+        [
+          'a renamed destructure of sql',
+          "const { raw: r } = sql\nexport const q = r('goals')",
+          'goals',
+          2,
+        ],
+        ['a held db.execute', "const ex = db.execute\nexport const q = ex(t('goals'))", 'goals', 2],
+        [
+          'an immediately invoked wrapper',
+          "export const q = ((n: string) => sql.raw(n))('goals')",
+          'goals',
+          1,
+        ],
+        [
+          'a call whose callback hands its parameter to sql.raw',
+          "export const q = run('goals', (n: string) => sql.raw(n))",
+          'goals',
+          1,
+        ],
+        [
+          'a rest-parameter wrapper calling a method on it',
+          "const w = (...n: string[]) => sql.raw(n.join(''))\nexport const q = w('goals')",
+          'goals',
+          2,
+        ],
+        [
+          'a method call on the string',
+          "export const q = sql.raw('GOALS'.toLowerCase())",
+          'goals',
+          1,
+        ],
+        [
+          'a method call on a name holding it',
+          "const t = 'goals'\nexport const q = sql.raw(t.trim())",
+          'goals',
+          1,
+        ],
+        ['a String.raw template', 'export const q = sql.raw(String.raw`goals`)', 'goals', 1],
+        [
+          'an object property wrapper',
+          "const w = { t: (n: string) => sql.raw(n) }\nexport const q = w.t('goals')",
+          'goals',
+          2,
+        ],
+        [
+          'an object method wrapper',
+          "const w = {\n  t(n: string) {\n    return sql.raw(n)\n  },\n}\nexport const q = w.t('goals')",
+          'goals',
+          6,
+        ],
+        [
+          'a class method wrapper',
+          "class W {\n  t(n: string) {\n    return sql.raw(n)\n  }\n}\nexport const q = new W().t('goals')",
+          'goals',
+          6,
+        ],
+        [
+          'a callback return handed on to sql.raw',
+          "export const q = sql.raw(['x'].map(() => 'goals').join(''))",
+          'goals',
+          1,
+        ],
+        [
+          'a getter read handed to sql.raw',
+          "const o = {\n  get n() {\n    return 'goals'\n  },\n}\nexport const q = sql.raw(o.n)",
+          'goals',
+          3,
+        ],
+        [
+          'a local function result exported',
+          "function n() {\n  return 'measures'\n}\nexport const t = n()",
+          'measures',
+          2,
+        ],
+        [
+          'an immediately invoked result exported',
+          "export const t = (() => 'goals')()",
           'goals',
           1,
         ],
@@ -3921,6 +4213,17 @@ describe('goals privacy', () => {
             [component]:
               "const label = 'goals'\nexport const Tab = () => <Tabs value={label}>{label}</Tabs>",
           }),
+        ).toBeNull()
+      })
+
+      // #720 second review: a function returning a goal word, called only for JSX, is UI text.
+      it.each([
+        "function noun(n: number): string {\n  return n === 1 ? 'goal' : 'goals'\n}\nexport const C = (n: number) => <span>{noun(n)}</span>",
+        "export const C = (n: number) => <ul aria-label={`${n} ${n === 1 ? 'goal' : 'goals'}`} />",
+      ])('passes a goal word returned for JSX: %s', (body) => {
+        const component = 'src/components/goals-count.tsx'
+        expect(
+          run({ [consumer]: "import { C } from '@/components/goals-count'", [component]: body }),
         ).toBeNull()
       })
 
@@ -5372,6 +5675,17 @@ describe('goals privacy', () => {
     expect(goalTableInSql(`goal ${'from a on x '.repeat(5_000)}`)).toBeUndefined()
     expect(goalTableInSql(`goal ${'from a b, '.repeat(5_000)}`)).toBeUndefined()
   })
+
+  // #720 second review: a comma-list regex backtracked quadratically over repeated FROM items.
+  it(
+    'reads a long run of comma-list FROM items in linear time',
+    () => {
+      const start = performance.now()
+      expect(goalTableInSql(`goal ${'from a, '.repeat(20_000)}`)).toBeUndefined()
+      expect(performance.now() - start).toBeLessThan(LINEAR_SCAN_BOUND_MS)
+    },
+    SLOW_SCAN_TIMEOUT_MS,
+  )
 
   it('the scan covers src, evals and scripts', () => {
     for (const root of SCANNED_ROOTS) expect(sourceFiles(root).length).toBeGreaterThan(0)
