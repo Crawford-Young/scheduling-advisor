@@ -11,7 +11,7 @@ import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
 import { recordServerActions } from '../support/server-actions'
 
 // Hover-shrink create (cybond-specs#32, `hoverShrinkCreate` in @crawfordyoung/ui ≥0.46.0, strip
-// geometry verified against 0.47.5): a mouse on an event's right edge shrinks the chip, so the
+// geometry verified against 0.47.6): a mouse on an event's right edge shrinks the chip, so the
 // freed strip beside it takes a normal drag-create. Happy-dom has no hover or layout, so the
 // gesture is driven here. Every test works in its own week, past every other calendar spec's,
 // under its own title prefix.
