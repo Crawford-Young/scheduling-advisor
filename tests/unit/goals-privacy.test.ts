@@ -98,7 +98,13 @@ const MODULE_SPECIFIER = /(['"`])((?:@\/|\.{1,2}\/)[^'"`$\n]*)\1/g
 
 /** Whether a specifier names a repo file (`@/` or relative) rather than a package. */
 function isRepoSpecifier(specifier: string): boolean {
-  return specifier.startsWith('@/') || specifier.startsWith('./') || specifier.startsWith('../')
+  return (
+    specifier === '.' ||
+    specifier === '..' ||
+    specifier.startsWith('@/') ||
+    specifier.startsWith('./') ||
+    specifier.startsWith('../')
+  )
 }
 
 /** A repo specifier (`@/` or relative) as a repo path with no extension or `/index`. */
@@ -162,7 +168,7 @@ function goalReach(source: string, fromFile?: string): string | null {
 }
 
 /** Source extensions and index files a repo path may resolve to, in lookup order. */
-const FILE_SUFFIXES = [
+const FILE_SUFFIXES: readonly string[] = [
   '.ts',
   '.tsx',
   '.mts',
@@ -176,6 +182,25 @@ const FILE_SUFFIXES = [
   '/index.js',
   '/index.mjs',
 ]
+/** Imports that load an asset, not code: leaves of the walk, neither followed nor failed on. */
+const ASSET_SPECIFIER =
+  /\.(?:css|scss|sass|less|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|txt|md)$/i
+/** Generous time for the real-repo walk under a loaded full run. */
+const TRANSITIVE_SCAN_TIMEOUT_MS = 30_000
+/** One file on the walk: where it is, what it holds, and how the walk got there. */
+interface WalkNode {
+  readonly file: string
+  readonly source: string
+  readonly chain: readonly string[]
+}
+/** The parser's script kind for a file, from its extension (so `<T>(x) => x` is not JSX in a .ts file). */
+function scriptKindOf(file: string): ts.ScriptKind {
+  if (/\.[cm]?ts$/.test(file)) return ts.ScriptKind.TS
+  if (/\.tsx$/.test(file)) return ts.ScriptKind.TSX
+  if (/\.jsx$/.test(file)) return ts.ScriptKind.JSX
+  if (/\.[cm]?js$/.test(file)) return ts.ScriptKind.JS
+  return ts.ScriptKind.TSX
+}
 /** The schema module's repo path (no extension); it defines the goal tables, so it is never an intermediate to flag. */
 const SCHEMA_PATH = 'src/db/schema'
 
@@ -185,13 +210,7 @@ const SCHEMA_PATH = 'src/db/schema'
  */
 function valueGoalTables(source: string, file: string): string[] {
   if (file.replace(/\.(?:[cm]?[jt]sx?)$/, '') === SCHEMA_PATH) return []
-  const tree = ts.createSourceFile(
-    'scan.tsx',
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  )
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
   const fromSchema = (specifier: ts.Expression | undefined): boolean =>
     specifier !== undefined &&
     ts.isStringLiteral(specifier) &&
@@ -224,16 +243,11 @@ const SPECIFIER_CACHE = new Map<string, string[]>()
 const SOURCE_CACHE = new Map<string, string | undefined>()
 
 /** The module specifiers a source loads as values: type-only imports and re-exports are left out. */
-function valueSpecifiers(source: string): string[] {
-  const cached = SPECIFIER_CACHE.get(source)
+function valueSpecifiers(source: string, file: string): string[] {
+  const cacheKey = `${scriptKindOf(file)}:${source}`
+  const cached = SPECIFIER_CACHE.get(cacheKey)
   if (cached !== undefined) return cached
-  const tree = ts.createSourceFile(
-    'scan.tsx',
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  )
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
   const found: string[] = []
   const typeOnly = (bindings: ts.NamedImportsOrExports | ts.NamespaceImport | undefined): boolean =>
     bindings !== undefined &&
@@ -275,7 +289,7 @@ function valueSpecifiers(source: string): string[] {
     ts.forEachChild(node, visit)
   }
   visit(tree)
-  SPECIFIER_CACHE.set(source, found)
+  SPECIFIER_CACHE.set(cacheKey, found)
   return found
 }
 
@@ -296,18 +310,16 @@ function transitiveGoalReach(
   allowedTables: ReadonlyMap<string, ReadonlySet<string>> = TRANSITIVE_ALLOWED_TABLES,
 ): string | null {
   const seen = new Set<string>([entry])
-  const queue: Array<{ file: string; source: string; chain: string[] }> = [
-    { file: entry, source: entrySource, chain: [entry] },
-  ]
+  const queue: WalkNode[] = [{ file: entry, source: entrySource, chain: [entry] }]
   while (queue.length > 0) {
-    const { file, source, chain } = queue.shift() as (typeof queue)[number]
+    const { file, source, chain } = queue.shift() as WalkNode
     const tables = valueGoalTables(source, file).filter(
       (name) => allowedTables.get(file)?.has(name) !== true,
     )
     if (tables.length > 0)
       return `${chain.join(' -> ')} (imports or re-exports ${tables.join(', ')} from @/db/schema)`
-    for (const specifier of valueSpecifiers(source)) {
-      if (!isRepoSpecifier(specifier)) continue
+    for (const specifier of valueSpecifiers(source, file)) {
+      if (!isRepoSpecifier(specifier) || ASSET_SPECIFIER.test(specifier)) continue
       const base = resolveSpecifier(specifier, file)
       if (stopAt.has(base) || seen.has(base)) continue
       seen.add(base)
@@ -354,19 +366,32 @@ describe('goals privacy', () => {
     expect(offending).toEqual([])
   })
 
-  it('no cross-user or Cy module reaches goal data through a value import chain', () => {
-    const offending = CROSS_USER_AND_CY_PATHS.flatMap(sourceFiles).flatMap((file) => {
-      const reason = transitiveGoalReach(repoPath(file), scannedSource(file), readRepoFile)
-      return reason === null ? [] : [`${repoPath(file)}: ${reason}`]
-    })
-    expect(offending).toEqual([])
-  }, 30_000)
+  it(
+    'no cross-user or Cy module reaches goal data through a value import chain',
+    () => {
+      const offending = CROSS_USER_AND_CY_PATHS.flatMap(sourceFiles).flatMap((file) => {
+        const reason = transitiveGoalReach(repoPath(file), scannedSource(file), readRepoFile)
+        return reason === null ? [] : [`${repoPath(file)}: ${reason}`]
+      })
+      expect(offending).toEqual([])
+    },
+    TRANSITIVE_SCAN_TIMEOUT_MS,
+  )
 
   describe('the transitive scan', () => {
     const consumer = 'src/lib/chat/fixture.ts'
     const fixture = (files: Record<string, string>) => (file: string) => files[file]
     const run = (files: Record<string, string>) =>
       transitiveGoalReach(consumer, files[consumer] as string, fixture(files))
+
+    const GOAL_STUB = { 'src/server/queries/goals.ts': 'export const getGoals = 1' }
+    const SCHEMA_STUB = { 'src/db/schema.ts': 'export const goals = 1' }
+    const VIEW = 'src/lib/goals/view.ts'
+    const viaView = (body: string, stubs: Record<string, string>): Record<string, string> => ({
+      [consumer]: "import { g } from '@/lib/goals/view'",
+      [VIEW]: body,
+      ...stubs,
+    })
 
     it.each([
       ['a value re-export', "export { getGoals } from '@/server/queries/goals'"],
@@ -381,13 +406,73 @@ describe('goals privacy', () => {
       ],
       ['a default import with type names', "import d, { type A } from '@/server/queries/goals'"],
       ['a dynamic import', "export const g = () => import('@/server/queries/goals')"],
-      ['a goal table', "import { goals } from '@/db/schema'"],
-    ])('catches %s in an intermediate', (_name, body) => {
-      const files = {
-        [consumer]: "import { g } from '@/lib/goals/view'",
-        'src/lib/goals/view.ts': body,
+      [
+        'a dynamic import with options',
+        "export const m = () => import('@/server/queries/goals', { with: {} })",
+      ],
+    ])('catches %s in an intermediate as a goal module', (_name, body) => {
+      expect(run(viaView(body, GOAL_STUB))).toBe(
+        `${consumer} -> ${VIEW} -> src/server/queries/goals (goal module)`,
+      )
+    })
+
+    it.each([
+      ['a goal table import', "import { goals } from '@/db/schema'", 'goals'],
+      ['a named re-export of a goal table', "export { goals } from '@/db/schema'", 'goals'],
+      [
+        'a renamed re-export of a goal table',
+        "export { measures as m } from '@/db/schema'",
+        'measures',
+      ],
+      [
+        'export * from the schema',
+        "export * from '@/db/schema'",
+        'goals, measures, goalTargets, measureEntries, goalSeriesLinks',
+      ],
+      ['a relative schema path', "export { goalTargets } from '../../db/schema'", 'goalTargets'],
+      ['a schema path with an extension', "import { goals } from '@/db/schema.ts'", 'goals'],
+    ])('catches %s in an intermediate as a goal table', (_name, body, tables) => {
+      expect(run(viaView(body, SCHEMA_STUB))).toBe(
+        `${consumer} -> ${VIEW} (imports or re-exports ${tables} from @/db/schema)`,
+      )
+    })
+
+    it('is not fooled by a generic arrow or an angle-bracket cast ahead of a goal reach', () => {
+      const body = (head: string) =>
+        `${head}\nexport { getGoals } from '@/server/queries/goals'\nexport const m = () => import('@/server/queries/goals')`
+      for (const head of [
+        'export const id = <T,>(x: T): T => x',
+        'export const id = <T>(x: T): T => x',
+        'export const n = <number>1',
+      ]) {
+        expect(run(viaView(body(head), GOAL_STUB))).toContain('(goal module)')
       }
-      expect(run(files)).toContain('src/lib/goals/view.ts')
+      expect(
+        run(
+          viaView(`export const id = <T>(x: T): T => x\nexport * from '@/db/schema'`, SCHEMA_STUB),
+        ),
+      ).toContain('from @/db/schema)')
+      // In a .tsx or .jsx file the same text is JSX, so the walk must not choke on it either.
+      expect(
+        transitiveGoalReach(
+          'src/components/chat/x.tsx',
+          "export const a = <div>{'x'}</div>\nexport * from '@/server/queries/goals'",
+          fixture(GOAL_STUB),
+        ),
+      ).toContain('(goal module)')
+    })
+
+    it('follows `.` and `..` as repo paths, and treats assets as leaves', () => {
+      const files = {
+        [consumer]: "import { a } from '.'\nimport '../x.css'\nimport d from './data.json'",
+        'src/lib/chat/index.ts': "export * from '..'",
+        'src/lib/index.ts': "export * from '@/server/queries/goals'",
+        ...GOAL_STUB,
+      }
+      expect(run(files)).toBe(
+        `${consumer} -> src/lib/chat/index.ts -> src/lib/index.ts -> src/server/queries/goals (goal module)`,
+      )
+      expect(run({ [consumer]: "import '../x.css'\nimport './data.json'" })).toBeNull()
     })
 
     it('follows a chain of re-exports, relative and aliased, through an index file', () => {
@@ -445,24 +530,6 @@ describe('goals privacy', () => {
           'src/server/core/more.ts': "export { getGoals } from '@/server/queries/goals'",
         }),
       ).toContain('src/server/core/more.ts')
-    })
-
-    it.each([
-      ['a named re-export of a goal table', "export { goals } from '@/db/schema'"],
-      ['a renamed re-export of a goal table', "export { measures as m } from '@/db/schema'"],
-      ['export * from the schema', "export * from '@/db/schema'"],
-      ['a relative schema path', "export { goalTargets } from '../../db/schema'"],
-      ['a schema path with an extension', "import { goals } from '@/db/schema.ts'"],
-      [
-        'a dynamic import with options',
-        "export const m = () => import('@/server/queries/goals', { with: {} })",
-      ],
-    ])('catches %s in an intermediate', (_name, body) => {
-      const files = {
-        [consumer]: "import { g } from '@/lib/goals/view'",
-        'src/lib/goals/view.ts': body,
-      }
-      expect(run(files)).toContain('src/lib/goals/view.ts')
     })
 
     it('catches a schema re-export in the consumer itself, and ignores non-goal and type-only ones', () => {
