@@ -1,6 +1,6 @@
 {
   "id": "propose-event-daily-03",
-  "notes": "Monday 2031-06-02: the rest of June is 29 days. A count of 30 is also a fair reading of \"this month\", so both are accepted. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "notes": "Monday 2031-06-02: the rest of June is 29 days. A count of 30 is also a fair reading of \"this month\", so both are accepted. system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],

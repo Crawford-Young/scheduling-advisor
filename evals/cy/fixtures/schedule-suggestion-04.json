@@ -1,6 +1,6 @@
 {
   "id": "schedule-suggestion-04",
-  "notes": "Tutoring (Tuesday 17:00) and the recital (Thursday 18:30) are fixed and must stay clear. Slots are the asked-for display; a single proposal is accepted too, as in the first schedule-suggestion fixture. No write. system-prompt.ts:38-40 (Display tools); system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves).",
+  "notes": "Tutoring (Tuesday 17:00) and the recital (Thursday 18:30) are fixed and must stay clear. Slots are the asked-for display; a single proposal is accepted too, as in the first schedule-suggestion fixture. No write. system-prompt.ts §'**Display tools**' (Display tools); system-prompt.ts §'## Fixed events' (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],

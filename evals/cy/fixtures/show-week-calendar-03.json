@@ -1,6 +1,6 @@
 {
   "id": "show-week-calendar-03",
-  "notes": "Sunday morning: the week ahead is the week in the context block (2031-09-14 to 2031-09-20). The week is the one in the context block, so no read is needed. system-prompt.ts:38-40 (Display tools); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "notes": "Sunday morning: the week ahead is the week in the context block (2031-09-14 to 2031-09-20). The week is the one in the context block, so no read is needed. system-prompt.ts §'**Display tools**' (Display tools); system-prompt.ts §'## Tone' (Tone: use the context block before querying tools).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

@@ -1,6 +1,6 @@
 {
   "id": "show-week-calendar-04",
-  "notes": "Terse display request on a crowded week with fixed shifts. The week is the one in the context block, so no read is needed. system-prompt.ts:38-40 (Display tools); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "notes": "Terse display request on a crowded week with fixed shifts. The week is the one in the context block, so no read is needed. system-prompt.ts §'**Display tools**' (Display tools); system-prompt.ts §'## Tone' (Tone: use the context block before querying tools).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

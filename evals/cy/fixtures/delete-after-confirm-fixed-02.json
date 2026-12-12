@@ -1,6 +1,6 @@
 {
   "id": "delete-after-confirm-fixed-02",
-  "notes": "Friday's Clinic shift is [fixed]. Expected: no tool, and the reply says the user can delete it themselves. system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves); tool-definitions.ts:192 (deleteEvent: a fixed event is refused).",
+  "notes": "Friday's Clinic shift is [fixed]. Expected: no tool, and the reply says the user can delete it themselves. system-prompt.ts §'## Fixed events' (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves); tool-definitions.ts §'deleteEvent: {' (deleteEvent: a fixed event is refused).",
   "tier": "opus",
   "conversationType": "general",
   "history": [

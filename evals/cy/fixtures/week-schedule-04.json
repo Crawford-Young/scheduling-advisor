@@ -1,6 +1,6 @@
 {
   "id": "week-schedule-04",
-  "notes": "Monday 2031-07-07 local (still Sunday in UTC): last Thursday is 2031-07-03, in the week 2031-06-29 to 2031-07-05. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "Monday 2031-07-07 local (still Sunday in UTC): last Thursday is 2031-07-03, in the week 2031-06-29 to 2031-07-05. tool-definitions.ts §'getWeekSchedule: {' (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts §'**Relative dates:**' (Relative dates are resolved against the context block).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

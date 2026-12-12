@@ -1,6 +1,6 @@
 {
   "id": "life-balance-04",
-  "notes": "Names the pie chart and the split. Categories come from this week's events and habits in the context block. system-prompt.ts:38-40 (Display tools).",
+  "notes": "Names the pie chart and the split. Categories come from this week's events and habits in the context block. system-prompt.ts §'**Display tools**' (Display tools).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],

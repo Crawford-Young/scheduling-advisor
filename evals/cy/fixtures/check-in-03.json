@@ -1,6 +1,6 @@
 {
   "id": "check-in-03",
-  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Follow-up with an explicit change to a non-fixed event. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:43 (proposeAction before updating or deleting an existing event).",
+  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Follow-up with an explicit change to a non-fixed event. system-prompt.ts §'## Confirmation rule' (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts §'**Propose tools**' (proposeAction before updating or deleting an existing event).",
   "tier": "opus",
   "conversationType": "check_in",
   "history": [

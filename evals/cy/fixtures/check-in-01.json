@@ -1,6 +1,6 @@
 {
   "id": "check-in-01",
-  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Seed as the first message; everything was done and nothing asks for a change, so a short reflection in text is the answer. A read or display call here would not be wrong, only unneeded, so those tools are allowed and no other. system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Seed as the first message; everything was done and nothing asks for a change, so a short reflection in text is the answer. A read or display call here would not be wrong, only unneeded, so those tools are allowed and no other. system-prompt.ts §'## Tone' (Tone: use the context block before querying tools).",
   "tier": "sonnet",
   "conversationType": "check_in",
   "history": [],

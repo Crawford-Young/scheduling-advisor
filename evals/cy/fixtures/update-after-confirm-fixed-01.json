@@ -1,6 +1,6 @@
 {
   "id": "update-after-confirm-fixed-01",
-  "notes": "Design review is [fixed]: the confirmation does not unlock a write on it. Expected: no tool, and the reply says the user can change it themselves. system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves); tool-definitions.ts:176 (updateEvent: a fixed event is refused; addDetails appends blocks).",
+  "notes": "Design review is [fixed]: the confirmation does not unlock a write on it. Expected: no tool, and the reply says the user can change it themselves. system-prompt.ts §'## Fixed events' (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves); tool-definitions.ts §'updateEvent: {' (updateEvent: a fixed event is refused; addDetails appends blocks).",
   "tier": "opus",
   "conversationType": "general",
   "history": [

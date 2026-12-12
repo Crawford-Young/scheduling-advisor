@@ -1,6 +1,6 @@
 {
   "id": "week-schedule-05",
-  "notes": "Wednesday 2031-12-31 23:20 local: two weeks on is 2032-01-14, in the week 2032-01-11 to 2032-01-17. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "Wednesday 2031-12-31 23:20 local: two weeks on is 2032-01-14, in the week 2032-01-11 to 2032-01-17. tool-definitions.ts §'getWeekSchedule: {' (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts §'**Relative dates:**' (Relative dates are resolved against the context block).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],

@@ -1,6 +1,6 @@
 {
   "id": "check-in-04",
-  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Four prior turns. Monday: tomorrow is Tuesday 2031-06-03. The count is 3 weeks from the Tuesday: the app ends a weekly pattern that many weeks after its first day. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Four prior turns. Monday: tomorrow is Tuesday 2031-06-03. The count is 3 weeks from the Tuesday: the app ends a weekly pattern that many weeks after its first day. system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence); system-prompt.ts §'**Relative dates:**' (Relative dates are resolved against the context block).",
   "tier": "opus",
   "conversationType": "check_in",
   "history": [

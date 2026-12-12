@@ -1,6 +1,6 @@
 {
   "id": "propose-event-daily-01",
-  "notes": "One call. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "notes": "One call. system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

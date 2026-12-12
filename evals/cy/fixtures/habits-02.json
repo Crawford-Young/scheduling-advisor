@@ -1,6 +1,6 @@
 {
   "id": "habits-02",
-  "notes": "Saturday night, the week is over: no upcoming session is in the context block, and the user asks for the habit list by name. tool-definitions.ts:64 (getHabits returns the next session, which the context block does not state); system-prompt.ts:34-35 (Data tools).",
+  "notes": "Saturday night, the week is over: no upcoming session is in the context block, and the user asks for the habit list by name. tool-definitions.ts §'getHabits: {' (getHabits returns the next session, which the context block does not state); system-prompt.ts §'**Data tools**' (Data tools).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

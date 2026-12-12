@@ -1,6 +1,6 @@
 {
   "id": "week-schedule-03",
-  "notes": "Friday: next week is 2031-03-30 to 2031-04-05 (the clocks go forward on the 30th). tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
+  "notes": "Friday: next week is 2031-03-30 to 2031-04-05 (the clocks go forward on the 30th). tool-definitions.ts §'getWeekSchedule: {' (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],

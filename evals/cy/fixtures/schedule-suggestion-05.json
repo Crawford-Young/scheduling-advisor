@@ -1,6 +1,6 @@
 {
   "id": "schedule-suggestion-05",
-  "notes": "Thursday evening: Friday 2031-08-15 and Saturday 2031-08-16 are in the context block; Friday's clinic shift is fixed. Slots are the asked-for display; a single proposal is accepted too, as in the first schedule-suggestion fixture. No write. system-prompt.ts:38-40 (Display tools); system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves).",
+  "notes": "Thursday evening: Friday 2031-08-15 and Saturday 2031-08-16 are in the context block; Friday's clinic shift is fixed. Slots are the asked-for display; a single proposal is accepted too, as in the first schedule-suggestion fixture. No write. system-prompt.ts §'**Display tools**' (Display tools); system-prompt.ts §'## Fixed events' (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],
