@@ -182,6 +182,26 @@ describe('logMeasureEntry', () => {
     expect(await logMeasureEntry(ENTRY)).toEqual({ data: { id: ENTRY_ID } })
     expect(logger.error).toHaveBeenCalled()
   })
+
+  it.each([
+    ['auth', () => vi.mocked(auth).mockRejectedValueOnce(new Error('auth down'))],
+    [
+      'the viewer zone',
+      () => vi.mocked(getViewerTimeZone).mockRejectedValueOnce(new Error('zone')),
+    ],
+    [
+      'the measure read',
+      () =>
+        m.selectWhere.mockImplementationOnce(() => {
+          throw new Error('db down')
+        }),
+    ],
+  ])('answers an error instead of throwing when %s fails', async (_name, arrange) => {
+    arrange()
+    expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'Failed to save entry' })
+    expect(logger.error).toHaveBeenCalled()
+    expect(m.values).not.toHaveBeenCalled()
+  })
 })
 
 describe('updateMeasureEntry', () => {
@@ -266,6 +286,14 @@ describe('updateMeasureEntry', () => {
     expect(m.set).not.toHaveBeenCalled()
   })
 
+  it('still answers success when revalidatePath throws after the row is updated', async () => {
+    vi.mocked(revalidatePath).mockImplementationOnce(() => {
+      throw new Error('cache down')
+    })
+    expect(await updateMeasureEntry({ ...ENTRY, id: ENTRY_ID })).toEqual({ data: { id: ENTRY_ID } })
+    expect(logger.error).toHaveBeenCalled()
+  })
+
   it('reports an entry gone before the write, and logs a failed write', async () => {
     m.returning.mockResolvedValueOnce([])
     expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Entry not found' })
@@ -283,6 +311,14 @@ describe('deleteMeasureEntry', () => {
       and: [{ eq: ['measureEntries.id', ENTRY_ID] }, { eq: ['measureEntries.userId', USER] }],
     })
     expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
+  })
+
+  it('still answers success when revalidatePath throws after the row is deleted', async () => {
+    vi.mocked(revalidatePath).mockImplementationOnce(() => {
+      throw new Error('cache down')
+    })
+    expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ data: { id: ENTRY_ID } })
+    expect(logger.error).toHaveBeenCalled()
   })
 
   it('refuses bad input, an unknown entry, a signed-out caller and a failed write', async () => {
