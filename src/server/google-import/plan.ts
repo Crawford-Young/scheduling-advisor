@@ -437,9 +437,28 @@ function remappedFallback(
   return mapping.kind === 'series' ? mapping.series : null
 }
 
-/** Whether a series ending at `until` (null: never) still runs at or after `from`. */
-function runsFrom(until: Date | null, from: Date): boolean {
-  return until === null || until.getTime() >= from.getTime()
+/**
+ * Whether a series ending at `until` (null: never) with RDATE occurrences at
+ * `rdates` still runs at or after `from`: Google's list from `from` holds its
+ * master. An RDATE past the rule's UNTIL still counts (`rdatesFor` keeps it).
+ */
+function runsFrom(until: Date | null, rdates: readonly Date[], from: Date): boolean {
+  return (
+    until === null ||
+    until.getTime() >= from.getTime() ||
+    rdates.some((at) => at.getTime() >= from.getTime())
+  )
+}
+
+/** The RDATE occurrences a stored series master still holds: its live RDATE links' starts. */
+function storedRdates(links: ReadonlyMap<string, LinkRow>, masterId: string): Date[] {
+  const out: Date[] = []
+  for (const link of links.values()) {
+    if (link.recurringEventId !== masterId || !isRdateLink(link) || link.state !== 'active')
+      continue
+    if (link.originalStartAt) out.push(link.originalStartAt)
+  }
+  return out
 }
 
 /**
@@ -449,12 +468,14 @@ function runsFrom(until: Date | null, from: Date): boolean {
  * unmodified, its text the master's); a delta's adoption would leave each one
  * an override for good, following no later master edit. Only while the master
  * holds a live `instance` link a full list would hold it for (`hasInstanceFrom`)
- * and its mapped rule still runs at or after the window's start (`runsFrom`, as
- * `inListedWindow`'s `series` case): a full list leaves out a master whose
- * instances all ended before its window, so relisting for one would repeat
- * every run, and a master whose edit ended its rule before the window would be
- * missing from it and retired, its rows detached rather than adopted (#778);
- * its delta remaps it, its rows adopted as overrides. `links` holds the donors
+ * and its mapped series still runs at or after the window's start, its rule or
+ * an RDATE (`runsFrom`, as `inListedWindow`'s `series` case): a full list leaves
+ * out a master whose instances all ended before its window, so relisting for
+ * one would repeat every run, and a master whose edit ended its rule and every
+ * RDATE before the window would be missing from it and retired, its rows
+ * detached (#778). Its delta remaps it instead: a row on the new series' slots
+ * is adopted as an override, and one off them goes as a gone master's instance
+ * does. `links` holds the donors
  * the delta's masters take (#377 move).
  */
 export function needsAdoptionList(
@@ -467,7 +488,11 @@ export function needsAdoptionList(
   return items.some((item) => {
     const link = links.get(item.id ?? '')
     const mapped = remappedFallback(item, link, timeZone)
-    return mapped !== null && runsFrom(mapped.until, from) && hasInstanceFrom(links, link!, from)
+    return (
+      mapped !== null &&
+      runsFrom(mapped.until, mapped.rdates, from) &&
+      hasInstanceFrom(links, link!, from)
+    )
   })
 }
 
@@ -592,7 +617,8 @@ type StoredState = Pick<SyncState, 'links' | 'events' | 'series'>
  * its absence means Google deleted it. Google's list (`timeMin = from`,
  * masters unexpanded) holds a one-off starting in the window and any master
  * with an instance after `from`, however old its start: so a series with no
- * end or one ending at or after `from`, and a fallback master with a live
+ * end, one ending at or after `from` or one holding a live RDATE link at or
+ * after it (`runsFrom`, #778), and a fallback master with a live
  * `instance` link at or after `from` (a fallback link stores no end, so its
  * instance links stand in for one). Children retire with their master.
  */
@@ -608,7 +634,10 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
     }
     case 'series': {
       const series = state.series.get(link.seriesId!)
-      return series !== undefined && runsFrom(series.until, from)
+      return (
+        series !== undefined &&
+        runsFrom(series.until, storedRdates(state.links, link.googleEventId), from)
+      )
     }
     case 'fallback':
       return hasInstanceFrom(state.links, link, from)

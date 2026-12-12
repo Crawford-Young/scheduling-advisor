@@ -2767,6 +2767,46 @@ describe('needsUidBackfill (#377): a full list fills or retires every link it as
     ).toBe(false)
   })
 
+  it('asks for one for a series whose rule ended before the window but holds an RDATE in it (#778)', () => {
+    const rdate = link('r', {
+      kind: 'override',
+      eventId: 'e1',
+      recurringEventId: 'a',
+      originalStartAt: inWindow,
+      etag: RDATE_ETAG,
+      icalUid: 'a@google.com',
+    })
+    const ended = link('a', { kind: 'series', seriesId: 'ended' })
+    expect(
+      needsUidBackfill(
+        stored([
+          ['a', ended],
+          ['r', rdate],
+        ]),
+        NOW,
+      ),
+    ).toBe(true)
+    // Only the series' own live RDATE link in the window says Google still holds it.
+    const others: LinkRow[] = [
+      { ...rdate, originalStartAt: beforeWindow },
+      { ...rdate, originalStartAt: null },
+      { ...rdate, state: 'detached' },
+      { ...rdate, etag: '"i1"' },
+      { ...rdate, recurringEventId: 'b' },
+    ]
+    for (const other of others) {
+      expect(
+        needsUidBackfill(
+          stored([
+            ['a', ended],
+            ['r', other],
+          ]),
+          NOW,
+        ),
+      ).toBe(false)
+    }
+  })
+
   it.each<[string, LinkRow]>([
     ['a link that has its iCalUID', link('a', { eventId: 'e1', icalUid: 'a@google.com' })],
     ['a one-off before the listed window', link('a', { eventId: 'old' })],
@@ -4186,7 +4226,8 @@ describe('a fallback master that now maps, after review 3 (#756)', () => {
     it('asks for no full list when a Google edit ended its rule before the window, though an instance link is in it (#778)', () => {
       // Stored while the rule still ran: an instance link inside the window. The
       // edit ends the rule before it, so a full list would leave the master out
-      // and retire it, and every row would detach instead of being adopted.
+      // and retire it, detaching the rows its delta adopts. Off the ended rule,
+      // the in-window row goes as a gone master's instance does.
       const UPCOMING = new Date('2027-01-11T14:00:00Z')
       const IN_WINDOW = 'ended1_20270111T140000Z'
       const stored = new Map([
@@ -4208,6 +4249,36 @@ describe('a fallback master that now maps, after review 3 (#756)', () => {
       const seriesId = p.seriesInserts[0]!.id
       expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId }])
       expect(linkOf(p, INSTANCE)).toMatchObject({ kind: 'override', eventId: 'e-old' })
+      expect(p.eventDeletes).toEqual(['e-new'])
+      expect(linkOf(p, IN_WINDOW)).toMatchObject({ state: 'suppressed', eventId: null })
+    })
+
+    it('still asks for a full list when an RDATE past its ended rule is in the window (#778)', () => {
+      // Google's full list holds a master with any occurrence after its timeMin,
+      // an RDATE past the UNTIL included, so only that list adopts the row as a
+      // plain occurrence.
+      const RDATE_AT = new Date('2027-01-11T14:00:00Z')
+      const RDATE_ID = 'ended1_20270111T140000Z'
+      const withRdate: GoogleEvent = {
+        ...ENDED,
+        recurrence: ['RDATE:20270111T140000Z', ...ENDED.recurrence!],
+      }
+      const stored = new Map([
+        ...links,
+        [RDATE_ID, instance(RDATE_ID, 'ended1', RDATE_AT, 'e-rdate')],
+      ])
+
+      expect(needsAdoptionList([withRdate], stored, TZ, NOW)).toBe(true)
+      const { from } = expansionWindow(NOW)
+      const beforeWindow = new Date(from.getTime() - HOUR)
+      const early: GoogleEvent = {
+        ...ENDED,
+        recurrence: [
+          `RDATE:${beforeWindow.toISOString().replaceAll(/[-:]|\.\d{3}/g, '')}`,
+          ...ENDED.recurrence!,
+        ],
+      }
+      expect(needsAdoptionList([early], stored, TZ, NOW)).toBe(false)
     })
   })
 
