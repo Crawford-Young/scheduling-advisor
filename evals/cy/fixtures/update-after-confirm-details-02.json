@@ -1,6 +1,6 @@
 {
   "id": "update-after-confirm-details-02",
-  "notes": "Four prior turns. A note block in addDetails is what the tool gives for blocks, and the description field would also keep the text, so only the event id is asserted. tool-definitions.ts:176 (updateEvent: a fixed event is refused; addDetails appends blocks); system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
+  "notes": "Four prior turns. A note block in addDetails is what the tool gives for blocks, and the description field would also keep the text, so only the event id is asserted. tool-definitions.ts §'updateEvent: {' (updateEvent: a fixed event is refused; addDetails appends blocks); system-prompt.ts §'## Confirmation rule' (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [

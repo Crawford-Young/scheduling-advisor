@@ -1,6 +1,6 @@
 {
   "id": "habits-03",
-  "notes": "Saturday 22:30: this week's swim is done and next week is not in the context block. The habit's next session (getHabits) or next week's events (getWeekSchedule) both answer it; a redundant read of the current week is accepted too (every call must pass the weekStart check), and the grader judges the answer. tool-definitions.ts:64 (getHabits returns the next session, which the context block does not state); tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
+  "notes": "Saturday 22:30: this week's swim is done and next week is not in the context block. The habit's next session (getHabits) or next week's events (getWeekSchedule) both answer it; a redundant read of the current week is accepted too (every call must pass the weekStart check), and the grader judges the answer. tool-definitions.ts §'getHabits: {' (getHabits returns the next session, which the context block does not state); tool-definitions.ts §'getWeekSchedule: {' (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

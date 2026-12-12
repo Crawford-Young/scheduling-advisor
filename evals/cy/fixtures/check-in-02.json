@@ -1,6 +1,6 @@
 {
   "id": "check-in-02",
-  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Seed for a day with nothing on an empty calendar: a text reply, with nothing to read or show. A read call here would not be wrong, only unneeded, so the two read tools are allowed and no other. system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Seed for a day with nothing on an empty calendar: a text reply, with nothing to read or show. A read call here would not be wrong, only unneeded, so the two read tools are allowed and no other. system-prompt.ts §'## Tone' (Tone: use the context block before querying tools).",
   "tier": "sonnet",
   "conversationType": "check_in",
   "history": [],

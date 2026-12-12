@@ -1,6 +1,6 @@
 {
   "id": "propose-event-weekly-03",
-  "notes": "Monday: tomorrow is Tuesday 2031-07-08. The count is 4 weeks, not 8 sessions. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "notes": "Monday: tomorrow is Tuesday 2031-07-08. The count is 4 weeks, not 8 sessions. system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

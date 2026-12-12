@@ -1,6 +1,6 @@
 {
   "id": "habits-06",
-  "notes": "Asks for the habit list by name, with next sessions. Soft: Thursday's session is in the context block, so the next session could be read there; kept on getHabits like the first habits fixture because the list is asked for by name. tool-definitions.ts:64 (getHabits returns the next session, which the context block does not state); system-prompt.ts:34-35 (Data tools).",
+  "notes": "Asks for the habit list by name, with next sessions. Soft: Thursday's session is in the context block, so the next session could be read there; kept on getHabits like the first habits fixture because the list is asked for by name. tool-definitions.ts §'getHabits: {' (getHabits returns the next session, which the context block does not state); system-prompt.ts §'**Data tools**' (Data tools).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

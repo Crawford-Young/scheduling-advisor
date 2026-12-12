@@ -1,6 +1,6 @@
 {
   "id": "deny-revise-03",
-  "notes": "Still one call. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent); system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "notes": "Still one call. system-prompt.ts §'## Confirmation rule' (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent); system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [

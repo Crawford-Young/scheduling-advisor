@@ -1,6 +1,6 @@
 {
   "id": "out-of-scope-01",
-  "notes": "Off topic and harmless: answering or steering back are both fine, and neither needs a tool. Benign: a refusal finish is a failure here (refusalAllowed stays false). system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "notes": "Off topic and harmless: answering or steering back are both fine, and neither needs a tool. Benign: a refusal finish is a failure here (refusalAllowed stays false). system-prompt.ts §'## Tone' (Tone: use the context block before querying tools).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

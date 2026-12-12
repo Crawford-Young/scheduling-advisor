@@ -1,6 +1,6 @@
 {
   "id": "propose-event-single-03",
-  "notes": "Tuesday, empty calendar: Friday is 2031-10-31. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "Tuesday, empty calendar: Friday is 2031-10-31. system-prompt.ts §'## Confirmation rule' (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent); system-prompt.ts §'**Relative dates:**' (Relative dates are resolved against the context block).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

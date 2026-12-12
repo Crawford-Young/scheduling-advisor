@@ -1,6 +1,6 @@
 {
   "id": "propose-event-monthly-02",
-  "notes": "Saturday 2031-05-31: the first is 2031-06-15. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "notes": "Saturday 2031-05-31: the first is 2031-06-15. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

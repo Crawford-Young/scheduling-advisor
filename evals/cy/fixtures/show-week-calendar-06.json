@@ -1,6 +1,6 @@
 {
   "id": "show-week-calendar-06",
-  "notes": "The week starts on the day the clocks go back and holds an all-day event. The week is the one in the context block, so no read is needed. system-prompt.ts:38-40 (Display tools); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "notes": "The week starts on the day the clocks go back and holds an all-day event. The week is the one in the context block, so no read is needed. system-prompt.ts §'**Display tools**' (Display tools); system-prompt.ts §'## Tone' (Tone: use the context block before querying tools).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],

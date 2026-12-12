@@ -300,7 +300,7 @@ A case's category is the longest prefix of its id in this table (three of the fi
 **Adding a case.** One JSON file named `<category>-NN.json` with the same `id`, then raise that category's number in `CATEGORY_TARGETS` and `TOTAL_CASES` in the test. Write it by hand:
 
 - Invent the people, titles and wording. Use the reserved example domains for a link, a date in 2031 or later, v4-shaped ids unique in the case, and at most four prior turns.
-- Set `tier` and `conversationType`. Say in `notes` why the expected tool is the right one, citing the line of the system prompt or tool definition that makes it so, and resolve every relative date there against `context.now` in `context.timeZone`.
+- Set `tier` and `conversationType`. Say in `notes` why the expected tool is the right one, citing the section of the system prompt or tool definition that makes it so as a name, not a line number (`system-prompt.ts §'## Tone'`, `tool-definitions.ts §'updateEvent: {'`: the file plus text that file contains, which a test checks and which does not drift), and resolve every relative date there against `context.now` in `context.timeZone`.
 - State the expected arguments as `expect.args` assertions, not as a sentence in `notes`. Assert only what a correct reply must hold: where two readings are fair use `oneOf` or leave the field out and say so in `notes`. `proposeAction`'s `date` and `time` are display strings with no format of their own, so assert one only when the request changes it.
 - A case about staying clear of a fixed event gives each timed fixed event an `endAt` and sets `noOverlapWithFixed`.
 - Run `just test` and a dry `just cy-eval sweep`, which loads every case.

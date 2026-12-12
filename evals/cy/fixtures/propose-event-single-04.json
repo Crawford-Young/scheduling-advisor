@@ -1,6 +1,6 @@
 {
   "id": "propose-event-single-04",
-  "notes": "Sunday: Monday is 2031-10-27, the day after the clocks went back. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "Sunday: Monday is 2031-10-27, the day after the clocks went back. system-prompt.ts §'## Confirmation rule' (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
   "tier": "opus",
   "conversationType": "general",
   "history": [

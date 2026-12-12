@@ -1,6 +1,6 @@
 {
   "id": "propose-event-weekly-02",
-  "notes": "Thursday 2031-08-14: the first session is Monday 2031-08-18. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "notes": "Thursday 2031-08-14: the first session is Monday 2031-08-18. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],
