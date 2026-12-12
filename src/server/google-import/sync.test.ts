@@ -2391,15 +2391,18 @@ describe('the batch', () => {
       NOW.toISOString(),
       NOW.toISOString(),
     ])
-    // An update keeps a row that became fixed, started or completed after the read (M1).
+    // An update keeps a row that became fixed, started or completed after the read (M1),
+    // and, as the delete does, a row edited after the run began (#777).
     expect(statements[7]).toMatch(
       new RegExp(
         escape(
           'where ("events"."id" = ? and "events"."user_id" = ? and "events"."fixed" = ?' +
-            ' and "events"."status" = ? and "events"."start_at" > ?)',
+            ' and "events"."status" = ? and "events"."start_at" > ?' +
+            ' and "events"."updated_at" <= ?)',
         ) + '$',
       ),
     )
+    expect(batchCalls()[7]!.params.slice(-2)).toEqual([NOW.toISOString(), NOW.toISOString()])
     expect(statements[8]).toContain(
       'on conflict ("user_id","calendar_id","google_event_id") do update set ',
     )

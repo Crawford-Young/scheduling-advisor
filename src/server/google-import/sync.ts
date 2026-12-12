@@ -1065,7 +1065,8 @@ function batchOf(
         .update(events)
         .set({ ...fields, updatedAt: now })
         // The plan's `changeable` rule again, so a row that became fixed, started
-        // or completed after the state read is never rewritten.
+        // or completed after the state read is never rewritten, and the delete's
+        // stamp guard: a row the person edits while the run is in flight stays (#777).
         .where(
           and(
             eq(events.id, id),
@@ -1073,6 +1074,7 @@ function batchOf(
             eq(events.fixed, false),
             eq(events.status, 'pending'),
             gt(events.startAt, now),
+            lte(events.updatedAt, now),
           ),
         ),
     )
