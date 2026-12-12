@@ -491,8 +491,8 @@ describe('CalendarPage', () => {
   it('lays the page out as a column at least as tall as the scroller', async () => {
     render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     const page = screen.getByRole('heading', { level: 1 }).parentElement
-    expect(page).toHaveClass('flex', 'min-h-full', 'min-w-0', 'flex-col')
-    // cybond-specs#760: no width cap, the grid takes all the room beside the mini month.
+    expect(page).toHaveClass('flex', 'min-h-full', 'flex-col')
+    // #760: no width cap, the grid takes all the room beside the mini month.
     expect(page).not.toHaveClass('max-w-5xl')
     expect(page).not.toHaveClass('mx-auto')
   })

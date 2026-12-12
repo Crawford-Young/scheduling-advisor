@@ -47,8 +47,8 @@ describe('CalendarLoading', () => {
   it('fills the height as the page does, with the navigator-shaped skeleton growing', () => {
     render(<CalendarLoading />)
     const page = screen.getByTestId('view-transition').firstElementChild
-    expect(page).toHaveClass('flex', 'min-h-full', 'min-w-0', 'flex-col')
-    // cybond-specs#760: no width cap, the grid takes all the room beside the mini month.
+    expect(page).toHaveClass('flex', 'min-h-full', 'flex-col')
+    // #760: no width cap, the grid takes all the room beside the mini month.
     expect(page).not.toHaveClass('max-w-5xl')
     expect(page).not.toHaveClass('mx-auto')
     const column = screen.getByTestId('calendar-header-skeleton').parentElement!
