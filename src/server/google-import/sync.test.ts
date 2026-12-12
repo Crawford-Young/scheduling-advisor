@@ -60,6 +60,7 @@ import {
   FIRST_SYNC_PAST_DAYS,
   type GoogleImportSummary,
 } from '@/lib/google-import'
+import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { logger } from '@/lib/logger'
 import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import { planSync, type SyncPlan } from '@/server/google-import/plan'
@@ -135,6 +136,8 @@ interface Claimed {
   /** The stored adoption cursor (#377): the last release it passed, or null for none yet. */
   readonly adoptCursorReleasedAt: string | null
   readonly adoptCursorLinkId: string | null
+  /** The stored last summary, as the driver answers jsonb; its `mapperVersion` (#756). */
+  readonly lastSummary: GoogleImportSummary | null
 }
 
 /** A colour a refresh already stored: no run reads calendarList for it. */
@@ -146,6 +149,7 @@ const FIRST_RUN: Claimed = {
   backgroundColor: STORED_COLOR,
   adoptCursorReleasedAt: null,
   adoptCursorLinkId: null,
+  lastSummary: null,
 }
 const LATER_RUN: Claimed = {
   syncToken: OLD_TOKEN,
@@ -154,6 +158,7 @@ const LATER_RUN: Claimed = {
   backgroundColor: STORED_COLOR,
   adoptCursorReleasedAt: null,
   adoptCursorLinkId: null,
+  lastSummary: { ...EMPTY_SUMMARY, mapperVersion: MAPPER_VERSION },
 }
 
 /** One `event_series` row as the driver answers it: a value per column, in column order. */
@@ -239,6 +244,7 @@ function play(scenario: Scenario): void {
               claimed.backgroundColor,
               claimed.adoptCursorReleasedAt,
               claimed.adoptCursorLinkId,
+              claimed.lastSummary,
             ],
           ]
         : []
@@ -339,7 +345,8 @@ describe('the lease', () => {
         ' and ("google_import_calendars"."sync_locked_until" is null' +
         ' or "google_import_calendars"."sync_locked_until" < now()))' +
         ' returning "sync_locked_until", "sync_token", "first_synced_at", "time_zone",' +
-        ' "background_color", "adopt_cursor_released_at", "adopt_cursor_link_id"',
+        ' "background_color", "adopt_cursor_released_at", "adopt_cursor_link_id",' +
+        ' "last_summary"',
     ])
     expect(proxy.calls[0]!.params).toEqual([USER, CAL, true])
     expect(read.listGoogleEvents).not.toHaveBeenCalled()
@@ -1486,6 +1493,91 @@ describe('the iCalUID backfill (#377)', () => {
   })
 })
 
+describe('the mapper-version full list (#756)', () => {
+  /** A live fallback master the older mapper could not repeat, with its iCalUID. */
+  const fallbackLink = [
+    'teamsync0001',
+    'fallback',
+    'active',
+    null,
+    null,
+    null,
+    null,
+    '"t"',
+    '[]',
+    null,
+    'teamsync@example.test',
+  ]
+  const olderRun = (lastSummary: GoogleImportSummary | null): Claimed => ({
+    ...LATER_RUN,
+    lastSummary,
+  })
+  /** The summary the batch stores, read back from the guard's parameters. */
+  const storedSummary = (): unknown =>
+    JSON.parse(
+      batchCalls()[0]!.params.find(
+        (param) => typeof param === 'string' && param.startsWith('{"created"'),
+      ) as string,
+    )
+
+  it('lists in full once, keeping its token, while a live fallback link waits on an older mapper', async () => {
+    play({ claimed: olderRun(EMPTY_SUMMARY), links: [fallbackLink] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: null, now: NOW }],
+    ])
+    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: true })
+    // A forced list keeps the prior token, as the iCalUID backfill's does, and reads no
+    // adoption page: the full list holds every copy already.
+    expect(batchCalls()[0]!.params).toContain(OLD_TOKEN)
+    expect(batchCalls()[0]!.params).not.toContain(NEW_TOKEN)
+    expect(callsMatching(ADOPT_READ)).toEqual([])
+    expect(storedSummary()).toMatchObject({ mapperVersion: MAPPER_VERSION })
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER, remap: true, uidBackfill: false }),
+      'Google calendar synced',
+    )
+  })
+
+  it('lists in full for a summary stored before the version was', async () => {
+    play({ claimed: olderRun(null), links: [fallbackLink] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: null, now: NOW }],
+    ])
+  })
+
+  it('reads from the token once the stored version is current', async () => {
+    play({ links: [fallbackLink] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: OLD_TOKEN, now: NOW }],
+    ])
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ remap: false }),
+      'Google calendar synced',
+    )
+  })
+
+  it('reads from the token with no live fallback link, and stores the current version', async () => {
+    play({ claimed: olderRun(EMPTY_SUMMARY) })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: OLD_TOKEN, now: NOW }],
+    ])
+    expect(batchCalls()[0]!.params).toContain(NEW_TOKEN)
+    expect(storedSummary()).toEqual({ ...EMPTY_SUMMARY, mapperVersion: MAPPER_VERSION })
+  })
+})
+
 describe('fallback masters and generation', () => {
   it('fetches a fallback master’s instances over the expansion window and imports them', async () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed([FALLBACK_MASTER]))
@@ -1935,6 +2027,41 @@ describe('the batch', () => {
       'active',
     ])
     expect(statements[9]).toMatch(/^insert into "google_event_links"/)
+  })
+
+  it('moves adopted rows into their series after the series, before the link writes (#756)', async () => {
+    const other = '44444444-4444-4444-8444-dddddddddddd'
+    const otherSeries = '55555555-5555-4555-8555-eeeeeeeeeeee'
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...everyWrite(),
+      adoptions: [
+        { eventId: EVENT, seriesId: SERIES },
+        { eventId: MINE, seriesId: otherSeries },
+        { eventId: other, seriesId: SERIES },
+      ],
+      linkDeletes: ['weekly_20260106T140000Z'],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    // The series rows exist first (the foreign key), the event writes have run, and the
+    // dropped links go after: the adopted row is still linked while it moves.
+    expect(statements[1]).toMatch(/^insert into "event_series"/)
+    expect(statements[7]).toMatch(/^update "events" set .*"updated_at" = \?/)
+    const adopt =
+      'update "events" set "series_id" = ? where ("events"."user_id" = ?' +
+      ' and "events"."id" in (?, ?) and "events"."series_id" is null' +
+      ' and "events"."id" in (select "event_id" from "google_event_links"' +
+      ' where ("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)))'
+    expect(statements[8]).toBe(adopt)
+    expect(batchCalls()[8]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
+    expect(statements[9]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
+    expect(batchCalls()[9]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
+    // The row's own stamp stays: adopting it is not an edit of it.
+    expect(statements[8]).not.toContain('updated_at')
+    expect(statements[10]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('never writes another calendar’s token or lease (review 6 Major: no relist)', async () => {

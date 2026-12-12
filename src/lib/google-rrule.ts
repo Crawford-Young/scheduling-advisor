@@ -134,6 +134,14 @@ function failed<T>(outcome: Outcome<T>): outcome is RruleUnsupportedReason {
   return typeof outcome === 'string'
 }
 
+/**
+ * The mapper's version, stored in a calendar's `last_summary` after each run
+ * (#756). Raise it whenever the mapper repeats something it fell back on before:
+ * a calendar with a live fallback master whose stored version is older lists in
+ * full once, so that master is remapped and its rows adopted. 2: RDATE (#756).
+ */
+export const MAPPER_VERSION = 2
+
 const MS_PER_MINUTE = 60_000
 const MINUTES_PER_HOUR = 60
 const DAYS_PER_WEEK = 7

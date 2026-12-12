@@ -15,6 +15,7 @@ import {
   type GoogleLinkState,
 } from '@/lib/google-import'
 import {
+  MAPPER_VERSION,
   mapGoogleRecurrence,
   type GoogleEventDateTime,
   type MappedGoogleSeries,
@@ -565,6 +566,21 @@ export function needsUidBackfill(state: StoredState, now: Date): boolean {
   const { from } = expansionWindow(now)
   return [...state.links.values()].some(
     (link) => !link.icalUid && isLive(link) && inListedWindow(link, state, from),
+  )
+}
+
+/**
+ * Whether this run must list the calendar in full to remap its fallback masters
+ * (#756): the stored summary predates the current mapper (`MAPPER_VERSION`) and
+ * some fallback master is still live, so the new mapper may now repeat it (its
+ * etag is unchanged, so no delta would bring it). The batch stores the current
+ * version, so it asks once per raise; a master the mapper still cannot repeat
+ * stays a fallback and never asks again.
+ */
+export function needsRemap(state: StoredState, storedVersion: number | undefined): boolean {
+  return (
+    (storedVersion ?? 0) < MAPPER_VERSION &&
+    [...state.links.values()].some((link) => link.kind === 'fallback' && isLive(link))
   )
 }
 
