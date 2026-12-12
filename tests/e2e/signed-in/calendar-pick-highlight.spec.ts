@@ -77,13 +77,19 @@ function monthDayName(day: string): string {
   })
 }
 
+/** The `?date=` that shows `day` in `view`: Week's names its window's first day (#754). */
+function weekUrlDate(view: View, day: string): string {
+  return view === 'week' ? addDays(day, WEEK_LEAD_DAYS) : day
+}
+
 async function openView(page: Page, view: View, theme?: Theme): Promise<string> {
   if (theme !== undefined) {
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
   }
   const today = await seededDay()
   await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
-  await page.goto(`/calendar?view=${view}&date=${today}`)
+  // Week opens on yesterday, so today is second, as with no date.
+  await page.goto(`/calendar?view=${view}&date=${weekUrlDate(view, today)}`)
   if (theme !== undefined) {
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   }
@@ -178,7 +184,9 @@ test.describe('at 1280px', () => {
 
       await pickInSidebar(page, target)
 
-      await expect(page).toHaveURL(new RegExp(`[?&]view=week&date=${target}(&|$)`))
+      await expect(page).toHaveURL(
+        new RegExp(`[?&]view=week&date=${weekUrlDate('week', target)}(&|$)`),
+      )
       const expected = Array.from({ length: DAYS_PER_WEEK }, (_, i) => i === column)
       await expect.poll(() => marks(headers)).toEqual(expected)
       await expect(headers.nth(column)).toHaveText(new RegExp(`\\b${Number(target.slice(-2))}$`))
@@ -226,7 +234,7 @@ test.describe('at 1280px', () => {
     await expect.poll(async () => (await marks(headers)).filter(Boolean).length).toBe(1)
 
     await page.getByRole('button', { name: 'Today', exact: true }).click()
-    await expect(page).toHaveURL(new RegExp(`[?&]date=${today}(&|$)`))
+    await expect(page).toHaveURL(new RegExp(`[?&]date=${weekUrlDate('week', today)}(&|$)`))
     await expect.poll(async () => (await marks(headers)).some(Boolean)).toBe(false)
 
     await pickInSidebar(page, otherDayThisWeek(today))
