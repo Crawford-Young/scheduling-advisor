@@ -2661,12 +2661,13 @@ describe('CalendarClient — views', () => {
     })
   })
 
-  // The library draws dayCount days from `date` (Week: from its Sunday); the
-  // 3-day anchor is the middle day, so the grid starts the day before it.
+  // The library draws dayCount days from `date`; the 3-day anchor is the
+  // middle day and the Week anchor the window's second day (#754), so both
+  // grids start the day before it.
   it.each([
     ['day', '1', 6],
     ['3day', '3', 5],
-    ['week', '7', 6],
+    ['week', '7', 5],
   ] as const)(
     'draws the %s view as a %s-day grid from 2026-01-0%s, with no library nav',
     (v, n, d) => {
@@ -2710,8 +2711,9 @@ describe('CalendarClient — views', () => {
   it('moves the range through the navigator on a library nav or swipe, writing no URL itself', async () => {
     const user = userEvent.setup()
     renderClient()
+    // The mock reports a Week grid start of Sun 7 Jun: the window's second day is 8 Jun.
     await user.click(screen.getByRole('button', { name: 'trigger-date-change' }))
-    expect(nav.goTo).toHaveBeenCalledWith(new Date(2026, 5, 7))
+    expect(nav.goTo).toHaveBeenCalledWith(new Date(2026, 5, 8))
     expect(replaceMock).not.toHaveBeenCalled()
     expect(refreshMock).not.toHaveBeenCalled()
     expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('0')
@@ -2781,9 +2783,11 @@ describe('CalendarClient — views', () => {
   })
 
   it.each([
-    // The mocked anchor is Tue 6 Jan 2026; its week starts on Sun 4 Jan and
-    // its 3 days are Mon 5 – Wed 7 Jan.
-    ['week', new Date(2026, 0, 8), '4'],
+    // The mocked anchor is Tue 6 Jan 2026; its rolling week is Mon 5 – Sun 11
+    // Jan (#754) and its 3 days are Mon 5 – Wed 7 Jan.
+    ['week', new Date(2026, 0, 8), '3'],
+    ['week', new Date(2026, 0, 6), '1'],
+    ['week', new Date(2026, 0, 11), '6'],
     ['3day', new Date(2026, 0, 7), '2'],
     ['3day', new Date(2026, 0, 5), '0'],
     ['day', new Date(2026, 0, 6), '0'],
@@ -2797,8 +2801,12 @@ describe('CalendarClient — views', () => {
     expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('0')
   })
 
-  it('names no column for a picked day outside the drawn range', () => {
-    nav.picked = new Date(2026, 0, 12)
+  it.each([
+    // The day after the rolling week, and its Sunday, which no longer starts it.
+    ['Mon 12 Jan', new Date(2026, 0, 12)],
+    ['Sun 4 Jan', new Date(2026, 0, 4)],
+  ])('names no column for a picked day outside the drawn range (%s)', (_label, picked) => {
+    nav.picked = picked
     renderClient()
     expect(screen.getByTestId('week-calendar')).not.toHaveAttribute('data-picked-column')
   })

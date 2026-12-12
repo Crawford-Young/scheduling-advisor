@@ -836,7 +836,11 @@ export function CalendarClient({
         <div className={cn(isWeek && 'md:min-w-[640px]')}>
           <ClientWeekCalendar
             dayCount={VIEW_DAYS[columnView]}
-            // The library draws from `date`; 3 days are anchored on their middle day.
+            // The library draws from `date`, the window's first day: 3 days are
+            // anchored on their middle day, Week on its second (#754).
+            // TODO(#754): Week must not snap to a Sunday. Pass the library's
+            // date-aligned week prop here (`weekAlign="date"`) once the
+            // installed @crawfordyoung/ui types carry it.
             date={gridStart(columnView, nav.anchor)}
             hideNav
             // The library's nav is hidden; this reports a swipe on Day / 3 days

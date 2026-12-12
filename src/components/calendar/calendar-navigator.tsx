@@ -43,7 +43,10 @@ import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-s
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
   readonly view: CalendarView
-  /** The range's anchor (local day): the shown day, the middle of 3, a day in the week or month. */
+  /**
+   * The range's anchor (local day): the shown day, the middle of 3, the second
+   * day of the rolling week (#754), a day in the month.
+   */
   readonly anchor: Date
   /**
    * The day a mini-month pick jumped to (cybond-specs#27), which the grid
@@ -61,7 +64,8 @@ interface CalendarNavigatorProps {
   readonly initialView?: CalendarView
   /**
    * The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means
-   * the range showing today (3 days: yesterday to tomorrow). In 3 days it is the middle day.
+   * the range showing today (3 days: yesterday to tomorrow; Week: yesterday to
+   * today + 5). In 3 days it is the middle day, in Week the second.
    */
   readonly initialDate?: string
   /** Event start instants; their local days get a dot in the mini-month. */

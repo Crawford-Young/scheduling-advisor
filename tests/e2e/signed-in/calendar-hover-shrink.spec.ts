@@ -79,7 +79,10 @@ async function seedAnchor(title: string, sunday: number): Promise<number> {
   return start
 }
 
-/** Opens `view` on `date` (the range's first day; Week starts on its Sunday). */
+/**
+ * Opens `view` at `date`, the URL's anchor: Day shows it, 3 days centre on it
+ * and Week's rolling window starts the day before it (#754).
+ */
 async function openCalendar(page: Page, view: ColumnView, date: number): Promise<Locator> {
   await page.clock.setFixedTime(new Date(date + 12 * HOUR_MS + 20 * MINUTE_MS))
   await page.goto(`/calendar?view=${view}&date=${isoDay(date)}`)
@@ -144,8 +147,8 @@ test.describe('at 1280px with a mouse', () => {
       const created = `${prefix} beside`
       const sunday = await sundayOf(WEEKS[view])
       const anchorStart = await seedAnchor(anchor, sunday)
-      // Day and 3 days open on the Monday; Week on its Sunday.
-      const region = await openCalendar(page, view, view === 'week' ? sunday : sunday + DAY_MS)
+      // Every view opens on the Monday (Week then shows Sunday to Saturday).
+      const region = await openCalendar(page, view, sunday + DAY_MS)
       const target = chip(region, anchor)
       const full = await boxOf(target, anchor)
       const hour = await hourHeight(region)

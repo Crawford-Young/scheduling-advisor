@@ -67,11 +67,13 @@ const events = [
   },
 ]
 
+// The Week anchor is the window's second day (#754): Mon 5 Jan shows Sun 4 –
+// Sat 10 Jan, the morning run's week.
 function renderClient(): void {
   render(
     <CalendarClient
       view="week"
-      date="2026-01-04"
+      date="2026-01-05"
       events={events}
       wakeHour={0}
       sleepHour={24}
@@ -191,9 +193,9 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     expect(screen.getByRole('button', { name: 'Sun 4' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Next week' }))
 
-    // 2026-01-04 is a Sunday; a week later is 2026-01-11.
+    // The window moves seven days: Sun 11 – Sat 17 Jan, anchored on Mon 12.
     expect(await screen.findByRole('button', { name: 'Sun 11' })).toBeInTheDocument()
-    expect(replaceMock).toHaveBeenCalledWith('?view=week&date=2026-01-11', { scroll: false })
+    expect(replaceMock).toHaveBeenCalledWith('?view=week&date=2026-01-12', { scroll: false })
   })
 
   it('resyncToken re-seeds the calendar from the current events prop after a mutation settles', async () => {

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CalendarNavigator, type CalendarNav } from './calendar-navigator'
@@ -584,6 +584,72 @@ describe('CalendarNavigator — phone header', () => {
   })
 })
 
+// #754: Week is a rolling window, yesterday to today + 5; its anchor (the URL's
+// date) is the window's second day.
+describe('CalendarNavigator — rolling week', () => {
+  // Sat 12 Dec 2026: a Sunday-first week would have started on 6 Dec.
+  const SATURDAY = new Date(2026, 11, 12, 12)
+
+  function title(): HTMLElement {
+    return screen.getByRole('button', { name: /^Choose date/ })
+  }
+
+  /** The days the sidebar mini-month highlights, by their day of the month. */
+  function highlightedDays(): string[] {
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    return Array.from(aside.querySelectorAll('[data-in-range="true"]'), (el) =>
+      (el.getAttribute('aria-label') ?? '').replace(/^\w+, \w+ (\d+), \d+$/, '$1'),
+    )
+  }
+
+  beforeEach(() => {
+    vi.setSystemTime(SATURDAY)
+  })
+
+  it('opens on yesterday to today + 5 on a Saturday, highlighting those days', () => {
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    expect(highlightedDays()).toEqual(['11', '12', '13', '14', '15', '16', '17'])
+  })
+
+  it('shifts the window 7 days with Next and Previous, and Today resets it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week' })
+    await user.click(screen.getByRole('button', { name: 'Next week' }))
+    expect(title()).toHaveTextContent('Dec 18 – 24, 2026')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-19', { scroll: false })
+    await user.click(screen.getByRole('button', { name: 'Previous week' }))
+    await user.click(screen.getByRole('button', { name: 'Previous week' }))
+    expect(title()).toHaveTextContent('Dec 4 – 10, 2026')
+    expect(highlightedDays()).toEqual(['4', '5', '6', '7', '8', '9', '10'])
+    await user.click(screen.getByRole('button', { name: 'Today' }))
+    expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-12', { scroll: false })
+  })
+
+  it("makes a mini-month pick the window's second day, and marks it", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week' })
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    await user.click(within(aside).getByRole('button', { name: /December 20/ }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+    expect(grid()).toHaveAttribute('data-picked', '2026-12-20')
+    expect(title()).toHaveTextContent('Dec 19 – 25, 2026')
+    expect(highlightedDays()).toEqual(['19', '20', '21', '22', '23', '24', '25'])
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-20', { scroll: false })
+  })
+
+  it('names both months, and both years, for a window across them', () => {
+    renderNavigator({ view: 'week', date: '2026-12-01' })
+    expect(title()).toHaveTextContent('Nov 30 – Dec 6, 2026')
+    cleanup()
+    renderNavigator({ view: 'week', date: '2026-12-28' })
+    expect(title()).toHaveTextContent('Dec 27, 2026 – Jan 2, 2027')
+  })
+})
+
 describe('CalendarNavigator — sidebar mini-month', () => {
   it('jumps to the picked day and dots days with events', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
@@ -799,13 +865,13 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
       expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-09', { scroll: false })
     })
 
-    it('w on a Sunday opens the week holding today, not last week', () => {
+    it('w on a Sunday opens the rolling week from yesterday, anchored on today', () => {
       vi.setSystemTime(new Date(2026, 11, 13, 12))
       stubPhone(true)
       renderNavigator()
       press('w')
       expect(grid()).toHaveAttribute('data-anchor', '2026-12-13')
-      expect(title()).toHaveTextContent('Dec 13 – 19, 2026')
+      expect(title()).toHaveTextContent('Dec 12 – 18, 2026')
     })
 
     it('m on the 1st opens the month holding today, not last month', () => {
@@ -831,7 +897,7 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
       await pickView('3 days')
       expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
       await pickView('Week')
-      expect(title()).toHaveTextContent('Jan 3 – 9, 2027')
+      expect(title()).toHaveTextContent('Jan 2 – 8, 2027')
       await pickView('3 days')
       expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
       await pickView('Month')

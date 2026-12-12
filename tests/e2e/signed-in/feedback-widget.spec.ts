@@ -107,7 +107,13 @@ for (const theme of THEMES) {
 // The week is a fixed one filled as a Google import fills it, so no other
 // spec's calendar changes.
 // A Sunday: the week view runs Sunday to Saturday.
-const DENSE_WEEK = { prefix: 'E2E dense', start: '2026-03-01', perDay: 20 } as const
+// Week's ?date= is its rolling window's second day (#754): Mon 2 Mar shows Sun 1 – Sat 7 Mar.
+const DENSE_WEEK = {
+  prefix: 'E2E dense',
+  start: '2026-03-01',
+  anchor: '2026-03-02',
+  perDay: 20,
+} as const
 const PNG_1PX = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
@@ -144,7 +150,7 @@ plain(
     })
 
     try {
-      await page.goto(`/calendar?view=week&date=${DENSE_WEEK.start}`)
+      await page.goto(`/calendar?view=week&date=${DENSE_WEEK.anchor}`)
       await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
       await plainExpect(page.getByRole('img', { name: FEEDBACK_ADMIN_USER.name })).toBeVisible()
       // By its src: the open dialog later hides the page from the accessibility tree.

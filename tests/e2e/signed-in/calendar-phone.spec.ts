@@ -708,8 +708,9 @@ test.describe('the phone default at 375px', () => {
     await backToDefault()
     await chooseView(page, 'week')
     await expectUrlAt(page, 'week', today)
-    await expect(titleButton(page)).toHaveText('Nov 1 – 7, 2026')
-    await expect(dayHeaders(page, 'week').first()).toHaveText(headerDays(today)[0]!)
+    // The rolling week (#754) runs from yesterday, across the month boundary.
+    await expect(titleButton(page)).toHaveText('Oct 31 – Nov 6, 2026')
+    await expect(dayHeaders(page, 'week').first()).toHaveText(headerDays(addDays(today, -1))[0]!)
 
     await backToDefault()
     await chooseView(page, 'month')
