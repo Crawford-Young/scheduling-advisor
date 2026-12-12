@@ -31,6 +31,7 @@ vi.mock('@/db/schema', () => ({
     name: 'userGear.name',
     nameKey: 'userGear.nameKey',
     activityGroup: 'userGear.activityGroup',
+    seriesId: 'userGear.seriesId',
     createdAt: 'userGear.createdAt',
   },
   users: { id: 'users.id' },
@@ -196,12 +197,15 @@ describe('addGear', () => {
       'name',
       'nameKey',
       'activityGroup',
+      'seriesId',
       'createdAt',
     ])
     expect(built.fields.userId).toBe(users.id)
     expect((built.fields.name as SqlCall).values).toEqual(['Pull-Up Bar'])
     expect((built.fields.nameKey as SqlCall).values).toEqual(['pull-up bar'])
     expect((built.fields.activityGroup as SqlCall).values).toEqual(['workout'])
+    // A new item is under no series yet: Other until the series slice files it.
+    expect((built.fields.seriesId as SqlCall).text).toBe('null::uuid')
     expect(built.from).toBe(users)
 
     // WHERE users.id = <session user> AND (count of that user's gear) < 50.
