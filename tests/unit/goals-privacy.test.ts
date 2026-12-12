@@ -1125,7 +1125,8 @@ function isText(expression: ts.Expression): boolean {
  * the file, flows (by name, as a member call `o.t()` too, called in place, or handed to a call).
  * The string itself (a name holding it, or a function returning it, but not a call's other result
  * nor the string set in other text, as in `Your ${'goals'}` or `n + ' goals'`) also flows as an
- * export, a class field or an enum member. Array elements, object values, JSX, comparisons, case
+ * export, a class field, an enum member or a member or element assignment (`ref.current = 'goals'`;
+ * it fails closed, as no member name is followed). Array elements, object values, JSX, comparisons, case
  * labels, element keys and types are not flows.
  */
 function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boolean {
@@ -4097,6 +4098,9 @@ describe('goals privacy', () => {
         ['a quoted, qualified name', 'export const t = \'"public"."goals"\'', 'goals', 1],
         ['a name in capitals', "export const t = 'GOALS'", 'goals', 1],
         ['a class field', "export class T {\n  name = 'goals'\n}", 'goals', 2],
+        // #720 fourth review: a member or element assignment fails closed, member names unfollowed.
+        ['a member assignment', "ref.current = 'goals'", 'goals', 1],
+        ['an element assignment', "q['tab'] = 'goals'", 'goals', 1],
         ['a default export', "export default 'measures'", 'measures', 1],
         ['an untagged template', 'export const t = `goals`', 'goals', 1],
         // #720 review: a call argument flows only into a SQL sink, directly or through its result.
