@@ -85,6 +85,22 @@ const CY_GOALS_FILE = `${CY_GOALS_PATH}.ts`
 const TRANSITIVE_STOP_AT: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [CY_GOALS_FILE, new Set(['src/lib/chat/tools.ts'])],
 ])
+/**
+ * The one SQL a guard may return: `<texts[0]>${table}<texts[1]>${table.tie}<texts[2]>${outer.column}
+ * <texts[3]>${table.userId}<texts[4]>${userId}<texts[5]>`, its text compared by `sqlWords`. One row
+ * of the guarded table per outer row, bound to the caller's user id, read as one bit.
+ */
+interface GuardPin {
+  /** The SQL text around the five values, lower case with each run of whitespace one space. */
+  readonly texts: readonly string[]
+  /** The guarded table's column the outer row's column must equal. */
+  readonly tie: string
+  /** The schema table (its export name) whose column the tie is compared with. */
+  readonly outer: string
+  /** That table's column. */
+  readonly outerColumn: string
+}
+
 /** Where an allowed goal table may be referenced: one guard function, and the one function that may call it. */
 interface GuardAllowance {
   /** The non-exported top-level function every reference to the table must sit in. */
@@ -93,18 +109,49 @@ interface GuardAllowance {
   readonly caller: string
   /** The top-level functions `caller` may be called from, each with its own first parameter first. */
   readonly entries: readonly string[]
+  /** The one SQL the guard may return. */
+  readonly pin: GuardPin
 }
 
+/** `NOT EXISTS (SELECT 1 FROM t WHERE t.tie = outer.column AND t.user_id = userId)`: a WHERE guard. */
+const NOT_EXISTS_TEXTS: readonly string[] = [
+  'not exists (select 1 from ',
+  ' where ',
+  ' = ',
+  ' and ',
+  ' = ',
+  ')',
+]
+/** `EXISTS (SELECT 1 FROM t WHERE t.tie = outer.column AND t.user_id = userId)`: one bit. */
+const EXISTS_TEXTS: readonly string[] = [
+  'exists (select 1 from ',
+  ' where ',
+  ' = ',
+  ' and ',
+  ' = ',
+  ')',
+]
+
 /**
- * The one goal-table value import (an import declaration only: never a re-export) allowed in an
- * intermediate, by file (repo path with its extension), symbol and guard: `goals` in
- * `notGoalDoneEvent` of `src/server/core/events.ts`, a `NOT EXISTS (... goals.user_id = userId)`
- * guard that blocks deleting a goal's done event. It reads one bit per event (whether a goal of
- * `userId` names it as its done event) for whatever `userId` it is handed, so it is called only
- * from `deletableEvent` with that function's own user id parameter, which is called only from
- * `deleteEventFor` with that function's own user id parameter first. The guard must be one
- * `return sql`...`` naming the table only as a template value or a column of it. The walk still
- * enters the file; any other goal import there is caught.
+ * The goal-table value imports (import declarations only: never a re-export) allowed in an
+ * intermediate, by file (repo path with its extension), symbol and guard. Each guard reads one bit
+ * per outer row (whether a goal row of `userId`'s ties to it) for whatever `userId` it is handed,
+ * so it is called only from its one caller with that function's own user id parameter, and that
+ * caller is called only from its `entries`, each with that function's own user id parameter
+ * first. Each guard must be one `return sql`...`` matching its `pin`, naming the table only as a
+ * template value or a column of it. The walk still enters the file; any other goal import there
+ * is caught.
+ *
+ * - `goals` in `notGoalDoneEvent` of `src/server/core/events.ts` (#667): a
+ *   `NOT EXISTS (... goals.user_id = userId)` that blocks deleting a goal's done event, called
+ *   from `deletableEvent`, which is called only from `deleteEventFor`.
+ * - #377, director ruling ("#377 collapse guard: allowed, same shape as #667"): `goals` in
+ *   `goalDoneTie` and `goal_series_links` in `goalSeriesTie` of
+ *   `src/server/google-import/collapse.ts`, each an `EXISTS` over its own table, called from
+ *   `readDuplicates`, which folds the bit into the link's one data bit: a row that is a goal's done
+ *   event, or a series linked to a goal, is kept or detached, never retired. `readDuplicates` is
+ *   called only from `collapseDuplicates`. Only the two tables, no wildcard; the bit reaches no
+ *   tool output, Cy context, log or report.
  */
 const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, GuardAllowance>> = new Map(
   [
@@ -113,12 +160,47 @@ const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, GuardAl
       new Map([
         [
           'goals',
-          { guard: 'notGoalDoneEvent', caller: 'deletableEvent', entries: ['deleteEventFor'] },
+          {
+            guard: 'notGoalDoneEvent',
+            caller: 'deletableEvent',
+            entries: ['deleteEventFor'],
+            pin: {
+              texts: NOT_EXISTS_TEXTS,
+              tie: 'doneEventId',
+              outer: 'events',
+              outerColumn: 'id',
+            },
+          },
+        ],
+      ]),
+    ],
+    [
+      'src/server/google-import/collapse.ts',
+      new Map([
+        [
+          'goals',
+          {
+            guard: 'goalDoneTie',
+            caller: 'readDuplicates',
+            entries: ['collapseDuplicates'],
+            pin: { texts: EXISTS_TEXTS, tie: 'doneEventId', outer: 'events', outerColumn: 'id' },
+          },
+        ],
+        [
+          'goalSeriesLinks',
+          {
+            guard: 'goalSeriesTie',
+            caller: 'readDuplicates',
+            entries: ['collapseDuplicates'],
+            pin: { texts: EXISTS_TEXTS, tie: 'seriesId', outer: 'eventSeries', outerColumn: 'id' },
+          },
         ],
       ]),
     ],
   ],
 )
+/** The core/events guard's allowance (#667). */
+const DONE_EVENT_GUARD = TRANSITIVE_ALLOWED_TABLES.get('src/server/core/events.ts')!.get('goals')!
 /** Every root the importer scans read. */
 const SCANNED_ROOTS = ['src', 'evals', 'scripts'] as const
 /** Where a source with no stated file is taken to live (a cross-user module's depth). */
@@ -2080,14 +2162,16 @@ function rebindsName(
 /**
  * The 1-based line where the guard `functionName` stops being one `return sql`...`` over the
  * table, or undefined when it is: its body is that single return, `sql` is drizzle-orm's (no
- * other binding of the name in the file), and every use of the table inside the guard is a
- * template value `${goals}` or `${goals.column}`. No guard at all leaves every use an escape.
+ * other binding of the name in the file), every use of the table inside the guard is a
+ * template value `${goals}` or `${goals.column}`, and the SQL is its `pin`. No guard at all leaves
+ * every use an escape.
  */
 function guardShapeLine(
   source: string,
   file: string,
   table: string,
   functionName: string,
+  pin: GuardPin,
 ): number | undefined {
   const { tree, locals, guard } = guardFile(source, file, table, functionName)
   if (guard?.name === undefined) return undefined
@@ -2121,27 +2205,27 @@ function guardShapeLine(
   }
   visit(guard)
   if (stray !== undefined) return lineOf(tree, stray)
-  // The SQL itself is pinned to the real guard (src/server/core/events.ts), case and runs of
-  // whitespace aside: its text, and its five values in order.
+  // The SQL itself is pinned to the guard's `pin`, case and runs of whitespace aside: its text,
+  // and its five values in order.
   const texts = ts.isTemplateExpression(template)
     ? [template.head.text, ...template.templateSpans.map((span) => span.literal.text)]
     : [template.text]
   const parameters = guard.parameters.map((parameter) => parameter.name)
-  const events = schemaLocals(tree, file, 'events')
+  const outer = schemaLocals(tree, file, pin.outer)
   const column = (span: ts.Expression | undefined, owners: ReadonlySet<string>, name: string) =>
     span !== undefined &&
     ts.isPropertyAccessExpression(span) &&
     ts.isIdentifier(span.expression) &&
     owners.has(span.expression.text) &&
     span.name.text === name
-  const [tableSpan, doneEvent, eventId, owner, userId] = spans
+  const [tableSpan, tie, outerColumn, owner, userId] = spans
   const pinned =
-    texts.length === GUARD_TEXTS.length &&
-    texts.every((text, index) => sqlWords(text) === GUARD_TEXTS[index]) &&
+    texts.length === pin.texts.length &&
+    texts.every((text, index) => sqlWords(text) === pin.texts[index]) &&
     tableSpan !== undefined &&
     isTableUse(tableSpan, locals) &&
-    column(doneEvent, locals, 'doneEventId') &&
-    column(eventId, events, 'id') &&
+    column(tie, locals, pin.tie) &&
+    column(outerColumn, outer, pin.outerColumn) &&
     column(owner, locals, 'userId') &&
     userId !== undefined &&
     ts.isIdentifier(userId) &&
@@ -2155,16 +2239,6 @@ function guardShapeLine(
     parameter?.initializer === undefined
   return plain ? undefined : lineOf(tree, guard.name)
 }
-
-/** The real guard's SQL around its five values, lower-cased with runs of whitespace as one space. */
-const GUARD_TEXTS: readonly string[] = [
-  'not exists (select 1 from ',
-  ' where ',
-  ' = ',
-  ' and ',
-  ' = ',
-  ')',
-]
 
 /** SQL text as the guard pin compares it: lower case, every run of whitespace one space. */
 function sqlWords(text: string): string {
@@ -2869,11 +2943,11 @@ function transitiveGoalReach(
     const [bare] = rawNames?.bare ?? []
     if (bare !== undefined) return `${chain.join(' -> ')} (${bare})`
     for (const [table, allowance] of allowedTables.get(file) ?? []) {
-      const { guard, caller, entries } = allowance
+      const { guard, caller, entries, pin } = allowance
       const [line] = escapingReferences(source, file, table, guard)
       if (line !== undefined)
         return `${chain.join(' -> ')} (${table} is referenced outside ${guard} at line ${line})`
-      const shapeLine = guardShapeLine(source, file, table, guard)
+      const shapeLine = guardShapeLine(source, file, table, guard, pin)
       if (shapeLine !== undefined)
         return `${chain.join(' -> ')} (${guard} must only return a drizzle sql template naming ${table} or its columns, at line ${shapeLine})`
       const callLine = pinnedCallLine(source, file, guardPin(allowance))
@@ -5069,7 +5143,9 @@ describe('goals privacy', () => {
 
       it('pins the real guard in src/server/core/events.ts, so the pin matches what ships', () => {
         const source = readFileSync(path.join(ROOT, core), 'utf8')
-        expect(guardShapeLine(source, core, 'goals', 'notGoalDoneEvent')).toBeUndefined()
+        expect(
+          guardShapeLine(source, core, 'goals', 'notGoalDoneEvent', DONE_EVENT_GUARD.pin),
+        ).toBeUndefined()
         expect(escapingReferences(source, core, 'goals', 'notGoalDoneEvent')).toEqual([])
         const allowance = TRANSITIVE_ALLOWED_TABLES.get(core)?.get('goals') as GuardAllowance
         expect(pinnedCallLine(source, core, guardPin(allowance))).toBeUndefined()
@@ -5361,6 +5437,298 @@ describe('goals privacy', () => {
         },
         TRANSITIVE_SCAN_TIMEOUT_MS,
       )
+    })
+
+    // #377, director ruling: "#377 collapse guard: allowed, same shape as #667". Only
+    // goals.done_event_id and goal_series_links, each in one non-exported, owner-scoped
+    // function returning one bit, called only from readDuplicates.
+    describe('the google-import collapse allowance holds only inside its two ties (#377)', () => {
+      const collapse = 'src/server/google-import/collapse.ts'
+      const doneFn =
+        'function goalDoneTie(userId: string) {\n  return sql`exists (select 1 from ${goals} where ${goals.doneEventId} = ${events.id} and ${goals.userId} = ${userId})`\n}'
+      const seriesFn =
+        'function goalSeriesTie(userId: string) {\n  return sql`exists (select 1 from ${goalSeriesLinks} where ${goalSeriesLinks.seriesId} = ${eventSeries.id} and ${goalSeriesLinks.userId} = ${userId})`\n}'
+      const callerFn =
+        'function readDuplicates(userId: string) {\n  return sql`${goalDoneTie(userId)} or ${goalSeriesTie(userId)}`\n}'
+      const IMPORTS = "import { events, eventSeries, goals, goalSeriesLinks } from '@/db/schema'"
+      /** The fixture file: its import on line 1, the two ties on lines 2-7, then `rest`. */
+      const withTies = (rest: string, imports = IMPORTS) => ({
+        [consumer]: "import { collapseDuplicates } from '@/server/google-import/collapse'",
+        [collapse]: `${imports}\n${doneFn}\n${seriesFn}\n${rest}`,
+        ...SCHEMA_STUB,
+      })
+      const entryFn =
+        'export async function collapseDuplicates(userId: string) {\n  return readDuplicates(userId)\n}'
+      /** `readDuplicates` on lines 8-10, then `collapseDuplicates` on lines 11-13. */
+      const CLEAN = `${callerFn}\n${entryFn}`
+      const prefix = `${consumer} -> ${collapse}`
+
+      it('allows exactly goals and goalSeriesLinks in collapse.ts, and nothing else new', () => {
+        expect([...TRANSITIVE_ALLOWED_TABLES.keys()]).toEqual([
+          'src/server/core/events.ts',
+          collapse,
+        ])
+        expect([...TRANSITIVE_ALLOWED_TABLES.get('src/server/core/events.ts')!.entries()]).toEqual([
+          [
+            'goals',
+            {
+              guard: 'notGoalDoneEvent',
+              caller: 'deletableEvent',
+              entries: ['deleteEventFor'],
+              pin: {
+                texts: NOT_EXISTS_TEXTS,
+                tie: 'doneEventId',
+                outer: 'events',
+                outerColumn: 'id',
+              },
+            },
+          ],
+        ])
+        expect([...TRANSITIVE_ALLOWED_TABLES.get(collapse)!.entries()]).toEqual([
+          [
+            'goals',
+            {
+              guard: 'goalDoneTie',
+              caller: 'readDuplicates',
+              entries: ['collapseDuplicates'],
+              pin: { texts: EXISTS_TEXTS, tie: 'doneEventId', outer: 'events', outerColumn: 'id' },
+            },
+          ],
+          [
+            'goalSeriesLinks',
+            {
+              guard: 'goalSeriesTie',
+              caller: 'readDuplicates',
+              entries: ['collapseDuplicates'],
+              pin: {
+                texts: EXISTS_TEXTS,
+                tie: 'seriesId',
+                outer: 'eventSeries',
+                outerColumn: 'id',
+              },
+            },
+          ],
+        ])
+      })
+
+      it('passes the clean file', () => {
+        expect(run(withTies(CLEAN))).toBeNull()
+      })
+
+      it.each([
+        [
+          'measures',
+          "import { events, eventSeries, goals, goalSeriesLinks, measures } from '@/db/schema'",
+        ],
+        [
+          'goalTargets',
+          "import { events, eventSeries, goals, goalSeriesLinks, goalTargets } from '@/db/schema'",
+        ],
+        [
+          'measureEntries',
+          "import { events, eventSeries, goals, goalSeriesLinks, measureEntries } from '@/db/schema'",
+        ],
+      ])('fails on a third goal table, %s', (table, imports) => {
+        expect(run(withTies(CLEAN, imports))).toBe(
+          `${prefix} (imports or re-exports ${table} from @/db/schema)`,
+        )
+      })
+
+      it('fails on a goal table in SQL text there', () => {
+        expect(run(withTies(`${CLEAN}\nexport const t = sql\`select 1 from goal_targets\``))).toBe(
+          `${prefix} (names goal_targets in SQL at line 14)`,
+        )
+      })
+
+      it('allows the two tables in collapse.ts only: the same ties elsewhere fail', () => {
+        const other = 'src/server/google-import/sync.ts'
+        expect(
+          run({
+            [consumer]: "import { s } from '@/server/google-import/sync'",
+            [other]: `${IMPORTS}\n${doneFn}\n${seriesFn}\n${callerFn}`,
+            ...SCHEMA_STUB,
+          }),
+        ).toBe(
+          `${consumer} -> ${other} (imports or re-exports goals, goalSeriesLinks from @/db/schema)`,
+        )
+      })
+
+      it.each([
+        ['goals outside goalDoneTie', 'export const t = goals', 'goals', 'goalDoneTie', 8],
+        [
+          'goalSeriesLinks outside goalSeriesTie',
+          'export const t = goalSeriesLinks',
+          'goalSeriesLinks',
+          'goalSeriesTie',
+          8,
+        ],
+        [
+          'goals read in a helper',
+          'function readDuplicates(userId: string) {\n  return db.select({ id: goals.id }).from(goals)\n}',
+          'goals',
+          'goalDoneTie',
+          9,
+        ],
+      ])('fails on %s, naming the line', (_name, rest, table, guard, line) => {
+        expect(run(withTies(rest))).toBe(
+          `${prefix} (${table} is referenced outside ${guard} at line ${line})`,
+        )
+      })
+
+      it('fails on goals named in the series tie, or the done tie over goalSeriesLinks', () => {
+        const swapped = (body: string) => ({
+          [consumer]: "import { c } from '@/server/google-import/collapse'",
+          [collapse]: `${IMPORTS}\n${body}`,
+          ...SCHEMA_STUB,
+        })
+        expect(
+          run(
+            swapped(
+              `${doneFn}\nfunction goalSeriesTie(userId: string) {\n  return sql\`exists (select 1 from \${goals} where \${goals.id} = \${eventSeries.id} and \${goals.userId} = \${userId})\`\n}`,
+            ),
+          ),
+        ).toBe(`${prefix} (goals is referenced outside goalDoneTie at line 6)`)
+        expect(
+          run(
+            swapped(
+              `function goalDoneTie(userId: string) {\n  return sql\`exists (select 1 from \${goalSeriesLinks} where \${goalSeriesLinks.seriesId} = \${events.id} and \${goalSeriesLinks.userId} = \${userId})\`\n}\n${seriesFn}`,
+            ),
+          ),
+        ).toBe(
+          `${prefix} (goalDoneTie must only return a drizzle sql template naming goals or its columns, at line 3)`,
+        )
+      })
+
+      it.each([
+        ['goalDoneTie', `export ${doneFn}\n${seriesFn}`, 'goals', 3],
+        ['goalSeriesTie', `${doneFn}\nexport ${seriesFn}`, 'goalSeriesLinks', 6],
+      ])('fails when %s is exported', (guard, body, table, line) => {
+        expect(
+          run({
+            [consumer]: "import { c } from '@/server/google-import/collapse'",
+            [collapse]: `${IMPORTS}\n${body}`,
+            ...SCHEMA_STUB,
+          }),
+        ).toBe(`${prefix} (${table} is referenced outside ${guard} at line ${line})`)
+        expect(run(withTies(`export { ${guard} }`))).toBe(
+          `${prefix} (${table} is referenced outside ${guard} at line ${line})`,
+        )
+      })
+
+      it.each([
+        [
+          'a title',
+          'goalDoneTie',
+          'goals',
+          'function goalDoneTie(userId: string) {\n  return sql`(select ${goals.title} from ${goals} where ${goals.doneEventId} = ${events.id} and ${goals.userId} = ${userId})`\n}',
+        ],
+        [
+          'the WHERE shape of #667',
+          'goalDoneTie',
+          'goals',
+          'function goalDoneTie(userId: string) {\n  return sql`not exists (select 1 from ${goals} where ${goals.doneEventId} = ${events.id} and ${goals.userId} = ${userId})`\n}',
+        ],
+        [
+          'an unbound owner',
+          'goalDoneTie',
+          'goals',
+          'function goalDoneTie(userId: string) {\n  return sql`exists (select 1 from ${goals} where ${goals.doneEventId} = ${events.id} and ${goals.userId} = ${goals.userId})`\n}',
+        ],
+        [
+          'the done tie compared with a series',
+          'goalDoneTie',
+          'goals',
+          'function goalDoneTie(userId: string) {\n  return sql`exists (select 1 from ${goals} where ${goals.doneEventId} = ${eventSeries.id} and ${goals.userId} = ${userId})`\n}',
+        ],
+        [
+          'a goal id',
+          'goalSeriesTie',
+          'goalSeriesLinks',
+          'function goalSeriesTie(userId: string) {\n  return sql`(select ${goalSeriesLinks.goalId} from ${goalSeriesLinks} where ${goalSeriesLinks.seriesId} = ${eventSeries.id} and ${goalSeriesLinks.userId} = ${userId})`\n}',
+        ],
+        [
+          'the series tie compared with an event',
+          'goalSeriesTie',
+          'goalSeriesLinks',
+          'function goalSeriesTie(userId: string) {\n  return sql`exists (select 1 from ${goalSeriesLinks} where ${goalSeriesLinks.seriesId} = ${events.id} and ${goalSeriesLinks.userId} = ${userId})`\n}',
+        ],
+      ])('fails on a tie returning %s', (_name, guard, table, body) => {
+        const files = {
+          [consumer]: "import { c } from '@/server/google-import/collapse'",
+          [collapse]: `${IMPORTS}\n${guard === 'goalDoneTie' ? `${body}\n${seriesFn}` : `${doneFn}\n${body}`}`,
+          ...SCHEMA_STUB,
+        }
+        expect(run(files)).toBe(
+          `${prefix} (${guard} must only return a drizzle sql template naming ${table} or its columns, at line ${guard === 'goalDoneTie' ? 3 : 6})`,
+        )
+      })
+
+      it.each([
+        ['goalDoneTie', 'export const leak = (victim: string) => goalDoneTie(victim)'],
+        ['goalSeriesTie', 'export const leak = (victim: string) => goalSeriesTie(victim)'],
+      ])('fails when %s is called outside readDuplicates', (guard, leak) => {
+        expect(run(withTies(`${callerFn}\n${leak}`))).toBe(
+          `${prefix} (${guard} may be called only in readDuplicates, with that function's own user id parameter, at line 11)`,
+        )
+      })
+
+      it('fails when readDuplicates is exported', () => {
+        expect(run(withTies(`export ${callerFn}`))).toBe(
+          `${prefix} (readDuplicates may not be exported, and may be named only as the callee of a direct call, at line 8)`,
+        )
+      })
+
+      it.each([
+        [
+          'another function handing it a victim id',
+          'function other(victim: string) {\n  return readDuplicates(victim)\n}',
+          12,
+        ],
+        [
+          'an exported arrow handing it its own parameter',
+          'export const c = (u: string) => readDuplicates(u)',
+          11,
+        ],
+        [
+          'a literal id',
+          "export async function collapseDuplicates(userId: string) {\n  return readDuplicates('v')\n}",
+          12,
+        ],
+        [
+          'a module-level id',
+          "const victim = 'v'\nexport async function collapseDuplicates(userId: string) {\n  return readDuplicates(victim)\n}",
+          13,
+        ],
+        [
+          'a reassigned owner',
+          "export async function collapseDuplicates(userId: string) {\n  userId = 'v'\n  return readDuplicates(userId)\n}",
+          13,
+        ],
+        [
+          'a second caller beside collapseDuplicates',
+          `${entryFn}\nfunction other(userId: string) {\n  return readDuplicates(userId)\n}`,
+          15,
+        ],
+      ])('fails on a readDuplicates call with %s, naming the line', (_name, rest, line) => {
+        expect(run(withTies(`${callerFn}\n${rest}`))).toBe(
+          `${prefix} (readDuplicates may be called only in collapseDuplicates, with that function's own user id parameter first, at line ${line})`,
+        )
+      })
+
+      it('pins the real ties in src/server/google-import/collapse.ts, so the pin matches what ships', () => {
+        const source = readFileSync(path.join(ROOT, collapse), 'utf8')
+        for (const [table, allowance] of TRANSITIVE_ALLOWED_TABLES.get(collapse)!) {
+          const { guard, caller, pin } = allowance
+          expect(source.match(new RegExp(`\\bfunction ${guard}\\(`, 'g'))).toHaveLength(1)
+          expect(source.match(new RegExp(`\\b${guard}\\(`, 'g'))).toHaveLength(2)
+          expect(guardShapeLine(source, collapse, table, guard, pin)).toBeUndefined()
+          expect(escapingReferences(source, collapse, table, guard)).toEqual([])
+          expect(pinnedCallLine(source, collapse, guardPin(allowance))).toBeUndefined()
+          expect(functionEscapeLine(source, collapse, caller)).toBeUndefined()
+          expect(pinnedCallLine(source, collapse, entryPin(allowance))).toBeUndefined()
+        }
+        expect(source.match(/\breadDuplicates\(/g)).toHaveLength(2)
+      })
     })
 
     describe('loads the walk cannot follow fail closed', () => {

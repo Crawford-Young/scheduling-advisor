@@ -141,6 +141,42 @@ export async function listGoogleEvents(
   )
 }
 
+export interface ListGoogleEventsByUidArgs {
+  readonly calendarId: string
+  /** The meeting's iCalUID: never logged. */
+  readonly iCalUID: string
+}
+
+/**
+ * One meeting's live items in one calendar (`events.list` with Google's
+ * `iCalUID` filter), masters unexpanded as the sync's own list has them, every
+ * page. No token and no window: Google refuses `iCalUID` with a sync token. The
+ * import's adoption (#377) uses it to take a copy its delta never lists again,
+ * once the calendar that owned the meeting released it.
+ */
+export async function listGoogleEventsByUid(
+  userId: string,
+  { calendarId, iCalUID }: ListGoogleEventsByUidArgs,
+): Promise<GoogleEvent[]> {
+  return callCalendar(
+    userId,
+    async (calendar) => {
+      const { items } = await allPages(async (pageToken) => {
+        const res = await calendar.events.list({
+          calendarId,
+          iCalUID,
+          singleEvents: false,
+          maxResults: EVENTS_PAGE_SIZE,
+          pageToken,
+        })
+        return { items: res.data.items ?? [], nextPageToken: res.data.nextPageToken }
+      })
+      return items
+    },
+    hasImportScopes,
+  )
+}
+
 export interface ListGoogleInstancesArgs {
   readonly calendarId: string
   /** The recurring master's id. */

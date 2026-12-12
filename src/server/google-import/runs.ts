@@ -10,6 +10,7 @@ import { googleErrorFields } from '@/lib/google-error'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
+import { collapseDuplicates } from '@/server/google-import/collapse'
 import {
   calendarListOnce,
   syncGoogleCalendar,
@@ -54,6 +55,8 @@ interface Round {
  * id, the error's class name and a Google refusal's status and reason, never
  * the calendar id (the primary calendar's is the person's address). The
  * targets are one person's, and share that person's one calendarList reader.
+ * A round that synced a calendar and started every one of them then plans the
+ * person's duplicate collapse (`collapseDuplicates`, log mode: no write).
  */
 async function syncEach(
   targets: readonly Target[],
@@ -84,6 +87,11 @@ async function syncEach(
       )
     }
   }
+  // After the round's iCalUID fills: plan the person's stored duplicates (#377,
+  // log mode, one bounded read, never throws). A round that deferred a calendar
+  // for the budget leaves it to a later one; a round that started every
+  // calendar runs it even when the last one ran past the budget.
+  if (synced > 0) await collapseDuplicates(targets[0]!.userId)
   return { tally: { synced, failed, skipped, lostLease }, deferred: 0 }
 }
 

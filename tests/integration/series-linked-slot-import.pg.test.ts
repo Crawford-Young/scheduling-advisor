@@ -126,7 +126,14 @@ async function seedImported(title: string, master: string): Promise<Seeded> {
     .where(eq(events.id, override.id))
   const link = { userId: OWNER, calendarId: CAL, etag: '"e1"' }
   await db.insert(googleEventLinks).values([
-    { ...link, googleEventId: master, kind: 'series', seriesId: id },
+    // Google always sends an iCalUID: without one the next run would list in full (#377).
+    {
+      ...link,
+      googleEventId: master,
+      kind: 'series',
+      seriesId: id,
+      icalUid: `${master}@example.test`,
+    },
     {
       ...link,
       googleEventId: `${master}_override`,
@@ -161,6 +168,7 @@ function movedMaster(seeded: Seeded, title: string): GoogleEvent {
     start: utc(start),
     end: utc(new Date(start.getTime() + DURATION_MIN * MS_PER_MINUTE)),
     recurrence: ['RRULE:FREQ=DAILY'],
+    iCalUID: `${seeded.master}@example.test`,
   }
 }
 

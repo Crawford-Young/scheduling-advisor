@@ -79,6 +79,8 @@ export interface LinkRow {
   readonly etag: string
   readonly exdates: unknown
   readonly expandedThrough: Date | null
+  /** Google's iCalUID; null on a link written before #377 or for an item Google sent none. */
+  readonly icalUid: string | null
 }
 
 /** A Cybond event the sync may touch: a link's target or a linked series' occurrence. */
@@ -90,6 +92,11 @@ export interface TargetEvent {
   readonly allDay: boolean
   readonly status: 'pending' | 'completed'
   readonly fixed: boolean
+  /**
+   * A link target the person changed after the sync last wrote it (#733): its
+   * `updated_at` is later than its link's. Read only for a link's own target.
+   */
+  readonly editedSinceSync?: boolean
 }
 
 /** One fallback master's expansion, fetched by the caller. */
@@ -146,6 +153,21 @@ export interface LinkWrite {
   readonly etag: string
   readonly exdates: readonly string[]
   readonly expandedThrough: Date | null
+  /** The item's iCalUID, or the stored one when this run's item carries none. */
+  readonly icalUid: string | null
+  /**
+   * Set when Google's delete frees the link (#377): a series link detached as
+   * its series ends, and any link a Google delete suppresses. It owns nothing,
+   * so the meeting comes in through another calendar; a suppressed link without
+   * it (the person deleted the row in Cybond) still owns. Never cleared by the upsert.
+   */
+  readonly releasedAt?: Date
+}
+
+/** A stored link whose null iCalUID this run's listed item fills (#377), whatever its state. */
+export interface UidFill {
+  readonly googleEventId: string
+  readonly icalUid: string
 }
 
 export type EventFields = Pick<
@@ -182,6 +204,8 @@ export interface SyncPlan {
   readonly eventInserts: EventInsert[]
   readonly eventUpdates: { readonly id: string; readonly fields: EventFields }[]
   readonly links: LinkWrite[]
+  /** Null iCalUIDs of stored links filled from this run's items: the upsert skips a non-active one. */
+  readonly uidFills: UidFill[]
   readonly generations: SeriesGeneration[]
   readonly summary: GoogleImportSummary
   /** Links whose stored kind this code does not know: left alone. */
@@ -283,6 +307,39 @@ export function eventFields(item: GoogleEvent, timeZone: string): EventFields | 
     endAt,
     allDay,
   }
+}
+
+/** What a uid key is built from: a stored link's columns, or a listed item's. */
+export interface UidKeyParts {
+  readonly icalUid: string | null | undefined
+  readonly recurringEventId: string | null | undefined
+  readonly originalStartAt: Date | null
+}
+
+/**
+ * One meeting's key across calendars (#377): its iCalUID, plus the original
+ * start for an instance or override, so two instances of one recurring
+ * meeting never share a key and a master is matched by its iCalUID alone.
+ * Null without an iCalUID, or for an instance with no original start (it
+ * must never stand for its master). Never logged.
+ */
+export function uidKeyOf({
+  icalUid,
+  recurringEventId,
+  originalStartAt,
+}: UidKeyParts): string | null {
+  if (!icalUid) return null
+  if (!recurringEventId) return `${icalUid}\u0000`
+  return originalStartAt ? `${icalUid}\u0000${originalStartAt.toISOString()}` : null
+}
+
+/** A listed Google item's uid key (`uidKeyOf`), its original start read in `timeZone`. */
+export function uidKey(item: GoogleEvent, timeZone: string): string | null {
+  return uidKeyOf({
+    icalUid: item.iCalUID,
+    recurringEventId: item.recurringEventId,
+    originalStartAt: instantOf(item.originalStartTime, timeZone),
+  })
 }
 
 /** A listed item with its id and etag read once. */
@@ -389,6 +446,64 @@ export function needsSlot(item: GoogleEvent, link: LinkRow | undefined): boolean
   return item.status === 'cancelled' || link.kind !== 'override'
 }
 
+/** What `inListedWindow` and `needsUidBackfill` read: a calendar's stored state. */
+type StoredState = Pick<SyncState, 'links' | 'events' | 'series'>
+
+/**
+ * Whether a full list from `from` on would have held this link's item, so
+ * its absence means Google deleted it. Google's list (`timeMin = from`,
+ * masters unexpanded) holds a one-off starting in the window and any master
+ * with an instance after `from`, however old its start: so a series with no
+ * end or one ending at or after `from`, and a fallback master with a live
+ * `instance` link at or after `from` (a fallback link stores no end, so its
+ * instance links stand in for one). Children retire with their master.
+ */
+function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean {
+  const at = (date: Date | null | undefined): boolean =>
+    date !== null && date !== undefined && date.getTime() >= from.getTime()
+  switch (link.kind) {
+    case 'event': {
+      // A row the person edited may have been moved away from Google's start,
+      // which the link does not store, so its absence says nothing (#733).
+      const target = state.events.get(link.eventId!)
+      return target?.editedSinceSync !== true && at(target?.startAt)
+    }
+    case 'series': {
+      const series = state.series.get(link.seriesId!)
+      return series !== undefined && (series.until === null || at(series.until))
+    }
+    case 'fallback':
+      return [...state.links.values()].some(
+        (child) =>
+          child.kind === 'instance' &&
+          child.state === 'active' &&
+          child.recurringEventId === link.googleEventId &&
+          at(child.originalStartAt),
+      )
+    default:
+      return false
+  }
+}
+
+/**
+ * Whether this run must list the calendar in full rather than from its token,
+ * to backfill iCalUIDs (#377): some live link with no iCalUID (written before
+ * #377) is one a full list would hold. It is bounded by the same rule the full
+ * list retires by (`inListedWindow`): after one full list each such link was
+ * either listed, so the plan fills its iCalUID (`uidFills`), or missing, so the
+ * plan retires it and it is no longer live. Only Google listing a live event
+ * with no iCalUID (its API always sends one) would ask again. A link outside
+ * the window, a child (it retires with its master) and a detached or suppressed
+ * link never ask: no full list would fill or retire them, so asking would
+ * repeat forever. They are still filled whenever a run lists their item.
+ */
+export function needsUidBackfill(state: StoredState, now: Date): boolean {
+  const { from } = expansionWindow(now)
+  return [...state.links.values()].some(
+    (link) => !link.icalUid && isLive(link) && inListedWindow(link, state, from),
+  )
+}
+
 interface Counts {
   created: number
   updated: number
@@ -409,6 +524,7 @@ export function planSync(state: SyncState): SyncPlan {
     eventInserts: [],
     eventUpdates: [],
     links: [],
+    uidFills: [],
     generations: [],
     summary: { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
     unknownKinds: 0,
@@ -416,6 +532,11 @@ export function planSync(state: SyncState): SyncPlan {
   const counts: Counts = { ...plan.summary }
   let unknownKinds = 0
   const written = new Map<string, LinkWrite>()
+  /** Each listed item's iCalUID (the run's items and expanded instances), by Google id. */
+  const uids = new Map<string, string>()
+  for (const item of [...items, ...state.expansions.flatMap((e) => normalise(e.instances))]) {
+    if (item.iCalUID) uids.set(item.id, item.iCalUID)
+  }
 
   const write = (link: LinkWrite): void => {
     written.set(link.googleEventId, link)
@@ -439,6 +560,7 @@ export function planSync(state: SyncState): SyncPlan {
     exdates:
       from.kind === 'series' && Array.isArray(from.exdates) ? (from.exdates as string[]) : [],
     expandedThrough: from.expandedThrough,
+    icalUid: uids.get(from.googleEventId) ?? from.icalUid ?? null,
     ...changes,
   })
   const fresh = (
@@ -457,6 +579,7 @@ export function planSync(state: SyncState): SyncPlan {
     etag,
     exdates: [],
     expandedThrough: null,
+    icalUid: uids.get(googleEventId) ?? null,
     ...changes,
   })
 
@@ -551,7 +674,7 @@ export function planSync(state: SyncState): SyncPlan {
       if (!kinds.includes(link.kind as GoogleLinkKind) || keep(link)) continue
       write(
         drop && removeEvent(link.eventId)
-          ? linkWrite(link, { state: 'suppressed', eventId: null, seriesId: null })
+          ? linkWrite(link, { state: 'suppressed', eventId: null, seriesId: null, releasedAt: now })
           : linkWrite(link, { state: 'detached' }),
       )
     }
@@ -794,48 +917,25 @@ export function planSync(state: SyncState): SyncPlan {
    * cancelled slots with it (a fallback one its instances too, through
    * `retire`), here rather than by each child, so the order Google lists them in
    * never matters; a fixed series stays whole, so its children's rows stay too.
+   * An ended series' link is detached (its past rows stay) and released (#377):
+   * it holds none of the meeting's upcoming rows, so it no longer owns the item,
+   * and a copy in another calendar (a move in Google) comes in there: that
+   * calendar's next run adopts it (sync.ts), since its delta never lists the
+   * unchanged copy it skipped again.
    */
   const applyDelete = (link: LinkRow, etag: string): void => {
     const removed = retire(link)
     if (link.kind === 'series' || link.kind === 'fallback')
       retireChildren(link.googleEventId, ['override', 'cancelled'], removed)
-    if (link.kind === 'series' || !removed) {
+    if (!removed) {
       write(linkWrite(link, { state: 'detached' }, etag))
       return
     }
-    write(linkWrite(link, { state: 'suppressed', eventId: null }, etag))
-  }
-
-  /**
-   * Whether a full list from `from` on would have held this link's item, so
-   * its absence means Google deleted it. Google's list (`timeMin = from`,
-   * masters unexpanded) holds a one-off starting in the window and any master
-   * with an instance after `from`, however old its start: so a series with no
-   * end or one ending at or after `from`, and a fallback master with a live
-   * `instance` link at or after `from` (a fallback link stores no end, so its
-   * instance links stand in for one). Children retire with their master.
-   */
-  const inListedWindow = (link: LinkRow, from: Date): boolean => {
-    const at = (date: Date | null | undefined): boolean =>
-      date !== null && date !== undefined && date.getTime() >= from.getTime()
-    switch (link.kind) {
-      case 'event':
-        return at(state.events.get(link.eventId!)?.startAt)
-      case 'series': {
-        const series = state.series.get(link.seriesId!)
-        return series !== undefined && (series.until === null || at(series.until))
-      }
-      case 'fallback':
-        return [...state.links.values()].some(
-          (child) =>
-            child.kind === 'instance' &&
-            child.state === 'active' &&
-            child.recurringEventId === link.googleEventId &&
-            at(child.originalStartAt),
-        )
-      default:
-        return false
+    if (link.kind === 'series') {
+      write(linkWrite(link, { state: 'detached', releasedAt: now }, etag))
+      return
     }
+    write(linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now }, etag))
   }
 
   /** An instance of a master (an override, a cancellation, or a fallback instance). */
@@ -983,7 +1083,7 @@ export function planSync(state: SyncState): SyncPlan {
     const { from } = expansionWindow(now)
     for (const link of state.links.values()) {
       if (listed.has(link.googleEventId) || written.has(link.googleEventId)) continue
-      if (isLive(link) && inListedWindow(link, from)) applyDelete(link, link.etag)
+      if (isLive(link) && inListedWindow(link, state, from)) applyDelete(link, link.etag)
     }
   }
 
@@ -1018,6 +1118,13 @@ export function planSync(state: SyncState): SyncPlan {
 
   const kept = keptStarts()
   plan.links.push(...written.values())
+  // The backfill (#377): every stored link with no iCalUID yet takes its listed
+  // item's, whether or not the run writes it, so a detached or suppressed link
+  // the upsert leaves alone is filled too (sync.ts sends it as its own UPDATE).
+  for (const link of state.links.values()) {
+    const icalUid = uids.get(link.googleEventId)
+    if (!link.icalUid && icalUid) plan.uidFills.push({ googleEventId: link.googleEventId, icalUid })
+  }
   return {
     ...plan,
     generations: generations.map((g) => ({

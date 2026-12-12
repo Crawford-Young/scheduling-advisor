@@ -21,9 +21,11 @@ const proxy = vi.hoisted(() => ({
 }))
 const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn(), calendarListOnce: vi.fn() }))
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
+const collapse = vi.hoisted(() => ({ collapseDuplicates: vi.fn() }))
 
 vi.mock('@/lib/logger', () => ({ logger }))
 vi.mock('@/server/google-import/sync', () => engine)
+vi.mock('@/server/google-import/collapse', () => collapse)
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
   return {
@@ -396,5 +398,90 @@ describe('syncIfStale', () => {
   it('defaults to the wall clock', async () => {
     proxy.queue = [state(1, new Date())]
     expect(await syncIfStale(USER)).toEqual({ kind: 'fresh' })
+  })
+})
+
+describe('the duplicate collapse after a round (#377)', () => {
+  const ago = (ms: number): Date => new Date(T1.getTime() - ms)
+
+  it("plans the person's collapse once, after every calendar of a round that synced one", async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+    ]
+    engine.syncGoogleCalendar
+      .mockResolvedValueOnce({ kind: 'synced', summary: {} })
+      .mockResolvedValueOnce({ kind: 'failed', error: 'list:Error' })
+    await syncUserCalendars(USER, clockOf(T1, T2))
+    expect(collapse.collapseDuplicates.mock.calls).toEqual([[USER]])
+    const [collapsed] = collapse.collapseDuplicates.mock.invocationCallOrder
+    for (const order of engine.syncGoogleCalendar.mock.invocationCallOrder) {
+      expect(order).toBeLessThan(collapsed!)
+    }
+  })
+
+  // Review M17: the plan names calendar ids and iCalUIDs; the round drops it
+  // whole, so no log line and no result of either round carries any of it.
+  it('logs and returns nothing of the plan', async () => {
+    const secrets = ['plan-calendar-sentinel', 'plan-uid-sentinel', 'plan-link-sentinel']
+    const [calendarId, icalUid, id] = secrets
+    const link = { id, calendarId, icalUid, kind: 'event', state: 'active', edited: true }
+    collapse.collapseDuplicates.mockResolvedValue({
+      groups: [{ keep: [link], losers: [{ link, action: 'detach' }] }],
+      held: 0,
+      truncated: false,
+    })
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    proxy.rows = [[USER, CAL]]
+    const now = await syncUserCalendars(USER, clockOf(T1))
+    proxy.queue = [[[1, null, false]]]
+    const stale = await syncIfStale(USER, clockOf(T1, T1))
+    expect(collapse.collapseDuplicates).toHaveBeenCalledTimes(2)
+    const seen = JSON.stringify([now, stale, logger.info.mock.calls, logger.error.mock.calls])
+    for (const secret of secrets) expect(seen).not.toContain(secret)
+  })
+
+  it('plans nothing when no calendar of the round synced', async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+      [USER, 'third'],
+    ]
+    engine.syncGoogleCalendar
+      .mockResolvedValueOnce({ kind: 'failed', error: 'list:Error' })
+      .mockResolvedValueOnce({ kind: 'skipped' })
+      .mockResolvedValueOnce({ kind: 'lost-lease' })
+    await syncUserCalendars(USER, clockOf(T1, T2, T3))
+    expect(collapse.collapseDuplicates).not.toHaveBeenCalled()
+  })
+
+  it('plans nothing for an empty round', async () => {
+    await syncUserCalendars(USER, clockOf())
+    expect(collapse.collapseDuplicates).not.toHaveBeenCalled()
+  })
+
+  it('plans the collapse after a stale round, within its budget', async () => {
+    proxy.queue = [
+      [[1, ago(SYNC_INTERVAL_MINUTES * 60_000 + 1).toISOString(), false]],
+      [[USER, CAL]],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    await syncIfStale(USER, clockOf(T1, T1))
+    expect(collapse.collapseDuplicates.mock.calls).toEqual([[USER]])
+  })
+
+  it('leaves the collapse to a later read when the budget cut the round', async () => {
+    proxy.queue = [
+      [[2, null, false]],
+      [
+        [USER, CAL],
+        [USER, WORK],
+      ],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    const later = new Date(T1.getTime() + SYNC_ON_READ_BUDGET_MS)
+    await syncIfStale(USER, clockOf(T1, T1, later))
+    expect(engine.syncGoogleCalendar).toHaveBeenCalledTimes(1)
+    expect(collapse.collapseDuplicates).not.toHaveBeenCalled()
   })
 })

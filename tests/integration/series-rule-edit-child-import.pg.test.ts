@@ -163,6 +163,7 @@ async function importThenEditRule(calendarId: string, master: string): Promise<I
     start: utc(first),
     end: utc(new Date(first.getTime() + DURATION_MIN * MS_PER_MINUTE)),
     recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO'],
+    iCalUID: `${master}@example.test`,
   })
   const imported = await pendingOf(seriesId)
   const slot = imported[CHANGED_WEEK]!.startAt
@@ -284,6 +285,7 @@ describe('a Google cancellation after a rule edit into the spring-forward gap (#
       start: nyc(SPRING_FIRST),
       end: nyc('2027-02-22T02:00:00-05:00'),
       recurrence: ['RRULE:FREQ=DAILY'],
+      iCalUID: `${master}@example.test`,
     })
     expect(await onDayOf(seriesId, SPRING_SLOT)).toEqual([SPRING_SLOT])
 

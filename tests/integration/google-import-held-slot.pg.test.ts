@@ -135,6 +135,8 @@ async function importSeries(calendarId: string, master: string): Promise<string>
         start: utc(first),
         end: utc(new Date(first.getTime() + DURATION_MIN * MS_PER_MINUTE)),
         recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO'],
+        // Google always sends one: without it the next run would list in full (#377 backfill).
+        iCalUID: `${master}@example.test`,
       },
     ],
     nextSyncToken: `${master}-token-1`,

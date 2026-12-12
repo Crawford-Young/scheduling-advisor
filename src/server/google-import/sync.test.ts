@@ -23,6 +23,7 @@ const proxy = vi.hoisted(() => ({
 const read = vi.hoisted(() => ({
   listGoogleCalendars: vi.fn(),
   listGoogleEvents: vi.fn(),
+  listGoogleEventsByUid: vi.fn(),
   listGoogleInstances: vi.fn(),
 }))
 
@@ -58,7 +59,14 @@ import { FIRST_SYNC_PAST_DAYS, type GoogleImportSummary } from '@/lib/google-imp
 import { logger } from '@/lib/logger'
 import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import { planSync, type SyncPlan } from '@/server/google-import/plan'
-import { SYNC_LEASE_MS, calendarListOnce, syncGoogleCalendar } from '@/server/google-import/sync'
+import {
+  ADOPT_ROWS_PER_READ,
+  ADOPT_SETTLE_MS,
+  MAX_ADOPTIONS_PER_RUN,
+  SYNC_LEASE_MS,
+  calendarListOnce,
+  syncGoogleCalendar,
+} from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
 const USER = 'user-a'
@@ -73,6 +81,8 @@ const EVENT = '22222222-2222-4222-8222-bbbbbbbbbbbb'
 const MINE = '33333333-3333-4333-8333-cccccccccccc'
 const STAMP = '2026-01-01 00:00:00+00'
 const MARK = new Date('2026-03-02T00:00:00.000Z')
+/** A target's two stamps, the row's and its link's, as the sync last wrote them (#733). */
+const SYNCED = ['2026-01-01 00:00:00', '2026-01-01 00:00:00+00'] as const
 /** More event rows than one multi-row INSERT carries (500), so they go as two. */
 const MANY_EVENTS = 501
 const EMPTY_SUMMARY: GoogleImportSummary = {
@@ -111,13 +121,16 @@ function batchCalls(): Call[] {
   return start === -1 ? [] : proxy.calls.slice(start + 1)
 }
 
-/** The claimed row: token, first sync, zone, colour, in the claim's RETURNING order. */
+/** The claimed row: token, first sync, zone, colour, last sync, in the claim's RETURNING order. */
 interface Claimed {
   readonly syncToken: string | null
   readonly firstSyncedAt: string | null
   readonly timeZone: string | null
   /** The stored calendar colour (#674); null asks for the one-off calendarList backfill. */
   readonly backgroundColor: string | null
+  /** The stored adoption cursor (#377): the last release it passed, or null for none yet. */
+  readonly adoptCursorReleasedAt: string | null
+  readonly adoptCursorLinkId: string | null
 }
 
 /** A colour a refresh already stored: no run reads calendarList for it. */
@@ -127,12 +140,16 @@ const FIRST_RUN: Claimed = {
   firstSyncedAt: null,
   timeZone: 'America/New_York',
   backgroundColor: STORED_COLOR,
+  adoptCursorReleasedAt: null,
+  adoptCursorLinkId: null,
 }
 const LATER_RUN: Claimed = {
   syncToken: OLD_TOKEN,
   firstSyncedAt: STAMP,
   timeZone: 'America/New_York',
   backgroundColor: STORED_COLOR,
+  adoptCursorReleasedAt: null,
+  adoptCursorLinkId: null,
 }
 
 /** One `event_series` row as the driver answers it: a value per column, in column order. */
@@ -168,6 +185,10 @@ interface Scenario {
   readonly matches?: unknown[][]
   /** Google ids another of the person's calendars links. */
   readonly copies?: unknown[][]
+  /** iCalUIDs another of the person's calendars links: uid, master id, original start. */
+  readonly owners?: unknown[][]
+  /** Released links in the person's other calendars (#377 adoption): id, uid, release. */
+  readonly adoptable?: unknown[][]
   /** Throws for the first statement that matches. */
   readonly fail?: { readonly on: RegExp; readonly error: Error }
 }
@@ -181,6 +202,10 @@ const OCCURRENCE_READ = /^select .* from "events" where .*"events"\."series_id" 
 const SLOT_READ = /^select .* from "events" where .*"events"\."series_id" = /
 const MATCH_READ = /^select "id", "title", "start_at" from "events" where /
 const COPY_READ = /^select "google_event_id" from "google_event_links" where /
+const UID_READ =
+  /^select "ical_uid", "recurring_event_id", "original_start_at" from "google_event_links" where /
+const UID_FILL = /^update "google_event_links" set "ical_uid" = case /
+const ADOPT_READ = /^select "id", "ical_uid", "released_at" from "google_event_links" /
 const GUARD = /^with "guard" as \(update "google_import_calendars" /
 
 function play(scenario: Scenario): void {
@@ -197,6 +222,8 @@ function play(scenario: Scenario): void {
               claimed.firstSyncedAt,
               claimed.timeZone,
               claimed.backgroundColor,
+              claimed.adoptCursorReleasedAt,
+              claimed.adoptCursorLinkId,
             ],
           ]
         : []
@@ -208,6 +235,8 @@ function play(scenario: Scenario): void {
     if (SLOT_READ.test(call.sql)) return scenario.slotRows ?? []
     if (MATCH_READ.test(call.sql)) return scenario.matches ?? []
     if (COPY_READ.test(call.sql)) return scenario.copies ?? []
+    if (UID_READ.test(call.sql)) return scenario.owners ?? []
+    if (ADOPT_READ.test(call.sql)) return scenario.adoptable ?? []
     if (GUARD.test(call.sql)) return [[1]]
     return []
   }
@@ -266,6 +295,7 @@ beforeEach(() => {
   proxy.calls.length = 0
   play({})
   read.listGoogleEvents.mockResolvedValue(listed([]))
+  read.listGoogleEventsByUid.mockResolvedValue([])
   read.listGoogleInstances.mockResolvedValue([])
   vi.mocked(planSeriesGeneration).mockResolvedValue({ rows: [], generatedThrough: MARK })
 })
@@ -289,7 +319,7 @@ describe('the lease', () => {
         ' and ("google_import_calendars"."sync_locked_until" is null' +
         ' or "google_import_calendars"."sync_locked_until" < now()))' +
         ' returning "sync_locked_until", "sync_token", "first_synced_at", "time_zone",' +
-        ' "background_color"',
+        ' "background_color", "adopt_cursor_released_at", "adopt_cursor_link_id"',
     ])
     expect(proxy.calls[0]!.params).toEqual([USER, CAL, true])
     expect(read.listGoogleEvents).not.toHaveBeenCalled()
@@ -352,6 +382,8 @@ describe('the lease', () => {
           '^with "guard" as \\(update "google_import_calendars" set .* where ',
           '\\(\\("google_import_calendars"\\."user_id" = \\? and "google_import_calendars"\\."calendar_id" = \\?\\)',
           ' and "google_import_calendars"\\."sync_locked_until" = \\?',
+          // A run that outlived its lease commits nothing (the adoption margin relies on it).
+          ' and "google_import_calendars"\\."sync_locked_until" > now\\(\\)',
           // A deselect or disconnect mid-run rolls the batch back too (review M2).
           ' and "google_import_calendars"\\."selected" = \\?\\) returning "user_id"\\)',
           ' select 1 / count\\(\\*\\) from "guard"$',
@@ -1047,7 +1079,16 @@ describe('the state read', () => {
     play({
       links: [['dentist', 'event', 'active', EVENT, null, null, null, '"old"', '[]', null]],
       targets: [
-        [EVENT, null, '2026-01-07 20:30:00+00', '2026-01-07 21:00:00+00', false, 'pending', false],
+        [
+          EVENT,
+          null,
+          '2026-01-07 20:30:00+00',
+          '2026-01-07 21:00:00+00',
+          false,
+          'pending',
+          false,
+          ...SYNCED,
+        ],
       ],
     })
     read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST]))
@@ -1062,6 +1103,41 @@ describe('the state read', () => {
     })
     expect(state.events.get(EVENT)).toMatchObject({ id: EVENT, status: 'pending', fixed: false })
     expect(callsMatching(/^update "events"/)).toHaveLength(1)
+  })
+
+  it('marks a target the person changed after the sync last wrote its link (#733)', async () => {
+    const MOVED = '44444444-4444-4444-8444-dddddddddddd'
+    const written = '2026-01-04 09:00:00'
+    const target = (id: string, eventUpdatedAt: string): unknown[] => [
+      id,
+      null,
+      '2026-01-07 20:30:00+00',
+      '2026-01-07 21:00:00+00',
+      false,
+      'pending',
+      false,
+      eventUpdatedAt,
+      `${written}+00`,
+    ]
+    play({ targets: [target(EVENT, written), target(MOVED, '2026-01-04 10:00:00')] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(shape(callsMatching(TARGET_READ)[0]!.sql)).toMatch(
+      /^select "events"\."id", .*"events"\."fixed", "events"\."updated_at", "google_event_links"\."updated_at" from /,
+    )
+    const state = vi.mocked(planSync).mock.calls[0]![0]
+    expect(state.events.get(EVENT)).toEqual({
+      id: EVENT,
+      seriesId: null,
+      startAt: new Date('2026-01-07T20:30:00Z'),
+      endAt: new Date('2026-01-07T21:00:00Z'),
+      allDay: false,
+      status: 'pending',
+      fixed: false,
+      editedSinceSync: false,
+    })
+    expect(state.events.get(MOVED)).toMatchObject({ id: MOVED, editedSinceSync: true })
   })
 })
 
@@ -1080,13 +1156,15 @@ describe('the same Google item in two calendars', () => {
 
     expect(outcome).toEqual({ kind: 'synced', summary: EMPTY_SUMMARY })
     const [copy] = callsMatching(COPY_READ)
-    // An `active` or `detached` link elsewhere owns the item (a deselect or a
-    // "keep" disconnect leaves its rows there); only a `suppressed` one (the item
-    // moved to this calendar in Google) lets it in here.
+    // An `active`, `detached` or `suppressed` link elsewhere owns the item (a
+    // deselect or a "keep" leaves its rows there; a suppressed one is a Cybond
+    // delete that must stick); a released one (Google's delete, a move) lets it in.
     expect(shape(copy!.sql)).toBe(
       'select "google_event_id" from "google_event_links" where ("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" <> ?' +
-        ' and "google_event_links"."state" in (?, ?)' +
+        ' and "google_event_links"."state" in (?, ?, ?)' +
+        // A released link (one Google's delete freed, #377) owns nothing.
+        ' and "google_event_links"."released_at" is null' +
         ' and "google_event_links"."google_event_id" in (?, ?, ?))',
     )
     expect(copy!.params).toEqual([
@@ -1094,6 +1172,7 @@ describe('the same Google item in two calendars', () => {
       CAL,
       'active',
       'detached',
+      'suppressed',
       'dentist',
       'gym',
       'gym_20260107T140000Z',
@@ -1136,8 +1215,8 @@ describe('the same Google item in two calendars', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const reads = callsMatching(COPY_READ)
-    expect(reads.map((call) => call.params.length - 4)).toEqual([500, 1])
-    expect(reads[1]!.params).toEqual([USER, CAL, 'active', 'detached', 'e500'])
+    expect(reads.map((call) => call.params.length - 5)).toEqual([500, 1])
+    expect(reads[1]!.params).toEqual([USER, CAL, 'active', 'detached', 'suppressed', 'e500'])
     const kept = vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)
     expect(kept).toHaveLength(MANY_EVENTS - 2)
     expect(kept).not.toContain('e0')
@@ -1148,6 +1227,242 @@ describe('the same Google item in two calendars', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(callsMatching(COPY_READ)).toEqual([])
+  })
+})
+
+describe('the same meeting under another Google id (#377 iCalUID)', () => {
+  const MEETING = 'meeting@example.test'
+  const SERIES_UID = 'gym@example.test'
+  const child = (id: string, original: string): GoogleEvent => ({
+    ...FALLBACK_INSTANCE,
+    id,
+    recurringEventId: 'gym-b',
+    originalStartTime: { dateTime: original },
+    iCalUID: SERIES_UID,
+  })
+  const HELD_CHILD = child('gym-b_held', '2026-01-07T14:00:00Z')
+  const FREE_CHILD = child('gym-b_free', '2026-01-08T14:00:00Z')
+  const COPY = { ...DENTIST, id: 'dentist-b', iCalUID: MEETING }
+  const MASTER = { ...DAILY_MASTER, id: 'gym-b', iCalUID: SERIES_UID }
+  /** Another calendar's links: the meeting, the series master and one of its overrides. */
+  const OWNERS = [
+    [MEETING, null, null],
+    [SERIES_UID, null, null],
+    [SERIES_UID, 'gym', '2026-01-07 14:00:00+00'],
+  ]
+
+  it('skips an item whose iCalUID, or an instance whose iCalUID and original start, another calendar holds', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([COPY, MASTER, HELD_CHILD, FREE_CHILD, DENTIST]),
+    )
+    play({ claimed: FIRST_RUN, owners: OWNERS })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const [owners] = callsMatching(UID_READ)
+    // Held means `active`, `detached` or `suppressed`, as for a Google id, and never released.
+    expect(shape(owners!.sql)).toBe(
+      'select "ical_uid", "recurring_event_id", "original_start_at" from "google_event_links"' +
+        ' where ("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."calendar_id" <> ?' +
+        ' and "google_event_links"."state" in (?, ?, ?)' +
+        ' and "google_event_links"."released_at" is null' +
+        ' and "google_event_links"."ical_uid" in (?, ?))',
+    )
+    expect(owners!.params).toEqual([
+      USER,
+      CAL,
+      'active',
+      'detached',
+      'suppressed',
+      MEETING,
+      SERIES_UID,
+    ])
+    // Another instance of the same meeting is its own: only (uid, original start) matches it.
+    expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual([
+      'gym-b_free',
+      'dentist',
+    ])
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER, items: 5, copies: 3 }),
+      'Google calendar synced',
+    )
+    // An iCalUID is never logged.
+    expect(logged()).not.toContain('example.test')
+  })
+
+  it('keeps syncing an item this calendar already links, whoever else holds its iCalUID', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY, HELD_CHILD]))
+    play({
+      links: [
+        ['dentist-b', 'event', 'active', EVENT, null, null, null, '"old"', '[]', null, MEETING],
+        [
+          'gym-b_held',
+          'override',
+          'active',
+          EVENT,
+          null,
+          'gym-b',
+          '2026-01-07 14:00:00+00',
+          '"old"',
+          '[]',
+          null,
+          SERIES_UID,
+        ],
+      ],
+      owners: OWNERS,
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual([
+      'dentist-b',
+      'gym-b_held',
+    ])
+  })
+
+  it('reads the iCalUIDs in chunks of 500', async () => {
+    const many = Array.from({ length: MANY_EVENTS }, (_, i) => ({
+      ...oneOff(
+        `e${i}`,
+        { dateTime: '2026-01-07T20:30:00Z' },
+        { dateTime: '2026-01-07T21:00:00Z' },
+      ),
+      iCalUID: `u${i}@example.test`,
+    }))
+    read.listGoogleEvents.mockResolvedValueOnce(listed(many))
+    play({ owners: [['u500@example.test', null, null]] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const reads = callsMatching(UID_READ)
+    expect(reads.map((call) => call.params.length - 5)).toEqual([500, 1])
+    const kept = vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)
+    expect(kept).toHaveLength(MANY_EVENTS - 1)
+    expect(kept).not.toContain('e500')
+  })
+
+  it('never skips an instance whose master this calendar links live or imports in this run (review Major 1)', async () => {
+    const OWN_MASTER = { ...DAILY_MASTER, id: 'gym-c', iCalUID: SERIES_UID }
+    const ownChild = { ...HELD_CHILD, id: 'gym-c_held', recurringEventId: 'gym-c' }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([OWN_MASTER, ownChild, HELD_CHILD]))
+    play({
+      links: [
+        ['gym-b', 'series', 'active', null, SERIES, null, null, '"gym"', '[]', null, SERIES_UID],
+      ],
+      // Only the instance is held elsewhere: the master `gym-c` is new here.
+      owners: [[SERIES_UID, 'gym', '2026-01-07 14:00:00+00']],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual([
+      'gym-c',
+      'gym-c_held',
+      'gym-b_held',
+    ])
+  })
+
+  it('sends no iCalUID read when no listed item carries one', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST]))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(UID_READ)).toEqual([])
+  })
+})
+
+describe('the iCalUID backfill (#377)', () => {
+  const UID = 'dentist@example.test'
+  /** The calendar's one link: the dentist's, upcoming, with or without its iCalUID. */
+  const dentistLink = (icalUid: string | null): Scenario => ({
+    links: [
+      ['dentist', 'event', 'active', EVENT, null, null, null, DENTIST.etag, '[]', null, icalUid],
+    ],
+    targets: [
+      [
+        EVENT,
+        null,
+        '2026-01-07 20:30:00+00',
+        '2026-01-07 21:00:00+00',
+        false,
+        'pending',
+        false,
+        ...SYNCED,
+      ],
+    ],
+  })
+
+  it('lists in full, not from the token, while a live link in the window has no iCalUID, and fills it', async () => {
+    play(dentistLink(null))
+    read.listGoogleEvents.mockResolvedValueOnce(listed([{ ...DENTIST, iCalUID: UID }]))
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: null, now: NOW }],
+    ])
+    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: true })
+    const [fill] = callsMatching(UID_FILL)
+    expect(fill!.params).toEqual(['dentist', UID, USER, CAL, 'dentist'])
+    expect(batchCalls()).toContain(fill)
+    // It keeps its prior token, so the next run re-reads the delta under the normal rule.
+    expect(batchCalls()[0]!.params).toContain(OLD_TOKEN)
+    expect(batchCalls()[0]!.params).not.toContain(NEW_TOKEN)
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER, uidBackfill: true, uidFills: 1 }),
+      'Google calendar synced',
+    )
+    expect(logged()).not.toContain(UID)
+  })
+
+  it('reads from the token once every such link has its iCalUID', async () => {
+    play(dentistLink(UID))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: OLD_TOKEN, now: NOW }],
+    ])
+    expect(callsMatching(UID_FILL)).toEqual([])
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ uidBackfill: false, uidFills: 0 }),
+      'Google calendar synced',
+    )
+  })
+
+  it('counts a suppressed link elsewhere as owning during a backfill list, so it brings nothing back (review Major 2)', async () => {
+    play({ ...dentistLink(null), copies: [['other']], owners: [] })
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([
+        { ...DENTIST, iCalUID: UID },
+        { ...DENTIST, id: 'other', iCalUID: 'o@example.test' },
+      ]),
+    )
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const owning = ['active', 'detached', 'suppressed']
+    expect(callsMatching(COPY_READ)[0]!.params.slice(2, 5)).toEqual(owning)
+    expect(shape(callsMatching(COPY_READ)[0]!.sql)).toContain('"state" in (?, ?, ?)')
+    expect(callsMatching(UID_READ)[0]!.params.slice(2, 5)).toEqual(owning)
+    expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual(['dentist'])
+  })
+
+  it('counts an unreleased suppressed link elsewhere as owning on a 410 resync too', async () => {
+    play({ ...dentistLink(UID), copies: [] })
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockResolvedValueOnce(listed([{ ...DENTIST, id: 'other' }]))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(COPY_READ)[0]!.params.slice(2, 5)).toEqual([
+      'active',
+      'detached',
+      'suppressed',
+    ])
+    expect(shape(callsMatching(COPY_READ)[0]!.sql)).toContain('"released_at" is null')
   })
 })
 
@@ -1182,6 +1497,222 @@ describe('fallback masters and generation', () => {
     expect(options).toMatchObject({ skipFixedDays: true })
     const [insert] = callsMatching(/^insert into "event_series"/)
     expect(insert!.params).toContain(MARK.toISOString())
+  })
+})
+
+describe('#377 adoption: a meeting another calendar released is looked up here', () => {
+  const UID = 'dentist@example.test'
+  const RELEASED = '2026-01-03 00:00:00+00'
+  const LINK = '44444444-4444-4444-8444-dddddddddddd'
+  const CURSOR_AT = '2026-01-02 00:00:00+00'
+  const CURSOR_ID = '55555555-5555-4555-8555-eeeeeeeeeeee'
+  const WITH_CURSOR: Claimed = {
+    ...LATER_RUN,
+    adoptCursorReleasedAt: CURSOR_AT,
+    adoptCursorLinkId: CURSOR_ID,
+  }
+  const COPY: GoogleEvent = { ...DENTIST, id: 'dentist-b', iCalUID: UID }
+  /** A link id that sorts by `i`, as Postgres orders uuids. */
+  const linkId = (i: number): string => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+  /** `n` released links, one meeting each, all released at ONE instant (one run's `now`). */
+  const tied = (n: number): unknown[][] =>
+    Array.from({ length: n }, (_, i) => [linkId(i), `uid-${i}@example.test`, RELEASED])
+  /** The value the run's guard stores in `column`, or undefined when it leaves it alone. */
+  const stored = (column: string): unknown => {
+    const guard = callsMatching(GUARD)[0]!
+    const placeholder = new RegExp(`"${column}" = \\$(\\d+)`).exec(guard.sql)
+    return placeholder === null ? undefined : guard.params[Number(placeholder[1]) - 1]
+  }
+  const lookedUp = (): unknown[] =>
+    read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)
+
+  it('reads released links past its cursor, owner-scoped, and imports the copy a lookup finds', async () => {
+    play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
+    read.listGoogleEventsByUid.mockResolvedValueOnce([COPY])
+
+    const outcome = await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(outcome).toMatchObject({ kind: 'synced', summary: { created: 1 } })
+    const [adoptRead] = callsMatching(ADOPT_READ)
+    const sqlText = shape(adoptRead!.sql)
+    for (const part of [
+      '"google_event_links"."user_id" = ?',
+      '"google_event_links"."calendar_id" <> ?',
+      // The compound keyset: a page never skips or repeats a release that ties another.
+      '("google_event_links"."released_at", "google_event_links"."id") > (?::timestamptz, ?::uuid)',
+      '"google_event_links"."ical_uid" is not null',
+      '"google_event_links"."recurring_event_id" is null',
+      // No unreleased owning link of the same person (any calendar) holds the meeting.
+      'not exists (select 1 from "google_event_links" "owner" where ("owner"."user_id" =' +
+        ' "google_event_links"."user_id" and "owner"."ical_uid" = "google_event_links"."ical_uid"' +
+        ' and "owner"."recurring_event_id" is null and "owner"."state" in (?, ?, ?)' +
+        ' and "owner"."released_at" is null))',
+      'order by "google_event_links"."released_at", "google_event_links"."id" limit ?',
+    ]) {
+      expect(sqlText).toContain(part)
+    }
+    expect(adoptRead!.params).toEqual([
+      USER,
+      CAL,
+      new Date(CURSOR_AT).toISOString(),
+      CURSOR_ID,
+      'active',
+      'detached',
+      'suppressed',
+      ADOPT_ROWS_PER_READ,
+    ])
+    expect(read.listGoogleEventsByUid).toHaveBeenCalledExactlyOnceWith(USER, {
+      calendarId: CAL,
+      iCalUID: UID,
+    })
+    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: false })
+    expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual([
+      'dentist-b',
+    ])
+    // Its own token advances as normal, its last sync is this run's `now`, and
+    // the cursor moves past the settled release, in the same lease-guarded UPDATE.
+    expect(stored('sync_token')).toBe(NEW_TOKEN)
+    expect(stored('last_synced_at')).toBe(NOW.toISOString())
+    expect(stored('adopt_cursor_released_at')).toBe(new Date(RELEASED).toISOString())
+    expect(stored('adopt_cursor_link_id')).toBe(LINK)
+  })
+
+  it('with no stored cursor, starts the margin before its first sync, at the lowest link id', async () => {
+    play({ adoptable: [[LINK, UID, RELEASED]] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(ADOPT_READ)[0]!.params.slice(2, 4)).toEqual([
+      new Date(Date.parse(STAMP) - ADOPT_SETTLE_MS).toISOString(),
+      '00000000-0000-0000-0000-000000000000',
+    ])
+    expect(lookedUp()).toEqual([UID])
+  })
+
+  it('a lookup that finds nothing still moves the cursor past its row', async () => {
+    play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(lookedUp()).toEqual([UID])
+    expect(stored('adopt_cursor_link_id')).toBe(LINK)
+  })
+
+  it('dedupes by Google id: an item the delta lists too is planned once, as the delta has it', async () => {
+    play({ adoptable: [[LINK, UID, RELEASED]] })
+    const delta = { ...COPY, etag: '"delta"' }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([delta, DAILY_MASTER]))
+    read.listGoogleEventsByUid.mockResolvedValueOnce([{ ...COPY, etag: '"lookup"' }, COPY])
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(vi.mocked(planSync).mock.calls[0]![0].items).toEqual([delta, DAILY_MASTER])
+  })
+
+  it.each<[string, Claimed]>([
+    ['a first sync', FIRST_RUN],
+    ['a calendar that never finished a run', { ...WITH_CURSOR, firstSyncedAt: null }],
+  ])('reads and looks up nothing on %s, and leaves the cursor', async (_, claimed) => {
+    play({ claimed, adoptable: [[LINK, UID, RELEASED]] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(ADOPT_READ)).toEqual([])
+    expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+    expect(stored('adopt_cursor_released_at')).toBeUndefined()
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
+  })
+
+  it('looks up nothing on a 410 resync, and leaves the cursor: a full list holds every copy already', async () => {
+    play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockResolvedValueOnce(listed([DENTIST]))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(ADOPT_READ)).toEqual([])
+    expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
+    expect(stored('last_synced_at')).toBe(NOW.toISOString())
+  })
+
+  it('caps the lookups at distinct meetings, releases tied at one instant: the cursor stops at the last one taken', async () => {
+    const rows = tied(MAX_ADOPTIONS_PER_RUN + 1)
+    // A second release of the first meeting (released in two calendars): consumed, not looked up twice.
+    rows.splice(1, 0, [linkId(900), 'uid-0@example.test', RELEASED])
+    play({ adoptable: rows })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(lookedUp()).toEqual(
+      Array.from({ length: MAX_ADOPTIONS_PER_RUN }, (_, i) => `uid-${i}@example.test`),
+    )
+    // The cursor is a (released_at, id) pair, so the next run starts inside the tie.
+    expect(stored('adopt_cursor_released_at')).toBe(new Date(RELEASED).toISOString())
+    expect(stored('adopt_cursor_link_id')).toBe(linkId(MAX_ADOPTIONS_PER_RUN - 1))
+    // "Synced" is the run's own time, never a deferred release.
+    expect(stored('last_synced_at')).toBe(NOW.toISOString())
+    expect(stored('sync_token')).toBe(NEW_TOKEN)
+  })
+
+  it('looks up a release newer than the margin, but the cursor stops before it', async () => {
+    const recent = new Date(NOW.getTime() - ADOPT_SETTLE_MS + 1).toISOString()
+    const edge = new Date(NOW.getTime() - ADOPT_SETTLE_MS).toISOString()
+    play({
+      adoptable: [
+        [linkId(1), 'old@example.test', RELEASED],
+        [linkId(2), 'edge@example.test', edge],
+        [linkId(3), 'recent@example.test', recent],
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(lookedUp()).toEqual(['old@example.test', 'edge@example.test', 'recent@example.test'])
+    expect(stored('adopt_cursor_released_at')).toBe(edge)
+    expect(stored('adopt_cursor_link_id')).toBe(linkId(2))
+  })
+
+  it.each<[string, unknown[][]]>([
+    ['no release is past the cursor', []],
+    [
+      'every release is newer than the margin',
+      [[LINK, UID, new Date(NOW.getTime() - 60_000).toISOString()]],
+    ],
+  ])('stores no cursor when %s', async (_, adoptable) => {
+    play({ claimed: WITH_CURSOR, adoptable })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEventsByUid).toHaveBeenCalledTimes(adoptable.length)
+    expect(stored('adopt_cursor_released_at')).toBeUndefined()
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
+  })
+
+  it('a Google error on a lookup fails the run at the list stage, keeping the old token and cursor', async () => {
+    play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
+    read.listGoogleEventsByUid.mockRejectedValueOnce(failure('GaxiosError'))
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'list:GaxiosError',
+    })
+    expect(batchCalls()).toEqual([])
+  })
+
+  it('logs counts only: never the calendar id or an iCalUID', async () => {
+    play({ adoptable: [[LINK, UID, RELEASED]] })
+    read.listGoogleEventsByUid.mockResolvedValueOnce([COPY])
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ items: 0, adoptLookups: 1, adopted: 1, copies: 0 }),
+      'Google calendar synced',
+    )
+    expect(logged()).not.toContain(UID)
+    expect(logged()).not.toContain(CAL)
   })
 })
 
@@ -1224,8 +1755,10 @@ describe('the batch', () => {
           etag: '"e"',
           exdates: [],
           expandedThrough: null,
+          icalUid: 'dentist@example.test',
         },
       ],
+      uidFills: [{ googleEventId: 'gym', icalUid: 'gym@example.test' }],
       generations: [],
       summary: EMPTY_SUMMARY,
       unknownKinds: 0,
@@ -1249,6 +1782,7 @@ describe('the batch', () => {
       'insert into "events"',
       expect.stringMatching(/^update "events" set /),
       'insert into "google_event_links"',
+      expect.stringMatching(/^update "google_event_links" set "ical_uid" = case /),
       'update "google_import_calendars" set "sync_locked_until" = ?',
     ])
     expect(statements[2]).toMatch(
@@ -1260,10 +1794,21 @@ describe('the batch', () => {
         ' and "events"."status" = ? and "events"."start_at" > ? and "events"."fixed" = ?' +
         ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id")))',
     )
+    // A retire or cancel never deletes a row edited after the run began (review 6 m4):
+    // its stamp is judged against the run's own `now`, never the database's clock.
     expect(statements[4]).toBe(
       'delete from "events" where ("events"."user_id" = ? and "events"."id" in (?)' +
-        ' and "events"."fixed" = ? and "events"."status" = ? and "events"."start_at" > ?)',
+        ' and "events"."fixed" = ? and "events"."status" = ? and "events"."start_at" > ?' +
+        ' and "events"."updated_at" <= ?)',
     )
+    expect(batchCalls()[4]!.params).toEqual([
+      USER,
+      EVENT,
+      false,
+      'pending',
+      NOW.toISOString(),
+      NOW.toISOString(),
+    ])
     // An update keeps a row that became fixed, started or completed after the read (M1).
     expect(statements[7]).toMatch(
       new RegExp(
@@ -1281,6 +1826,56 @@ describe('the batch', () => {
     // suppressed, mid-run) keeps every column: the update applies only to active ones.
     expect(statements[8]).toContain('"state" = excluded.state, ')
     expect(statements[8]).toMatch(/ where "google_event_links"\."state" = 'active'$/)
+    // The iCalUID is written with the link, and a stored one is never cleared (#377).
+    expect(batchCalls()[8]!.params).toContain('dentist@example.test')
+    expect(statements[8]).toContain(
+      '"ical_uid" = coalesce(excluded.ical_uid, "google_event_links"."ical_uid")',
+    )
+    // The backfill fills only a null iCalUID, of this calendar's links, whatever their state.
+    expect(statements[9]).toBe(
+      'update "google_event_links" set "ical_uid" = case "google_event_links"."google_event_id"' +
+        ' when ? then ? end where (("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."calendar_id" = ?)' +
+        ' and "google_event_links"."ical_uid" is null' +
+        ' and "google_event_links"."google_event_id" in (?))',
+    )
+    expect(batchCalls()[9]!.params).toEqual(['gym', 'gym@example.test', USER, CAL, 'gym'])
+    // Every link is stamped with the run's own instant, so a later edit of its row shows (#733).
+    expect(batchCalls()[8]!.params).toContain(NOW.toISOString())
+    expect(statements[8]).not.toMatch(/, default\)/)
+  })
+
+  it('never writes another calendar’s token or lease (review 6 Major: no relist)', async () => {
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const calendarWrites = callsMatching(/^(with "guard" as \()?update "google_import_calendars"/)
+    expect(calendarWrites.length).toBeGreaterThan(0)
+    for (const call of calendarWrites) {
+      expect(shape(call.sql)).toContain('"google_import_calendars"."calendar_id" = ?')
+      expect(shape(call.sql)).not.toContain('"calendar_id" <>')
+      expect(call.params).toContain(CAL)
+    }
+  })
+
+  it('writes a released link’s stamp, and a link written without one never clears it (#377)', async () => {
+    const plan = everyWrite()
+    const [dentist] = plan.links
+    const releasedAt = new Date('2026-01-05T09:00:00.000Z')
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      links: [dentist!, { ...dentist!, googleEventId: 'gym', state: 'detached', releasedAt }],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const upsert = batchCalls()[8]!
+    expect(shape(upsert.sql)).toMatch(/^insert into "google_event_links"/)
+    expect(upsert.params).toContain(releasedAt.toISOString())
+    expect(shape(upsert.sql)).toContain(
+      '"released_at" = coalesce(excluded.released_at, "google_event_links"."released_at")',
+    )
   })
 })
 
