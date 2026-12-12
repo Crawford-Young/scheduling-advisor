@@ -92,6 +92,11 @@ export interface TargetEvent {
   readonly allDay: boolean
   readonly status: 'pending' | 'completed'
   readonly fixed: boolean
+  /**
+   * A link target the person changed after the sync last wrote it (#733): its
+   * `updated_at` is later than its link's. Read only for a link's own target.
+   */
+  readonly editedSinceSync?: boolean
 }
 
 /** One fallback master's expansion, fetched by the caller. */
@@ -151,9 +156,10 @@ export interface LinkWrite {
   /** The item's iCalUID, or the stored one when this run's item carries none. */
   readonly icalUid: string | null
   /**
-   * Set only on a series link detached because Google deleted its master and
-   * the series ended (#377): the link keeps its kept rows but owns nothing, so
-   * the meeting comes in through another calendar. Never cleared by the upsert.
+   * Set when Google's delete frees the link (#377): a series link detached as
+   * its series ends, and any link a Google delete suppresses. It owns nothing,
+   * so the meeting comes in through another calendar; a suppressed link without
+   * it (the person deleted the row in Cybond) still owns. Never cleared by the upsert.
    */
   readonly releasedAt?: Date
 }
@@ -200,6 +206,12 @@ export interface SyncPlan {
   readonly links: LinkWrite[]
   /** Null iCalUIDs of stored links filled from this run's items: the upsert skips a non-active one. */
   readonly uidFills: UidFill[]
+  /**
+   * Google deleted an item this calendar owned, and this run suppresses or
+   * releases its link (#377): another selected calendar may have skipped a copy
+   * of it, so sync.ts clears their tokens and leases and each lists in full next.
+   */
+  readonly relistOthers: boolean
   readonly generations: SeriesGeneration[]
   readonly summary: GoogleImportSummary
   /** Links whose stored kind this code does not know: left alone. */
@@ -456,8 +468,12 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
   const at = (date: Date | null | undefined): boolean =>
     date !== null && date !== undefined && date.getTime() >= from.getTime()
   switch (link.kind) {
-    case 'event':
-      return at(state.events.get(link.eventId!)?.startAt)
+    case 'event': {
+      // A row the person edited may have been moved away from Google's start,
+      // which the link does not store, so its absence says nothing (#733).
+      const target = state.events.get(link.eventId!)
+      return target?.editedSinceSync !== true && at(target?.startAt)
+    }
     case 'series': {
       const series = state.series.get(link.seriesId!)
       return series !== undefined && (series.until === null || at(series.until))
@@ -515,12 +531,14 @@ export function planSync(state: SyncState): SyncPlan {
     eventUpdates: [],
     links: [],
     uidFills: [],
+    relistOthers: false,
     generations: [],
     summary: { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
     unknownKinds: 0,
   }
   const counts: Counts = { ...plan.summary }
   let unknownKinds = 0
+  let relistOthers = false
   const written = new Map<string, LinkWrite>()
   /** Each listed item's iCalUID (the run's items and expanded instances), by Google id. */
   const uids = new Map<string, string>()
@@ -664,7 +682,7 @@ export function planSync(state: SyncState): SyncPlan {
       if (!kinds.includes(link.kind as GoogleLinkKind) || keep(link)) continue
       write(
         drop && removeEvent(link.eventId)
-          ? linkWrite(link, { state: 'suppressed', eventId: null, seriesId: null })
+          ? linkWrite(link, { state: 'suppressed', eventId: null, seriesId: null, releasedAt: now })
           : linkWrite(link, { state: 'detached' }),
       )
     }
@@ -909,21 +927,25 @@ export function planSync(state: SyncState): SyncPlan {
    * never matters; a fixed series stays whole, so its children's rows stay too.
    * An ended series' link is detached (its past rows stay) and released (#377):
    * it holds none of the meeting's upcoming rows, so it no longer owns the item,
-   * and a copy in another calendar (a move in Google) comes in there.
+   * and a copy in another calendar (a move in Google) comes in there. A freed
+   * one-off or master (suppressed or released) asks for `relistOthers`, since
+   * a calendar that skipped its copy never lists that copy again by itself.
    */
   const applyDelete = (link: LinkRow, etag: string): void => {
     const removed = retire(link)
     if (link.kind === 'series' || link.kind === 'fallback')
       retireChildren(link.googleEventId, ['override', 'cancelled'], removed)
-    if (link.kind === 'series' && removed) {
-      write(linkWrite(link, { state: 'detached', releasedAt: now }, etag))
-      return
-    }
     if (!removed) {
       write(linkWrite(link, { state: 'detached' }, etag))
       return
     }
-    write(linkWrite(link, { state: 'suppressed', eventId: null }, etag))
+    // A fallback instance never owned its meeting alone: its master still does.
+    if (link.kind !== 'instance') relistOthers = true
+    if (link.kind === 'series') {
+      write(linkWrite(link, { state: 'detached', releasedAt: now }, etag))
+      return
+    }
+    write(linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now }, etag))
   }
 
   /** An instance of a master (an override, a cancellation, or a fallback instance). */
@@ -1121,5 +1143,6 @@ export function planSync(state: SyncState): SyncPlan {
     })),
     summary: { ...counts },
     unknownKinds,
+    relistOthers,
   }
 }

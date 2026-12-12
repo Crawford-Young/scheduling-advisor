@@ -59,22 +59,15 @@ const MS_PER_DAY = 86_400_000
 const INSERT_CHUNK = 500
 /**
  * The link states elsewhere that own a Google item (one import per item per
- * person): both still hold their row. Only a `suppressed` link lets it through,
- * and a released one owns nothing either (#377): today a series link detached
- * because Google deleted its master and the series ended (`applyDelete`).
+ * person), in every run, unless the link is released (#377). `active` and
+ * `detached` hold their row; an unreleased `suppressed` link is a row the person
+ * deleted in Cybond (or a first-sync match), and that delete must stick, so a
+ * copy in another calendar never brings it back, through a relist, a 410
+ * resync or a backfill list alike. A link Google's delete freed is released
+ * (`applyDelete`, `retireChildren`) and owns nothing, so a move comes in.
+ * docs/agents/google-import.md.
  */
-const OWNING_STATES = ['active', 'detached'] as const
-/**
- * During a full list forced by the iCalUID backfill (#377), a `suppressed` link
- * elsewhere owns its item too. That list is no 410 resync or Restore: without
- * this, an item the person deleted in Cybond (its link suppressed by the
- * first calendar's own backfill list) would come back through a second
- * calendar's, which skipped it as a copy before. An item moved here in Google
- * meanwhile is skipped too, so that run keeps its prior token (`run`) and the
- * next run re-reads the move under the normal rule. docs/agents/google-import.md.
- */
-const BACKFILL_OWNING_STATES = ['active', 'detached', 'suppressed'] as const
-type OwningStates = typeof OWNING_STATES | typeof BACKFILL_OWNING_STATES
+const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
 /** Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with no row. */
 const DIVISION_BY_ZERO = '22012'
 
@@ -238,18 +231,18 @@ async function readMatches(
 
 /**
  * The listed Google ids (and their masters' ids) that another of the person's
- * calendars links `active` or `detached`. Google gives an event the same id in
- * every calendar it sits in, so this is how a second calendar finds its copy. A
- * detached link there (a deselect, a "keep" disconnect, or a kept fixed, past or
- * completed row) still owns the item, so its kept row is never imported twice;
- * only a `suppressed` or released one (the item moved here in Google) lets it in. Read in
- * chunks of `INSERT_CHUNK` ids.
+ * calendars owns (`OWNING_STATES`, not released). Google gives an event the same
+ * id in every calendar it sits in, so this is how a second calendar finds its
+ * copy. A detached link there (a deselect, a "keep" disconnect, or a kept fixed,
+ * past or completed row) still owns the item, so its kept row is never imported
+ * twice, and so does an unreleased suppressed one (a Cybond delete sticks); only
+ * a released one (Google's delete, as in a move) lets it in. Read in chunks of
+ * `INSERT_CHUNK` ids.
  */
 async function readCopies(
   userId: string,
   calendarId: string,
   items: readonly GoogleEvent[],
-  owning: OwningStates,
 ): Promise<Set<string>> {
   const ids = new Set<string>()
   for (const item of items) {
@@ -264,7 +257,7 @@ async function readCopies(
         and(
           eq(googleEventLinks.userId, userId),
           ne(googleEventLinks.calendarId, calendarId),
-          inArray(googleEventLinks.state, owning),
+          inArray(googleEventLinks.state, OWNING_STATES),
           isNull(googleEventLinks.releasedAt),
           inArray(googleEventLinks.googleEventId, chunk),
         ),
@@ -276,16 +269,15 @@ async function readCopies(
 
 /**
  * The uid keys (`uidKeyOf`) of the listed items' iCalUIDs that another of the
- * person's calendars links `active` or `detached`, not released (#377 "import
- * once"): the same meeting under another Google id, as in a calendar it was
- * shared into. The first calendar to import a meeting owns it. Read in chunks
- * of `INSERT_CHUNK` iCalUIDs, which are never logged.
+ * person's calendars owns as `readCopies` reads it (#377 "import once"): the
+ * same meeting under another Google id, as in a calendar it was shared into.
+ * The first calendar to import a meeting owns it. Read in chunks of
+ * `INSERT_CHUNK` iCalUIDs, which are never logged.
  */
 async function readUidOwners(
   userId: string,
   calendarId: string,
   items: readonly GoogleEvent[],
-  owning: OwningStates,
 ): Promise<Set<string>> {
   const uids = new Set<string>()
   for (const item of items) if (item.iCalUID) uids.add(item.iCalUID)
@@ -302,7 +294,7 @@ async function readUidOwners(
         and(
           eq(googleEventLinks.userId, userId),
           ne(googleEventLinks.calendarId, calendarId),
-          inArray(googleEventLinks.state, owning),
+          inArray(googleEventLinks.state, OWNING_STATES),
           isNull(googleEventLinks.releasedAt),
           inArray(googleEventLinks.icalUid, chunk),
         ),
@@ -442,8 +434,14 @@ async function readState(userId: string, calendarId: string, now: Date) {
     .from(googleEventLinks)
     .where(ownLinks(userId, calendarId))
   // Every join is on id AND user_id: a link never surfaces another person's row.
+  // Both stamps say whether the person changed the row after the sync last
+  // wrote it (#733): the sync stamps the row and its link with the run's `now`.
   const targets = await db
-    .select(eventColumns)
+    .select({
+      ...eventColumns,
+      eventUpdatedAt: events.updatedAt,
+      linkUpdatedAt: googleEventLinks.updatedAt,
+    })
     .from(googleEventLinks)
     .innerJoin(
       events,
@@ -476,11 +474,17 @@ async function readState(userId: string, calendarId: string, now: Date) {
               gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
             ),
           )
+  const linked = targets.map(({ eventUpdatedAt, linkUpdatedAt, ...row }): TargetEvent => ({
+    ...(row as TargetEvent),
+    editedSinceSync: eventUpdatedAt.getTime() > linkUpdatedAt.getTime(),
+  }))
   return {
     links: new Map<string, LinkRow>(linkRows.map((row) => [row.googleEventId, row])),
-    events: new Map<string, TargetEvent>(
-      [...targets, ...occurrences].map((row) => [row.id, row as TargetEvent]),
-    ),
+    // Targets last, so a target that is also a pending occurrence keeps its mark.
+    events: new Map<string, TargetEvent>([
+      ...occurrences.map((row) => [row.id, row as TargetEvent] as const),
+      ...linked.map((row) => [row.id, row] as const),
+    ]),
     series: new Map(seriesRows.map((row) => [row.series.id, row.series])),
   }
 }
@@ -612,7 +616,16 @@ function batchOf(
     writes.push(
       db
         .insert(googleEventLinks)
-        .values(rows.map((link) => ({ ...link, exdates: [...link.exdates], userId, calendarId })))
+        // Stamped with the run's `now`, as its rows are, so a later edit of a row shows (#733).
+        .values(
+          rows.map((link) => ({
+            ...link,
+            exdates: [...link.exdates],
+            userId,
+            calendarId,
+            updatedAt: now,
+          })),
+        )
         .onConflictDoUpdate({
           target: [
             googleEventLinks.userId,
@@ -663,6 +676,24 @@ function batchOf(
         ),
     )
   }
+  // Google deleted an item this calendar owned (#377): another selected calendar
+  // may have skipped a copy of it, and its token is past that copy, so it lists
+  // in full next run. Clearing the lease too rolls back a run of it in flight,
+  // which would otherwise store its token over the cleared one.
+  if (plan.relistOthers) {
+    writes.push(
+      db
+        .update(googleImportCalendars)
+        .set({ syncToken: null, syncLockedUntil: null, updatedAt: now })
+        .where(
+          and(
+            eq(googleImportCalendars.userId, userId),
+            ne(googleImportCalendars.calendarId, calendarId),
+            eq(googleImportCalendars.selected, true),
+          ),
+        ),
+    )
+  }
   return [
     db
       .with(guard)
@@ -704,9 +735,8 @@ async function run(
   )
   const { nextSyncToken, fullList } = listedChanges
   const { items, ...state } = await at('read', async () => {
-    const owning = uidBackfill ? BACKFILL_OWNING_STATES : OWNING_STATES
-    const copies = await readCopies(userId, calendarId, listedChanges.items, owning)
-    const owned = await readUidOwners(userId, calendarId, listedChanges.items, owning)
+    const copies = await readCopies(userId, calendarId, listedChanges.items)
+    const owned = await readUidOwners(userId, calendarId, listedChanges.items)
     const kept = withoutCopies(listedChanges.items, stored.links, copies, owned, timeZone)
     const held = await readSlotRows(userId, kept, stored, timeZone)
     return {
@@ -745,10 +775,10 @@ async function run(
   )
   const generated = await at('generate', () => generate(planned, now))
   const plan = await at('plan', async () => withGenerations(planned, generated))
-  // A list forced only by the backfill keeps its prior token: its ownership rule
-  // (suppressed owns) can skip an item moved here in Google, so the next ordinary
-  // run re-reads that delta under the normal rule. That run lists from the token:
-  // this list filled or retired every link `needsUidBackfill` asked about.
+  // A list forced only by the backfill keeps its prior token, so the next run
+  // re-reads the delta since it: a change it holds is never lost to the forced
+  // list. That run lists from the token: this list filled or retired every link
+  // `needsUidBackfill` asked about.
   const keptToken = uidBackfill ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
     db.batch(batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor)),

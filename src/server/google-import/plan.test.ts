@@ -2278,15 +2278,169 @@ describe('planSync: a series Google deleted releases its item (#377)', () => {
       expect(linkOf(p, id)).toMatchObject({ state: 'detached' })
       expect(linkOf(p, id)).not.toHaveProperty('releasedAt')
     }
-    // A deleted fallback master is suppressed, which owns nothing outside the backfill.
-    expect(linkOf(p, 'team')).toMatchObject({ state: 'suppressed' })
-    expect(linkOf(p, 'team')).not.toHaveProperty('releasedAt')
+    // A deleted fallback master is suppressed and released: it owns nothing.
+    expect(linkOf(p, 'team')).toMatchObject({ state: 'suppressed', releasedAt: NOW })
+  })
+
+  it('releases every link a Google delete suppresses, never one the person deleted in Cybond', () => {
+    const soon = new Date(NOW.getTime() + 86_400_000)
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [cancelled('dentist'), cancelled('gym'), { ...DENTIST, id: 'mine', etag: '"n"' }],
+        links: map<LinkRow>([
+          ['dentist', link('dentist', { eventId: 'e-dentist' })],
+          seriesLink('gym', 's1'),
+          [
+            'gym_ov',
+            link('gym_ov', {
+              kind: 'override',
+              eventId: 'e-ov',
+              recurringEventId: 'gym',
+              originalStartAt: soon,
+            }),
+          ],
+          ['mine', link('mine')],
+        ]),
+        events: map([
+          ['e-dentist', event('e-dentist', { startAt: soon })],
+          ['e-ov', event('e-ov', { seriesId: 's1', startAt: soon })],
+        ]),
+        series: map([['s1', seriesRow('s1')]]),
+      }),
+    )
+    for (const id of ['dentist', 'gym_ov']) {
+      expect(linkOf(p, id)).toMatchObject({ state: 'suppressed', releasedAt: NOW })
+    }
+    // The person deleted this row in Cybond: suppressed, not released, so it still owns.
+    expect(linkOf(p, 'mine')).toMatchObject({ state: 'suppressed' })
+    expect(linkOf(p, 'mine')).not.toHaveProperty('releasedAt')
   })
 
   it('never releases a link on any other write', () => {
     const p = planSync(state({ items: FIRST }))
     expect(p.links.length).toBeGreaterThan(0)
     expect(p.links.filter((l) => 'releasedAt' in l)).toEqual([])
+  })
+})
+
+describe('planSync: a Google delete that frees an owned item relists the other calendars (#377)', () => {
+  const soon = new Date(NOW.getTime() + 86_400_000)
+  const cancelled = (id: string): GoogleEvent => ({ id, status: 'cancelled', etag: '"x"' })
+  const links = map<LinkRow>([
+    ['dentist', link('dentist', { eventId: 'e-dentist' })],
+    ['gym', link('gym', { kind: 'series', seriesId: 's1' })],
+    ['team', link('team', { kind: 'fallback' })],
+  ])
+  const events = map([['e-dentist', event('e-dentist', { startAt: soon })]])
+  const series = map([['s1', seriesRow('s1')]])
+
+  it.each<[string, Partial<SyncState>]>([
+    ['a cancelled one-off (suppressed)', { items: [cancelled('dentist')] }],
+    ['a cancelled series (released)', { items: [cancelled('gym')] }],
+    ['a cancelled fallback master (suppressed)', { items: [cancelled('team')] }],
+    ['an item missing from a full list', { fullList: true, items: [] }],
+  ])('asks for it on %s', (_, path) => {
+    const p = planSync(state({ firstSync: false, links, events, series, ...path }))
+    expect(p.relistOthers).toBe(true)
+  })
+
+  it('never asks when the delete keeps the link owning, or when nothing Google deleted is freed', () => {
+    const kept = planSync(
+      state({
+        firstSync: false,
+        items: [cancelled('dentist'), cancelled('gym')],
+        links,
+        events: map([['e-dentist', event('e-dentist', { startAt: soon, fixed: true })]]),
+        series: map([['s1', seriesRow('s1', { fixed: true })]]),
+      }),
+    )
+    // A kept one-off and a fixed series stay detached: they still own their item.
+    expect(linkOf(kept, 'dentist')).toMatchObject({ state: 'detached' })
+    expect(linkOf(kept, 'gym')).toMatchObject({ state: 'detached' })
+    expect(kept.relistOthers).toBe(false)
+
+    // One cancelled instance of a fallback master: the master still owns the meeting.
+    const instance = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...cancelled('team_1'), recurringEventId: 'team' }],
+        links: map<LinkRow>([
+          ['team', link('team', { kind: 'fallback' })],
+          [
+            'team_1',
+            link('team_1', {
+              kind: 'instance',
+              eventId: 'e-dentist',
+              recurringEventId: 'team',
+              originalStartAt: soon,
+            }),
+          ],
+        ]),
+        events,
+      }),
+    )
+    expect(linkOf(instance, 'team_1')).toMatchObject({ state: 'suppressed' })
+    expect(instance.relistOthers).toBe(false)
+
+    // A row the person deleted in Cybond: its link is marked suppressed, never freed.
+    const personDeleted = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...DENTIST, id: 'dentist', etag: '"new"' }],
+        links: map<LinkRow>([['dentist', link('dentist')]]),
+      }),
+    )
+    expect(linkOf(personDeleted, 'dentist')).toMatchObject({ state: 'suppressed' })
+    expect(personDeleted.relistOthers).toBe(false)
+
+    expect(planSync(state({ items: FIRST })).relistOthers).toBe(false)
+  })
+})
+
+describe('planSync: a full list never deletes a row the person edited (#733)', () => {
+  const { from } = expansionWindow(NOW)
+  const soon = new Date(NOW.getTime() + 86_400_000)
+  const links = map<LinkRow>([
+    ['moved', link('moved', { eventId: 'e-moved' })],
+    ['gone', link('gone', { eventId: 'e-gone' })],
+  ])
+  // The person moved this row forward into the window; Google's item may be older than it.
+  const events = map([
+    ['e-moved', event('e-moved', { startAt: soon, editedSinceSync: true })],
+    ['e-gone', event('e-gone', { startAt: soon, editedSinceSync: false })],
+  ])
+
+  it('keeps an edited row and its live link when a full list does not hold its item', () => {
+    const p = planSync(state({ firstSync: false, fullList: true, links, events }))
+    expect(p.eventDeletes).toEqual(['e-gone'])
+    expect(linkOf(p, 'moved')).toBeUndefined()
+    expect(linkOf(p, 'gone')).toMatchObject({ state: 'suppressed' })
+    expect(p.summary.removed).toBe(1)
+  })
+
+  it('never asks for a backfill list for an edited row with no iCalUID', () => {
+    const stored = {
+      links: map([['moved', links.get('moved')!]]),
+      events,
+      series: map<SeriesRow>([]),
+    }
+    expect(needsUidBackfill(stored, NOW)).toBe(false)
+    const unedited = map([['e-moved', event('e-moved', { startAt: from })]])
+    expect(needsUidBackfill({ ...stored, events: unedited }, NOW)).toBe(true)
+  })
+
+  it('still deletes an edited row when Google cancels its item', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ id: 'moved', status: 'cancelled', etag: '"x"' }],
+        links,
+        events,
+      }),
+    )
+    expect(p.eventDeletes).toEqual(['e-moved'])
+    expect(linkOf(p, 'moved')).toMatchObject({ state: 'suppressed' })
   })
 })
 
