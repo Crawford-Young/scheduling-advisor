@@ -377,9 +377,11 @@ describe('a later sweep keeps Google’s days after a rule edit moved the time (
 })
 
 describe('known limit: Google changed the time and kept an old-time exception (#569, #575)', () => {
-  // Pins today's behaviour, not a requirement. Nothing stored tells a Google-side
-  // time change from a Cybond edit, so the sweep keys this stale slot's day too,
-  // while the sync's rebuild (instants alone) fills that day at the new time.
+  // Pins today's behaviour, not a requirement. On a series with no first start,
+  // nothing stored tells a Google-side time change from a Cybond edit, so the
+  // sweep keys this stale slot's day too, while the sync's rebuild (instants
+  // alone) fills that day at the new time. A series the sync writes carries
+  // Google's DTSTART as its first start, so since #756 the sweep fills it too.
   // #575 verifies whether Google keeps such an exception at all.
   it('the sync plan fills the stale slot’s day and the sweep past its window leaves it empty', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: SWEEP_EDITED_AT })
@@ -427,5 +429,43 @@ describe('known limit: Google changed the time and kept an old-time exception (#
 
     await generateEvents(OWNER)
     expect(startsOnUtcDayOf(await pendingOf(id), SWEEP_EXDATE)).toEqual([])
+  })
+
+  it('an anchored series, as the sync writes it, fills that day on the sweep (#756)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: SWEEP_EDITED_AT })
+    // Google's DTSTART at the new 10:00, stored as `starts_at`: the stale 09:00
+    // exception is off Google's rule time, so it is no skipped slot at all.
+    const anchor = new Date(SWEEP_EDITED_AT.getTime() + MS_PER_DAY - 2 * MS_PER_HOUR)
+    const created = await createSeriesFor(OWNER, {
+      title: 'Swim, moved in Google, imported',
+      freq: 'daily',
+      startMinutes: EDITED_START_MINUTES,
+      durationMin: DURATION_MIN,
+      timeZone: 'UTC',
+      anchorStartAt: anchor,
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const id = created.data.id
+    const link = { userId: OWNER, calendarId: CAL, etag: '"e1"' }
+    await db.insert(googleEventLinks).values([
+      { ...link, googleEventId: `${MASTER}anchored`, kind: 'series', seriesId: id, exdates: [] },
+      {
+        ...link,
+        googleEventId: `${MASTER}anchored_c`,
+        kind: 'cancelled',
+        seriesId: id,
+        recurringEventId: `${MASTER}anchored`,
+        originalStartAt: SWEEP_EXDATE,
+      },
+    ])
+    const [stored] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    expect(stored?.startsAt).toEqual(anchor)
+
+    vi.setSystemTime(new Date(SWEEP_EDITED_AT.getTime() + SWEEP_LATER_DAYS * MS_PER_DAY))
+    expect((await importedSkipSlots(OWNER)).get(id)).toEqual(new Set())
+    await generateEvents(OWNER)
+    expect(startsOnUtcDayOf(await pendingOf(id), SWEEP_EXDATE)).toEqual([
+      new Date(SWEEP_EXDATE.getTime() + EDIT_MS).toISOString(),
+    ])
   })
 })

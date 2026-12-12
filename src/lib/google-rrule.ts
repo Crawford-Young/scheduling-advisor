@@ -68,6 +68,12 @@ export interface MappedGoogleSeries {
   readonly until: Date | null
   /** The master's EXDATE starts, in order: the caller skips those occurrences. */
   readonly exdates: readonly Date[]
+  /**
+   * The master's RDATE starts, in order and deduplicated: extra occurrences
+   * beside the rule's, each `durationMin` long. An EXDATE removes one, and one
+   * on a rule occurrence's own instant is that occurrence (RFC 5545 collapses them).
+   */
+  readonly rdates: readonly Date[]
 }
 
 /**
@@ -78,8 +84,9 @@ export interface MappedGoogleSeries {
  * - `ordinal`: a monthly BYDAY with no ordinal, or one outside 1–4 and -1.
  * - `month-day`: a day not in every month (29–31, counted from the end, or
  *   29 February): Google skips the short month, Cybond would clamp into it.
- * - `bysetpos`, `rdate`, `exrule`, `rule-part` (any other BY part, or one the
+ * - `bysetpos`, `exrule`, `rule-part` (any other BY part, or one the
  *   frequency cannot take): rule features Cybond has no field for.
+ *   `rdate-period`: an RDATE `VALUE=PERIOD` (a start with its own length).
  * - `all-day`: a series has no all-day form.
  * - `start-off-rule`: the master starts on a day its rule does not produce
  *   (Google keeps that first slot; a Cybond series would drop it).
@@ -96,7 +103,7 @@ export type RruleUnsupportedReason =
   | 'ordinal'
   | 'month-day'
   | 'bysetpos'
-  | 'rdate'
+  | 'rdate-period'
   | 'exrule'
   | 'rule-part'
   | 'all-day'
@@ -124,6 +131,14 @@ type Outcome<T> = T | RruleUnsupportedReason
 function failed<T>(outcome: Outcome<T>): outcome is RruleUnsupportedReason {
   return typeof outcome === 'string'
 }
+
+/**
+ * The mapper's version, stored in a calendar's `last_summary` after each run
+ * (#756). Raise it whenever the mapper repeats something it fell back on before:
+ * a calendar with a live fallback master whose stored version is older lists in
+ * full once, so that master is remapped and its rows adopted. 2: RDATE (#756).
+ */
+export const MAPPER_VERSION = 2
 
 const MS_PER_MINUTE = 60_000
 const MINUTES_PER_HOUR = 60
@@ -176,14 +191,16 @@ interface CalendarDay {
   readonly day: number
 }
 
-interface ExdateLine {
+/** One EXDATE or RDATE line: its parameters and its comma-separated values. */
+interface DateLine {
   readonly params: ReadonlyMap<string, string>
   readonly values: readonly string[]
 }
 
 interface RecurrenceLines {
   readonly rrules: readonly string[]
-  readonly exdates: readonly ExdateLine[]
+  readonly exdates: readonly DateLine[]
+  readonly rdates: readonly DateLine[]
 }
 
 function parseParams(params: readonly string[]): Map<string, string> {
@@ -197,7 +214,8 @@ function parseParams(params: readonly string[]): Map<string, string> {
 
 function readLines(recurrence: readonly string[]): Outcome<RecurrenceLines> {
   const rrules: string[] = []
-  const exdates: ExdateLine[] = []
+  const exdates: DateLine[] = []
+  const rdates: DateLine[] = []
   for (const line of recurrence) {
     const colon = line.indexOf(':')
     if (colon < 0) return 'malformed'
@@ -211,14 +229,15 @@ function readLines(recurrence: readonly string[]): Outcome<RecurrenceLines> {
         exdates.push({ params: parseParams(params), values: value.split(',') })
         break
       case 'RDATE':
-        return 'rdate'
+        rdates.push({ params: parseParams(params), values: value.split(',') })
+        break
       case 'EXRULE':
         return 'exrule'
       default:
         return 'malformed'
     }
   }
-  return { rrules, exdates }
+  return { rrules, exdates, rdates }
 }
 
 function readRuleParts(rrule: string): Outcome<Map<string, string>> {
@@ -268,8 +287,11 @@ function icalInstant(
 ): Date | null {
   const parsed = parseIcalTime(value)
   if (!parsed) return null
-  const { day, time, utc } = parsed
-  if (!time) return dateOnly(day)
+  return parsed.time ? timedInstant(parsed, parsed.time, zone) : dateOnly(parsed.day)
+}
+
+/** A value with a time: UTC with a trailing `Z`, else wall-clock time in `zone`. */
+function timedInstant({ day, utc }: IcalTime, time: readonly number[], zone: string): Date {
   const [hour = 0, minute = 0, second = 0] = time
   if (utc) return new Date(Date.UTC(day.year, day.month, day.day, hour, minute, second))
   return wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, second, 0)
@@ -455,13 +477,18 @@ function untilFor(
   return endOfDay(zone, lastOccurrenceDay(rule, start, n))
 }
 
+/** A bare date's instant in an EXDATE or an RDATE: that day at the series' start time in `zone`. */
+function atStartTime(zone: string, startMinutes: number): (day: CalendarDay) => Date {
+  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
+  const minute = startMinutes % MINUTES_PER_HOUR
+  return (day) => wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
+}
+
 function exdatesFor(
-  lines: readonly ExdateLine[],
+  lines: readonly DateLine[],
   zone: string,
   startMinutes: number,
 ): Outcome<Date[]> {
-  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
-  const minute = startMinutes % MINUTES_PER_HOUR
   const exdates: Date[] = []
   for (const line of lines) {
     const tzid = line.params.get('TZID')
@@ -469,14 +496,75 @@ function exdatesFor(
     if (lineZone === null) return 'malformed'
     for (const value of line.values) {
       // A bare date names that day's occurrence, at the series' start time.
-      const instant = icalInstant(value, lineZone, (day) =>
-        wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0),
-      )
+      const instant = icalInstant(value, lineZone, atStartTime(zone, startMinutes))
       if (!instant) return 'malformed'
       exdates.push(instant)
     }
   }
   return exdates.sort((a, b) => a.getTime() - b.getTime())
+}
+
+/**
+ * Whether `instant` stands at a rule's time of day, `startMinutes` in
+ * `timeZone`, where generation resolves that day's slot (`wallClockToUtc`, a
+ * spring-forward gap included): the time half of a rule slot. The sweep's
+ * skipped slots read it too (src/server/google-import/skip-slots.ts, #756).
+ */
+export function atRuleTime(instant: Date, timeZone: string, startMinutes: number): boolean {
+  const day = zonedWallClock(timeZone, instant)
+  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
+  const minute = startMinutes % MINUTES_PER_HOUR
+  const slot = wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0)
+  return slot.getTime() === instant.getTime()
+}
+
+/** Whether `instant` is the rule's own occurrence: on a rule day, at the series' start time. */
+function isRuleSlot(
+  instant: Date,
+  rule: GoogleSeriesRule,
+  bounds: Pick<MappedGoogleSeries, 'startsAt' | 'until' | 'startMinutes' | 'timeZone'>,
+): boolean {
+  const { startsAt, until, startMinutes, timeZone } = bounds
+  const t = instant.getTime()
+  if (t < startsAt.getTime() || (until !== null && t > until.getTime())) return false
+  return (
+    atRuleTime(instant, timeZone, startMinutes) &&
+    startsOnRule(rule, zonedWallClock(timeZone, instant))
+  )
+}
+
+/**
+ * The RDATE instants of a timed master: a TZID value in its zone, a `Z` one in
+ * UTC, a floating one in the master's zone, and a date-only one (`VALUE=DATE`
+ * or a bare date) on that day at the series' start time in the master's zone,
+ * as an EXDATE's. A PERIOD carries its own length (`rdate-period`), so it
+ * falls back.
+ */
+function rdatesFor(
+  lines: readonly DateLine[],
+  zone: string,
+  rule: GoogleSeriesRule,
+  bounds: Omit<Parameters<typeof isRuleSlot>[2], 'timeZone'>,
+  exdates: readonly Date[],
+): Outcome<Date[]> {
+  const instants = new Set<number>()
+  for (const line of lines) {
+    const kind = line.params.get('VALUE')?.toUpperCase()
+    if (kind === 'PERIOD') return 'rdate-period'
+    const tzid = line.params.get('TZID')
+    const lineZone = tzid === undefined ? zone : canonicalSeriesTimeZone(tzid)
+    if (lineZone === null) return 'malformed'
+    for (const value of line.values) {
+      const instant = icalInstant(value, lineZone, atStartTime(zone, bounds.startMinutes))
+      if (!instant) return 'malformed'
+      instants.add(instant.getTime())
+    }
+  }
+  for (const exdate of exdates) instants.delete(exdate.getTime())
+  return [...instants]
+    .sort((a, b) => a - b)
+    .map((ms) => new Date(ms))
+    .filter((at) => !isRuleSlot(at, rule, { ...bounds, timeZone: zone }))
 }
 
 function wallClockMs(zone: string, instant: Date): number {
@@ -538,8 +626,10 @@ function mapMaster(
   if (failed(until)) return until
   const exdates = exdatesFor(lines.exdates, zone, startMinutes)
   if (failed(exdates)) return exdates
+  const rdates = rdatesFor(lines.rdates, zone, rule, { startsAt, until, startMinutes }, exdates)
+  if (failed(rdates)) return rdates
 
-  return { rule, startsAt, startMinutes, durationMin, timeZone: zone, until, exdates }
+  return { rule, startsAt, startMinutes, durationMin, timeZone: zone, until, exdates, rdates }
 }
 
 /**

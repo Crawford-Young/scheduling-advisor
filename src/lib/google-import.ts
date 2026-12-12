@@ -209,6 +209,8 @@ export interface GoogleImportSummary {
   readonly fallbackEvents: number
   /** The repeating items those single events came from. */
   readonly fallbackMasters: number
+  /** The mapper version of the run that stored it (`MAPPER_VERSION`); absent before #756. */
+  readonly mapperVersion?: number
 }
 
 /** A calendar's last sync summary as one plain line for Settings. */
