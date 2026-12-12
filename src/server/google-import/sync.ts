@@ -39,6 +39,7 @@ import {
   HTTP_UNAUTHORIZED,
   googleErrorFields,
 } from '@/lib/google-error'
+import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
@@ -48,7 +49,10 @@ import {
   fallbackExpansions,
   generationOptions,
   instantOf,
+  listedWhole,
   matchKey,
+  needsAdoptionList,
+  needsRemap,
   needsSlot,
   needsUidBackfill,
   planSync,
@@ -56,6 +60,7 @@ import {
   uidKeyOf,
   withDonors,
   withGenerations,
+  type Adoption,
   type DonorLink,
   type FetchedExpansion,
   type LinkRow,
@@ -178,6 +183,17 @@ function sqlState(err: unknown): unknown {
 function chunks<T>(rows: readonly T[]): T[][] {
   const out: T[][] = []
   for (let i = 0; i < rows.length; i += INSERT_CHUNK) out.push(rows.slice(i, i + INSERT_CHUNK))
+  return out
+}
+
+/** The adopted rows of each new series, so one UPDATE sets one series id (#756). */
+function adoptedBySeries(adoptions: readonly Adoption[]): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const { eventId, seriesId } of adoptions) {
+    const ids = out.get(seriesId)
+    if (ids) ids.push(eventId)
+    else out.set(seriesId, [eventId])
+  }
   return out
 }
 
@@ -520,6 +536,8 @@ function lookupFailure(err: unknown): 'fail' | 'skip' | 'outage' {
 /** The adoptable meetings' items found in this calendar, and how many lookups were skipped. */
 interface AdoptedLookups {
   readonly items: readonly GoogleEvent[]
+  /** The uids Google answered for, each listed whole. */
+  readonly found: readonly string[]
   readonly skipped: number
 }
 
@@ -566,21 +584,23 @@ async function lookUpAdoptable(
   uids: readonly string[],
 ): Promise<AdoptedLookups> {
   const items: GoogleEvent[] = []
+  const found: string[] = []
   const outages: unknown[] = []
   let skipped = 0
   let answered = false
   for (const iCalUID of uids) {
-    const found = await lookUpUid(userId, calendarId, iCalUID)
-    if (found.kind === 'found') {
-      items.push(...found.items)
+    const looked = await lookUpUid(userId, calendarId, iCalUID)
+    if (looked.kind === 'found') {
+      items.push(...looked.items)
+      found.push(iCalUID)
       answered = true
       continue
     }
-    if (found.kind === 'outage') outages.push(found.error)
+    if (looked.kind === 'outage') outages.push(looked.error)
     skipped += 1
   }
   if (!answered && outages.length > 0) throw outages[0]
-  return { items, skipped }
+  return { items, found, skipped }
 }
 
 /**
@@ -713,6 +733,48 @@ async function readDonors(
   items: readonly GoogleEvent[],
   now: Date,
 ): Promise<DonorRead> {
+  const donors = await readDonorLinks(userId, calendarId, items)
+  const eventIds = donors.flatMap((donor) => (donor.eventId === null ? [] : [donor.eventId]))
+  const seriesIds = donors.flatMap((donor) =>
+    donor.kind === 'series' && donor.seriesId !== null ? [donor.seriesId] : [],
+  )
+  const read: DonorRead = { donors, events: [], series: [] }
+  for (const chunk of chunks(eventIds)) {
+    const rows = await db
+      .select(eventColumns)
+      .from(events)
+      .where(and(eq(events.userId, userId), inArray(events.id, chunk)))
+    read.events.push(...(rows as TargetEvent[]))
+  }
+  for (const chunk of chunks(seriesIds)) {
+    read.series.push(
+      ...(await db
+        .select()
+        .from(eventSeries)
+        .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, chunk)))),
+    )
+    const rows = await db
+      .select(eventColumns)
+      .from(events)
+      .where(
+        and(
+          eq(events.userId, userId),
+          inArray(events.seriesId, chunk),
+          eq(events.status, 'pending'),
+          gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
+        ),
+      )
+    read.events.push(...(rows as TargetEvent[]))
+  }
+  return read
+}
+
+/** The donor links alone (`readDonors`): owner-scoped, in chunks of iCalUIDs never logged. */
+async function readDonorLinks(
+  userId: string,
+  calendarId: string,
+  items: readonly GoogleEvent[],
+): Promise<DonorLink[]> {
   const uids = new Set<string>()
   for (const item of items) if (item.iCalUID) uids.add(item.iCalUID)
   const donors: DonorLink[] = []
@@ -747,39 +809,27 @@ async function readDonors(
       )
     donors.push(...rows)
   }
-  const eventIds = donors.flatMap((donor) => (donor.eventId === null ? [] : [donor.eventId]))
-  const seriesIds = donors.flatMap((donor) =>
-    donor.kind === 'series' && donor.seriesId !== null ? [donor.seriesId] : [],
-  )
-  const read: DonorRead = { donors, events: [], series: [] }
-  for (const chunk of chunks(eventIds)) {
-    const rows = await db
-      .select(eventColumns)
-      .from(events)
-      .where(and(eq(events.userId, userId), inArray(events.id, chunk)))
-    read.events.push(...(rows as TargetEvent[]))
-  }
-  for (const chunk of chunks(seriesIds)) {
-    read.series.push(
-      ...(await db
-        .select()
-        .from(eventSeries)
-        .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, chunk)))),
-    )
-    const rows = await db
-      .select(eventColumns)
-      .from(events)
-      .where(
-        and(
-          eq(events.userId, userId),
-          inArray(events.seriesId, chunk),
-          eq(events.status, 'pending'),
-          gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
-        ),
-      )
-    read.events.push(...(rows as TargetEvent[]))
-  }
-  return read
+  return donors
+}
+
+/**
+ * Whether a delta must be listed again in full (`needsAdoptionList`), read over
+ * this calendar's links and the donor links its masters would take (#377
+ * move): a fallback master moving in as a series adopts its rows from a full
+ * list, as one of this calendar's does. A delta listing no master reads no donors.
+ */
+async function needsRelist(
+  userId: string,
+  calendarId: string,
+  items: readonly GoogleEvent[],
+  links: ReadonlyMap<string, LinkRow>,
+  timeZone: string,
+  now: Date,
+): Promise<boolean> {
+  const masters = items.filter((item) => item.recurrence?.length)
+  const donors = await readDonorLinks(userId, calendarId, masters)
+  const merged = withDonors(items, [], links, donors, timeZone, listedWhole({ fullList: false }))
+  return needsAdoptionList(items, merged.links, timeZone, now)
 }
 
 /** The calendar's links and every Cybond row the plan may touch. */
@@ -896,7 +946,8 @@ function batchOf(
         syncToken: nextSyncToken,
         firstSyncedAt: sql`coalesce(${googleImportCalendars.firstSyncedAt}, ${now})`,
         lastSyncedAt: now,
-        lastSummary: plan.summary,
+        // The mapper that planned this run (#756): a later raise lists in full once.
+        lastSummary: { ...plan.summary, mapperVersion: MAPPER_VERSION },
         lastError: null,
         lastErrorAt: null,
         // A backfilled colour lands only with the run that read it, under its lease,
@@ -1026,6 +1077,48 @@ function batchOf(
         ),
     )
   }
+  // Adopted rows join their new series (#756): after the series exist, while the
+  // row is still linked here (the link deletes below drop its instance link), and
+  // never another person's or another calendar's row. Not an edit, so the stamp stays.
+  for (const [seriesId, eventIds] of adoptedBySeries(plan.adoptions)) {
+    for (const ids of chunks(eventIds)) {
+      writes.push(
+        db
+          .update(events)
+          .set({ seriesId })
+          .where(
+            and(
+              eq(events.userId, userId),
+              inArray(events.id, ids),
+              isNull(events.seriesId),
+              inArray(
+                events.id,
+                db
+                  .select({ eventId: googleEventLinks.eventId })
+                  .from(googleEventLinks)
+                  .where(ownLinks(userId, calendarId)),
+              ),
+            ),
+          ),
+      )
+    }
+  }
+  // Dropped links go first (#756): the upsert below may hand one's row to another
+  // Google id, and an event is named by one link at most (`event_id` is unique).
+  for (const ids of chunks(plan.linkDeletes)) {
+    writes.push(
+      db
+        .delete(googleEventLinks)
+        .where(
+          and(
+            ownLinks(userId, calendarId),
+            inArray(googleEventLinks.googleEventId, ids),
+            inArray(googleEventLinks.kind, ['instance', 'override']),
+            eq(googleEventLinks.state, 'active'),
+          ),
+        ),
+    )
+  }
   for (const rows of chunks(plan.links)) {
     writes.push(
       db
@@ -1112,6 +1205,7 @@ async function run(
     readonly backgroundColor: string | null
     readonly adoptCursorReleasedAt: Date | null
     readonly adoptCursorLinkId: string | null
+    readonly lastSummary: GoogleImportSummary | null
   },
   readCalendarList: CalendarListReader,
 ): Promise<GoogleImportSummary> {
@@ -1125,6 +1219,9 @@ async function run(
   // iCalUIDs (#377) turns on the stored links (`needsUidBackfill` says why it is bounded).
   const stored = await at('read', () => readState(userId, calendarId, now))
   const uidBackfill = claimed.syncToken !== null && needsUidBackfill(stored, now)
+  // A raised mapper (#756) lists in full once, so a fallback master it now repeats
+  // is remapped and its rows adopted; its etag is unchanged, so no delta brings it.
+  const remap = claimed.syncToken !== null && needsRemap(stored, claimed.lastSummary?.mapperVersion)
   // Adoption (#377): a copy this calendar skipped while another calendar owned
   // its meeting is never in its delta again, so each meeting released past its
   // cursor is looked up by iCalUID. Its page is read before the list: a page that
@@ -1134,7 +1231,7 @@ async function run(
   // token, the backfill, a calendar that never finished a run) reads no page.
   const firstSyncedAt = claimed.firstSyncedAt
   const page =
-    claimed.syncToken === null || uidBackfill || firstSyncedAt === null
+    claimed.syncToken === null || uidBackfill || remap || firstSyncedAt === null
       ? null
       : adoptionPage(
           await at('read', () =>
@@ -1143,13 +1240,18 @@ async function run(
           now.getTime() - ADOPT_SETTLE_MS,
         )
   const adoptionList = page !== null && page.uids.length >= MAX_ADOPTIONS_PER_RUN
-  const keepToken = uidBackfill || adoptionList
-  const listedChanges = await listChanges(
-    userId,
-    calendarId,
-    keepToken ? null : claimed.syncToken,
-    now,
-  )
+  const keepToken = uidBackfill || remap || adoptionList
+  const delta = await listChanges(userId, calendarId, keepToken ? null : claimed.syncToken, now)
+  // A delta listing a fallback master that now maps (#756), its own or one it
+  // takes from a deselected calendar (#377 move), with a row to adopt is listed
+  // again in full, keeping its token as the remap's list does: only a full list
+  // adopts the master's rows as plain occurrences (`needsAdoptionList`).
+  const adoptionRelist =
+    !delta.fullList &&
+    (await at('read', () =>
+      needsRelist(userId, calendarId, delta.items, stored.links, timeZone, now),
+    ))
+  const listedChanges = adoptionRelist ? await listChanges(userId, calendarId, null, now) : delta
   const { nextSyncToken, fullList } = listedChanges
   // A full list holds every copy already. The page's list passes its settled rows;
   // a 410's leaves the cursor where it was.
@@ -1159,6 +1261,9 @@ async function run(
       : { uids: adoptionList ? [] : page.uids, cursor: page.cursor }
   const lookedUp = await at('list', () => lookUpAdoptable(userId, calendarId, adoptable.uids))
   const listedItems = withAdopted(listedChanges.items, lookedUp.items)
+  // Each meeting Google answered for is listed whole: an unlisted child of it is
+  // no exception. A skipped lookup listed nothing, so it proves nothing (#744).
+  const wholeUids = new Set(lookedUp.found)
   const { items, ...state } = await at('read', async () => {
     const copies = await readCopies(userId, calendarId, listedItems)
     const owned = await readUidOwners(userId, calendarId, listedItems)
@@ -1169,7 +1274,14 @@ async function run(
       ...donated.series.map((row) => [row.id, row] as const),
     ])
     // A child under a donor series looks its slot up there (#377 move).
-    const merged = withDonors(kept, [], stored.links, donated.donors, timeZone)
+    const merged = withDonors(
+      kept,
+      [],
+      stored.links,
+      donated.donors,
+      timeZone,
+      listedWhole({ fullList, wholeUids }),
+    )
     const held = await readSlotRows(userId, kept, { links: merged.links, series }, timeZone)
     return {
       ...stored,
@@ -1206,6 +1318,7 @@ async function run(
       firstSync,
       fullList,
       items,
+      wholeUids,
       ...state,
       expansions,
       newId: randomUUID,
@@ -1213,11 +1326,13 @@ async function run(
   )
   const generated = await at('generate', () => generate(planned, now))
   const plan = await at('plan', async () => withGenerations(planned, generated))
-  // A list forced only by the backfill or a full adoption page keeps its prior
-  // token, so the next run re-reads the delta since it: a change it holds is never
-  // lost to the forced list. That run lists from the token: this list filled or
-  // retired every link `needsUidBackfill` asked about, and the cursor passed the page.
-  const keptToken = keepToken ? claimed.syncToken! : nextSyncToken
+  // A list forced only by the backfill, the remap, a full adoption page or a
+  // fallback master the delta brought back as a series keeps its prior token, so
+  // the next run re-reads the delta since it: a change it holds is never lost to
+  // the forced list. That run lists from the token: this list filled or
+  // retired every link `needsUidBackfill` asked about, stored the current mapper
+  // version, and the cursor passed the page.
+  const keptToken = keepToken || adoptionRelist ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
     db.batch(
       batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor, adoptable.cursor),
@@ -1230,11 +1345,14 @@ async function run(
       adoptLookups: adoptable.uids.length,
       adoptLookupsSkipped: lookedUp.skipped,
       adoptionList,
+      adoptionRelist,
       adopted: listedItems.length - listedChanges.items.length,
       copies: listedItems.length - items.length,
       expansions: expansions.length,
+      fallbackReasons: plan.fallbackReasons,
       links: plan.links.length,
       moved: plan.moves.length,
+      remap,
       uidBackfill,
       uidFills: plan.uidFills.length,
       unknownKinds: plan.unknownKinds,
@@ -1285,6 +1403,7 @@ export async function syncGoogleCalendar(
       backgroundColor: googleImportCalendars.backgroundColor,
       adoptCursorReleasedAt: googleImportCalendars.adoptCursorReleasedAt,
       adoptCursorLinkId: googleImportCalendars.adoptCursorLinkId,
+      lastSummary: googleImportCalendars.lastSummary,
     })
   if (!claimed) {
     logger.info({ userId }, 'Google calendar sync skipped: not selected or leased')

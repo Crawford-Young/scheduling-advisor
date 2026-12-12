@@ -5,7 +5,14 @@ import { and, eq, exists, gt, inArray, notExists, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
+import { atRuleTime } from '@/lib/google-rrule'
+import { zonedWallClock } from '@/lib/series-generation'
 import { movedSeriesSlot, type MovedSeries } from '@/lib/wall-clock-shift'
+
+const MINUTES_PER_HOUR = 60
+const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
+/** The zone a series with none is read in, as `movedSeriesSlot` reads it. */
+const DEFAULT_SERIES_TIME_ZONE = 'UTC'
 
 /**
  * One master link joined to its series and to one of its `override` or
@@ -15,6 +22,38 @@ export interface SkipSlotRow extends MovedSeries {
   readonly seriesId: string
   readonly exdates: unknown
   readonly originalStartAt: Date | null
+  /** The series' first start: Google's DTSTART, moved by any "All in series" move. */
+  readonly startsAt: Date | null
+}
+
+/**
+ * Whether a skipped slot (an EXDATE or a child's original start) is a slot of
+ * Google's own rule (#756): at the rule's time of day in Google's frame. That
+ * time is the series' rule time less its offset when the rule resolves to the
+ * series' first start on its day (the import writes it so, and an "All in
+ * series" move shifts both, so a first start the move put at a spring-forward
+ * gap's end still reads as the moved rule time, #616), else the first start's
+ * own wall clock less the offset (a rule edit in Cybond moves the rule's time
+ * but never that start, #518). Google lists its exceptions on those slots only;
+ * an RDATE is never on one (the mapper drops it there as the rule's own
+ * occurrence), so an RDATE occurrence's link, whatever its state or etag (a
+ * calendar deselected with its rows kept included), or an EXDATE cancelling an
+ * RDATE, never empties a rule day. Only the time is read: a day the rule as it
+ * stands does not generate on is skipped or not to the same effect. A series
+ * with no first start keeps every slot, as before. A first start Google gave
+ * inside a gap is the instant Google returns, past the gap; the mapper reads
+ * the rule's time from that same instant, so the two agree.
+ */
+function onGoogleRuleTime(row: SkipSlotRow, slot: Date): boolean {
+  if (row.startsAt === null) return true
+  const timeZone = row.timeZone ?? DEFAULT_SERIES_TIME_ZONE
+  const start = zonedWallClock(timeZone, row.startsAt)
+  const startMinutes = atRuleTime(row.startsAt, timeZone, row.startMinutes)
+    ? row.startMinutes
+    : start.hour * MINUTES_PER_HOUR + start.minute
+  const minutes = startMinutes - row.importOffsetMin
+  const ruleMinutes = ((minutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+  return atRuleTime(slot, timeZone, ruleMinutes)
 }
 
 /**
@@ -22,7 +61,9 @@ export interface SkipSlotRow extends MovedSeries {
  * Google's slots are in Google's frame; a series moved in Cybond since has
  * them moved by its offset on its own wall clock, from the rule's own time
  * (`movedSeriesSlot`), as the move moved its rule, so each lands where the
- * moved rule generates, a DST night included (#497).
+ * moved rule generates, a DST night included (#497). An EXDATE or a child's
+ * original start off Google's rule time (an RDATE occurrence's) is left out
+ * (`onGoogleRuleTime`), so its day keeps the rule's occurrence.
  */
 export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<number>> {
   const slots = new Map<string, Set<number>>()
@@ -34,17 +75,19 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
     }
     for (const exdate of Array.isArray(row.exdates) ? row.exdates : []) {
       const ms = typeof exdate === 'string' ? Date.parse(exdate) : Number.NaN
-      if (!Number.isNaN(ms)) add(ms)
+      if (!Number.isNaN(ms) && onGoogleRuleTime(row, new Date(ms))) add(ms)
     }
-    if (row.originalStartAt !== null) add(row.originalStartAt.getTime())
+    const original = row.originalStartAt
+    if (original !== null && onGoogleRuleTime(row, original)) add(original.getTime())
   }
   return slots
 }
 
 /**
  * Every imported series of `userId` with the slots Google does not hold: the
- * master's EXDATEs, and the original slots of its cancelled and overridden
- * instances (an override's event stands in for its slot), moved by the
+ * master's EXDATEs and the original slots of its cancelled and overridden
+ * instances (an override's event stands in for its slot), each on Google's
+ * rule time (an RDATE occurrence's slot is not one, `foldSkipSlots`), moved by the
  * series' `importOffsetMin` (`foldSkipSlots`). One query for the whole sweep,
  * keyed by series id; a series with no master link is absent.
  */
@@ -55,6 +98,7 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
       seriesId: eventSeries.id,
       exdates: googleEventLinks.exdates,
       originalStartAt: child.originalStartAt,
+      startsAt: eventSeries.startsAt,
       timeZone: eventSeries.timeZone,
       startMinutes: eventSeries.startMinutes,
       importOffsetMin: eventSeries.importOffsetMin,
