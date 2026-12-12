@@ -59,6 +59,7 @@ const LIKE_ESCAPE = '\\'
 const HABIT_RANK = 0
 const REPEATING_RANK = 1
 const ONE_OFF_RANK = 2
+const COMPLETED: EventRowDb['status'] = 'completed'
 
 /** `%q%` with the user's own `%`, `_` and `\` matched literally. */
 function containsPattern(q: string): string {
@@ -72,15 +73,22 @@ function trackingCondition(
   return tracking === 'all' ? undefined : eq(column, tracking === 'tracked')
 }
 
-/** The ORDER BY of the page query, over the union's output columns; `id` keeps pages stable. */
+/**
+ * The ORDER BY of the page query, over the union's output columns (a union's
+ * ORDER BY takes output columns only, never expressions); `id` keeps pages
+ * stable. "When" puts every upcoming item first, by its next start in the
+ * view's direction; then the past and completed ones, most recent first;
+ * then those with no time at all. Ties go by title.
+ */
 function orderBy(view: EventsView): SQL[] {
   // Mapped, never spliced: no text from the view reaches the SQL.
   const dir = view.dir === 'desc' ? sql`desc` : sql`asc`
   const byTitle = sql`"sort_title" asc`
   const byId = sql`"id" asc`
   if (view.sort === 'type') return [sql`"type_rank" ${dir}`, byTitle, byId]
-  // An event with no time, or a series with nothing scheduled, sorts last both ways.
-  if (view.sort === 'when') return [sql`"at" ${dir} nulls last`, byTitle, byId]
+  if (view.sort === 'when') {
+    return [sql`"upcoming_at" ${dir} nulls last`, sql`"past_at" desc nulls last`, byTitle, byId]
+  }
   return [sql`"sort_title" ${dir}`, byId]
 }
 
@@ -122,9 +130,18 @@ export async function getEventTable(view: EventsView, now: Date): Promise<EventT
   const pageCount = pageCountFor(total)
   const page = Math.min(view.page, pageCount)
 
+  // "When" splits every row in two (#757): `upcoming_at` is set only on what
+  // comes next, `past_at` only on the rest, so `orderBy` can rank them apart.
+  const nowAt = sql`${now.toISOString()}::timestamptz`
   // Written with an explicit alias: drizzle renders a column inside a select
   // field unqualified, which would read `id` off `events`, not the series.
-  const nextStart = sql<Date | null>`(select min("e"."start_at") from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = ${userId} and "e"."start_at" > ${now.toISOString()}::timestamptz)`
+  // A series comes next at its earliest occurrence after now (the "Next"
+  // date its row shows); with none, it is past as of its latest one.
+  const nextStart = sql<Date | null>`(select min("e"."start_at") from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = ${userId} and "e"."start_at" > ${nowAt})`
+  const lastStart = sql<Date | null>`(select max("e"."start_at") from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = ${userId} and "e"."start_at" <= ${nowAt})`
+  // A one-off comes next while it starts after now and is not done; a done,
+  // started or timeless one is past (no time sorts last).
+  const eventUpcoming = sql`(${events.startAt} > ${nowAt} and ${events.status} <> ${COMPLETED})`
   // A branch the type filter leaves out stays in the union but matches nothing.
   const excluded = (include: boolean): SQL | undefined => (include ? undefined : sql`false`)
   const keys = await unionAll(
@@ -137,7 +154,10 @@ export async function getEventTable(view: EventsView, now: Date): Promise<EventT
           sql<number>`case when ${eventSeries.tracked} then ${sql.raw(String(HABIT_RANK))} else ${sql.raw(String(REPEATING_RANK))} end`.as(
             'type_rank',
           ),
-        at: nextStart.as('at'),
+        upcomingAt: nextStart.as('upcoming_at'),
+        pastAt: sql<Date | null>`case when ${nextStart} is null then ${lastStart} end`.as(
+          'past_at',
+        ),
       })
       .from(eventSeries)
       .where(and(seriesWhere, excluded(includeSeries))),
@@ -147,7 +167,13 @@ export async function getEventTable(view: EventsView, now: Date): Promise<EventT
         id: sql<string>`${events.id}`.as('id'),
         sortTitle: sql<string>`lower(${events.title})`.as('sort_title'),
         typeRank: sql<number>`${sql.raw(String(ONE_OFF_RANK))}`.as('type_rank'),
-        at: sql<Date | null>`${events.startAt}`.as('at'),
+        upcomingAt: sql<Date | null>`case when ${eventUpcoming} then ${events.startAt} end`.as(
+          'upcoming_at',
+        ),
+        pastAt:
+          sql<Date | null>`case when ${eventUpcoming} then null else ${events.startAt} end`.as(
+            'past_at',
+          ),
       })
       .from(events)
       .where(and(eventWhere, excluded(includeEvents))),
