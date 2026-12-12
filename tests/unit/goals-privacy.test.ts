@@ -85,18 +85,32 @@ const CY_GOALS_FILE = `${CY_GOALS_PATH}.ts`
 const TRANSITIVE_STOP_AT: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [CY_GOALS_FILE, new Set(['src/lib/chat/tools.ts'])],
 ])
+/** Where an allowed goal table may be referenced: one guard function, and the one function that may call it. */
+interface GuardAllowance {
+  /** The non-exported top-level function every reference to the table must sit in. */
+  readonly guard: string
+  /** The top-level function the guard may be called from, with that function's own first parameter. */
+  readonly caller: string
+}
+
 /**
  * The one goal-table value import (an import declaration only: never a re-export) allowed in an
- * intermediate, by file (repo path with its extension), symbol and the one non-exported function
- * every reference to it must sit in: `goals` in `notGoalDoneEvent` of `src/server/core/events.ts`, inside an owner-bound
- * `NOT EXISTS (... goals.user_id = userId)` guard that blocks deleting a goal's done event and
- * returns no goal data. The function must be one `return sql`...`` naming the table only as a
- * template value or a column of it. The walk still enters the file; any other goal import there
- * is caught.
+ * intermediate, by file (repo path with its extension), symbol and guard: `goals` in
+ * `notGoalDoneEvent` of `src/server/core/events.ts`, a `NOT EXISTS (... goals.user_id = userId)`
+ * guard that blocks deleting a goal's done event. It reads one bit per event (whether a goal of
+ * `userId` names it as its done event) for whatever `userId` it is handed, so it is called only
+ * from `deletableEvent` with that function's own user id parameter. The function must be one
+ * `return sql`...`` naming the table only as a template value or a column of it. The walk still
+ * enters the file; any other goal import there is caught.
  */
-const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
-  ['src/server/core/events.ts', new Map([['goals', 'notGoalDoneEvent']])],
-])
+const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, GuardAllowance>> = new Map(
+  [
+    [
+      'src/server/core/events.ts',
+      new Map([['goals', { guard: 'notGoalDoneEvent', caller: 'deletableEvent' }]]),
+    ],
+  ],
+)
 /** Every root the importer scans read. */
 const SCANNED_ROOTS = ['src', 'evals', 'scripts'] as const
 /** Where a source with no stated file is taken to live (a cross-user module's depth). */
@@ -346,7 +360,7 @@ function valueGoalTables(source: string, file: string): GoalTableUse[] {
 function isAllowedUse(
   use: GoalTableUse,
   file: string,
-  allowedTables: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  allowedTables: ReadonlyMap<string, ReadonlyMap<string, GuardAllowance>>,
 ): boolean {
   if (use.allowance === 'table') return allowedTables.get(file)?.has(use.name) === true
   return use.allowance === 'namespace' && file === SCHEMA_NAMESPACE_FILE
@@ -450,10 +464,22 @@ const WHOLE_GOAL_TABLE_ANY_CASE = new RegExp(WHOLE_GOAL_TABLE.source, 'i')
 /** Calls whose string argument becomes a table: `sql.raw`, `sql.identifier`, `pgTable`. */
 const TABLE_NAMING_CALLS: ReadonlySet<string> = new Set(['raw', 'identifier', 'pgTable'])
 
-/** The name a call's callee ends in: `f` of `f()` or `a.f()`, else undefined. */
+/** The name a call's callee ends in: `f` of `f()`, `a.f()` or `a['f']()`, else undefined. */
 function calleeName(callee: ts.Expression): string | undefined {
   if (ts.isIdentifier(callee)) return callee.text
+  if (ts.isElementAccessExpression(callee)) return literalKey(callee.argumentExpression)
   return ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined
+}
+
+/** Whether a node only wraps its expression: parentheses, `as`, `satisfies`, a `<T>` cast or `!`. */
+function isCastWrapper(node: ts.Node): boolean {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isTypeAssertionExpression(node)
+  )
 }
 
 /** Whether a file is the schema module itself, whose own table names are its definitions. */
@@ -491,9 +517,11 @@ function rawGoalTableNames(source: string, file: string): string[] {
       // A bare string equal to a table name is not read (`keywords: ['measures']` is real UI
       // text); only one handed to a call that turns it into a table: `.raw()`, `.identifier()`,
       // `pgTable()`.
-      const call = node.parent
+      let argument: ts.Node = node
+      while (isCastWrapper(argument.parent)) argument = argument.parent
+      const call = argument.parent
       const callee =
-        ts.isCallExpression(call) && call.arguments.some((argument) => argument === node)
+        ts.isCallExpression(call) && call.arguments.some((each) => each === argument)
           ? calleeName(call.expression)
           : undefined
       const whole =
@@ -533,6 +561,153 @@ function unwrapExpression(expression: ts.Expression): ts.Expression {
   )
     current = current.expression
   return current
+}
+
+/** A `require()` or `import()` of a drizzle-orm module, by its literal argument. */
+function loadsDrizzle(node: ts.Node): node is ts.CallExpression {
+  const [argument] = ts.isCallExpression(node) && isLoadCall(node) ? node.arguments : []
+  const bare = argument === undefined ? undefined : unwrapExpression(argument)
+  return bare !== undefined && ts.isStringLiteralLike(bare) && isDrizzleModule(bare.text)
+}
+
+/** Where a load's module value lands: the load past its casts and `await`s, and whether it is settled (a `require`, or an awaited `import()` rather than its promise). */
+interface LoadValue {
+  readonly wrapped: ts.Node
+  readonly settled: boolean
+}
+
+/** The module value a `require()` or `import()` call yields, as `LoadValue` describes. */
+function loadValue(load: ts.CallExpression): LoadValue {
+  let wrapped: ts.Node = load
+  let awaited = false
+  while (isCastWrapper(wrapped.parent) || ts.isAwaitExpression(wrapped.parent)) {
+    awaited ||= ts.isAwaitExpression(wrapped.parent)
+    wrapped = wrapped.parent
+  }
+  return { wrapped, settled: awaited || load.expression.kind !== ts.SyntaxKind.ImportKeyword }
+}
+
+/**
+ * The 1-based lines, ascending, where a source takes any of `names` from drizzle-orm (any entry
+ * point): a value import or re-export of one, any `export *` of a drizzle module, a destructure
+ * of one (or a rest, or a computed key) off a `require()` or awaited `import()` of one, a member
+ * of such a load that is one or is computed, and a drizzle namespace (`import * as`, a default
+ * import, `import =`, or a load held whole in a name) used as anything but `ns.<another name>`
+ * (type uses aside). Any other use of a load (an un-awaited `import()`, a load handed on) fails.
+ */
+function drizzleNameLines(tree: ts.SourceFile, names: ReadonlySet<string>): number[] {
+  const lines = new Set<number>()
+  const namespaces = new Set<string>()
+  const declarations = new Set<ts.Node>()
+  const fromDrizzle = (specifier: ts.Expression | undefined): boolean =>
+    specifier !== undefined && ts.isStringLiteral(specifier) && isDrizzleModule(specifier.text)
+  const hold = (name: ts.Identifier): void => {
+    namespaces.add(name.text)
+    declarations.add(name)
+  }
+  const collect = (node: ts.Node): void => {
+    const clause = ts.isImportDeclaration(node) ? node.importClause : undefined
+    if (
+      ts.isImportDeclaration(node) &&
+      fromDrizzle(node.moduleSpecifier) &&
+      clause?.isTypeOnly === false
+    ) {
+      if (clause.name !== undefined) hold(clause.name)
+      if (clause.namedBindings !== undefined && ts.isNamespaceImport(clause.namedBindings))
+        hold(clause.namedBindings.name)
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      !node.isTypeOnly &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      fromDrizzle(node.moduleReference.expression)
+    )
+      hold(node.name)
+    else if (loadsDrizzle(node)) {
+      const { wrapped, settled } = loadValue(node)
+      const holder = wrapped.parent
+      if (settled && ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name))
+        hold(holder.name)
+    }
+    ts.forEachChild(node, collect)
+  }
+  collect(tree)
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportSpecifier(node)) {
+      const clause = node.parent.parent
+      if (
+        names.has((node.propertyName ?? node.name).text) &&
+        !node.isTypeOnly &&
+        !clause.isTypeOnly &&
+        fromDrizzle(clause.parent.moduleSpecifier)
+      )
+        lines.add(lineOf(tree, node))
+    } else if (
+      ts.isExportDeclaration(node) &&
+      fromDrizzle(node.moduleSpecifier) &&
+      !node.isTypeOnly
+    ) {
+      const clause = node.exportClause
+      if (clause === undefined || ts.isNamespaceExport(clause)) lines.add(lineOf(tree, node))
+      else
+        for (const element of clause.elements)
+          if (!element.isTypeOnly && names.has((element.propertyName ?? element.name).text))
+            lines.add(lineOf(tree, element))
+    } else if (loadsDrizzle(node)) {
+      const { wrapped, settled } = loadValue(node)
+      const holder = wrapped.parent
+      const member =
+        (ts.isPropertyAccessExpression(holder) || ts.isElementAccessExpression(holder)) &&
+        holder.expression === wrapped
+          ? memberName(holder).name
+          : undefined
+      if (!settled) lines.add(lineOf(tree, node))
+      else if (ts.isVariableDeclaration(holder) && ts.isObjectBindingPattern(holder.name)) {
+        for (const element of holder.name.elements) {
+          const key = bindingKey(element)
+          if (element.dotDotDotToken !== undefined || key === undefined || names.has(key))
+            lines.add(lineOf(tree, element))
+        }
+      } else if (!(ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name))) {
+        if (member === undefined || names.has(member)) lines.add(lineOf(tree, wrapped))
+      }
+    } else if (
+      ts.isIdentifier(node) &&
+      namespaces.has(node.text) &&
+      !declarations.has(node) &&
+      !isNamePosition(node) &&
+      !ts.isPartOfTypeNode(node) &&
+      !ts.isTypeQueryNode(node.parent)
+    ) {
+      const access = node.parent
+      const named =
+        ts.isPropertyAccessExpression(access) &&
+        access.expression === node &&
+        !names.has(access.name.text)
+      if (!named) lines.add(lineOf(tree, node))
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return [...lines].sort((a, b) => a - b)
+}
+
+/** drizzle's pg-core table and view constructors: with one, a walked file could define a goal table under a name of its own. */
+const TABLE_CONSTRUCTORS: ReadonlySet<string> = new Set([
+  'pgTable',
+  'pgTableCreator',
+  'pgView',
+  'pgMaterializedView',
+  'pgSchema',
+  'PgTable',
+  'PgSchema',
+  'PgView',
+  'PgMaterializedView',
+])
+
+/** The 1-based lines where a source takes a table constructor from drizzle-orm (see `drizzleNameLines`). */
+function tableConstructorLines(source: string, file: string): number[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  return drizzleNameLines(tree, TABLE_CONSTRUCTORS)
 }
 
 /** Whether an identifier only names a member or declaration, so it is not a use of a binding. */
@@ -645,11 +820,93 @@ function schemaLocals(tree: ts.SourceFile, file: string, table: string): Readonl
 /** The local names `source` binds to the schema's `table`, and its top-level function `functionName`. */
 function guardFile(source: string, file: string, table: string, functionName: string): GuardFile {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
-  const guard = tree.statements.find(
+  return {
+    tree,
+    locals: schemaLocals(tree, file, table),
+    guard: topLevelFunction(tree, functionName),
+  }
+}
+
+/** A parsed file's first top-level function declaration named `name`. */
+function topLevelFunction(tree: ts.SourceFile, name: string): ts.FunctionDeclaration | undefined {
+  return tree.statements.find(
     (statement): statement is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(statement) && statement.name?.text === functionName,
+      ts.isFunctionDeclaration(statement) && statement.name?.text === name,
   )
-  return { tree, locals: schemaLocals(tree, file, table), guard }
+}
+
+/** Whether an identifier is a direct argument of a call (`f(x)`), so the call only reads it. */
+function isCallArgument(node: ts.Identifier): boolean {
+  return (
+    ts.isCallExpression(node.parent) && node.parent.arguments.some((argument) => argument === node)
+  )
+}
+
+/**
+ * The 1-based line of the first reference to the guard `functionName` that is not a direct call
+ * inside the top-level function `callerName` with one argument: the caller's own first parameter
+ * (plain: no default, no rest), which the caller's body names only as a direct call argument, so
+ * nothing in it can write, shadow or redeclare it. The guard reads a done bit for whatever user id
+ * it is handed; pinned so, it runs only on the id the caller received.
+ */
+function guardCallLine(
+  source: string,
+  file: string,
+  functionName: string,
+  callerName: string,
+): number | undefined {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const guard = topLevelFunction(tree, functionName)
+  const caller = topLevelFunction(tree, callerName)
+  const body = caller?.body
+  const [owner] = caller?.parameters ?? []
+  const ownerName =
+    owner !== undefined &&
+    ts.isIdentifier(owner.name) &&
+    owner.initializer === undefined &&
+    owner.dotDotDotToken === undefined
+      ? owner.name.text
+      : undefined
+  let ownerOnlyRead = body !== undefined
+  const readsOwner = (node: ts.Node): void => {
+    if (
+      ts.isIdentifier(node) &&
+      node.text === ownerName &&
+      !isNamePosition(node) &&
+      !isCallArgument(node)
+    )
+      ownerOnlyRead = false
+    ts.forEachChild(node, readsOwner)
+  }
+  if (body !== undefined) readsOwner(body)
+  let line: number | undefined
+  const visit = (node: ts.Node): void => {
+    if (
+      line === undefined &&
+      ts.isIdentifier(node) &&
+      node.text === functionName &&
+      node !== guard?.name &&
+      !isNamePosition(node)
+    ) {
+      const call = node.parent
+      const [argument] = ts.isCallExpression(call) ? call.arguments : []
+      const pinned =
+        ownerOnlyRead &&
+        body !== undefined &&
+        node.pos >= body.pos &&
+        node.end <= body.end &&
+        ts.isCallExpression(call) &&
+        call.expression === node &&
+        call.arguments.length === 1 &&
+        argument !== undefined &&
+        ts.isIdentifier(argument) &&
+        argument.text === ownerName
+      if (!pinned) line = lineOf(tree, node)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return line
 }
 
 /** A node's 1-based line. */
@@ -1286,7 +1543,10 @@ function transitiveGoalReach(
   entrySource: string,
   read: (file: string) => string | undefined,
   stopAt: ReadonlyMap<string, ReadonlySet<string>> = TRANSITIVE_STOP_AT,
-  allowedTables: ReadonlyMap<string, ReadonlyMap<string, string>> = TRANSITIVE_ALLOWED_TABLES,
+  allowedTables: ReadonlyMap<
+    string,
+    ReadonlyMap<string, GuardAllowance>
+  > = TRANSITIVE_ALLOWED_TABLES,
 ): string | null {
   const seen = new Set<string>([entry])
   const queue: WalkNode[] = [{ file: entry, source: entrySource, chain: [entry] }]
@@ -1304,17 +1564,23 @@ function transitiveGoalReach(
     if (relational !== undefined) return `${chain.join(' -> ')} (${relational})`
     const [raw] = isSchemaFile(file) ? [] : rawGoalTableNames(source, file)
     if (raw !== undefined) return `${chain.join(' -> ')} (${raw})`
+    const [constructorLine] = isSchemaFile(file) ? [] : tableConstructorLines(source, file)
+    if (constructorLine !== undefined)
+      return `${chain.join(' -> ')} (takes a drizzle table constructor at line ${constructorLine})`
     const [namespaceLine] =
       file === SCHEMA_NAMESPACE_FILE ? schemaNamespaceEscapes(source, file) : []
     if (namespaceLine !== undefined)
       return `${chain.join(' -> ')} (the schema namespace is referenced outside drizzle() at line ${namespaceLine})`
-    for (const [table, functionName] of allowedTables.get(file) ?? []) {
-      const [line] = escapingReferences(source, file, table, functionName)
+    for (const [table, { guard, caller }] of allowedTables.get(file) ?? []) {
+      const [line] = escapingReferences(source, file, table, guard)
       if (line !== undefined)
-        return `${chain.join(' -> ')} (${table} is referenced outside ${functionName} at line ${line})`
-      const shapeLine = guardShapeLine(source, file, table, functionName)
+        return `${chain.join(' -> ')} (${table} is referenced outside ${guard} at line ${line})`
+      const shapeLine = guardShapeLine(source, file, table, guard)
       if (shapeLine !== undefined)
-        return `${chain.join(' -> ')} (${functionName} must only return a drizzle sql template naming ${table} or its columns, at line ${shapeLine})`
+        return `${chain.join(' -> ')} (${guard} must only return a drizzle sql template naming ${table} or its columns, at line ${shapeLine})`
+      const callLine = guardCallLine(source, file, guard, caller)
+      if (callLine !== undefined)
+        return `${chain.join(' -> ')} (${guard} may be called only in ${caller}, with that function's own user id parameter, at line ${callLine})`
     }
     for (const specifier of specifiers) {
       if (!isRepoSpecifier(specifier)) continue
@@ -1340,55 +1606,16 @@ function transitiveGoalReach(
 const RELATIONS_NAMES: ReadonlySet<string> = new Set(['relations', 'defineRelations'])
 
 /**
- * The 1-based lines where a source takes up drizzle relations: a value import of `relations` or
- * `defineRelations` from drizzle-orm, a call of either by name or as a member, or a `relations`
- * property handed to `drizzle()`.
+ * The 1-based lines where a source takes up drizzle relations: `relations` or `defineRelations`
+ * taken from drizzle-orm in any form `drizzleNameLines` reads (an import, a re-export, `export *`,
+ * a load or a namespace), a call of either by name or as a member (`orm['relations']()` too), or
+ * a `relations` property handed to `drizzle()`.
  */
 function relationsLines(source: string, file: string): number[] {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
-  const lines = new Set<number>()
-  // A drizzle-orm namespace import may only be read as `ns.<name>` for a name other than these.
-  const namespaces = new Set<string>()
-  for (const statement of tree.statements) {
-    const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined
-    const bindings = clause?.namedBindings
-    if (
-      ts.isImportDeclaration(statement) &&
-      ts.isStringLiteral(statement.moduleSpecifier) &&
-      isDrizzleModule(statement.moduleSpecifier.text) &&
-      clause?.isTypeOnly === false &&
-      bindings !== undefined &&
-      ts.isNamespaceImport(bindings)
-    )
-      namespaces.add(bindings.name.text)
-  }
+  const lines = new Set<number>(drizzleNameLines(tree, RELATIONS_NAMES))
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isIdentifier(node) &&
-      namespaces.has(node.text) &&
-      !ts.isNamespaceImport(node.parent) &&
-      !isNamePosition(node) &&
-      !ts.isPartOfTypeNode(node) &&
-      !ts.isTypeQueryNode(node.parent)
-    ) {
-      const access = node.parent
-      const named =
-        ts.isPropertyAccessExpression(access) &&
-        access.expression === node &&
-        !RELATIONS_NAMES.has(access.name.text)
-      if (!named) lines.add(lineOf(tree, node))
-    } else if (ts.isImportSpecifier(node)) {
-      const clause = node.parent.parent
-      const declaration = clause.parent
-      if (
-        RELATIONS_NAMES.has((node.propertyName ?? node.name).text) &&
-        !node.isTypeOnly &&
-        !clause.isTypeOnly &&
-        ts.isStringLiteral(declaration.moduleSpecifier) &&
-        isDrizzleModule(declaration.moduleSpecifier.text)
-      )
-        lines.add(lineOf(tree, node))
-    } else if (ts.isCallExpression(node)) {
+    if (ts.isCallExpression(node)) {
       const name = calleeName(node.expression)
       if (name !== undefined && RELATIONS_NAMES.has(name)) lines.add(lineOf(tree, node))
       if (name === 'drizzle')
@@ -2065,6 +2292,24 @@ describe('goals privacy', () => {
           'goals',
           2,
         ],
+        [
+          'a pgTable name cast as const',
+          "import { pgTable, text } from 'drizzle-orm/pg-core'\nexport const g = pgTable('goals' as const, { title: text('title') })",
+          'goals',
+          2,
+        ],
+        [
+          'a parenthesised, satisfies-checked sql.identifier',
+          "export const q = sql`select title from ${sql.identifier(('goals') satisfies string)}`",
+          'goals',
+          1,
+        ],
+        [
+          'sql.raw by element access',
+          "export const q = sql`select title from ${sql['raw']('goals')}`",
+          'goals',
+          1,
+        ],
       ])('catches the whole-string table name in %s', (_name, body, table, line) => {
         expect(run(viaView(body, {}))).toBe(
           `${consumer} -> ${VIEW} (names ${table} as a table name at line ${line})`,
@@ -2084,6 +2329,83 @@ describe('goals privacy', () => {
         expect(
           run(viaView(body, { 'src/server/queries/goals-label.ts': 'export const x = 1' })),
         ).toBeNull()
+      })
+
+      it.each([
+        [
+          'pgTable imported under an alias',
+          "import { db } from '@/db'\nimport { pgTable as table, text } from 'drizzle-orm/pg-core'\nconst g = table('goals', { title: text('title') })\nexport const r = () => db.select().from(g)",
+          2,
+        ],
+        [
+          'a pgTableCreator',
+          "import { pgTableCreator } from 'drizzle-orm/pg-core'\nconst t = pgTableCreator((name) => name)",
+          1,
+        ],
+        [
+          'a pgView over an existing goals',
+          "import { pgView, text } from 'drizzle-orm/pg-core'\nexport const g = pgView('goals', { title: text('title') }).existing()",
+          1,
+        ],
+        [
+          'a pgMaterializedView over an existing measures',
+          "import { text, pgMaterializedView } from 'drizzle-orm/pg-core'\nexport const m = pgMaterializedView('measures', { name: text('name') }).existing()",
+          1,
+        ],
+        [
+          'a pgSchema table',
+          "\nimport { pgSchema } from 'drizzle-orm/pg-core'\nexport const g = pgSchema('public').table('goals', {})",
+          2,
+        ],
+        [
+          'a PgSchema class',
+          "import { PgSchema } from 'drizzle-orm/pg-core'\nexport const s = new PgSchema('public')",
+          1,
+        ],
+        [
+          'a namespace member',
+          "import * as pg from 'drizzle-orm/pg-core'\nexport const make = pg.pgTableCreator((name) => name)",
+          2,
+        ],
+        [
+          'a namespace element access',
+          "import * as pg from 'drizzle-orm/pg-core'\nexport const v = pg['pgView']",
+          2,
+        ],
+        [
+          'a namespace destructure',
+          "import * as pg from 'drizzle-orm/pg-core'\nconst { pgTable: t } = pg",
+          2,
+        ],
+        ['a re-export', "export { pgTableCreator as make } from 'drizzle-orm/pg-core'", 1],
+        ['an export star', "export * from 'drizzle-orm/pg-core'", 1],
+        [
+          'a require destructure',
+          "const { pgTable: t } = require('drizzle-orm/pg-core')\nexport const g = t('goals', {})",
+          1,
+        ],
+        [
+          'a dynamic import destructure',
+          "export const f = async () => {\n  const { pgView } = await import('drizzle-orm/pg-core')\n  return pgView\n}",
+          2,
+        ],
+      ])('fails on a table constructor from pg-core: %s', (_name, body, line) => {
+        expect(run(viaView(body, { 'src/db/index.ts': 'export const db = 1' }))).toBe(
+          `${consumer} -> ${VIEW} (takes a drizzle table constructor at line ${line})`,
+        )
+      })
+
+      it.each([
+        "import { alias, unionAll } from 'drizzle-orm/pg-core'",
+        "import type { PgColumn, PgTable } from 'drizzle-orm/pg-core'",
+        "import { type pgTable, alias } from 'drizzle-orm/pg-core'",
+        "import * as pg from 'drizzle-orm/pg-core'\nexport const a = pg.alias\nexport type P = typeof pg",
+        "export { alias } from 'drizzle-orm/pg-core'",
+        "export type { PgTable } from 'drizzle-orm/pg-core'",
+        "const { alias } = require('drizzle-orm/pg-core')",
+        "export const pgTable = (name: string) => name\nexport const t = pgTable('events')",
+      ])('passes the pg-core use %s', (body) => {
+        expect(run(viaView(body, {}))).toBeNull()
       })
 
       it("does not read the schema module's own table names", () => {
@@ -2217,6 +2539,8 @@ describe('goals privacy', () => {
       const core = 'src/server/core/events.ts'
       const guardFn =
         'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}'
+      const callerFn =
+        'function deletableEvent(userId: string, id: string) {\n  return and(ownedEvent(userId, id), notGoalDoneEvent(userId))\n}'
       const withImport = (rest: string) => ({
         [consumer]: "import { e } from '@/server/core/events'",
         [core]: `import { events, goals } from '@/db/schema'\n${rest}`,
@@ -2227,7 +2551,11 @@ describe('goals privacy', () => {
 
       it('passes the clean file', () => {
         expect(
-          run(withImport(`${guardFn}\nexport const d = () => notGoalDoneEvent('u')`)),
+          run(
+            withImport(
+              `${guardFn}\n${callerFn}\nexport const d = (u: string, id: string) => deletableEvent(u, id)`,
+            ),
+          ),
         ).toBeNull()
       })
 
@@ -2261,7 +2589,7 @@ describe('goals privacy', () => {
           [core]: `import { events, goals as g } from '@/db/schema'\nfunction notGoalDoneEvent(userId: string) {\n  return sql\`NOT EXISTS (SELECT 1 FROM \${g} WHERE \${g.doneEventId} = \${events.id} AND \${g.userId} = \${userId})\`\n}\n${rest}`,
           ...SCHEMA_STUB,
         })
-        expect(run(files("export const d = () => notGoalDoneEvent('u')"))).toBeNull()
+        expect(run(files(callerFn))).toBeNull()
         expect(run(files('export const t = g'))).toBe(escape(5))
       })
 
@@ -2349,6 +2677,21 @@ describe('goals privacy', () => {
           3,
         ],
         [
+          'events.userId in place of goals.userId',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${events.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'another goals column in place of goals.userId',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.title} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'events in the table slot of the exact guard',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${events} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
           'a user id that is not the parameter',
           'const victim = "u"\nfunction notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${victim})`\n}',
           4,
@@ -2371,11 +2714,7 @@ describe('goals privacy', () => {
 
       it('passes a guard whose sql comes from drizzle-orm', () => {
         expect(
-          run(
-            withImport(
-              `import { sql } from 'drizzle-orm'\n${guardFn}\nexport const d = () => notGoalDoneEvent('u')`,
-            ),
-          ),
+          run(withImport(`import { sql } from 'drizzle-orm'\n${guardFn}\n${callerFn}`)),
         ).toBeNull()
       })
 
@@ -2383,7 +2722,7 @@ describe('goals privacy', () => {
         expect(
           run(
             withImport(
-              "function notGoalDoneEvent(userId: string) {\n  return sql`not exists (select 1 from ${goals} where ${goals.doneEventId} = ${events.id} and ${goals.userId} = ${userId})`\n}\nexport const d = () => and(w, notGoalDoneEvent('u'))",
+              `function notGoalDoneEvent(userId: string) {\n  return sql\`not exists (select 1 from \${goals} where \${goals.doneEventId} = \${events.id} and \${goals.userId} = \${userId})\`\n}\n${callerFn}`,
             ),
           ),
         ).toBeNull()
@@ -2404,7 +2743,115 @@ describe('goals privacy', () => {
         const source = readFileSync(path.join(ROOT, core), 'utf8')
         expect(guardShapeLine(source, core, 'goals', 'notGoalDoneEvent')).toBeUndefined()
         expect(escapingReferences(source, core, 'goals', 'notGoalDoneEvent')).toEqual([])
+        expect(guardCallLine(source, core, 'notGoalDoneEvent', 'deletableEvent')).toBeUndefined()
+        expect(source.match(/\bnotGoalDoneEvent\(/g)).toHaveLength(2)
+        expect(source).toContain('and(writable, notGoalDoneEvent(userId))')
       })
+
+      const callSite = (line: number) =>
+        `${consumer} -> ${core} (notGoalDoneEvent may be called only in deletableEvent, with that function's own user id parameter, at line ${line})`
+
+      it.each([
+        [
+          'a victim id in another export (a done-event oracle)',
+          'export const leak = (victim: string) => db.select({ id: events.id }).from(events).where(not(notGoalDoneEvent(victim)))',
+          5,
+        ],
+        [
+          'the guard as a select projection',
+          'export const leak = (victim: string) => db.select({ done: notGoalDoneEvent(victim) }).from(events)',
+          5,
+        ],
+        [
+          'a column handed in (a tautology bind)',
+          'function deletableEvent(userId: string) {\n  return notGoalDoneEvent(events.userId as unknown as string)\n}',
+          6,
+        ],
+        ['a literal id from an export', "export const d = () => notGoalDoneEvent('u')", 5],
+        [
+          'another function passing its own parameter',
+          'function other(userId: string) {\n  return notGoalDoneEvent(userId)\n}',
+          6,
+        ],
+        [
+          "the caller's second parameter",
+          'function deletableEvent(userId: string, id: string) {\n  return notGoalDoneEvent(id)\n}',
+          6,
+        ],
+        [
+          'a local of the caller',
+          "function deletableEvent(userId: string) {\n  const victim = 'v'\n  return notGoalDoneEvent(victim)\n}",
+          7,
+        ],
+        [
+          'a nested function shadowing the parameter',
+          "function deletableEvent(userId: string) {\n  const f = (userId: string) => notGoalDoneEvent(userId)\n  return f('v')\n}",
+          6,
+        ],
+        [
+          'a reassigned parameter',
+          "function deletableEvent(userId: string) {\n  userId = 'v'\n  return notGoalDoneEvent(userId)\n}",
+          7,
+        ],
+        [
+          'a parameter written by a destructuring assignment',
+          "function deletableEvent(userId: string) {\n  ;({ userId } = { userId: 'v' })\n  return notGoalDoneEvent(userId)\n}",
+          7,
+        ],
+        [
+          'a parameter redeclared in a block',
+          "function deletableEvent(userId: string) {\n  {\n    const userId = 'v'\n    return notGoalDoneEvent(userId)\n  }\n}",
+          8,
+        ],
+        [
+          'a default on the parameter',
+          "function deletableEvent(userId = 'v') {\n  return notGoalDoneEvent(userId)\n}",
+          6,
+        ],
+        [
+          'a second argument',
+          "function deletableEvent(userId: string) {\n  return notGoalDoneEvent(userId, 'v')\n}",
+          6,
+        ],
+        [
+          'a second call outside the caller',
+          `${callerFn}\nexport const d = () => notGoalDoneEvent('u')`,
+          8,
+        ],
+      ])('fails on a guard call with %s, naming the line', (_name, rest, line) => {
+        expect(run(withImport(`${guardFn}\n${rest}`))).toBe(callSite(line))
+      })
+
+      it.each([
+        [
+          'N1, a WHERE on a victim id',
+          'export const leak = (victim: string) => db.select({ id: events.id }).from(events).where(not(notGoalDoneEvent(victim)))',
+        ],
+        [
+          'N1b, a select projection',
+          'export const leak = (victim: string, id: string) => db.select({ none: notGoalDoneEvent(victim) }).from(events).where(eq(events.id, id))',
+        ],
+        [
+          'N1c, a column handed in',
+          'export const leak = () => db.select({ id: events.id }).from(events).where(sql`NOT ${notGoalDoneEvent(events.userId as unknown as string)}`)',
+        ],
+      ])(
+        'fails the real core/events file with %s appended',
+        (_name, extra) => {
+          const real = readFileSync(path.join(ROOT, core), 'utf8')
+          const source = `${real}\n${extra}`
+          const line = source.split('\n').length
+          const files: Record<string, string> = {
+            [consumer]: "import { leak } from '@/server/core/events'",
+          }
+          const read = (file: string) =>
+            file === core ? source : (files[file] ?? readRepoFile(file))
+          expect(transitiveGoalReach(consumer, files[consumer] as string, read)).toBe(
+            `${consumer} -> ${core} (notGoalDoneEvent may be called only in deletableEvent, with that function's own user id parameter, at line ${line})`,
+          )
+        },
+        TRANSITIVE_SCAN_TIMEOUT_MS,
+      )
     })
 
     describe('loads the walk cannot follow fail closed', () => {
@@ -2830,6 +3277,22 @@ describe('goals privacy', () => {
       ],
       ["import * as orm from 'drizzle-orm/relations'\nexport const all = orm", 2],
       ["import * as orm from 'drizzle-orm'\nexport const pick = (k: 'eq') => orm[k]", 2],
+      ["export { relations } from 'drizzle-orm'", 1],
+      ["export { defineRelations as d } from 'drizzle-orm/relations'", 1],
+      ["export * from 'drizzle-orm'", 1],
+      ["export * as orm from 'drizzle-orm'", 1],
+      ["const { relations: r } = require('drizzle-orm')\nexport const g = r(goals, () => ({}))", 1],
+      [
+        "export const f = async () => {\n  const { relations: r } = await import('drizzle-orm')\n  return r\n}",
+        2,
+      ],
+      ["const { ...all } = require('drizzle-orm')", 1],
+      ["const [orm] = [require('drizzle-orm')]", 1],
+      ["const orm = require('drizzle-orm')\nexport const r = orm.relations(users, () => ({}))", 2],
+      ["export const r = require('drizzle-orm').relations", 1],
+      ["export const r = (await import('drizzle-orm'))['relations']", 1],
+      ["export const p = import('drizzle-orm').then((orm) => orm)", 1],
+      ["\nexport const r = orm['relations'](users, () => ({}))", 2],
     ])('the relations scan catches %s', (source, line) => {
       expect(relationsLines(source, 'src/db/x.ts')).toEqual([line])
     })
@@ -2842,6 +3305,14 @@ describe('goals privacy', () => {
       'export const n = (p: { relations: Map<string, string> }) => p.relations.size',
       "import * as orm from 'drizzle-orm'\nexport const e = orm.eq\nexport type O = typeof orm",
       'export const f = ({ relations }: { relations: Map<string, string> }) => relations.size',
+      "export { eq, and as both } from 'drizzle-orm'",
+      "export type { relations } from 'drizzle-orm'",
+      "export { type relations } from 'drizzle-orm'",
+      "export * from './local'",
+      "const { eq } = require('drizzle-orm')\nexport const e = eq",
+      "export const f = async () => (await import('drizzle-orm')).eq",
+      "const orm = require('drizzle-orm')\nexport const e = orm.eq",
+      "const z = require('zod')\nexport const s = z.relations",
     ])('the relations scan ignores %s', (source) => {
       expect(relationsLines(source, 'src/db/x.ts')).toEqual([])
     })
