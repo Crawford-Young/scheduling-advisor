@@ -18,9 +18,11 @@ import { db } from '@/db'
 import { checkIns, dayRatings, events, users } from '@/db/schema'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { readWholeEventCheckIn, sessionAnswer, type DayAnswer } from '@/lib/day-check-in'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { daysBefore, shiftDate } from '@/lib/day-rating'
 import { listHabits, toHabitToolSummary, type HabitToolSummary } from '@/lib/habits'
 import { logger } from '@/lib/logger'
+import { errorName } from '@/lib/log-error'
 import {
   UNTRUSTED_DESCRIPTION_MAX,
   UNTRUSTED_DETAIL_MAX,
@@ -386,8 +388,7 @@ async function guarded<T>(
   try {
     return await run()
   } catch (error) {
-    const errorName = error instanceof Error ? error.name : 'unknown'
-    logger.error({ userId, read, errorName }, 'A read failed')
+    logger.error({ userId, read, errorName: errorName(unwrapQueryError(error)) }, 'A read failed')
     return { error: READ_FAILED }
   }
 }

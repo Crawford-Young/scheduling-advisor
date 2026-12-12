@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { and, eq, gt, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
@@ -377,7 +378,10 @@ export async function updateSeriesOccurrencesFor(
     }
   } catch (err) {
     // The name only: a driver error holds the statement and its bound values, the title included.
-    logger.error({ userId, seriesId, errorName: errorName(err) }, 'All in series update failed')
+    logger.error(
+      { userId, seriesId, errorName: errorName(unwrapQueryError(err)) },
+      'All in series update failed',
+    )
     return { error: SERIES_EDIT_FAILED }
   }
   // The edited row was read above and is always a target, so with the

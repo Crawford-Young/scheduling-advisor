@@ -56,6 +56,7 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { events, eventSeries } from '@/db/schema'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { revalidatePath } from 'next/cache'
@@ -325,6 +326,24 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
     expect(consoleError).not.toHaveBeenCalled()
     consoleError.mockRestore()
+  })
+
+  it('logs the driver error name of a drizzle-wrapped failure (#665)', async () => {
+    readEditedAndSeries()
+    mockBatch.mockRejectedValueOnce(
+      new DrizzleQueryError('select 1', [], new RangeError('driver failure')),
+    )
+
+    await updateSeriesOccurrencesFor(
+      USER_B,
+      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      { unlessFixed: true },
+    )
+
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'RangeError' },
+      'All in series update failed',
+    )
   })
 
   it('logs a thrown value that is no Error as unknown, on the occurrences-only path too', async () => {

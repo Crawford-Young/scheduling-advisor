@@ -20,6 +20,7 @@ vi.mock('next/server', () => ({ after: vi.fn((task: unknown) => afterTasks.push(
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 
 import { after } from 'next/server'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import {
   safeLogError,
@@ -361,6 +362,12 @@ describe('the settle guards', () => {
 
   it('safeLogError logs the error name and the ids, never the message', () => {
     safeLogError('Failed', new RangeError('secret detail'), { userId: 'u1' })
+    expect(logger.error).toHaveBeenCalledWith({ errorName: 'RangeError', userId: 'u1' }, 'Failed')
+  })
+
+  it('safeLogError logs the driver error name of a drizzle-wrapped failure (#665)', () => {
+    const wrapped = new DrizzleQueryError('select 1', [], new RangeError('driver failure'))
+    safeLogError('Failed', wrapped, { userId: 'u1' })
     expect(logger.error).toHaveBeenCalledWith({ errorName: 'RangeError', userId: 'u1' }, 'Failed')
   })
 

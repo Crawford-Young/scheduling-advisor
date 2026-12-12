@@ -38,6 +38,7 @@ vi.mock('@/db', () => ({
   },
 }))
 
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND, READ_FAILED } from '@/server/core/reads'
 import { getWriteTargetFor } from '@/server/core/write-guard'
@@ -135,6 +136,7 @@ describe('getWriteTargetFor', () => {
 
   it.each([
     [new TypeError('select "title" SECRET'), 'TypeError'],
+    [new DrizzleQueryError('select 1', [], new RangeError('driver failure')), 'RangeError'],
     ['SECRET', 'unknown'],
   ])('answers the fixed failure and logs only the class of %s', async (thrown, errorName) => {
     answers.push(thrown instanceof Error ? thrown : Promise.reject(thrown))

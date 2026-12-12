@@ -2,7 +2,9 @@ import { z } from 'zod'
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { logger } from '@/lib/logger'
+import { errorName } from '@/lib/log-error'
 import { NOT_FOUND, READ_FAILED, type ReadResult } from '@/server/core/reads'
 
 // What an MCP write tool reads before it changes or deletes an event
@@ -76,8 +78,10 @@ export async function getWriteTargetFor(
       .limit(SINGLE_ROW_LIMIT)
     return { data: { seriesId, fixed: fixedOccurrence !== undefined } }
   } catch (error) {
-    const errorName = error instanceof Error ? error.name : 'unknown'
-    logger.error({ userId, read: 'getWriteTargetFor', errorName }, 'A read failed')
+    logger.error(
+      { userId, read: 'getWriteTargetFor', errorName: errorName(unwrapQueryError(error)) },
+      'A read failed',
+    )
     return { error: READ_FAILED }
   }
 }

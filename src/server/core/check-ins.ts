@@ -16,6 +16,7 @@ import {
 } from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, events, goals } from '@/db/schema'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
@@ -513,7 +514,7 @@ export async function saveDayCheckInFor(
     }
   } catch (error) {
     // The name only: a driver error holds the statement and its bound values, a note included.
-    logger.error({ userId, errorName: errorName(error) }, 'saveDayCheckIn failed')
+    logger.error({ userId, errorName: errorName(unwrapQueryError(error)) }, 'saveDayCheckIn failed')
     return { error: SAVE_FAILED }
   }
 
