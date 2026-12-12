@@ -283,16 +283,21 @@ describe('addGear', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/me')
   })
 
-  it('refuses a name already listed, naming the marked series it is filed under', async () => {
+  it('refuses a name already listed, pointing at the marked series it is filed under', async () => {
     mockInsertReturning.mockResolvedValue([])
-    mockJoinedWhere.mockResolvedValue([{ title: 'Morning lift' }])
+    mockJoinedWhere.mockResolvedValue([{ series: { id: SERIES_ID, title: 'Morning lift' } }])
+    // The message names no section: the view words it with the name it shows that series by
+    // (twins are numbered there), so the answer carries the series' id and plain title.
     expect(await addGear({ name: 'pull-up bar', seriesId: SERIES_ID })).toEqual({
-      error: 'Already in your gear, under Morning lift',
+      error: 'Already in your gear',
       code: 'duplicate',
+      series: { id: SERIES_ID, title: 'Morning lift' },
     })
     // The re-read is bound to the session user and the key; the series only counts when it is
     // the caller's own and marked.
-    expect(mockSelect).toHaveBeenLastCalledWith({ title: eventSeries.title })
+    expect(mockSelect).toHaveBeenLastCalledWith({
+      series: { id: eventSeries.id, title: eventSeries.title },
+    })
     expect(mockSelectFrom).toHaveBeenLastCalledWith(userGear)
     expect(mockLeftJoin).toHaveBeenCalledWith(eventSeries, {
       op: 'and',
@@ -312,12 +317,14 @@ describe('addGear', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('names Other for a name already listed under no marked series', async () => {
+  it('points at no series for a name already listed under no marked series (Other)', async () => {
     mockInsertReturning.mockResolvedValue([])
-    mockJoinedWhere.mockResolvedValue([{ title: null }])
+    // drizzle reads a left join's nested object as null when the join found no row.
+    mockJoinedWhere.mockResolvedValue([{ series: null }])
     expect(await addGear({ name: 'pull-up bar' })).toEqual({
-      error: 'Already in your gear, under Other',
+      error: 'Already in your gear',
       code: 'duplicate',
+      series: null,
     })
   })
 

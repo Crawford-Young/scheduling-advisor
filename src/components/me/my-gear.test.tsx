@@ -512,7 +512,6 @@ describe('MyGear', () => {
     })
 
     it.each([
-      ['duplicate', 'Already in your gear, under Stretch'],
       ['cap', 'You can list up to 50 items'],
       ['invalid', 'Enter a name'],
       ['not_found', UNAVAILABLE],
@@ -530,6 +529,50 @@ describe('MyGear', () => {
         expect(screen.getByRole('status')).toBeEmptyDOMElement()
       },
     )
+
+    it("names the section the action's duplicate refusal points at, takes the chip back and returns the text", async () => {
+      const user = userEvent.setup()
+      addGear.mockResolvedValueOnce({
+        error: 'Already in your gear',
+        code: 'duplicate',
+        series: { id: STRETCH_ID, title: 'Stretch' },
+      })
+      render(<MyGear gear={gear()} />)
+      await typeAndAdd(user, 'Workout', 'Rope')
+      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(
+        'Already in your gear, under Stretch',
+      )
+      expect(within(list('Workout')).queryByText('Rope')).toBeNull()
+      expect(nameInput('Workout')).toHaveValue('Rope')
+    })
+
+    it('names Other when the duplicate refusal points at no series', async () => {
+      const user = userEvent.setup()
+      addGear.mockResolvedValueOnce({
+        error: 'Already in your gear',
+        code: 'duplicate',
+        series: null,
+      })
+      render(<MyGear gear={gear()} />)
+      await typeAndAdd(user, 'Workout', 'Rope')
+      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(
+        /^Already in your gear, under Other$/,
+      )
+    })
+
+    it('names a series this view does not show by its own title', async () => {
+      const user = userEvent.setup()
+      addGear.mockResolvedValueOnce({
+        error: 'Already in your gear',
+        code: 'duplicate',
+        series: { id: SAVED_ID, title: 'Swim' },
+      })
+      render(<MyGear gear={gear()} />)
+      await typeAndAdd(user, 'Workout', 'Goggles')
+      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(
+        /^Already in your gear, under Swim$/,
+      )
+    })
 
     it('takes a suggestion back and offers it again when its activity no longer takes gear', async () => {
       const user = userEvent.setup()
@@ -740,7 +783,11 @@ describe('MyGear', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
         expect(benchChips()).toHaveLength(1)
         expect(benchChips()[0]).not.toHaveAttribute('aria-disabled', 'true')
-        adding.settle({ error: 'Already in your gear, under Workout', code: 'duplicate' })
+        adding.settle({
+          error: 'Already in your gear',
+          code: 'duplicate',
+          series: { id: WORKOUT_ID, title: 'Workout' },
+        })
         expect(await screen.findByText('Already in your gear, under Workout')).toBeInTheDocument()
         expect(benchChips()).toHaveLength(1)
         expect(consoleError).not.toHaveBeenCalled()
@@ -911,6 +958,69 @@ describe('MyGear', () => {
       expect(screen.getAllByRole('button', { name: 'Remove Bench' })).toHaveLength(1)
     })
 
+    it('puts a failed remove back after the items that came before it, once a new view drops one of them', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      removeGear.mockReturnValueOnce(call.promise)
+      const rope: GearItem = { id: SAVED_ID, name: 'Rope' }
+      const { rerender } = render(<MyGear gear={gear({ other: [BENCH, BIKE, rope] })} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bike' }))
+      // Bench was removed elsewhere: the list is shorter now than when the remove started.
+      rerender(<MyGear gear={gear({ other: [BIKE, rope] })} />)
+      call.settle({ error: 'Failed to remove gear', code: 'failed' })
+      expect(await within(part('Other')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      const names = within(list('Other'))
+        .getAllByRole('button', { name: /^Remove / })
+        .map((button) => button.getAttribute('aria-label'))
+      expect(names).toEqual(['Remove Bike', 'Remove Rope'])
+    })
+
+    it('puts a failed remove first when none of the items before it is left', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      removeGear.mockReturnValueOnce(call.promise)
+      const { rerender } = render(<MyGear gear={gear({ other: [BENCH, BIKE] })} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bike' }))
+      rerender(<MyGear gear={gear({ other: [BIKE, MAT] })} />)
+      call.settle({ error: 'Failed to remove gear', code: 'failed' })
+      expect(await within(part('Other')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      const names = within(list('Other'))
+        .getAllByRole('button', { name: /^Remove / })
+        .map((button) => button.getAttribute('aria-label'))
+      expect(names).toEqual(['Remove Bike', 'Remove Yoga mat'])
+    })
+
+    describe('that is older than a save already answered', () => {
+      it('does not bring back an item whose remove has saved', async () => {
+        const user = userEvent.setup()
+        const { rerender } = render(<MyGear gear={gear({ workout: [BENCH], other: [BIKE] })} />)
+        await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+        expect(await screen.findByText('Removed Bench')).toBe(screen.getByRole('status'))
+        // A view rendered before the delete, delivered after its answer.
+        rerender(<MyGear gear={gear({ workout: [BENCH], other: [BIKE] })} />)
+        expect(screen.queryByRole('button', { name: 'Remove Bench' })).toBeNull()
+        expect(within(list('Other')).getByText('Bike')).toBeInTheDocument()
+      })
+
+      it('does not drop an add that has saved, until a view has held it', async () => {
+        const user = userEvent.setup()
+        const rope: GearItem = { id: SAVED_ID, name: 'Rope' }
+        const { rerender } = render(<MyGear gear={gear()} />)
+        await typeAndAdd(user, 'Workout', 'Rope')
+        expect(await screen.findByText('Added Rope to Workout')).toBeInTheDocument()
+        // A view rendered before the insert, delivered after its answer.
+        rerender(<MyGear gear={gear()} />)
+        expect(
+          within(list('Workout')).getAllByRole('button', { name: 'Remove Rope' }),
+        ).toHaveLength(1)
+        rerender(<MyGear gear={gear({ workout: [rope] })} />)
+        expect(screen.getAllByRole('button', { name: 'Remove Rope' })).toHaveLength(1)
+        // Once a view has held it, a later view without it (removed elsewhere) is the truth.
+        rerender(<MyGear gear={gear()} />)
+        expect(screen.queryByRole('button', { name: 'Remove Rope' })).toBeNull()
+      })
+    })
+
     it('keeps its own list when rendered again with the same view', async () => {
       const user = userEvent.setup()
       const view = gear()
@@ -959,6 +1069,56 @@ describe('MyGear', () => {
         'Already in your gear, under yoga (2)',
       )
     })
+
+    it('never numbers a section into the name of a real title', () => {
+      const YOGA_THREE = 'f3f3f3f3-f3f3-4f3f-8f3f-f3f3f3f3f3f3'
+      const OTHER_TWO = 'f4f4f4f4-f4f4-4f4f-8f4f-f4f4f4f4f4f4'
+      render(
+        <MyGear
+          gear={{
+            sections: [
+              { seriesId: RUN_ID, title: 'Other', items: [], suggestions: [] },
+              { seriesId: OTHER_TWO, title: 'Other (2)', items: [], suggestions: [] },
+              { seriesId: YOGA_ONE, title: 'Yoga', items: [], suggestions: [] },
+              { seriesId: YOGA_TWO, title: 'Yoga', items: [], suggestions: [] },
+              { seriesId: YOGA_THREE, title: 'yoga (2)', items: [], suggestions: [] },
+            ],
+            other: [],
+          }}
+        />,
+      )
+      const headings = within(section()).getAllByRole('heading', { level: 3 })
+      expect(headings.map((heading) => heading.textContent)).toEqual([
+        'Other (3)',
+        'Other (2)',
+        'Yoga',
+        'Yoga (3)',
+        'yoga (2)',
+        'Other',
+      ])
+    })
+
+    it.each([
+      ['a twin', { id: YOGA_TWO, title: ' yoga' }, 'yoga (2)'],
+      ['a series titled Other', { id: RUN_ID, title: 'Other' }, 'Other (2)'],
+      ['no series', null, 'Other'],
+      [
+        'a series titled Other this view does not show',
+        { id: SAVED_ID, title: 'other' },
+        'other (3)',
+      ],
+    ])(
+      "names the section as shown when the action's duplicate refusal points at %s",
+      async (_label, series, shown) => {
+        const user = userEvent.setup()
+        addGear.mockResolvedValueOnce({ error: 'Already in your gear', code: 'duplicate', series })
+        render(<MyGear gear={twins} />)
+        await typeAndAdd(user, 'Yoga', 'Strap')
+        expect(await within(part('Yoga')).findByRole('alert')).toHaveTextContent(
+          new RegExp(`^Already in your gear, under ${shown.replace(/[()]/g, '\\$&')}$`),
+        )
+      },
+    )
 
     it('announces an add by the numbered name', async () => {
       const user = userEvent.setup()
