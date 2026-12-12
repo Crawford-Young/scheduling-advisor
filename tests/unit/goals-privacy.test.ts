@@ -483,9 +483,68 @@ function schemaNamespaceEscapes(source: string, file: string): number[] {
   return lines
 }
 
+/** The two goal tables whose SQL names are plain words, so prose can hold them. */
+const WORD_GOAL_TABLES: readonly string[] = ['goals', 'measures']
+
+/** The innermost call of a column builder chain (`text('title').notNull()` → `text('title')`). */
+function builderCall(expression: ts.Expression): ts.CallExpression | undefined {
+  let call = expression
+  while (
+    ts.isCallExpression(call) &&
+    ts.isPropertyAccessExpression(call.expression) &&
+    ts.isCallExpression(call.expression.expression)
+  )
+    call = call.expression.expression
+  return ts.isCallExpression(call) ? call : undefined
+}
+
+/**
+ * The SQL column names of `goals` and `measures`, read from the schema's `pgTable(name, { … })`
+ * calls: each column builder's string argument (`title: text('title')` → `title`).
+ */
+function wordTableColumns(): ReadonlyMap<string, readonly string[]> {
+  const file = `${SCHEMA_PATH}.ts`
+  const tree = ts.createSourceFile(
+    file,
+    readFileSync(path.join(ROOT, file), 'utf8'),
+    ts.ScriptTarget.Latest,
+  )
+  const columns = new Map<string, string[]>()
+  const visit = (node: ts.Node): void => {
+    const [table, shape] = ts.isCallExpression(node) ? node.arguments : []
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'pgTable' &&
+      table !== undefined &&
+      ts.isStringLiteral(table) &&
+      WORD_GOAL_TABLES.includes(table.text) &&
+      shape !== undefined &&
+      ts.isObjectLiteralExpression(shape)
+    )
+      columns.set(
+        table.text,
+        shape.properties.flatMap((property) => {
+          const call = ts.isPropertyAssignment(property)
+            ? builderCall(property.initializer)
+            : undefined
+          const [name] = call?.arguments ?? []
+          return name !== undefined && ts.isStringLiteral(name) ? [name.text] : []
+        }),
+      )
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return columns
+}
+
+const WORD_TABLE_COLUMNS = wordTableColumns()
+
 /**
  * Goal table names in SQL text: the three snake_case names anywhere, and `goals` or `measures`
- * after a FROM-like keyword or before a snake_case column. Prose ("your goals") passes.
+ * after a FROM-like keyword, before a snake_case column, or qualifying one of its own columns or
+ * `*` with no space around the dot (`goals.title`, `"measures"."name"`, `goals.*`). Prose ("your
+ * goals", "goals. Title them", `goals.md`) passes.
  */
 const RAW_GOAL_TABLE_SQL: readonly RegExp[] = [
   /\b(measure_entries|goal_targets|goal_series_links)\b/i,
@@ -493,6 +552,11 @@ const RAW_GOAL_TABLE_SQL: readonly RegExp[] = [
   /\b(goals|measures)"?\s*\.\s*"?[a-z]+_[a-z_]+/i,
   // A comma-list FROM (`from events e, goals`), each earlier item a name with an optional alias.
   /\bfrom\s+(?:[^\s,;()]+(?:\s+(?:as\s+)?[a-z_]\w*)?\s*,\s*)+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(goals|measures)\b/i,
+  // A goals or measures column qualified by its table, with the columns read from the schema.
+  ...[...WORD_TABLE_COLUMNS].map(
+    ([table, columns]) =>
+      new RegExp(`\\b(${table})"?\\."?(?:\\*|${columns.join('|')})(?![\\w$])`, 'i'),
+  ),
 ]
 /** A whole string that is a goal table's name, optionally quoted and `public.`-qualified. */
 const WHOLE_GOAL_TABLE = /^\s*(?:"?public"?\s*\.\s*)?"?(goals|measures)"?\s*$/
@@ -512,6 +576,60 @@ const TABLE_NAMING_CALLS: ReadonlySet<string> = new Set([
 ])
 /** Those whose text is raw SQL, which Postgres folds to lower case, and a `sql` template's own text. */
 const RAW_TEXT_CALLS: ReadonlySet<string> = new Set(['raw', 'StringChunk', 'sql'])
+
+/** A goal word written as a heading ("Goals"): UI text, never read as a bare table name. */
+const HEADING_WORD = /^\s*(?:Goals|Measures)\s*$/
+
+/** Operators whose result can be either operand: `t ?? 'goals'`. */
+const LOGICAL_OPERATORS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.AmpersandAmpersandToken,
+])
+
+/** Operators that store their right operand: `t = 'goals'`, `t ??= 'goals'`. */
+const ASSIGNMENT_OPERATORS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.EqualsToken,
+  ts.SyntaxKind.QuestionQuestionEqualsToken,
+  ts.SyntaxKind.BarBarEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+])
+
+/**
+ * Whether a string flows on as a value a later `sql.raw(t)` or wrapper could turn into a table:
+ * past casts, `?:` branches and `??`/`||`/`&&`, it is a call or `new` argument, a variable,
+ * parameter, binding or class field initializer, an assignment's right side, a return, an arrow
+ * body or a default export. Array elements, object values, JSX, comparisons, case labels, element
+ * keys and types are not flows, so UI words such as `keywords: ['measures']` pass.
+ */
+function isBareFlow(literal: ts.Node): boolean {
+  let node = literal
+  let parent = node.parent
+  while (
+    isCastWrapper(parent) ||
+    (ts.isConditionalExpression(parent) && parent.condition !== node) ||
+    (ts.isBinaryExpression(parent) && LOGICAL_OPERATORS.has(parent.operatorToken.kind))
+  ) {
+    node = parent
+    parent = node.parent
+  }
+  return (
+    (ts.isBinaryExpression(parent) &&
+      parent.right === node &&
+      ASSIGNMENT_OPERATORS.has(parent.operatorToken.kind)) ||
+    ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
+      parent.arguments?.some((each) => each === node) === true) ||
+    ((ts.isVariableDeclaration(parent) ||
+      ts.isParameter(parent) ||
+      ts.isBindingElement(parent) ||
+      ts.isPropertyDeclaration(parent)) &&
+      parent.initializer === node) ||
+    (ts.isShorthandPropertyAssignment(parent) && parent.objectAssignmentInitializer === node) ||
+    ts.isReturnStatement(parent) ||
+    (ts.isArrowFunction(parent) && parent.body === node) ||
+    ts.isExportAssignment(parent)
+  )
+}
 
 /** Whether a template piece is a whole text of a `sql`-tagged template (`sql`goals``, `${a}goals${b}`). */
 function isSqlTemplatePiece(piece: ts.Node): boolean {
@@ -547,18 +665,26 @@ function isSchemaFile(file: string): boolean {
   return file.replace(/\.(?:[cm]?[jt]sx?)$/, '').replace(/\/index$/, '') === SCHEMA_PATH
 }
 
-const RAW_TABLE_CACHE: SourceCache<readonly string[]> = new Map()
+/** A source's goal table names in text: in SQL or a table-naming call, and as bare strings. */
+interface RawGoalTableNames {
+  readonly named: readonly string[]
+  /** Reported after the table constructor and dialect rules, whose arguments are bare names too. */
+  readonly bare: readonly string[]
+}
+
+const RAW_TABLE_CACHE: SourceCache<RawGoalTableNames> = new Map()
 /**
  * The goal tables a source names in raw SQL, each with its line: every string and template text
  * (module specifiers and comments aside) is read against `RAW_GOAL_TABLE_SQL`.
  */
-function rawGoalTableNames(source: string, file: string): readonly string[] {
+function rawGoalTableNames(source: string, file: string): RawGoalTableNames {
   return cachedFor(RAW_TABLE_CACHE, file, source, () => scanRawGoalTableNames(source, file))
 }
 /** `rawGoalTableNames`, uncached. */
-function scanRawGoalTableNames(source: string, file: string): string[] {
+function scanRawGoalTableNames(source: string, file: string): RawGoalTableNames {
   const tree = parsed(source, file)
   const found: string[] = []
+  const bareFound: string[] = []
   const isSpecifier = (node: ts.Node): boolean =>
     ts.isImportDeclaration(node.parent) ||
     ts.isExportDeclaration(node.parent) ||
@@ -603,15 +729,25 @@ function scanRawGoalTableNames(source: string, file: string): string[] {
           : (RAW_TEXT_CALLS.has(namer) ? WHOLE_GOAL_TABLE_ANY_CASE : WHOLE_GOAL_TABLE).exec(
               text,
             )?.[1]
+      // Any other whole goal table name that flows on as a value (`const t = 'goals'`, later
+      // `sql.raw(t)`), in any case but the heading word ("Goals").
+      const bare =
+        (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+        !HEADING_WORD.test(text) &&
+        isBareFlow(node)
+          ? WHOLE_GOAL_TABLE_ANY_CASE.exec(text)?.[1]
+          : undefined
       if (table !== undefined)
         found.push(`names ${table.toLowerCase()} in SQL at line ${lineOf(tree, node)}`)
       else if (whole !== undefined)
         found.push(`names ${whole.toLowerCase()} as a table name at line ${lineOf(tree, node)}`)
+      else if (bare !== undefined)
+        bareFound.push(`names ${bare.toLowerCase()} as a bare string at line ${lineOf(tree, node)}`)
     }
     ts.forEachChild(node, visit)
   }
   visit(tree)
-  return found
+  return { named: found, bare: bareFound }
 }
 
 /** Parsed results by source text: the chains share most of their modules. */
@@ -1907,7 +2043,8 @@ function transitiveGoalReach(
       return `${chain.join(' -> ')} (cannot follow ${unfollowable[0] as string})`
     const [relational] = relationalGoalReads(source, file)
     if (relational !== undefined) return `${chain.join(' -> ')} (${relational})`
-    const [raw] = isSchemaFile(file) ? [] : rawGoalTableNames(source, file)
+    const rawNames = isSchemaFile(file) ? undefined : rawGoalTableNames(source, file)
+    const [raw] = rawNames?.named ?? []
     if (raw !== undefined) return `${chain.join(' -> ')} (${raw})`
     const dialect = isSchemaFile(file) ? undefined : foreignDialectLoad(source, file)
     if (dialect !== undefined)
@@ -1919,6 +2056,8 @@ function transitiveGoalReach(
       file === SCHEMA_NAMESPACE_FILE ? schemaNamespaceEscapes(source, file) : []
     if (namespaceLine !== undefined)
       return `${chain.join(' -> ')} (the schema namespace is referenced outside drizzle() at line ${namespaceLine})`
+    const [bare] = rawNames?.bare ?? []
+    if (bare !== undefined) return `${chain.join(' -> ')} (${bare})`
     for (const [table, allowance] of allowedTables.get(file) ?? []) {
       const { guard, caller, entries } = allowance
       const [line] = escapingReferences(source, file, table, guard)
@@ -2815,6 +2954,24 @@ describe('goals privacy', () => {
           'goals',
           1,
         ],
+        [
+          'a single-word goals column, its table set elsewhere',
+          'export const q = (t: SQL) => sql`select goals.title from ${t}`',
+          'goals',
+          1,
+        ],
+        ['a goals star', 'export const q = (t: SQL) => sql`select goals.* from ${t}`', 'goals', 1],
+        ['goals.kind in a string', "\nexport const q = 'where goals.kind = $1'", 'goals', 2],
+        ['goals.id in capitals', "export const q = 'GOALS.ID = $1'", 'goals', 1],
+        [
+          'a quoted measures column',
+          'export const q = \'select "measures"."name"\'',
+          'measures',
+          1,
+        ],
+        ['measures.key', "export const q = 'order by measures.key'", 'measures', 1],
+        ['measures.dimension', "export const q = 'measures.dimension'", 'measures', 1],
+        ['measures.id', "export const q = 'measures.id = $1'", 'measures', 1],
       ])('catches %s', (_name, body, table, line) => {
         expect(run(viaView(body, {}))).toBe(
           `${consumer} -> ${VIEW} (names ${table} in SQL at line ${line})`,
@@ -2932,9 +3089,82 @@ describe('goals privacy', () => {
         'export const t = sql`your goals`',
         'export const t = html`goals`',
         "export const t = new Set(['goals'])",
+        "export const doc = 'See goals.md and measures.ts'",
+        "export const tip = 'Set your goals. Title them, then add measures. Name each one.'",
+        "export const t = 'goals.titles, measures.names'",
+        "export const nav = [{ href: '/goals', label: 'Goals', keywords: ['targets', 'measures'] }]",
+        "export const s = z.object({}).refine(ok, { message: 'Add one', path: ['measures'] })",
+        "export const item = { id: 'goals', label: 'Goals' }",
+        "export const isGoals = (s: string) => s === 'goals' || 'measures' !== s",
+        "export const n = (s: string) => {\n  switch (s) {\n    case 'goals':\n      return 1\n  }\n}",
+        "export const v = labels['goals']",
+        "export const has = 'measures' in labels",
+        "export const label = (): string => 'Goals'",
+        "export const h = cn('Measures')",
       ])('passes %s', (body) => {
         expect(
           run(viaView(body, { 'src/server/queries/goals-label.ts': 'export const x = 1' })),
+        ).toBeNull()
+      })
+
+      it.each([
+        [
+          'a variable later handed to sql.raw',
+          "const t = 'goals'\nexport const q = sql`select title from ${sql.raw(t)}`",
+          'goals',
+          1,
+        ],
+        [
+          'an argument of a local wrapper',
+          "export const q = sql`select name from ${table('measures')}`",
+          'measures',
+          1,
+        ],
+        ['a new argument', "export const t = new Wrapped('goals')", 'goals', 1],
+        ['a parameter default', "export const f = (t = 'goals') => sql.raw(t)", 'goals', 1],
+        [
+          'a destructured default',
+          "\nexport const f = ({ t = 'measures' }: O) => sql.raw(t)",
+          'measures',
+          2,
+        ],
+        ['an assignment', "let t = ''\nt = 'goals'\nexport const q = sql.raw(t)", 'goals', 2],
+        ['a logical assignment', "export const f = (t?: string) => (t ??= 'goals')", 'goals', 1],
+        [
+          'a default in a destructuring assignment',
+          "let t\n;({ t = 'measures' } = o)\nexport const q = sql.raw(t)",
+          'measures',
+          2,
+        ],
+        ['a return', "export function n() {\n  return 'goals'\n}", 'goals', 2],
+        ['an arrow body', "export const n = () => 'measures'", 'measures', 1],
+        [
+          'a cast ternary branch',
+          "export const n = (f: boolean) => (f ? 'goals' : 'events') as string",
+          'goals',
+          1,
+        ],
+        ['a ?? fallback', "export const n = (t?: string) => t ?? 'measures'", 'measures', 1],
+        ['a || fallback', "export const n = (t?: string) => t || ('goals' as const)", 'goals', 1],
+        ['a quoted, qualified name', 'export const t = \'"public"."goals"\'', 'goals', 1],
+        ['a name in capitals', "export const t = 'GOALS'", 'goals', 1],
+        ['a class field', "export class T {\n  name = 'goals'\n}", 'goals', 2],
+        ['a default export', "export default 'measures'", 'measures', 1],
+        ['an untagged template', 'export const t = `goals`', 'goals', 1],
+      ])('catches the bare goal table name in %s', (_name, body, table, line) => {
+        expect(run(viaView(body, {}))).toBe(
+          `${consumer} -> ${VIEW} (names ${table} as a bare string at line ${line})`,
+        )
+      })
+
+      it('passes a goal word in JSX text and attributes', () => {
+        const component = 'src/components/goals-tab.tsx'
+        expect(
+          run({
+            [consumer]: "import { Tab } from '@/components/goals-tab'",
+            [component]:
+              "export const Tab = () => (\n  <Tabs value=\"goals\" items={['goals', 'measures']}>\n    goals\n    <Item id={'measures'} />\n  </Tabs>\n)",
+          }),
         ).toBeNull()
       })
 
@@ -4167,6 +4397,15 @@ describe('goals privacy', () => {
     ["import { x } from '../lib/goals/status'", 'src/server/x.ts'],
   ])('the scan ignores the relative import %s in %s', (source, file) => {
     expect(goalReach(source, file)).toBeNull()
+  })
+
+  it('reads the goals and measures columns, single-word ones too, from the schema', () => {
+    expect(WORD_TABLE_COLUMNS.get('goals')).toEqual(
+      expect.arrayContaining(['id', 'title', 'kind', 'user_id', 'done_event_id']),
+    )
+    expect(WORD_TABLE_COLUMNS.get('measures')).toEqual(
+      expect.arrayContaining(['id', 'key', 'name', 'dimension', 'free_unit']),
+    )
   })
 
   it('the scan covers src, evals and scripts', () => {
