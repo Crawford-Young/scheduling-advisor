@@ -126,6 +126,11 @@ async function linkOf(googleEventId: string, calendarId = CAL) {
   return row
 }
 
+/** The iCalUIDs the run looked up for adoption (#377), in order. */
+function lookedUp(): unknown[] {
+  return read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)
+}
+
 async function eventsOf() {
   return db.select().from(events).where(eq(events.userId, OWNER))
 }
@@ -1794,7 +1799,7 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
         read.listGoogleEvents.mockReset()
       })
 
-      it('caps the lookups per run; the rest wait for the next run', async () => {
+      it('caps the lookups per run, releases tied at one instant; the rest wait for the next run', async () => {
         await addCalendar(OTHER_CAL)
         read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
         await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
@@ -1802,7 +1807,7 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
           { length: MAX_ADOPTIONS_PER_RUN + 1 },
           (_, i) => `released-${String(i).padStart(2, '0')}@example.test`,
         )
-        const releasedAt = (i: number) => new Date(LATER.getTime() + i)
+        // One run stamps every release it makes with its own `now`.
         await db.insert(googleEventLinks).values(
           uids.map((icalUid, i) => ({
             userId: OWNER,
@@ -1812,27 +1817,132 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
             state: 'suppressed' as const,
             etag: '"gone"',
             icalUid,
-            releasedAt: releasedAt(i),
+            releasedAt: LATER,
           })),
         )
 
         read.listGoogleEvents.mockResolvedValue(listed([], 'token-3'))
         await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)
-        expect(read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)).toEqual(
-          uids.slice(0, MAX_ADOPTIONS_PER_RUN),
-        )
-        // Its token advances; its stored last run is the first release it left out.
-        expect(await calendarState(OTHER_CAL)).toMatchObject({
+        const first = lookedUp()
+        expect(first).toHaveLength(MAX_ADOPTIONS_PER_RUN)
+        // Its token advances and "Synced" is the run's own; the cursor stops inside
+        // the tie, at the last link it took.
+        const state = await calendarState(OTHER_CAL)
+        expect(state).toMatchObject({
           syncToken: 'token-3',
-          lastSyncedAt: releasedAt(MAX_ADOPTIONS_PER_RUN),
+          lastSyncedAt: LATEST,
+          adoptCursorReleasedAt: LATER,
         })
+        const [last] = await db
+          .select({ icalUid: googleEventLinks.icalUid })
+          .from(googleEventLinks)
+          .where(eq(googleEventLinks.id, state.adoptCursorLinkId!))
+        expect(last!.icalUid).toBe(first.at(-1))
 
         read.listGoogleEventsByUid.mockClear()
         await syncGoogleCalendar(OWNER, OTHER_CAL, new Date(LATEST.getTime() + HOUR_MS))
-        expect(read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)).toEqual([
-          uids[MAX_ADOPTIONS_PER_RUN],
-        ])
+        const second = lookedUp()
+        expect([...first, ...second].sort()).toEqual(uids)
         read.listGoogleEvents.mockReset()
+      })
+
+      it('one run releasing more than the cap at one instant: every meeting is looked up once, and a later move comes in (review 7 Critical)', async () => {
+        await addCalendar(OTHER_CAL)
+        const count = MAX_ADOPTIONS_PER_RUN + 3
+        const day = (i: number) => String((i % 27) + 1).padStart(2, '0')
+        const meeting = (i: number, id = `m${i}`): GoogleEvent =>
+          ({
+            id,
+            etag: `"e${i}"`,
+            status: 'confirmed',
+            summary: `Meeting ${i}`,
+            iCalUID: `uid-${String(i).padStart(2, '0')}@example.test`,
+            start: { dateTime: `2027-02-${day(i)}T15:00:00Z` },
+            end: { dateTime: `2027-02-${day(i)}T16:00:00Z` },
+          }) as GoogleEvent
+        const at = (hours: number) => new Date(NOW.getTime() + hours * HOUR_MS)
+        const all = Array.from({ length: count }, (_, i) => meeting(i))
+        const moved = meeting(99)
+        const copy = { ...moved, id: 'b99' }
+        read.listGoogleEvents.mockResolvedValueOnce(listed([...all, moved], TOKEN_1))
+        await syncGoogleCalendar(OWNER, CAL, at(0))
+        // The second calendar holds only its copy of the moved meeting, and skips it.
+        read.listGoogleEvents.mockResolvedValueOnce(listed([copy], TOKEN_1))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, at(0.5))
+        expect(await linkOf('b99', OTHER_CAL)).toBeUndefined()
+
+        // Google deletes them all from the first calendar in one run: one `now`.
+        const gone = (item: GoogleEvent) =>
+          ({ id: item.id, etag: '"gone"', status: 'cancelled' }) as GoogleEvent
+        read.listGoogleEvents.mockResolvedValueOnce(listed(all.map(gone), TOKEN_2))
+        await syncGoogleCalendar(OWNER, CAL, at(1))
+        read.listGoogleEvents.mockResolvedValueOnce(listed([gone(moved)], 'token-3'))
+        await syncGoogleCalendar(OWNER, CAL, at(1.5))
+
+        read.listGoogleEventsByUid.mockImplementation(
+          async (_userId: string, args: { iCalUID: string }) =>
+            args.iCalUID === moved.iCalUID ? [copy] : [],
+        )
+        const perRun: number[] = []
+        const seen: unknown[] = []
+        for (let hours = 2; hours <= 4; hours++) {
+          read.listGoogleEventsByUid.mockClear()
+          read.listGoogleEvents.mockResolvedValueOnce(listed([], `b${hours}`))
+          expect(await syncGoogleCalendar(OWNER, OTHER_CAL, at(hours))).toMatchObject({
+            kind: 'synced',
+          })
+          perRun.push(read.listGoogleEventsByUid.mock.calls.length)
+          seen.push(...lookedUp())
+        }
+        expect(perRun).toEqual([MAX_ADOPTIONS_PER_RUN, count + 1 - MAX_ADOPTIONS_PER_RUN, 0])
+        expect([...seen].sort()).toEqual([...all, moved].map((item) => item.iCalUID))
+        expect(await linkOf('b99', OTHER_CAL)).toMatchObject({ state: 'active' })
+        expect(await calendarState(OTHER_CAL)).toMatchObject({ lastSyncedAt: at(4) })
+        read.listGoogleEventsByUid.mockReset()
+        read.listGoogleEventsByUid.mockResolvedValue([])
+      })
+
+      it('adopts a release stamped before its run but committed after its read, on its next run (overlapping rounds)', async () => {
+        await addCalendar(OTHER_CAL)
+        read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST], TOKEN_1))
+        await syncGoogleCalendar(OWNER, CAL, NOW)
+        read.listGoogleEvents.mockResolvedValueOnce(listed([shared(DENTIST, 'dentist-b')], TOKEN_1))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+        // An earlier, settled release the second calendar's next run passes.
+        const early = new Date(NOW.getTime() + 10 * 60_000)
+        await db.insert(googleEventLinks).values({
+          userId: OWNER,
+          calendarId: CAL,
+          googleEventId: 'early',
+          kind: 'event',
+          state: 'suppressed',
+          etag: '"gone"',
+          icalUid: 'early@example.test',
+          releasedAt: early,
+        })
+        read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_2))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, LATER)
+        expect(lookedUp()).toEqual(['early@example.test'])
+        expect(await calendarState(OTHER_CAL)).toMatchObject({
+          lastSyncedAt: LATER,
+          adoptCursorReleasedAt: early,
+        })
+
+        // The first calendar's round began a minute before that run, so its release
+        // carries the earlier stamp, but its batch lands only after that run's read.
+        const gone = { id: 'dentist0001', etag: '"gone"', status: 'cancelled' } as GoogleEvent
+        const stamped = new Date(LATER.getTime() - 60_000)
+        read.listGoogleEvents.mockResolvedValueOnce(listed([gone], TOKEN_2))
+        await syncGoogleCalendar(OWNER, CAL, stamped)
+        expect(await linkOf('dentist0001')).toMatchObject({ releasedAt: stamped })
+
+        read.listGoogleEventsByUid.mockClear()
+        read.listGoogleEventsByUid.mockResolvedValueOnce([shared(DENTIST, 'dentist-b')])
+        read.listGoogleEvents.mockResolvedValueOnce(listed([], 'token-3'))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)
+        expect(lookedUp()).toEqual([DENTIST.iCalUID])
+        expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({ state: 'active' })
+        expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(1)
       })
 
       it("never reads another person's released links", async () => {

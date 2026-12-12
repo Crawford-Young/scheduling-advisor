@@ -80,6 +80,24 @@ const INSERT_CHUNK = 500
  */
 export const MAX_ADOPTIONS_PER_RUN = 25
 /**
+ * The released links one adoption read takes, oldest first: room for meetings
+ * released in several calendars (one link each) beside the cap's distinct ones.
+ */
+export const ADOPT_ROWS_PER_READ = MAX_ADOPTIONS_PER_RUN * 4
+/**
+ * How old a release must be, by the run's `now`, before the adoption cursor may
+ * pass it (#377, overlapping rounds). A release is stamped with its run's `now`
+ * but lands only when that run's batch commits, and the batch's guard holds only
+ * while the run's lease is live (`sync_locked_until > now()`), at most
+ * `SYNC_LEASE_MS` after its claim, which follows its `now`. So a release stamped
+ * at or before `now - ADOPT_SETTLE_MS` committed before this run began, and the
+ * read sees it; a newer one may still be in flight. Twice the lease leaves a
+ * lease of slack for the clocks of the app and the database.
+ */
+export const ADOPT_SETTLE_MS = 2 * SYNC_LEASE_MS
+/** The lowest uuid: a cursor at (t, NIL_UUID) passes nothing released at `t`. */
+const NIL_UUID = '00000000-0000-0000-0000-000000000000'
+/**
  * The link states elsewhere that own a Google item (one import per item per
  * person), in every run, unless the link is released (#377). `active` and
  * `detached` hold their row; an unreleased `suppressed` link is a row the person
@@ -329,38 +347,67 @@ async function readUidOwners(
   return owned
 }
 
-/** The meetings a run adopts, and the release the next run reads from when some must wait. */
+/** A place in the released links, in `(released_at, id)` order (#377 adoption). */
+interface AdoptCursor {
+  readonly releasedAt: Date
+  readonly linkId: string
+}
+
+/** The meetings a run looks up, and where the next run reads from (null: where this one did). */
 interface Adoptable {
   readonly uids: readonly string[]
-  /** The first deferred meeting's release: null when none was deferred. */
-  readonly deferredFrom: Date | null
+  readonly cursor: AdoptCursor | null
 }
 
 /**
- * The meetings another of the person's calendars released (Google's delete
- * there, as in a move) at or after `since`, this calendar's last run (#377
- * adoption): one-offs and masters only, since an instance's meeting is its
- * master's, and only those no unreleased owning link of the person holds
- * anywhere, so a Cybond delete still sticks and a meeting another calendar
- * already took is never looked up. `>=`, not `>`: a release stamped at the
- * same instant as this calendar's last run may have landed after it, and one
- * more lookup is cheaper than a lost meeting. At most `MAX_ADOPTIONS_PER_RUN`,
- * oldest release first; past it, `deferredFrom` is the first one left out,
- * which the run stores as its last sync so the next run reads from there.
+ * Where a calendar's adoption read starts: its stored cursor or, before it has
+ * one, its first sync less `ADOPT_SETTLE_MS`. That first sync was a full list,
+ * which held every copy whose release had landed, and every release stamped
+ * before that start had landed by then (`ADOPT_SETTLE_MS` says why).
  */
-async function readAdoptable(userId: string, calendarId: string, since: Date): Promise<Adoptable> {
+function adoptStart(claimed: {
+  readonly firstSyncedAt: Date
+  readonly adoptCursorReleasedAt: Date | null
+  readonly adoptCursorLinkId: string | null
+}): AdoptCursor {
+  return claimed.adoptCursorReleasedAt === null
+    ? {
+        releasedAt: new Date(claimed.firstSyncedAt.getTime() - ADOPT_SETTLE_MS),
+        linkId: NIL_UUID,
+      }
+    : // The batch writes the two columns together.
+      { releasedAt: claimed.adoptCursorReleasedAt, linkId: claimed.adoptCursorLinkId! }
+}
+
+/**
+ * The links another of the person's calendars released (Google's delete there,
+ * as in a move) past `start` in `(released_at, id)` order (#377 adoption): one-offs
+ * and masters only, since an instance's meeting is its master's, and only those
+ * no unreleased owning link of the person holds anywhere, so a Cybond delete
+ * still sticks and a meeting another calendar already took is never looked up.
+ * The compound keyset pages through links released at one instant (one run
+ * releases many at its `now`) without skipping or repeating one. Rows are links,
+ * not meetings: `adoptionPage` dedupes the iCalUIDs and picks the next cursor.
+ */
+async function readAdoptable(
+  userId: string,
+  calendarId: string,
+  start: AdoptCursor,
+): Promise<{ readonly id: string; readonly icalUid: string; readonly releasedAt: Date }[]> {
   const owner = alias(googleEventLinks, 'owner')
-  const firstRelease = sql<Date>`min(${googleEventLinks.releasedAt})`.mapWith(
-    googleEventLinks.releasedAt,
-  )
   const rows = await db
-    .select({ icalUid: googleEventLinks.icalUid, releasedAt: firstRelease })
+    .select({
+      id: googleEventLinks.id,
+      icalUid: googleEventLinks.icalUid,
+      releasedAt: googleEventLinks.releasedAt,
+    })
     .from(googleEventLinks)
     .where(
       and(
         eq(googleEventLinks.userId, userId),
         ne(googleEventLinks.calendarId, calendarId),
-        gte(googleEventLinks.releasedAt, since),
+        // A null `released_at` compares as null, so only released links pass.
+        sql`(${googleEventLinks.releasedAt}, ${googleEventLinks.id}) > (${start.releasedAt.toISOString()}::timestamptz, ${start.linkId}::uuid)`,
         isNotNull(googleEventLinks.icalUid),
         isNull(googleEventLinks.recurringEventId),
         notExists(
@@ -379,14 +426,38 @@ async function readAdoptable(userId: string, calendarId: string, since: Date): P
         ),
       ),
     )
-    .groupBy(googleEventLinks.icalUid)
-    .orderBy(firstRelease, googleEventLinks.icalUid)
-    .limit(MAX_ADOPTIONS_PER_RUN + 1)
-  return {
-    // `ical_uid is not null` above.
-    uids: rows.slice(0, MAX_ADOPTIONS_PER_RUN).map((row) => row.icalUid!),
-    deferredFrom: rows[MAX_ADOPTIONS_PER_RUN]?.releasedAt ?? null,
+    .orderBy(googleEventLinks.releasedAt, googleEventLinks.id)
+    .limit(ADOPT_ROWS_PER_READ)
+  // The WHERE holds both non-null.
+  return rows.map((row) => ({ id: row.id, icalUid: row.icalUid!, releasedAt: row.releasedAt! }))
+}
+
+/**
+ * One run's share of the released links, in order: each new meeting until
+ * `MAX_ADOPTIONS_PER_RUN` distinct iCalUIDs (a later link of a meeting already
+ * taken is consumed with it). The cursor passes only the consumed links released
+ * at or before `settled` (`now - ADOPT_SETTLE_MS`): a newer one is looked up now
+ * but stays ahead of the cursor, so a release its run commits later, stamped
+ * earlier, still lands ahead of it and is read next time. A lookup that finds
+ * nothing is passed like any other, so an absent meeting is never read again
+ * once settled. Null: nothing settled was consumed, and the cursor stays.
+ */
+function adoptionPage(
+  rows: readonly { readonly id: string; readonly icalUid: string; readonly releasedAt: Date }[],
+  settled: number,
+): Adoptable {
+  const uids: string[] = []
+  const taken = new Set<string>()
+  let cursor: AdoptCursor | null = null
+  for (const row of rows) {
+    if (!taken.has(row.icalUid)) {
+      if (taken.size === MAX_ADOPTIONS_PER_RUN) break
+      taken.add(row.icalUid)
+      uids.push(row.icalUid)
+    }
+    if (row.releasedAt.getTime() <= settled) cursor = { releasedAt: row.releasedAt, linkId: row.id }
   }
+  return { uids, cursor }
 }
 
 /** The listed items, then each looked-up item whose Google id none before it has. */
@@ -616,8 +687,8 @@ function batchOf(
   nextSyncToken: string,
   plan: SyncPlan,
   backgroundColor: string | null,
-  /** The stored last sync: the run's `now`, or the first adoption it deferred. */
-  syncedAt: Date,
+  /** The adoption cursor this run moved to, or null to leave the stored one. */
+  adoptCursor: AdoptCursor | null,
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const own = ownCalendar(userId, calendarId)
   const guard = db.$with('guard').as(
@@ -626,7 +697,7 @@ function batchOf(
       .set({
         syncToken: nextSyncToken,
         firstSyncedAt: sql`coalesce(${googleImportCalendars.firstSyncedAt}, ${now})`,
-        lastSyncedAt: syncedAt,
+        lastSyncedAt: now,
         lastSummary: plan.summary,
         lastError: null,
         lastErrorAt: null,
@@ -637,14 +708,23 @@ function batchOf(
           : {
               backgroundColor: sql`coalesce(${googleImportCalendars.backgroundColor}, ${backgroundColor})`,
             }),
+        ...(adoptCursor === null
+          ? {}
+          : {
+              adoptCursorReleasedAt: adoptCursor.releasedAt,
+              adoptCursorLinkId: adoptCursor.linkId,
+            }),
         updatedAt: now,
       })
-      // Still this run's lease, and still selected: a deselect, a disconnect or a
-      // "remove" that lands mid-run rolls the whole batch back.
+      // Still this run's lease, still live, and still selected: a deselect, a
+      // disconnect or a "remove" that lands mid-run rolls the whole batch back,
+      // and so does a run that outlived its lease, which bounds how late a
+      // release it stamped can land (`ADOPT_SETTLE_MS`).
       .where(
         and(
           own,
           eq(googleImportCalendars.syncLockedUntil, lease),
+          gt(googleImportCalendars.syncLockedUntil, sql`now()`),
           eq(googleImportCalendars.selected, true),
         ),
       )
@@ -797,7 +877,8 @@ async function run(
     readonly firstSyncedAt: Date | null
     readonly timeZone: string | null
     readonly backgroundColor: string | null
-    readonly lastSyncedAt: Date | null
+    readonly adoptCursorReleasedAt: Date | null
+    readonly adoptCursorLinkId: string | null
   },
   readCalendarList: CalendarListReader,
 ): Promise<GoogleImportSummary> {
@@ -819,14 +900,19 @@ async function run(
   )
   const { nextSyncToken, fullList } = listedChanges
   // Adoption (#377): a copy this calendar skipped while another calendar owned
-  // its meeting is never in its delta again, so each meeting released since its
-  // last run is looked up here by iCalUID. A full list holds every copy already,
-  // and a calendar that never finished a run lists in full.
-  const since = fullList ? null : claimed.lastSyncedAt
-  const adoptable =
-    since === null
-      ? { uids: [], deferredFrom: null }
-      : await at('read', () => readAdoptable(userId, calendarId, since))
+  // its meeting is never in its delta again, so each meeting released past its
+  // cursor is looked up here by iCalUID. A full list holds every copy already
+  // and leaves the cursor, and a calendar that never finished a run lists in full.
+  const firstSyncedAt = claimed.firstSyncedAt
+  const adoptable: Adoptable =
+    fullList || firstSyncedAt === null
+      ? { uids: [], cursor: null }
+      : adoptionPage(
+          await at('read', () =>
+            readAdoptable(userId, calendarId, adoptStart({ ...claimed, firstSyncedAt })),
+          ),
+          now.getTime() - ADOPT_SETTLE_MS,
+        )
   const lookedUp = await at('list', async () => {
     const out: GoogleEvent[] = []
     for (const iCalUID of adoptable.uids) {
@@ -883,16 +969,7 @@ async function run(
   const keptToken = uidBackfill ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
     db.batch(
-      batchOf(
-        userId,
-        calendarId,
-        lease,
-        now,
-        keptToken,
-        plan,
-        backgroundColor,
-        adoptable.deferredFrom ?? now,
-      ),
+      batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor, adoptable.cursor),
     ),
   )
   logger.info(
@@ -952,7 +1029,8 @@ export async function syncGoogleCalendar(
       firstSyncedAt: googleImportCalendars.firstSyncedAt,
       timeZone: googleImportCalendars.timeZone,
       backgroundColor: googleImportCalendars.backgroundColor,
-      lastSyncedAt: googleImportCalendars.lastSyncedAt,
+      adoptCursorReleasedAt: googleImportCalendars.adoptCursorReleasedAt,
+      adoptCursorLinkId: googleImportCalendars.adoptCursorLinkId,
     })
   if (!claimed) {
     logger.info({ userId }, 'Google calendar sync skipped: not selected or leased')

@@ -60,6 +60,8 @@ import { logger } from '@/lib/logger'
 import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import { planSync, type SyncPlan } from '@/server/google-import/plan'
 import {
+  ADOPT_ROWS_PER_READ,
+  ADOPT_SETTLE_MS,
   MAX_ADOPTIONS_PER_RUN,
   SYNC_LEASE_MS,
   calendarListOnce,
@@ -126,8 +128,9 @@ interface Claimed {
   readonly timeZone: string | null
   /** The stored calendar colour (#674); null asks for the one-off calendarList backfill. */
   readonly backgroundColor: string | null
-  /** The last run's `now`: releases from it on are adopted (#377); null skips adoption. */
-  readonly lastSyncedAt: string | null
+  /** The stored adoption cursor (#377): the last release it passed, or null for none yet. */
+  readonly adoptCursorReleasedAt: string | null
+  readonly adoptCursorLinkId: string | null
 }
 
 /** A colour a refresh already stored: no run reads calendarList for it. */
@@ -137,14 +140,16 @@ const FIRST_RUN: Claimed = {
   firstSyncedAt: null,
   timeZone: 'America/New_York',
   backgroundColor: STORED_COLOR,
-  lastSyncedAt: null,
+  adoptCursorReleasedAt: null,
+  adoptCursorLinkId: null,
 }
 const LATER_RUN: Claimed = {
   syncToken: OLD_TOKEN,
   firstSyncedAt: STAMP,
   timeZone: 'America/New_York',
   backgroundColor: STORED_COLOR,
-  lastSyncedAt: STAMP,
+  adoptCursorReleasedAt: null,
+  adoptCursorLinkId: null,
 }
 
 /** One `event_series` row as the driver answers it: a value per column, in column order. */
@@ -182,7 +187,7 @@ interface Scenario {
   readonly copies?: unknown[][]
   /** iCalUIDs another of the person's calendars links: uid, master id, original start. */
   readonly owners?: unknown[][]
-  /** Released iCalUIDs in the person's other calendars (#377 adoption): uid, first release. */
+  /** Released links in the person's other calendars (#377 adoption): id, uid, release. */
   readonly adoptable?: unknown[][]
   /** Throws for the first statement that matches. */
   readonly fail?: { readonly on: RegExp; readonly error: Error }
@@ -200,7 +205,7 @@ const COPY_READ = /^select "google_event_id" from "google_event_links" where /
 const UID_READ =
   /^select "ical_uid", "recurring_event_id", "original_start_at" from "google_event_links" where /
 const UID_FILL = /^update "google_event_links" set "ical_uid" = case /
-const ADOPT_READ = /^select "ical_uid", min\("released_at"\) from "google_event_links" /
+const ADOPT_READ = /^select "id", "ical_uid", "released_at" from "google_event_links" /
 const GUARD = /^with "guard" as \(update "google_import_calendars" /
 
 function play(scenario: Scenario): void {
@@ -217,7 +222,8 @@ function play(scenario: Scenario): void {
               claimed.firstSyncedAt,
               claimed.timeZone,
               claimed.backgroundColor,
-              claimed.lastSyncedAt,
+              claimed.adoptCursorReleasedAt,
+              claimed.adoptCursorLinkId,
             ],
           ]
         : []
@@ -313,7 +319,7 @@ describe('the lease', () => {
         ' and ("google_import_calendars"."sync_locked_until" is null' +
         ' or "google_import_calendars"."sync_locked_until" < now()))' +
         ' returning "sync_locked_until", "sync_token", "first_synced_at", "time_zone",' +
-        ' "background_color", "last_synced_at"',
+        ' "background_color", "adopt_cursor_released_at", "adopt_cursor_link_id"',
     ])
     expect(proxy.calls[0]!.params).toEqual([USER, CAL, true])
     expect(read.listGoogleEvents).not.toHaveBeenCalled()
@@ -376,6 +382,8 @@ describe('the lease', () => {
           '^with "guard" as \\(update "google_import_calendars" set .* where ',
           '\\(\\("google_import_calendars"\\."user_id" = \\? and "google_import_calendars"\\."calendar_id" = \\?\\)',
           ' and "google_import_calendars"\\."sync_locked_until" = \\?',
+          // A run that outlived its lease commits nothing (the adoption margin relies on it).
+          ' and "google_import_calendars"\\."sync_locked_until" > now\\(\\)',
           // A deselect or disconnect mid-run rolls the batch back too (review M2).
           ' and "google_import_calendars"\\."selected" = \\?\\) returning "user_id"\\)',
           ' select 1 / count\\(\\*\\) from "guard"$',
@@ -1495,23 +1503,31 @@ describe('fallback masters and generation', () => {
 describe('#377 adoption: a meeting another calendar released is looked up here', () => {
   const UID = 'dentist@example.test'
   const RELEASED = '2026-01-03 00:00:00+00'
-  const COPY: GoogleEvent = { ...DENTIST, id: 'dentist-b', iCalUID: UID }
-  /** `n` released iCalUIDs, oldest release first, as the read answers them. */
-  const released = (n: number): unknown[][] =>
-    Array.from({ length: n }, (_, i) => [
-      `uid-${i}@example.test`,
-      new Date(Date.parse('2026-01-02T00:00:00Z') + i * 60_000).toISOString(),
-    ])
-  /** The `last_synced_at` the run's guard stores. */
-  const storedLastSync = (): unknown => {
-    const guard = callsMatching(GUARD)[0]!
-    const placeholder = /"last_synced_at" = \$(\d+)/.exec(guard.sql)
-    expect(placeholder).not.toBeNull()
-    return guard.params[Number(placeholder![1]) - 1]
+  const LINK = '44444444-4444-4444-8444-dddddddddddd'
+  const CURSOR_AT = '2026-01-02 00:00:00+00'
+  const CURSOR_ID = '55555555-5555-4555-8555-eeeeeeeeeeee'
+  const WITH_CURSOR: Claimed = {
+    ...LATER_RUN,
+    adoptCursorReleasedAt: CURSOR_AT,
+    adoptCursorLinkId: CURSOR_ID,
   }
+  const COPY: GoogleEvent = { ...DENTIST, id: 'dentist-b', iCalUID: UID }
+  /** A link id that sorts by `i`, as Postgres orders uuids. */
+  const linkId = (i: number): string => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+  /** `n` released links, one meeting each, all released at ONE instant (one run's `now`). */
+  const tied = (n: number): unknown[][] =>
+    Array.from({ length: n }, (_, i) => [linkId(i), `uid-${i}@example.test`, RELEASED])
+  /** The value the run's guard stores in `column`, or undefined when it leaves it alone. */
+  const stored = (column: string): unknown => {
+    const guard = callsMatching(GUARD)[0]!
+    const placeholder = new RegExp(`"${column}" = \\$(\\d+)`).exec(guard.sql)
+    return placeholder === null ? undefined : guard.params[Number(placeholder[1]) - 1]
+  }
+  const lookedUp = (): unknown[] =>
+    read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)
 
-  it('reads released iCalUIDs since its last sync, owner-scoped, and imports the copy a lookup finds', async () => {
-    play({ adoptable: [[UID, RELEASED]] })
+  it('reads released links past its cursor, owner-scoped, and imports the copy a lookup finds', async () => {
+    play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
     read.listGoogleEventsByUid.mockResolvedValueOnce([COPY])
 
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
@@ -1522,7 +1538,8 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     for (const part of [
       '"google_event_links"."user_id" = ?',
       '"google_event_links"."calendar_id" <> ?',
-      '"google_event_links"."released_at" >= ?',
+      // The compound keyset: a page never skips or repeats a release that ties another.
+      '("google_event_links"."released_at", "google_event_links"."id") > (?::timestamptz, ?::uuid)',
       '"google_event_links"."ical_uid" is not null',
       '"google_event_links"."recurring_event_id" is null',
       // No unreleased owning link of the same person (any calendar) holds the meeting.
@@ -1530,19 +1547,19 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
         ' "google_event_links"."user_id" and "owner"."ical_uid" = "google_event_links"."ical_uid"' +
         ' and "owner"."recurring_event_id" is null and "owner"."state" in (?, ?, ?)' +
         ' and "owner"."released_at" is null))',
-      'group by "google_event_links"."ical_uid"',
-      'order by min("google_event_links"."released_at"), "google_event_links"."ical_uid" limit ?',
+      'order by "google_event_links"."released_at", "google_event_links"."id" limit ?',
     ]) {
       expect(sqlText).toContain(part)
     }
     expect(adoptRead!.params).toEqual([
       USER,
       CAL,
-      new Date(STAMP).toISOString(),
+      new Date(CURSOR_AT).toISOString(),
+      CURSOR_ID,
       'active',
       'detached',
       'suppressed',
-      MAX_ADOPTIONS_PER_RUN + 1,
+      ADOPT_ROWS_PER_READ,
     ])
     expect(read.listGoogleEventsByUid).toHaveBeenCalledExactlyOnceWith(USER, {
       calendarId: CAL,
@@ -1552,13 +1569,37 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual([
       'dentist-b',
     ])
-    // Its own token advances as normal, and its last sync is this run's.
-    expect(callsMatching(GUARD)[0]!.params).toContain(NEW_TOKEN)
-    expect(storedLastSync()).toBe(NOW.toISOString())
+    // Its own token advances as normal, its last sync is this run's `now`, and
+    // the cursor moves past the settled release, in the same lease-guarded UPDATE.
+    expect(stored('sync_token')).toBe(NEW_TOKEN)
+    expect(stored('last_synced_at')).toBe(NOW.toISOString())
+    expect(stored('adopt_cursor_released_at')).toBe(new Date(RELEASED).toISOString())
+    expect(stored('adopt_cursor_link_id')).toBe(LINK)
+  })
+
+  it('with no stored cursor, starts the margin before its first sync, at the lowest link id', async () => {
+    play({ adoptable: [[LINK, UID, RELEASED]] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(ADOPT_READ)[0]!.params.slice(2, 4)).toEqual([
+      new Date(Date.parse(STAMP) - ADOPT_SETTLE_MS).toISOString(),
+      '00000000-0000-0000-0000-000000000000',
+    ])
+    expect(lookedUp()).toEqual([UID])
+  })
+
+  it('a lookup that finds nothing still moves the cursor past its row', async () => {
+    play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(lookedUp()).toEqual([UID])
+    expect(stored('adopt_cursor_link_id')).toBe(LINK)
   })
 
   it('dedupes by Google id: an item the delta lists too is planned once, as the delta has it', async () => {
-    play({ adoptable: [[UID, RELEASED]] })
+    play({ adoptable: [[LINK, UID, RELEASED]] })
     const delta = { ...COPY, etag: '"delta"' }
     read.listGoogleEvents.mockResolvedValueOnce(listed([delta, DAILY_MASTER]))
     read.listGoogleEventsByUid.mockResolvedValueOnce([{ ...COPY, etag: '"lookup"' }, COPY])
@@ -1570,18 +1611,20 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
 
   it.each<[string, Claimed]>([
     ['a first sync', FIRST_RUN],
-    ['a calendar that never finished a run', { ...LATER_RUN, lastSyncedAt: null }],
-  ])('reads and looks up nothing on %s', async (_, claimed) => {
-    play({ claimed, adoptable: [[UID, RELEASED]] })
+    ['a calendar that never finished a run', { ...WITH_CURSOR, firstSyncedAt: null }],
+  ])('reads and looks up nothing on %s, and leaves the cursor', async (_, claimed) => {
+    play({ claimed, adoptable: [[LINK, UID, RELEASED]] })
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(callsMatching(ADOPT_READ)).toEqual([])
     expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+    expect(stored('adopt_cursor_released_at')).toBeUndefined()
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
   })
 
-  it('looks up nothing on a 410 resync: a full list holds every copy already', async () => {
-    play({ adoptable: [[UID, RELEASED]] })
+  it('looks up nothing on a 410 resync, and leaves the cursor: a full list holds every copy already', async () => {
+    play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
     read.listGoogleEvents
       .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
       .mockResolvedValueOnce(listed([DENTIST]))
@@ -1590,24 +1633,65 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
 
     expect(callsMatching(ADOPT_READ)).toEqual([])
     expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
+    expect(stored('last_synced_at')).toBe(NOW.toISOString())
   })
 
-  it('caps the lookups per run; the rest wait, as the stored last sync is the first deferred release', async () => {
-    const rows = released(MAX_ADOPTIONS_PER_RUN + 1)
+  it('caps the lookups at distinct meetings, releases tied at one instant: the cursor stops at the last one taken', async () => {
+    const rows = tied(MAX_ADOPTIONS_PER_RUN + 1)
+    // A second release of the first meeting (released in two calendars): consumed, not looked up twice.
+    rows.splice(1, 0, [linkId(900), 'uid-0@example.test', RELEASED])
     play({ adoptable: rows })
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
-    expect(read.listGoogleEventsByUid).toHaveBeenCalledTimes(MAX_ADOPTIONS_PER_RUN)
-    expect(read.listGoogleEventsByUid.mock.calls.map(([, args]) => args.iCalUID)).toEqual(
-      rows.slice(0, MAX_ADOPTIONS_PER_RUN).map(([uid]) => uid),
+    expect(lookedUp()).toEqual(
+      Array.from({ length: MAX_ADOPTIONS_PER_RUN }, (_, i) => `uid-${i}@example.test`),
     )
-    expect(callsMatching(GUARD)[0]!.params).toContain(NEW_TOKEN)
-    expect(storedLastSync()).toBe(rows[MAX_ADOPTIONS_PER_RUN]![1])
+    // The cursor is a (released_at, id) pair, so the next run starts inside the tie.
+    expect(stored('adopt_cursor_released_at')).toBe(new Date(RELEASED).toISOString())
+    expect(stored('adopt_cursor_link_id')).toBe(linkId(MAX_ADOPTIONS_PER_RUN - 1))
+    // "Synced" is the run's own time, never a deferred release.
+    expect(stored('last_synced_at')).toBe(NOW.toISOString())
+    expect(stored('sync_token')).toBe(NEW_TOKEN)
   })
 
-  it('a Google error on a lookup fails the run at the list stage, keeping the old token', async () => {
-    play({ adoptable: [[UID, RELEASED]] })
+  it('looks up a release newer than the margin, but the cursor stops before it', async () => {
+    const recent = new Date(NOW.getTime() - ADOPT_SETTLE_MS + 1).toISOString()
+    const edge = new Date(NOW.getTime() - ADOPT_SETTLE_MS).toISOString()
+    play({
+      adoptable: [
+        [linkId(1), 'old@example.test', RELEASED],
+        [linkId(2), 'edge@example.test', edge],
+        [linkId(3), 'recent@example.test', recent],
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(lookedUp()).toEqual(['old@example.test', 'edge@example.test', 'recent@example.test'])
+    expect(stored('adopt_cursor_released_at')).toBe(edge)
+    expect(stored('adopt_cursor_link_id')).toBe(linkId(2))
+  })
+
+  it.each<[string, unknown[][]]>([
+    ['no release is past the cursor', []],
+    [
+      'every release is newer than the margin',
+      [[LINK, UID, new Date(NOW.getTime() - 60_000).toISOString()]],
+    ],
+  ])('stores no cursor when %s', async (_, adoptable) => {
+    play({ claimed: WITH_CURSOR, adoptable })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEventsByUid).toHaveBeenCalledTimes(adoptable.length)
+    expect(stored('adopt_cursor_released_at')).toBeUndefined()
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
+  })
+
+  it('a Google error on a lookup fails the run at the list stage, keeping the old token and cursor', async () => {
+    play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
     read.listGoogleEventsByUid.mockRejectedValueOnce(failure('GaxiosError'))
 
     expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
@@ -1618,7 +1702,7 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
   })
 
   it('logs counts only: never the calendar id or an iCalUID', async () => {
-    play({ adoptable: [[UID, RELEASED]] })
+    play({ adoptable: [[LINK, UID, RELEASED]] })
     read.listGoogleEventsByUid.mockResolvedValueOnce([COPY])
 
     await syncGoogleCalendar(USER, CAL, NOW)
