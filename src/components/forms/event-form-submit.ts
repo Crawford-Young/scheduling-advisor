@@ -26,6 +26,11 @@ export const UNTIL_END_MS = 999
 // month constructor arg is 0-based.
 const UNTIL_MONTH_OFFSET = 1
 
+interface FullHourRange {
+  readonly startAt: string
+  readonly endAt: string
+}
+
 /**
  * Today's next full hour (local wall-clock) as real UTC instants — the default
  * slot for the header create buttons. The end is the start's local hour plus
@@ -36,7 +41,7 @@ const UNTIL_MONTH_OFFSET = 1
  * the end lands where the gap ends (New York 01:00–03:00), and an end past
  * midnight is cut to the last existing minute of the start's day.
  */
-export function nextFullHourRange(): { readonly startAt: string; readonly endAt: string } {
+export function nextFullHourRange(): FullHourRange {
   const start = new Date()
   start.setMinutes(0, 0, 0)
   start.setHours(start.getHours() + 1)

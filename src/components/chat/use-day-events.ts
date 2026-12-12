@@ -5,10 +5,20 @@ import { localDayRange, type DayRange } from '@/lib/chat/day-range'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 
 /** The state of one day lookup: pending, failed, or the day's events. */
-export type DayLookup =
-  | { readonly status: 'loading' }
-  | { readonly status: 'failed' }
-  | { readonly status: 'ready'; readonly events: readonly DayEvent[] }
+export type DayLookup = DayLookupLoading | DayLookupFailed | DayLookupReady
+
+interface DayLookupLoading {
+  readonly status: 'loading'
+}
+
+interface DayLookupFailed {
+  readonly status: 'failed'
+}
+
+interface DayLookupReady {
+  readonly status: 'ready'
+  readonly events: readonly DayEvent[]
+}
 
 export interface DayEvents {
   /** The browser's local day for `date`, the range the lookup was sent. */

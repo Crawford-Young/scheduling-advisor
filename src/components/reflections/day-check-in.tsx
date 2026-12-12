@@ -125,7 +125,15 @@ interface RatingEdit {
   readonly value: DayRating | null
 }
 
-type ActionResult = { readonly data: unknown } | { readonly error: unknown }
+interface ActionOk {
+  readonly data: unknown
+}
+
+interface ActionFailure {
+  readonly error: unknown
+}
+
+type ActionResult = ActionOk | ActionFailure
 
 /** Null when the action succeeded, else the message to show. */
 function failureText(result: ActionResult | null, fallback: string): string | null {

@@ -49,10 +49,15 @@ interface Page<T> {
   readonly nextSyncToken?: string | null
 }
 
+interface AllPages<T> {
+  readonly items: T[]
+  readonly nextSyncToken?: string | null
+}
+
 /** Follows `nextPageToken` until the last page, which is returned with every item. */
 async function allPages<T>(
   fetchPage: (pageToken: string | undefined) => Promise<Page<T>>,
-): Promise<{ readonly items: T[]; readonly nextSyncToken?: string | null }> {
+): Promise<AllPages<T>> {
   const items: T[] = []
   let pageToken: string | undefined
   for (let page = 0; page < MAX_LIST_PAGES; page++) {

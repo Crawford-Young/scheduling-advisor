@@ -58,7 +58,11 @@ function streakLabel(weeks: number): string {
   return weeks === SINGLE_WEEK ? '1-week streak' : `${weeks}-week streak`
 }
 
-type ActionResult = { readonly error: unknown } | object
+interface ActionFailure {
+  readonly error: unknown
+}
+
+type ActionResult = ActionFailure | object
 
 /**
  * The track switch's state: flips at once (optimistic) while the save runs,

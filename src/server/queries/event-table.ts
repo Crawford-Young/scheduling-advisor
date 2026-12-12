@@ -13,9 +13,17 @@ import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
 
 /** One row of the Events table: a series (habit or repeating event) or a one-off event. */
-export type EventTableEntry =
-  | { readonly kind: 'series'; readonly series: SeriesRowDb }
-  | { readonly kind: 'event'; readonly event: EventRowDb }
+export type EventTableEntry = SeriesTableEntry | EventTableEvent
+
+interface SeriesTableEntry {
+  readonly kind: 'series'
+  readonly series: SeriesRowDb
+}
+
+interface EventTableEvent {
+  readonly kind: 'event'
+  readonly event: EventRowDb
+}
 
 /** What a page's series rows need from their occurrences: next start, fit and streak. */
 export interface SeriesOccurrence {

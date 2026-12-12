@@ -23,7 +23,15 @@ interface MeasureLogFormProps {
   readonly today: string
 }
 
-type Parsed = { readonly value: number } | { readonly error: string }
+interface ParsedValue {
+  readonly value: number
+}
+
+interface ParsedError {
+  readonly error: string
+}
+
+type Parsed = ParsedValue | ParsedError
 
 // A number input's value is '' for anything unparsable, and the server
 // range-checks what arrives, so blank and negative are the cases to name here.

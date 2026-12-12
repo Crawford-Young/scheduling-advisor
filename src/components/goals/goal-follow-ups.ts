@@ -45,7 +45,15 @@ interface Created {
   readonly id: string
 }
 
-type ActionResult = { readonly data: unknown } | { readonly error: unknown }
+interface ActionOk {
+  readonly data: unknown
+}
+
+interface ActionFailure {
+  readonly error: unknown
+}
+
+type ActionResult = ActionOk | ActionFailure
 
 /** The created row's id, or null when the action refused or never answered. */
 async function createdId(run: () => Promise<ActionResult>): Promise<string | null> {

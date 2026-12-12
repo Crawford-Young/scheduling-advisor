@@ -196,12 +196,33 @@ export function rangeTitle(view: CalendarView, anchor: Date): string {
 }
 
 export type ShortcutAction =
-  | { readonly type: 'view'; readonly view: CalendarView }
-  | { readonly type: 'today' }
-  | { readonly type: 'step'; readonly direction: 1 | -1 }
-  | { readonly type: 'create' }
-  | { readonly type: 'search' }
-  | { readonly type: 'help' }
+  ViewShortcut | TodayShortcut | StepShortcut | CreateShortcut | SearchShortcut | HelpShortcut
+
+interface ViewShortcut {
+  readonly type: 'view'
+  readonly view: CalendarView
+}
+
+interface TodayShortcut {
+  readonly type: 'today'
+}
+
+interface StepShortcut {
+  readonly type: 'step'
+  readonly direction: 1 | -1
+}
+
+interface CreateShortcut {
+  readonly type: 'create'
+}
+
+interface SearchShortcut {
+  readonly type: 'search'
+}
+
+interface HelpShortcut {
+  readonly type: 'help'
+}
 
 const NEXT: ShortcutAction = { type: 'step', direction: 1 }
 const PREVIOUS: ShortcutAction = { type: 'step', direction: -1 }
