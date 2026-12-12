@@ -88,6 +88,7 @@ describe('checkedClientMetadata', () => {
     'ftp://app.example/',
     'https://user@app.example/',
     'not a url',
+    `https://app.example/${'a'.repeat(2048)}`,
   ])('refuses the client_uri %j', (clientUri) => {
     expect(checkedClientMetadata({ redirect_uris: [APP], client_uri: clientUri })).toEqual({
       ok: false,

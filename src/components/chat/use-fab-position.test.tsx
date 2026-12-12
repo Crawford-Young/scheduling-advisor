@@ -755,6 +755,16 @@ describe('useFabPosition', () => {
       expect(fabStyleNow()).toMatchObject({ left: BAR_GAP_PX, top: FAB_TOP_PADDING_PX })
     })
 
+    it('treats a browser without matchMedia as no reduced-motion preference', () => {
+      vi.stubGlobal('matchMedia', undefined)
+      render(<Harness />)
+      pointerDown(DEFAULT_FAB_LEFT, DEFAULT_FAB_TOP)
+      pointerMove(30, 80)
+      pointerUp(30, 80)
+
+      expect(fabStyleNow()?.transition).toBeDefined()
+    })
+
     it('clears the transition once the settle duration elapses, leaving the fab at the corner', () => {
       vi.useFakeTimers()
       stubMatchMedia(false)

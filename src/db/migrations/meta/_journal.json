@@ -337,6 +337,13 @@
       "when": 1797035662458,
       "tag": "0047_google_import_calendar_color",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797041726232,
+      "tag": "0048_events_series_id_index",
+      "breakpoints": true
     }
   ]
 }

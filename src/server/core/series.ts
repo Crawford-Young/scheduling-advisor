@@ -153,11 +153,8 @@ function weekdaysEqual(
 ): boolean {
   const ax = a ?? null
   const bx = b ?? null
-  if (ax === null && bx === null) return true
-  // Unreachable in practice: ruleChanged short-circuits on freq before calling this when freq
-  // changes, and same-freq comparisons can't differ in null-ness (per-freq schema invariant ties
-  // non-null weekdays to freq === 'weekly'). Defensive fallback — DoD branch exemption.
-  if (ax === null || bx === null) return false
+  // Both null is equal; exactly one null differs (in practice unreachable past the freq check).
+  if (ax === null || bx === null) return ax === bx
   if (ax.length !== bx.length) return false
   return ax.every((value, index) => value === bx[index])
 }

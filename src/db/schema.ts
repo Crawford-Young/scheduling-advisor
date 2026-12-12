@@ -375,10 +375,13 @@ export const events = pgTable(
   // (user_id, start_at) serves the per-user start reads, the due-reminder read
   // among them, which runs on every navigation (#373). (user_id, series_id,
   // start_at) serves the series slot reads in generation, series edits and the
-  // Google import sync (#599). Migration 0046.
+  // Google import sync (#599). Migration 0046. (series_id) alone serves the
+  // series_id FK's ON DELETE SET NULL, whose `where series_id = $1` names no
+  // user_id, so neither index above applies to it (#659). Migration 0048.
   (t) => [
     index('events_user_start_idx').on(t.userId, t.startAt),
     index('events_user_series_start_idx').on(t.userId, t.seriesId, t.startAt),
+    index('events_series_id_idx').on(t.seriesId),
   ],
 )
 
