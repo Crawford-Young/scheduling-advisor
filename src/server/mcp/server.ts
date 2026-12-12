@@ -4,6 +4,8 @@ import {
   type StandardSchemaWithJSON,
 } from '@modelcontextprotocol/server'
 import type { z } from 'zod'
+import { unwrapQueryError } from '@/lib/db-errors'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { answerText } from '@/lib/mcp/answer-budget'
 import { SITE_URL } from '@/lib/site-routes'
@@ -99,8 +101,6 @@ export const WRITE_HOOKS_ERROR =
 /** Why a server was not built: read hooks were given and are not `{ afterRead }`. */
 export const READ_HOOKS_ERROR = 'readHooks must be { afterRead }, a function. No server was built.'
 
-const UNKNOWN_ERROR_NAME = 'unknown'
-
 /**
  * The write hooks a server may be built with: none (every write is then
  * refused), or the whole pair. Half a pair, or a hook that is not a function,
@@ -141,7 +141,7 @@ function missingScopeMessage(scope: McpScope): string {
 
 /** The class name of what was thrown: all of an error that is ever logged. */
 function errorNameOf(error: unknown): string {
-  return error instanceof Error ? error.name : UNKNOWN_ERROR_NAME
+  return errorName(unwrapQueryError(error))
 }
 
 /**

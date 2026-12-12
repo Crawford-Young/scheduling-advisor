@@ -8,8 +8,22 @@ import { SRC, descendants, parse, sourceFiles, type FunctionNode } from '../../s
 // union of interfaces (`interface Ok {..}`, `type Result = Ok | Failure`); a
 // type alias whose shape is, or unions or intersects in, an object literal
 // breaks it, and so does a function's inline literal return type (#369, #644).
+// The same scan covers the userId-parameter core and the shared lib modules,
+// whose results the actions pass on (#653).
 
 const ACTIONS_DIR = path.join(SRC, 'server', 'actions')
+const CORE_DIR = path.join(SRC, 'server', 'core')
+const LIB_DIR = path.join(SRC, 'lib')
+
+/**
+ * Object-literal aliases the core and lib scan lets stand, by path under src/:
+ * each is a command or input union, not a result shape, so #653 left it. An
+ * entry must still match, so converting one fails here until it is removed.
+ */
+const NOT_RESULTS: Readonly<Record<string, readonly string[]>> = {
+  // A keypress's command (`{ type: 'view' } | { type: 'today' } | ..`), not what a call answers.
+  'lib/calendar-view.ts': ['ShortcutAction'],
+}
 
 /**
  * True when `type` is an object literal, or unions or intersects one in, seen
@@ -62,10 +76,28 @@ function objectShapes(file: string, source: string): readonly string[] {
 }
 
 const actionFiles = sourceFiles(ACTIONS_DIR).filter((file) => path.dirname(file) === ACTIONS_DIR)
+/** The userId-parameter core and the shared lib modules hold result shapes too (#653). */
+const sharedFiles = [CORE_DIR, LIB_DIR].flatMap((dir) => sourceFiles(dir))
+
+/** `file` under src/, with forward slashes on every platform. */
+function underSrc(file: string): string {
+  return path.relative(SRC, file).split(path.sep).join('/')
+}
 
 describe('action result types are interfaces', () => {
   it.each(actionFiles.map((file) => [path.basename(file), file] as const))('%s', (_name, file) => {
     expect(objectShapes(file, readFileSync(file, 'utf8'))).toEqual([])
+  })
+
+  it.each(sharedFiles.map((file) => [underSrc(file), file] as const))('%s', (name, file) => {
+    expect(objectShapes(file, readFileSync(file, 'utf8'))).toEqual(NOT_RESULTS[name] ?? [])
+  })
+
+  it('reads the core and lib directories and every file the allow-list names', () => {
+    const scanned = sharedFiles.map(underSrc)
+    expect(scanned).toContain('server/core/events.ts')
+    expect(scanned).toContain('lib/google-import.ts')
+    expect(scanned).toEqual(expect.arrayContaining(Object.keys(NOT_RESULTS)))
   })
 
   it('sees an object literal alone and inside a union, and passes a union of names', () => {

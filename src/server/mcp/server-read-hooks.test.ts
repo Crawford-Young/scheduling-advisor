@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The read hook (#412, cybond-specs#44): the hook the route injects so an MCP
@@ -203,6 +204,10 @@ describe('a read that did not answer calls no hook', () => {
 describe('a read hook that fails', () => {
   const failures: readonly (readonly [string, ReadHooks['afterRead']])[] = [
     ['rejects', () => Promise.reject(new RangeError('calendar cal-123 token ya29.secret'))],
+    [
+      'rejects with a failed query',
+      () => Promise.reject(new DrizzleQueryError('select 1', [], new RangeError('driver failure'))),
+    ],
     [
       'throws before it answers',
       () => {

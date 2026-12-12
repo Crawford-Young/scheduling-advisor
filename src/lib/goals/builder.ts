@@ -71,7 +71,13 @@ export interface ExistingMeasure {
 /** Field errors keyed `title` or `<draft key>.<field>`. */
 export type DraftErrors = Readonly<Record<string, string>>
 
-export type BuildResult = { readonly input: CreateGoalRequest } | { readonly errors: DraftErrors }
+interface CreateBuilt {
+  readonly input: CreateGoalRequest
+}
+interface CreateInvalid {
+  readonly errors: DraftErrors
+}
+export type BuildResult = CreateBuilt | CreateInvalid
 
 export const NEW_MEASURE = 'new'
 const TEMPLATE_MEASURE_PREFIX = 'template:'
@@ -159,7 +165,13 @@ export function draftUnit(
   return unitLabel(measure.dimension, prefs, measure.freeUnit)
 }
 
-type Parsed = { readonly value: number } | { readonly error: string }
+interface ParsedAmount {
+  readonly value: number
+}
+interface AmountError {
+  readonly error: string
+}
+type Parsed = ParsedAmount | AmountError
 
 function parseAmount(raw: string): Parsed {
   const text = raw.trim()

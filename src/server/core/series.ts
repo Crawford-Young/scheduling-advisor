@@ -49,9 +49,21 @@ export type SeriesRow = (typeof eventSeries)['$inferSelect']
 type PlannedSeriesRow = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
 type SeriesInsert = (typeof eventSeries)['$inferInsert']
 type EventInsert = (typeof events)['$inferInsert']
-export type SeriesResult = { data: SeriesRow } | { error: unknown }
-export type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
-export type KeptFixedCountResult = { data: { count: number } } | { error: unknown }
+interface SeriesSaved {
+  readonly data: SeriesRow
+}
+interface SeriesDeleted {
+  readonly data: { readonly success: boolean }
+}
+interface KeptFixedCounted {
+  readonly data: { readonly count: number }
+}
+interface Failure {
+  readonly error: unknown
+}
+export type SeriesResult = SeriesSaved | Failure
+export type DeleteSeriesResult = SeriesDeleted | Failure
+export type KeptFixedCountResult = KeptFixedCounted | Failure
 
 // `anchorStartAt - 1 minute` is the `generatedThrough` a create's generation
 // starts from, so generation's strict `startAt > generatedThrough` check makes the anchor

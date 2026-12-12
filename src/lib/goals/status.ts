@@ -145,14 +145,17 @@ function minDate(a: string, b: string): string {
   return a < b ? a : b
 }
 
+/** A period's first and last dates. */
+interface Period {
+  readonly start: string
+  readonly end: string
+}
+
 /**
  * The period of `window` holding `date`: the date itself, its Sunday-Saturday
  * week (as habits' weekly fit), or its calendar month. Not for `entry`.
  */
-export function periodOf(
-  window: Exclude<TargetWindow, 'entry'>,
-  date: string,
-): { start: string; end: string } {
+export function periodOf(window: Exclude<TargetWindow, 'entry'>, date: string): Period {
   if (window === 'day') return { start: date, end: date }
   const { year, month, day } = parseDate(date)
   if (window === 'week') {
@@ -368,6 +371,12 @@ interface AchievementBucket extends Bucket {
   readonly truncated: boolean
 }
 
+/** An achievement target's closed periods and the one still open, if any. */
+interface AchievementSplit {
+  readonly closed: AchievementBucket[]
+  readonly current: Bucket | null
+}
+
 /**
  * An achievement target's periods (design §2.3). Unlike a maintain target's,
  * every entry from the span start counts, so the leading partial period is
@@ -383,7 +392,7 @@ function achievementBuckets(
   entries: readonly StatusEntry[],
   span: Span,
   today: string,
-): { closed: AchievementBucket[]; current: Bucket | null } {
+): AchievementSplit {
   const bucket = bucketer(aggregation, dimension, entries)
   const closed: AchievementBucket[] = []
   let current: Bucket | null = null
@@ -445,7 +454,12 @@ interface Points {
   readonly failsForGood: boolean
 }
 
-function achievementThreshold(target: StatusTarget): { t: number; cmp: Comparator } {
+interface Threshold {
+  readonly t: number
+  readonly cmp: Comparator
+}
+
+function achievementThreshold(target: StatusTarget): Threshold {
   if (target.kind === 'change') {
     return { t: (target.baseline as number) + target.value, cmp: target.value < 0 ? 'lte' : 'gte' }
   }

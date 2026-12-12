@@ -20,7 +20,13 @@ import { dayRatingDateError, setDayRatingSchema, type DayRating } from '@/lib/da
 const RATING_SAVE_FAILED = 'Failed to save rating'
 const NOTE_SAVE_FAILED = 'Failed to save note'
 
-export type SetDayRatingResult = { data: { date: string; rating: DayRating } } | { error: unknown }
+interface DayRatingSet {
+  readonly data: { readonly date: string; readonly rating: DayRating }
+}
+interface Failure {
+  readonly error: unknown
+}
+export type SetDayRatingResult = DayRatingSet | Failure
 
 /** The caller passed a `today` that is not a `YYYY-MM-DD` date: a server bug, never user input. */
 export const INVALID_TODAY_ERROR = RATING_SAVE_FAILED

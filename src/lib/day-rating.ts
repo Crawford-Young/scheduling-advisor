@@ -153,7 +153,13 @@ export function birthYearSchema(now: Date): z.ZodNullable<z.ZodInt> {
 }
 
 /** What the Settings birth-year text means: a year (null clears it) or why not. */
-export type BirthYearInput = { readonly birthYear: number | null } | { readonly error: string }
+interface BirthYearRead {
+  readonly birthYear: number | null
+}
+interface BirthYearError {
+  readonly error: string
+}
+export type BirthYearInput = BirthYearRead | BirthYearError
 
 const BIRTH_YEAR_PATTERN = /^\d{4}$/
 

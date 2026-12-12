@@ -132,11 +132,16 @@ export interface GoogleImportActionError {
   readonly code: 'unauthorized' | 'rate_limited' | 'invalid' | 'not_connected' | 'failed'
 }
 
+/** An import action that ran: what it answers. */
+export interface GoogleImportDone<T> {
+  readonly data: T
+}
+
 /** "Sync now": the tally of the caller's selected calendars, or why it did not run. */
-export type SyncNowResult = { readonly data: GoogleSyncTally } | GoogleImportActionError
+export type SyncNowResult = GoogleImportDone<GoogleSyncTally> | GoogleImportActionError
 
 /** Restore: done (the next run re-imports), or why not. */
-export type RestoreImportResult = { readonly data: null } | GoogleImportActionError
+export type RestoreImportResult = GoogleImportDone<null> | GoogleImportActionError
 
 /** The calendar list refresh's own refusal: Google says its Calendar API is off for Cybond. */
 export interface RefreshCalendarsNotSetUp {
@@ -147,12 +152,16 @@ export interface RefreshCalendarsNotSetUp {
 /** Any refusal an import action answers, for the Settings copy. */
 export type GoogleImportRefusal = GoogleImportActionError | RefreshCalendarsNotSetUp
 
+/** How many calendars Google listed. */
+interface CalendarsListed {
+  readonly calendars: number
+}
+
 /** The calendar list refresh: how many calendars Google listed, or why it did not run. */
-export type RefreshCalendarsResult =
-  { readonly data: { readonly calendars: number } } | GoogleImportRefusal
+export type RefreshCalendarsResult = GoogleImportDone<CalendarsListed> | GoogleImportRefusal
 
 /** Select or deselect: done, or why not. */
-export type SelectImportCalendarResult = { readonly data: null } | GoogleImportActionError
+export type SelectImportCalendarResult = GoogleImportDone<null> | GoogleImportActionError
 
 /** One of the caller's calendars as the Settings picker shows it. */
 export interface ImportCalendarView {

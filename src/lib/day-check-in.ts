@@ -137,11 +137,16 @@ export function wholeEventResults(answer: DayAnswer, note: string | undefined): 
   ]
 }
 
+interface WholeEventCheckIn {
+  readonly answer: DayAnswer
+  readonly note: string
+}
+
 /** A whole-event check-in read back, or null for any other shape. */
 export function readWholeEventCheckIn(
   routeId: string | null,
   results: CheckInResults,
-): { readonly answer: DayAnswer; readonly note: string } | null {
+): WholeEventCheckIn | null {
   const [only] = results
   if (routeId !== null || results.length !== 1 || only!.itemId !== WHOLE_EVENT_ITEM_ID) return null
   return { answer: only!.status === 'skipped' ? 'didnt' : 'did', note: only!.note ?? '' }
