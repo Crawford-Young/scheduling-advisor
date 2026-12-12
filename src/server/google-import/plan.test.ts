@@ -4182,6 +4182,33 @@ describe('a fallback master that now maps, after review 3 (#756)', () => {
       expect(linkOf(p, INSTANCE)).toMatchObject({ kind: 'override', eventId: 'e-old' })
       expect(p.eventDeletes).toEqual([])
     })
+
+    it('asks for no full list when a Google edit ended its rule before the window, though an instance link is in it (#778)', () => {
+      // Stored while the rule still ran: an instance link inside the window. The
+      // edit ends the rule before it, so a full list would leave the master out
+      // and retire it, and every row would detach instead of being adopted.
+      const UPCOMING = new Date('2027-01-11T14:00:00Z')
+      const IN_WINDOW = 'ended1_20270111T140000Z'
+      const stored = new Map([
+        ...links,
+        [IN_WINDOW, instance(IN_WINDOW, 'ended1', UPCOMING, 'e-new')],
+      ])
+      const withUpcoming = new Map([
+        ...events,
+        [
+          'e-new',
+          event('e-new', { startAt: UPCOMING, endAt: new Date(UPCOMING.getTime() + HOUR) }),
+        ],
+      ])
+
+      expect(needsAdoptionList([ENDED], stored, TZ, NOW)).toBe(false)
+      const p = planSync(
+        state({ firstSync: false, items: [ENDED], links: stored, events: withUpcoming }),
+      )
+      const seriesId = p.seriesInserts[0]!.id
+      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId }])
+      expect(linkOf(p, INSTANCE)).toMatchObject({ kind: 'override', eventId: 'e-old' })
+    })
   })
 
   describe('one whose Google edit also changed its length (review 3)', () => {

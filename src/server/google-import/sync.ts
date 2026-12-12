@@ -816,7 +816,10 @@ async function readDonorLinks(
  * Whether a delta must be listed again in full (`needsAdoptionList`), read over
  * this calendar's links and the donor links its masters would take (#377
  * move): a fallback master moving in as a series adopts its rows from a full
- * list, as one of this calendar's does. A delta listing no master reads no donors.
+ * list, as one of this calendar's does. It reads the items the run plans, its
+ * copies left out (`withoutCopies`), so it never asks for a list whose plan
+ * would adopt nothing and keep the token, asking again every run (#778). A
+ * delta listing no master reads nothing.
  */
 async function needsRelist(
   userId: string,
@@ -826,10 +829,14 @@ async function needsRelist(
   timeZone: string,
   now: Date,
 ): Promise<boolean> {
-  const masters = items.filter((item) => item.recurrence?.length)
-  const donors = await readDonorLinks(userId, calendarId, masters)
-  const merged = withDonors(items, [], links, donors, timeZone, listedWhole({ fullList: false }))
-  return needsAdoptionList(items, merged.links, timeZone, now)
+  const isListedMaster = (item: GoogleEvent): boolean => (item.recurrence?.length ?? 0) > 0
+  if (!items.some(isListedMaster)) return false
+  const copies = await readCopies(userId, calendarId, items)
+  const owned = await readUidOwners(userId, calendarId, items)
+  const kept = withoutCopies(items, links, copies, owned, timeZone)
+  const donors = await readDonorLinks(userId, calendarId, kept.filter(isListedMaster))
+  const merged = withDonors(kept, [], links, donors, timeZone, listedWhole({ fullList: false }))
+  return needsAdoptionList(kept, merged.links, timeZone, now)
 }
 
 /** The calendar's links and every Cybond row the plan may touch. */

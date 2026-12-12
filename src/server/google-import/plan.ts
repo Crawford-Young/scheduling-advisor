@@ -423,28 +423,38 @@ function isMaster(item: GoogleEvent): boolean {
 }
 
 /**
- * Whether `item` is a master stored as a live fallback that the mapper now
- * repeats (#756): it converts to a series under any etag and adopts its rows.
+ * The series `item` maps to when it is a master stored as a live fallback that
+ * the mapper now repeats (#756), or null: it converts to a series under any
+ * etag and adopts its rows.
  */
-function remapsFallback(item: GoogleEvent, link: LinkRow | undefined, timeZone: string): boolean {
-  return (
-    link?.kind === 'fallback' &&
-    isLive(link) &&
-    isMaster(item) &&
-    mapGoogleRecurrence(item, timeZone).kind === 'series'
-  )
+function remappedFallback(
+  item: GoogleEvent,
+  link: LinkRow | undefined,
+  timeZone: string,
+): MappedGoogleSeries | null {
+  if (link?.kind !== 'fallback' || !isLive(link) || !isMaster(item)) return null
+  const mapping = mapGoogleRecurrence(item, timeZone)
+  return mapping.kind === 'series' ? mapping.series : null
+}
+
+/** Whether a series ending at `until` (null: never) still runs at or after `from`. */
+function runsFrom(until: Date | null, from: Date): boolean {
+  return until === null || until.getTime() >= from.getTime()
 }
 
 /**
  * Whether a delta must be listed again in full before it is planned (#756): it
- * lists a fallback master that now maps (`remapsFallback`), whose rows only a
+ * lists a fallback master that now maps (`remappedFallback`), whose rows only a
  * full list adopts as plain occurrences (an instance it leaves out is
  * unmodified, its text the master's); a delta's adoption would leave each one
  * an override for good, following no later master edit. Only while the master
- * holds a live `instance` link a full list would hold it for (`hasInstanceFrom`):
- * a full list leaves out a master whose instances all ended before its window,
- * so relisting for one would repeat every run; its delta remaps it, its rows
- * (all past, never rewritten) adopted as overrides. `links` holds the donors
+ * holds a live `instance` link a full list would hold it for (`hasInstanceFrom`)
+ * and its mapped rule still runs at or after the window's start (`runsFrom`, as
+ * `inListedWindow`'s `series` case): a full list leaves out a master whose
+ * instances all ended before its window, so relisting for one would repeat
+ * every run, and a master whose edit ended its rule before the window would be
+ * missing from it and retired, its rows detached rather than adopted (#778);
+ * its delta remaps it, its rows adopted as overrides. `links` holds the donors
  * the delta's masters take (#377 move).
  */
 export function needsAdoptionList(
@@ -456,7 +466,8 @@ export function needsAdoptionList(
   const { from } = expansionWindow(now)
   return items.some((item) => {
     const link = links.get(item.id ?? '')
-    return remapsFallback(item, link, timeZone) && hasInstanceFrom(links, link!, from)
+    const mapped = remappedFallback(item, link, timeZone)
+    return mapped !== null && runsFrom(mapped.until, from) && hasInstanceFrom(links, link!, from)
   })
 }
 
@@ -597,7 +608,7 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
     }
     case 'series': {
       const series = state.series.get(link.seriesId!)
-      return series !== undefined && (series.until === null || at(series.until))
+      return series !== undefined && runsFrom(series.until, from)
     }
     case 'fallback':
       return hasInstanceFrom(state.links, link, from)
@@ -1507,7 +1518,7 @@ export function planSync(input: SyncState): SyncPlan {
       return
     }
     // A fallback master the mapper now reads converts under an unchanged etag (#756).
-    if (link && link.etag === item.etag && !remapsFallback(item, link, timeZone)) return
+    if (link && link.etag === item.etag && remappedFallback(item, link, timeZone) === null) return
     if (item.recurringEventId) {
       applyChild(item, item.recurringEventId, link)
     } else if (item.status === 'cancelled') {
