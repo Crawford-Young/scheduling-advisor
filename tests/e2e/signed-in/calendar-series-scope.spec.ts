@@ -150,7 +150,8 @@ async function openWeek(page: Page, sunday: number, theme?: Theme): Promise<Loca
   if (theme !== undefined) {
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
   }
-  await page.goto(`/calendar?view=week&date=${isoDay(sunday + DAY_MS)}`)
+  // A Week URL's date is its rolling window's first day (#754): Sunday to Saturday.
+  await page.goto(`/calendar?view=week&date=${isoDay(sunday)}`)
   if (theme !== undefined) {
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   }

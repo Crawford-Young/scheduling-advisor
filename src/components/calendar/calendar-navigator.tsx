@@ -18,6 +18,7 @@ import {
   PopoverTrigger,
 } from '@/lib/ui'
 import {
+  anchorFromUrlDate,
   calendarViewStorageKey,
   RETIRED_CALENDAR_VIEW_STORAGE_KEY,
   fromSwitcherValue,
@@ -30,6 +31,7 @@ import {
   SWITCHER_LABELS,
   todayAnchor,
   toSwitcherValue,
+  urlDate,
   viewRange,
   type CalendarView,
   type ShortcutAction,
@@ -43,13 +45,22 @@ import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-s
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
   readonly view: CalendarView
-  /** The range's anchor (local day): the shown day, the middle of 3, a day in the week or month. */
+  /**
+   * The range's anchor (local day): the shown day, the middle of 3, the second
+   * day of the rolling week (#754), a day in the month.
+   */
   readonly anchor: Date
   /**
    * The day a mini-month pick jumped to (cybond-specs#27), which the grid
    * marks; null until a pick and again after any other move.
    */
   readonly picked: Date | null
+  /**
+   * Today's local day (`YYYY-MM-DD`) while Today has widened its column in
+   * Week or 3 days (#762); undefined at equal widths. Transient: any other
+   * move, or Today again, clears it, and it is never in the URL.
+   */
+  readonly expandedDate: string | undefined
   /** Moves the range to `date`, keeping the view (a library nav or swipe). */
   readonly goTo: (date: Date) => void
   /** Opens `date` in Day view (a Month day or pill). */
@@ -61,7 +72,9 @@ interface CalendarNavigatorProps {
   readonly initialView?: CalendarView
   /**
    * The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means
-   * the range showing today (3 days: yesterday to tomorrow). In 3 days it is the middle day.
+   * the range showing today (3 days: yesterday to tomorrow; Week: yesterday to
+   * today + 5). In 3 days it is the middle day. With `?view=week` it is the
+   * window's first day (#754); with no view, the day to show (Week: second).
    */
   readonly initialDate?: string
   /** Event start instants; their local days get a dot in the mini-month. */
@@ -91,6 +104,12 @@ const VIEW_LABELS: Readonly<Record<CalendarView, string>> = {
   month: 'Month',
 }
 const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
+
+/**
+ * The views whose Today also widens today's column (#762), the library's
+ * `expandedDate` day counts. Day and Month keep a plain Today.
+ */
+const TODAY_WIDENS: ReadonlySet<CalendarView> = new Set<CalendarView>(['3day', 'week'])
 
 /**
  * A phone's step buttons: 44px tall but narrower, and (with no gap beside
@@ -185,9 +204,12 @@ export function CalendarNavigator({
     return initialView(urlView, readStoredView(phoneWidth), phoneWidth)
   })
   const [anchor, setAnchor] = React.useState<Date>(() =>
-    initialDate === undefined ? todayAnchor(new Date()) : parseLocalDay(initialDate),
+    initialDate === undefined
+      ? todayAnchor(new Date())
+      : anchorFromUrlDate(urlView, parseLocalDay(initialDate)),
   )
   const [picked, setPicked] = React.useState<Date | null>(null)
+  const [expandedDate, setExpandedDate] = React.useState<string | undefined>(undefined)
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const titleRef = React.useRef<HTMLButtonElement>(null)
@@ -201,22 +223,34 @@ export function CalendarNavigator({
 
   React.useEffect(forgetRetiredView, [])
 
-  // Every move clears the picked day except a mini-month pick, which marks it.
+  // Every move clears the picked day except a mini-month pick, which marks it,
+  // and today's wider column except Today, which sets it (#762).
   function navigate(
     nextView: CalendarView,
     nextAnchor: Date,
     nextPicked: Date | null = null,
+    nextExpandedDate?: string,
   ): void {
     setView(nextView)
     setAnchor(nextAnchor)
     setPicked(nextPicked)
+    setExpandedDate(nextExpandedDate)
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)
-    params.set('date', weekParamFromDate(nextAnchor))
+    params.set('date', weekParamFromDate(urlDate(nextView, nextAnchor)))
     // Programmatic nav under experimental.viewTransition must run inside a
     // React transition or the browser aborts it (InvalidStateError).
     React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
+  }
+
+  // Today (and `t`): the range holding today; in Week and 3 days it also
+  // widens today's column, and a second press while widened restores equal
+  // widths (#762).
+  function goToday(): void {
+    const now = new Date()
+    const widen = TODAY_WIDENS.has(view) && expandedDate === undefined
+    navigate(view, todayAnchor(now), null, widen ? weekParamFromDate(now) : undefined)
   }
 
   function openDay(date: Date): void {
@@ -247,7 +281,7 @@ export function CalendarNavigator({
 
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
     if (action.type === 'view') switchView(action.view)
-    else if (action.type === 'today') navigate(view, todayAnchor(new Date()))
+    else if (action.type === 'today') goToday()
     else if (action.type === 'step') navigate(view, stepAnchor(view, anchor, action.direction))
     else if (action.type === 'create') onCreate()
     else if (action.type === 'search') openGlobalSearch()
@@ -307,7 +341,9 @@ export function CalendarNavigator({
               type="button"
               variant="outline"
               className={cn('h-11', phone && 'px-2')}
-              onClick={() => navigate(view, todayAnchor(new Date()))}
+              // A toggle only where Today widens a column (#762).
+              aria-pressed={TODAY_WIDENS.has(view) ? expandedDate !== undefined : undefined}
+              onClick={goToday}
             >
               Today
             </Button>
@@ -414,6 +450,7 @@ export function CalendarNavigator({
           view,
           anchor,
           picked,
+          expandedDate,
           goTo: (date) => navigate(view, date),
           openDay,
         })}

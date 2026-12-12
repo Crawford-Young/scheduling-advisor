@@ -476,7 +476,8 @@ test.describe('at 375px', () => {
     await page.keyboard.press('Enter')
 
     await expect(viewRegion(page, 'week')).toBeVisible()
-    await expectUrlAt(page, 'week', date)
+    // Week keeps the day second, and its URL names the window's first day (#754).
+    await expectUrlAt(page, 'week', addDays(date, -1))
     await expect(viewMenu(page)).toBeFocused()
   })
 
@@ -707,9 +708,11 @@ test.describe('the phone default at 375px', () => {
 
     await backToDefault()
     await chooseView(page, 'week')
-    await expectUrlAt(page, 'week', today)
-    await expect(titleButton(page)).toHaveText('Nov 1 – 7, 2026')
-    await expect(dayHeaders(page, 'week').first()).toHaveText(headerDays(today)[0]!)
+    // The rolling week (#754) runs from yesterday, across the month boundary,
+    // and its URL names that first day.
+    await expectUrlAt(page, 'week', addDays(today, -1))
+    await expect(titleButton(page)).toHaveText('Oct 31 – Nov 6, 2026')
+    await expect(dayHeaders(page, 'week').first()).toHaveText(headerDays(addDays(today, -1))[0]!)
 
     await backToDefault()
     await chooseView(page, 'month')
@@ -909,7 +912,10 @@ test.describe('at 1280px', () => {
 
   test('the d/x/w/m view keys, j/k steps and t switch the view and range', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const date = await openView(page, 'week')
+    // A Week URL names its window's first day (#754): opened on yesterday, it
+    // shows today second, and today is the day the other views open on.
+    const start = await openView(page, 'week', { date: addDays(await seededDay(), -1) })
+    const date = addDays(start, 1)
 
     await page.keyboard.press('d')
     await expect(viewRegion(page, 'day')).toBeVisible()
@@ -928,15 +934,15 @@ test.describe('at 1280px', () => {
     await expectUrlAt(page, 'month', date)
     await page.keyboard.press('w')
     await expect(viewRegion(page, 'week')).toBeVisible()
-    await expectUrlAt(page, 'week', date)
+    await expectUrlAt(page, 'week', start)
 
     await page.keyboard.press('j')
-    await expectUrlAt(page, 'week', addDays(date, DAYS_PER_WEEK))
+    await expectUrlAt(page, 'week', addDays(start, DAYS_PER_WEEK))
     await page.keyboard.press('j')
     await page.keyboard.press('k')
-    await expectUrlAt(page, 'week', addDays(date, DAYS_PER_WEEK))
+    await expectUrlAt(page, 'week', addDays(start, DAYS_PER_WEEK))
     await page.keyboard.press('t')
-    await expectUrlAt(page, 'week', date)
+    await expectUrlAt(page, 'week', start)
   })
 
   test('? opens the shortcut sheet, which has no axe violations', async ({ page }) => {
