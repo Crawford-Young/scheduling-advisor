@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The MCP server object, its tool list and its v1 read tools
@@ -1140,6 +1141,19 @@ describe('a core error', () => {
     expect(vi.mocked(logger.info).mock.calls).toEqual([
       [
         { userId: USER_A, tool: 'get_event', outcome: 'error', errorName: 'Error' },
+        'MCP tool call',
+      ],
+    ])
+  })
+
+  it('logs the driver error class under a failed query, never the wrapper', async () => {
+    vi.mocked(getEventFor).mockRejectedValueOnce(
+      new DrizzleQueryError('select 1', [], new RangeError('driver failure')),
+    )
+    await callTool('get_event', { id: A_EVENT })
+    expect(vi.mocked(logger.info).mock.calls).toEqual([
+      [
+        { userId: USER_A, tool: 'get_event', outcome: 'error', errorName: 'RangeError' },
         'MCP tool call',
       ],
     ])
