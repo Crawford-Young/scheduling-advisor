@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest'
 // cybond-specs#39 slice 1: goals, measures and their entries are the owner's
 // private data. No friend, profile, search or Cy module reads them (sharing is
 // slice 5, through one field-by-field query), so none of those modules may
-// import the owner-only goal modules or name the goal tables from the schema.
+// import the owner-only goal modules, name the goal tables from the schema, or read them through
+// drizzle's relational API (`db.query.goals`), which needs no table import at all.
 // Cy's read tool (slice 4) arrives only through `src/server/queries/cy-goals.ts`,
 // a session-bound module whose shapes are built field by field. Friends see a
 // shared goal's progress (slice 5) only through `src/server/queries/friend-goals.ts`,
@@ -89,7 +90,9 @@ const TRANSITIVE_STOP_AT: ReadonlyMap<string, ReadonlySet<string>> = new Map([
  * intermediate, by file (repo path with its extension), symbol and the one non-exported function
  * every reference to it must sit in: `goals` in `notGoalDoneEvent` of `src/server/core/events.ts`, inside an owner-bound
  * `NOT EXISTS (... goals.user_id = userId)` guard that blocks deleting a goal's done event and
- * returns no goal data. The walk still enters the file; any other goal import there is caught.
+ * returns no goal data. The function must be one `return sql`...`` naming the table only as a
+ * template value or a column of it. The walk still enters the file; any other goal import there
+ * is caught.
  */
 const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
   ['src/server/core/events.ts', new Map([['goals', 'notGoalDoneEvent']])],
@@ -169,7 +172,7 @@ function goalReach(source: string, fromFile?: string): string | null {
   if (tables.length > 0) return `imports ${tables.join(', ')} from @/db/schema`
   if (SCHEMA_MEMBER.test(source)) return 'reads a goal table through schema.*'
   if (RAW_TABLE.test(source)) return 'names a goal table in SQL'
-  return null
+  return relationalGoalReads(source, fromFile ?? FIXTURE_FILE)[0] ?? null
 }
 
 /** Source extensions and index files a repo path may resolve to, in lookup order. */
@@ -398,17 +401,15 @@ function valueSpecifiers(source: string, file: string): LoadScan {
   return scan
 }
 
-/**
- * The 1-based lines where the schema import of `table` in `source` is used outside the one
- * non-exported top-level function `functionName`. The function counts as exported by `export`,
- * `export { f }` or `export default f`, and then none of its references are inside.
- */
-function escapingReferences(
-  source: string,
-  file: string,
-  table: string,
-  functionName: string,
-): number[] {
+/** A guard file as the two guard checks read it: its tree, the local names of the table, the guard. */
+interface GuardFile {
+  readonly tree: ts.SourceFile
+  readonly locals: ReadonlySet<string>
+  readonly guard: ts.FunctionDeclaration | undefined
+}
+
+/** The local names `source` binds to the schema's `table`, and its top-level function `functionName`. */
+function guardFile(source: string, file: string, table: string, functionName: string): GuardFile {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
   const locals = new Set<string>()
   for (const statement of tree.statements) {
@@ -425,38 +426,58 @@ function escapingReferences(
     (statement): statement is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(statement) && statement.name?.text === functionName,
   )
-  const guardExported =
-    guard !== undefined &&
-    (ts.getCombinedModifierFlags(guard) & ts.ModifierFlags.Export) === 0 &&
-    tree.statements.some(
-      (statement) =>
-        (ts.isExportDeclaration(statement) &&
-          statement.moduleSpecifier === undefined &&
-          statement.exportClause !== undefined &&
-          ts.isNamedExports(statement.exportClause) &&
-          statement.exportClause.elements.some(
-            (element) => (element.propertyName ?? element.name).text === functionName,
-          )) ||
-        (ts.isExportAssignment(statement) &&
-          ts.isIdentifier(statement.expression) &&
-          statement.expression.text === functionName),
-    )
-  const lines: number[] = []
-  const visit = (node: ts.Node): void => {
+  return { tree, locals, guard }
+}
+
+/** A node's 1-based line. */
+function lineOf(tree: ts.SourceFile, node: ts.Node): number {
+  return tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1
+}
+
+/** Whether an identifier is a use of the table's local name (not a member name or the import itself). */
+function isTableUse(node: ts.Node, locals: ReadonlySet<string>): node is ts.Identifier {
+  return (
+    ts.isIdentifier(node) &&
+    locals.has(node.text) &&
+    !isNamePosition(node) &&
+    !ts.isImportClause(node.parent)
+  )
+}
+
+/**
+ * The 1-based lines where the schema import of `table` in `source` is used outside the one
+ * non-exported top-level function `functionName`. The function escapes when it is exported
+ * (`export`, `export { f }`, `export default f`) or named anywhere other than as the callee of a
+ * direct call (`const f = notGoalDoneEvent`, `.bind`), and then none of its references are inside.
+ */
+function escapingReferences(
+  source: string,
+  file: string,
+  table: string,
+  functionName: string,
+): number[] {
+  const { tree, locals, guard } = guardFile(source, file, table, functionName)
+  let guardEscapes =
+    guard !== undefined && (ts.getCombinedModifierFlags(guard) & ts.ModifierFlags.Export) !== 0
+  const findEscape = (node: ts.Node): void => {
     if (
       ts.isIdentifier(node) &&
-      locals.has(node.text) &&
-      !isNamePosition(node) &&
-      !ts.isImportClause(node.parent) &&
-      !(node === guard?.name)
-    ) {
+      node.text === functionName &&
+      node !== guard?.name &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+      !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
+      !(ts.isCallExpression(node.parent) && node.parent.expression === node)
+    )
+      guardEscapes = true
+    ts.forEachChild(node, findEscape)
+  }
+  findEscape(tree)
+  const lines: number[] = []
+  const visit = (node: ts.Node): void => {
+    if (isTableUse(node, locals) && node !== guard?.name) {
       const inside =
-        guard !== undefined &&
-        !guardExported &&
-        (ts.getCombinedModifierFlags(guard) & ts.ModifierFlags.Export) === 0 &&
-        node.pos >= guard.pos &&
-        node.end <= guard.end
-      if (!inside) lines.push(tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1)
+        guard !== undefined && !guardEscapes && node.pos >= guard.pos && node.end <= guard.end
+      if (!inside) lines.push(lineOf(tree, node))
     }
     ts.forEachChild(node, visit)
   }
@@ -464,11 +485,343 @@ function escapingReferences(
   return lines
 }
 
+/** Whether a source binds the name `sql` anywhere other than a value import from `drizzle-orm`. */
+function rebindsSql(tree: ts.SourceFile): boolean {
+  const rebinds = (node: ts.Node): boolean => {
+    if (ts.isIdentifier(node) && node.text === 'sql') {
+      const parent = node.parent
+      if (ts.isImportSpecifier(parent)) {
+        const declaration = parent.parent.parent.parent
+        const fromDrizzle =
+          ts.isStringLiteral(declaration.moduleSpecifier) &&
+          declaration.moduleSpecifier.text === 'drizzle-orm' &&
+          !parent.isTypeOnly &&
+          !parent.parent.parent.isTypeOnly
+        if (parent.name === node && !fromDrizzle) return true
+      } else if (
+        (ts.isVariableDeclaration(parent) ||
+          ts.isParameter(parent) ||
+          ts.isBindingElement(parent) ||
+          ts.isFunctionDeclaration(parent) ||
+          ts.isClassDeclaration(parent) ||
+          ts.isImportClause(parent) ||
+          ts.isNamespaceImport(parent) ||
+          ts.isImportEqualsDeclaration(parent)) &&
+        parent.name === node
+      )
+        return true
+    }
+    return ts.forEachChild(node, rebinds) ?? false
+  }
+  return rebinds(tree)
+}
+
+/**
+ * The 1-based line where the guard `functionName` stops being one `return sql`...`` over the
+ * table, or undefined when it is: its body is that single return, `sql` is drizzle-orm's (no
+ * other binding of the name in the file), and every use of the table inside the guard is a
+ * template value `${goals}` or `${goals.column}`. No guard at all leaves every use an escape.
+ */
+function guardShapeLine(
+  source: string,
+  file: string,
+  table: string,
+  functionName: string,
+): number | undefined {
+  const { tree, locals, guard } = guardFile(source, file, table, functionName)
+  if (guard?.name === undefined) return undefined
+  const statements = guard.body?.statements ?? []
+  const [statement] = statements
+  const returned =
+    statement !== undefined && ts.isReturnStatement(statement) ? statement.expression : undefined
+  if (
+    statement === undefined ||
+    statements.length !== 1 ||
+    returned === undefined ||
+    !ts.isTaggedTemplateExpression(returned) ||
+    !ts.isIdentifier(returned.tag) ||
+    returned.tag.text !== 'sql'
+  )
+    return lineOf(tree, statement ?? guard.name)
+  if (rebindsSql(tree)) return lineOf(tree, returned.tag)
+  const spans: readonly ts.Node[] = ts.isTemplateExpression(returned.template)
+    ? returned.template.templateSpans.map((span) => span.expression)
+    : []
+  let stray: ts.Node | undefined
+  const visit = (node: ts.Node): void => {
+    if (stray !== undefined) return
+    if (isTableUse(node, locals)) {
+      const column = ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node
+      if (!spans.includes(node) && !(column && spans.includes(node.parent))) stray = node
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(guard)
+  return stray === undefined ? undefined : lineOf(tree, stray)
+}
+
+/**
+ * What a name or expression is to the relational scan: the `db` imported from `@/db`, its
+ * `query`, the `@/db` namespace, or a `.query` on anything else (a parameter, a transaction).
+ */
+type RelationalKind = 'db' | 'query' | 'dbModule' | 'looseQuery'
+/** The db module's repo path: `src/db/index.ts` hands drizzle the whole schema, so `db.query.<table>` reaches every table. */
+const DB_PATH = 'src/db'
+/** How a tracked kind reads in a fail-closed reason. */
+const RELATIONAL_LABEL: Readonly<Record<Exclude<RelationalKind, 'looseQuery'>, string>> = {
+  db: 'db',
+  query: 'db.query',
+  dbModule: 'the @/db namespace',
+}
+/** Relational findings by source text, like the load scan. */
+const RELATIONAL_CACHE = new Map<string, readonly string[]>()
+
+/** The name an element access or computed key spells when it is a string or number literal. */
+function literalKey(expression: ts.Expression): string | undefined {
+  const bare = unwrapExpression(expression)
+  return ts.isStringLiteralLike(bare) || ts.isNumericLiteral(bare) ? bare.text : undefined
+}
+
+/** The property a destructuring element takes, or undefined when its key is computed. */
+function bindingKey(element: ts.BindingElement): string | undefined {
+  const key = element.propertyName ?? element.name
+  if (ts.isComputedPropertyName(key)) return literalKey(key.expression)
+  return ts.isIdentifier(key) || ts.isStringLiteral(key) || ts.isNumericLiteral(key)
+    ? key.text
+    : undefined
+}
+
+/** The key node of a member access, and the name it reads (undefined when computed). */
+interface MemberKey {
+  readonly key: ts.Node
+  readonly name: string | undefined
+}
+
+/** The member an access reads: `.name`, or a literal `[key]`. */
+function memberName(access: ts.PropertyAccessExpression | ts.ElementAccessExpression): MemberKey {
+  return ts.isPropertyAccessExpression(access)
+    ? { key: access.name, name: access.name.text }
+    : { key: access.argumentExpression, name: literalKey(access.argumentExpression) }
+}
+
+/** The kind of `receiver.name`: `db` of the namespace is the db, and any `.query` is a query. */
+function memberKind(receiver: RelationalKind | null, name: string): RelationalKind | null {
+  if (receiver === 'dbModule' && name === 'db') return 'db'
+  if (name === 'query') return receiver === 'db' ? 'query' : 'looseQuery'
+  return null
+}
+
+/** Whether an identifier only declares a name (a binding, a parameter, an import) rather than using one. */
+function declaresName(node: ts.Identifier): boolean {
+  const parent = node.parent
+  if (ts.isShorthandPropertyAssignment(parent)) return false
+  if (ts.isExportSpecifier(parent)) return parent.parent.parent.moduleSpecifier !== undefined
+  const named = parent as ts.Node & { readonly name?: ts.Node; readonly propertyName?: ts.Node }
+  return named.name === node || named.propertyName === node || ts.isQualifiedName(parent)
+}
+
+/**
+ * Why a source reads a goal table through drizzle's relational API (`db.query.<table>`), each
+ * reason with its line: a member or literal element access, a destructure, or the same through an
+ * alias of `db`, of `db.query` or of the `@/db` namespace. A `.query` on any other receiver is
+ * caught by name. A tracked `db.query` or namespace handed on as a value, a computed key on any
+ * tracked name, a rest element of `db.query`, and a dynamic load or re-export of `@/db` fail closed.
+ */
+function relationalGoalReads(source: string, file: string): readonly string[] {
+  const cacheKey = `${scriptKindOf(file)}:${file}:${source}`
+  const cached = RELATIONAL_CACHE.get(cacheKey)
+  if (cached !== undefined) return cached
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const fromDb = (specifier: ts.Expression | undefined): boolean =>
+    specifier !== undefined &&
+    ts.isStringLiteralLike(specifier) &&
+    isRepoSpecifier(specifier.text) &&
+    resolveSpecifier(specifier.text, file) === DB_PATH
+  // Names by kind: a name bound twice keeps its first tracked kind, over a loose one.
+  const locals = new Map<string, RelationalKind>()
+  const bind = (name: string, kind: RelationalKind): boolean => {
+    const current = locals.get(name)
+    if (current !== undefined && (current !== 'looseQuery' || kind === 'looseQuery')) return false
+    locals.set(name, kind)
+    return true
+  }
+  for (const statement of tree.statements) {
+    if (!ts.isImportDeclaration(statement) || !fromDb(statement.moduleSpecifier)) continue
+    const clause = statement.importClause
+    const bindings = clause?.isTypeOnly === false ? clause.namedBindings : undefined
+    if (bindings !== undefined && ts.isNamespaceImport(bindings))
+      bind(bindings.name.text, 'dbModule')
+    else if (bindings !== undefined)
+      for (const element of bindings.elements)
+        if (!element.isTypeOnly && (element.propertyName ?? element.name).text === 'db')
+          bind(element.name.text, 'db')
+  }
+  const kindOf = (expression: ts.Expression): RelationalKind | null => {
+    const bare = unwrapExpression(expression)
+    if (ts.isIdentifier(bare)) return locals.get(bare.text) ?? null
+    if (!ts.isPropertyAccessExpression(bare) && !ts.isElementAccessExpression(bare)) return null
+    const { name } = memberName(bare)
+    return name === undefined ? null : memberKind(kindOf(bare.expression), name)
+  }
+  interface Finding {
+    readonly at: ts.Node
+    readonly reason: string
+  }
+  interface PatternEffects {
+    readonly aliases: ReadonlyArray<readonly [string, RelationalKind]>
+    readonly findings: readonly Finding[]
+  }
+  const patternEffects = (
+    pattern: ts.ObjectBindingPattern,
+    kind: RelationalKind | null,
+  ): PatternEffects => {
+    const aliases: Array<readonly [string, RelationalKind]> = []
+    const findings: Finding[] = []
+    for (const element of pattern.elements) {
+      const target = element.name
+      if (element.dotDotDotToken !== undefined) {
+        // The rest of db (or of the namespace) still holds `query`; the rest of db.query is opaque.
+        if (kind === 'query')
+          findings.push({ at: element, reason: 'cannot follow a rest element taken from db.query' })
+        else if ((kind === 'db' || kind === 'dbModule') && ts.isIdentifier(target))
+          aliases.push([target.text, kind])
+        continue
+      }
+      const key = bindingKey(element)
+      if (key === undefined) {
+        if (kind !== null && kind !== 'looseQuery')
+          findings.push({
+            at: element,
+            reason: `cannot follow a computed key on ${RELATIONAL_LABEL[kind]}`,
+          })
+        continue
+      }
+      if ((kind === 'query' || kind === 'looseQuery') && GOAL_TABLES.has(key))
+        findings.push({ at: element, reason: `reads ${key} through db.query` })
+      const child = memberKind(kind, key)
+      if (child === null) continue
+      if (ts.isIdentifier(target)) aliases.push([target.text, child])
+      else if (ts.isObjectBindingPattern(target)) {
+        const nested = patternEffects(target, child)
+        aliases.push(...nested.aliases)
+        findings.push(...nested.findings)
+      } else if (child !== 'looseQuery')
+        findings.push({
+          at: element,
+          reason: `cannot follow ${RELATIONAL_LABEL[child]} passed on as a value`,
+        })
+    }
+    return { aliases, findings }
+  }
+  const patternKind = (pattern: ts.ObjectBindingPattern): RelationalKind | null =>
+    ts.isVariableDeclaration(pattern.parent) && pattern.parent.initializer !== undefined
+      ? kindOf(pattern.parent.initializer)
+      : null
+  const isTopPattern = (node: ts.Node): node is ts.ObjectBindingPattern =>
+    ts.isObjectBindingPattern(node) &&
+    (ts.isVariableDeclaration(node.parent) || ts.isParameter(node.parent))
+  // Aliases first, to a fixed point, so a use above its alias's declaration still resolves.
+  const collect = (node: ts.Node): boolean => {
+    let grew = false
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const kind = kindOf(node.initializer)
+      if (kind !== null && bind(node.name.text, kind)) grew = true
+    } else if (isTopPattern(node)) {
+      for (const [name, kind] of patternEffects(node, patternKind(node)).aliases)
+        if (bind(name, kind)) grew = true
+    }
+    ts.forEachChild(node, (child) => {
+      if (collect(child)) grew = true
+    })
+    return grew
+  }
+  let grew = collect(tree)
+  while (grew) grew = collect(tree)
+  const findings: Finding[] = []
+  const fail = (at: ts.Node, reason: string): void => {
+    findings.push({ at, reason: `cannot follow ${reason}` })
+  }
+  const isWrapper = (
+    node: ts.Node,
+  ): node is ts.Expression & { readonly expression: ts.Expression } =>
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isTypeAssertionExpression(node)
+  const classifyUse = (node: ts.Expression, kind: RelationalKind): void => {
+    let outer: ts.Expression = node
+    while (isWrapper(outer.parent) && outer.parent.expression === outer) outer = outer.parent
+    const parent = outer.parent
+    if (
+      (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+      parent.expression === outer
+    ) {
+      const { key, name } = memberName(parent)
+      if (name === undefined) {
+        if (kind !== 'looseQuery') fail(key, `a computed key on ${RELATIONAL_LABEL[kind]}`)
+      } else if ((kind === 'query' || kind === 'looseQuery') && GOAL_TABLES.has(name))
+        findings.push({ at: key, reason: `reads ${name} through db.query` })
+      return
+    }
+    // A db handed on is followed where it lands: `.query` is caught on any receiver.
+    if (kind === 'db' || kind === 'looseQuery') return
+    // A local alias (`const q = db.query`) or object destructure is tracked; anything else is opaque.
+    const local =
+      ts.isVariableDeclaration(parent) &&
+      parent.initializer === outer &&
+      !ts.isArrayBindingPattern(parent.name) &&
+      (ts.getCombinedModifierFlags(parent) & ts.ModifierFlags.Export) === 0
+    if (!local) fail(outer, `${RELATIONAL_LABEL[kind]} passed on as a value`)
+  }
+  const visit = (node: ts.Node): void => {
+    if (isTopPattern(node)) findings.push(...patternEffects(node, patternKind(node)).findings)
+    else if (ts.isCallExpression(node)) {
+      const loads =
+        node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require')
+      const [argument] = node.arguments
+      if (loads && argument !== undefined && fromDb(unwrapExpression(argument)))
+        fail(node, 'a dynamic load of @/db')
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      !node.isTypeOnly &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      fromDb(node.moduleReference.expression)
+    )
+      fail(node, 'a dynamic load of @/db')
+    else if (ts.isExportDeclaration(node) && !node.isTypeOnly && fromDb(node.moduleSpecifier)) {
+      const clause = node.exportClause
+      const passesDb =
+        clause === undefined ||
+        ts.isNamespaceExport(clause) ||
+        clause.elements.some(
+          (element) => !element.isTypeOnly && (element.propertyName ?? element.name).text === 'db',
+        )
+      if (passesDb) fail(node, 'a re-export of @/db')
+    }
+    const expression =
+      (ts.isIdentifier(node) && !declaresName(node) && !ts.isPartOfTypeNode(node)) ||
+      ts.isPropertyAccessExpression(node) ||
+      ts.isElementAccessExpression(node)
+    const kind = expression ? kindOf(node as ts.Expression) : null
+    if (kind !== null) classifyUse(node as ts.Expression, kind)
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  const reasons = findings
+    .sort((a, b) => a.at.getStart(tree) - b.at.getStart(tree))
+    .map(({ at, reason }) => `${reason} at line ${lineOf(tree, at)}`)
+  RELATIONAL_CACHE.set(cacheKey, reasons)
+  return reasons
+}
+
 /**
  * Why a module reaches goal data through the modules it value-imports or value-re-exports,
  * followed transitively (`@/` and relative specifiers; types and packages are not followed),
- * or null. Every file on a chain is checked for goal-module reaches and for goal-table value
- * imports or re-exports from the schema; a repo specifier that resolves to no file is a failure.
+ * or null. Every file on a chain is checked for goal-module reaches, for goal-table value
+ * imports or re-exports from the schema and for relational reads (`db.query.<goal table>`); a
+ * repo specifier that resolves to no file is a failure. Each file is walked once.
  * `read` returns a repo path's source, or undefined when no such file exists.
  * `stopAt` maps a sanctioned reader to the one importer that may skip it; `allowedTables` names the
  * one goal-table import (not re-export) a file may hold.
@@ -492,10 +845,15 @@ function transitiveGoalReach(
     const { specifiers, unfollowable } = valueSpecifiers(source, file)
     if (unfollowable.length > 0)
       return `${chain.join(' -> ')} (cannot follow ${unfollowable[0] as string})`
+    const [relational] = relationalGoalReads(source, file)
+    if (relational !== undefined) return `${chain.join(' -> ')} (${relational})`
     for (const [table, functionName] of allowedTables.get(file) ?? []) {
       const [line] = escapingReferences(source, file, table, functionName)
       if (line !== undefined)
         return `${chain.join(' -> ')} (${table} is referenced outside ${functionName} at line ${line})`
+      const shapeLine = guardShapeLine(source, file, table, functionName)
+      if (shapeLine !== undefined)
+        return `${chain.join(' -> ')} (${functionName} must only return a drizzle sql template naming ${table} or its columns, at line ${shapeLine})`
     }
     for (const specifier of specifiers) {
       if (!isRepoSpecifier(specifier)) continue
@@ -505,11 +863,12 @@ function transitiveGoalReach(
         .map((suffix) => `${base}${suffix}`)
         .find((candidate) => read(candidate) !== undefined)
       if (next !== undefined && stopAt.get(next)?.has(file) === true) continue
-      if (seen.has(base)) continue
-      seen.add(base)
       if (GOAL_MODULE_PATHS.has(base)) return `${[...chain, base].join(' -> ')} (goal module)`
       if (next === undefined && ASSET_SPECIFIER.test(specifier)) continue
       if (next === undefined) return `${file} imports ${specifier}, which resolves to no file`
+      // Keyed by the file it resolves to: `.` (an index) and `../chat` (a file) share a base.
+      if (seen.has(next)) continue
+      seen.add(next)
       queue.push({ file: next, source: read(next) as string, chain: [...chain, next] })
     }
   }
@@ -533,6 +892,152 @@ function sourceFiles(relative: string): string[] {
     .filter((entry) => !/\.test\.[cm]?[jt]sx?$/.test(entry.name))
     .map((entry) => path.join(entry.parentPath, entry.name))
 }
+
+/** The import the relational cases sit under, so their bodies start at line 2. */
+const DB_IMPORT = "import { db } from '@/db'"
+/** Relational reads of a goal table: name, body (after DB_IMPORT), table, line. */
+const RELATIONAL_READS: ReadonlyArray<readonly [string, string, string, number]> = [
+  ['a findMany', 'export const r = () => db.query.goals.findMany()', 'goals', 2],
+  [
+    'a findFirst',
+    'export const r = () => db.query.measureEntries.findFirst()',
+    'measureEntries',
+    2,
+  ],
+  [
+    'an element access',
+    "export const r = () => db.query['goalTargets'].findMany()",
+    'goalTargets',
+    2,
+  ],
+  [
+    'a template-literal element access',
+    'export const r = () => db.query[`goalSeriesLinks`].findMany()',
+    'goalSeriesLinks',
+    2,
+  ],
+  [
+    'an aliased db.query',
+    'const q = db.query\nexport const r = () => q.measures.findMany()',
+    'measures',
+    3,
+  ],
+  [
+    'an alias of an alias',
+    'const q = db.query\nconst p = q\nexport const r = () => p.goals.findMany()',
+    'goals',
+    4,
+  ],
+  ['a destructured table', 'const { goals } = db.query', 'goals', 2],
+  ['a renamed destructured table', 'const { measures: m } = db.query', 'measures', 2],
+  ['a string-keyed destructure', "const { 'goals': g } = db.query", 'goals', 2],
+  [
+    'a destructured query',
+    'const { query } = db\nexport const r = () => query.goals.findFirst()',
+    'goals',
+    3,
+  ],
+  ['a nested destructure', 'const {\n  query: { goalTargets },\n} = db', 'goalTargets', 3],
+  ['an aliased db', "const d = db\nexport const r = () => d['query'].goals.findMany()", 'goals', 3],
+  [
+    'a renamed db import',
+    "import { db as base } from '@/db'\nexport const r = () => base.query.goals.findMany()",
+    'goals',
+    3,
+  ],
+  [
+    'a namespace import of @/db',
+    "import * as store from '@/db'\nexport const r = () => store.db.query.goals.findMany()",
+    'goals',
+    3,
+  ],
+  [
+    'a cast and a non-null assertion',
+    'export const r = () => (db.query as typeof db.query)!.goals.findMany()',
+    'goals',
+    2,
+  ],
+  ['optional chaining', 'export const r = () => db?.query?.goals?.findMany()', 'goals', 2],
+  [
+    'any other receiver',
+    'export const r = (tx: typeof db) => tx.query.goals.findMany()',
+    'goals',
+    2,
+  ],
+  [
+    'a destructured query of any other receiver',
+    'export const r = (tx: typeof db) => {\n  const { query } = tx\n  return query.goals.findMany()\n}',
+    'goals',
+    4,
+  ],
+]
+/** Relational loads that cannot be resolved statically: name, body (after DB_IMPORT), reason, line. */
+const RELATIONAL_UNFOLLOWABLE: ReadonlyArray<readonly [string, string, string, number]> = [
+  [
+    'db.query passed to a function',
+    'export const r = Object.keys(db.query)',
+    'db.query passed on as a value',
+    2,
+  ],
+  [
+    'an alias of db.query returned',
+    'const q = db.query\nexport const r = () => q',
+    'db.query passed on as a value',
+    3,
+  ],
+  ['db.query exported', 'export const q = db.query', 'db.query passed on as a value', 2],
+  ['db.query spread', 'export const all = { ...db.query }', 'db.query passed on as a value', 2],
+  ['db.query assigned', 'let q: unknown\nq = db.query', 'db.query passed on as a value', 3],
+  ['an array pattern', 'const [first] = db.query', 'db.query passed on as a value', 2],
+  [
+    'a computed key on db.query',
+    "export const r = (k: 'goals') => db.query[k]",
+    'a computed key on db.query',
+    2,
+  ],
+  ['a computed key on db', "export const r = (k: 'query') => db[k]", 'a computed key on db', 2],
+  [
+    'a computed destructuring key',
+    "export const r = (k: 'goals') => {\n  const { [k]: t } = db.query\n  return t\n}",
+    'a computed key on db.query',
+    3,
+  ],
+  [
+    'a rest element',
+    'const { users, ...rest } = db.query',
+    'a rest element taken from db.query',
+    2,
+  ],
+  [
+    'the @/db namespace passed on',
+    "import * as store from '@/db'\nexport const s = store",
+    'the @/db namespace passed on as a value',
+    3,
+  ],
+  [
+    'a dynamic import of @/db',
+    "export const r = () => import('@/db')",
+    'a dynamic load of @/db',
+    2,
+  ],
+  ['a require of @/db', "export const r = require('@/db')", 'a dynamic load of @/db', 2],
+  ['an import-equals of @/db', "import store = require('@/db')", 'a dynamic load of @/db', 2],
+  ['a re-export of db', "export { db } from '@/db'", 'a re-export of @/db', 2],
+  ['export * from @/db', "export * from '@/db'", 'a re-export of @/db', 2],
+]
+/** Sources that touch db.query or `.query` without reading a goal table. */
+const RELATIONAL_CLEAN: readonly string[] = [
+  'export const r = () => db.query.users.findFirst()',
+  'const q = db.query\nexport const r = () => q.events.findMany()',
+  'const { users, events: e } = db.query',
+  'const { query, select } = db\nexport const r = () => query.users.findMany(select)',
+  'const { select, ...rest } = db\nexport const r = () => rest.query.users.findMany(select)',
+  'export const r = (p: { query: string }) => encodeURIComponent(p.query)',
+  "type Q = typeof db.query\nexport type G = Q['goals']",
+  'export const r = (move: (d: typeof db) => void) => move(db)',
+  "// db.query.goals in a comment\nexport const p = 'db.query.goals'",
+  "export { users } from '@/db/schema'\nexport type { db as Db } from '@/db'",
+]
 
 describe('goals privacy', () => {
   it.each(CROSS_USER_AND_CY_PATHS)('%s exists (the scan is not vacuous)', (relative) => {
@@ -775,6 +1280,78 @@ describe('goals privacy', () => {
         expect(run(withImport(`${guardFn}\nexport { notGoalDoneEvent }`))).toBe(escape(3))
         expect(run(withImport(`${guardFn}\nexport default notGoalDoneEvent`))).toBe(escape(3))
       })
+
+      it.each([
+        ['an exported alias', 'export const f = notGoalDoneEvent'],
+        ['a local alias that is exported', 'const f = notGoalDoneEvent\nexport { f }'],
+        ['a renamed export', 'export { notGoalDoneEvent as f }'],
+        ['a bound copy', "export const f = notGoalDoneEvent.bind(null, 'u')"],
+      ])('fails on %s of the guard', (_name, rest) => {
+        expect(run(withImport(`${guardFn}\n${rest}`))).toBe(escape(3))
+      })
+
+      it('tracks a renamed goals import inside and outside the guard', () => {
+        const files = (rest: string) => ({
+          [consumer]: "import { e } from '@/server/core/events'",
+          [core]: `import { events, goals as g } from '@/db/schema'\nfunction notGoalDoneEvent(userId: string) {\n  return sql\`\${g.userId} = \${userId}\`\n}\n${rest}`,
+          ...SCHEMA_STUB,
+        })
+        expect(run(files("export const d = () => notGoalDoneEvent('u')"))).toBeNull()
+        expect(run(files('export const t = g'))).toBe(escape(5))
+      })
+
+      const shape = (line: number) =>
+        `${consumer} -> ${core} (notGoalDoneEvent must only return a drizzle sql template naming goals or its columns, at line ${line})`
+
+      it.each([
+        ['a body returning the table', 'function notGoalDoneEvent() {\n  return goals\n}', 3],
+        [
+          'a select from the table',
+          'function notGoalDoneEvent() {\n  return db.select().from(goals)\n}',
+          3,
+        ],
+        [
+          'a select inside the template',
+          'function notGoalDoneEvent() {\n  return sql`${db.select().from(goals)}`\n}',
+          3,
+        ],
+        [
+          'a second statement',
+          'function notGoalDoneEvent() {\n  const t = goals\n  return sql`${t}`\n}',
+          3,
+        ],
+        [
+          'a goals default parameter',
+          'function notGoalDoneEvent(t = goals) {\n  return sql`${t}`\n}',
+          2,
+        ],
+        ['a tag other than sql', 'function notGoalDoneEvent() {\n  return raw`${goals}`\n}', 3],
+        [
+          'a local sql',
+          'const sql = (s: TemplateStringsArray) => s\nfunction notGoalDoneEvent() {\n  return sql`${goals.id}`\n}',
+          4,
+        ],
+        [
+          'a sql from another module',
+          "import { sql } from '@/lib/sql'\nfunction notGoalDoneEvent() {\n  return sql`${goals.id}`\n}",
+          4,
+        ],
+        ['an empty body', 'function notGoalDoneEvent() {}', 2],
+      ])('fails on %s', (_name, rest, line) => {
+        expect(run({ ...withImport(rest), 'src/lib/sql.ts': 'export const sql = 1' })).toBe(
+          shape(line),
+        )
+      })
+
+      it('passes a guard whose sql comes from drizzle-orm', () => {
+        expect(
+          run(
+            withImport(
+              `import { sql } from 'drizzle-orm'\n${guardFn}\nexport const d = () => notGoalDoneEvent('u')`,
+            ),
+          ),
+        ).toBeNull()
+      })
     })
 
     describe('loads the walk cannot follow fail closed', () => {
@@ -829,6 +1406,10 @@ describe('goals privacy', () => {
         expect(
           run(viaView('export const a = { require: 1 }\nexport const b = a.require', GOAL_STUB)),
         ).toBeNull()
+      })
+
+      it('is not tripped by a local declared as require', () => {
+        expect(run(viaView('const require = 1\nexport const b = 2', GOAL_STUB))).toBeNull()
       })
     })
 
@@ -975,6 +1556,72 @@ describe('goals privacy', () => {
       expect(run({ ...files, 'src/lib/chat/a.mts': '' })).toBeNull()
     })
 
+    describe('relational reads through db.query', () => {
+      const DB_STUBS = { 'src/db/index.ts': 'export const db = 1', ...SCHEMA_STUB }
+      const viaDb = (body: string) => run(viaView(`${DB_IMPORT}\n${body}`, DB_STUBS))
+
+      it.each(RELATIONAL_READS)('catches %s in an intermediate', (_name, body, table, line) => {
+        expect(viaDb(body)).toBe(
+          `${consumer} -> ${VIEW} (reads ${table} through db.query at line ${line})`,
+        )
+      })
+
+      it.each(RELATIONAL_UNFOLLOWABLE)(
+        'fails closed on %s in an intermediate',
+        (_name, body, reason, line) => {
+          expect(viaDb(body)).toBe(
+            `${consumer} -> ${VIEW} (cannot follow ${reason} at line ${line})`,
+          )
+        },
+      )
+
+      it.each(RELATIONAL_CLEAN)('passes the relational use %s', (body) => {
+        expect(viaDb(body)).toBeNull()
+      })
+
+      it('catches a relational read in the consumer itself', () => {
+        expect(
+          transitiveGoalReach(
+            consumer,
+            `${DB_IMPORT}\nexport const r = () => db.query.goals.findMany()`,
+            fixture(DB_STUBS),
+          ),
+        ).toBe(`${consumer} (reads goals through db.query at line 2)`)
+      })
+
+      it('catches a relational read in the allowed core/events file', () => {
+        const core = 'src/server/core/events.ts'
+        expect(
+          run({
+            [consumer]: "import { e } from '@/server/core/events'",
+            [core]: `${DB_IMPORT}\nexport const r = () => db.query.goals.findMany()`,
+            ...DB_STUBS,
+          }),
+        ).toBe(`${consumer} -> ${core} (reads goals through db.query at line 2)`)
+      })
+    })
+
+    it('keys the walk on resolved files, so `.` and `../chat` both get walked', () => {
+      const files = {
+        [consumer]: "import '.'\nimport '../chat'",
+        'src/lib/chat/index.ts': '',
+        'src/lib/chat.ts': "export * from '@/server/queries/goals'",
+        ...GOAL_STUB,
+      }
+      expect(run(files)).toBe(
+        `${consumer} -> src/lib/chat.ts -> src/server/queries/goals (goal module)`,
+      )
+    })
+
+    it.each([
+      ['an empty import', "import {} from '@/server/queries/goals'"],
+      ['an empty re-export', "export {} from '@/server/queries/goals'"],
+    ])('treats %s from a goal module as a load', (_name, body) => {
+      expect(run(viaView(body, GOAL_STUB))).toBe(
+        `${consumer} -> ${VIEW} -> src/server/queries/goals (goal module)`,
+      )
+    })
+
     it('terminates on an import cycle', () => {
       const files = {
         [consumer]: "import './a'",
@@ -1110,5 +1757,25 @@ describe('goals privacy', () => {
     "import { getCyGoals } from '@/server/queries/cy-goals'",
   ])('the scan ignores %s', (source) => {
     expect(goalReach(source)).toBeNull()
+  })
+
+  it.each(RELATIONAL_READS)(
+    'the scan catches a relational read: %s',
+    (_name, body, table, line) => {
+      expect(goalReach(`${DB_IMPORT}\n${body}`)).toBe(
+        `reads ${table} through db.query at line ${line}`,
+      )
+    },
+  )
+
+  it.each(RELATIONAL_UNFOLLOWABLE)(
+    'the scan fails closed on a relational load it cannot follow: %s',
+    (_name, body, reason, line) => {
+      expect(goalReach(`${DB_IMPORT}\n${body}`)).toBe(`cannot follow ${reason} at line ${line}`)
+    },
+  )
+
+  it.each(RELATIONAL_CLEAN)('the scan ignores the relational use %s', (body) => {
+    expect(goalReach(`${DB_IMPORT}\n${body}`)).toBeNull()
   })
 })
