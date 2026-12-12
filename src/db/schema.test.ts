@@ -3,6 +3,7 @@ import { getTableConfig } from 'drizzle-orm/pg-core'
 import * as schema from '@/db/schema'
 import {
   events,
+  checkIns,
   conversations,
   eventSeries,
   calendarPrefs,
@@ -97,6 +98,19 @@ it('events is indexed for the per-user start read, the per-series slot reads and
     ['events_user_start_idx', ['user_id', 'start_at'], false, true],
     ['events_user_series_start_idx', ['user_id', 'series_id', 'start_at'], false, true],
     ['events_series_id_idx', ['series_id'], false, true],
+  ])
+})
+
+it('check_ins is indexed for the per-person week read and the series FK (#686)', () => {
+  const indexes = getTableConfig(checkIns).indexes.map((index) => [
+    index.config.name,
+    index.config.columns.map((column) => ('name' in column ? column.name : null)),
+    index.config.unique,
+    index.config.where === undefined,
+  ])
+  expect(indexes).toEqual([
+    ['check_ins_user_id_occurred_at_idx', ['user_id', 'occurred_at'], false, true],
+    ['check_ins_series_id_idx', ['series_id'], false, true],
   ])
 })
 

@@ -1,0 +1,1 @@
+CREATE INDEX "check_ins_series_id_idx" ON "check_ins" USING btree ("series_id");

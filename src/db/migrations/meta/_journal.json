@@ -344,6 +344,13 @@
       "when": 1797041726232,
       "tag": "0048_events_series_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797049751318,
+      "tag": "0049_check_ins_series_id_index",
+      "breakpoints": true
     }
   ]
 }

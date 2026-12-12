@@ -82,6 +82,18 @@ describe('EntryList', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
+  it('shows the error and leaves no rejection when the delete call throws', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockRejectedValue(new Error('network'))
+    render(<EntryList measureName="Distance" entries={ENTRIES} totalEntries={2} />)
+    await user.click(screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not delete the entry. Try again.'),
+    )
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
   it('cancelling leaves the entry alone', async () => {
     const user = userEvent.setup()
     render(<EntryList measureName="Distance" entries={ENTRIES} totalEntries={2} />)
