@@ -302,9 +302,36 @@ describe('updateMeasureEntry', () => {
     expect(logger.error).toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['auth', () => vi.mocked(auth).mockRejectedValueOnce(new Error('auth down'))],
+    [
+      'the viewer zone',
+      () => vi.mocked(getViewerTimeZone).mockRejectedValueOnce(new Error('zone')),
+    ],
+    [
+      'the entry read',
+      () =>
+        m.selectWhere.mockImplementationOnce(() => {
+          throw new Error('db down')
+        }),
+    ],
+  ])('answers an error instead of throwing when %s fails', async (_name, arrange) => {
+    arrange()
+    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Failed to save entry' })
+    expect(logger.error).toHaveBeenCalled()
+    expect(m.set).not.toHaveBeenCalled()
+  })
 })
 
 describe('deleteMeasureEntry', () => {
+  it('answers an error instead of throwing when auth fails', async () => {
+    vi.mocked(auth).mockRejectedValueOnce(new Error('auth down'))
+    expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ error: 'Failed to delete entry' })
+    expect(logger.error).toHaveBeenCalled()
+    expect(m.deleteWhere).not.toHaveBeenCalled()
+  })
+
   it('deletes by id AND user', async () => {
     expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ data: { id: ENTRY_ID } })
     expect(m.deleteWhere).toHaveBeenCalledWith({
