@@ -350,7 +350,7 @@ describe('getProfileWeekEvents', () => {
     const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([{ kind: 'busy', id: 'evt-1', startAt: row.startAt, endAt: row.endAt }])
-    const busyRow = result[0] as Record<string, unknown>
+    const busyRow = result[0] as object
     expect('title' in busyRow).toBe(false)
     expect('location' in busyRow).toBe(false)
     expect('description' in busyRow).toBe(false)
@@ -466,7 +466,7 @@ describe('getProfileWeekEvents', () => {
     const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([{ kind: 'busy', id: 'evt-1', startAt: row.startAt, endAt: row.endAt }])
-    const busyRow = result[0] as Record<string, unknown>
+    const busyRow = result[0] as object
     expect('title' in busyRow).toBe(false)
   })
 

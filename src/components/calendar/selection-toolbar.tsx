@@ -46,7 +46,19 @@ export interface SelectionToolbarProps {
   readonly onChanged: () => void
 }
 
-type BulkResult = { readonly data: unknown } | { readonly error: unknown }
+interface BulkOk {
+  readonly data: unknown
+}
+
+interface BulkFailure {
+  readonly error: unknown
+}
+
+type BulkResult = BulkOk | BulkFailure
+
+interface FixedGate {
+  readonly allowFixed?: true
+}
 
 const KEEP = 'keep'
 const DEFAULT_COLOR = 'default'
@@ -150,9 +162,7 @@ export function SelectionToolbar({
 
   // null = the person declined the fixed question; otherwise the allowFixed spread.
   // `total`: the action covers the whole selection, so a mixed one says so.
-  async function fixedGate(
-    action: LockedChangeContext['action'],
-  ): Promise<{ allowFixed?: true } | null> {
+  async function fixedGate(action: LockedChangeContext['action']): Promise<FixedGate | null> {
     if (fixedSelected.length === 0) return {}
     const ok = await confirmFixed({ action, events: fixedSelected, total: selected.length })
     return ok ? { allowFixed: true } : null

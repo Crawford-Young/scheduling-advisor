@@ -136,31 +136,56 @@ export interface SharedChecklistItem {
  * field by field per kind, with no `shared` flag and no checklist item ids.
  */
 export type SharedDetailBlock =
-  | { readonly id: string; readonly kind: 'note'; readonly text: string }
-  | {
-      readonly id: string
-      readonly kind: 'checklist'
-      readonly label: string
-      readonly items: readonly SharedChecklistItem[]
-    }
-  | { readonly id: string; readonly kind: 'link'; readonly label: string; readonly url: string }
-  | { readonly id: string; readonly kind: 'exercise'; readonly plan: SessionPlan }
+  SharedNoteBlock | SharedChecklistBlock | SharedLinkBlock | SharedExerciseBlock
 
-export type ProfileWeekEvent =
-  | {
-      readonly kind: 'public'
-      readonly id: string
-      readonly title: string
-      readonly startAt: Date
-      readonly endAt: Date
-      readonly allDay: boolean
-      readonly color: string | null
-      readonly location: string | null
-      readonly description: string | null
-      readonly completed: boolean
-      readonly details: readonly SharedDetailBlock[]
-    }
-  | { readonly kind: 'busy'; readonly id: string; readonly startAt: Date; readonly endAt: Date }
+interface SharedNoteBlock {
+  readonly id: string
+  readonly kind: 'note'
+  readonly text: string
+}
+
+interface SharedChecklistBlock {
+  readonly id: string
+  readonly kind: 'checklist'
+  readonly label: string
+  readonly items: readonly SharedChecklistItem[]
+}
+
+interface SharedLinkBlock {
+  readonly id: string
+  readonly kind: 'link'
+  readonly label: string
+  readonly url: string
+}
+
+interface SharedExerciseBlock {
+  readonly id: string
+  readonly kind: 'exercise'
+  readonly plan: SessionPlan
+}
+
+export type ProfileWeekEvent = PublicProfileWeekEvent | BusyProfileWeekEvent
+
+interface PublicProfileWeekEvent {
+  readonly kind: 'public'
+  readonly id: string
+  readonly title: string
+  readonly startAt: Date
+  readonly endAt: Date
+  readonly allDay: boolean
+  readonly color: string | null
+  readonly location: string | null
+  readonly description: string | null
+  readonly completed: boolean
+  readonly details: readonly SharedDetailBlock[]
+}
+
+interface BusyProfileWeekEvent {
+  readonly kind: 'busy'
+  readonly id: string
+  readonly startAt: Date
+  readonly endAt: Date
+}
 
 /**
  * One block in the outgoing shape, FIELD BY FIELD per kind — never a spread,

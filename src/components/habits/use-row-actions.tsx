@@ -71,15 +71,17 @@ function ConfirmDeleteDialog({
   )
 }
 
+interface SharingFields {
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+}
+
 /**
  * The location/description Shared flags of a submit, present only when the
  * dialog emitted them (it always does) — so a save never clears them by
  * omission (cybond-specs#8).
  */
-function sharingFields(values: EventFormValues): {
-  readonly locationVisible?: boolean
-  readonly descriptionVisible?: boolean
-} {
+function sharingFields(values: EventFormValues): SharingFields {
   return {
     ...(values.locationVisible !== undefined ? { locationVisible: values.locationVisible } : {}),
     ...(values.descriptionVisible !== undefined
@@ -88,25 +90,36 @@ function sharingFields(values: EventFormValues): {
   }
 }
 
+interface TrackingFields {
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
+}
+
 /**
  * The tracking keys of a submit, present only when the dialog emitted them
  * (it does whenever it shows the tracking fields) — so an edit never clears a
  * row's tracking by omission.
  */
-function trackingFields(
-  values: EventFormValues,
-): { readonly tracked: boolean; readonly weeklyTarget: number | null } | Record<string, never> {
+function trackingFields(values: EventFormValues): TrackingFields | Record<string, never> {
   return values.tracked === undefined
     ? {}
     : { tracked: values.tracked, weeklyTarget: values.weeklyTarget ?? null }
+}
+
+interface FixedField {
+  readonly fixed?: boolean
 }
 
 /**
  * The Fixed flag of a submit, present only when the dialog emitted it (it
  * always does) — so a save never clears it by omission (cybond-specs#9).
  */
-function fixedField(values: EventFormValues): { readonly fixed?: boolean } {
+function fixedField(values: EventFormValues): FixedField {
   return values.fixed !== undefined ? { fixed: values.fixed } : {}
+}
+
+interface ReminderField {
+  readonly remindMinutesBefore?: RemindMinutesBefore | null
 }
 
 /**
@@ -114,9 +127,7 @@ function fixedField(values: EventFormValues): { readonly fixed?: boolean } {
  * Remind me select — so a save never clears a stored reminder by omission
  * (cybond-specs#5).
  */
-function reminderField(values: EventFormValues): {
-  readonly remindMinutesBefore?: RemindMinutesBefore | null
-} {
+function reminderField(values: EventFormValues): ReminderField {
   return values.remindMinutesBefore !== undefined
     ? { remindMinutesBefore: values.remindMinutesBefore }
     : {}
@@ -426,6 +437,11 @@ function daysInMonth(year: number, monthIndex: number): number {
   return new Date(year, monthIndex + 1, 0).getDate()
 }
 
+interface SeriesAnchor {
+  readonly startAt: string
+  readonly endAt: string
+}
+
 /**
  * Builds a representative `startAt`/`endAt` pair for seeding the (byte-shared)
  * `EventFormDialog` from a series rule. The dialog derives monthly-day-mode
@@ -436,10 +452,7 @@ function daysInMonth(year: number, monthIndex: number): number {
  * into the next month (weekly/daily/monthly-nth rules don't depend on the
  * anchor's day, so "now" is used there for a natural-feeling default).
  */
-function buildSeriesAnchor(series: SeriesActionsRow): {
-  readonly startAt: string
-  readonly endAt: string
-} {
+function buildSeriesAnchor(series: SeriesActionsRow): SeriesAnchor {
   const hours = Math.floor(series.startMinutes / MINUTES_PER_HOUR)
   const minutes = series.startMinutes % MINUTES_PER_HOUR
   const now = new Date()

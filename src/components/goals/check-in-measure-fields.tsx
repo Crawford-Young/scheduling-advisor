@@ -48,10 +48,12 @@ interface FieldProps {
   readonly onChange: (draft: MeasureDraft) => void
 }
 
-function errorAria(
-  invalid: boolean,
-  describedBy: string | undefined,
-): { 'aria-invalid'?: true; 'aria-describedby'?: string } {
+interface ErrorAria {
+  readonly 'aria-invalid'?: true
+  readonly 'aria-describedby'?: string
+}
+
+function errorAria(invalid: boolean, describedBy: string | undefined): ErrorAria {
   return invalid ? { 'aria-invalid': true, 'aria-describedby': describedBy } : {}
 }
 
