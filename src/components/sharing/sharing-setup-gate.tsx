@@ -9,12 +9,14 @@ import { SharingSetupDialog } from './sharing-setup-dialog'
  * step (cybond-specs#8) only while the session user's `sharingSetupAt` is null
  * (no prefs row counts as unanswered). Server truth, so an answered step never
  * shows again on any device; the action's revalidation drops it here. It waits
- * while a first run is pending (cybond-specs#16), so the two never stack; the
- * first run is read only for a user who still owes the answer.
+ * while a first run is pending (cybond-specs#16), so the two never stack.
+ * Both reads start before the first await: each calls `auth()` (request
+ * headers), which throws once the page's `after()` has closed the shared
+ * request store (#682).
  */
 export async function SharingSetupGate(): Promise<React.JSX.Element | null> {
-  const prefs = await getCalendarPrefs()
+  const [prefs, pendingFirstRun] = await Promise.all([getCalendarPrefs(), getPendingFirstRun()])
   if (!needsSharingSetup(prefs)) return null
-  if ((await getPendingFirstRun()) !== null) return null
+  if (pendingFirstRun !== null) return null
   return <SharingSetupDialog />
 }

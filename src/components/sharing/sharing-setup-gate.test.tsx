@@ -53,10 +53,32 @@ describe('SharingSetupGate', () => {
     expect(screen.queryByTestId('sharing-setup-dialog')).not.toBeInTheDocument()
   })
 
-  it('mounts nothing once the step was answered, without reading the first run', async () => {
+  it('mounts nothing once the step was answered', async () => {
     await renderGate({ sharingSetupAt: new Date('2026-11-01T10:00:00Z') } as Prefs)
     expect(screen.queryByTestId('sharing-setup-dialog')).not.toBeInTheDocument()
+  })
+
+  // #682: both reads call auth() (request headers), so they must start before
+  // the gate's first await, or a later one can land after the page's after().
+  it('starts both reads before either resolves', async () => {
+    let resolvePrefs: (value: Prefs) => void = () => undefined
+    let resolveFirstRun: (value: null) => void = () => undefined
+    vi.mocked(getCalendarPrefs).mockReturnValueOnce(
+      new Promise<Prefs>((resolve) => {
+        resolvePrefs = resolve
+      }),
+    )
+    vi.mocked(getPendingFirstRun).mockReturnValueOnce(
+      new Promise<null>((resolve) => {
+        resolveFirstRun = resolve
+      }),
+    )
+    const pending = SharingSetupGate()
     expect(getCalendarPrefs).toHaveBeenCalledTimes(1)
-    expect(getPendingFirstRun).not.toHaveBeenCalled()
+    expect(getPendingFirstRun).toHaveBeenCalledTimes(1)
+    resolvePrefs({ sharingSetupAt: null } as Prefs)
+    resolveFirstRun(null)
+    render(<>{await pending}</>)
+    expect(screen.getByTestId('sharing-setup-dialog')).toBeInTheDocument()
   })
 })
