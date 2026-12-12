@@ -11,6 +11,7 @@ import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.f
 import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
 import { moveEventRows, type EventMovePlan } from '@/server/event-moves'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
+import { titlePrefix } from './title-prefix'
 import { CALENDAR_IMPORT_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import {
   DEV_TOKEN_ENC_KEY,
@@ -734,6 +735,16 @@ export async function deleteEventsTitled(prefix: string): Promise<void> {
         like(schema.eventSeries.title, `${prefix}%`),
       ),
     )
+}
+
+/**
+ * A title prefix unique to one test (`titlePrefix`: no slug's prefix begins
+ * another's), cleared first so a retry starts over.
+ */
+export async function freshPrefix(scope: string, slug: string): Promise<string> {
+  const prefix = titlePrefix(scope, slug)
+  await deleteEventsTitled(prefix)
+  return prefix
 }
 
 /** Inserts events for the seeded user and returns their ids, in order. */
