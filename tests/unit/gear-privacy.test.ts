@@ -273,7 +273,7 @@ describe('gear privacy: an importer that is not listed is refused', () => {
     ['a side-effect import', MCP_FIXTURE, "import '@/server/actions/gear'"],
     ['a type-only import', CHAT_FIXTURE, "import type { GearItem } from '@/lib/gear'"],
     ['an import type', CHAT_FIXTURE, "type Item = import('@/lib/gear').GearItem"],
-    ['the lib', MCP_FIXTURE, "import { groupGear } from '@/lib/gear'"],
+    ['the lib', MCP_FIXTURE, "import { gearKey } from '@/lib/gear'"],
     ['the view', 'src/components/profile/fixture.tsx', "import { MyGear } from '../me/my-gear'"],
     ['a relative import', CHAT_FIXTURE, "import { getMyGear } from '../../server/queries/gear'"],
     ['a sibling import', ACTION_FIXTURE, "import { addGear } from './gear'"],
