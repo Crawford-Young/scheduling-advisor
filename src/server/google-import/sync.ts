@@ -79,7 +79,8 @@ const MS_PER_DAY = 86_400_000
 const INSERT_CHUNK = 500
 /**
  * The most released meetings one run looks up in its calendar (#377 adoption):
- * one Google list each. The rest wait for the next run (`readAdoptable`).
+ * one Google list each. A page that reaches it lists the calendar in full
+ * instead (`run`), so the donor read moves every deselected link at once.
  */
 export const MAX_ADOPTIONS_PER_RUN = 25
 /**
@@ -448,28 +449,22 @@ async function readAdoptable(
 }
 
 /**
- * One run's share of the released links, in order: each new meeting until
- * `MAX_ADOPTIONS_PER_RUN` distinct iCalUIDs (a later link of a meeting already
- * taken is consumed with it). The cursor passes only the consumed links released
- * at or before `settled` (`now - ADOPT_SETTLE_MS`): a newer one is looked up now
- * but stays ahead of the cursor, so a release its run commits later, stamped
+ * One read of the released links, in order: its distinct iCalUIDs (a later link
+ * of a meeting already taken is consumed with it), looked up one by one unless
+ * they reach `MAX_ADOPTIONS_PER_RUN`, when the run lists in full instead. Either
+ * way every row is consumed, and the cursor passes only those released at or
+ * before `settled` (`now - ADOPT_SETTLE_MS`): a newer one is looked up now but
+ * stays ahead of the cursor, so a release its run commits later, stamped
  * earlier, still lands ahead of it and is read next time. A lookup that finds
  * nothing is passed like any other, so an absent meeting is never read again
- * once settled. Null: nothing settled was consumed, and the cursor stays.
+ * once settled. Null: nothing settled was read, and the cursor stays.
  */
 function adoptionPage(rows: readonly ReleasedLink[], settled: number): Adoptable {
-  const uids: string[] = []
-  const taken = new Set<string>()
   let cursor: AdoptCursor | null = null
   for (const row of rows) {
-    if (!taken.has(row.icalUid)) {
-      if (taken.size === MAX_ADOPTIONS_PER_RUN) break
-      taken.add(row.icalUid)
-      uids.push(row.icalUid)
-    }
     if (row.releasedAt.getTime() <= settled) cursor = { releasedAt: row.releasedAt, linkId: row.id }
   }
-  return { uids, cursor }
+  return { uids: [...new Set(rows.map((row) => row.icalUid))], cursor }
 }
 
 /** The listed items, then each looked-up item whose Google id none before it has. */
@@ -1029,27 +1024,38 @@ async function run(
   // iCalUIDs (#377) turns on the stored links (`needsUidBackfill` says why it is bounded).
   const stored = await at('read', () => readState(userId, calendarId, now))
   const uidBackfill = claimed.syncToken !== null && needsUidBackfill(stored, now)
-  const listedChanges = await listChanges(
-    userId,
-    calendarId,
-    uidBackfill ? null : claimed.syncToken,
-    now,
-  )
-  const { nextSyncToken, fullList } = listedChanges
   // Adoption (#377): a copy this calendar skipped while another calendar owned
   // its meeting is never in its delta again, so each meeting released past its
-  // cursor is looked up here by iCalUID. A full list holds every copy already
-  // and leaves the cursor, and a calendar that never finished a run lists in full.
+  // cursor is looked up by iCalUID. Its page is read before the list: a page that
+  // reaches `MAX_ADOPTIONS_PER_RUN` lists in full instead (keeping the token, as
+  // the backfill list does), which holds every copy and moves every deselected
+  // link through the donor read in one run. A run that lists in full anyway (no
+  // token, the backfill, a calendar that never finished a run) reads no page.
   const firstSyncedAt = claimed.firstSyncedAt
-  const adoptable: Adoptable =
-    fullList || firstSyncedAt === null
-      ? { uids: [], cursor: null }
+  const page =
+    claimed.syncToken === null || uidBackfill || firstSyncedAt === null
+      ? null
       : adoptionPage(
           await at('read', () =>
             readAdoptable(userId, calendarId, adoptStart({ ...claimed, firstSyncedAt })),
           ),
           now.getTime() - ADOPT_SETTLE_MS,
         )
+  const adoptionList = page !== null && page.uids.length >= MAX_ADOPTIONS_PER_RUN
+  const keepToken = uidBackfill || adoptionList
+  const listedChanges = await listChanges(
+    userId,
+    calendarId,
+    keepToken ? null : claimed.syncToken,
+    now,
+  )
+  const { nextSyncToken, fullList } = listedChanges
+  // A full list holds every copy already. The page's list passes its settled rows;
+  // a 410's leaves the cursor where it was.
+  const adoptable: Adoptable =
+    page === null || (fullList && !adoptionList)
+      ? { uids: [], cursor: null }
+      : { uids: adoptionList ? [] : page.uids, cursor: page.cursor }
   const lookedUp = await at('list', async () => {
     const out: GoogleEvent[] = []
     for (const iCalUID of adoptable.uids) {
@@ -1112,11 +1118,11 @@ async function run(
   )
   const generated = await at('generate', () => generate(planned, now))
   const plan = await at('plan', async () => withGenerations(planned, generated))
-  // A list forced only by the backfill keeps its prior token, so the next run
-  // re-reads the delta since it: a change it holds is never lost to the forced
-  // list. That run lists from the token: this list filled or retired every link
-  // `needsUidBackfill` asked about.
-  const keptToken = uidBackfill ? claimed.syncToken! : nextSyncToken
+  // A list forced only by the backfill or a full adoption page keeps its prior
+  // token, so the next run re-reads the delta since it: a change it holds is never
+  // lost to the forced list. That run lists from the token: this list filled or
+  // retired every link `needsUidBackfill` asked about, and the cursor passed the page.
+  const keptToken = keepToken ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
     db.batch(
       batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor, adoptable.cursor),
@@ -1127,6 +1133,7 @@ async function run(
       userId,
       items: listedChanges.items.length,
       adoptLookups: adoptable.uids.length,
+      adoptionList,
       adopted: listedItems.length - listedChanges.items.length,
       copies: listedItems.length - items.length,
       expansions: expansions.length,

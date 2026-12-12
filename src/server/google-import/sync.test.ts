@@ -1651,14 +1651,15 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
-    expect(callsMatching(ADOPT_READ)).toEqual([])
+    // The page is read before the list (a full one would list in full), then set aside.
+    expect(callsMatching(ADOPT_READ)).toHaveLength(1)
     expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
     expect(stored('adopt_cursor_link_id')).toBeUndefined()
     expect(stored('last_synced_at')).toBe(NOW.toISOString())
   })
 
-  it('caps the lookups at distinct meetings, releases tied at one instant: the cursor stops at the last one taken', async () => {
-    const rows = tied(MAX_ADOPTIONS_PER_RUN + 1)
+  it('looks up every meeting of a page one short of the cap, from the token', async () => {
+    const rows = tied(MAX_ADOPTIONS_PER_RUN - 1)
     // A second release of the first meeting (released in two calendars): consumed, not looked up twice.
     rows.splice(1, 0, [linkId(900), 'uid-0@example.test', RELEASED])
     play({ adoptable: rows })
@@ -1666,14 +1667,54 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(lookedUp()).toEqual(
-      Array.from({ length: MAX_ADOPTIONS_PER_RUN }, (_, i) => `uid-${i}@example.test`),
+      Array.from({ length: MAX_ADOPTIONS_PER_RUN - 1 }, (_, i) => `uid-${i}@example.test`),
     )
-    // The cursor is a (released_at, id) pair, so the next run starts inside the tie.
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: OLD_TOKEN, now: NOW }],
+    ])
+    // The cursor is a (released_at, id) pair, so the next run starts inside a tie.
     expect(stored('adopt_cursor_released_at')).toBe(new Date(RELEASED).toISOString())
-    expect(stored('adopt_cursor_link_id')).toBe(linkId(MAX_ADOPTIONS_PER_RUN - 1))
-    // "Synced" is the run's own time, never a deferred release.
-    expect(stored('last_synced_at')).toBe(NOW.toISOString())
+    expect(stored('adopt_cursor_link_id')).toBe(linkId(MAX_ADOPTIONS_PER_RUN - 2))
     expect(stored('sync_token')).toBe(NEW_TOKEN)
+  })
+
+  it('lists in full instead when the page reaches the cap: no lookup, its token kept, the cursor past every settled row', async () => {
+    const recent = new Date(NOW.getTime() - ADOPT_SETTLE_MS + 1).toISOString()
+    const rows = tied(MAX_ADOPTIONS_PER_RUN + 1)
+    rows.splice(1, 0, [linkId(900), 'uid-0@example.test', RELEASED])
+    rows.push([linkId(901), 'recent@example.test', recent])
+    play({ adoptable: rows })
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    expect(callsMatching(ADOPT_READ)).toHaveLength(1)
+    expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: null, now: NOW }],
+    ])
+    // A full list: the donor read sees every listed meeting, so a deselected link moves now.
+    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: true })
+    expect(callsMatching(DONOR_READ)).toHaveLength(1)
+    // It keeps its prior token, as the backfill list does: the next delta loses no change.
+    expect(stored('sync_token')).toBe(OLD_TOKEN)
+    expect(stored('last_synced_at')).toBe(NOW.toISOString())
+    // Past the last settled row of the read, never past the release still in flight.
+    expect(stored('adopt_cursor_released_at')).toBe(new Date(RELEASED).toISOString())
+    expect(stored('adopt_cursor_link_id')).toBe(linkId(MAX_ADOPTIONS_PER_RUN))
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ adoptLookups: 0, adoptionList: true }),
+      'Google calendar synced',
+    )
+  })
+
+  it('never reads the page on a calendar with no token: it lists in full anyway', async () => {
+    play({ claimed: { ...LATER_RUN, syncToken: null }, adoptable: tied(MAX_ADOPTIONS_PER_RUN) })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(ADOPT_READ)).toEqual([])
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
   })
 
   it('looks up a release newer than the margin, but the cursor stops before it', async () => {
