@@ -32,4 +32,4 @@ peerDependencyRules:
     'eslint-plugin-react>eslint': '10'
 minimumReleaseAgeExclude:
   - nanoid@3.3.18
-  - '@crawfordyoung/ui@0.47.5'
+  - '@crawfordyoung/ui@0.47.6'
