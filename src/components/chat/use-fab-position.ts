@@ -129,9 +129,8 @@ function parseStoredPosition(raw: string | null): FabPosition | null {
   }
 }
 
-// SSR guard: same rationale as readViewportSize above -- accepted per-line gap.
+// Only called from the mount effect, which never runs during the server render pass.
 function readStoredPosition(): FabPosition | null {
-  if (typeof window === 'undefined') return null
   return parseStoredPosition(window.localStorage.getItem(STORAGE_KEY))
 }
 
@@ -142,12 +141,8 @@ interface ViewportSize {
 
 const EMPTY_VIEWPORT: ViewportSize = { width: 0, height: 0 }
 
-// SSR guard: ChatPopup renders on the server (no `next/dynamic` ssr:false), so
-// this initializer runs once during the server render pass where `window` is
-// genuinely undefined. Not exercisable in the jsdom/happy-dom test environment
-// (`window` always exists there) -- accepted per-line branch coverage gap.
+// Only called from the mount effect, which never runs during the server render pass.
 function readViewportSize(): ViewportSize {
-  if (typeof window === 'undefined') return EMPTY_VIEWPORT
   return { width: window.innerWidth, height: window.innerHeight }
 }
 
@@ -162,11 +157,9 @@ function readSidebarWidth(): number {
 // Read only from the release event handler, never during render -- same
 // SSR-safe discipline as the other window reads above. A missing matchMedia
 // implementation (older browsers) degrades to "no reduced-motion preference"
-// rather than throwing; happy-dom always implements matchMedia as a function,
-// so that half of the guard is not exercisable in the test environment --
-// accepted per-line branch coverage gap, same class as the other SSR guards.
+// rather than throwing.
 function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  if (typeof window.matchMedia !== 'function') return false
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 

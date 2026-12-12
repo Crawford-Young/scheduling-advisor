@@ -37,10 +37,10 @@ export default defineConfig({
         'src/proxy.ts',
       ],
       thresholds: {
-        statements: 99,
+        statements: 100,
         branches: 97,
         functions: 100,
-        lines: 99,
+        lines: 100,
       },
     },
   },
