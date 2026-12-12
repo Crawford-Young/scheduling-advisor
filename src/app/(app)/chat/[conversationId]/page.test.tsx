@@ -50,11 +50,12 @@ vi.mock('@/components/chat/full-page-chat-layout', () => ({
   ),
 }))
 
+const CONVO_ID = '6f1c2a9e-3b7d-4e21-9c5a-1d2e3f4a5b6c'
 const NOW = new Date('2026-12-07T20:00:00Z')
 
 function row(type: 'check_in' | 'general'): Record<string, unknown> {
   return {
-    id: 'conv-1',
+    id: CONVO_ID,
     type,
     model: null,
     title: 'December 7, 2026 daily check-in',
@@ -78,9 +79,9 @@ const REFLECTION = {
   ],
 }
 
-function renderPage(seed?: string): Promise<void> {
+function renderPage(seed?: string, conversationId: string = CONVO_ID): Promise<void> {
   return ChatPage({
-    params: Promise.resolve({ conversationId: 'conv-1' }),
+    params: Promise.resolve({ conversationId }),
     searchParams: Promise.resolve(seed === undefined ? {} : { seed }),
   }).then((ui) => {
     render(ui)
@@ -110,10 +111,28 @@ describe('ChatPage', () => {
     await expect(renderPage()).rejects.toThrow('NOT_FOUND')
   })
 
+  // #265: a typo or the retired /chat/new is not a uuid. It is a clean
+  // not-found, decided before any query, so no database error is reported.
+  it.each(['new', 'conv-1', `${CONVO_ID}x`, CONVO_ID.toUpperCase().replace(/-/g, '')])(
+    'is not found without a query when the id %s is not a uuid',
+    async (id) => {
+      await expect(renderPage(undefined, id)).rejects.toThrow('NOT_FOUND')
+      expect(whereMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it('queries an id of any uuid version, as Postgres does', async () => {
+    whereMock.mockResolvedValueOnce([])
+    await expect(renderPage(undefined, '00000000-0000-0000-0000-000000000001')).rejects.toThrow(
+      'NOT_FOUND',
+    )
+    expect(whereMock).toHaveBeenCalledTimes(1)
+  })
+
   it('renders the conversation with the caller’s balance and no prefill', async () => {
     await renderPage()
     const layout = screen.getByTestId('layout')
-    expect(layout).toHaveAttribute('data-id', 'conv-1')
+    expect(layout).toHaveAttribute('data-id', CONVO_ID)
     expect(layout).toHaveAttribute('data-balance', '4')
     expect(balanceMock).toHaveBeenCalledWith('user-1')
     expect(prefill()).toBe('none')
