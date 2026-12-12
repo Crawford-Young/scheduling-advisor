@@ -25,7 +25,7 @@ vi.mock('@/db', async () => {
   }
 })
 
-import { importedTargets } from '@/server/google-import/links'
+import { importedColors, importedTargets } from '@/server/google-import/links'
 
 const USER = 'user-a'
 const EVENT = '0b6f6a0e-0d1c-4b7e-9a51-4f2f0f5f8a01'
@@ -154,5 +154,79 @@ describe('importedTargets', () => {
       seriesIds: new Set(),
       unfixedSeriesIds: new Set(),
     })
+  })
+})
+
+// #674 part C: the Google calendar colour of the person's own imported rows,
+// for their own calendar page only.
+describe('importedColors', () => {
+  it("reads one person's links in one statement", async () => {
+    await importedColors(USER)
+    expect(proxy.calls).toHaveLength(1)
+    expect(proxy.calls[0]!.sql).toContain('from "google_event_links"')
+    expect(proxy.calls[0]!.sql).toContain('"google_event_links"."user_id" = $')
+    expect(proxy.calls[0]!.params).toContain(USER)
+  })
+
+  it("takes the colour from the link's own calendar row of the same person, only when set", async () => {
+    await importedColors(USER)
+    expect(proxy.calls[0]!.sql).toContain(
+      'inner join "google_import_calendars" on ("google_import_calendars"."user_id" = "google_event_links"."user_id" and "google_import_calendars"."calendar_id" = "google_event_links"."calendar_id" and "google_import_calendars"."background_color" is not null)',
+    )
+  })
+
+  it('joins each target on its id AND the owner, so a link never surfaces another person’s row', async () => {
+    await importedColors(USER)
+    const { sql } = proxy.calls[0]!
+    expect(sql).toContain(
+      'left join "events" on ("events"."id" = "google_event_links"."event_id" and "events"."user_id" = "google_event_links"."user_id")',
+    )
+    expect(sql).toMatch(
+      /left join "event_series" on \("event_series"\."id" = "google_event_links"\."series_id" and "event_series"\."user_id" = "google_event_links"\."user_id" and "google_event_links"\."kind" = \$\d+\)/,
+    )
+    expect(proxy.calls[0]!.params).toContain('series')
+  })
+
+  it('colours a kept event too: no link state, status or time narrows it', async () => {
+    await importedColors(USER)
+    const { sql, params } = proxy.calls[0]!
+    expect(sql).not.toContain('"state"')
+    expect(sql).not.toContain('"status"')
+    expect(sql).not.toContain('"start_at"')
+    expect(params).not.toContain('active')
+  })
+
+  it('leaves out a link with no row of the person behind it (a suppressed or cancelled one)', async () => {
+    await importedColors(USER)
+    expect(proxy.calls[0]!.sql).toContain(
+      '("events"."id" is not null or "event_series"."id" is not null)',
+    )
+  })
+
+  it('returns the person’s own ids and the colour only: no link column', async () => {
+    await importedColors(USER)
+    const columns = selected(proxy.calls[0]!.sql)
+    expect(columns).toBe(
+      'select "events"."id", "event_series"."id", "google_import_calendars"."background_color"',
+    )
+  })
+
+  it('folds the rows into an event map and a series map', async () => {
+    proxy.rows = [
+      [EVENT, null, '#0b8043'],
+      [OVERRIDE, null, '#d50000'],
+      [null, SERIES, '#039be5'],
+    ]
+    expect(await importedColors(USER)).toEqual({
+      events: new Map([
+        [EVENT, '#0b8043'],
+        [OVERRIDE, '#d50000'],
+      ]),
+      series: new Map([[SERIES, '#039be5']]),
+    })
+  })
+
+  it('answers empty maps for a person with no import', async () => {
+    expect(await importedColors(USER)).toEqual({ events: new Map(), series: new Map() })
   })
 })
