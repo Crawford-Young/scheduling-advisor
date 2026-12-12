@@ -482,7 +482,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id, ...fields } = parsed.data
+  const { id, usesGear, ...fields } = parsed.data
 
   const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
@@ -629,6 +629,8 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: merged.durationMin,
     timeZone: merged.timeZone ?? null,
     until: merged.until ?? null,
+    // The series row only: switching it off leaves the person's items where they are (#758).
+    ...(usesGear !== undefined ? { usesGear } : {}),
   }
   let updated: SeriesRow
   if (ruleChanged) {

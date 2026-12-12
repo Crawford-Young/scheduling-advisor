@@ -1741,12 +1741,72 @@ export interface StoredGear {
   readonly id: string
   readonly name: string
   readonly nameKey: string
-  readonly group: string
+  /** The series the item is filed under; null for none (shown under Other). */
+  readonly seriesId: string | null
 }
 
 export interface GearSeed {
   readonly name: string
-  readonly group: (typeof schema.userGear.$inferInsert)['activityGroup']
+  /** The series to file it under; omitted for none. */
+  readonly seriesId?: string
+}
+
+// A gear series' one occurrence sits a week out, and generation is marked done
+// well past the window, so the Events page's sweep adds nothing to it.
+const GEAR_SERIES_START_MINUTES = 7 * 60
+const GEAR_SERIES_DURATION_MIN = 30
+const GEAR_SERIES_GENERATED_WEEKS = 10
+
+/**
+ * A weekly series of `userId`'s titled `title`, marked "Uses gear" or not,
+ * with one pending occurrence a week from today. Returns the series id.
+ */
+export async function seedGearSeries(
+  userId: string,
+  title: string,
+  usesGear: boolean,
+): Promise<string> {
+  const noon = seededNoon()
+  const [series] = await db
+    .insert(schema.eventSeries)
+    .values({
+      userId,
+      title,
+      usesGear,
+      freq: 'weekly',
+      weekdays: [noon.getUTCDay()],
+      startMinutes: GEAR_SERIES_START_MINUTES,
+      durationMin: GEAR_SERIES_DURATION_MIN,
+      timeZone: 'UTC',
+      generatedThrough: new Date(
+        noon.getTime() + GEAR_SERIES_GENERATED_WEEKS * DAYS_PER_WEEK * DAY_MS,
+      ),
+    })
+    .returning({ id: schema.eventSeries.id })
+  if (series === undefined) throw new Error(`Could not seed the series ${title}`)
+  const startAt = new Date(
+    noon.getTime() -
+      NOON_UTC_HOUR * MS_PER_HOUR +
+      DAYS_PER_WEEK * DAY_MS +
+      GEAR_SERIES_START_MINUTES * MS_PER_MINUTE,
+  )
+  await db.insert(schema.events).values({
+    userId,
+    seriesId: series.id,
+    title,
+    startAt,
+    endAt: new Date(startAt.getTime() + GEAR_SERIES_DURATION_MIN * MS_PER_MINUTE),
+  })
+  return series.id
+}
+
+/** Whether series `seriesId` is marked "Uses gear"; undefined when it is gone. */
+export async function seriesUsesGear(seriesId: string): Promise<boolean | undefined> {
+  const [row] = await db
+    .select({ usesGear: schema.eventSeries.usesGear })
+    .from(schema.eventSeries)
+    .where(eq(schema.eventSeries.id, seriesId))
+  return row?.usesGear
 }
 
 /** A user's gear rows, oldest first (the order the Me page lists them in). */
@@ -1756,7 +1816,7 @@ export async function gearOf(userId: string): Promise<StoredGear[]> {
       id: schema.userGear.id,
       name: schema.userGear.name,
       nameKey: schema.userGear.nameKey,
-      group: schema.userGear.activityGroup,
+      seriesId: schema.userGear.seriesId,
     })
     .from(schema.userGear)
     .where(eq(schema.userGear.userId, userId))
@@ -1776,7 +1836,9 @@ export async function seedGear(userId: string, rows: readonly GearSeed[]): Promi
         userId,
         name: row.name,
         nameKey: row.name.toLowerCase(),
-        activityGroup: row.group,
+        // What the app writes on every insert: where an item shows is its series.
+        activityGroup: 'other' as const,
+        seriesId: row.seriesId ?? null,
         createdAt: new Date(first + index),
       })),
     )

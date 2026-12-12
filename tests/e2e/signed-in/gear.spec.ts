@@ -1,7 +1,8 @@
 import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
-import { MAX_GEAR_ITEMS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
+import { GEAR_OTHER_LABEL, MAX_GEAR_ITEMS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import { axeViolations } from '../support/axe'
+import { settle } from '../support/settle'
 import {
   createSession,
   deleteSession,
@@ -9,7 +10,9 @@ import {
   gearOf,
   giveGearTo,
   seedGear,
+  seedGearSeries,
   seedGoalsUser,
+  seriesUsesGear,
 } from '../support/database'
 import {
   E2E_TIMEZONE,
@@ -18,27 +21,31 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 
-// My gear on the Me tab, against the real database: the unique (user, name
-// key) rule, the 50-item cap, the owner-bound delete and the cascade from
-// `users` are all Postgres's doing, so only a spec on Postgres proves them.
-// Each test signs in as its own fresh user (first run and sharing setup done),
-// so no test reads another's rows; the user is deleted afterwards.
+// My gear on the Me tab, against the real database (#758): one section per
+// series marked "Uses gear" (switched in the series edit dialog on /events),
+// plus Other. The unique (user, name key) rule, the 50-item cap, the
+// owner-bound delete, the marked-series binding and the cascade from `users`
+// are all Postgres's doing, so only a spec on Postgres proves them. Each test
+// signs in as its own fresh user (first run and sharing setup done), so no test
+// reads another's rows; the user is deleted afterwards.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
+const VIEWPORTS = [PHONE_VIEWPORT, DESKTOP_VIEWPORT] as const
 const MIN_TAP_TARGET_PX = 44
 // Sub-pixel layout reads 44px as 43.99998.
 const EDGE_TOLERANCE_PX = 1
 const THEMES = ['light', 'dark'] as const
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
+// Invented activities. "Workout" matches an old group's title, so it brings suggestions.
+const TRAIL = 'Trail running'
+const WORKOUT = 'Workout'
+// The filled page's removes (3) plus a field and an Add in each of its two sections.
+const MIN_FILLED_CONTROLS = 7
+// Other's add field (MyGear's `me-gear-name-` prefix and Other's key).
+const OTHER_FIELD_ID = 'me-gear-name-other'
 // The longest name the table takes: the chip must still fit a phone.
 const LONGEST_NAME = 'Adjustable'.padEnd(MAX_GEAR_NAME_LENGTH, ' dumbbell rack')
-const FILLED = [
-  { name: 'Bench', group: 'workout' },
-  { name: LONGEST_NAME, group: 'workout' },
-  { name: 'Yoga mat', group: 'stretch' },
-  { name: 'Standing desk', group: 'code' },
-] as const
 
 test.use({ timezoneId: E2E_TIMEZONE })
 
@@ -81,28 +88,75 @@ function me(): string {
   return userId
 }
 
+/** A marked "Workout" series holding `names` (oldest first), plus `otherNames` under Other. */
+async function seedFilled(
+  names: readonly string[],
+  otherNames: readonly string[] = [],
+): Promise<string> {
+  const seriesId = await seedGearSeries(me(), WORKOUT, true)
+  await seedGear(me(), [
+    ...names.map((name) => ({ name, seriesId })),
+    ...otherNames.map((name) => ({ name })),
+  ])
+  return seriesId
+}
+
 function gear(page: Page): Locator {
   return page.getByRole('region', { name: 'My gear' })
 }
 
-function group(page: Page, name: string): Locator {
-  return gear(page).getByRole('list', { name })
+/** One activity's section (or Other's): a group named by its heading. */
+function section(page: Page, title: string): Locator {
+  return gear(page).getByRole('group', { name: title, exact: true })
+}
+
+function field(page: Page, title: string): Locator {
+  return gear(page).getByRole('textbox', { name: `Add to ${title}`, exact: true })
+}
+
+/**
+ * Waits until React has attached its handlers to every element `selector`
+ * matches (at least one): a press on a client component before hydration is lost.
+ */
+async function hydrated(page: Page, selector: string): Promise<void> {
+  await page.waitForFunction(
+    (css) => {
+      const found = [...document.querySelectorAll(css)]
+      return (
+        found.length > 0 &&
+        found.every((element) => Object.keys(element).some((key) => key.startsWith('__reactProps')))
+      )
+    },
+    selector,
+    { timeout: SETTLE_TIMEOUT_MS },
+  )
 }
 
 async function openMe(page: Page): Promise<void> {
   await page.goto('/me')
   await expect(gear(page).getByRole('heading', { level: 2, name: 'My gear' })).toBeVisible()
-  // The section is a client component: a live trigger means hydration is done.
-  await expect(gear(page).getByRole('combobox', { name: 'Group' })).toBeEnabled()
+  // Other's field is always rendered.
+  await hydrated(page, `#${OTHER_FIELD_ID}`)
+  await settle(page)
 }
 
-async function addTyped(page: Page, text: string, groupLabel?: string): Promise<void> {
-  if (groupLabel !== undefined) {
-    await gear(page).getByRole('combobox', { name: 'Group' }).click()
-    await page.getByRole('option', { name: groupLabel }).click()
-  }
-  await gear(page).getByRole('textbox', { name: 'Add gear' }).fill(text)
-  await gear(page).getByRole('button', { name: 'Add', exact: true }).click()
+async function addTyped(page: Page, text: string, title: string): Promise<void> {
+  await field(page, title).fill(text)
+  await gear(page)
+    .getByRole('button', { name: `Add to ${title}`, exact: true })
+    .click()
+}
+
+/** Opens the series' edit dialog from its row on /events, once hydration has made the row live. */
+async function openSeriesEdit(page: Page, title: string): Promise<Locator> {
+  await page.goto('/events')
+  await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
+  const label = `Edit series: ${title}`
+  await hydrated(page, `button[aria-label="${label}"]`)
+  await page.getByRole('button', { name: label }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  await expect(dialog).toBeVisible()
+  return dialog
 }
 
 async function expectNoHorizontalOverflow(page: Page): Promise<void> {
@@ -115,72 +169,165 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
   expect(mainOverflow).toBeLessThanOrEqual(0)
 }
 
+for (const viewport of VIEWPORTS) {
+  test.describe(`at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    test('marking a series "Uses gear" on /events gives it a section to add to, beside Other', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const seriesId = await seedGearSeries(me(), TRAIL, false)
+      await openMe(page)
+      await expect(section(page, TRAIL)).toHaveCount(0)
+      await expect(
+        gear(page).getByText(
+          'Turn on "Uses gear" for a habit or series to give it a section here.',
+        ),
+      ).toBeVisible()
+
+      const dialog = await openSeriesEdit(page, TRAIL)
+      const usesGear = dialog.getByRole('switch', { name: 'Uses gear' })
+      await expect(usesGear).not.toBeChecked()
+      await usesGear.click()
+      await expect(usesGear).toBeChecked()
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+      expect(await seriesUsesGear(seriesId)).toBe(true)
+
+      await openMe(page)
+      await expect(section(page, TRAIL).getByRole('heading', { level: 3 })).toHaveText(TRAIL)
+      await expect(section(page, TRAIL).getByText('Nothing yet')).toBeVisible()
+
+      await addTyped(page, '  Head   Lamp ', TRAIL)
+      await expect(section(page, TRAIL).getByText('Head Lamp', { exact: true })).toBeVisible()
+      await expect(gear(page).getByRole('status')).toHaveText(`Added Head Lamp to ${TRAIL}`)
+      await addTyped(page, 'Water bottle', GEAR_OTHER_LABEL)
+      await expect(gear(page).getByRole('status')).toHaveText('Added Water bottle to Other')
+      // Stored cleaned, with the lower-cased key, filed under the series or none.
+      expect(await gearOf(me())).toMatchObject([
+        { name: 'Head Lamp', nameKey: 'head lamp', seriesId },
+        { name: 'Water bottle', nameKey: 'water bottle', seriesId: null },
+      ])
+
+      await page.reload()
+      await expect(section(page, TRAIL).getByText('Head Lamp', { exact: true })).toBeVisible()
+      await expect(
+        section(page, GEAR_OTHER_LABEL).getByText('Water bottle', { exact: true }),
+      ).toBeVisible()
+
+      // One name, one row: the refusal names the section the item is shown in.
+      await addTyped(page, ' water BOTTLE', TRAIL)
+      await expect(section(page, TRAIL).getByRole('alert')).toHaveText(
+        'Already in your gear, under Other',
+      )
+
+      await gear(page).getByRole('button', { name: 'Remove Head Lamp' }).click()
+      await expect(gear(page).getByRole('status')).toHaveText('Removed Head Lamp')
+      await expect(gear(page).getByRole('button', { name: 'Remove Water bottle' })).toBeFocused()
+      expect((await gearOf(me())).map((row) => row.name)).toEqual(['Water bottle'])
+
+      await page.reload()
+      await expect(gear(page).getByRole('button', { name: 'Remove Head Lamp' })).toHaveCount(0)
+      await expect(section(page, TRAIL).getByText('Nothing yet')).toBeVisible()
+    })
+
+    test('the section fits the width and every gear control is 44px tall', async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await seedFilled(['Bench', LONGEST_NAME], ['Standing desk'])
+      await openMe(page)
+      await expect(gear(page).getByRole('button', { name: `Remove ${LONGEST_NAME}` })).toBeVisible()
+      await expectNoHorizontalOverflow(page)
+
+      const controls = [
+        ...(await gear(page).getByRole('button').all()),
+        ...(await gear(page).getByRole('textbox').all()),
+      ]
+      // Three removes, the Workout suggestions, and a field and an Add per section.
+      expect(controls.length).toBeGreaterThan(MIN_FILLED_CONTROLS)
+      for (const control of controls) {
+        const box = await control.boundingBox()
+        expect(box?.height ?? 0, String(control)).toBeGreaterThanOrEqual(
+          MIN_TAP_TARGET_PX - EDGE_TOLERANCE_PX,
+        )
+        // A chip never runs past the section's edge.
+        expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(viewport.width)
+      }
+    })
+
+    for (const theme of THEMES) {
+      test(`/me with a marked section, items and a refusal showing has no WCAG AA axe violations in the ${theme} theme`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        await seedFilled(['Bench', 'Kettlebell'], ['Standing desk'])
+        await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+        await openMe(page)
+        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+        await expect(section(page, WORKOUT).getByText('Bench', { exact: true })).toBeVisible()
+        await addTyped(page, 'bench', GEAR_OTHER_LABEL)
+        await expect(section(page, GEAR_OTHER_LABEL).getByRole('alert')).toHaveText(
+          'Already in your gear, under Workout',
+        )
+        // Retried briefly: an element still mid reveal-fade reads as low contrast.
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+      })
+
+      test(`the series edit dialog with "Uses gear" showing has no WCAG AA axe violations in the ${theme} theme`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        await seedGearSeries(me(), TRAIL, true)
+        await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+        const dialog = await openSeriesEdit(page, TRAIL)
+        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+        const usesGear = dialog.getByRole('switch', { name: 'Uses gear' })
+        await usesGear.scrollIntoViewIfNeeded()
+        await expect(usesGear).toBeChecked()
+        await expect(usesGear).toHaveAccessibleDescription(
+          'Gives it its own section in My gear, on Me.',
+        )
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+      })
+    }
+  })
+}
+
 test.describe('at 375px', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('adds by typing and by suggestion, keeps both over a reload, and removes', async ({
+  test('adds a suggestion, and refuses a name already listed in any case or spacing, naming its section', async ({
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const seriesId = await seedFilled(['Bench'])
     await openMe(page)
-    await expect(gear(page).getByText('Add the equipment you have.')).toBeVisible()
 
-    await addTyped(page, '  Pull-Up   Bar ')
-    await expect(group(page, 'Workout').getByText('Pull-Up Bar', { exact: true })).toBeVisible()
-    await expect(gear(page).getByRole('status')).toHaveText('Added Pull-Up Bar to Workout')
-    // Stored cleaned, with the lower-cased key; and the matching suggestion is no longer offered.
-    expect(await gearOf(me())).toMatchObject([
-      { name: 'Pull-Up Bar', nameKey: 'pull-up bar', group: 'workout' },
-    ])
-    await expect(
-      gear(page).getByRole('button', { name: 'Add pull-up bar to Workout' }),
-    ).toHaveCount(0)
-
-    await gear(page).getByRole('button', { name: 'Add yoga mat to Stretch' }).click()
-    await expect(gear(page).getByRole('status')).toHaveText('Added Yoga mat to Stretch')
-    await expect(gear(page).getByRole('button', { name: 'Add yoga mat to Stretch' })).toHaveCount(0)
-    expect((await gearOf(me())).map((row) => [row.name, row.group])).toEqual([
-      ['Pull-Up Bar', 'workout'],
-      ['Yoga mat', 'stretch'],
-    ])
-
-    await page.reload()
-    await expect(gear(page).getByRole('combobox', { name: 'Group' })).toBeEnabled()
-    await expect(group(page, 'Workout').getByText('Pull-Up Bar', { exact: true })).toBeVisible()
-    await expect(group(page, 'Stretch').getByText('Yoga mat', { exact: true })).toBeVisible()
-
-    await gear(page).getByRole('button', { name: 'Remove Pull-Up Bar' }).click()
-    await expect(gear(page).getByRole('status')).toHaveText('Removed Pull-Up Bar')
-    await expect(gear(page).getByRole('button', { name: 'Remove Yoga mat' })).toBeFocused()
-    expect((await gearOf(me())).map((row) => row.name)).toEqual(['Yoga mat'])
-
-    await page.reload()
-    await expect(gear(page).getByRole('combobox', { name: 'Group' })).toBeEnabled()
-    await expect(gear(page).getByRole('button', { name: 'Remove Pull-Up Bar' })).toHaveCount(0)
-    await expect(
-      gear(page).getByRole('button', { name: 'Add pull-up bar to Workout' }),
-    ).toBeVisible()
-    await expect(gear(page).getByRole('button', { name: 'Remove Yoga mat' })).toBeVisible()
-  })
-
-  test('refuses a name already listed, whatever its case, spacing or group, naming where it is', async ({
-    page,
-  }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await seedGear(me(), [{ name: 'Bench', group: 'workout' }])
-    await openMe(page)
+    await section(page, WORKOUT).getByRole('button', { name: 'Add dumbbells to Workout' }).click()
+    await expect(gear(page).getByRole('status')).toHaveText('Added Dumbbells to Workout')
+    await expect(gear(page).getByRole('button', { name: 'Add dumbbells to Workout' })).toHaveCount(
+      0,
+    )
 
     // The page knows this one, so the form refuses it before any save.
-    await addTyped(page, '  BENCH ', 'Other')
-    await expect(gear(page).getByRole('alert')).toHaveText('Already in your gear, under Workout')
+    await addTyped(page, '  BENCH ', GEAR_OTHER_LABEL)
+    await expect(section(page, GEAR_OTHER_LABEL).getByRole('alert')).toHaveText(
+      'Already in your gear, under Workout',
+    )
 
     // The page has not seen this one (added elsewhere since it loaded), so the
     // table's unique (user, name key) rule is what refuses it.
-    await seedGear(me(), [{ name: 'Kettlebell', group: 'stretch' }])
-    await addTyped(page, ' kettleBELL  ')
-    await expect(gear(page).getByRole('alert')).toHaveText('Already in your gear, under Stretch')
+    await seedGear(me(), [{ name: 'Kettlebell' }])
+    await addTyped(page, ' kettleBELL  ', WORKOUT)
+    await expect(section(page, WORKOUT).getByRole('alert')).toHaveText(
+      'Already in your gear, under Other',
+    )
     await expect(gear(page).getByRole('button', { name: /^Remove kettlebell$/i })).toHaveCount(0)
-    await expect(gear(page).getByRole('textbox', { name: 'Add gear' })).toHaveValue(' kettleBELL  ')
+    await expect(field(page, WORKOUT)).toHaveValue(' kettleBELL  ')
 
     // The same words are already on screen from the typed add above, so they prove nothing
     // about this click. Starting an add clears the alert (the old node is detached at once)
@@ -192,10 +339,13 @@ test.describe('at 375px', () => {
     await expect(async () =>
       expect(await staleAlert.evaluate((n) => n.isConnected)).toBe(false),
     ).toPass({ timeout: SETTLE_TIMEOUT_MS })
-    await expect(gear(page).getByRole('alert')).toHaveText('Already in your gear, under Stretch')
-    expect((await gearOf(me())).map((row) => [row.name, row.group])).toEqual([
-      ['Bench', 'workout'],
-      ['Kettlebell', 'stretch'],
+    await expect(section(page, WORKOUT).getByRole('alert')).toHaveText(
+      'Already in your gear, under Other',
+    )
+    expect((await gearOf(me())).map((row) => [row.name, row.seriesId])).toEqual([
+      ['Bench', seriesId],
+      ['Dumbbells', seriesId],
+      ['Kettlebell', null],
     ])
   })
 
@@ -203,17 +353,14 @@ test.describe('at 375px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await seedGear(
       me(),
-      Array.from({ length: MAX_GEAR_ITEMS }, (_, index) => ({
-        name: `Plate ${index + 1}`,
-        group: 'other' as const,
-      })),
+      Array.from({ length: MAX_GEAR_ITEMS }, (_, index) => ({ name: `Plate ${index + 1}` })),
     )
     await openMe(page)
     await expect(gear(page).getByRole('button', { name: /^Remove Plate / })).toHaveCount(
       MAX_GEAR_ITEMS,
     )
 
-    await addTyped(page, 'One more')
+    await addTyped(page, 'One more', GEAR_OTHER_LABEL)
     await expect(gear(page).getByRole('alert')).toHaveText(
       `You can list up to ${MAX_GEAR_ITEMS} items`,
     )
@@ -223,14 +370,14 @@ test.describe('at 375px', () => {
     // Room again after a remove.
     await gear(page).getByRole('button', { name: 'Remove Plate 1', exact: true }).click()
     await expect(gear(page).getByRole('status')).toHaveText('Removed Plate 1')
-    await gear(page).getByRole('button', { name: 'Add', exact: true }).click()
+    await gear(page).getByRole('button', { name: 'Add to Other', exact: true }).click()
     await expect(gear(page).getByRole('status')).toHaveText('Added One more to Other')
     expect(await gearOf(me())).toHaveLength(MAX_GEAR_ITEMS)
   })
 
   test("removing with another person's row id deletes nothing", async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const [rowId] = await seedGear(me(), [{ name: 'Rowing machine', group: 'workout' }])
+    const [rowId] = await seedGear(me(), [{ name: 'Rowing machine' }])
     if (rowId === undefined) throw new Error('seedGear returned no id')
     await openMe(page)
     await expect(gear(page).getByRole('button', { name: 'Remove Rowing machine' })).toBeVisible()
@@ -249,61 +396,12 @@ test.describe('at 375px', () => {
   test("deleting a user removes their gear, and nobody else's", async () => {
     const other = (await seedGoalsUser()).id
     extraUserIds.push(other)
-    await seedGear(me(), FILLED)
-    await seedGear(other, [{ name: 'Bench', group: 'workout' }])
-    expect(await gearOf(me())).toHaveLength(FILLED.length)
+    await seedFilled(['Bench', 'Kettlebell'], ['Standing desk'])
+    await seedGear(other, [{ name: 'Bench' }])
+    expect(await gearOf(me())).toHaveLength(3)
 
     await deleteUser(me())
     expect(await gearOf(me())).toEqual([])
     expect((await gearOf(other)).map((row) => row.name)).toEqual(['Bench'])
   })
 })
-
-for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
-  test.describe(`at ${viewport.width}px`, () => {
-    test.use({ viewport })
-
-    test('the section fits the width and every gear control is 44px tall', async ({ page }) => {
-      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      await seedGear(me(), FILLED)
-      await openMe(page)
-      await expect(gear(page).getByRole('button', { name: `Remove ${LONGEST_NAME}` })).toBeVisible()
-      await expectNoHorizontalOverflow(page)
-
-      const controls = [
-        ...(await gear(page).getByRole('button').all()),
-        gear(page).getByRole('combobox', { name: 'Group' }),
-        gear(page).getByRole('textbox', { name: 'Add gear' }),
-      ]
-      expect(controls.length).toBeGreaterThan(FILLED.length)
-      for (const control of controls) {
-        const box = await control.boundingBox()
-        expect(box?.height ?? 0, String(control)).toBeGreaterThanOrEqual(
-          MIN_TAP_TARGET_PX - EDGE_TOLERANCE_PX,
-        )
-        // A chip never runs past the section's edge.
-        expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(viewport.width)
-      }
-    })
-
-    for (const theme of THEMES) {
-      test(`/me with gear listed and a refusal showing has no WCAG AA axe violations in the ${theme} theme`, async ({
-        page,
-      }) => {
-        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-        await seedGear(me(), FILLED)
-        await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-        await openMe(page)
-        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-        await addTyped(page, 'bench')
-        await expect(gear(page).getByRole('alert')).toHaveText(
-          'Already in your gear, under Workout',
-        )
-        // Retried briefly: an element still mid reveal-fade reads as low contrast.
-        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
-          timeout: SETTLE_TIMEOUT_MS,
-        })
-      })
-    }
-  })
-}

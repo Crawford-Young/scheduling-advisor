@@ -96,6 +96,7 @@ export function seriesActionsRow(overrides: Partial<SeriesActionsRow> = {}): Ser
     details: [],
     remindMinutesBefore: null,
     imported: false,
+    usesGear: false,
     ...overrides,
   }
 }

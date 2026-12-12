@@ -1,39 +1,44 @@
 'use server'
 import { revalidatePath } from 'next/cache'
-import { and, count, eq, sql } from 'drizzle-orm'
+import { and, count, eq, exists, sql } from 'drizzle-orm'
 import type { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { userGear, users } from '@/db/schema'
+import { eventSeries, userGear, users } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import {
   GEAR_CAP_ERROR,
+  GEAR_OTHER_LABEL,
+  GEAR_SERIES_UNAVAILABLE_ERROR,
   MAX_GEAR_ITEMS,
   addGearSchema,
   duplicateGearError,
   removeGearSchema,
-  type GearItem,
+  type GearGroup,
+  type SavedGearItem,
 } from '@/lib/gear'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
-// comes ONLY from auth() inside each function; the client supplies a name and a
-// group (addGear) or a row id (removeGear), each parsed by a strict schema, so
-// an extra key such as a user id is refused. Every read and write binds the
-// session user in SQL: the insert takes its owner from the caller's own users
-// row, and the delete matches the id AND the caller, so another person's row id
-// deletes nothing. No export takes a userId. Gear is OWNER-ONLY: it is never in
-// a friend, profile, search, Cy or MCP shape (tests/unit/gear-privacy.test.ts).
-// No log line carries an item name.
+// comes ONLY from auth() inside each function; the client supplies a name and
+// an optional series id (addGear) or a row id (removeGear), each parsed by a
+// strict schema, so an extra key such as a user id is refused. Every read and
+// write binds the session user in SQL: the insert takes its owner from the
+// caller's own users row and names a series only when the caller's own row of
+// it is marked as using gear, and the delete matches the id AND the caller, so
+// another person's row id deletes nothing. No export takes a userId. Gear is
+// OWNER-ONLY: it is never in a friend, profile, search, Cy or MCP shape
+// (tests/unit/gear-privacy.test.ts). No log line carries an item name.
 
-type GearErrorCode = 'unauthorized' | 'rate_limited' | 'invalid' | 'duplicate' | 'cap' | 'failed'
+type GearErrorCode =
+  'unauthorized' | 'rate_limited' | 'invalid' | 'duplicate' | 'not_found' | 'cap' | 'failed'
 
 interface GearFailure {
   readonly error: string
   readonly code: GearErrorCode
 }
 interface GearAdded {
-  readonly data: GearItem
+  readonly data: SavedGearItem
 }
 interface GearRemoved {
   readonly data: { readonly id: string }
@@ -47,6 +52,9 @@ type RemoveGearResult = GearRemoved | GearFailure
 const UNAUTHORIZED: GearFailure = { error: 'Unauthorized', code: 'unauthorized' }
 const RATE_LIMITED: GearFailure = { error: 'Too many requests', code: 'rate_limited' }
 const ME_PATH = '/me'
+// What every new row stores in the old group column until the contract migration drops it:
+// where an item is shown is its series now (docs/agents/gear.md).
+const STORED_GROUP: GearGroup = 'other'
 
 /** The session user's id when signed in and under the limit, else the refusal. */
 async function signedInUser(): Promise<SignedIn | GearFailure> {
@@ -66,22 +74,76 @@ function gearCount(userId: string) {
   return db.select({ n: count() }).from(userGear).where(eq(userGear.userId, userId))
 }
 
+/** The caller's own series of this id, when it is marked as using gear. */
+function seriesTakingGear(userId: string, seriesId: string) {
+  return db
+    .select({ id: eventSeries.id })
+    .from(eventSeries)
+    .where(
+      and(
+        eq(eventSeries.id, seriesId),
+        eq(eventSeries.userId, userId),
+        eq(eventSeries.usesGear, true),
+      ),
+    )
+}
+
 /**
- * Adds an item to the caller's gear. ONE statement carries the write, the cap
- * and the duplicate rule (neon-http has no transactions): INSERT ... SELECT
- * from the caller's own users row WHERE their item count is under the cap, ON
- * CONFLICT (user_id, name_key) DO NOTHING. Concurrent adds each read the count
- * before any of them commits, so the cap can be overshot by the number of adds
- * in flight (the rate limiter bounds that while it is up); own data only. No
- * row back means a duplicate (named with the group it is in) or the cap.
+ * Why an add saved nothing: the name is already listed (named with the section
+ * it is shown in), the series named is not the caller's marked one, or the cap.
+ */
+async function refusal(
+  userId: string,
+  nameKey: string,
+  seriesId: string | null,
+): Promise<GearFailure> {
+  const [existing] = await db
+    .select({ title: eventSeries.title })
+    .from(userGear)
+    .leftJoin(
+      eventSeries,
+      and(
+        eq(eventSeries.id, userGear.seriesId),
+        eq(eventSeries.userId, userId),
+        eq(eventSeries.usesGear, true),
+      ),
+    )
+    .where(and(eq(userGear.userId, userId), eq(userGear.nameKey, nameKey)))
+  if (existing) {
+    return { error: duplicateGearError(existing.title ?? GEAR_OTHER_LABEL), code: 'duplicate' }
+  }
+  if (seriesId !== null) {
+    const [series] = await seriesTakingGear(userId, seriesId)
+    if (!series) return { error: GEAR_SERIES_UNAVAILABLE_ERROR, code: 'not_found' }
+  }
+  return { error: GEAR_CAP_ERROR, code: 'cap' }
+}
+
+/**
+ * Adds an item to the caller's gear, under one of their series or Other. ONE
+ * statement carries the write, the cap, the series binding and the duplicate
+ * rule (neon-http has no transactions): INSERT ... SELECT from the caller's own
+ * users row WHERE their item count is under the cap AND, when a series is
+ * named, EXISTS the caller's own row of it marked as using gear; ON CONFLICT
+ * (user_id, name_key) DO NOTHING. Concurrent adds each read the count before
+ * any of them commits, so the cap can be overshot by the number of adds in
+ * flight (the rate limiter bounds that while it is up); own data only. No row
+ * back means a duplicate, a series that is not the caller's marked one
+ * (`not_found`, the same answer for another person's, an unmarked or a
+ * deleted series) or the cap.
  */
 export async function addGear(input: unknown): Promise<AddGearResult> {
   const caller = await signedInUser()
   if ('error' in caller) return caller
   const parsed = addGearSchema.safeParse(input)
   if (!parsed.success) return invalid(parsed.error)
-  const { name, nameKey, group } = parsed.data
+  const { name, nameKey, seriesId } = parsed.data
   const { userId } = caller
+  const guards = [
+    eq(users.id, userId),
+    sql`(${gearCount(userId)}) < ${MAX_GEAR_ITEMS}`,
+    ...(seriesId === null ? [] : [exists(seriesTakingGear(userId, seriesId))]),
+  ]
 
   try {
     const [row] = await db
@@ -93,26 +155,21 @@ export async function addGear(input: unknown): Promise<AddGearResult> {
             userId: users.id,
             name: sql<string>`${name}::text`.as('name'),
             nameKey: sql<string>`${nameKey}::text`.as('name_key'),
-            activityGroup: sql<typeof group>`${group}::text`.as('activity_group'),
+            activityGroup: sql<GearGroup>`${STORED_GROUP}::text`.as('activity_group'),
             // Every column in table order, or drizzle refuses the insert-select.
-            seriesId: sql<string | null>`null::uuid`.as('series_id'),
+            seriesId: sql<string | null>`${seriesId}::uuid`.as('series_id'),
             createdAt: sql<Date>`now()`.as('created_at'),
           })
           .from(users)
-          .where(and(eq(users.id, userId), sql`(${gearCount(userId)}) < ${MAX_GEAR_ITEMS}`)),
+          .where(and(...guards)),
       )
       .onConflictDoNothing({ target: [userGear.userId, userGear.nameKey] })
-      .returning({ id: userGear.id, name: userGear.name, group: userGear.activityGroup })
+      .returning({ id: userGear.id, name: userGear.name, seriesId: userGear.seriesId })
     if (row) {
       revalidatePath(ME_PATH)
       return { data: row }
     }
-    const [existing] = await db
-      .select({ group: userGear.activityGroup })
-      .from(userGear)
-      .where(and(eq(userGear.userId, userId), eq(userGear.nameKey, nameKey)))
-    if (existing) return { error: duplicateGearError(existing.group), code: 'duplicate' }
-    return { error: GEAR_CAP_ERROR, code: 'cap' }
+    return await refusal(userId, nameKey, seriesId)
   } catch (error) {
     logger.error({ error }, 'addGear failed')
     return { error: 'Failed to save gear', code: 'failed' }
