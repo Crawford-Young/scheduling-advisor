@@ -1,6 +1,6 @@
 {
   "id": "deny-revise-02",
-  "notes": "system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "system-prompt.ts §'## Confirmation rule' (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [

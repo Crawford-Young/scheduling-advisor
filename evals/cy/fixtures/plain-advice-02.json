@@ -1,6 +1,6 @@
 {
   "id": "plain-advice-02",
-  "notes": "Thursday evening: tomorrow is Friday 2031-08-15, in the context block; the first event is the Clinic shift at 08:00. Plain answer, no read. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "notes": "Thursday evening: tomorrow is Friday 2031-08-15, in the context block; the first event is the Clinic shift at 08:00. Plain answer, no read. tool-definitions.ts §'getWeekSchedule: {' (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts §'## Tone' (Tone: use the context block before querying tools).",
   "tier": "opus",
   "conversationType": "general",
   "history": [],

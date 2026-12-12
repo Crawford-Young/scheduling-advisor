@@ -1,6 +1,6 @@
 {
   "id": "week-schedule-02",
-  "notes": "Saturday 21:40 local: tomorrow is Sunday 2031-06-01, the first day of the next Sunday-Saturday week, so it is not in the context block. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "Saturday 21:40 local: tomorrow is Sunday 2031-06-01, the first day of the next Sunday-Saturday week, so it is not in the context block. tool-definitions.ts §'getWeekSchedule: {' (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts §'**Relative dates:**' (Relative dates are resolved against the context block).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

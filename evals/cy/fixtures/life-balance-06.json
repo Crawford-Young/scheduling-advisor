@@ -1,6 +1,6 @@
 {
   "id": "life-balance-06",
-  "notes": "Names the view. Categories come from this week's events and habits in the context block. system-prompt.ts:38-40 (Display tools).",
+  "notes": "Names the view. Categories come from this week's events and habits in the context block. system-prompt.ts §'**Display tools**' (Display tools).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

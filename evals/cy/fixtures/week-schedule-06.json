@@ -1,6 +1,6 @@
 {
   "id": "week-schedule-06",
-  "notes": "Empty calendar, one prior exchange. The week holding 2031-11-10 is 2031-11-09 to 2031-11-15, after the clocks go back on 2031-11-02. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
+  "notes": "Empty calendar, one prior exchange. The week holding 2031-11-10 is 2031-11-09 to 2031-11-15, after the clocks go back on 2031-11-02. tool-definitions.ts §'getWeekSchedule: {' (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [

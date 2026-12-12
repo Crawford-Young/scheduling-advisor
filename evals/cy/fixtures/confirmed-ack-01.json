@@ -1,6 +1,6 @@
 {
   "id": "confirmed-ack-01",
-  "notes": "The new event is already in the context block. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "The new event is already in the context block. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts §'## Confirmation rule' (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [

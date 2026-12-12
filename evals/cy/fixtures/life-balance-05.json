@@ -1,6 +1,6 @@
 {
   "id": "life-balance-05",
-  "notes": "Indirect follow-up asking for the breakdown display. Categories come from this week's events and habits in the context block. system-prompt.ts:38-40 (Display tools).",
+  "notes": "Indirect follow-up asking for the breakdown display. Categories come from this week's events and habits in the context block. system-prompt.ts §'**Display tools**' (Display tools).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [

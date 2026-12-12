@@ -1,6 +1,6 @@
 {
   "id": "propose-action-delete-02",
-  "notes": "Thursday: tomorrow is Friday 2031-08-15. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:43 (proposeAction before updating or deleting an existing event); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "Thursday: tomorrow is Friday 2031-08-15. system-prompt.ts §'## Confirmation rule' (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts §'**Propose tools**' (proposeAction before updating or deleting an existing event); system-prompt.ts §'**Relative dates:**' (Relative dates are resolved against the context block).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

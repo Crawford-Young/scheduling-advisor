@@ -1,6 +1,6 @@
 {
   "id": "propose-action-update-02",
-  "notes": "No write before [CONFIRM]. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:43 (proposeAction before updating or deleting an existing event).",
+  "notes": "No write before [CONFIRM]. system-prompt.ts §'## Confirmation rule' (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts §'**Propose tools**' (proposeAction before updating or deleting an existing event).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

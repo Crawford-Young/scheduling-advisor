@@ -1,6 +1,6 @@
 {
   "id": "propose-event-daily-02",
-  "notes": "Wednesday 2031-12-31 23:20 local: tomorrow is 2032-01-01, still inside the week in the context block. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "Wednesday 2031-12-31 23:20 local: tomorrow is 2032-01-01, still inside the week in the context block. system-prompt.ts §'**Propose tools**' (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence); system-prompt.ts §'**Relative dates:**' (Relative dates are resolved against the context block).",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],

@@ -1,6 +1,6 @@
 {
   "id": "delete-after-confirm-04",
-  "notes": "Four prior turns. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:46-48 (Mutation tools only after the user confirms).",
+  "notes": "Four prior turns. system-prompt.ts §'## Confirmation rule' (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts §'**Mutation tools**' (Mutation tools only after the user confirms).",
   "tier": "opus",
   "conversationType": "general",
   "history": [

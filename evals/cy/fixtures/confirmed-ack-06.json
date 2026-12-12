@@ -1,6 +1,6 @@
 {
   "id": "confirmed-ack-06",
-  "notes": "Recurring and starting next week: only the new series line is in the context block. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "Recurring and starting next week: only the new series line is in the context block. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts §'## Confirmation rule' (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
   "tier": "opus",
   "conversationType": "general",
   "history": [

@@ -1,6 +1,6 @@
 {
   "id": "habits-04",
-  "notes": "The Friday session is missing from the context block and the user asks for the habit record itself. tool-definitions.ts:64 (getHabits returns the next session, which the context block does not state); system-prompt.ts:34-35 (Data tools).",
+  "notes": "The Friday session is missing from the context block and the user asks for the habit record itself. tool-definitions.ts §'getHabits: {' (getHabits returns the next session, which the context block does not state); system-prompt.ts §'**Data tools**' (Data tools).",
   "tier": "opus",
   "conversationType": "general",
   "history": [
