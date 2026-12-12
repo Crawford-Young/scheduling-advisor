@@ -33,6 +33,7 @@ function renderGrid(nav: CalendarNav): React.JSX.Element {
       data-view={nav.view}
       data-anchor={localDayKey(nav.anchor)}
       data-picked={nav.picked === null ? 'none' : localDayKey(nav.picked)}
+      data-expanded={nav.expandedDate ?? 'none'}
     />
   )
 }
@@ -1112,5 +1113,126 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     view.unmount()
     press('c')
     expect(onCreate).not.toHaveBeenCalled()
+  })
+})
+
+// #762: Today widens today's column in Week and 3 days; Today again, or any
+// other move, restores equal widths. Transient: never in the URL or storage.
+describe('CalendarNavigator — Today widens today', () => {
+  // Sat 12 Dec 2026: the rolling week is Fri 11 – Thu 17.
+  const SATURDAY = new Date(2026, 11, 12, 12)
+
+  function today(): HTMLElement {
+    return screen.getByRole('button', { name: 'Today' })
+  }
+
+  /** Today, then proof that it widened today, so a later clear is a real change. */
+  async function widen(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(today())
+    expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+  }
+
+  function setup(options: Options): ReturnType<typeof userEvent.setup> {
+    vi.setSystemTime(SATURDAY)
+    renderNavigator(options)
+    return userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  }
+
+  it.each(['week', '3day'] as const)(
+    'widens today in %s, from another window too, and says so with aria-pressed',
+    async (view) => {
+      const user = setup({ view, date: '2027-02-10' })
+      expect(today()).toHaveAttribute('aria-pressed', 'false')
+      expect(grid()).toHaveAttribute('data-expanded', 'none')
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    },
+  )
+
+  it('restores equal widths on a second Today, keeping the window and the URL', async () => {
+    const user = setup({ view: 'week' })
+    await user.click(today())
+    await user.click(today())
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+    expect(today()).toHaveAttribute('aria-pressed', 'false')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+  })
+
+  it('toggles the same way from the t shortcut', () => {
+    setup({ view: '3day', date: '2026-12-01' })
+    press('t')
+    expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+    press('t')
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  it('keeps the widening out of the URL and storage', async () => {
+    const user = setup({ view: 'week' })
+    await user.click(today())
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+    expect(window.localStorage.length).toBe(0)
+  })
+
+  it.each(['day', 'month'] as const)(
+    'leaves %s as it was: Today returns to today, widens nothing and is no toggle',
+    async (view) => {
+      const user = setup({ view, date: '2027-02-10' })
+      expect(today()).not.toHaveAttribute('aria-pressed')
+      await user.click(today())
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+      expect(grid()).toHaveAttribute('data-expanded', 'none')
+      expect(today()).not.toHaveAttribute('aria-pressed')
+    },
+  )
+
+  it.each([
+    ['Next', 'Next week'],
+    ['Previous', 'Previous week'],
+  ])('restores equal widths on %s', async (_label, name) => {
+    const user = setup({ view: 'week' })
+    await widen(user)
+    await user.click(screen.getByRole('button', { name }))
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+    expect(today()).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('restores equal widths on a picked date, even today itself', async () => {
+    const user = setup({ view: 'week' })
+    await widen(user)
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    await user.click(within(aside).getByRole('button', { name: /December 12/ }))
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  it.each(['j', 'k', 'x', 'd'])('restores equal widths on the %s shortcut', async (key) => {
+    const user = setup({ view: 'week' })
+    await widen(user)
+    press(key)
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  it('restores equal widths on a library swipe (goTo) and on openDay', async () => {
+    const user = setup({ view: '3day' })
+    await widen(user)
+    act(() => lastNav!.goTo(new Date(2026, 11, 15)))
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+    await widen(user)
+    act(() => lastNav!.openDay(new Date(2026, 11, 12)))
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  // At 390 px the six other columns hold at the library's 40 px floor (about
+  // 44 px unwidened), so a phone keeps Week and widens today there too.
+  it('widens today in Week on a phone too, keeping the view', async () => {
+    stubPhone(true)
+    const user = setup({ view: 'week' })
+    await user.click(today())
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+    expect(today()).toHaveAttribute('aria-pressed', 'true')
   })
 })

@@ -80,6 +80,7 @@ const chipPressShift = vi.hoisted(() => [] as boolean[])
 const nav = vi.hoisted(() => ({
   view: 'week' as 'day' | '3day' | 'week' | 'month',
   picked: null as Date | null,
+  expandedDate: undefined as string | undefined,
   goTo: vi.fn<(date: Date) => void>(),
   openDay: vi.fn<(date: Date) => void>(),
   props: null as null | Record<string, unknown>,
@@ -100,6 +101,7 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
           view: nav.view,
           anchor: new Date(2026, 0, 6),
           picked: nav.picked,
+          expandedDate: nav.expandedDate,
           goTo: nav.goTo,
           openDay: nav.openDay,
         })}
@@ -189,6 +191,8 @@ interface WeekCalendarViewProps {
   readonly hourStart?: number
   readonly hourCount?: number
   readonly sleepEnabled?: boolean
+  readonly fixedWindow?: boolean
+  readonly expandedDate?: string
   readonly sleepStart?: number
   readonly sleepEnd?: number
   readonly dayWindows?: readonly MockDayWindow[]
@@ -402,6 +406,8 @@ vi.mock('@/lib/ui', () => {
         data-sleep-enabled={
           props.sleepEnabled !== undefined ? String(props.sleepEnabled) : undefined
         }
+        data-fixed-window={String(props.fixedWindow ?? '')}
+        data-expanded-date={props.expandedDate}
         data-has-event-click={String('onEventClick' in props)}
         // toLibraryEvent mapping assertions (evt-1 = null color → 'default').
         data-evt0-color={props.events?.[0]?.color ?? ''}
@@ -2636,6 +2642,7 @@ describe('CalendarClient — views', () => {
     resetMocks()
     nav.view = 'week'
     nav.picked = null
+    nav.expandedDate = undefined
     nav.goTo.mockClear()
     nav.openDay.mockClear()
     nav.props = null
@@ -2822,6 +2829,25 @@ describe('CalendarClient — views', () => {
     expect(wrapper).toHaveAttribute('data-picked-column', '4')
   })
 
+  // #762: Today widens today's column; the navigator names the day and the
+  // library draws it (Week and 3 days only, which the navigator decides).
+  it.each(['week', '3day'] as const)(
+    "hands the navigator's widened day to the %s grid, untouched",
+    (v) => {
+      nav.view = v
+      nav.expandedDate = '2026-01-06'
+      renderClient()
+      const view = screen.getByTestId('week-calendar-view')
+      expect(view).toHaveAttribute('data-expanded-date', '2026-01-06')
+      expect(view.dataset.resyncToken).toBe('0')
+    },
+  )
+
+  it('widens no column while the navigator names no day', () => {
+    renderClient()
+    expect(screen.getByTestId('week-calendar-view')).not.toHaveAttribute('data-expanded-date')
+  })
+
   it('names no Month cell while no day is picked', () => {
     nav.view = 'month'
     renderClient()
@@ -2870,6 +2896,19 @@ describe('CalendarClient — sleep toggle', () => {
     expect(view.dataset.sleepEnabled).toBe('true')
     expect(view.dataset.hourStart).toBe('0')
     expect(view.dataset.hourCount).toBe('24')
+  })
+
+  // #761: hidden sleeping hours hold the grid to wake..bedtime, so an event
+  // in the sleeping hours (Sleep itself included) never stretches it.
+  it('holds the grid to its window while the sleeping hours are hidden, and not once shown', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+    expect(view.dataset.fixedWindow).toBe('true')
+
+    await user.click(screen.getByRole('button', { name: 'sleep-toggle' }))
+
+    expect(view.dataset.fixedWindow).toBe('false')
   })
 
   // A phone's switch sits in the navigator's view menu (cybond-specs#18).

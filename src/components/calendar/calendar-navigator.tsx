@@ -55,6 +55,12 @@ export interface CalendarNav {
    * marks; null until a pick and again after any other move.
    */
   readonly picked: Date | null
+  /**
+   * Today's local day (`YYYY-MM-DD`) while Today has widened its column in
+   * Week or 3 days (#762); undefined at equal widths. Transient: any other
+   * move, or Today again, clears it, and it is never in the URL.
+   */
+  readonly expandedDate: string | undefined
   /** Moves the range to `date`, keeping the view (a library nav or swipe). */
   readonly goTo: (date: Date) => void
   /** Opens `date` in Day view (a Month day or pill). */
@@ -98,6 +104,12 @@ const VIEW_LABELS: Readonly<Record<CalendarView, string>> = {
   month: 'Month',
 }
 const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
+
+/**
+ * The views whose Today also widens today's column (#762), the library's
+ * `expandedDate` day counts. Day and Month keep a plain Today.
+ */
+const TODAY_WIDENS: ReadonlySet<CalendarView> = new Set<CalendarView>(['3day', 'week'])
 
 /**
  * A phone's step buttons: 44px tall but narrower, and (with no gap beside
@@ -197,6 +209,7 @@ export function CalendarNavigator({
       : anchorFromUrlDate(urlView, parseLocalDay(initialDate)),
   )
   const [picked, setPicked] = React.useState<Date | null>(null)
+  const [expandedDate, setExpandedDate] = React.useState<string | undefined>(undefined)
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const titleRef = React.useRef<HTMLButtonElement>(null)
@@ -210,15 +223,18 @@ export function CalendarNavigator({
 
   React.useEffect(forgetRetiredView, [])
 
-  // Every move clears the picked day except a mini-month pick, which marks it.
+  // Every move clears the picked day except a mini-month pick, which marks it,
+  // and today's wider column except Today, which sets it (#762).
   function navigate(
     nextView: CalendarView,
     nextAnchor: Date,
     nextPicked: Date | null = null,
+    nextExpandedDate?: string,
   ): void {
     setView(nextView)
     setAnchor(nextAnchor)
     setPicked(nextPicked)
+    setExpandedDate(nextExpandedDate)
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)
@@ -226,6 +242,15 @@ export function CalendarNavigator({
     // Programmatic nav under experimental.viewTransition must run inside a
     // React transition or the browser aborts it (InvalidStateError).
     React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
+  }
+
+  // Today (and `t`): the range holding today; in Week and 3 days it also
+  // widens today's column, and a second press while widened restores equal
+  // widths (#762).
+  function goToday(): void {
+    const now = new Date()
+    const widen = TODAY_WIDENS.has(view) && expandedDate === undefined
+    navigate(view, todayAnchor(now), null, widen ? weekParamFromDate(now) : undefined)
   }
 
   function openDay(date: Date): void {
@@ -256,7 +281,7 @@ export function CalendarNavigator({
 
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
     if (action.type === 'view') switchView(action.view)
-    else if (action.type === 'today') navigate(view, todayAnchor(new Date()))
+    else if (action.type === 'today') goToday()
     else if (action.type === 'step') navigate(view, stepAnchor(view, anchor, action.direction))
     else if (action.type === 'create') onCreate()
     else if (action.type === 'search') openGlobalSearch()
@@ -316,7 +341,9 @@ export function CalendarNavigator({
               type="button"
               variant="outline"
               className={cn('h-11', phone && 'px-2')}
-              onClick={() => navigate(view, todayAnchor(new Date()))}
+              // A toggle only where Today widens a column (#762).
+              aria-pressed={TODAY_WIDENS.has(view) ? expandedDate !== undefined : undefined}
+              onClick={goToday}
             >
               Today
             </Button>
@@ -423,6 +450,7 @@ export function CalendarNavigator({
           view,
           anchor,
           picked,
+          expandedDate,
           goTo: (date) => navigate(view, date),
           openDay,
         })}

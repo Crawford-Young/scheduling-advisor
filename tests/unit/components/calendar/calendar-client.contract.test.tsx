@@ -289,6 +289,130 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     expect(new Date(created.startAt).getMinutes()).toBe(0)
   })
 
+  // #761: hidden sleeping hours hold the grid to wake..bedtime (`fixedWindow`,
+  // ui 0.49.0). An event in the sleeping hours, Sleep included, never stretches
+  // it; one crossing bedtime is drawn cut at the edge. Shown, the whole day is
+  // back and every event with it.
+  describe('the wake-to-bedtime window', () => {
+    const WAKE = 7
+    const BEDTIME = 23
+    const AWAKE_HOURS = BEDTIME - WAKE
+    const HOURS_PER_DAY = 24
+
+    function at(day: number, hour: number, minute = 0): string {
+      return new Date(2026, 0, day, hour, minute).toISOString()
+    }
+
+    function timed(id: string, title: string, start: string, end: string) {
+      return {
+        id,
+        title,
+        start,
+        end,
+        color: null,
+        status: 'pending' as const,
+        visibility: 'private' as const,
+        imported: false,
+      }
+    }
+
+    const NIGHT_EVENTS = [
+      timed('sleep-in', 'Sleep', at(4, 23), at(5, 7)),
+      timed('sleep-out', 'Sleep', at(5, 23), at(6, 7)),
+      timed('feed', 'Night feed', at(5, 2), at(5, 2, 30)),
+      timed('film', 'Late film', at(5, 22), at(5, 23, 30)),
+      timed('lunch', 'Lunch', at(5, 12), at(5, 13)),
+    ]
+
+    function renderDay(): void {
+      render(
+        <CalendarClient
+          view="day"
+          date="2026-01-05"
+          events={NIGHT_EVENTS}
+          wakeHour={WAKE}
+          sleepHour={BEDTIME}
+          dayWindows={Array.from({ length: 7 }, () => ({ wake: WAKE, sleep: BEDTIME }))}
+          use24h
+          defaultVisibility="private"
+        />,
+      )
+    }
+
+    function hourRows(): number {
+      const column = screen
+        .getByTestId('week-calendar')
+        .querySelector('div:has(> [data-drag-cell])')!
+      return column.querySelectorAll(':scope > [data-drag-cell]').length
+    }
+
+    function chip(name: RegExp): HTMLElement | null {
+      return within(screen.getByTestId('week-calendar')).queryByRole('button', { name })
+    }
+
+    function chips(name: RegExp): HTMLElement[] {
+      return within(screen.getByTestId('week-calendar')).queryAllByRole('button', { name })
+    }
+
+    it('runs from wake to bedtime while hidden, however early or late the events are', () => {
+      renderDay()
+      expect(hourRows()).toBe(AWAKE_HOURS)
+      expect(chip(/Night feed/)).not.toBeInTheDocument()
+      expect(chips(/Sleep/)).toHaveLength(0)
+      expect(chip(/Lunch/)).toBeInTheDocument()
+      // 22:00–23:30 crosses bedtime: drawn, its cut end square.
+      expect(chip(/Late film/)!.closest('.rounded-b-none')).not.toBeNull()
+    })
+
+    it('shows the whole day and every event once the sleeping hours are shown', async () => {
+      const user = userEvent.setup()
+      renderDay()
+      await user.click(screen.getByRole('switch', { name: 'Show sleeping hours' }))
+      expect(hourRows()).toBe(HOURS_PER_DAY)
+      expect(chip(/Night feed/)).toBeInTheDocument()
+      // Both nights' Sleep: the one ending at wake and the one from bedtime.
+      expect(chips(/Sleep/)).toHaveLength(2)
+      expect(chip(/Late film/)!.closest('.rounded-b-none')).toBeNull()
+    })
+  })
+
+  // #762: Today widens today's column about 2x in Week (ui 0.49.0
+  // `expandedDate`); Today again restores equal widths.
+  describe("Today's wider column", () => {
+    const EQUAL = 'minmax(40px, 1fr)'
+    const WIDE = 'minmax(40px, 2fr)'
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      // Sat 12 Dec 2026: the rolling week is Fri 11 – Thu 17, today second.
+      vi.setSystemTime(new Date(2026, 11, 12, 12))
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    function columns(): string {
+      const header = within(screen.getByTestId('week-calendar'))
+        .getByRole('button', { name: 'Sat 12' })
+        .closest<HTMLElement>('.grid')!
+      return header.style.gridTemplateColumns
+    }
+
+    it('widens today from Today and restores equal widths on a second press', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderClient('2026-12-11')
+      expect(columns()).not.toContain(WIDE)
+      const today = screen.getByRole('button', { name: 'Today' })
+      await user.click(today)
+      expect(columns()).toBe(`3rem ${EQUAL} ${WIDE} ${Array(5).fill(EQUAL).join(' ')}`)
+      expect(today).toHaveAttribute('aria-pressed', 'true')
+      await user.click(today)
+      expect(columns()).not.toContain(WIDE)
+      expect(today).toHaveAttribute('aria-pressed', 'false')
+    })
+  })
+
   it('resyncToken re-seeds the calendar from the current events prop after a mutation settles', async () => {
     const user = userEvent.setup()
     renderClient()
