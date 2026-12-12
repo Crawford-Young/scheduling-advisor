@@ -1085,6 +1085,17 @@ function functionName(fn: ts.FunctionLikeDeclaration): string | undefined {
     : undefined
 }
 
+/** Whether a function has exactly one `return` of its own (nested functions' returns aside). */
+function soleReturn(fn: ts.FunctionLikeDeclaration): boolean {
+  let count = 0
+  const visit = (node: ts.Node): void => {
+    if (ts.isReturnStatement(node)) count += 1
+    if (!isRunnable(node)) ts.forEachChild(node, visit)
+  }
+  if (fn.body !== undefined) ts.forEachChild(fn.body, visit)
+  return count === 1
+}
+
 /** Whether a template has any literal text around its values (`${n} goals`, not `${t}`). */
 function hasText(template: ts.TemplateExpression): boolean {
   return (
@@ -1152,6 +1163,12 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     )
       for (const each of node.declarationList.declarations)
         for (const name of boundNames(each.name)) exported.add(name)
+    if (
+      ts.isFunctionDeclaration(node) &&
+      node.name !== undefined &&
+      node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) === true
+    )
+      exported.add(node.name.text)
     if (isRunnable(node)) {
       const named = functionName(node)
       if (named !== undefined) add(functions, named, parameterNames(node))
@@ -1238,9 +1255,12 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
   /** Whether a call argument is a function whose parameters flow, so the call is a sink. */
   const isSinkCallback = (argument: ts.Expression): boolean => {
     const bare = unwrapExpression(argument)
-    return isInlineFunction(bare)
-      ? parametersFlow(bare)
-      : ts.isIdentifier(bare) && isSinkFunction(bare.text)
+    if (isInlineFunction(bare)) return parametersFlow(bare)
+    if (ts.isIdentifier(bare)) return isSinkFunction(bare.text) || sinkNames.has(bare.text)
+    // A sink handed on as the callback itself (`.then(sql.raw)`).
+    return (
+      (ts.isPropertyAccessExpression(bare) || ts.isElementAccessExpression(bare)) && isSink(bare)
+    )
   }
   /** Whether a name's value flows: `direct` when it holds the string itself, not a call's result. */
   const nameFlows = (name: string, direct: boolean): boolean =>
@@ -1262,6 +1282,17 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
         return flows(at, false)
       }),
     )
+  /**
+   * Whether a function whose sole return is the string itself flows: its result does, or the
+   * function stands for the string as a name or default export would (`export const n = () => 'goals'`).
+   */
+  const constantFlows = (fn: ts.FunctionLikeDeclaration): boolean => {
+    const name = functionName(fn)
+    return (
+      resultFlows(fn, true) ||
+      (name === undefined ? flows(pastCasts(fn), true) : nameFlows(name, true))
+    )
+  }
   /** Whether what a function returns flows: a call of it, by name, in place, or as a callback. */
   const resultFlows = (fn: ts.FunctionLikeDeclaration, direct: boolean): boolean =>
     memo(`ret:${direct}:${fn.pos}`, () => {
@@ -1280,6 +1311,7 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     for (;;) {
       if (
         isCastWrapper(parent) ||
+        ts.isAwaitExpression(parent) ||
         (ts.isConditionalExpression(parent) && parent.condition !== node) ||
         (ts.isBinaryExpression(parent) && LOGICAL_OPERATORS.has(parent.operatorToken.kind))
       ) {
@@ -1304,7 +1336,9 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
         ts.isCallExpression(parent.parent) &&
         parent.parent.expression === parent
       ) {
-        // A method called on it (`t.trim()`): its result is derived from the string.
+        // A method called on it (`t.trim()`): its result is derived from the string, and a
+        // callback the method is handed (`.then((n) => sql.raw(n))`) may take it.
+        if (parent.parent.arguments.some(isSinkCallback)) return true
         node = parent.parent
         parent = node.parent
         whole = false
@@ -1312,8 +1346,13 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     }
     if (ts.isTaggedTemplateExpression(parent) && parent.template === node)
       return isSink(parent.tag) || flows(parent, false)
+    // A `new` argument flows when it is the string itself (`new Wrapped('goals')`); a derived
+    // value (`new Error('unknown ' + key)`) only into a SQL sink or a flowing result.
     if (ts.isNewExpression(parent))
-      return parent.arguments?.includes(node as ts.Expression) === true
+      return (
+        parent.arguments?.includes(node as ts.Expression) === true &&
+        (whole || isSink(parent.expression) || flows(parent, false))
+      )
     if (ts.isCallExpression(parent))
       return (
         parent.arguments.includes(node as ts.Expression) &&
@@ -1336,11 +1375,17 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
         (ts.isIdentifier(target) ? nameFlows(target.text, whole) : whole) || flows(parent, whole)
       )
     }
+    // The literal itself, past casts and `await` only, is a constant (`() => 'goals'`).
+    let bare = value
+    while (isCastWrapper(bare.parent) || ts.isAwaitExpression(bare.parent)) bare = bare.parent
+    const constant = whole && ts.isStringLiteralLike(value) && bare === node
     if (ts.isReturnStatement(parent)) {
       const fn = enclosingFunction(parent)
-      return fn !== undefined && resultFlows(fn, whole)
+      if (fn === undefined) return false
+      return constant && soleReturn(fn) ? constantFlows(fn) : resultFlows(fn, whole)
     }
-    if (ts.isArrowFunction(parent) && parent.body === node) return resultFlows(parent, whole)
+    if (ts.isArrowFunction(parent) && parent.body === node)
+      return constant ? constantFlows(parent) : resultFlows(parent, whole)
     return (
       whole &&
       (((ts.isPropertyDeclaration(parent) || ts.isEnumMember(parent)) &&
@@ -3970,6 +4015,14 @@ describe('goals privacy', () => {
         "function noun(n: number): string {\n  return n === 1 ? 'goal' : 'goals'\n}\nexport const s = (n: number) => `${n} ${noun(n)}`",
         "export const heading = 'Your ' + 'goals'",
         "export const heading = `Your ${'goals'}`",
+        // #720 third review: a parameter set in other text and handed to `new` is no SQL sink.
+        "export const e = () => new Error('unknown ' + 'goals')",
+        "export const e = () => new Error(`unknown ${'goals'}`)",
+        "const LABELS: Record<string, string> = { goals: 'Goals' }\nfunction label(key: string): string {\n  const v = LABELS[key]\n  if (v === undefined) throw new Error(`No label for ${key}`)\n  return v\n}\nexport const t = label('goals')",
+        "const href = (section: string): string => new URL(`/${section}`, 'https://x.test').pathname\nexport const goalsHref = href('goals')",
+        "export const T = () => {\n  const [tab] = useState('goals')\n  return tab\n}\nexport const f = (tab: string) => {\n  throw new Error(`Unknown tab ${tab}`)\n}",
+        "const emit = (name: string) => window.dispatchEvent(new CustomEvent(name))\nexport const go = () => emit('goals')",
+        "export const fail = (s: string) => {\n  throw new Error(`unknown section ${s}`)\n}\nexport const x = () => fail('goals')",
       ])('passes %s', (body) => {
         expect(
           run(viaView(body, { 'src/server/queries/goals-label.ts': 'export const x = 1' })),
@@ -4189,6 +4242,61 @@ describe('goals privacy', () => {
         [
           'an immediately invoked result exported',
           "export const t = (() => 'goals')()",
+          'goals',
+          1,
+        ],
+        // #720 third review: await, callbacks on a method chain, and a constant function.
+        [
+          'an async result awaited into sql.raw',
+          "const n = async () => 'goals'\nexport const q = async () => sql.raw(await n())",
+          'goals',
+          1,
+        ],
+        [
+          'an awaited call into sql.raw',
+          "export const q = async () => sql.raw(await Promise.resolve('goals'))",
+          'goals',
+          1,
+        ],
+        [
+          'an awaited name',
+          "export const q = async () => {\n  const t = await 'goals'\n  return sql.raw(t)\n}",
+          'goals',
+          2,
+        ],
+        [
+          'a then callback',
+          "export const q = Promise.resolve('goals').then((n) => sql.raw(n))",
+          'goals',
+          1,
+        ],
+        [
+          'a map callback on a split',
+          "export const q = 'goals'.split(',').map((n) => sql.raw(n))",
+          'goals',
+          1,
+        ],
+        [
+          'a sink handed to then',
+          "export const q = Promise.resolve('goals').then(sql.raw)",
+          'goals',
+          1,
+        ],
+        [
+          'an exported function returning only the name',
+          "export function n() {\n  return 'goals'\n}",
+          'goals',
+          2,
+        ],
+        [
+          'an exported arrow returning only the name',
+          "export const n = () => 'measures'",
+          'measures',
+          1,
+        ],
+        [
+          'a default-exported arrow returning only the name',
+          "export default () => 'goals'",
           'goals',
           1,
         ],
