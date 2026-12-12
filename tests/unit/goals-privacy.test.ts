@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
+import * as drizzleConditionExports from 'drizzle-orm/sql/expressions/conditions'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
@@ -2038,6 +2039,577 @@ function pinnedCallLine(source: string, file: string, pin: CallPin): number | un
   return line
 }
 
+/**
+ * Every binding a parsed file makes other than by an import, by name (functions, classes,
+ * variables, parameters, destructured names), judged file-wide: scopes are not told apart. A write
+ * to a name (`name = …`, a compound assignment, `++` or `--`, a destructuring assignment, a
+ * `for (name of …)` head) is a binding of it too, so a local the file ever reassigns is bound twice.
+ */
+function localBindings(tree: ts.SourceFile): ReadonlyMap<string, readonly ts.Node[]> {
+  const bindings = new Map<string, ts.Node[]>()
+  const bind = (name: string, node: ts.Node): void => {
+    bindings.set(name, [...(bindings.get(name) ?? []), node])
+  }
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isClassDeclaration(node) ||
+        ts.isVariableDeclaration(node) ||
+        ts.isParameter(node) ||
+        ts.isBindingElement(node)) &&
+      node.name !== undefined &&
+      ts.isIdentifier(node.name)
+    )
+      bind(node.name.text, node)
+    const written = writtenTarget(node)
+    if (written !== undefined) for (const name of writtenNames(written)) bind(name, node)
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return bindings
+}
+
+/** What a node writes to: an assignment's left side, the operand of `++` or `--`, a `for … of` or `for … in` head. */
+function writtenTarget(node: ts.Node): ts.Node | undefined {
+  if (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+  )
+    return node.left
+  if (
+    (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+    (node.operator === ts.SyntaxKind.PlusPlusToken ||
+      node.operator === ts.SyntaxKind.MinusMinusToken)
+  )
+    return node.operand
+  if (
+    (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+    !ts.isVariableDeclarationList(node.initializer)
+  )
+    return node.initializer
+  return undefined
+}
+
+/**
+ * The plain names a write target writes, through brackets, casts and destructuring patterns (a
+ * property's key is not one; a member `a.b` or `a[i]` writes no name). A default's value counts
+ * too, which only fails closed.
+ */
+function writtenNames(target: ts.Node): readonly string[] {
+  if (ts.isIdentifier(target)) return [target.text]
+  if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) return []
+  if (ts.isPropertyAssignment(target)) return writtenNames(target.initializer)
+  const names: string[] = []
+  ts.forEachChild(target, (child) => {
+    names.push(...writtenNames(child))
+  })
+  return names
+}
+
+/** A `sql` template's value, in the text its pieces are joined with to be lexed (#737). */
+const SQL_VALUE_MARK = '\u0000'
+/**
+ * A run of SQL operator characters, one operator as Postgres reads it (`<>`, `<<`, `=>`, `->>`),
+ * stopping before a `--` or `/*` comment.
+ */
+const SQL_OPERATOR = /(?:[+*<>=~!@#%^&|`?]|-(?!-)|\/(?!\*))+/y
+/** The comparison operators: a value they touch is folded into a condition. */
+const SQL_FOLD_OPERATORS: ReadonlySet<string> = new Set(['=', '<>', '!=', '<', '>', '<=', '>='])
+/** Words that fold the value on either side of them into a condition. */
+const SQL_FOLD_WORDS: ReadonlySet<string> = new Set([
+  'and',
+  'or',
+  'is',
+  'in',
+  'between',
+  'like',
+  'ilike',
+])
+/** Words that fold the value right after them: those, and a condition's lead (`where ${tie}`). */
+const SQL_FOLD_LEADS: ReadonlySet<string> = new Set([
+  ...SQL_FOLD_WORDS,
+  'exists',
+  'when',
+  'where',
+  'on',
+  'having',
+])
+/** Words that fold the value right before them: those, and `not` (`${tie} not in (…)`). */
+const SQL_FOLD_TRAILS: ReadonlySet<string> = new Set([...SQL_FOLD_WORDS, 'not'])
+/** Words that end a `::` cast's type name (`::double precision or …` ends at `or`). */
+const SQL_CAST_ENDS: ReadonlySet<string> = new Set([
+  ...SQL_CLAUSE_WORDS,
+  ...SQL_FOLD_LEADS,
+  ...SQL_FOLD_TRAILS,
+  'else',
+  'end',
+])
+
+/** A token of a `sql` template's text, as judged beside one of its values (#737). */
+interface FoldToken {
+  /**
+   * `word` is a bare word, lowercased, that may be a keyword. A word after `as` (an alias) or `.`
+   * (a qualified name), `in` inside `position(…)`, a string and a quoted name are `other`.
+   */
+  readonly kind: 'word' | 'value' | 'operator' | 'punct' | 'other'
+  readonly text: string
+  /** For a value, which of the template's values it is. */
+  readonly value?: number
+}
+
+/**
+ * A `sql` template's text pieces lexed as one SQL text, each value a `value` token, with the file's
+ * SQL lexer parts (`sqlCommentEnd`, `sqlStringEnd`, `quotedEnd`): comments are skipped, and
+ * `'…'`, `E'…'`, `$tag$…$tag$` strings and `"…"` names are one token each (a value inside one is
+ * no token at all).
+ */
+function sqlFoldTokens(texts: readonly string[]): readonly FoldToken[] {
+  const marks = new Map<number, number>()
+  const [head = '', ...rest] = texts
+  let joined = head
+  rest.forEach((text, value) => {
+    marks.set(joined.length, value)
+    joined += `${SQL_VALUE_MARK}${text}`
+  })
+  const tokens: FoldToken[] = []
+  const callers: (string | undefined)[] = []
+  const commentEnds = new Map<number, number | undefined>()
+  let index = 0
+  while (index < joined.length) {
+    const char = joined.charAt(index)
+    const commentEnd = sqlCommentEnd(joined, index, commentEnds)
+    const quoted =
+      sqlStringEnd(joined, index) ??
+      (char === '"' ? quotedEnd(joined, index, '"', false) : undefined)
+    SQL_WORD.lastIndex = index
+    const word = SQL_WORD.exec(joined)?.[0]
+    SQL_OPERATOR.lastIndex = index
+    const operator = joined.startsWith('::', index) ? '::' : SQL_OPERATOR.exec(joined)?.[0]
+    const previous = tokens.at(-1)
+    let end = index + 1
+    if (commentEnd !== undefined) {
+      index = commentEnd
+      continue
+    }
+    if (quoted !== undefined) {
+      tokens.push({ kind: 'other', text: joined.slice(index, quoted) })
+      end = quoted
+    } else if (word !== undefined) {
+      const text = word.toLowerCase()
+      const named =
+        (previous?.kind === 'word' && previous.text === 'as') ||
+        (previous?.kind === 'punct' && previous.text === '.') ||
+        (text === 'in' && callers.at(-1) === 'position')
+      tokens.push({ kind: named ? 'other' : 'word', text })
+      end = index + word.length
+    } else if (marks.has(index)) tokens.push({ kind: 'value', text: char, value: marks.get(index) })
+    else if (operator !== undefined) {
+      tokens.push({ kind: 'operator', text: operator })
+      end = index + operator.length
+    } else if (SQL_PUNCTUATION.has(char)) {
+      if (SQL_OPENERS.has(char)) callers.push(previous?.kind === 'word' ? previous.text : undefined)
+      if (SQL_CLOSERS.has(char)) callers.pop()
+      tokens.push({ kind: 'punct', text: char })
+    } else if (!/\s/.test(char)) tokens.push({ kind: 'other', text: char })
+    index = end
+  }
+  return tokens
+}
+
+/** Whether a token is a word of a `::` cast's type name. */
+function isCastWord(token: FoldToken | undefined): boolean {
+  return token?.kind === 'word' && !SQL_CAST_ENDS.has(token.text)
+}
+
+/** The index of a value's last token once its `::` casts are taken in (`::int`, `::double precision`). */
+function pastSqlCasts(tokens: readonly FoldToken[], last: number): number {
+  let at = last
+  while (tokens[at + 1]?.kind === 'operator' && tokens[at + 1]?.text === '::') {
+    at += 1
+    while (isCastWord(tokens[at + 1])) at += 1
+  }
+  return at
+}
+
+/** Whether a `(` after `previous` groups an operand, rather than opening a call's arguments. */
+function bracketGroups(previous: FoldToken | undefined): boolean {
+  if (previous === undefined || previous.kind === 'operator') return true
+  if (previous.kind === 'punct') return SQL_OPENERS.has(previous.text) || previous.text === ','
+  return previous.kind === 'word' && (SQL_FOLD_LEADS.has(previous.text) || previous.text === 'not')
+}
+
+/** Whether a token touching a value folds it: a comparison operator, or a word of `words`. */
+function foldsBy(token: FoldToken | undefined, words: ReadonlySet<string>): boolean {
+  if (token?.kind === 'operator') return SQL_FOLD_OPERATORS.has(token.text)
+  return token?.kind === 'word' && words.has(token.text)
+}
+
+/** Whether a token is the bracket `text`. */
+function isPunct(token: FoldToken | undefined, text: string): boolean {
+  return token?.kind === 'punct' && token.text === text
+}
+
+/** The index of the `)` or `]` that closes the bracket opened at `open`. */
+function closingBracket(tokens: readonly FoldToken[], open: number): number {
+  let depth = 0
+  let at = open
+  for (; at < tokens.length; at += 1) {
+    const token = tokens[at] as FoldToken
+    if (token.kind === 'punct' && SQL_OPENERS.has(token.text)) depth += 1
+    if (token.kind === 'punct' && SQL_CLOSERS.has(token.text)) depth -= 1
+    if (depth === 0) break
+  }
+  return at
+}
+
+/** Words that open a subquery as a bracket's first token: `(select …)`, `(with … select …)`. */
+const SQL_SUBQUERY_WORDS: ReadonlySet<string> = new Set(['select', 'with'])
+
+/**
+ * The span of the nearest subquery holding the value span that starts at token `first`, and wider
+ * than it: a `(` bracket opening with `select` or `with`, or one right after `exists`, taken with
+ * the `exists` (so `exists (${tie})` holds the bracket round the value), or else the whole
+ * template when it opens with `select` or `with` (``exists(sql`select …`)``). Undefined when no
+ * subquery holds it.
+ */
+function enclosingSubquery(
+  tokens: readonly FoldToken[],
+  first: number,
+): readonly [number, number] | undefined {
+  let depth = 0
+  for (let at = first; at >= 0; at -= 1) {
+    const token = tokens[at] as FoldToken
+    if (at < first && token.kind === 'punct' && SQL_CLOSERS.has(token.text)) depth += 1
+    else if (token.kind === 'punct' && SQL_OPENERS.has(token.text)) {
+      if (depth > 0) depth -= 1
+      else {
+        const next = tokens[at + 1]
+        const previous = tokens[at - 1]
+        const exists = previous?.kind === 'word' && previous.text === 'exists'
+        const start = exists ? at - 1 : at
+        const subquery = exists || (next?.kind === 'word' && SQL_SUBQUERY_WORDS.has(next.text))
+        // The span's own bracket (`at === first`) is wider only taken with its `exists`.
+        if (subquery && start < first) return [start, closingBracket(tokens, at)]
+      }
+    }
+  }
+  const [lead] = tokens
+  return lead?.kind === 'word' && SQL_SUBQUERY_WORDS.has(lead.text)
+    ? [0, tokens.length - 1]
+    : undefined
+}
+
+/**
+ * Whether a `sql` template's text folds its value `index` into a condition, judged only by what
+ * touches that value (`sqlFoldTokens`): the value is taken with its `::` casts, a `not` before it
+ * (which carries, as `not()` does) and brackets round it that are not a call's, and then the token
+ * just before it must be a comparison operator or a fold lead (`SQL_FOLD_LEADS`: `and`, `where`,
+ * `when`, …) or the token just after it a comparison operator or a fold trail (`SQL_FOLD_TRAILS`).
+ * A fold inside a subquery (`exists (…)`, `(select …)`: `enclosingSubquery`) does not end there:
+ * the subquery's own value is the bit then, judged the same way, as a local wrapper's result is.
+ * A fold elsewhere in the template (another item of a call or `array[…]`, a subquery's `where`
+ * beside it) does not fold it, and neither does `<<`, `=>`, `->` or an alias after `as`.
+ */
+function sqlValueFolds(texts: readonly string[], index: number): boolean {
+  const tokens = sqlFoldTokens(texts)
+  let first = tokens.findIndex((token) => token.kind === 'value' && token.value === index)
+  if (first === -1) return false
+  let last = first
+  for (;;) {
+    last = pastSqlCasts(tokens, last)
+    const before = tokens[first - 1]
+    const after = tokens[last + 1]
+    if (before?.kind === 'word' && before.text === 'not') first -= 1
+    else if (isPunct(before, '(') && isPunct(after, ')') && bracketGroups(tokens[first - 2])) {
+      first -= 1
+      last += 1
+    } else if (!foldsBy(before, SQL_FOLD_LEADS) && !foldsBy(after, SQL_FOLD_TRAILS)) return false
+    else {
+      const subquery = enclosingSubquery(tokens, first)
+      if (subquery === undefined) return true
+      ;[first, last] = subquery
+    }
+  }
+}
+
+/** A callee with parentheses, `as`, `satisfies`, `<T>` casts, the non-null `!` and `(0, f)` peeled off. */
+function peeledCallee(expression: ts.Expression): ts.Expression {
+  let current = unwrapExpression(expression)
+  while (ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.CommaToken)
+    current = unwrapExpression(current.right)
+  return current
+}
+
+/** drizzle-orm calls that hand back the bit of the one value they are given, as a subquery's `exists (…)` does. */
+const SQL_CARRYING_CALLEES: ReadonlySet<string> = new Set(['not', 'exists', 'notExists'])
+
+/** Whether `name`, called in `node`'s file, is drizzle-orm's: not bound there to anything else. */
+function isDrizzleCallee(node: ts.Node, name: string): boolean {
+  return !rebindsName(node.getSourceFile(), name, isDrizzleModule)
+}
+
+/**
+ * drizzle-orm calls that hand back the one value they are given: `not(x)`, `exists(q)`,
+ * `notExists(q)`, a lone `and(x)` or `or(x)`.
+ */
+function carriesItsArgument(call: ts.CallExpression): boolean {
+  const callee = peeledCallee(call.expression)
+  if (!ts.isIdentifier(callee)) return false
+  const name = callee.text
+  return (
+    (SQL_CARRYING_CALLEES.has(name) ||
+      ((name === 'and' || name === 'or') && call.arguments.length === 1)) &&
+    isDrizzleCallee(call, name)
+  )
+}
+
+/** The outermost call of the method chain `call` heads (`db.select().from(t).where(c).as('s')`). */
+function outerQuery(call: ts.CallExpression): ts.Expression {
+  let query: ts.Expression = call
+  while (
+    ts.isPropertyAccessExpression(query.parent) &&
+    query.parent.expression === query &&
+    ts.isCallExpression(query.parent.parent) &&
+    query.parent.parent.expression === query.parent
+  )
+    query = query.parent.parent
+  return query
+}
+
+/** Whether a query is run where it stands: returned, awaited or a statement, through casts. */
+function standsAlone(query: ts.Node): boolean {
+  const parent = pastCasts(query).parent
+  return (
+    ts.isReturnStatement(parent) || ts.isAwaitExpression(parent) || ts.isExpressionStatement(parent)
+  )
+}
+
+/**
+ * The query a condition holding `folded` filters, when that query is itself a value (a subquery:
+ * `exists(db.select()…where(c))`, `.from(q.as('s'))`, a variable); undefined when it is run where
+ * it stands (`standsAlone`) or `folded` is in no condition position at all (the search crosses
+ * function bodies, which only carries more). A fold into a subquery's condition does not end the
+ * carry: the subquery's own value is the bit then (#737).
+ */
+function subqueryOf(folded: ts.Node): ts.Expression | undefined {
+  let child = folded
+  for (let node = folded.parent; !ts.isSourceFile(node); node = node.parent) {
+    if (ts.isCallExpression(node) && conditionArgument(node) === child) {
+      const query = outerQuery(node)
+      return standsAlone(query) ? undefined : query
+    }
+    child = node
+  }
+  return undefined
+}
+
+/**
+ * The SQL condition builders drizzle-orm exports (`drizzle-orm/sql/expressions/conditions`, pinned
+ * by a test): an argument of one is folded into a condition (#737). `not()` and a lone `and()` or
+ * `or()` carry their argument instead (`carriesItsArgument`).
+ */
+const SQL_CONDITION_CALLEES: ReadonlySet<string> = new Set([
+  'and',
+  'arrayContained',
+  'arrayContains',
+  'arrayOverlaps',
+  'between',
+  'eq',
+  'exists',
+  'gt',
+  'gte',
+  'ilike',
+  'inArray',
+  'isNotNull',
+  'isNull',
+  'like',
+  'lt',
+  'lte',
+  'ne',
+  'not',
+  'notBetween',
+  'notExists',
+  'notIlike',
+  'notInArray',
+  'notLike',
+  'or',
+])
+
+/** drizzle query-builder methods whose argument at the given index is a condition: a where, a having, a join's `on`. */
+const SQL_CONDITION_METHODS: ReadonlyMap<string, number> = new Map([
+  ['where', 0],
+  ['having', 0],
+  ['innerJoin', 1],
+  ['leftJoin', 1],
+  ['rightJoin', 1],
+  ['fullJoin', 1],
+  ['innerJoinLateral', 1],
+  ['leftJoinLateral', 1],
+])
+
+/** The argument a query-builder method call takes as a condition (`SQL_CONDITION_METHODS`), if any. */
+function conditionArgument(call: ts.CallExpression): ts.Expression | undefined {
+  const callee = peeledCallee(call.expression)
+  if (!ts.isPropertyAccessExpression(callee)) return undefined
+  const index = SQL_CONDITION_METHODS.get(callee.name.text)
+  return index === undefined ? undefined : call.arguments[index]
+}
+
+/**
+ * Whether `call` folds its `argument` into a condition: a drizzle condition builder by name
+ * (`SQL_CONDITION_CALLEES`) or a condition position of a query-builder method
+ * (`conditionArgument`). Any other callee, a `.orderBy()`, `max()` or `db.execute()`, does not.
+ */
+function foldsAsCondition(call: ts.CallExpression, argument: ts.Node): boolean {
+  const callee = peeledCallee(call.expression)
+  if (ts.isIdentifier(callee))
+    return SQL_CONDITION_CALLEES.has(callee.text) && isDrizzleCallee(call, callee.text)
+  return conditionArgument(call) === argument
+}
+
+/** The function a local binding declares (`function f`, `const f = (…) => …`), or undefined. */
+function declaredFunction(binding: ts.Node): ts.FunctionLikeDeclaration | undefined {
+  if (ts.isFunctionDeclaration(binding)) return binding.body === undefined ? undefined : binding
+  if (!ts.isVariableDeclaration(binding) || binding.initializer === undefined) return undefined
+  const value = unwrapExpression(binding.initializer)
+  return isInlineFunction(value) ? value : undefined
+}
+
+/**
+ * Whether the bit a local function is handed as `argument` of `call` stays folded inside it: the
+ * name binds that one function (else this fails closed), and every use of the matching parameter
+ * (plain: no rest, no destructuring) in its body and other parameters is held to `isFoldedBit`,
+ * returning it whole included. A function that is not an arrow and names `arguments` anywhere
+ * fails closed. The call's own result is then held at the call site too.
+ */
+function parameterStaysFolded(
+  call: ts.CallExpression,
+  name: string,
+  argument: ts.Node,
+  bindings: ReadonlyMap<string, readonly ts.Node[]>,
+  open: ReadonlySet<ts.Node>,
+): boolean {
+  const [binding, ...others] = bindings.get(name) ?? []
+  const declared =
+    binding === undefined || others.length > 0 ? undefined : declaredFunction(binding)
+  if (declared === undefined || open.has(declared)) return false
+  const index = call.arguments.findIndex((each) => each === argument)
+  if (call.arguments.slice(0, index).some(ts.isSpreadElement)) return false
+  const parameter = declared.parameters[index]
+  if (
+    parameter === undefined ||
+    parameter.dotDotDotToken !== undefined ||
+    !ts.isIdentifier(parameter.name)
+  )
+    return false
+  const own = parameter.name
+  const inner = new Set([...open, declared])
+  const readsArguments = !ts.isArrowFunction(declared)
+  let folded = true
+  const visit = (node: ts.Node): void => {
+    if (!folded) return
+    if (readsArguments && ts.isIdentifier(node) && node.text === 'arguments') folded = false
+    else if (
+      ts.isIdentifier(node) &&
+      node.text === own.text &&
+      node !== own &&
+      !isNamePosition(node) &&
+      !isFoldedBit(node, bindings, declared, inner)
+    )
+      folded = false
+    ts.forEachChild(node, visit)
+  }
+  visit(declared)
+  return folded
+}
+
+/**
+ * Whether a guard's bit, from `start`, is folded into a condition (#737). The bit is carried past
+ * cast wrappers (`isCastWrapper`), a plain `sql` template whose text does not fold it
+ * (`sqlValueFolds`: ``sql`(${tie})::int` ``), a method called on it (`.mapWith(Boolean)`, `.as()`),
+ * `not()`, `exists()`, a lone `and()` or `or()`, and a call of a function the file declares, by a
+ * callee peeled of brackets, casts, `!` and commas (`(0, f)(tie)`), which is followed into
+ * (`parameterStaysFolded`) and whose result is then carried on; an inline function called in place
+ * fails closed. It is folded where it then stands as an argument a call folds into a condition
+ * (`foldsAsCondition`: `and(writable, tie)`, `.where(tie)`, a join's `on`) or as a value that a
+ * `sql` template's text folds (`${a} or ${tie}`, `sqlValueFolds`), unless that condition filters a
+ * subquery (`subqueryOf`), whose value is then carried on instead; inside a followed function
+ * (`owner`), returning it whole is allowed. Anywhere else (an object property, so a
+ * `.select({ … })` column or a row shape, a variable, another return, an array element, an
+ * operand) it is a value of its own.
+ */
+function isFoldedBit(
+  start: ts.Node,
+  bindings: ReadonlyMap<string, readonly ts.Node[]>,
+  owner?: ts.FunctionLikeDeclaration,
+  open: ReadonlySet<ts.Node> = new Set(),
+): boolean {
+  let bit: ts.Node = start
+  for (;;) {
+    const parent = bit.parent
+    let folds = false
+    if (isCastWrapper(parent)) {
+      bit = parent
+    } else if (ts.isTemplateSpan(parent)) {
+      const template = parent.parent
+      const tagged = template.parent
+      if (!ts.isTaggedTemplateExpression(tagged) || !ts.isIdentifier(tagged.tag)) return false
+      if (tagged.tag.text !== 'sql') return false
+      const texts = [template.head.text, ...template.templateSpans.map((s) => s.literal.text)]
+      folds = sqlValueFolds(texts, template.templateSpans.indexOf(parent))
+      if (!folds) bit = tagged
+    } else if (
+      ts.isPropertyAccessExpression(parent) &&
+      parent.expression === bit &&
+      ts.isCallExpression(parent.parent) &&
+      parent.parent.expression === parent
+    ) {
+      bit = parent.parent
+    } else if (ts.isCallExpression(parent) && parent.arguments.some((each) => each === bit)) {
+      const callee = peeledCallee(parent.expression)
+      if (isInlineFunction(callee)) return false
+      const local = ts.isIdentifier(callee) && bindings.has(callee.text) ? callee.text : undefined
+      if (local !== undefined && !parameterStaysFolded(parent, local, bit, bindings, open))
+        return false
+      folds = local === undefined && !carriesItsArgument(parent)
+      if (folds && !foldsAsCondition(parent, bit)) return false
+      if (!folds) bit = parent
+    } else
+      return (
+        owner !== undefined &&
+        ((ts.isReturnStatement(parent) && enclosingFunction(parent) === owner) ||
+          (ts.isArrowFunction(parent) && parent === owner && parent.body === bit))
+      )
+    if (folds) {
+      const query = subqueryOf(bit)
+      if (query === undefined) return true
+      bit = query
+    }
+  }
+}
+
+/** The 1-based line of the first call of the guard `functionName` whose bit is not folded (`isFoldedBit`). */
+function unfoldedCallLine(source: string, file: string, functionName: string): number | undefined {
+  const tree = parsed(source, file)
+  const bindings = localBindings(tree)
+  let line: number | undefined
+  const visit = (node: ts.Node): void => {
+    if (
+      line === undefined &&
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === functionName &&
+      !isFoldedBit(node, bindings)
+    )
+      line = lineOf(tree, node)
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return line
+}
+
 /** A node's 1-based line. */
 function lineOf(tree: ts.SourceFile, node: ts.Node): number {
   return tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1
@@ -2953,6 +3525,9 @@ function transitiveGoalReach(
       const callLine = pinnedCallLine(source, file, guardPin(allowance))
       if (callLine !== undefined)
         return `${chain.join(' -> ')} (${guard} may be called only in ${caller}, with that function's own user id parameter, at line ${callLine})`
+      const foldLine = unfoldedCallLine(source, file, guard)
+      if (foldLine !== undefined)
+        return `${chain.join(' -> ')} (${guard} may only be folded into a condition, never be a value of its own, at line ${foldLine})`
       const callerLine = functionEscapeLine(source, file, caller)
       if (callerLine !== undefined)
         return `${chain.join(' -> ')} (${caller} may not be exported, and may be named only as the callee of a direct call, at line ${callerLine})`
@@ -5149,6 +5724,7 @@ describe('goals privacy', () => {
         expect(escapingReferences(source, core, 'goals', 'notGoalDoneEvent')).toEqual([])
         const allowance = TRANSITIVE_ALLOWED_TABLES.get(core)?.get('goals') as GuardAllowance
         expect(pinnedCallLine(source, core, guardPin(allowance))).toBeUndefined()
+        expect(unfoldedCallLine(source, core, 'notGoalDoneEvent')).toBeUndefined()
         expect(functionEscapeLine(source, core, 'deletableEvent')).toBeUndefined()
         expect(pinnedCallLine(source, core, entryPin(allowance))).toBeUndefined()
         expect(source.match(/\bdeletableEvent\(/g)).toHaveLength(2)
@@ -5259,6 +5835,26 @@ describe('goals privacy', () => {
       ])('fails on a guard call with %s, naming the line', (_name, rest, line) => {
         expect(run(withImport(`${guardFn}\n${rest}`))).toBe(callSite(line))
       })
+
+      it.each([
+        [
+          'a .select() column',
+          'function deletableEvent(userId: string) {\n  return db.select({ done: notGoalDoneEvent(userId) }).from(events)\n}',
+          6,
+        ],
+        [
+          'a column of a returned row shape',
+          'function deletableEvent(userId: string, id: string) {\n  return { id, notDone: notGoalDoneEvent(userId) }\n}',
+          6,
+        ],
+      ])(
+        'fails on the guard pinned to its caller but used as %s (#737), naming the line',
+        (_name, rest, line) => {
+          expect(run(withImport(`${guardFn}\n${rest}`))).toBe(
+            `${consumer} -> ${core} (notGoalDoneEvent may only be folded into a condition, never be a value of its own, at line ${line})`,
+          )
+        },
+      )
 
       const callerEscape = (line: number) =>
         `${consumer} -> ${core} (deletableEvent may not be exported, and may be named only as the callee of a direct call, at line ${line})`
@@ -5715,6 +6311,757 @@ describe('goals privacy', () => {
         )
       })
 
+      // #737: a tie called where it may be, on the right id, still reads one goal bit per row,
+      // so its result may only be folded into a condition, never be a value (a column) of its own.
+      const wrapFn = 'function wrap(tie: SQL) {\n  return sql`exists (select 1 where ${tie})`\n}'
+      const sqlColumn = (text: string) =>
+        `function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<boolean>\`${text}\` }).from(events)\n}`
+      const whereRead = (read: string, ...before: string[]) =>
+        [
+          ...before,
+          `function readDuplicates(userId: string) {\n  return db.select().from(events).where(${read})\n}`,
+        ].join('\n')
+
+      it.each([
+        [
+          'a .select() column',
+          'function readDuplicates(userId: string) {\n  return db.select({ id: events.id, goalTie: goalDoneTie(userId) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column of the bit alone, mapped',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<boolean>`(${goalDoneTie(userId)})`.mapWith(Boolean) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a column of a returned row shape',
+          'function readDuplicates(userId: string) {\n  return { id: events.id, seriesTie: goalSeriesTie(userId) }\n}',
+          'goalSeriesTie',
+          9,
+        ],
+        [
+          'a column of each mapped row',
+          'function readDuplicates(userId: string) {\n  return rows.map((row) => ({ ...row, seriesTie: goalSeriesTie(userId) }))\n}',
+          'goalSeriesTie',
+          9,
+        ],
+        [
+          'a local held for a shorthand column',
+          'function readDuplicates(userId: string) {\n  const goalTie = goalDoneTie(userId)\n  return db.select({ goalTie }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a local wrapper as a column',
+          `${wrapFn}\nfunction readDuplicates(userId: string) {\n  return db.select({ goalTie: wrap(goalDoneTie(userId)) }).from(events)\n}`,
+          'goalDoneTie',
+          12,
+        ],
+        [
+          'a returned bit',
+          'function readDuplicates(userId: string) {\n  return goalSeriesTie(userId)\n}',
+          'goalSeriesTie',
+          9,
+        ],
+        [
+          "a column of a local arrow's row shape",
+          'const cols = (t: SQL) => ({ goalTie: t })\nfunction readDuplicates(userId: string) {\n  return db.select(cols(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          "a column of a local function's row shape",
+          'function cols(t: SQL) {\n  return { id: events.id, goalTie: t }\n}\nfunction readDuplicates(userId: string) {\n  return db.select(cols(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          12,
+        ],
+        [
+          'a local name not bound to a function (fails closed)',
+          'const cols = makeCols()\nfunction readDuplicates(userId: string) {\n  return db.select().from(events).where(cols(goalDoneTie(userId)))\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a column of a single-argument and()',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: and(goalDoneTie(userId)) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a column of a single-argument or()',
+          'function readDuplicates(userId: string) {\n  return db.select({ seriesTie: or(goalSeriesTie(userId)) }).from(events)\n}',
+          'goalSeriesTie',
+          9,
+        ],
+        [
+          'a column of not()',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: not(goalDoneTie(userId)) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column that only aliases it',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<boolean>`${goalDoneTie(userId)} as goal_tie` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column that only casts it',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<number>`(${goalDoneTie(userId)})::int` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a parameter callee (fails closed)',
+          'function readDuplicates(userId: string, cols: F) {\n  return db.select().from(events).where(cols(goalDoneTie(userId)))\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a class callee (fails closed)',
+          'class cols { constructor(t: SQL) {} }\nfunction readDuplicates(userId: string) {\n  return db.select().from(events).where(cols(goalDoneTie(userId)))\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a callee name bound twice (fails closed)',
+          'const cols = (t: SQL) => and(x, t)\nfunction f(cols: F) {\n  return cols\n}\nfunction readDuplicates(userId: string) {\n  return db.select().from(events).where(cols(goalDoneTie(userId)))\n}',
+          'goalDoneTie',
+          13,
+        ],
+        [
+          'a rest parameter (fails closed)',
+          'const cols = (...t: SQL[]) => and(x, ...t)\nfunction readDuplicates(userId: string) {\n  return db.select().from(events).where(cols(goalDoneTie(userId)))\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a destructured parameter (fails closed)',
+          'const cols = ([t]: SQL[]) => and(x, t)\nfunction readDuplicates(userId: string) {\n  return db.select().from(events).where(cols(goalDoneTie(userId)))\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'an arrow IIFE (fails closed)',
+          'function readDuplicates(userId: string) {\n  return db.select(((t: SQL) => ({ t }))(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a function-expression IIFE (fails closed)',
+          'function readDuplicates(userId: string) {\n  return db.select((function (t: SQL) {\n    return { t }\n  })(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a parenthesized local callee',
+          'const cols = (t: SQL) => ({ t })\nfunction readDuplicates(userId: string) {\n  return db.select((cols)(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a non-null local callee',
+          'const cols = (t: SQL) => ({ t })\nfunction readDuplicates(userId: string) {\n  return db.select(cols!(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a cast local callee',
+          'const cols = (t: SQL) => ({ t })\nfunction readDuplicates(userId: string) {\n  return db.select((cols as F)(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a comma-operator local callee',
+          'const cols = (t: SQL) => ({ t })\nfunction readDuplicates(userId: string) {\n  return db.select((0, cols)(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a function wrapper reading arguments (fails closed)',
+          'function cols(t: SQL) {\n  return { x: arguments[0] }\n}\nfunction readDuplicates(userId: string) {\n  return db.select(cols(goalDoneTie(userId))).from(events)\n}',
+          'goalDoneTie',
+          12,
+        ],
+        [
+          'a sql column with an implicit alias',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<boolean>`${goalDoneTie(userId)} goal_tie` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column cast by CAST()',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<number>`cast(${goalDoneTie(userId)} as int)` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a select column behind an as cast',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: goalDoneTie(userId) as SQL }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          "a tie handed to an eq() that is not drizzle-orm's",
+          "import { eq } from './mine'\nfunction readDuplicates(userId: string) {\n  return db.select().from(events).where(eq(goalDoneTie(userId), true))\n}",
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a sql column cast to double precision',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<number>`${goalDoneTie(userId)}::double precision` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column aliased by sql.identifier',
+          "function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<boolean>`${goalDoneTie(userId)} as ${sql.identifier('t')}` }).from(events)\n}",
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column behind a comment',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<boolean>`${goalDoneTie(userId)} /* or */ -- and` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column whose only fold word is quoted',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<boolean>`${goalDoneTie(userId)} as "or"` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column aliased as and',
+          sqlColumn('${goalDoneTie(userId)} as and'),
+          'goalDoneTie',
+          9,
+        ],
+        ['a sql column aliased as or', sqlColumn('${goalDoneTie(userId)} as or'), 'goalDoneTie', 9],
+        ['a sql column aliased as in', sqlColumn('${goalDoneTie(userId)} as in'), 'goalDoneTie', 9],
+        [
+          'a sql column aliased AS NOT',
+          sqlColumn('${goalDoneTie(userId)} AS NOT'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column shifted by <<',
+          sqlColumn('${goalDoneTie(userId)}::int << 0'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column shifted by >>',
+          sqlColumn('${goalDoneTie(userId)}::int >> 0'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql named argument =>',
+          sqlColumn('make_interval(secs => ${goalDoneTie(userId)}::int)'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column of position(… in …)',
+          sqlColumn("position('t' in ${goalDoneTie(userId)}::text)"),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column whose only fold word is dollar-quoted',
+          sqlColumn('${goalDoneTie(userId)}::text || $$ and $$ || $q$ or $q$'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          "a sql column whose only fold word is in an E'' string",
+          sqlColumn("${goalDoneTie(userId)}::text || E'\\\\' and '"),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a json_build_object() value with a fold in another item',
+          sqlColumn(
+            "json_build_object('t', ${goalDoneTie(userId)}, 'k', ${events.id} = ${events.id})",
+          ),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'an array[] element with a fold in another item',
+          sqlColumn('array[${goalDoneTie(userId)}, ${events.completed} = true]'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql subquery column folding only its where',
+          sqlColumn(
+            '(select ${goalDoneTie(userId)} from ${events} where ${events.id} = ${events.id})',
+          ),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column after a qualified name that reads as a fold word',
+          sqlColumn('${events}.or ${goalDoneTie(userId)}'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column of a value inside a string',
+          sqlColumn("'${goalDoneTie(userId)}' or ${events.completed}"),
+          'goalDoneTie',
+          9,
+        ],
+        ['a sql column of not alone', sqlColumn('not ${goalDoneTie(userId)}'), 'goalDoneTie', 9],
+        [
+          'a sql column of a simple case on the value',
+          sqlColumn('case ${goalDoneTie(userId)} when true then 1 else 0 end'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column of coalesce()',
+          sqlColumn('coalesce(${goalDoneTie(userId)}, false)'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column beside a JSON arrow ->',
+          sqlColumn("${goalDoneTie(userId)}::jsonb -> 'k'"),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a sql column beside a JSON arrow ->>',
+          sqlColumn("${goalDoneTie(userId)}::jsonb ->> 'k'"),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a folding template of another tag',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: raw`${goalDoneTie(userId)} or false` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a folding template of a member tag',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: db.sql`${goalDoneTie(userId)} or false` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a folding untagged template',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: `${goalDoneTie(userId)} or false` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a spread argument before it (fails closed)',
+          whereRead(
+            'cols(...xs, goalDoneTie(userId))',
+            'const cols = (a: SQL, t: SQL) => and(a, t)',
+          ),
+          'goalDoneTie',
+          10,
+        ],
+        [
+          'a recursive wrapper (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'function cols(t: SQL): SQL {\n  return and(x, cols(t))\n}',
+          ),
+          'goalDoneTie',
+          12,
+        ],
+        ['a new argument', whereRead('new Cond(goalDoneTie(userId))'), 'goalDoneTie', 9],
+        ['a !tie operand', whereRead('and(ok, !goalDoneTie(userId))'), 'goalDoneTie', 9],
+        [
+          'an array element',
+          whereRead('inArray(events.completed, [goalDoneTie(userId)])'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a reassigned let wrapper (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'let cols = (t: SQL) => and(x, t)\ncols = (t: SQL) => ({ t })',
+          ),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a reassigned function declaration (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'function cols(t: SQL) {\n  return and(x, t)\n}\ncols = (t: SQL) => ({ t })',
+          ),
+          'goalDoneTie',
+          13,
+        ],
+        [
+          'a wrapper compound-assigned (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'let cols = (t: SQL) => and(x, t)\ncols &&= (t: SQL) => ({ t })',
+          ),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a wrapper incremented (fails closed)',
+          whereRead('cols(goalDoneTie(userId))', 'let cols = (t: SQL) => and(x, t)\ncols++'),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a wrapper decremented (fails closed)',
+          whereRead('cols(goalDoneTie(userId))', 'let cols = (t: SQL) => and(x, t)\n--cols'),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a wrapper reassigned by destructuring (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'let cols = (t: SQL) => and(x, t)\n;[cols] = [(t: SQL) => ({ t })]',
+          ),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a wrapper reassigned by object destructuring (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'let cols = (t: SQL) => and(x, t)\n;({ cols } = other)',
+          ),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a wrapper reassigned by a for-of head (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'let cols = (t: SQL) => and(x, t)\nfor (cols of others) {}',
+          ),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a wrapper reassigned by a for-in head (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'let cols = (t: SQL) => and(x, t)\nfor (cols in others) {}',
+          ),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'a wrapper reassigned by renaming object destructuring (fails closed)',
+          whereRead(
+            'cols(goalDoneTie(userId))',
+            'let cols = (t: SQL) => and(x, t)\n;({ k: cols } = other)',
+          ),
+          'goalDoneTie',
+          11,
+        ],
+        [
+          'an inline exists subquery column folding it in its where',
+          sqlColumn(
+            'exists (select 1 from ${events} where ${events.id} = ${events.id} and ${goalDoneTie(userId)})',
+          ),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'an inline not exists subquery column',
+          sqlColumn('not exists (select 1 where ${goalDoneTie(userId)})'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a scalar subquery column whose where is it',
+          sqlColumn('(select true where ${goalDoneTie(userId)})'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a subquery column folding it in a grouped where',
+          sqlColumn('exists (select 1 where (${events.completed} or ${goalDoneTie(userId)}))'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a with subquery column whose where is it',
+          sqlColumn('(with s as (select 1) select true from s where ${goalDoneTie(userId)})'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'an exists bracket of it alone',
+          sqlColumn('exists (${goalDoneTie(userId)})'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a coalesced subquery column',
+          sqlColumn('coalesce((select true where ${goalDoneTie(userId)}), false)'),
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a subquery from item',
+          'function readDuplicates(userId: string) {\n  return db.select().from(sql`(select 1 where ${goalDoneTie(userId)}) as s`)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'an orderBy() argument',
+          'function readDuplicates(userId: string) {\n  return db.select().from(events).orderBy(goalDoneTie(userId))\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a groupBy() argument',
+          'function readDuplicates(userId: string) {\n  return db.select().from(events).groupBy(goalSeriesTie(userId))\n}',
+          'goalSeriesTie',
+          9,
+        ],
+        [
+          'an aggregate column',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: max(goalDoneTie(userId)) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'raw sql run by db.execute()',
+          'function readDuplicates(userId: string) {\n  return db.execute(sql`select ${goalDoneTie(userId)} as t`)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          "a join's table argument",
+          'function readDuplicates(userId: string) {\n  return db.select().from(events).leftJoin(goalDoneTie(userId), ok)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a where() by element access',
+          "function readDuplicates(userId: string) {\n  return db.select().from(events)['where'](goalDoneTie(userId))\n}",
+          'goalDoneTie',
+          9,
+        ],
+        ['an imported helper argument', whereRead('helper(goalDoneTie(userId))'), 'goalDoneTie', 9],
+        [
+          'a drizzle exists() column of it alone',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: exists(goalDoneTie(userId)) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a drizzle exists() column of a builder subquery',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: exists(db.select().from(events).where(goalDoneTie(userId))) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a drizzle notExists() column of a builder subquery folding it by and()',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: notExists(db.select().from(events).where(and(ok, goalDoneTie(userId)))) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a drizzle exists() column of a raw select',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: exists(sql`select 1 where ${goalDoneTie(userId)}`) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a builder subquery in a sql exists column',
+          'function readDuplicates(userId: string) {\n  return db.select({ goalTie: sql<boolean>`exists (${db.select().from(events).where(goalDoneTie(userId))})` }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a builder subquery from item',
+          "function readDuplicates(userId: string) {\n  return db.select().from(db.select().from(events).where(goalDoneTie(userId)).as('s'))\n}",
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a builder subquery held in a variable (fails closed)',
+          'function readDuplicates(userId: string) {\n  const sub = db.select().from(events).where(goalDoneTie(userId))\n  return db.select({ goalTie: exists(sub) }).from(events)\n}',
+          'goalDoneTie',
+          9,
+        ],
+        [
+          'a raw select run by db.execute() (fails closed)',
+          'function readDuplicates(userId: string) {\n  return db.execute(sql`select 1 from ${events} where ${goalDoneTie(userId)}`)\n}',
+          'goalDoneTie',
+          9,
+        ],
+      ])('fails on a tie used as %s, naming the line', (_name, caller, guard, line) => {
+        expect(run(withTies(`${caller}\n${entryFn}`))).toBe(
+          `${prefix} (${guard} may only be folded into a condition, never be a value of its own, at line ${line})`,
+        )
+      })
+
+      it('passes the ties folded into one data bit, through a local wrapper too, as the real read does', () => {
+        expect(
+          run(
+            withTies(
+              `${wrapFn}\nfunction readDuplicates(userId: string) {\n  return db.select({ edited: sql<boolean>\`(\${events.completed} or \${wrap(goalDoneTie(userId))} or \${goalSeriesTie(userId)})\` }).from(events)\n}\n${entryFn}`,
+            ),
+          ),
+        ).toBeNull()
+        expect(
+          run(
+            withTies(
+              `const keep = (t: SQL) => t\nfunction readDuplicates(userId: string) {\n  return db.select().from(events).where(and(ok, keep(goalDoneTie(userId))))\n}\n${entryFn}`,
+            ),
+          ),
+        ).toBeNull()
+      })
+
+      it.each([
+        ['not() in a where', 'db.select().from(events).where(not(goalDoneTie(userId)))'],
+        [
+          '.mapWith() in a where',
+          'db.select().from(events).where(goalDoneTie(userId).mapWith(Boolean))',
+        ],
+        [
+          'a bracketed sql value then folded',
+          'db.select().from(events).where(and(ok, sql`(${goalDoneTie(userId)})`))',
+        ],
+        [
+          'a fold word beside a cast',
+          'db.select({ edited: sql<boolean>`${goalDoneTie(userId)}::boolean or ${events.completed}` }).from(events)',
+        ],
+        [
+          'a <= beside it',
+          'db.select({ edited: sql<boolean>`${events.id} <= ${goalDoneTie(userId)}` }).from(events)',
+        ],
+        [
+          'a fold word beside not',
+          'db.select({ edited: sql<boolean>`${events.completed} and not ${goalDoneTie(userId)}` }).from(events)',
+        ],
+        [
+          'a fold word beside brackets',
+          'db.select({ edited: sql<boolean>`${events.completed} or ((${goalDoneTie(userId)})::boolean)` }).from(events)',
+        ],
+        [
+          'a coalesce() a call then folds',
+          'db.select().from(events).where(and(ok, sql`coalesce(${goalDoneTie(userId)}, false)`))',
+        ],
+        [
+          'an inline subquery then folded by or',
+          'db.select({ edited: sql<boolean>`${events.completed} or exists (select 1 where ${goalDoneTie(userId)})` }).from(events)',
+        ],
+        [
+          'an inline subquery in a where',
+          'db.select().from(events).where(sql`exists (select 1 where ${goalDoneTie(userId)})`)',
+        ],
+        [
+          'a subquery folded by in',
+          'db.select().from(events).where(sql`1 in (select 1 where ${goalDoneTie(userId)})`)',
+        ],
+        ['a having()', 'db.select().from(events).having(goalDoneTie(userId))'],
+        ['a where through parentheses', 'db.select().from(events).where((goalDoneTie(userId)))'],
+        [
+          'a where through an as cast',
+          'db.select().from(events).where(goalDoneTie(userId) as SQL)',
+        ],
+        [
+          'an innerJoin() condition',
+          'db.select().from(events).innerJoin(eventSeries, goalSeriesTie(userId))',
+        ],
+        [
+          'a leftJoinLateral() condition',
+          'db.select().from(events).leftJoinLateral(eventSeries, goalSeriesTie(userId))',
+        ],
+        [
+          'an update where',
+          'db.update(events).set({ completed: true }).where(goalDoneTie(userId))',
+        ],
+        [
+          'a builder subquery in drizzle exists() in a where',
+          'db.select().from(events).where(exists(db.select().from(events).where(goalDoneTie(userId))))',
+        ],
+        [
+          'a builder subquery in inArray()',
+          'db.select().from(events).where(inArray(events.id, db.select({ id: events.id }).from(events).where(and(ok, goalDoneTie(userId)))))',
+        ],
+        [
+          'a raw select in inArray()',
+          'db.select().from(events).where(inArray(events.id, sql`select 1 where ${goalDoneTie(userId)}`))',
+        ],
+      ])('passes a tie carried into a fold: %s', (_name, read) => {
+        expect(
+          run(
+            withTies(`function readDuplicates(userId: string) {\n  return ${read}\n}\n${entryFn}`),
+          ),
+        ).toBeNull()
+      })
+
+      it.each([
+        [
+          'awaited',
+          'async function readDuplicates(userId: string) {\n  const rows = await db.select().from(events).where(goalDoneTie(userId))\n  return rows\n}',
+        ],
+        [
+          'returned through a cast',
+          'function readDuplicates(userId: string) {\n  return db.select().from(events).where(goalDoneTie(userId)) as Rows\n}',
+        ],
+        [
+          'run as a statement',
+          'function readDuplicates(userId: string) {\n  db.delete(events).where(goalDoneTie(userId))\n  return x\n}',
+        ],
+      ])('passes a builder query that folds a tie and is %s', (_name, caller) => {
+        expect(run(withTies(`${caller}\n${entryFn}`))).toBeNull()
+      })
+
+      // bindIfParam is drizzle's helper for building a condition, not a condition itself.
+      const drizzleConditions = Object.keys(drizzleConditionExports).filter(
+        (name) => name !== 'bindIfParam',
+      )
+
+      it('folds by exactly the condition builders drizzle-orm exports', () => {
+        expect([...SQL_CONDITION_CALLEES].sort()).toEqual([...drizzleConditions].sort())
+      })
+
+      it.each(drizzleConditions)('passes a tie folded by drizzle %s() in a where', (name) => {
+        expect(
+          run(
+            withTies(
+              `function readDuplicates(userId: string) {\n  return db.select().from(events).where(${name}(goalDoneTie(userId), x))\n}\n${entryFn}`,
+            ),
+          ),
+        ).toBeNull()
+      })
+
+      it(
+        'fails the real collapse file with a tie added as its own select column (#737)',
+        () => {
+          const real = readFileSync(path.join(ROOT, collapse), 'utf8')
+          const column = '      fixed: sql<boolean>'
+          expect(real.split(column)).toHaveLength(2)
+          const source = real.replace(column, `      goalTie: goalDoneTie(userId),\n${column}`)
+          const line = real.split('\n').findIndex((each) => each.startsWith(column)) + 1
+          const body = "import { x } from '@/server/google-import/collapse'"
+          const read = (file: string) =>
+            file === collapse ? source : file === consumer ? body : readRepoFile(file)
+          expect(transitiveGoalReach(consumer, body, read)).toBe(
+            `${prefix} (goalDoneTie may only be folded into a condition, never be a value of its own, at line ${line})`,
+          )
+        },
+        TRANSITIVE_SCAN_TIMEOUT_MS,
+      )
+
       it('pins the real ties in src/server/google-import/collapse.ts, so the pin matches what ships', () => {
         const source = readFileSync(path.join(ROOT, collapse), 'utf8')
         for (const [table, allowance] of TRANSITIVE_ALLOWED_TABLES.get(collapse)!) {
@@ -5724,6 +7071,7 @@ describe('goals privacy', () => {
           expect(guardShapeLine(source, collapse, table, guard, pin)).toBeUndefined()
           expect(escapingReferences(source, collapse, table, guard)).toEqual([])
           expect(pinnedCallLine(source, collapse, guardPin(allowance))).toBeUndefined()
+          expect(unfoldedCallLine(source, collapse, guard)).toBeUndefined()
           expect(functionEscapeLine(source, collapse, caller)).toBeUndefined()
           expect(pinnedCallLine(source, collapse, entryPin(allowance))).toBeUndefined()
         }
