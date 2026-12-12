@@ -295,6 +295,9 @@ export const eventSeries = pgTable('event_series', {
   // Reminder lead time in minutes (cybond-specs#5; 0 = at start, null = none).
   // A FILL field like `tracked`: stamped onto each generated occurrence.
   remindMinutesBefore: integer('remind_minutes_before'),
+  // My gear (#758): the person marks this series as one their gear serves, and
+  // /me shows a gear section for it. Series-only: never stamped onto events.
+  usesGear: boolean('uses_gear').notNull().default(false),
   freq: text('freq', { enum: ['daily', 'weekly', 'monthly', 'yearly'] }).notNull(),
   // Weekly: selected weekdays 0–6 Sun-first.
   weekdays: jsonb('weekdays').$type<readonly number[]>(),
@@ -682,10 +685,14 @@ export const userGear = pgTable(
     name: text('name').notNull(),
     nameKey: text('name_key').notNull(),
     activityGroup: text('activity_group', { enum: GEAR_GROUPS }).notNull(),
+    // The series this item is shown under (#758). Null, an unmarked series or a
+    // deleted one (the FK nulls it) all mean Other: no item is ever lost.
+    seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   (t) => [
     unique('user_gear_user_name_key_unique').on(t.userId, t.nameKey),
+    index('user_gear_series_id_idx').on(t.seriesId),
     check('user_gear_activity_group_valid', sql`${t.activityGroup} IN (${GEAR_GROUP_LITERALS})`),
     check('user_gear_name_length', sql`char_length(${t.name}) ${GEAR_NAME_LENGTH_RANGE}`),
     check('user_gear_name_key_length', sql`char_length(${t.nameKey}) ${GEAR_NAME_LENGTH_RANGE}`),

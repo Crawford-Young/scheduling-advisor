@@ -17,7 +17,8 @@ const DEFAULTS: EventsView = {
   q: '',
   type: 'all',
   tracking: 'all',
-  sort: 'title',
+  // The page opens on what comes next (#757).
+  sort: 'when',
   dir: 'asc',
   page: 1,
 }
@@ -34,7 +35,7 @@ describe('parseEventsView', () => {
         q: 'run',
         type: 'one-off',
         tracking: 'tracked',
-        sort: 'when',
+        sort: 'title',
         dir: 'desc',
         page: '3',
       }),
@@ -42,7 +43,7 @@ describe('parseEventsView', () => {
       q: 'run',
       type: 'one-off',
       tracking: 'tracked',
-      sort: 'when',
+      sort: 'title',
       dir: 'desc',
       page: 3,
     })
@@ -92,7 +93,7 @@ describe('eventsViewHref', () => {
 
   it('names only what differs from the default', () => {
     expect(eventsViewHref({ ...DEFAULTS, tracking: 'tracked' })).toBe('/events?tracking=tracked')
-    expect(eventsViewHref({ ...DEFAULTS, sort: 'when' })).toBe('/events?sort=when')
+    expect(eventsViewHref({ ...DEFAULTS, sort: 'title' })).toBe('/events?sort=title')
     expect(eventsViewHref({ ...DEFAULTS, page: 2, dir: 'desc' })).toBe('/events?dir=desc&page=2')
   })
 
@@ -116,17 +117,17 @@ describe('eventsViewHref', () => {
 
 describe('sortedBy', () => {
   it('a new column sorts ascending from the first page', () => {
-    expect(sortedBy({ ...DEFAULTS, dir: 'desc', page: 3 }, 'when')).toEqual({
+    expect(sortedBy({ ...DEFAULTS, dir: 'desc', page: 3 }, 'title')).toEqual({
       ...DEFAULTS,
-      sort: 'when',
+      sort: 'title',
       dir: 'asc',
       page: 1,
     })
   })
 
   it('the current column flips direction', () => {
-    expect(sortedBy(DEFAULTS, 'title')).toEqual({ ...DEFAULTS, dir: 'desc' })
-    expect(sortedBy({ ...DEFAULTS, dir: 'desc', page: 2 }, 'title')).toEqual(DEFAULTS)
+    expect(sortedBy(DEFAULTS, 'when')).toEqual({ ...DEFAULTS, dir: 'desc' })
+    expect(sortedBy({ ...DEFAULTS, dir: 'desc', page: 2 }, 'when')).toEqual(DEFAULTS)
   })
 })
 
@@ -145,16 +146,16 @@ describe('patchEventsView', () => {
 
 describe('columnAriaSort', () => {
   it('names the direction on the sorted column only', () => {
-    expect(columnAriaSort(DEFAULTS, 'title')).toBe('ascending')
-    expect(columnAriaSort({ ...DEFAULTS, sort: 'when', dir: 'desc' }, 'when')).toBe('descending')
-    expect(columnAriaSort(DEFAULTS, 'when')).toBeUndefined()
+    expect(columnAriaSort(DEFAULTS, 'when')).toBe('ascending')
+    expect(columnAriaSort({ ...DEFAULTS, sort: 'title', dir: 'desc' }, 'title')).toBe('descending')
+    expect(columnAriaSort(DEFAULTS, 'title')).toBeUndefined()
   })
 })
 
 describe('hasActiveFilters', () => {
   it('is true when a search or a filter narrows the list', () => {
     expect(hasActiveFilters(DEFAULTS)).toBe(false)
-    expect(hasActiveFilters({ ...DEFAULTS, sort: 'when', page: 2 })).toBe(false)
+    expect(hasActiveFilters({ ...DEFAULTS, sort: 'title', page: 2 })).toBe(false)
     expect(hasActiveFilters({ ...DEFAULTS, q: 'x' })).toBe(true)
     expect(hasActiveFilters({ ...DEFAULTS, type: 'one-off' })).toBe(true)
     expect(hasActiveFilters({ ...DEFAULTS, tracking: 'untracked' })).toBe(true)

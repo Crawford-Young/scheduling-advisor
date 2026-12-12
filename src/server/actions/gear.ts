@@ -94,6 +94,8 @@ export async function addGear(input: unknown): Promise<AddGearResult> {
             name: sql<string>`${name}::text`.as('name'),
             nameKey: sql<string>`${nameKey}::text`.as('name_key'),
             activityGroup: sql<typeof group>`${group}::text`.as('activity_group'),
+            // Every column in table order, or drizzle refuses the insert-select.
+            seriesId: sql<string | null>`null::uuid`.as('series_id'),
             createdAt: sql<Date>`now()`.as('created_at'),
           })
           .from(users)

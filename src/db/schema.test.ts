@@ -173,8 +173,39 @@ it('userGear is unique per user and name key, checks its bounds and cascades wit
     'user_gear_name_key_length',
     'user_gear_name_length',
   ])
-  expect(config.foreignKeys).toHaveLength(1)
-  const [foreignKey] = config.foreignKeys
-  expect(foreignKey?.onDelete).toBe('cascade')
-  expect(foreignKey?.reference().foreignTable).toBe(users)
+  expect(config.foreignKeys).toHaveLength(2)
+  const userForeignKey = config.foreignKeys.find(
+    (foreignKey) => foreignKey.reference().foreignTable === users,
+  )
+  expect(userForeignKey?.onDelete).toBe('cascade')
+  expect(userForeignKey?.reference().columns.map((column) => column.name)).toEqual(['user_id'])
+})
+
+it('eventSeries carries a non-null usesGear flag defaulting to false (#758, migration 0052)', () => {
+  expect(eventSeries.usesGear.name).toBe('uses_gear')
+  expect(eventSeries.usesGear.getSQLType()).toBe('boolean')
+  expect(eventSeries.usesGear.notNull).toBe(true)
+  expect(eventSeries.usesGear.default).toBe(false)
+})
+
+it('userGear links to a series that nulls out on the series delete, indexed for that FK (#758)', () => {
+  expect(userGear.seriesId.name).toBe('series_id')
+  expect(userGear.seriesId.getSQLType()).toBe('uuid')
+  expect(userGear.seriesId.notNull).toBe(false)
+  // The fixed group stays until the contract migration drops it.
+  expect(userGear.activityGroup.notNull).toBe(true)
+  const config = getTableConfig(userGear)
+  const seriesForeignKey = config.foreignKeys.find(
+    (foreignKey) => foreignKey.reference().foreignTable === eventSeries,
+  )
+  expect(seriesForeignKey?.onDelete).toBe('set null')
+  expect(seriesForeignKey?.reference().columns.map((column) => column.name)).toEqual(['series_id'])
+  expect(seriesForeignKey?.reference().foreignColumns.map((column) => column.name)).toEqual(['id'])
+  const indexes = config.indexes.map((index) => [
+    index.config.name,
+    index.config.columns.map((column) => ('name' in column ? column.name : null)),
+    index.config.unique,
+    index.config.where === undefined,
+  ])
+  expect(indexes).toEqual([['user_gear_series_id_idx', ['series_id'], false, true]])
 })

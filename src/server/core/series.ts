@@ -201,6 +201,7 @@ async function newSeriesRow(
     weeklyTarget: data.weeklyTarget ?? null,
     fixed: data.fixed ?? false,
     remindMinutesBefore: data.remindMinutesBefore ?? null,
+    usesGear: false,
     details: data.details ?? [],
     freq: data.freq,
     weekdays: data.weekdays ?? null,

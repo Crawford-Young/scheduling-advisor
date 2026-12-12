@@ -35,7 +35,9 @@ export const DEFAULT_EVENTS_VIEW: EventsView = {
   q: '',
   type: 'all',
   tracking: 'all',
-  sort: 'title',
+  // What comes next first (#757): `getEventTable` orders upcoming items by
+  // their next start, then the past and completed ones.
+  sort: 'when',
   dir: 'asc',
   page: 1,
 }

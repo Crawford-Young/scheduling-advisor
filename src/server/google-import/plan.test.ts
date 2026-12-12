@@ -112,6 +112,7 @@ function seriesRow(id: string, fields: Partial<SeriesRow> = {}): SeriesRow {
     details: [],
     fixed: false,
     remindMinutesBefore: null,
+    usesGear: false,
     freq: 'weekly',
     weekdays: [1, 3, 5],
     dayOfMonth: null,
