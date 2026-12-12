@@ -2092,6 +2092,27 @@ describe('#733: a full list never deletes a row the person moved', () => {
     expect(moved()).toBe(true)
     expect(await eventById(link.eventId)).toMatchObject({ startAt: movedTo })
   })
+
+  it('never rewrites a row the person edits while the run is in flight (#777)', async () => {
+    await firstSync()
+    const link = (await linkOf('dentist0001'))!
+    const movedTo = new Date(DENTIST_START.getTime() + MS_PER_DAY)
+    // A delta that changes the dentist in Google: the plan rewrites its row.
+    const edited = INCREMENTAL.find((item) => item.id === 'dentist0001')!
+    read.listGoogleEvents.mockResolvedValueOnce(listed([edited], TOKEN_2))
+    // After the state read, just before the batch: the person moves the row.
+    const moved = justBefore('with "guard"', () =>
+      db
+        .update(events)
+        .set({ startAt: movedTo, updatedAt: new Date(LATER.getTime() + 60_000) })
+        .where(eq(events.id, link.eventId!)),
+    )
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    expect(moved()).toBe(true)
+    expect(await eventById(link.eventId)).toMatchObject({ startAt: movedTo })
+  })
 })
 
 describe('#377 deselect moves the link', () => {
