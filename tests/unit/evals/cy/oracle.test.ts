@@ -212,6 +212,31 @@ describe('smoke replies', () => {
     expect(await passes(evalCase)).toBe(true)
   })
 
+  it('has no oracle when the value a duration builds on is not a date or a time', () => {
+    const valid = makeCase('unparseable', {
+      tools: ['updateEvent'],
+      args: {
+        updateEvent: {
+          assert: [
+            { path: 'id', eventId: EVENT_ID },
+            { path: 'startAt', instant: '2031-06-06T18:00:00Z' },
+            { path: 'startAt', until: 'endAt', durationMinutes: 30 },
+          ],
+        },
+      },
+    })
+    expect(oracleReply(valid)).not.toBeNull()
+    // The schema refuses a malformed instant, so the case is corrupted after parsing.
+    const assert = valid.expect.args.updateEvent!.assert.map((a) =>
+      'instant' in a ? { ...a, instant: 'sometime next week' } : a,
+    )
+    const corrupted = {
+      ...valid,
+      expect: { ...valid.expect, args: { updateEvent: { assert } } },
+    } as EvalCase
+    expect(oracleReply(corrupted)).toBeNull()
+  })
+
   it('adds the minutes to an instant, and a target event by its title in the turn', async () => {
     const evalCase = makeCase(
       'shift',

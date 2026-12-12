@@ -136,6 +136,25 @@ describe('ConsentScreen decisions', () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://claude.ai/cb?code=c&iss=x'))
   })
 
+  it('Allow keeps a permission the person unticked and then ticked again', async () => {
+    const user = userEvent.setup()
+    renderScreen()
+    const write = screen.getByRole('checkbox', { name: 'Change your calendar.' })
+    await user.click(write)
+    expect(write).not.toBeChecked()
+    await user.click(write)
+    expect(write).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Allow' }))
+    await waitFor(() =>
+      expect(mockDecide).toHaveBeenCalledWith({
+        decision: 'allow',
+        nonce: 'nonce-1',
+        scopes: expect.arrayContaining(['cybond.read', 'cybond.checkins']),
+      }),
+    )
+    expect(mockDecide.mock.calls.at(-1)?.[0].scopes).toHaveLength(3)
+  })
+
   it('Allow leaves out a permission the person unticked', async () => {
     const user = userEvent.setup()
     renderScreen()
