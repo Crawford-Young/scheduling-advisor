@@ -34,6 +34,7 @@ vi.mock('@/db', async () => {
 const read = vi.hoisted(() => ({ listGoogleCalendars: vi.fn() }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
+import { DESELECTED_ETAG } from '@/lib/google-import'
 import {
   disconnectImport,
   listImportCalendars,
@@ -77,6 +78,11 @@ describe('disconnectImport', () => {
       /^update "google_event_links" set "expanded_through" = \$1, "updated_at" = \$2 where \("google_event_links"\."user_id" = \$3 and "google_event_links"\."kind" = \$4\)$/,
     )
     expect(reset!.params).toEqual([null, NOW.toISOString(), USER, 'fallback'])
+    // A "keep" disconnect releases nothing (#377 PR3): only a deselect stamps the sentinel.
+    for (const call of proxy.calls) {
+      expect(call.sql).not.toContain('released_at')
+      expect(call.params).not.toContain(DESELECTED_ETAG)
+    }
   })
 
   it('remove: suppresses target-less links, deletes what the sync could, ends series, frees masters, detaches', async () => {
@@ -175,11 +181,20 @@ describe('restoreImport', () => {
     // The stored etag is reset too, so the next run re-expands an unchanged
     // fallback master and a restored instance returns on that first run.
     expect(reset!.sql).toMatch(
-      /^update "google_event_links" set "etag" = \$1, "expanded_through" = \$2, "updated_at" = \$3 where \(\("google_event_links"\."user_id" = \$4 and "google_event_links"\."calendar_id" = \$5\) and "google_event_links"\."kind" = \$6\)$/,
+      /^update "google_event_links" set "etag" = \$1, "expanded_through" = \$2, "updated_at" = \$3 where \(\("google_event_links"\."user_id" = \$4 and "google_event_links"\."calendar_id" = \$5\) and "google_event_links"\."kind" = \$6 and "google_event_links"\."etag" <> \$7\)$/,
     )
     // Never equal to a listed master's: Google's etags are quoted, and a missing one reads ''.
     expect(RESTORED_ETAG).toMatch(/^[^"]+$/)
-    expect(reset!.params).toEqual([RESTORED_ETAG, null, NOW.toISOString(), USER, CAL, 'fallback'])
+    // A deselected master's sentinel is kept (#377 PR3), so it still marks a released link.
+    expect(reset!.params).toEqual([
+      RESTORED_ETAG,
+      null,
+      NOW.toISOString(),
+      USER,
+      CAL,
+      'fallback',
+      DESELECTED_ETAG,
+    ])
     // The lease is freed in the same batch: an in-flight sync's guard then
     // matches no row and rolls back (lost-lease) instead of storing its token.
     expect(token!.sql).toMatch(
@@ -294,30 +309,77 @@ describe('refreshImportCalendars', () => {
 })
 
 describe('setImportCalendarSelected', () => {
-  it("select: one update of the owner's calendar, never a free/busy one, links untouched", async () => {
+  it("select: one batch that selects the owner's calendar, never a free/busy one, and unreleases only its unmoved sentinel links", async () => {
     await setImportCalendarSelected(USER, CAL, true, NOW)
-    const [select, ...rest] = proxy.calls
+    const [select, unrelease, ...rest] = batchStatements()
     expect(rest).toEqual([])
     expect(select!.sql).toMatch(
       /^update "google_import_calendars" set "selected" = \$1, "updated_at" = \$2 where \(\("google_import_calendars"\."user_id" = \$3 and "google_import_calendars"\."calendar_id" = \$4\) and "google_import_calendars"\."access_role" <> \$5\)$/,
     )
     expect(select!.params).toEqual([true, NOW.toISOString(), USER, CAL, 'freeBusyReader'])
+    // The links stay detached with their sentinel, so they own again; only a
+    // calendar the select above selected is unreleased (never a free/busy one).
+    expect(unrelease!.sql).toBe(
+      'update "google_event_links" set "released_at" = $1 where (("google_event_links"."user_id" = $2' +
+        ' and "google_event_links"."calendar_id" = $3) and "google_event_links"."state" = $4' +
+        ' and "google_event_links"."etag" = $5 and "google_event_links"."released_at" is not null' +
+        ' and exists (select 1 from "google_import_calendars" where (("google_import_calendars"."user_id" = $6' +
+        ' and "google_import_calendars"."calendar_id" = $7) and "google_import_calendars"."selected" = $8)))',
+    )
+    expect(unrelease!.params).toEqual([
+      null,
+      USER,
+      CAL,
+      'detached',
+      DESELECTED_ETAG,
+      USER,
+      CAL,
+      true,
+    ])
   })
 
-  it("deselect: one batch that stops this calendar's sync, frees its lease and detaches only its links", async () => {
+  it("deselect: one batch that stops this calendar's sync, frees its lease, releases its live uid links and detaches only its links", async () => {
     await setImportCalendarSelected(USER, CAL, false, NOW)
-    const [deselect, detach, reset, ...rest] = batchStatements()
+    const [deselect, release, detach, reset, ...rest] = batchStatements()
     expect(rest).toEqual([])
     expect(deselect!.sql).toMatch(
       /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "sync_locked_until" = \$3, "updated_at" = \$4 where \("google_import_calendars"\."user_id" = \$5 and "google_import_calendars"\."calendar_id" = \$6\)$/,
     )
     expect(deselect!.params).toEqual([false, null, null, NOW.toISOString(), USER, CAL])
+    // Only active links with an iCalUID that hold their row (or a fallback
+    // master) are released, before the detach: a released, suppressed or
+    // already detached link, a null-uid one and a Cybond delete keep their state.
+    expect(release!.sql).toBe(
+      'update "google_event_links" set "etag" = $1, "state" = $2, "released_at" = $3, "updated_at" = $4' +
+        ' where (("google_event_links"."user_id" = $5 and "google_event_links"."calendar_id" = $6)' +
+        ' and "google_event_links"."state" = $7 and "google_event_links"."ical_uid" is not null' +
+        ' and ("google_event_links"."kind" = $8 or "google_event_links"."event_id" is not null' +
+        ' or "google_event_links"."series_id" is not null))',
+    )
+    expect(release!.params).toEqual([
+      DESELECTED_ETAG,
+      'detached',
+      NOW.toISOString(),
+      NOW.toISOString(),
+      USER,
+      CAL,
+      'active',
+      'fallback',
+    ])
     expect(detach!.sql).toMatch(
       /^update "google_event_links" set "state" = \$1, "updated_at" = \$2 where \(\("google_event_links"\."user_id" = \$3 and "google_event_links"\."calendar_id" = \$4\) and "google_event_links"\."state" = \$5\)$/,
     )
     expect(detach!.params).toEqual(['detached', NOW.toISOString(), USER, CAL, 'active'])
     expect(reset!.sql).toMatch(/"expanded_through" = \$1/)
     expect(reset!.params).toEqual([null, NOW.toISOString(), USER, CAL, 'fallback'])
+  })
+
+  it('the sentinel is outside the shape of every Google etag: quoted, or empty when missing', () => {
+    expect(DESELECTED_ETAG).toMatch(/^[^"]+$/)
+    for (const etag of ['"3181161784712000"', '""', '', `"${DESELECTED_ETAG}"`]) {
+      expect(etag).not.toBe(DESELECTED_ETAG)
+    }
+    expect(DESELECTED_ETAG).not.toBe(RESTORED_ETAG)
   })
 })
 

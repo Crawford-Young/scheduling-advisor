@@ -9,9 +9,11 @@ import {
   asc,
   desc,
   eq,
+  exists,
   gt,
   gte,
   inArray,
+  isNotNull,
   isNull,
   ne,
   notExists,
@@ -24,6 +26,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import {
+  DESELECTED_ETAG,
   GOOGLE_CALENDAR_ACCESS_ROLES,
   MAX_CALENDAR_ID_LENGTH,
   googleCalendarColor,
@@ -159,16 +162,22 @@ export async function refreshImportCalendars(
 }
 
 /**
- * Selects or deselects one of `userId`'s calendars. Select only flips
- * `selected` (never on a free/busy calendar, whose events cannot be listed) and
- * leaves every link as it is: a suppressed link keeps blocking, so nothing the
- * person deleted or the first sync matched comes back, and a detached link stays
- * detached, so a row kept at the deselect stays a plain Cybond row and is never
- * imported twice. Deselect is disconnect's "keep" for one calendar: one batch
- * that deselects it, clears its token, detaches its active links and resets its
- * fallback masters' expansion. It also frees the lease, as Restore does, so an
- * in-flight sync's guard matches no row and rolls back (lost-lease) even after
- * a re-select: it never stores a stale token or stale updates.
+ * Selects or deselects one of `userId`'s calendars. Select flips `selected`
+ * (never on a free/busy calendar, whose events cannot be listed) and, in the
+ * same batch, re-owns the links its deselect released that no other calendar
+ * has moved yet (#377): their `released_at` is cleared, and they stay
+ * `detached` with `DESELECTED_ETAG`, so they own their meeting again. Every
+ * other link stays as it is: a suppressed link keeps blocking, so nothing the
+ * person deleted or the first sync matched comes back, and a detached link
+ * stays detached, so a kept row stays a plain Cybond row and is never imported
+ * twice; a meeting another calendar moved stays there.
+ *
+ * Deselect is disconnect's "keep" for one calendar, one batch: it deselects it,
+ * clears its token, releases its live links (`releaseLinks`), detaches the
+ * rest of its active links and resets its fallback masters' expansion. It
+ * also frees the lease, as Restore does, so an in-flight sync's guard matches
+ * no row and rolls back (lost-lease) even after a re-select: it never stores a
+ * stale token or stale updates.
  */
 export async function setImportCalendarSelected(
   userId: string,
@@ -181,10 +190,30 @@ export async function setImportCalendarSelected(
     eq(googleImportCalendars.calendarId, calendarId),
   )
   if (selected) {
-    await db
-      .update(googleImportCalendars)
-      .set({ selected: true, updatedAt: now })
-      .where(and(own, ne(googleImportCalendars.accessRole, 'freeBusyReader')))
+    await db.batch([
+      db
+        .update(googleImportCalendars)
+        .set({ selected: true, updatedAt: now })
+        .where(and(own, ne(googleImportCalendars.accessRole, 'freeBusyReader'))),
+      // Not `updated_at`: the link's stamp says when the sync last wrote it (#733).
+      db
+        .update(googleEventLinks)
+        .set({ releasedAt: null })
+        .where(
+          and(
+            userLinks(userId, calendarId),
+            eq(googleEventLinks.state, 'detached'),
+            eq(googleEventLinks.etag, DESELECTED_ETAG),
+            isNotNull(googleEventLinks.releasedAt),
+            exists(
+              db
+                .select({ one: sql`1` })
+                .from(googleImportCalendars)
+                .where(and(own, eq(googleImportCalendars.selected, true))),
+            ),
+          ),
+        ),
+    ])
     return
   }
   await db.batch([
@@ -192,8 +221,37 @@ export async function setImportCalendarSelected(
       .update(googleImportCalendars)
       .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
       .where(own),
+    releaseLinks(userId, calendarId, now),
     ...detachAll(userId, now, calendarId),
   ])
+}
+
+/**
+ * A deselect's release (#377): the calendar's `active` links with an iCalUID
+ * that still hold their row (or are a fallback master) become `detached`,
+ * stamped `released_at` and `DESELECTED_ETAG`, so another selected calendar
+ * holding the same meeting moves the link to itself (sync.ts, `readDonors`)
+ * instead of importing a copy beside the kept row. A link with no iCalUID keeps
+ * owning by Google id; an already released link keeps its stamp; a suppressed
+ * link and a target-less one (a Cybond delete) keep owning, so a delete
+ * sticks; a link the sync already detached keeps its row for good.
+ */
+function releaseLinks(userId: string, calendarId: string, now: Date): BatchItem<'pg'> {
+  return db
+    .update(googleEventLinks)
+    .set({ state: 'detached', etag: DESELECTED_ETAG, releasedAt: now, updatedAt: now })
+    .where(
+      and(
+        userLinks(userId, calendarId),
+        eq(googleEventLinks.state, 'active'),
+        isNotNull(googleEventLinks.icalUid),
+        or(
+          eq(googleEventLinks.kind, 'fallback'),
+          isNotNull(googleEventLinks.eventId),
+          isNotNull(googleEventLinks.seriesId),
+        ),
+      ),
+    )
 }
 
 /** `userId`'s calendars for the Settings picker, primary first. No token or lease leaves here. */
@@ -426,7 +484,10 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
     db
       .update(googleEventLinks)
       .set({ etag: RESTORED_ETAG, expandedThrough: null, updatedAt: now })
-      .where(and(own, eq(googleEventLinks.kind, 'fallback'))),
+      // A deselected master keeps its sentinel (#377): it still marks a released link.
+      .where(
+        and(own, eq(googleEventLinks.kind, 'fallback'), ne(googleEventLinks.etag, DESELECTED_ETAG)),
+      ),
     db
       .update(googleImportCalendars)
       .set({ syncToken: null, syncLockedUntil: null, updatedAt: now })
