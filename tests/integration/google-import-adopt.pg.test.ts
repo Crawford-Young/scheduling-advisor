@@ -7,9 +7,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 // rows join it in place (same ids, so a check-in stays), a moved one keeping an
 // override link. An RDATE row whose stored link had another Google id takes the
 // RDATE link under Google's instance id: the old link goes first, since one row
-// is named by one link at most (`event_id` is unique). Then the adoption
-// UPDATE's own guards against a race, an RDATE series that moves to another
-// calendar, and the sweep past an RDATE on a rule day. Only `next/cache`,
+// is named by one link at most (`event_id` is unique). Then a delta that lists
+// the master once it maps (listed again in full, its rows taking the new text),
+// the adoption UPDATE's own guards against a race, an RDATE series that moves to
+// another calendar, and the sweep past an RDATE on a rule day. Only `next/cache`,
 // `server-only` and the Google read client are mocked.
 
 vi.mock('server-only', () => ({}))
@@ -366,6 +367,99 @@ describe('a fallback master the raised mapper repeats (#756)', () => {
     expect(await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))).toHaveLength(1)
     expect(await ownRows()).toEqual(rows)
     expect(await ownLinks()).toEqual(links)
+  })
+})
+
+/** The owner's row titles, by id. */
+async function titlesById(): Promise<Map<string, string>> {
+  const rows = await db
+    .select({ id: events.id, title: events.title })
+    .from(events)
+    .where(eq(events.userId, OWNER))
+  return new Map(rows.map((row) => [row.id, row.title]))
+}
+
+describe('a delta that lists a fallback master that now maps (#756)', () => {
+  it('lists again in full, so its rows take the new text and follow a later rename', async () => {
+    const seeded = await seedFallback()
+    // This calendar last synced under the current mapper: no remap list.
+    await db
+      .update(googleImportCalendars)
+      .set({
+        lastSummary: {
+          created: 5,
+          updated: 0,
+          removed: 0,
+          fallbackEvents: 5,
+          fallbackMasters: 1,
+          mapperVersion: MAPPER_VERSION,
+        },
+      })
+      .where(eq(googleImportCalendars.userId, OWNER))
+    // The person edited the master in Google into a rule Cybond repeats, and renamed it.
+    const renamed: GoogleEvent = { ...master, etag: '"m2"', summary: 'Team sync (renamed)' }
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'events', events: [renamed], nextSyncToken: 'token-756-d' })
+      .mockResolvedValueOnce({
+        kind: 'events',
+        events: [renamed, movedChild],
+        nextSyncToken: 'token-756-relist',
+      })
+    read.listGoogleInstances.mockResolvedValue([])
+
+    expect(await syncGoogleCalendar(OWNER, CALENDAR, new Date())).toMatchObject({
+      kind: 'synced',
+    })
+
+    // The delta from the token, then a full list; the prior token is kept.
+    expect(read.listGoogleEvents.mock.calls.map((call) => call[1].syncToken)).toEqual([
+      OLD_TOKEN,
+      null,
+    ])
+    const [calendar] = await db
+      .select({ syncToken: googleImportCalendars.syncToken })
+      .from(googleImportCalendars)
+      .where(eq(googleImportCalendars.userId, OWNER))
+    expect(calendar).toEqual({ syncToken: OLD_TOKEN })
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+    const seriesId = series!.id
+    // The upcoming rows at the rule's slots are plain occurrences in the master's new text;
+    // the past one keeps its text, the moved one stays an override as Google lists it.
+    const titles = await titlesById()
+    for (const name of ['checkedIn', 'plain'] as const) {
+      expect(titles.get(seeded[name]), name).toBe('Team sync (renamed)')
+    }
+    expect(titles.get(seeded.past)).toBe('Team sync')
+    expect(titles.get(seeded.moved)).toBe('Team sync')
+    const links = await ownLinks()
+    for (const name of ['past', 'checkedIn', 'plain'] as const) {
+      expect(
+        links.some((link) => link.eventId === seeded[name]),
+        name,
+      ).toBe(false)
+    }
+    expect(links.filter((link) => link.kind === 'instance')).toEqual([])
+    expect(links.find((link) => link.eventId === seeded.moved)).toMatchObject({
+      kind: 'override',
+      state: 'active',
+    })
+    expect(links.find((link) => link.googleEventId === MASTER)).toMatchObject({
+      kind: 'series',
+      seriesId,
+    })
+
+    // A later rename in Google reaches them through the series, as any of its occurrences.
+    const again: GoogleEvent = { ...master, etag: '"m3"', summary: 'Team sync (again)' }
+    await sync([again], 'token-756-later')
+
+    expect(read.listGoogleEvents.mock.calls[2]![1]).toMatchObject({ syncToken: OLD_TOKEN })
+    const after = await titlesById()
+    for (const slot of [slots.checkedIn, slots.plain]) {
+      const rows = await rowsAt(slot)
+      expect(rows.map((row) => [row.seriesId, after.get(row.id)])).toEqual([
+        [seriesId, 'Team sync (again)'],
+      ])
+    }
   })
 })
 

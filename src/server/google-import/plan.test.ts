@@ -15,8 +15,10 @@ import {
   expansionWindow,
   fallbackExpansions,
   instantOf,
+  listedWhole,
   generationOptions,
   matchKey,
+  needsAdoptionList,
   needsSlot,
   needsUidBackfill,
   planSync,
@@ -3547,9 +3549,9 @@ describe('planSync: RDATE occurrences (#756)', () => {
     })
   })
 
-  it('moves a deselected calendar’s RDATE links with their master: no second row (#377)', () => {
-    const base = imported()
-    const donors: DonorLink[] = [...base.links.values()].map((l, i) => ({
+  /** The imported weekend series' links as a deselected calendar's donors (#377). */
+  function donorsOf(base: Pick<SyncState, 'links'>): DonorLink[] {
+    return [...base.links.values()].map((l, i) => ({
       ...l,
       googleEventId: `a-${l.googleEventId}`,
       recurringEventId: l.recurringEventId === null ? null : 'a-weekend0001',
@@ -3560,6 +3562,54 @@ describe('planSync: RDATE occurrences (#756)', () => {
       calendarId: 'a@example.com',
       createdAt: RDATE_NOW,
     }))
+  }
+
+  it.each([
+    ['a full list', { fullList: true }],
+    ['its iCalUID listed whole', { wholeUids: new Set(['weekend0001@google.com']) }],
+  ])(
+    'moves a deselected calendar’s RDATE links with their master, %s: no second row (#377)',
+    (_, listing) => {
+      const base = imported()
+      const donors = donorsOf(base)
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [WEEKEND],
+          donors,
+          events: base.events,
+          series: base.series,
+          ...listing,
+        }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(p.seriesInserts).toEqual([])
+      expect(p.moves).toEqual(
+        donors.map((d, i) => ({
+          linkId: d.id,
+          fromCalendarId: 'a@example.com',
+          googleEventId: i === 0 ? 'weekend0001' : instanceId(MORNINGS[i - 1]!),
+          recurringEventId: i === 0 ? null : 'weekend0001',
+        })),
+      )
+      MORNINGS.forEach((at, i) => {
+        expect(linkOf(p, instanceId(at))).toMatchObject({
+          state: 'active',
+          eventId: `m${i + 2}`,
+          etag: RDATE_ETAG,
+        })
+      })
+      expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2', 'm3', 'm4', 'm5', 'm6'])
+    },
+  )
+
+  it('a delta takes no donated RDATE-instant row as the master’s: it may be an exception', () => {
+    // A delta lists what changed: an unlisted donor at an RDATE instant may be
+    // Google's exception of it, so its row is left and its slot held; a later
+    // full list moves it.
+    const base = imported()
+    const donors = donorsOf(base)
     const p = planSync(
       state({
         now: RDATE_NOW,
@@ -3570,24 +3620,43 @@ describe('planSync: RDATE occurrences (#756)', () => {
         series: base.series,
       }),
     )
+    expect(p.moves.map((m) => m.googleEventId)).toEqual(['weekend0001'])
+    expect(p.eventUpdates).toEqual([])
     expect(p.eventInserts).toEqual([])
-    expect(p.seriesInserts).toEqual([])
-    expect(p.moves).toEqual(
-      donors.map((d, i) => ({
-        linkId: d.id,
-        fromCalendarId: 'a@example.com',
-        googleEventId: i === 0 ? 'weekend0001' : instanceId(MORNINGS[i - 1]!),
-        recurringEventId: i === 0 ? null : 'weekend0001',
-      })),
+    for (const at of MORNINGS) expect(linkOf(p, instanceId(at))).toBeUndefined()
+  })
+
+  it('a listed Google exception of a donated RDATE instant keeps its own etag and text', () => {
+    const base = imported()
+    const donors = donorsOf(base)
+    const first = MORNINGS[0]!
+    const later = new Date(first.getTime() + HALF_HOUR_MS * 2)
+    const exception: GoogleEvent = {
+      id: instanceId(first),
+      etag: '"c1"',
+      status: 'confirmed',
+      summary: 'Stretch, later',
+      iCalUID: 'weekend0001@google.com',
+      recurringEventId: 'weekend0001',
+      originalStartTime: { dateTime: first.toISOString(), timeZone: TZ },
+      start: { dateTime: later.toISOString(), timeZone: TZ },
+      end: { dateTime: new Date(later.getTime() + HALF_HOUR_MS).toISOString(), timeZone: TZ },
+    }
+    const p = planSync(
+      state({
+        now: RDATE_NOW,
+        firstSync: false,
+        fullList: true,
+        items: [WEEKEND, exception],
+        donors,
+        events: base.events,
+        series: base.series,
+      }),
     )
-    MORNINGS.forEach((at, i) => {
-      expect(linkOf(p, instanceId(at))).toMatchObject({
-        state: 'active',
-        eventId: `m${i + 2}`,
-        etag: RDATE_ETAG,
-      })
-    })
-    expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2', 'm3', 'm4', 'm5', 'm6'])
+    expect(linkOf(p, instanceId(first))).toMatchObject({ eventId: 'm2', etag: '"c1"' })
+    expect(p.eventUpdates.filter((u) => u.id === 'm2')).toEqual([
+      { id: 'm2', fields: expect.objectContaining({ title: 'Stretch, later', startAt: later }) },
+    ])
   })
 
   describe('a fallback weekend master that maps once RDATE is read', () => {
@@ -3633,7 +3702,18 @@ describe('planSync: RDATE occurrences (#756)', () => {
       )
       const seriesId = linkOf(p, 'weekend0001')!.seriesId!
       expect(p.eventDeletes).toEqual([])
-      expect(p.eventUpdates).toEqual([])
+      // The master changed since it was stored: the plain rows take its text,
+      // the fixed one keeps its own, as any Google edit leaves it.
+      expect(p.eventUpdates).toEqual(
+        ['i2', 'i5'].map((id) => ({
+          id,
+          fields: {
+            title: WEEKEND.summary,
+            description: WEEKEND.description,
+            location: WEEKEND.location,
+          },
+        })),
+      )
       // Only Nov 6 is new; Nov 4's original slot is held by its moved row.
       expect(startsOf(p)).toEqual([nov(6, 14).getTime()])
       expect(p.adoptions).toEqual(
@@ -3945,5 +4025,99 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
     })
     expect(p.linkDeletes).not.toContain('tw_plain')
     expect(p.linkDeletes).not.toContain('tw_fixed')
+  })
+})
+
+describe('a fallback master a delta brings back as a series (#756 review 2)', () => {
+  // Gym was stored as a fallback (an INTERVAL=2 rule, say) and its instances
+  // expanded; the person then edits it in Google into a rule Cybond repeats.
+  const AT = new Date('2027-02-01T12:00:00Z')
+  const INSTANCE = 'gym0001_20270201T120000Z'
+  const RENAMED: GoogleEvent = { ...GYM, etag: '"new2"', summary: 'Gym (renamed)' }
+  const links = (fields: Partial<LinkRow> = {}) =>
+    map<LinkRow>([
+      ['gym0001', link('gym0001', { kind: 'fallback', ...fields })],
+      [
+        INSTANCE,
+        link(INSTANCE, {
+          kind: 'instance',
+          eventId: 'i1',
+          recurringEventId: 'gym0001',
+          originalStartAt: AT,
+        }),
+      ],
+    ])
+
+  it('asks for a full list when a listed fallback master now maps', () => {
+    expect(needsAdoptionList([RENAMED], links(), TZ)).toBe(true)
+  })
+
+  it('asks for none for a master still a fallback, a series, a dead or unknown link', () => {
+    const still: GoogleEvent = { ...RENAMED, recurrence: ['RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO'] }
+    expect(needsAdoptionList([still], links(), TZ)).toBe(false)
+    expect(needsAdoptionList([RENAMED], links({ kind: 'series' }), TZ)).toBe(false)
+    expect(needsAdoptionList([RENAMED], links({ state: 'suppressed' }), TZ)).toBe(false)
+    expect(needsAdoptionList([RENAMED], new Map(), TZ)).toBe(false)
+    expect(needsAdoptionList([{ ...RENAMED, id: undefined }], links(), TZ)).toBe(false)
+    const child: GoogleEvent = { ...RENAMED, id: INSTANCE, recurringEventId: 'gym0001' }
+    expect(needsAdoptionList([child], links(), TZ)).toBe(false)
+  })
+
+  it('in that full list, the adopted row follows the master’s new text', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        items: [RENAMED],
+        links: links(),
+        events: map<TargetEvent>([['i1', event('i1', { startAt: AT })]]),
+      }),
+    )
+    const seriesId = p.seriesInserts[0]!.id
+    expect(p.seriesInserts[0]).toMatchObject({ title: 'Gym (renamed)' })
+    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId }])
+    expect(p.linkDeletes).toEqual([INSTANCE])
+    expect(p.eventUpdates).toEqual([
+      { id: 'i1', fields: { title: 'Gym (renamed)', description: null, location: null } },
+    ])
+  })
+
+  it('leaves a past adopted row’s text, as every Google edit does', () => {
+    const past = new Date('2027-01-04T12:00:00Z')
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        items: [RENAMED],
+        links: map<LinkRow>([
+          ['gym0001', link('gym0001', { kind: 'fallback' })],
+          [
+            'gym_past',
+            link('gym_past', {
+              kind: 'instance',
+              eventId: 'i1',
+              recurringEventId: 'gym0001',
+              originalStartAt: past,
+            }),
+          ],
+        ]),
+        events: map<TargetEvent>([
+          ['i1', event('i1', { startAt: past, endAt: new Date('2027-01-04T13:00:00Z') })],
+        ]),
+      }),
+    )
+    expect(p.adoptions.map((a) => a.eventId)).toEqual(['i1'])
+    expect(p.eventUpdates).toEqual([])
+  })
+})
+
+describe('listedWhole (#756)', () => {
+  it('reads a full list, or a delta’s looked-up iCalUID, as every live item of the meeting', () => {
+    expect(listedWhole({ fullList: true })(GYM)).toBe(true)
+    expect(listedWhole({ fullList: false })(GYM)).toBe(false)
+    const looked = listedWhole({ fullList: false, wholeUids: new Set(['gym0001@google.com']) })
+    expect(looked(GYM)).toBe(true)
+    expect(looked(DENTIST)).toBe(false)
+    expect(looked({ ...GYM, iCalUID: undefined })).toBe(false)
   })
 })

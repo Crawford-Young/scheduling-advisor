@@ -227,9 +227,60 @@ describe('foldSkipSlots: only a slot on the rule’s own time skips (#756)', () 
     expect(foldSkipSlots([off]).get('s1')).toEqual(new Set())
   })
 
-  it('keeps every EXDATE, which Google only ever writes on a rule slot', () => {
-    const rows = [row({ seriesId: 's1', timeZone: NY, startsAt: STARTS_AT, exdates: [EX] })]
-    expect(foldSkipSlots(rows).get('s1')).toEqual(new Set([Date.parse(EX)]))
+  it('skips an EXDATE on the rule’s time but not one cancelling an RDATE off it', () => {
+    // Friday 4 December's 09:00 EST occurrence, and the 15:00 EST RDATE of Thursday 3 December.
+    const exdates = [EXCEPTION.toISOString(), RDATE.toISOString()]
+    const rows = [row({ seriesId: 's1', timeZone: NY, startsAt: STARTS_AT, exdates })]
+    expect(foldSkipSlots(rows).get('s1')).toEqual(new Set([EXCEPTION.getTime()]))
+  })
+
+  it('a sweep keeps the rule occurrence on the day of a cancelled RDATE', () => {
+    const exdates = [RDATE.toISOString()]
+    const rows = [row({ seriesId: 's1', timeZone: NY, startsAt: STARTS_AT, exdates })]
+    expect(generated(RULE_MINUTES, rows)).toContain('2026-12-03T14:00:00.000Z')
+  })
+
+  it('keeps every EXDATE of a series with no first start, as before', () => {
+    const rows = [row({ seriesId: 's1', timeZone: NY, exdates: [RDATE.toISOString()] })]
+    expect(foldSkipSlots(rows).get('s1')).toEqual(new Set([RDATE.getTime()]))
+  })
+})
+
+describe('foldSkipSlots: a first start in a spring-forward gap (#756, #616)', () => {
+  const NY = 'America/New_York'
+  // Google: daily 01:30 New York from Sunday 14 March 2027, the spring-forward day.
+  // "All in series" an hour later: 02:30 is skipped that day, so the first
+  // start stands at the gap's end, 03:00 EDT, as generation resolves it.
+  const MOVED_START = new Date('2027-03-14T07:00:00Z')
+  // Google's exception of Saturday 20 March's 01:30 EDT occurrence.
+  const EXCEPTION = new Date('2027-03-20T05:30:00Z')
+
+  it('reads Google’s time from the rule when the first start is where the rule resolves', () => {
+    const moved = row({
+      seriesId: 's1',
+      timeZone: NY,
+      startsAt: MOVED_START,
+      startMinutes: 2 * HOUR_MIN + 30,
+      importOffsetMin: HOUR_MIN,
+      originalStartAt: EXCEPTION,
+    })
+    // Moved an hour on its own wall clock: 02:30 EDT.
+    expect(foldSkipSlots([moved]).get('s1')).toEqual(new Set([Date.parse('2027-03-20T06:30:00Z')]))
+  })
+
+  it('reads a first start Google gave at the gap’s far side on its own wall clock', () => {
+    // Google's instant is the start the mapper reads its time from (03:30 EDT),
+    // so the rule, the sweep and the skipped slots agree on 03:30.
+    const start = new Date('2027-03-14T07:30:00Z')
+    const at = new Date('2027-03-20T07:30:00Z')
+    const google = row({
+      seriesId: 's1',
+      timeZone: NY,
+      startsAt: start,
+      startMinutes: 3 * HOUR_MIN + 30,
+      originalStartAt: at,
+    })
+    expect(foldSkipSlots([google]).get('s1')).toEqual(new Set([at.getTime()]))
   })
 })
 

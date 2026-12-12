@@ -44,7 +44,9 @@ import {
   fallbackExpansions,
   generationOptions,
   instantOf,
+  listedWhole,
   matchKey,
+  needsAdoptionList,
   needsRemap,
   needsSlot,
   needsUidBackfill,
@@ -1104,12 +1106,12 @@ async function run(
         )
   const adoptionList = page !== null && page.uids.length >= MAX_ADOPTIONS_PER_RUN
   const keepToken = uidBackfill || remap || adoptionList
-  const listedChanges = await listChanges(
-    userId,
-    calendarId,
-    keepToken ? null : claimed.syncToken,
-    now,
-  )
+  const delta = await listChanges(userId, calendarId, keepToken ? null : claimed.syncToken, now)
+  // A delta listing a fallback master that now maps (#756) is listed again in
+  // full, keeping its token as the remap's list does: only a full list adopts
+  // the master's rows as plain occurrences (`needsAdoptionList`).
+  const adoptionRelist = !delta.fullList && needsAdoptionList(delta.items, stored.links, timeZone)
+  const listedChanges = adoptionRelist ? await listChanges(userId, calendarId, null, now) : delta
   const { nextSyncToken, fullList } = listedChanges
   // A full list holds every copy already. The page's list passes its settled rows;
   // a 410's leaves the cursor where it was.
@@ -1125,6 +1127,8 @@ async function run(
     return out
   })
   const listedItems = withAdopted(listedChanges.items, lookedUp)
+  // Each looked-up meeting is listed whole: an unlisted child of it is no exception.
+  const wholeUids = new Set(adoptable.uids)
   const { items, ...state } = await at('read', async () => {
     const copies = await readCopies(userId, calendarId, listedItems)
     const owned = await readUidOwners(userId, calendarId, listedItems)
@@ -1135,7 +1139,14 @@ async function run(
       ...donated.series.map((row) => [row.id, row] as const),
     ])
     // A child under a donor series looks its slot up there (#377 move).
-    const merged = withDonors(kept, [], stored.links, donated.donors, timeZone)
+    const merged = withDonors(
+      kept,
+      [],
+      stored.links,
+      donated.donors,
+      timeZone,
+      listedWhole({ fullList, wholeUids }),
+    )
     const held = await readSlotRows(userId, kept, { links: merged.links, series }, timeZone)
     return {
       ...stored,
@@ -1172,6 +1183,7 @@ async function run(
       firstSync,
       fullList,
       items,
+      wholeUids,
       ...state,
       expansions,
       newId: randomUUID,
@@ -1179,12 +1191,13 @@ async function run(
   )
   const generated = await at('generate', () => generate(planned, now))
   const plan = await at('plan', async () => withGenerations(planned, generated))
-  // A list forced only by the backfill, the remap or a full adoption page keeps its
-  // prior token, so the next run re-reads the delta since it: a change it holds is
-  // never lost to the forced list. That run lists from the token: this list filled or
+  // A list forced only by the backfill, the remap, a full adoption page or a
+  // fallback master the delta brought back as a series keeps its prior token, so
+  // the next run re-reads the delta since it: a change it holds is never lost to
+  // the forced list. That run lists from the token: this list filled or
   // retired every link `needsUidBackfill` asked about, stored the current mapper
   // version, and the cursor passed the page.
-  const keptToken = keepToken ? claimed.syncToken! : nextSyncToken
+  const keptToken = keepToken || adoptionRelist ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
     db.batch(
       batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor, adoptable.cursor),
@@ -1196,6 +1209,7 @@ async function run(
       items: listedChanges.items.length,
       adoptLookups: adoptable.uids.length,
       adoptionList,
+      adoptionRelist,
       adopted: listedItems.length - listedChanges.items.length,
       copies: listedItems.length - items.length,
       expansions: expansions.length,

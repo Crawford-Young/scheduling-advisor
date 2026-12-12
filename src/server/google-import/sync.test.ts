@@ -1578,6 +1578,55 @@ describe('the mapper-version full list (#756)', () => {
   })
 })
 
+describe('a delta that brings a fallback master back as a series (#756)', () => {
+  /** The live fallback link of `team`, stored before the person edited its rule. */
+  const teamLink = ['team', 'fallback', 'active', null, null, null, null, '"old"', '[]', null]
+  const NOW_DAILY: GoogleEvent = {
+    ...FALLBACK_MASTER,
+    etag: '"team2"',
+    recurrence: ['RRULE:FREQ=DAILY'],
+  }
+
+  it('lists again in full, keeping its token, so only a full list adopts its rows', async () => {
+    play({ links: [teamLink] })
+    read.listGoogleEvents
+      .mockResolvedValueOnce(listed([NOW_DAILY]))
+      .mockResolvedValueOnce(listed([NOW_DAILY], 'token-full'))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: OLD_TOKEN, now: NOW }],
+      [USER, { calendarId: CAL, syncToken: null, now: NOW }],
+    ])
+    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: true })
+    // The next run re-reads the delta since the prior token: nothing it holds is lost.
+    expect(batchCalls()[0]!.params).toContain(OLD_TOKEN)
+    expect(batchCalls()[0]!.params).not.toContain(NEW_TOKEN)
+    expect(batchCalls()[0]!.params).not.toContain('token-full')
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ adoptionRelist: true }),
+      'Google calendar synced',
+    )
+  })
+
+  it('plans a delta as it is when no listed fallback master maps', async () => {
+    play({ links: [teamLink] })
+    read.listGoogleEvents.mockResolvedValueOnce(listed([{ ...FALLBACK_MASTER, etag: '"team2"' }]))
+    read.listGoogleInstances.mockResolvedValueOnce([])
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: false })
+    expect(batchCalls()[0]!.params).toContain(NEW_TOKEN)
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ adoptionRelist: false }),
+      'Google calendar synced',
+    )
+  })
+})
+
 describe('fallback masters and generation', () => {
   it('fetches a fallback master’s instances over the expansion window and imports them', async () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed([FALLBACK_MASTER]))
@@ -1691,7 +1740,11 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
       calendarId: CAL,
       iCalUID: UID,
     })
-    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: false })
+    // The looked-up meeting is listed whole (#756): an unlisted child of it is no exception.
+    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({
+      fullList: false,
+      wholeUids: new Set([UID]),
+    })
     expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual([
       'dentist-b',
     ])
