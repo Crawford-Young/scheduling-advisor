@@ -132,8 +132,8 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
   measureModel: 'claude-sonnet-4-6',
   // Never one of the swept models (a test holds it), so no candidate grades itself.
   graderModel: 'claude-opus-5',
-  // The first two are the pinned eval baselines, not the live tier ids in src/lib/ai.ts. A test holds
-  // the first two to these values and holds every src/lib/ai.ts id to be swept.
+  // The first two are the pinned eval baselines; they need not match the live tier ids in
+  // src/lib/ai.ts. A test holds the first two to these values and every src/lib/ai.ts id to be swept.
   sweepModels: ['claude-sonnet-4-6', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-opus-5-5'],
   // Each candidate against the pinned baseline of its tier (a test holds both pairs and that each
   // side is in sweepModels).
