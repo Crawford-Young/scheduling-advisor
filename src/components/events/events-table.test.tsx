@@ -41,7 +41,7 @@ describe('EventsTable', () => {
   it('is a real table with a caption naming the count, sort and page', () => {
     render(<EventsTable {...props({ total: 45, page: 2, pageCount: 3 })} />)
     const table = screen.getByRole('table', {
-      name: 'Your events: 45, sorted by title, A to Z. Page 2 of 3.',
+      name: 'Your events: 45, sorted by next date, soonest first. Page 2 of 3.',
     })
     // One header row plus one row per entry.
     expect(within(table).getAllByRole('row')).toHaveLength(3)
@@ -54,6 +54,11 @@ describe('EventsTable', () => {
         name: 'Your events: 1, sorted by next date, latest first. Page 1 of 1.',
       }),
     ).toBeInTheDocument()
+  })
+
+  it('names the title sort', () => {
+    render(<EventsTable {...props({}, { sort: 'title', dir: 'desc' })} />)
+    expect(screen.getByRole('table', { name: /sorted by title, Z to A\./ })).toBeInTheDocument()
   })
 
   it('names the type sort', () => {
@@ -74,15 +79,16 @@ describe('EventsTable', () => {
     render(<EventsTable {...props({ page: 2, pageCount: 2 }, { sort: 'title', page: 2 })} />)
     expect(within(header('Title')).getByRole('link', { name: 'Title' })).toHaveAttribute(
       'href',
-      '/events?dir=desc',
+      '/events?sort=title&dir=desc',
     )
     expect(within(header('Type')).getByRole('link', { name: 'Type' })).toHaveAttribute(
       'href',
       '/events?sort=type',
     )
+    // "When" ascending is the default view, so its link is the bare path.
     expect(within(header('When')).getByRole('link', { name: 'When' })).toHaveAttribute(
       'href',
-      '/events?sort=when',
+      '/events',
     )
   })
 
@@ -114,7 +120,7 @@ describe('EventsTable', () => {
   it('on phones, lists one card per entry under the same name as the table', () => {
     render(<EventsTable {...props({ total: 45, page: 2, pageCount: 3 })} />)
     const list = screen.getByRole('list', {
-      name: 'Your events: 45, sorted by title, A to Z. Page 2 of 3.',
+      name: 'Your events: 45, sorted by next date, soonest first. Page 2 of 3.',
     })
     expect(list).toHaveClass('sm:hidden')
     const cards = within(list).getAllByRole('listitem')
@@ -134,16 +140,13 @@ describe('EventsTable', () => {
     expect(nav).toHaveClass('sm:hidden')
     expect(within(nav).getByRole('link', { name: 'Title, A to Z' })).toHaveAttribute(
       'href',
-      '/events?dir=desc',
+      '/events?sort=title&dir=desc',
     )
     expect(within(nav).getByRole('link', { name: 'Type' })).toHaveAttribute(
       'href',
       '/events?sort=type',
     )
-    expect(within(nav).getByRole('link', { name: 'When' })).toHaveAttribute(
-      'href',
-      '/events?sort=when',
-    )
+    expect(within(nav).getByRole('link', { name: 'When' })).toHaveAttribute('href', '/events')
   })
 
   it('marks the phone sort link in use, with its direction in the name', () => {
@@ -151,7 +154,8 @@ describe('EventsTable', () => {
     const nav = screen.getByRole('navigation', { name: 'Sort' })
     const current = within(nav).getByRole('link', { name: 'When, latest first' })
     expect(current).toHaveAttribute('aria-current', 'true')
-    expect(current).toHaveAttribute('href', '/events?sort=when')
+    // Flipping back lands on the default view.
+    expect(current).toHaveAttribute('href', '/events')
     expect(within(nav).getByRole('link', { name: 'Title' })).not.toHaveAttribute('aria-current')
     expect(within(nav).getByRole('link', { name: 'Type' })).toHaveAttribute(
       'href',
@@ -210,14 +214,14 @@ describe('EventsTable', () => {
   it('with nothing matching, says so and links to clear the search and filters', () => {
     render(
       <EventsTable
-        {...props({ rows: [], total: 0 }, { q: 'zzz', tracking: 'tracked', sort: 'when' })}
+        {...props({ rows: [], total: 0 }, { q: 'zzz', tracking: 'tracked', sort: 'title' })}
       />,
     )
     expect(screen.queryByRole('table')).toBeNull()
     expect(screen.getByText('No events match this search and filters.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Clear filters' })).toHaveAttribute(
       'href',
-      '/events?sort=when',
+      '/events?sort=title',
     )
   })
 

@@ -73,6 +73,7 @@ interface SeriesRow {
   weeklyTarget: number | null
   fixed: boolean
   remindMinutesBefore: number | null
+  usesGear: boolean
   details: readonly DetailBlock[]
   freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   weekdays: readonly number[] | null
@@ -106,6 +107,7 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     weeklyTarget: null,
     fixed: false,
     remindMinutesBefore: null,
+    usesGear: false,
     details: [],
     freq: 'weekly',
     weekdays: [1], // Monday

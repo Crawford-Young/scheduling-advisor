@@ -1107,6 +1107,7 @@ export function planSync(input: SyncState): SyncPlan {
       details: [],
       fixed: false,
       remindMinutesBefore: null,
+      usesGear: false,
       generatedThrough: null,
       ...seriesFields(item, mapped),
     }

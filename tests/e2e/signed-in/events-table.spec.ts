@@ -136,10 +136,17 @@ async function horizontalOverflow(page: Page): Promise<readonly number[]> {
   )
 }
 
-test('pages the table 20 rows at a time, sorted by title', async ({ page }) => {
+test('pages the table 20 rows at a time, by what comes next', async ({ page }) => {
   await openEvents(page)
   await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
-  await expect(firstTitle(page)).toHaveText(EVENTS_TABLE_TITLES.reading)
+  await expect(firstTitle(page)).toHaveText(eventsTableOneOffTitle(1))
+  // A series sorts by its next session: all three fall on next week's Monday,
+  // at 07:00, 09:30 and 21:00, among the daily one-offs.
+  const titles = await bodyRows(page).locator('td:first-child').allInnerTexts()
+  const rowOf = (title: string): number => titles.map((text) => text.trim()).indexOf(title)
+  expect(rowOf(EVENTS_TABLE_TITLES.mobility)).toBeGreaterThan(0)
+  expect(rowOf(EVENTS_TABLE_TITLES.standup)).toBeGreaterThan(rowOf(EVENTS_TABLE_TITLES.mobility))
+  expect(rowOf(EVENTS_TABLE_TITLES.reading)).toBeGreaterThan(rowOf(EVENTS_TABLE_TITLES.standup))
   await expect(page.getByText('Page 1 of 2', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Previous page' })).toHaveCount(0)
 
@@ -148,7 +155,7 @@ test('pages the table 20 rows at a time, sorted by title', async ({ page }) => {
   await expect(page.getByText('Page 2 of 2', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Next page' })).toHaveCount(0)
   await expect(
-    page.getByRole('cell', { name: EVENTS_TABLE_TITLES.standup, exact: true }),
+    page.getByRole('cell', { name: eventsTableOneOffTitle(EVENTS_TABLE_ONE_OFFS), exact: true }),
   ).toBeVisible()
 
   await page.getByRole('link', { name: 'Previous page' }).click()
@@ -210,19 +217,30 @@ test('sorts from the column header links, with aria-sort on the sorted column', 
 }) => {
   await openEvents(page)
   const header = (name: string): Locator => page.getByRole('columnheader', { name })
-  await expect(header('Title')).toHaveAttribute('aria-sort', 'ascending')
-  await expect(header('When')).not.toHaveAttribute('aria-sort')
+  // The page opens on what comes next.
+  await expect(header('When')).toHaveAttribute('aria-sort', 'ascending')
+  await expect(header('Title')).not.toHaveAttribute('aria-sort')
 
   // A sort header is a link (it keeps the URL state).
-  await follow(page, header('Title').getByRole('link'), /[?&]dir=desc$/)
+  await follow(page, header('Title').getByRole('link'), /[?&]sort=title$/)
+  await expect(header('Title')).toHaveAttribute('aria-sort', 'ascending')
+  await expect(header('When')).not.toHaveAttribute('aria-sort')
+  await expect(firstTitle(page)).toHaveText(EVENTS_TABLE_TITLES.reading)
+
+  await follow(page, header('Title').getByRole('link'), /[?&]sort=title&dir=desc$/)
   await expect(header('Title')).toHaveAttribute('aria-sort', 'descending')
   await expect(firstTitle(page)).toHaveText(EVENTS_TABLE_TITLES.standup)
 
+  // Back to "When", soonest first: the default view, so the bare path.
   await header('When').getByRole('link').click()
-  await expect(page).toHaveURL(/[?&]sort=when$/)
+  await expect(page).toHaveURL(/\/events$/)
   await expect(header('When')).toHaveAttribute('aria-sort', 'ascending')
-  await expect(header('Title')).not.toHaveAttribute('aria-sort')
   await expect(firstTitle(page)).toHaveText(eventsTableOneOffTitle(1))
+
+  await header('When').getByRole('link').click()
+  await expect(page).toHaveURL(/[?&]dir=desc$/)
+  await expect(header('When')).toHaveAttribute('aria-sort', 'descending')
+  await expect(firstTitle(page)).toHaveText(eventsTableOneOffTitle(EVENTS_TABLE_ONE_OFFS))
 
   await header('Type').getByRole('link').click()
   await expect(page).toHaveURL(/[?&]sort=type$/)
@@ -404,15 +422,16 @@ test.describe('on a 375px phone', () => {
   test('sorts from the sort row and filters from the wrapped toolbar', async ({ page }) => {
     await openEvents(page)
     const sort = page.getByRole('navigation', { name: 'Sort' })
-    await expect(sort.getByRole('link', { name: 'Title, A to Z' })).toHaveAttribute(
+    await expect(sort.getByRole('link', { name: 'When, soonest first' })).toHaveAttribute(
       'aria-current',
       'true',
     )
-    await follow(page, sort.getByRole('link', { name: 'When' }), /[?&]sort=when$/)
-    await expect(sort.getByRole('link', { name: 'When, soonest first' })).toBeVisible()
     await expect(cards(page).first().getByRole('heading')).toHaveText(eventsTableOneOffTitle(1))
+    await follow(page, sort.getByRole('link', { name: 'Title' }), /[?&]sort=title$/)
+    await expect(sort.getByRole('link', { name: 'Title, A to Z' })).toBeVisible()
+    await expect(cards(page).first().getByRole('heading')).toHaveText(EVENTS_TABLE_TITLES.reading)
 
-    await choose(page, 'Type', 'Repeating', /[?&]type=repeating&sort=when$/)
+    await choose(page, 'Type', 'Repeating', /[?&]type=repeating&sort=title$/)
     await expect(cards(page)).toHaveCount(Object.keys(EVENTS_TABLE_TITLES).length)
     expect(await fitsWidth(page)).toEqual([true, true])
   })
