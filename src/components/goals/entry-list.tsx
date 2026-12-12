@@ -45,8 +45,13 @@ export function EntryList({
   function handleConfirm(): void {
     const entry = pendingDelete as EntryView
     startTransition(async () => {
-      const result = await deleteMeasureEntry({ id: entry.id })
-      if ('error' in result) {
+      try {
+        const result = await deleteMeasureEntry({ id: entry.id })
+        if ('error' in result) {
+          toast.error(DELETE_ERROR)
+          return
+        }
+      } catch {
         toast.error(DELETE_ERROR)
         return
       }

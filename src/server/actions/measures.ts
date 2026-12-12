@@ -15,6 +15,7 @@ import {
   logMeasureEntrySchema,
   updateMeasureEntrySchema,
 } from '@/lib/schemas/goals'
+import type { MeasureDimension } from '@/lib/units'
 import { wallClockToUtc } from '@/lib/series-generation'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
@@ -39,6 +40,7 @@ type EntryResult = EntrySaved | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
+const SAVE_FAILED = { error: 'Failed to save entry' } as const
 const NOON_HOUR = 12
 
 async function signedInUser(): Promise<SignedIn | Failure> {
@@ -59,22 +61,40 @@ function occurredAt(date: string, today: string, zone: string, now: Date): Date 
 
 /** Logs a value for one of the caller's measures on a day in the backfill window. */
 export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
-  const caller = await signedInUser()
+  let caller: SignedIn | Failure
+  try {
+    caller = await signedInUser()
+  } catch (error) {
+    logger.error({ error }, 'logMeasureEntry sign-in check failed')
+    return SAVE_FAILED
+  }
   if ('error' in caller) return caller
   const parsed = logMeasureEntrySchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
   const { measureId, value, unit, date, note, source } = parsed.data
-  const zone = await getViewerTimeZone()
+  let zone: string
+  try {
+    zone = await getViewerTimeZone()
+  } catch (error) {
+    logger.error({ error }, 'logMeasureEntry viewer zone failed')
+    return SAVE_FAILED
+  }
   const now = new Date()
   const today = localDateKey(now, zone)
   const dateError = entryDateError(date, today)
   if (dateError !== null) return { error: dateError }
 
-  const [measure] = await db
-    .select({ dimension: measures.dimension })
-    .from(measures)
-    .where(and(eq(measures.id, measureId), eq(measures.userId, caller.userId)))
-    .limit(1)
+  let measure: { readonly dimension: MeasureDimension } | undefined
+  try {
+    ;[measure] = await db
+      .select({ dimension: measures.dimension })
+      .from(measures)
+      .where(and(eq(measures.id, measureId), eq(measures.userId, caller.userId)))
+      .limit(1)
+  } catch (error) {
+    logger.error({ error }, 'logMeasureEntry measure read failed')
+    return SAVE_FAILED
+  }
   if (!measure) return { error: 'Measure not found' }
   const canonical = canonicalEntryValue(measure.dimension, value, unit)
   if ('error' in canonical) return { error: canonical.error }
@@ -98,7 +118,7 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
     savedId = (row as { id: string }).id
   } catch (error) {
     logger.error({ error }, 'logMeasureEntry failed')
-    return { error: 'Failed to save entry' }
+    return SAVE_FAILED
   }
   // The row is committed: a cache failure must not answer "failed" (Retry would duplicate it).
   try {
@@ -159,7 +179,12 @@ export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
     logger.error({ error }, 'updateMeasureEntry failed')
     return { error: 'Failed to save entry' }
   }
-  revalidatePath('/goals', 'layout')
+  // The write is committed: a cache failure must not answer as a thrown action.
+  try {
+    revalidatePath('/goals', 'layout')
+  } catch (error) {
+    logger.error({ error }, 'updateMeasureEntry revalidate failed')
+  }
   return { data: { id } }
 }
 
@@ -181,6 +206,11 @@ export async function deleteMeasureEntry(input: unknown): Promise<EntryResult> {
     logger.error({ error }, 'deleteMeasureEntry failed')
     return { error: 'Failed to delete entry' }
   }
-  revalidatePath('/goals', 'layout')
+  // The row is gone: a cache failure must not answer as a thrown action.
+  try {
+    revalidatePath('/goals', 'layout')
+  } catch (error) {
+    logger.error({ error }, 'deleteMeasureEntry revalidate failed')
+  }
   return { data: { id } }
 }
