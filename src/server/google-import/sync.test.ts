@@ -2038,6 +2038,247 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     expect(batchCalls()).toEqual([])
   })
 
+  describe('a lookup Google keeps refusing for one iCalUID (#744)', () => {
+    const OTHER_UID = 'gym@example.test'
+    const OTHER_LINK = '66666666-6666-4666-8666-ffffffffffff'
+    const TWO_RELEASES = [
+      [LINK, UID, RELEASED],
+      [OTHER_LINK, OTHER_UID, RELEASED],
+    ]
+    const OTHER_COPY: GoogleEvent = { ...DENTIST, id: 'gym-b', iCalUID: OTHER_UID }
+    /** A Gaxios-shaped refusal: Google's HTTP status, a body naming the uid. */
+    const refusal = (status: number): Error =>
+      Object.assign(failure('GaxiosError'), {
+        response: { status, data: { error: { message: `no event ${UID}` } } },
+      })
+
+    beforeEach(() => {
+      // clearAllMocks keeps queued once-answers: a case that stops early must not leak them.
+      read.listGoogleEventsByUid.mockReset().mockResolvedValue([])
+    })
+
+    it.each([404, 400])(
+      'skips a uid Google answers %i for: the run syncs, adopts the other and passes both',
+      async (status) => {
+        play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+        read.listGoogleEventsByUid
+          .mockRejectedValueOnce(refusal(status))
+          .mockResolvedValueOnce([OTHER_COPY])
+
+        expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+          kind: 'synced',
+          summary: { created: 1 },
+        })
+        expect(lookedUp()).toEqual([UID, OTHER_UID])
+        expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual([
+          'gym-b',
+        ])
+        expect(stored('sync_token')).toBe(NEW_TOKEN)
+        expect(stored('adopt_cursor_link_id')).toBe(OTHER_LINK)
+      },
+    )
+
+    it('skips a 404 even when no other lookup of the page succeeded', async () => {
+      play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
+      read.listGoogleEventsByUid.mockRejectedValueOnce(refusal(404))
+
+      expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+      expect(stored('adopt_cursor_link_id')).toBe(LINK)
+    })
+
+    it.each<[string, () => void]>([
+      [
+        'before',
+        () =>
+          read.listGoogleEventsByUid
+            .mockRejectedValueOnce(refusal(500))
+            .mockRejectedValueOnce(refusal(503))
+            .mockResolvedValueOnce([OTHER_COPY]),
+      ],
+      [
+        'after',
+        () =>
+          read.listGoogleEventsByUid
+            .mockResolvedValueOnce([OTHER_COPY])
+            .mockRejectedValueOnce(refusal(503))
+            .mockRejectedValueOnce(refusal(500)),
+      ],
+    ])(
+      'skips a 5xx on both tries %s another lookup of the page succeeded: synced, the cursor past both',
+      async (_, arrange) => {
+        play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+        arrange()
+
+        expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+          kind: 'synced',
+          summary: { created: 1 },
+        })
+        expect(lookedUp()).toHaveLength(3)
+        expect(stored('adopt_cursor_link_id')).toBe(OTHER_LINK)
+      },
+    )
+
+    it('retries a 5xx once in the run: a retry that answers adopts the copy, nothing skipped', async () => {
+      play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
+      read.listGoogleEventsByUid
+        .mockRejectedValueOnce(refusal(503))
+        .mockResolvedValueOnce([{ ...DENTIST, id: 'dentist-b' }])
+
+      expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({
+        kind: 'synced',
+        summary: { created: 1 },
+      })
+      expect(lookedUp()).toEqual([UID, UID])
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ adoptLookupsSkipped: 0, adopted: 1 }),
+        'Google calendar synced',
+      )
+    })
+
+    it('fails the run at list when a 5xx retry answers 401: the retry is classified again', async () => {
+      play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+      read.listGoogleEventsByUid
+        .mockResolvedValueOnce([OTHER_COPY])
+        .mockRejectedValueOnce(refusal(500))
+        .mockRejectedValueOnce(refusal(401))
+
+      expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'failed' })
+      expect(batchCalls()).toEqual([])
+    })
+
+    it('skips a uid whose 5xx retry answers 404', async () => {
+      play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+      read.listGoogleEventsByUid
+        .mockRejectedValueOnce(refusal(500))
+        .mockRejectedValueOnce(refusal(404))
+        .mockResolvedValueOnce([OTHER_COPY])
+
+      expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+      expect(stored('adopt_cursor_link_id')).toBe(OTHER_LINK)
+    })
+
+    it.each<[string, unknown[][], () => void]>([
+      [
+        'the only lookup',
+        [[LINK, UID, RELEASED]],
+        () =>
+          read.listGoogleEventsByUid
+            .mockRejectedValueOnce(refusal(500))
+            .mockRejectedValueOnce(refusal(500)),
+      ],
+      [
+        'every lookup',
+        TWO_RELEASES,
+        () =>
+          read.listGoogleEventsByUid
+            .mockRejectedValueOnce(refusal(502))
+            .mockRejectedValueOnce(refusal(500))
+            .mockRejectedValueOnce(refusal(502))
+            .mockRejectedValueOnce(refusal(503)),
+      ],
+      [
+        'one lookup while the other was skipped for a 404',
+        TWO_RELEASES,
+        () =>
+          read.listGoogleEventsByUid
+            .mockRejectedValueOnce(refusal(404))
+            .mockRejectedValueOnce(refusal(502))
+            .mockRejectedValueOnce(refusal(500)),
+      ],
+    ])(
+      'fails the run at list on a 5xx on %s: an outage never skips a page',
+      async (_, adoptable, arrange) => {
+        play({ claimed: WITH_CURSOR, adoptable })
+        arrange()
+
+        expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+          kind: 'failed',
+          error: 'list:GaxiosError',
+        })
+        // No batch: the old token and the cursor stay as stored.
+        expect(batchCalls()).toEqual([])
+        // The first uid's last 5xx is the one rethrown.
+        expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ stage: 'list', httpStatus: 500 }),
+          'Google calendar sync failed',
+        )
+      },
+    )
+
+    it.each([401, 403, 429, 304])(
+      'fails the run at list on a %i, even when another lookup succeeded',
+      async (status) => {
+        play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+        read.listGoogleEventsByUid
+          .mockResolvedValueOnce([OTHER_COPY])
+          .mockRejectedValueOnce(refusal(status))
+
+        expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+          kind: 'failed',
+          error: 'list:GaxiosError',
+        })
+        expect(batchCalls()).toEqual([])
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.objectContaining({ stage: 'list', httpStatus: status }),
+          'Google calendar sync failed',
+        )
+      },
+    )
+
+    it('fails the run at list on an error with no status (network, token refresh), even after a success', async () => {
+      play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+      read.listGoogleEventsByUid
+        .mockResolvedValueOnce([OTHER_COPY])
+        .mockRejectedValueOnce(failure('FetchError'))
+
+      expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+        kind: 'failed',
+        error: 'list:FetchError',
+      })
+      expect(batchCalls()).toEqual([])
+    })
+
+    it('logs the count of skipped lookups only: never the uid, the calendar or the error body', async () => {
+      play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+      read.listGoogleEventsByUid
+        .mockRejectedValueOnce(refusal(404))
+        .mockResolvedValueOnce([OTHER_COPY])
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ adoptLookups: 2, adoptLookupsSkipped: 1, adopted: 1 }),
+        'Google calendar synced',
+      )
+      for (const secret of [UID, OTHER_UID, CAL, 'no event', 'must never be stored']) {
+        expect(logged()).not.toContain(secret)
+      }
+    })
+
+    it('treats only the meetings Google answered for as listed whole, never a skipped one (#756)', async () => {
+      play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+      read.listGoogleEventsByUid
+        .mockRejectedValueOnce(refusal(404))
+        .mockResolvedValueOnce([OTHER_COPY])
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      // A refused lookup listed nothing, so an unlisted child of it proves nothing.
+      expect(vi.mocked(planSync).mock.calls[0]![0].wholeUids).toEqual(new Set([OTHER_UID]))
+    })
+
+    it('logs zero skipped lookups when every lookup answered', async () => {
+      play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ adoptLookups: 2, adoptLookupsSkipped: 0 }),
+        'Google calendar synced',
+      )
+    })
+  })
+
   it('logs counts only: never the calendar id or an iCalUID', async () => {
     play({ adoptable: [[LINK, UID, RELEASED]] })
     read.listGoogleEventsByUid.mockResolvedValueOnce([COPY])
