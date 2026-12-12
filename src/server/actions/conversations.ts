@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
 import { eq, and, isNull, gt, asc, desc, sql } from 'drizzle-orm'
 import { getConversationMessages, type ConversationMessage } from '@/server/queries/conversations'
+import { conversationExpiryFromNow } from '@/server/queries/conversation-expiry'
 import { modelTierSchema, type ModelTier } from '@/lib/chat/model-tiers'
 
 export type ConversationType = 'check_in' | 'general'
@@ -28,12 +29,6 @@ function checkInTitle(): string {
   )
 }
 
-function thirtyDaysFromNow(): Date {
-  const d = new Date()
-  d.setDate(d.getDate() + 30)
-  return d
-}
-
 async function insertConversation(
   userId: string,
   type: ConversationType,
@@ -45,7 +40,7 @@ async function insertConversation(
       userId,
       type,
       title: type === 'check_in' ? checkInTitle() : null,
-      expiresAt: thirtyDaysFromNow(),
+      expiresAt: conversationExpiryFromNow(),
       ...(model ? { model } : {}),
     })
     .returning()
@@ -99,7 +94,7 @@ export async function openNewConversation(): Promise<ConversationId> {
   // Reopened, so it lives a full term again rather than expiring under the user.
   await db
     .update(conversations)
-    .set({ expiresAt: thirtyDaysFromNow(), updatedAt: new Date() })
+    .set({ expiresAt: conversationExpiryFromNow(), updatedAt: new Date() })
     .where(eq(conversations.id, unused.id))
   return { id: unused.id }
 }
@@ -155,20 +150,6 @@ export async function setConversationModel(
   await db
     .update(conversations)
     .set({ model: parsedModel, updatedAt: new Date() })
-    .where(eq(conversations.id, conversationId))
-}
-
-export async function bumpConversationExpiry(conversationId: string): Promise<void> {
-  const session = await auth()
-  if (!session?.user?.id) throw new Error('Unauthorized')
-
-  const [row] = await db.select().from(conversations).where(eq(conversations.id, conversationId))
-
-  if (!row || row.userId !== session.user.id) return // silent — called from AI pipeline
-
-  await db
-    .update(conversations)
-    .set({ expiresAt: thirtyDaysFromNow(), updatedAt: new Date() })
     .where(eq(conversations.id, conversationId))
 }
 

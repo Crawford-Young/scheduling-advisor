@@ -69,8 +69,8 @@ vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
-vi.mock('@/server/actions/conversations', () => ({
-  bumpConversationExpiry: vi.fn().mockResolvedValue(undefined),
+vi.mock('@/server/queries/conversation-expiry', () => ({
+  bumpConversationExpiryForUser: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: vi.fn().mockResolvedValue(100),

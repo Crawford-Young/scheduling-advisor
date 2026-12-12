@@ -88,8 +88,8 @@ vi.mock('next/server', async () => {
   return { ...actual, after: vi.fn() }
 })
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
-vi.mock('@/server/actions/conversations', () => ({
-  bumpConversationExpiry: vi.fn().mockResolvedValue(undefined),
+vi.mock('@/server/queries/conversation-expiry', () => ({
+  bumpConversationExpiryForUser: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },

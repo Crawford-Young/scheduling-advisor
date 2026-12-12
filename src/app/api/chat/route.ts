@@ -28,7 +28,7 @@ import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
 import { isStoredTrailingUserTurn } from '@/server/queries/chat-turns'
-import { bumpConversationExpiry } from '@/server/actions/conversations'
+import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
   FAILED_FINISH_REASON,
   REFUSED_FINISH_REASON,
@@ -252,7 +252,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   const bumpExpiry = async (): Promise<void> => {
     try {
-      await bumpConversationExpiry(conversationId)
+      await bumpConversationExpiryForUser(userId, conversationId)
     } catch (err) {
       safeLogError('Failed to bump conversation expiry', err, { conversationId })
     }
