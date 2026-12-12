@@ -23,6 +23,28 @@ export function coveredBy(page: Page, cover: string, scopes: readonly string[]):
       const NAME_LENGTH = 40
       // Layout rounds edges to fractions of a pixel.
       const SUBPIXEL_PX = 0.5
+      // Visually hidden by its computed style (Tailwind's `sr-only`, however a class or
+      // container-query variant applies it): absolutely placed in a box of at most 1px,
+      // clipped away by `clip`/`clip-path` or by overflow hidden.
+      const HIDDEN_BOX_PX = 1
+      const isVisuallyHidden = (node: Element): boolean => {
+        const style = getComputedStyle(node)
+        if (style.position !== 'absolute') return false
+        if (parseFloat(style.width) > HIDDEN_BOX_PX || parseFloat(style.height) > HIDDEN_BOX_PX) {
+          return false
+        }
+        return (
+          (style.clip !== 'auto' && style.clip !== '') ||
+          style.clipPath !== 'none' ||
+          style.overflow === 'hidden'
+        )
+      }
+      const hiddenByAncestry = (node: Element): boolean => {
+        for (let up: Element | null = node; up; up = up.parentElement) {
+          if (isVisuallyHidden(up)) return true
+        }
+        return false
+      }
       const covering = document.querySelector(coverSelector)!.getBoundingClientRect()
       const elements = new Set<Element>()
       for (const selector of scopeSelectors) {
@@ -33,7 +55,7 @@ export function coveredBy(page: Page, cover: string, scopes: readonly string[]):
       }
       const overlaps: string[] = []
       for (const el of elements) {
-        if (getComputedStyle(el).visibility !== 'visible' || el.closest('.sr-only')) continue
+        if (getComputedStyle(el).visibility !== 'visible' || hiddenByAncestry(el)) continue
         const boxes: DOMRect[] = el.matches(CONTROLS) ? [el.getBoundingClientRect()] : []
         for (const node of el.childNodes) {
           if (node.nodeType !== Node.TEXT_NODE || node.textContent?.trim() === '') continue
@@ -43,7 +65,7 @@ export function coveredBy(page: Page, cover: string, scopes: readonly string[]):
         }
         for (const box of boxes) {
           let { left, top, right, bottom } = box
-          for (let ancestor = el.parentElement; ancestor; ancestor = ancestor.parentElement) {
+          for (let ancestor: Element | null = el; ancestor; ancestor = ancestor.parentElement) {
             const style = getComputedStyle(ancestor)
             if (style.overflowX === 'visible' && style.overflowY === 'visible') continue
             const clip = ancestor.getBoundingClientRect()
