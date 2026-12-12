@@ -64,7 +64,7 @@ export default async function MePage(): Promise<React.JSX.Element> {
             />
             <FriendCounts friends={counts.friends} requests={counts.requests} />
           </section>
-          <MyGear items={gear} />
+          <MyGear gear={gear} />
           <nav aria-label="Account">
             <ul className="divide-border divide-y">
               {/* The day check-in lives on /reflections, which no tab reaches. */}

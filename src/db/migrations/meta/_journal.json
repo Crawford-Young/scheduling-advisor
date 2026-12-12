@@ -365,6 +365,20 @@
       "when": 1797095493739,
       "tag": "0051_google_import_calendars_adopt_cursor",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797105947975,
+      "tag": "0052_user_gear_series",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797110535163,
+      "tag": "0053_user_gear_activity_other",
+      "breakpoints": true
     }
   ]
 }

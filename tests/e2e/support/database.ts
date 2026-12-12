@@ -5,6 +5,11 @@ import { and, asc, eq, like, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
+import {
+  DEFAULT_SLEEP_MINUTES,
+  DEFAULT_WAKE_MINUTES,
+  MAX_DISPLAY_MINUTES,
+} from '@/lib/calendar-windows'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
@@ -314,10 +319,17 @@ export async function seedFeedbackAdmin(): Promise<void> {
       target: schema.users.id,
       set: { image: FEEDBACK_ADMIN_IMAGE, firstRunDoneAt: now },
     })
+  // The app's default hours, as an insert that creates a prefs row must pass:
+  // the dense week runs from 07:00, and since #761 a chip wholly in the
+  // sleeping hours shows only with "Show sleeping hours" on.
+  const hours = { workingHoursStart: DEFAULT_WAKE_MINUTES, workingHoursEnd: DEFAULT_SLEEP_MINUTES }
   await db
     .insert(schema.calendarPrefs)
-    .values({ userId: FEEDBACK_ADMIN_USER.id, sharingSetupAt: now })
-    .onConflictDoUpdate({ target: schema.calendarPrefs.userId, set: { sharingSetupAt: now } })
+    .values({ userId: FEEDBACK_ADMIN_USER.id, sharingSetupAt: now, ...hours })
+    .onConflictDoUpdate({
+      target: schema.calendarPrefs.userId,
+      set: { sharingSetupAt: now, ...hours },
+    })
 }
 
 const MINUTES_PER_DAY = 24 * 60
@@ -754,6 +766,23 @@ export async function seedUserEvents(rows: readonly UserEventSeed[]): Promise<st
     .values(rows.map((row) => ({ ...row, userId: SEEDED_USER.id })))
     .returning({ id: schema.events.id })
   return inserted.map((row) => row.id)
+}
+
+/** A read-only fixture event under a fixed id (`seedFixedEvents`). */
+export interface FixedEventSeed extends UserEventSeed {
+  readonly id: string
+}
+
+/**
+ * Inserts read-only fixture events for the seeded user under fixed ids.
+ * Idempotent, so a retry or a parallel repeat (`--repeat-each`) of a spec that
+ * only reads them shares one copy instead of racing a delete.
+ */
+export async function seedFixedEvents(rows: readonly FixedEventSeed[]): Promise<void> {
+  await db
+    .insert(schema.events)
+    .values(rows.map((row) => ({ ...row, userId: SEEDED_USER.id })))
+    .onConflictDoNothing()
 }
 
 /** The seeded user's events whose title starts with `prefix`, earliest first. */
@@ -1712,12 +1741,72 @@ export interface StoredGear {
   readonly id: string
   readonly name: string
   readonly nameKey: string
-  readonly group: string
+  /** The series the item is filed under; null for none (shown under Other). */
+  readonly seriesId: string | null
 }
 
 export interface GearSeed {
   readonly name: string
-  readonly group: (typeof schema.userGear.$inferInsert)['activityGroup']
+  /** The series to file it under; omitted for none. */
+  readonly seriesId?: string
+}
+
+// A gear series' one occurrence sits a week out, and generation is marked done
+// well past the window, so the Events page's sweep adds nothing to it.
+const GEAR_SERIES_START_MINUTES = 7 * 60
+const GEAR_SERIES_DURATION_MIN = 30
+const GEAR_SERIES_GENERATED_WEEKS = 10
+
+/**
+ * A weekly series of `userId`'s titled `title`, marked "Uses gear" or not,
+ * with one pending occurrence a week from today. Returns the series id.
+ */
+export async function seedGearSeries(
+  userId: string,
+  title: string,
+  usesGear: boolean,
+): Promise<string> {
+  const noon = seededNoon()
+  const [series] = await db
+    .insert(schema.eventSeries)
+    .values({
+      userId,
+      title,
+      usesGear,
+      freq: 'weekly',
+      weekdays: [noon.getUTCDay()],
+      startMinutes: GEAR_SERIES_START_MINUTES,
+      durationMin: GEAR_SERIES_DURATION_MIN,
+      timeZone: 'UTC',
+      generatedThrough: new Date(
+        noon.getTime() + GEAR_SERIES_GENERATED_WEEKS * DAYS_PER_WEEK * DAY_MS,
+      ),
+    })
+    .returning({ id: schema.eventSeries.id })
+  if (series === undefined) throw new Error(`Could not seed the series ${title}`)
+  const startAt = new Date(
+    noon.getTime() -
+      NOON_UTC_HOUR * MS_PER_HOUR +
+      DAYS_PER_WEEK * DAY_MS +
+      GEAR_SERIES_START_MINUTES * MS_PER_MINUTE,
+  )
+  await db.insert(schema.events).values({
+    userId,
+    seriesId: series.id,
+    title,
+    startAt,
+    endAt: new Date(startAt.getTime() + GEAR_SERIES_DURATION_MIN * MS_PER_MINUTE),
+  })
+  return series.id
+}
+
+/** Whether series `seriesId` is marked "Uses gear"; undefined when it is gone. */
+export async function seriesUsesGear(seriesId: string): Promise<boolean | undefined> {
+  const [row] = await db
+    .select({ usesGear: schema.eventSeries.usesGear })
+    .from(schema.eventSeries)
+    .where(eq(schema.eventSeries.id, seriesId))
+  return row?.usesGear
 }
 
 /** A user's gear rows, oldest first (the order the Me page lists them in). */
@@ -1727,7 +1816,7 @@ export async function gearOf(userId: string): Promise<StoredGear[]> {
       id: schema.userGear.id,
       name: schema.userGear.name,
       nameKey: schema.userGear.nameKey,
-      group: schema.userGear.activityGroup,
+      seriesId: schema.userGear.seriesId,
     })
     .from(schema.userGear)
     .where(eq(schema.userGear.userId, userId))
@@ -1747,7 +1836,9 @@ export async function seedGear(userId: string, rows: readonly GearSeed[]): Promi
         userId,
         name: row.name,
         nameKey: row.name.toLowerCase(),
-        activityGroup: row.group,
+        // What the app writes on every insert: where an item shows is its series.
+        activityGroup: 'other' as const,
+        seriesId: row.seriesId ?? null,
         createdAt: new Date(first + index),
       })),
     )
@@ -2275,7 +2366,14 @@ const OVERNIGHT_EVENT_MINUTES = 70
 export async function seedOvernightUser(): Promise<{ readonly id: string }> {
   const { id } = await seedNewUser()
   await db.update(schema.users).set({ firstRunDoneAt: new Date() }).where(eq(schema.users.id, id))
-  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date() })
+  // Awake all day, so both parts sit inside the held window: since #761 an event
+  // wholly in the sleeping hours shows only with "Show sleeping hours" on.
+  await db.insert(schema.calendarPrefs).values({
+    userId: id,
+    sharingSetupAt: new Date(),
+    workingHoursStart: 0,
+    workingHoursEnd: MAX_DISPLAY_MINUTES,
+  })
   await db.insert(schema.events).values({
     userId: id,
     title: OVERNIGHT_EVENT_TITLE,

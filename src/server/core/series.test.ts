@@ -641,6 +641,61 @@ describe('updateSeriesFor', () => {
   })
 })
 
+describe('updateSeriesFor: the "Uses gear" switch (#758)', () => {
+  it.each([true, false])(
+    'writes usesGear %s to the given user’s series row alone, as a plain update',
+    async (usesGear) => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ usesGear: !usesGear })])
+      const updated = seriesRow({ usesGear })
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, usesGear })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ usesGear, updatedAt: SERIES_STAMP }),
+      )
+      expect(mockUpdateWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
+      // One statement on the series row: no occurrence, and never a gear row
+      // (switching it off leaves the person's items where they are, under Other).
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+      expect(mockDelete).not.toHaveBeenCalled()
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockBatch).not.toHaveBeenCalled()
+      expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+    },
+  )
+
+  it('writes nothing to usesGear when the edit does not send it', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ usesGear: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ usesGear: true, title: 'Lift' })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Lift' })
+
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('usesGear')
+  })
+
+  it('carries usesGear in the series write of a rule change too', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, usesGear: true })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, usesGear: true })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ startMinutes: 600, usesGear: true }),
+    )
+  })
+
+  it('refuses a usesGear that is not a boolean, before any read', async () => {
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, usesGear: 'yes' })
+
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
 describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
   const SLOTS = new Set([Date.parse('2026-03-04T09:00:00.000Z')])
 

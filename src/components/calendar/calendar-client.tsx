@@ -836,8 +836,11 @@ export function CalendarClient({
         <div className={cn(isWeek && 'md:min-w-[640px]')}>
           <ClientWeekCalendar
             dayCount={VIEW_DAYS[columnView]}
-            // The library draws from `date`; 3 days are anchored on their middle day.
+            // The library draws from `date`, the window's first day: 3 days are
+            // anchored on their middle day, Week on its second (#754), and
+            // `weekAlign="date"` keeps 7 days from snapping to a Sunday.
             date={gridStart(columnView, nav.anchor)}
+            weekAlign="date"
             hideNav
             // The library's nav is hidden; this reports a swipe on Day / 3 days
             // as the new grid start, which maps back to the anchor.
@@ -871,6 +874,14 @@ export function CalendarClient({
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}
             hourCount={hourCount}
+            // Hidden sleeping hours hold the grid to wake..bedtime (#761): an
+            // event in them, Sleep included, never stretches it, and one
+            // crossing an edge is drawn cut there. Shown, the whole day is the
+            // window (the library ignores this while sleepEnabled).
+            fixedWindow={!showFullDay}
+            // Today's wider column in Week and 3 days (#762), the navigator's
+            // transient state; the library ignores it at dayCount 1.
+            expandedDate={nav.expandedDate}
             sleepEnabled={sleepEnabled}
             sleepStart={sleepStart}
             sleepEnd={sleepEnd}

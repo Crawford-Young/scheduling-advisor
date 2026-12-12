@@ -208,7 +208,11 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 
 // Partial base + id — the action merges onto the fetched row and revalidates
 // against the full createSeriesSchema, so the per-freq rules apply post-merge.
-export const updateSeriesSchema = seriesBaseShape.partial().extend({ id: z.uuid() })
+// `usesGear` (#758, the "Uses gear" switch) is an edit-only field: a new series
+// starts without it, and it is written only when sent.
+export const updateSeriesSchema = seriesBaseShape
+  .partial()
+  .extend({ id: z.uuid(), usesGear: z.boolean().optional() })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 // A Shift drag across days (cybond-specs#26) spans under a week (the client's

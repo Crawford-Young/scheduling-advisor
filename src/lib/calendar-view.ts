@@ -75,30 +75,57 @@ function localDay(date: Date, offsetDays = 0): Date {
 
 /**
  * 3 days are centred on their anchor (owner ruling, "yesterday, today, and
- * day after"): they show it with one day either side.
+ * day after"): they show it with one day either side. Week is a rolling window
+ * (#754) whose anchor is its second day: one day before it, five after.
  */
 const THREE_DAY_LEAD = -1
+const WEEK_LEAD = -1
+
+/** Days a column view's window starts before its anchor. */
+const VIEW_LEAD: Readonly<Record<ColumnView, number>> = {
+  day: 0,
+  '3day': THREE_DAY_LEAD,
+  week: WEEK_LEAD,
+}
 
 /**
  * The anchor that shows `now` (Today, and a calendar opened with no date):
- * today in every view, so 3 days are yesterday, today and tomorrow.
+ * today in every view, so 3 days are yesterday, today and tomorrow, and Week
+ * is yesterday to today + 5.
  */
 export function todayAnchor(now: Date): Date {
   return localDay(now)
 }
 
 /**
- * The `date` the library's grid takes for a column view: it draws `dayCount`
- * days from that day (Week: from its Sunday), so 3 days hand it the day
- * before their middle-day anchor.
+ * The `date` the library's grid takes for a column view, the window's first
+ * day: it draws `dayCount` days from that day, so 3 days and Week hand it the
+ * day before their anchor.
  */
 export function gridStart(view: ColumnView, anchor: Date): Date {
-  return localDay(anchor, view === '3day' ? THREE_DAY_LEAD : 0)
+  return localDay(anchor, VIEW_LEAD[view])
 }
 
 /** The anchor a grid `date` the library reports (a swipe) stands for: `gridStart` reversed. */
 export function anchorFromGridStart(view: ColumnView, start: Date): Date {
-  return localDay(start, view === '3day' ? -THREE_DAY_LEAD : 0)
+  return localDay(start, -VIEW_LEAD[view])
+}
+
+/**
+ * The `?date=` a view's URL stores (#754, owner spec): Week stores its
+ * window's first day; Day, 3 days and Month store the anchor itself.
+ */
+export function urlDate(view: CalendarView, anchor: Date): Date {
+  return view === 'week' ? gridStart(view, anchor) : localDay(anchor)
+}
+
+/**
+ * The anchor a URL's `?date=` names: `urlDate` reversed. A date with no
+ * `?view=` (a date-only link from search or a session breadcrumb) names the
+ * day to show, so it is the anchor in every view (Week puts it second).
+ */
+export function anchorFromUrlDate(view: CalendarView | undefined, date: Date): Date {
+  return view === 'week' ? anchorFromGridStart(view, date) : localDay(date)
 }
 
 /**
@@ -126,7 +153,10 @@ export interface ViewRange {
   readonly end: Date
 }
 
-/** The local days a view shows around its anchor (3 days: the anchor is the middle one). */
+/**
+ * The local days a view shows around its anchor (3 days: the anchor is the
+ * middle one; Week: the second of seven).
+ */
 export function viewRange(view: CalendarView, anchor: Date): ViewRange {
   if (view === 'month') {
     return {
@@ -134,7 +164,7 @@ export function viewRange(view: CalendarView, anchor: Date): ViewRange {
       end: new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0),
     }
   }
-  const start = view === 'week' ? localDay(anchor, -anchor.getDay()) : gridStart(view, anchor)
+  const start = gridStart(view, anchor)
   return { start, end: localDay(start, VIEW_DAYS[view] - 1) }
 }
 
@@ -147,9 +177,9 @@ export interface PickedCell {
 /**
  * The cell `day` takes in the grid the library draws for `view` at `anchor`
  * (cybond-specs#27), or null when that grid does not show it. Column views
- * count columns from the range's first day (Week starts on Sunday, as the
- * library's does); Month places it in the library's Sunday-first grid, whose
- * leading and trailing days of other months never count.
+ * count columns from the range's first day (Week: the day before its anchor,
+ * whatever the weekday); Month places it in the library's Sunday-first grid,
+ * whose leading and trailing days of other months never count.
  */
 export function pickedCell(view: CalendarView, anchor: Date, day: Date): PickedCell | null {
   const { start, end } = viewRange(view, anchor)

@@ -7,7 +7,8 @@ import { DEFAULT_EVENTS_VIEW, type EventsView } from '@/lib/events-view'
 // The query runs through a real drizzle query builder over the pg-proxy
 // driver, so these tests read the SQL and the bound params that would reach
 // Postgres. Ordering, filtering and paging themselves are proven against a
-// real Postgres by the signed-in e2e (tests/e2e/signed-in/events-table.spec.ts).
+// real Postgres by the signed-in e2e (tests/e2e/signed-in/events-table.spec.ts),
+// and the "when" order case by case by tests/integration/event-table-order.pg.test.ts.
 
 interface Call {
   readonly sql: string
@@ -100,7 +101,7 @@ function serve(data: FakeData): void {
       return [{ count: String(data.eventCount ?? 0) }]
     }
     if (sql.includes('"sort_title"')) {
-      return (data.keys ?? []).map(([kind, id]) => [kind, id, id, 0, null])
+      return (data.keys ?? []).map(([kind, id]) => [kind, id, id, 0, null, null])
     }
     if (sql.includes('from "event_series"')) {
       return (data.series ?? []).map((row) => driverRow(eventSeries, row))
@@ -185,7 +186,30 @@ describe('getEventTable', () => {
     expect(keysCall().sql).toMatch(
       /select min\("e"."start_at"\) from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+ and "e"."start_at" > \$\d+::timestamptz/,
     )
+    // ...and its last start, kept only when nothing is scheduled after now.
+    expect(keysCall().sql).toMatch(
+      /case when \(select min\("e"."start_at"\) [^)]+\) is null then \(select max\("e"."start_at"\) from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+ and "e"."start_at" <= \$\d+::timestamptz\) end as "past_at"/,
+    )
     expect(keysCall().params).toContain(NOW.toISOString())
+  })
+
+  it('a one-off is upcoming only when it starts after now and is not completed', async () => {
+    serve({ eventCount: 1, keys: [['event', 'e1']], events: [eventRow('e1', 'Dentist')] })
+    const { getEventTable } = await import('./event-table')
+
+    await getEventTable(view({ type: 'one-off' }), NOW)
+
+    const { sql, params } = keysCall()
+    const upcoming =
+      /case when \("events"."start_at" > \$(\d+)::timestamptz and "events"."status" <> \$(\d+)\) then (?:"events".)?"start_at" end as "upcoming_at"/
+    const past =
+      /case when \("events"."start_at" > \$(\d+)::timestamptz and "events"."status" <> \$(\d+)\) then null else (?:"events".)?"start_at" end as "past_at"/
+    for (const pattern of [upcoming, past]) {
+      const match = sql.match(pattern)
+      expect(match).not.toBeNull()
+      expect(params[Number(match![1]) - 1]).toBe(NOW.toISOString())
+      expect(params[Number(match![2]) - 1]).toBe('completed')
+    }
   })
 
   it('lists one-off events as events with no series', async () => {
@@ -247,7 +271,15 @@ describe('getEventTable', () => {
     [{ sort: 'title', dir: 'asc' }, 'order by "sort_title" asc, "id" asc'],
     [{ sort: 'title', dir: 'desc' }, 'order by "sort_title" desc, "id" asc'],
     [{ sort: 'type', dir: 'asc' }, 'order by "type_rank" asc, "sort_title" asc, "id" asc'],
-    [{ sort: 'when', dir: 'desc' }, 'order by "at" desc nulls last, "sort_title" asc, "id" asc'],
+    // Upcoming first by next start, then the past and completed, most recent first.
+    [
+      { sort: 'when', dir: 'asc' },
+      'order by "upcoming_at" asc nulls last, "past_at" desc nulls last, "sort_title" asc, "id" asc',
+    ],
+    [
+      { sort: 'when', dir: 'desc' },
+      'order by "upcoming_at" desc nulls last, "past_at" desc nulls last, "sort_title" asc, "id" asc',
+    ],
   ] as const)('sorts %o with a stable tiebreak', async (sort, orderBy) => {
     serve({ seriesCount: 1 })
     const { getEventTable } = await import('./event-table')
@@ -256,6 +288,17 @@ describe('getEventTable', () => {
 
     // Drizzle leaves the offset out at zero, so the order is followed by the limit.
     expect(keysCall().sql.replace(/\s+/g, ' ')).toContain(`${orderBy} limit $`)
+  })
+
+  it('opens on what comes next: the default view sorts by "when", soonest first', async () => {
+    serve({ seriesCount: 1 })
+    const { getEventTable } = await import('./event-table')
+
+    await getEventTable(view(), NOW)
+
+    expect(keysCall().sql.replace(/\s+/g, ' ')).toContain(
+      'order by "upcoming_at" asc nulls last, "past_at" desc nulls last, "sort_title" asc, "id" asc limit $',
+    )
   })
 
   it('never splices the direction into the SQL as raw text', async () => {
@@ -284,12 +327,13 @@ describe('getEventTable', () => {
   it('returns full rows in page order, dropping a row deleted since the page query', async () => {
     const occurrence = ['o1', 's1', NOW, 'completed'] as const
     serve({
-      seriesCount: 1,
+      seriesCount: 2,
       eventCount: 3,
       keys: [
         ['event', 'e2'],
         ['series', 's1'],
         ['event', 'gone'],
+        ['series', 'gone-series'],
         ['event', 'e1'],
       ],
       series: [seriesRow('s1', 'Run')],

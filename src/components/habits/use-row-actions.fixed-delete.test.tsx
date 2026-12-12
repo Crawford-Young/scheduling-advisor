@@ -205,6 +205,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     details: [],
     remindMinutesBefore: null,
     imported: false,
+    usesGear: false,
     ...over,
   }
 }

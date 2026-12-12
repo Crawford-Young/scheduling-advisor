@@ -9,9 +9,13 @@ const mockInsertSelect = vi.hoisted(() =>
   vi.fn().mockReturnValue({ onConflictDoNothing: mockOnConflict }),
 )
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ select: mockInsertSelect }))
-// Reads: db.select(fields).from(table).where(predicate)
+// Reads: db.select(fields).from(table).where(predicate), or .from(table).leftJoin(t, on).where(p)
 const mockSelectWhere = vi.hoisted(() => vi.fn())
-const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
+const mockJoinedWhere = vi.hoisted(() => vi.fn())
+const mockLeftJoin = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockJoinedWhere }))
+const mockSelectFrom = vi.hoisted(() =>
+  vi.fn().mockReturnValue({ where: mockSelectWhere, leftJoin: mockLeftJoin }),
+)
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
 const mockDeleteWhere = vi.hoisted(() => vi.fn())
 const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteWhere }))
@@ -31,9 +35,16 @@ vi.mock('@/db/schema', () => ({
     name: 'userGear.name',
     nameKey: 'userGear.nameKey',
     activityGroup: 'userGear.activityGroup',
+    seriesId: 'userGear.seriesId',
     createdAt: 'userGear.createdAt',
   },
   users: { id: 'users.id' },
+  eventSeries: {
+    id: 'eventSeries.id',
+    userId: 'eventSeries.userId',
+    title: 'eventSeries.title',
+    usesGear: 'eventSeries.usesGear',
+  },
 }))
 vi.mock('drizzle-orm', () => {
   const sql = (strings: TemplateStringsArray, ...values: unknown[]) => ({
@@ -46,6 +57,7 @@ vi.mock('drizzle-orm', () => {
     and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
     eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
     count: vi.fn(() => ({ op: 'count' })),
+    exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
     sql,
   }
 })
@@ -55,13 +67,25 @@ import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
 import { revalidatePath } from 'next/cache'
-import { userGear, users } from '@/db/schema'
-import { GEAR_CAP_ERROR, MAX_GEAR_ITEMS } from '@/lib/gear'
+import { eventSeries, userGear, users } from '@/db/schema'
+import { GEAR_CAP_ERROR, GEAR_SERIES_UNAVAILABLE_ERROR, MAX_GEAR_ITEMS } from '@/lib/gear'
 import { addGear, removeGear } from './gear'
 
 const USER_ID = 'user-1'
 const GEAR_ID = '5b0c1f0e-7a55-4b57-9d63-0d3c2a6f1e11'
-const STORED = { id: GEAR_ID, name: 'Pull-Up Bar', group: 'workout' }
+const SERIES_ID = '0d9a3e52-4c1b-4f7e-9a51-6f2b8c3d4e5f'
+const STORED = { id: GEAR_ID, name: 'Pull-Up Bar', seriesId: null }
+const STORED_IN_SERIES = { ...STORED, seriesId: SERIES_ID }
+
+/** The caller's own series of this id, marked as using gear: the only home an add may name. */
+const SERIES_TAKING_GEAR = {
+  op: 'and',
+  args: [
+    { op: 'eq', col: eventSeries.id, val: SERIES_ID },
+    { op: 'eq', col: eventSeries.userId, val: USER_ID },
+    { op: 'eq', col: eventSeries.usesGear, val: true },
+  ],
+}
 
 function signIn(id: string | null = USER_ID): void {
   vi.mocked(auth).mockResolvedValue((id === null ? null : { user: { id } }) as never)
@@ -85,6 +109,8 @@ function insertedSelect(): {
   readonly where: { readonly op: string; readonly args: readonly unknown[] }
   readonly countFrom: unknown
   readonly countWhere: unknown
+  readonly seriesFrom: unknown
+  readonly seriesWhere: unknown
 } {
   const build = mockInsertSelect.mock.calls[0]?.[0] as (qb: unknown) => unknown
   const record: Record<string, unknown> = {}
@@ -108,6 +134,9 @@ function insertedSelect(): {
   // The count subquery was built with db.select(...).from(...).where(...).
   record.countFrom = mockSelectFrom.mock.calls[0]?.[0]
   record.countWhere = mockSelectWhere.mock.calls[0]?.[0]
+  // The series guard, when a series is named, is the second subquery.
+  record.seriesFrom = mockSelectFrom.mock.calls[1]?.[0]
+  record.seriesWhere = mockSelectWhere.mock.calls[1]?.[0]
   return record as ReturnType<typeof insertedSelect>
 }
 
@@ -117,6 +146,7 @@ beforeEach(() => {
   vi.mocked(ratelimit.limit).mockResolvedValue({ success: true } as never)
   mockInsertReturning.mockResolvedValue([STORED])
   mockSelectWhere.mockResolvedValue([])
+  mockJoinedWhere.mockResolvedValue([])
   mockDeleteWhere.mockResolvedValue(undefined)
 })
 
@@ -141,7 +171,7 @@ describe('the module', () => {
 describe('addGear', () => {
   it('refuses a signed-out caller before the limiter or any write', async () => {
     signIn(null)
-    expect(await addGear({ name: 'bench', group: 'workout' })).toEqual({
+    expect(await addGear({ name: 'bench' })).toEqual({
       error: 'Unauthorized',
       code: 'unauthorized',
     })
@@ -151,7 +181,7 @@ describe('addGear', () => {
 
   it('refuses a caller over the rate limit before any write', async () => {
     vi.mocked(ratelimit.limit).mockResolvedValue({ success: false } as never)
-    expect(await addGear({ name: 'bench', group: 'workout' })).toEqual({
+    expect(await addGear({ name: 'bench' })).toEqual({
       error: 'Too many requests',
       code: 'rate_limited',
     })
@@ -161,19 +191,20 @@ describe('addGear', () => {
 
   it('still saves when the limiter is down (fails open), and reports the outage', async () => {
     vi.mocked(ratelimit.limit).mockRejectedValue(new Error('upstash down'))
-    expect(await addGear({ name: 'bench', group: 'workout' })).toEqual({ data: STORED })
+    expect(await addGear({ name: 'bench' })).toEqual({ data: STORED })
     expect(reportError).toHaveBeenCalled()
     expect(mockInsert).toHaveBeenCalledWith(userGear)
   })
 
   it.each([
-    ['a 41-character name', { name: 'a'.repeat(41), group: 'workout' }],
-    ['an empty name', { name: '', group: 'workout' }],
-    ['a name of spaces', { name: '   ', group: 'workout' }],
-    ['a name with a line break', { name: 'pull-up\nbar', group: 'workout' }],
-    ['a name with <', { name: '<bench', group: 'workout' }],
-    ['an unknown group', { name: 'bench', group: 'swim' }],
-    ['a user id in the input', { name: 'bench', group: 'workout', userId: 'user-2' }],
+    ['a 41-character name', { name: 'a'.repeat(41) }],
+    ['an empty name', { name: '' }],
+    ['a name of spaces', { name: '   ' }],
+    ['a name with a line break', { name: 'pull-up\nbar' }],
+    ['a name with <', { name: '<bench' }],
+    ['a series id that is not a uuid', { name: 'bench', seriesId: 'workout' }],
+    ['a group, which is no longer sent', { name: 'bench', group: 'workout' }],
+    ['a user id in the input', { name: 'bench', userId: 'user-2' }],
     ['no input', undefined],
   ])('refuses %s before any read or write', async (_label, input) => {
     const result = await addGear(input)
@@ -183,8 +214,8 @@ describe('addGear', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('stores the cleaned name and its key for the session user in one capped statement', async () => {
-    expect(await addGear({ name: '  Pull-Up   Bar ', group: 'workout' })).toEqual({ data: STORED })
+  it('stores the cleaned name and its key under Other in one capped statement', async () => {
+    expect(await addGear({ name: '  Pull-Up   Bar ' })).toEqual({ data: STORED })
 
     expect(mockInsert).toHaveBeenCalledTimes(1)
     expect(mockInsert).toHaveBeenCalledWith(userGear)
@@ -196,42 +227,82 @@ describe('addGear', () => {
       'name',
       'nameKey',
       'activityGroup',
+      'seriesId',
       'createdAt',
     ])
     expect(built.fields.userId).toBe(users.id)
     expect((built.fields.name as SqlCall).values).toEqual(['Pull-Up Bar'])
     expect((built.fields.nameKey as SqlCall).values).toEqual(['pull-up bar'])
-    expect((built.fields.activityGroup as SqlCall).values).toEqual(['workout'])
+    // The old group is no longer where an item is shown: every new row says other.
+    expect((built.fields.activityGroup as SqlCall).values).toEqual(['other'])
+    expect((built.fields.seriesId as SqlCall).text).toBe('?::uuid')
+    expect((built.fields.seriesId as SqlCall).values).toEqual([null])
     expect(built.from).toBe(users)
 
-    // WHERE users.id = <session user> AND (count of that user's gear) < 50.
+    // WHERE users.id = <session user> AND (count of that user's gear) < 50, and nothing else.
     expect(built.where.op).toBe('and')
+    expect(built.where.args).toHaveLength(2)
     expect(built.where.args[0]).toEqual({ op: 'eq', col: users.id, val: USER_ID })
     const cap = built.where.args[1] as SqlCall
     expect(cap.text).toBe('(?) < ?')
     expect(cap.values[1]).toBe(MAX_GEAR_ITEMS)
     expect(built.countFrom).toBe(userGear)
     expect(built.countWhere).toEqual({ op: 'eq', col: userGear.userId, val: USER_ID })
+    expect(built.seriesFrom).toBeUndefined()
 
     expect(mockOnConflict).toHaveBeenCalledWith({ target: [userGear.userId, userGear.nameKey] })
     expect(mockInsertReturning).toHaveBeenCalledWith({
       id: userGear.id,
       name: userGear.name,
-      group: userGear.activityGroup,
+      seriesId: userGear.seriesId,
     })
     expect(revalidatePath).toHaveBeenCalledWith('/me')
   })
 
-  it('refuses a name already listed, in any group, naming the group it is in', async () => {
+  it('takes null as Other, the same as no series', async () => {
+    expect(await addGear({ name: 'Pull-Up Bar', seriesId: null })).toEqual({ data: STORED })
+    const built = insertedSelect()
+    expect((built.fields.seriesId as SqlCall).values).toEqual([null])
+    expect(built.where.args).toHaveLength(2)
+  })
+
+  it("files an item under a series only when the caller's own row of it is marked, in SQL", async () => {
+    mockInsertReturning.mockResolvedValue([STORED_IN_SERIES])
+    expect(await addGear({ name: 'Pull-Up Bar', seriesId: SERIES_ID })).toEqual({
+      data: STORED_IN_SERIES,
+    })
+
+    const built = insertedSelect()
+    expect((built.fields.seriesId as SqlCall).values).toEqual([SERIES_ID])
+    expect((built.fields.activityGroup as SqlCall).values).toEqual(['other'])
+    // The same statement: AND EXISTS (the caller's series of that id, with uses_gear).
+    expect(built.where.args).toHaveLength(3)
+    expect(built.where.args[2]).toEqual({ op: 'exists', query: expect.anything() })
+    expect(built.seriesFrom).toBe(eventSeries)
+    expect(built.seriesWhere).toEqual(SERIES_TAKING_GEAR)
+    expect(revalidatePath).toHaveBeenCalledWith('/me')
+  })
+
+  it('refuses a name already listed, naming the marked series it is filed under', async () => {
     mockInsertReturning.mockResolvedValue([])
-    mockSelectWhere.mockResolvedValue([{ group: 'workout' }])
-    expect(await addGear({ name: 'pull-up bar', group: 'other' })).toEqual({
-      error: 'Already in your gear, under Workout',
+    mockJoinedWhere.mockResolvedValue([{ title: 'Morning lift' }])
+    expect(await addGear({ name: 'pull-up bar', seriesId: SERIES_ID })).toEqual({
+      error: 'Already in your gear, under Morning lift',
       code: 'duplicate',
     })
-    // The re-read is bound to the session user and the key.
-    expect(mockSelect).toHaveBeenLastCalledWith({ group: userGear.activityGroup })
-    expect(mockSelectWhere).toHaveBeenLastCalledWith({
+    // The re-read is bound to the session user and the key; the series only counts when it is
+    // the caller's own and marked.
+    expect(mockSelect).toHaveBeenLastCalledWith({ title: eventSeries.title })
+    expect(mockSelectFrom).toHaveBeenLastCalledWith(userGear)
+    expect(mockLeftJoin).toHaveBeenCalledWith(eventSeries, {
+      op: 'and',
+      args: [
+        { op: 'eq', col: eventSeries.id, val: userGear.seriesId },
+        { op: 'eq', col: eventSeries.userId, val: USER_ID },
+        { op: 'eq', col: eventSeries.usesGear, val: true },
+      ],
+    })
+    expect(mockJoinedWhere).toHaveBeenLastCalledWith({
       op: 'and',
       args: [
         { op: 'eq', col: userGear.userId, val: USER_ID },
@@ -241,20 +312,48 @@ describe('addGear', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('refuses the 51st item with the cap message', async () => {
+  it('names Other for a name already listed under no marked series', async () => {
+    mockInsertReturning.mockResolvedValue([])
+    mockJoinedWhere.mockResolvedValue([{ title: null }])
+    expect(await addGear({ name: 'pull-up bar' })).toEqual({
+      error: 'Already in your gear, under Other',
+      code: 'duplicate',
+    })
+  })
+
+  it('refuses a series that is not the caller’s or not marked, the same way for each', async () => {
     mockInsertReturning.mockResolvedValue([])
     mockSelectWhere.mockResolvedValue([])
-    expect(await addGear({ name: 'rope', group: 'workout' })).toEqual({
+    expect(await addGear({ name: 'rope', seriesId: SERIES_ID })).toEqual({
+      error: GEAR_SERIES_UNAVAILABLE_ERROR,
+      code: 'not_found',
+    })
+    expect(mockSelectFrom).toHaveBeenLastCalledWith(eventSeries)
+    expect(mockSelectWhere).toHaveBeenLastCalledWith(SERIES_TAKING_GEAR)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses the 51st item with the cap message', async () => {
+    mockInsertReturning.mockResolvedValue([])
+    expect(await addGear({ name: 'rope' })).toEqual({ error: GEAR_CAP_ERROR, code: 'cap' })
+    expect(GEAR_CAP_ERROR).toBe('You can list up to 50 items')
+    // No series named, so none is looked up.
+    expect(mockSelectFrom).not.toHaveBeenCalledWith(eventSeries)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses the 51st item with the cap message when its series does take gear', async () => {
+    mockInsertReturning.mockResolvedValue([])
+    mockSelectWhere.mockResolvedValue([{ id: SERIES_ID }])
+    expect(await addGear({ name: 'rope', seriesId: SERIES_ID })).toEqual({
       error: GEAR_CAP_ERROR,
       code: 'cap',
     })
-    expect(GEAR_CAP_ERROR).toBe('You can list up to 50 items')
-    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
   it('returns a plain failure, logged without the name, when the insert throws', async () => {
     mockInsertReturning.mockRejectedValue(new Error('db down'))
-    expect(await addGear({ name: 'secret rope', group: 'workout' })).toEqual({
+    expect(await addGear({ name: 'secret rope' })).toEqual({
       error: 'Failed to save gear',
       code: 'failed',
     })
@@ -265,8 +364,17 @@ describe('addGear', () => {
 
   it('returns a plain failure when the duplicate re-read throws', async () => {
     mockInsertReturning.mockResolvedValue([])
+    mockJoinedWhere.mockRejectedValue(new Error('db down'))
+    expect(await addGear({ name: 'rope' })).toEqual({
+      error: 'Failed to save gear',
+      code: 'failed',
+    })
+  })
+
+  it('returns a plain failure when the series re-read throws', async () => {
+    mockInsertReturning.mockResolvedValue([])
     mockSelectWhere.mockRejectedValue(new Error('db down'))
-    expect(await addGear({ name: 'rope', group: 'workout' })).toEqual({
+    expect(await addGear({ name: 'rope', seriesId: SERIES_ID })).toEqual({
       error: 'Failed to save gear',
       code: 'failed',
     })

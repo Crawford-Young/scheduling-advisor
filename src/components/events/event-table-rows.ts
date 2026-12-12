@@ -77,6 +77,7 @@ export function toSeriesActionsRow(
     details: parseStoredDetails(series.details, 'series'),
     remindMinutesBefore: toRemindMinutes(series.remindMinutesBefore),
     imported: importedSeriesIds.has(series.id),
+    usesGear: series.usesGear,
   }
 }
 
