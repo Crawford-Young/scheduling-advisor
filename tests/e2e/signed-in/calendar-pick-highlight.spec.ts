@@ -15,6 +15,10 @@ const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const DAYS_PER_WEEK = 7
 const DAY_MS = 86_400_000
+// #754: Week is a rolling window from the day before its anchor, and a pick
+// anchors it, so the picked day is always the second column.
+const WEEK_LEAD_DAYS = -1
+const WEEK_PICK_COLUMN = 1
 // WCAG 1.4.11: a mark that conveys state needs 3:1 against what it sits on.
 const MIN_NON_TEXT_CONTRAST = 3
 const THEMES = ['light', 'dark'] as const
@@ -38,18 +42,15 @@ function addDays(day: string, days: number): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10)
 }
 
-function weekday(day: string): number {
-  return new Date(`${day}T00:00:00Z`).getUTCDay()
-}
-
 /**
- * A day in `day`'s Sunday-first week and month other than `day` itself (both
- * mini-months show one month), or `day` when the week holds no other.
+ * A day in the rolling week anchored on `day` (the day before it to five days
+ * after) and in its month, other than `day` itself (both mini-months show one
+ * month), or `day` when the window holds no other.
  */
 function otherDayThisWeek(day: string): string {
-  const sunday = addDays(day, -weekday(day))
+  const first = addDays(day, WEEK_LEAD_DAYS)
   for (let i = 0; i < DAYS_PER_WEEK; i++) {
-    const candidate = addDays(sunday, i)
+    const candidate = addDays(first, i)
     if (candidate !== day && candidate.slice(0, 7) === day.slice(0, 7)) return candidate
   }
   return day
@@ -76,13 +77,19 @@ function monthDayName(day: string): string {
   })
 }
 
+/** The `?date=` that shows `day` in `view`: Week's names its window's first day (#754). */
+function weekUrlDate(view: View, day: string): string {
+  return view === 'week' ? addDays(day, WEEK_LEAD_DAYS) : day
+}
+
 async function openView(page: Page, view: View, theme?: Theme): Promise<string> {
   if (theme !== undefined) {
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
   }
   const today = await seededDay()
   await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
-  await page.goto(`/calendar?view=${view}&date=${today}`)
+  // Week opens on yesterday, so today is second, as with no date.
+  await page.goto(`/calendar?view=${view}&date=${weekUrlDate(view, today)}`)
   if (theme !== undefined) {
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   }
@@ -170,17 +177,22 @@ test.describe('at 1280px', () => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
       const today = await openView(page, 'week', theme)
       const target = otherDayThisWeek(today)
-      const column = weekday(target)
+      const column = WEEK_PICK_COLUMN
       const headers = dayHeaders(page, 'week')
       await expect(headers).toHaveCount(DAYS_PER_WEEK)
       expect(await marks(headers)).toEqual(Array(DAYS_PER_WEEK).fill(false))
 
       await pickInSidebar(page, target)
 
-      await expect(page).toHaveURL(new RegExp(`[?&]view=week&date=${target}(&|$)`))
+      await expect(page).toHaveURL(
+        new RegExp(`[?&]view=week&date=${weekUrlDate('week', target)}(&|$)`),
+      )
       const expected = Array.from({ length: DAYS_PER_WEEK }, (_, i) => i === column)
       await expect.poll(() => marks(headers)).toEqual(expected)
       await expect(headers.nth(column)).toHaveText(new RegExp(`\\b${Number(target.slice(-2))}$`))
+      // The window now runs from the day before the pick.
+      const first = addDays(target, WEEK_LEAD_DAYS)
+      await expect(headers.first()).toHaveText(new RegExp(`\\b${Number(first.slice(-2))}$`))
       // The body column under it is tinted; its neighbours keep the card.
       const backgrounds = await Promise.all(
         (await dayColumns(page, 'week').all()).map((c) =>
@@ -222,7 +234,7 @@ test.describe('at 1280px', () => {
     await expect.poll(async () => (await marks(headers)).filter(Boolean).length).toBe(1)
 
     await page.getByRole('button', { name: 'Today', exact: true }).click()
-    await expect(page).toHaveURL(new RegExp(`[?&]date=${today}(&|$)`))
+    await expect(page).toHaveURL(new RegExp(`[?&]date=${weekUrlDate('week', today)}(&|$)`))
     await expect.poll(async () => (await marks(headers)).some(Boolean)).toBe(false)
 
     await pickInSidebar(page, otherDayThisWeek(today))
