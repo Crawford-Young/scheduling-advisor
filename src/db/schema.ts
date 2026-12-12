@@ -391,8 +391,10 @@ export const events = pgTable(
 // series delete nulls `seriesId`, recorded at write time) instead of
 // cascading, so the weekly check-in measure survives. Unique still holds —
 // Postgres treats NULLs as distinct. `routeId` names the SessionPlan route
-// taken; `results` holds per-item outcomes. The (userId, createdAt) index
-// serves the per-person-per-week measure.
+// taken; `results` holds per-item outcomes. The (userId, occurredAt) index
+// serves the per-person-per-week measure. (series_id) alone serves the
+// series_id FK's ON DELETE SET NULL, whose `where series_id = $1` names no
+// user_id, so the index above does not apply to it (#686). Migration 0049.
 export const checkIns = pgTable(
   'check_ins',
   {
@@ -413,7 +415,10 @@ export const checkIns = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
-  (t) => [index('check_ins_user_id_occurred_at_idx').on(t.userId, t.occurredAt)],
+  (t) => [
+    index('check_ins_user_id_occurred_at_idx').on(t.userId, t.occurredAt),
+    index('check_ins_series_id_idx').on(t.seriesId),
+  ],
 )
 
 // ── Day ratings (cybond-specs#34) ────────────────────────────────────────────
