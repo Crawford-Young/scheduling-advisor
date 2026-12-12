@@ -327,49 +327,60 @@ export const eventSeries = pgTable('event_series', {
     .default(sql`(now() at time zone 'utc')`),
 })
 
-export const events = pgTable('events', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  userId: text('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  // Parent recurrence rule that materialised this occurrence; null = one-off.
-  // SET NULL on series delete-keep unlinks occurrences without removing them.
-  seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),
-  title: text('title').notNull(),
-  description: text('description'),
-  location: text('location'),
-  startAt: timestamp('start_at', { withTimezone: true, mode: 'date' }),
-  endAt: timestamp('end_at', { withTimezone: true, mode: 'date' }),
-  allDay: boolean('all_day').notNull().default(false),
-  status: text('status', { enum: ['pending', 'completed'] })
-    .notNull()
-    .default('pending'),
-  // Fixed (cybond-specs#9): can't be moved or resized; updateEvent refuses a
-  // time change unless the same call sets fixed:false. Replaces the UI-only
-  // `locked` column, dropped (with `plan`) by migration 0032.
-  fixed: boolean('fixed').notNull().default(false),
-  color: text('color'),
-  visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
-    .notNull()
-    .default('private'),
-  // Per-detail visibility (cybond-specs#8): shown to a viewer who sees the
-  // full event only when on. Hidden by default.
-  locationVisible: boolean('location_visible').notNull().default(false),
-  descriptionVisible: boolean('description_visible').notNull().default(false),
-  // Tracking (habits slice 1): a tracked event is a habit occurrence.
-  tracked: boolean('tracked').notNull().default(false),
-  weeklyTarget: integer('weekly_target'),
-  // Typed detail blocks (detail-blocks.ts); the exercise block holds the session plan.
-  details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
-  // Reminder lead time in minutes (cybond-specs#5; 0 = at start, null = none).
-  remindMinutesBefore: integer('remind_minutes_before'),
-  // When this occurrence's reminder went out; null = not sent. updateEvent
-  // clears it when the start or the lead time changes, so a moved event
-  // reminds again.
-  reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true, mode: 'date' }),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
-})
+export const events = pgTable(
+  'events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // Parent recurrence rule that materialised this occurrence; null = one-off.
+    // SET NULL on series delete-keep unlinks occurrences without removing them.
+    seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    description: text('description'),
+    location: text('location'),
+    startAt: timestamp('start_at', { withTimezone: true, mode: 'date' }),
+    endAt: timestamp('end_at', { withTimezone: true, mode: 'date' }),
+    allDay: boolean('all_day').notNull().default(false),
+    status: text('status', { enum: ['pending', 'completed'] })
+      .notNull()
+      .default('pending'),
+    // Fixed (cybond-specs#9): can't be moved or resized; updateEvent refuses a
+    // time change unless the same call sets fixed:false. Replaces the UI-only
+    // `locked` column, dropped (with `plan`) by migration 0032.
+    fixed: boolean('fixed').notNull().default(false),
+    color: text('color'),
+    visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
+      .notNull()
+      .default('private'),
+    // Per-detail visibility (cybond-specs#8): shown to a viewer who sees the
+    // full event only when on. Hidden by default.
+    locationVisible: boolean('location_visible').notNull().default(false),
+    descriptionVisible: boolean('description_visible').notNull().default(false),
+    // Tracking (habits slice 1): a tracked event is a habit occurrence.
+    tracked: boolean('tracked').notNull().default(false),
+    weeklyTarget: integer('weekly_target'),
+    // Typed detail blocks (detail-blocks.ts); the exercise block holds the session plan.
+    details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
+    // Reminder lead time in minutes (cybond-specs#5; 0 = at start, null = none).
+    remindMinutesBefore: integer('remind_minutes_before'),
+    // When this occurrence's reminder went out; null = not sent. updateEvent
+    // clears it when the start or the lead time changes, so a moved event
+    // reminds again.
+    reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true, mode: 'date' }),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  // (user_id, start_at) serves the per-user start reads, the due-reminder read
+  // among them, which runs on every navigation (#373). (user_id, series_id,
+  // start_at) serves the series slot reads in generation, series edits and the
+  // Google import sync (#599). Migration 0046.
+  (t) => [
+    index('events_user_start_idx').on(t.userId, t.startAt),
+    index('events_user_series_start_idx').on(t.userId, t.seriesId, t.startAt),
+  ],
+)
 
 // ── Check-ins (habits slice 1) ───────────────────────────────────────────────
 // One per event occurrence (unique eventId) — a later edit updates the row.

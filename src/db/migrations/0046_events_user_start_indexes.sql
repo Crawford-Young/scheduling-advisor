@@ -1,0 +1,2 @@
+CREATE INDEX "events_user_start_idx" ON "events" USING btree ("user_id","start_at");--> statement-breakpoint
+CREATE INDEX "events_user_series_start_idx" ON "events" USING btree ("user_id","series_id","start_at");
