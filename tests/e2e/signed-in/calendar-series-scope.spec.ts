@@ -2,13 +2,13 @@ import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
 import {
-  deleteEventsTitled,
   eventsTitled,
   seededEventStart,
   seedSeries,
   seedUserEvents,
   seriesRow,
   type StoredUserEvent,
+  freshPrefix,
 } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
 import { recordServerActions } from '../support/server-actions'
@@ -25,6 +25,8 @@ const SETTLE_TIMEOUT_MS = 10_000
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
 const MINUTES_PER_HOUR = 60
+// Every title this spec seeds starts with it.
+const TITLE_SCOPE = 'E2E scope'
 const DAYS_PER_WEEK = 7
 const WEEK_MS = DAYS_PER_WEEK * DAY_MS
 const DRAG_STEPS = 10
@@ -77,13 +79,6 @@ function startOf(event: StoredUserEvent): number {
 function endOf(event: StoredUserEvent): number {
   if (event.endAt === null) throw new Error(`${event.title} has no end`)
   return event.endAt.getTime()
-}
-
-/** A prefix unique to this test, cleared first so a retry starts over. */
-async function freshPrefix(slug: string): Promise<string> {
-  const prefix = `E2E scope ${slug}`
-  await deleteEventsTitled(prefix)
-  return prefix
 }
 
 interface SeededSeries {
@@ -238,7 +233,7 @@ test.describe('at 1280px', () => {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('all')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'all')
     const sunday = await sundayOf(WEEKS.all)
     const seeded = await seedTuesdaySeries(prefix, sunday)
     const before = await timesById(prefix)
@@ -267,7 +262,7 @@ test.describe('at 1280px', () => {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('cancel')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'cancel')
     const sunday = await sundayOf(WEEKS.cancel)
     await seedTuesdaySeries(prefix, sunday)
     const before = await timesById(prefix)
@@ -288,7 +283,7 @@ test.describe('at 1280px', () => {
 
   test('"This event" moves only the dragged occurrence', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('one')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'one')
     const sunday = await sundayOf(WEEKS.one)
     const seeded = await seedTuesdaySeries(prefix, sunday)
     const before = await timesById(prefix)
@@ -307,7 +302,7 @@ test.describe('at 1280px', () => {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('edit')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'edit')
     const sunday = await sundayOf(WEEKS.edit)
     const seeded = await seedTuesdaySeries(prefix, sunday)
     const before = await timesById(prefix)
@@ -342,7 +337,7 @@ test.describe('at 1280px', () => {
 
   test('dragging a one-off event asks nothing', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const prefix = await freshPrefix('one-off')
+    const prefix = await freshPrefix(TITLE_SCOPE, 'one-off')
     const sunday = await sundayOf(WEEKS.oneOff)
     const start = sunday + TUESDAY * DAY_MS + MORNING_HOUR_UTC * HOUR_MS
     await seedUserEvents([
@@ -362,7 +357,7 @@ test.describe('at 1280px', () => {
   for (const [themeIndex, theme] of THEMES.entries()) {
     test(`the question has no axe violations in the ${theme} theme`, async ({ page }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      const prefix = await freshPrefix(`axe ${theme}`)
+      const prefix = await freshPrefix(TITLE_SCOPE, `axe ${theme}`)
       const sunday = await sundayOf(WEEKS.axe + themeIndex)
       await seedTuesdaySeries(prefix, sunday)
       const before = await timesById(prefix)
