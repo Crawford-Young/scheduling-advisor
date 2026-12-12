@@ -9,11 +9,9 @@ import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import {
   GEAR_CAP_ERROR,
-  GEAR_OTHER_LABEL,
   GEAR_SERIES_UNAVAILABLE_ERROR,
   MAX_GEAR_ITEMS,
   addGearSchema,
-  duplicateGearError,
   removeGearSchema,
   type GearGroup,
   type SavedGearItem,
@@ -30,12 +28,26 @@ import {
 // OWNER-ONLY: it is never in a friend, profile, search, Cy or MCP shape
 // (tests/unit/gear-privacy.test.ts). No log line carries an item name.
 
-type GearErrorCode =
-  'unauthorized' | 'rate_limited' | 'invalid' | 'duplicate' | 'not_found' | 'cap' | 'failed'
+type GearErrorCode = 'unauthorized' | 'rate_limited' | 'invalid' | 'not_found' | 'cap' | 'failed'
 
 interface GearFailure {
   readonly error: string
   readonly code: GearErrorCode
+}
+/** The caller's own marked series an item is shown under. */
+interface ShownInSeries {
+  readonly id: string
+  readonly title: string
+}
+/**
+ * A name already listed. The message names no section: the view words it with
+ * the name it shows the section by (twins numbered), from `series`, which is
+ * null when the item shows under Other.
+ */
+interface GearDuplicate {
+  readonly error: string
+  readonly code: 'duplicate'
+  readonly series: ShownInSeries | null
 }
 interface GearAdded {
   readonly data: SavedGearItem
@@ -46,12 +58,13 @@ interface GearRemoved {
 interface SignedIn {
   readonly userId: string
 }
-type AddGearResult = GearAdded | GearFailure
+type AddGearResult = GearAdded | GearDuplicate | GearFailure
 type RemoveGearResult = GearRemoved | GearFailure
 
 const UNAUTHORIZED: GearFailure = { error: 'Unauthorized', code: 'unauthorized' }
 const RATE_LIMITED: GearFailure = { error: 'Too many requests', code: 'rate_limited' }
 const ME_PATH = '/me'
+const DUPLICATE_ERROR = 'Already in your gear'
 // What every new row stores in the old group column until the contract migration drops it:
 // where an item is shown is its series now (docs/agents/gear.md).
 const STORED_GROUP: GearGroup = 'other'
@@ -89,16 +102,18 @@ function seriesTakingGear(userId: string, seriesId: string) {
 }
 
 /**
- * Why an add saved nothing: the name is already listed (named with the section
- * it is shown in), the series named is not the caller's marked one, or the cap.
+ * Why an add saved nothing: the name is already listed (with the series it is
+ * shown under, null for Other), the series named is not the caller's marked
+ * one, or the cap.
  */
 async function refusal(
   userId: string,
   nameKey: string,
   seriesId: string | null,
-): Promise<GearFailure> {
+): Promise<GearDuplicate | GearFailure> {
+  // drizzle reads the nested object as null when the left join finds no marked series.
   const [existing] = await db
-    .select({ title: eventSeries.title })
+    .select({ series: { id: eventSeries.id, title: eventSeries.title } })
     .from(userGear)
     .leftJoin(
       eventSeries,
@@ -110,7 +125,7 @@ async function refusal(
     )
     .where(and(eq(userGear.userId, userId), eq(userGear.nameKey, nameKey)))
   if (existing) {
-    return { error: duplicateGearError(existing.title ?? GEAR_OTHER_LABEL), code: 'duplicate' }
+    return { error: DUPLICATE_ERROR, code: 'duplicate', series: existing.series }
   }
   if (seriesId !== null) {
     const [series] = await seriesTakingGear(userId, seriesId)
