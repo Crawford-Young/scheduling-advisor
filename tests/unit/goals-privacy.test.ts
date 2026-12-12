@@ -43,7 +43,7 @@ const CONFIRM_IMPORT = "import { logMeasureEntry } from '@/server/actions/measur
 // The one cross-user goal read (slice 5): the profile page imports the two
 // friend-goals loaders, and only that line in only that file is taken out.
 const PROFILE_PAGE = 'src/app/(app)/u/[username]/page.tsx'
-const FRIEND_GOALS = 'src/server/queries/friend-goals.ts'
+const FRIEND_GOALS_PATH = 'src/server/queries/friend-goals'
 const FRIEND_GOALS_IMPORT =
   "import { getFriendGoalPreview, getFriendGoalProgress } from '@/server/queries/friend-goals'"
 
@@ -53,10 +53,15 @@ const ALLOWED_IMPORT: ReadonlyMap<string, string> = new Map([
   [PROFILE_PAGE, FRIEND_GOALS_IMPORT],
 ])
 
+/** A file's path from the repo root, with forward slashes on every platform. */
+function repoPath(file: string): string {
+  return path.relative(ROOT, file).split(path.sep).join('/')
+}
+
 /** A file's source as the scan reads it: its one allowed import, if any, removed. */
 function scannedSource(file: string): string {
   const source = readFileSync(file, 'utf8')
-  const allowed = ALLOWED_IMPORT.get(path.relative(ROOT, file))
+  const allowed = ALLOWED_IMPORT.get(repoPath(file))
   return allowed === undefined ? source : source.replace(allowed, '')
 }
 
@@ -70,30 +75,29 @@ const GOAL_MODULE_PATHS: ReadonlySet<string> = new Set([
   'src/server/actions/check-in-measures',
   'src/server/goal-writes',
 ])
-const FRIEND_GOALS_PATH = 'src/server/queries/friend-goals'
 const MEASURES_ACTIONS_PATH = 'src/server/actions/measures'
 const CY_GOALS_PATH = 'src/server/queries/cy-goals'
 /** Every root the importer scans read. */
 const SCANNED_ROOTS = ['src', 'evals', 'scripts'] as const
 /** Where a source with no stated file is taken to live (a cross-user module's depth). */
 const FIXTURE_FILE = 'src/lib/chat/fixture.ts'
-/** `from 'x'`, `import 'x'` and `import('x')`, so re-exports and dynamic imports count. */
-const MODULE_SPECIFIER = /(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g
+/** Every quoted literal that starts like a repo specifier (`@/`, `./`, `../`): an import, a require, a re-export, a dynamic import or a bare string alike. Backticks count only without `${}`. */
+const MODULE_SPECIFIER = /(['"`])((?:@\/|\.{1,2}\/)[^'"`$\n]*)\1/g
 
 /** A specifier as a repo path with no extension or `/index`, or null for a package. */
 function resolveSpecifier(specifier: string, fromFile: string): string | null {
   let resolved: string
-  if (specifier.startsWith('@/')) resolved = `src/${specifier.slice(2)}`
-  else if (specifier.startsWith('.')) {
+  if (specifier.startsWith('@/')) resolved = path.posix.normalize(`src/${specifier.slice(2)}`)
+  else {
     resolved = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier))
-  } else return null
+  }
   return resolved.replace(/\.(?:[cm]?[jt]sx?)$/, '').replace(/\/index$/, '')
 }
 
 /** The repo paths a source imports, resolved from the file it lives in. */
 function importedPaths(source: string, fromFile: string = FIXTURE_FILE): string[] {
   return [...source.matchAll(MODULE_SPECIFIER)].flatMap((match) => {
-    const resolved = resolveSpecifier(match[1] as string, fromFile)
+    const resolved = resolveSpecifier(match[2] as string, fromFile)
     return resolved === null ? [] : [resolved]
   })
 }
@@ -158,8 +162,8 @@ describe('goals privacy', () => {
 
   it('no cross-user or Cy module reaches goals, measures or entries', () => {
     const offending = CROSS_USER_AND_CY_PATHS.flatMap(sourceFiles).flatMap((file) => {
-      const reason = goalReach(scannedSource(file), path.relative(ROOT, file))
-      return reason === null ? [] : [`${path.relative(ROOT, file)}: ${reason}`]
+      const reason = goalReach(scannedSource(file), repoPath(file))
+      return reason === null ? [] : [`${repoPath(file)}: ${reason}`]
     })
     expect(offending).toEqual([])
   })
@@ -167,12 +171,12 @@ describe('goals privacy', () => {
   it("the confirm card's one goal import is logMeasureEntry, and no other chat file has it", () => {
     const card = readFileSync(path.join(ROOT, CONFIRM_CARD), 'utf8')
     expect(card.split(CONFIRM_IMPORT)).toHaveLength(2)
-    expect(goalReach(card.replace(CONFIRM_IMPORT, ''))).toBeNull()
+    expect(goalReach(card.replace(CONFIRM_IMPORT, ''), CONFIRM_CARD)).toBeNull()
     const importers = CROSS_USER_AND_CY_PATHS.flatMap(sourceFiles)
       .filter((file) =>
-        importsPath(readFileSync(file, 'utf8'), MEASURES_ACTIONS_PATH, path.relative(ROOT, file)),
+        importsPath(readFileSync(file, 'utf8'), MEASURES_ACTIONS_PATH, repoPath(file)),
       )
-      .map((file) => path.relative(ROOT, file))
+      .map((file) => repoPath(file))
     expect(importers).toEqual([CONFIRM_CARD])
   })
 
@@ -199,22 +203,18 @@ describe('goals privacy', () => {
 
   it('only the chat tools module reads goals for Cy', () => {
     const readers = CROSS_USER_AND_CY_PATHS.flatMap(sourceFiles)
-      .filter((file) =>
-        importsPath(readFileSync(file, 'utf8'), CY_GOALS_PATH, path.relative(ROOT, file)),
-      )
-      .map((file) => path.relative(ROOT, file))
+      .filter((file) => importsPath(readFileSync(file, 'utf8'), CY_GOALS_PATH, repoPath(file)))
+      .map((file) => repoPath(file))
     expect(readers).toEqual(['src/lib/chat/tools.ts'])
   })
 
   it('the profile page holds the one friend-goals import, and no other source file has it', () => {
     const page = readFileSync(path.join(ROOT, PROFILE_PAGE), 'utf8')
     expect(page.split(FRIEND_GOALS_IMPORT)).toHaveLength(2)
-    expect(goalReach(page.replace(FRIEND_GOALS_IMPORT, ''))).toBeNull()
+    expect(goalReach(page.replace(FRIEND_GOALS_IMPORT, ''), PROFILE_PAGE)).toBeNull()
     const importers = SCANNED_ROOTS.flatMap(sourceFiles)
-      .filter((file) =>
-        importsPath(readFileSync(file, 'utf8'), FRIEND_GOALS_PATH, path.relative(ROOT, file)),
-      )
-      .map((file) => path.relative(ROOT, file))
+      .filter((file) => importsPath(readFileSync(file, 'utf8'), FRIEND_GOALS_PATH, repoPath(file)))
+      .map((file) => repoPath(file))
     expect(importers).toEqual([PROFILE_PAGE])
   })
 
@@ -229,7 +229,7 @@ describe('goals privacy', () => {
   })
 
   it('the friend goal read is a plain module, never a server action', () => {
-    const source = readFileSync(path.join(ROOT, FRIEND_GOALS), 'utf8')
+    const source = readFileSync(path.join(ROOT, `${FRIEND_GOALS_PATH}.ts`), 'utf8')
     expect(source).not.toMatch(/['"]use server['"]/)
     expect(source).not.toMatch(/['"]use client['"]/)
     expect(source).toMatch(/export async function getFriendGoalProgress\(profileUserId: string\)/)
@@ -261,6 +261,12 @@ describe('goals privacy', () => {
     ["const m = await import('../goal-writes.ts')", 'src/server/queries/x.ts'],
     ["import { createGoal } from '../server/actions/goals'", 'src/lib/x.ts'],
     ["import '../src/server/actions/measures'", 'scripts/x.ts'],
+    ["const m = require('@/server/queries/friend-goals')", 'src/lib/x.ts'],
+    ["import m = require('./goals')", 'src/server/queries/x.ts'],
+    ["const p = '@/server/queries/goals'", 'src/lib/x.ts'],
+    ['const m = await import(`./goals`)', 'src/server/queries/x.ts'],
+    ["import { getGoals } from '@/server/actions/../queries/goals'", 'src/lib/x.ts'],
+    ["import { getGoals } from '@/server//queries/goals'", 'src/lib/x.ts'],
     ["import { writeNewGoal } from '../../src/server/goal-writes'", 'evals/cy/x.ts'],
   ])('the scan catches the relative import %s in %s', (source, file) => {
     expect(goalReach(source, file)).not.toBeNull()
@@ -275,7 +281,7 @@ describe('goals privacy', () => {
   })
 
   it('the scan covers src, evals and scripts', () => {
-    expect(SCANNED_ROOTS).toEqual(['src', 'evals', 'scripts'])
+    for (const root of SCANNED_ROOTS) expect(sourceFiles(root).length).toBeGreaterThan(0)
   })
 
   it.each([
