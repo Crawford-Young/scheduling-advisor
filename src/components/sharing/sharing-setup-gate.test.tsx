@@ -1,26 +1,30 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SharingSetupGate } from './sharing-setup-gate'
-import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
-import { getPendingFirstRun } from '@/server/queries/first-run'
+import { auth } from '@/auth'
+import { getCalendarPrefsForUser } from '@/server/queries/calendar-prefs'
+import { getPendingFirstRunForUser } from '@/server/queries/first-run'
 
 // cybond-specs#8: the `(app)` layout's one-time sharing step mounts only while
 // the session user's `sharingSetupAt` is null (server truth). The dialog is
 // replaced by a marker: this pins the gate, the dialog has its own tests.
 
-vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefs: vi.fn() }))
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefsForUser: vi.fn() }))
 vi.mock('@/server/queries/first-run', () => ({
-  getPendingFirstRun: vi.fn().mockResolvedValue(null),
+  getPendingFirstRunForUser: vi.fn().mockResolvedValue(null),
 }))
 vi.mock('./sharing-setup-dialog', () => ({
   SharingSetupDialog: () => <div data-testid="sharing-setup-dialog" />,
 }))
 
-type Prefs = Awaited<ReturnType<typeof getCalendarPrefs>>
+type Prefs = Awaited<ReturnType<typeof getCalendarPrefsForUser>>
+
+const USER_ID = 'user-1'
 
 async function renderGate(prefs: Prefs): Promise<void> {
-  vi.mocked(getCalendarPrefs).mockResolvedValueOnce(prefs)
-  render(<>{await SharingSetupGate()}</>)
+  vi.mocked(getCalendarPrefsForUser).mockResolvedValueOnce(prefs)
+  render(<>{await SharingSetupGate({ userId: USER_ID })}</>)
 }
 
 afterEach(() => {
@@ -42,7 +46,7 @@ describe('SharingSetupGate', () => {
   // cybond-specs#16: the sharing step waits until the first run is finished
   // or skipped, so the two never stack.
   it('mounts nothing while a first run is still pending', async () => {
-    vi.mocked(getPendingFirstRun).mockResolvedValueOnce({
+    vi.mocked(getPendingFirstRunForUser).mockResolvedValueOnce({
       name: 'Maya',
       username: 'maya_4821',
       image: null,
@@ -56,7 +60,16 @@ describe('SharingSetupGate', () => {
   it('mounts nothing once the step was answered, without reading the first run', async () => {
     await renderGate({ sharingSetupAt: new Date('2026-11-01T10:00:00Z') } as Prefs)
     expect(screen.queryByTestId('sharing-setup-dialog')).not.toBeInTheDocument()
-    expect(getCalendarPrefs).toHaveBeenCalledTimes(1)
-    expect(getPendingFirstRun).not.toHaveBeenCalled()
+    expect(getCalendarPrefsForUser).toHaveBeenCalledTimes(1)
+    expect(getPendingFirstRunForUser).not.toHaveBeenCalled()
+  })
+
+  // #682: a request read after an await can land after the page's after()
+  // closed the shared request store, so the gate takes identity from its prop.
+  it('makes no request reads and uses the passed user id', async () => {
+    await renderGate(null)
+    expect(auth).not.toHaveBeenCalled()
+    expect(getCalendarPrefsForUser).toHaveBeenCalledWith(USER_ID)
+    expect(getPendingFirstRunForUser).toHaveBeenCalledWith(USER_ID)
   })
 })
