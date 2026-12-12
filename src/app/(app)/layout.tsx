@@ -189,7 +189,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <ChatPopup signupDeal={signupDeal} />
       {/* The one-time sharing setup step (cybond-specs#8). Public pages never
           reach this layout. */}
-      <SharingSetupGate />
+      <SharingSetupGate userId={session.user.id} />
       {/* Writes the tz cookie the server's week maths reads (#85). */}
       <ViewerTimeZoneSync />
       {/* Stores the browser's zone while users.timezone is the default (#362). */}

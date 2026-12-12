@@ -26,7 +26,11 @@ export async function getPendingFirstRun(): Promise<FirstRunProfile | null> {
   const session = await auth()
   const userId = session?.user?.id
   if (!userId) return null
+  return getPendingFirstRunForUser(userId)
+}
 
+/** `getPendingFirstRun` for a caller that already holds the session user's id. */
+export async function getPendingFirstRunForUser(userId: string): Promise<FirstRunProfile | null> {
   const [row] = await db
     .select({
       name: users.name,
