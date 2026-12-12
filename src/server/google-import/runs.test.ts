@@ -420,6 +420,27 @@ describe('the duplicate collapse after a round (#377)', () => {
     }
   })
 
+  // Review M17: the plan names calendar ids and iCalUIDs; the round drops it
+  // whole, so no log line and no result of either round carries any of it.
+  it('logs and returns nothing of the plan', async () => {
+    const secrets = ['plan-calendar-sentinel', 'plan-uid-sentinel', 'plan-link-sentinel']
+    const [calendarId, icalUid, id] = secrets
+    const link = { id, calendarId, icalUid, kind: 'event', state: 'active', edited: true }
+    collapse.collapseDuplicates.mockResolvedValue({
+      groups: [{ keep: [link], losers: [{ link, action: 'detach' }] }],
+      held: 0,
+      truncated: false,
+    })
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    proxy.rows = [[USER, CAL]]
+    const now = await syncUserCalendars(USER, clockOf(T1))
+    proxy.queue = [[[1, null, false]]]
+    const stale = await syncIfStale(USER, clockOf(T1, T1))
+    expect(collapse.collapseDuplicates).toHaveBeenCalledTimes(2)
+    const seen = JSON.stringify([now, stale, logger.info.mock.calls, logger.error.mock.calls])
+    for (const secret of secrets) expect(seen).not.toContain(secret)
+  })
+
   it('plans nothing when no calendar of the round synced', async () => {
     proxy.rows = [
       [USER, CAL],

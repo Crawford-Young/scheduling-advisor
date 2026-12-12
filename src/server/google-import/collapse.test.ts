@@ -71,6 +71,9 @@ function row(
   ]
 }
 
+/** Where `edited` sits, in `row` and in the statement's select list. */
+const EDITED_COLUMN = 12
+
 /** How a fallback master's scoring finds its instance links: a filter, not a returned column. */
 const MASTER_MATCH = '"child_links"."recurring_event_id" = "google_event_links"."google_event_id"'
 
@@ -378,6 +381,45 @@ describe('collapseDuplicates: goal ties (#377 ruling)', () => {
     for (const n of placeholdersOf(params, USER))
       rest = rest.replaceAll(DONE_TIE(n), '').replaceAll(SERIES_TIE(n), '')
     expect(rest).not.toMatch(/goal/i)
+  })
+
+  /** The top-level columns of a select list, split at the commas outside parentheses and quotes. */
+  function columnsOf(list: string): string[] {
+    const columns: string[] = []
+    let depth = 0
+    let quoted = false
+    let start = 0
+    for (const [index, char] of [...list].entries()) {
+      if (char === "'") quoted = !quoted
+      else if (quoted) continue
+      else if (char === '(') depth += 1
+      else if (char === ')') depth -= 1
+      else if (char === ',' && depth === 0) {
+        columns.push(list.slice(start, index).trim())
+        start = index + 1
+      }
+    }
+    return [...columns, list.slice(start).trim()]
+  }
+
+  /** How many times `part` appears in `text`. */
+  function countOf(text: string, part: string): number {
+    return text.split(part).length - 1
+  }
+
+  // Review M5: a tie hoisted into a local and also returned as a column of its
+  // own, however neutrally named, would put the goal bit beside `edited`.
+  it('reads each tie once, only inside the `edited` bit, never as a column of its own', async () => {
+    await collapseDuplicates(USER)
+    const { sql, params } = proxy.calls[0]!
+    const owners = placeholdersOf(params, USER)
+    for (const tie of [DONE_TIE, SERIES_TIE]) {
+      expect(owners.reduce((sum, n) => sum + countOf(sql, tie(n)), 0)).toBe(1)
+    }
+    const columns = columnsOf(selected(sql).slice('select '.length))
+    expect(columns).toHaveLength(row('a', CAL_A, T1).length)
+    expect(columns[EDITED_COLUMN]).toContain(`"events"."status" = 'completed'`)
+    expect(columns.filter((column) => /goal/i.test(column))).toEqual([columns[EDITED_COLUMN]])
   })
 
   it('keeps a goal-tied copy, and logs no goal field', async () => {
