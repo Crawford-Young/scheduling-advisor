@@ -259,7 +259,8 @@ describe('CalendarNavigator — blocked storage', () => {
     })
     stubPhone(false)
     try {
-      renderNavigator({ view: 'week', date: '2026-12-09' })
+      // A Week URL's date is its window's first day (#754): this one is anchored on 9 Dec.
+      renderNavigator({ view: 'week', date: '2026-12-08' })
       press('d')
       // The write comes before the move, so a throw that escaped would leave Week showing.
       expect(setItem).toHaveBeenCalledWith(DESKTOP_KEY, 'day')
@@ -301,7 +302,7 @@ describe('CalendarNavigator — header', () => {
     window.history.replaceState({}, '', '/calendar?q=gym&week=2026-12-06')
     stubPhone(false)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    renderNavigator({ view: 'week', date: '2026-12-09' })
+    renderNavigator({ view: 'week', date: '2026-12-08' })
     const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
     await user.click(within(switcher).getByRole('radio', { name: 'Month' }))
     expect(grid()).toHaveAttribute('data-view', 'month')
@@ -395,7 +396,7 @@ describe('CalendarNavigator — header', () => {
   it('switches to 3 days from the switcher centred on the focus day, writing view=3day', async () => {
     stubPhone(false)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    renderNavigator({ view: 'week', date: '2026-12-09' })
+    renderNavigator({ view: 'week', date: '2026-12-08' })
     await user.click(screen.getByRole('radio', { name: '3 days' }))
     expect(grid()).toHaveAttribute('data-view', '3day')
     expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
@@ -584,8 +585,8 @@ describe('CalendarNavigator — phone header', () => {
   })
 })
 
-// #754: Week is a rolling window, yesterday to today + 5; its anchor (the URL's
-// date) is the window's second day.
+// #754: Week is a rolling window, yesterday to today + 5. Its anchor is the
+// window's second day; its URL's date is the window's first (owner spec).
 describe('CalendarNavigator — rolling week', () => {
   // Sat 12 Dec 2026: a Sunday-first week would have started on 6 Dec.
   const SATURDAY = new Date(2026, 11, 12, 12)
@@ -619,14 +620,27 @@ describe('CalendarNavigator — rolling week', () => {
     renderNavigator({ view: 'week' })
     await user.click(screen.getByRole('button', { name: 'Next week' }))
     expect(title()).toHaveTextContent('Dec 18 – 24, 2026')
-    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-19', { scroll: false })
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-18', { scroll: false })
     await user.click(screen.getByRole('button', { name: 'Previous week' }))
     await user.click(screen.getByRole('button', { name: 'Previous week' }))
     expect(title()).toHaveTextContent('Dec 4 – 10, 2026')
     expect(highlightedDays()).toEqual(['4', '5', '6', '7', '8', '9', '10'])
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-04', { scroll: false })
     await user.click(screen.getByRole('button', { name: 'Today' }))
     expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
-    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-12', { scroll: false })
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+  })
+
+  it('steps 7 days with j and k, and t resets the window to yesterday', () => {
+    renderNavigator({ view: 'week', date: '2027-01-15' })
+    press('j')
+    expect(title()).toHaveTextContent('Jan 22 – 28, 2027')
+    press('k')
+    press('k')
+    expect(title()).toHaveTextContent('Jan 8 – 14, 2027')
+    press('t')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
   })
 
   it("makes a mini-month pick the window's second day, and marks it", async () => {
@@ -638,15 +652,81 @@ describe('CalendarNavigator — rolling week', () => {
     expect(grid()).toHaveAttribute('data-picked', '2026-12-20')
     expect(title()).toHaveTextContent('Dec 19 – 25, 2026')
     expect(highlightedDays()).toEqual(['19', '20', '21', '22', '23', '24', '25'])
-    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-20', { scroll: false })
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-19', { scroll: false })
+  })
+
+  it('opens a Week URL on the window starting at its date, a Friday included', () => {
+    renderNavigator({ view: 'week', date: '2026-12-11' })
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    expect(highlightedDays()).toEqual(['11', '12', '13', '14', '15', '16', '17'])
+  })
+
+  it('reopens the same window from the URL it wrote', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week' })
+    await user.click(screen.getByRole('button', { name: 'Next week' }))
+    const written = new URLSearchParams(replaceMock.mock.lastCall![0] as string)
+    cleanup()
+    renderNavigator({ view: 'week', date: written.get('date')! })
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-19')
+    expect(title()).toHaveTextContent('Dec 18 – 24, 2026')
+  })
+
+  // A date-only link (search, a session breadcrumb) names the day to show.
+  it('puts the date of a link that names no view second in a Week window', () => {
+    stubPhone(false)
+    renderNavigator({ date: '2026-12-20' })
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+    expect(title()).toHaveTextContent('Dec 19 – 25, 2026')
+  })
+
+  it("keeps the anchor across view switches, writing each view's own date", () => {
+    renderNavigator({ view: 'week', date: '2026-12-11' })
+    press('d')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-12', { scroll: false })
+    press('w')
+    expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+    press('x')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-12', { scroll: false })
   })
 
   it('names both months, and both years, for a window across them', () => {
-    renderNavigator({ view: 'week', date: '2026-12-01' })
+    renderNavigator({ view: 'week', date: '2026-11-30' })
     expect(title()).toHaveTextContent('Nov 30 – Dec 6, 2026')
     cleanup()
-    renderNavigator({ view: 'week', date: '2026-12-28' })
+    renderNavigator({ view: 'week', date: '2026-12-27' })
     expect(title()).toHaveTextContent('Dec 27, 2026 – Jan 2, 2027')
+  })
+
+  describe('across a DST change (America/New_York)', () => {
+    beforeEach(() => {
+      vi.stubEnv('TZ', 'America/New_York')
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    // 8 Mar 2026 is 23 hours long and 1 Nov 2026 is 25: each window is still
+    // seven local days, and stepping across the change lands on its local midnight.
+    // The mini-month shows the anchor's month, so 31 Oct is not on it.
+    it.each([
+      ['2026-03-07', 'Mar 7 – 13, 2026', '7 8 9 10 11 12 13', '2026-03-14', 'Mar 14 – 20, 2026'],
+      ['2026-10-31', 'Oct 31 – Nov 6, 2026', '1 2 3 4 5 6', '2026-11-07', 'Nov 7 – 13, 2026'],
+    ])('opens the window starting %s and steps it 7 days', (date, shown, lit, next, nextShown) => {
+      renderNavigator({ view: 'week', date })
+      expect(title()).toHaveTextContent(shown)
+      expect(highlightedDays()).toEqual(lit.split(' '))
+      press('j')
+      expect(title()).toHaveTextContent(nextShown)
+      expect(replaceMock).toHaveBeenLastCalledWith(`?view=week&date=${next}`, { scroll: false })
+      press('k')
+      expect(title()).toHaveTextContent(shown)
+      expect(replaceMock).toHaveBeenLastCalledWith(`?view=week&date=${date}`, { scroll: false })
+    })
   })
 })
 
@@ -763,7 +843,8 @@ describe('CalendarNavigator — grid callbacks', () => {
     act(() => lastNav!.goTo(new Date(2026, 11, 16)))
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-16')
     expect(grid()).toHaveAttribute('data-view', 'week')
-    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-16', { scroll: false })
+    // A Week URL stores the window's first day, the day before the anchor (#754).
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-15', { scroll: false })
   })
 
   it('openDay moves focus to the title, since the Month day that held it is gone', async () => {
@@ -921,11 +1002,16 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     })
 
     it('x on today, in any view, enters yesterday, today and tomorrow', () => {
-      for (const view of ['day', 'week', 'month'] as const) {
+      // Each URL holding today: a Week URL names its window's first day (#754).
+      for (const [view, date] of [
+        ['day', '2026-12-09'],
+        ['week', '2026-12-08'],
+        ['month', '2026-12-09'],
+      ] as const) {
         const { unmount } = render(
           <CalendarNavigator
             initialView={view}
-            initialDate="2026-12-09"
+            initialDate={date}
             eventStarts={[]}
             onCreate={vi.fn()}
             showSleep={false}

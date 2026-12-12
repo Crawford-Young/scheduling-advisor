@@ -95,10 +95,6 @@ interface OpenOptions {
   readonly now?: number
 }
 
-/**
- * Opens `view` at `date`, the URL's anchor: Week's rolling window starts the
- * day before it (#754), so a Week opened on the Monday shows Sunday to Saturday.
- */
 async function openCalendar(
   page: Page,
   view: ColumnView | 'month',
@@ -297,7 +293,7 @@ test.describe('at 1280px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'plain drag')
     const sunday = await sundayOf(WEEKS.plainDrag)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const calls = recordServerActions(page)
 
     await mouseDrag(page, await cellCentre(region, 1, 1), await cellCentre(region, 3, 2))
@@ -319,7 +315,7 @@ test.describe('at 1280px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'shift drag')
     const sunday = await sundayOf(WEEKS.shiftDrag)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const calls = recordServerActions(page)
 
     await mouseDrag(page, await cellCentre(region, 1, 1), await cellCentre(region, 3, 2), true)
@@ -351,7 +347,7 @@ test.describe('at 1280px', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'shift chip drag')
     const sunday = await sundayOf(WEEKS.shiftChipDrag)
     const [first] = await seedPair(prefix, sunday)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const before = await expectStored(prefix, 2)
     await page.waitForLoadState('networkidle')
     const calls = recordServerActions(page)
@@ -386,7 +382,7 @@ test.describe('at 1280px', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'shift chip click')
     const sunday = await sundayOf(WEEKS.shiftChipClick)
     const [first] = await seedPair(prefix, sunday)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     await expectStored(prefix, 2)
     await page.waitForLoadState('networkidle')
     const calls = recordServerActions(page)
@@ -412,7 +408,7 @@ test.describe('at 1280px', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'toolbar')
     const sunday = await sundayOf(WEEKS.toolbar)
     const [first, second] = await seedPair(prefix, sunday)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const before = await expectStored(prefix, 2)
     const calls = recordServerActions(page)
 
@@ -456,7 +452,7 @@ test.describe('at 1280px', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'group drag')
     const sunday = await sundayOf(WEEKS.groupDrag)
     const [first, second] = await seedPair(prefix, sunday)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const before = await expectStored(prefix, 2)
     await selectChips(page, region, [first, second])
     const calls = recordServerActions(page)
@@ -480,7 +476,7 @@ test.describe('at 1280px', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'fixed decline')
     const sunday = await sundayOf(WEEKS.fixedDecline)
     const [fixed, other] = await seedPair(prefix, sunday, { first: true })
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const before = await expectStored(prefix, 2)
     const calls = recordServerActions(page)
 
@@ -524,7 +520,7 @@ test.describe('at 1280px', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'fixed accept')
     const sunday = await sundayOf(WEEKS.fixedAccept)
     const [fixed, other] = await seedPair(prefix, sunday, { first: true })
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const before = await expectStored(prefix, 2)
 
     await selectChips(page, region, [fixed, other])
@@ -563,7 +559,7 @@ test.describe('at 1280px', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'escape')
     const sunday = await sundayOf(WEEKS.escape)
     const [first, second] = await seedPair(prefix, sunday)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
 
     await selectChips(page, region, [first, second])
     await expect(chip(region, first)).toHaveAccessibleName(/, selected$/)
@@ -676,7 +672,7 @@ test.describe('at 375px with touch', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'release over')
     const sunday = await sundayOf(WEEKS.longPressRelease)
     const [first, second] = await seedPair(prefix, sunday)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const press = { pointerType: 'touch', pointerId: 7, isPrimary: true, button: 0 }
 
     // Emulated touch never clicks after a drag, and Chromium captures the pointer to the pressed
@@ -698,7 +694,7 @@ test.describe('at 375px with touch', () => {
     const prefix = await freshPrefix(TITLE_SCOPE, 'tap after')
     const sunday = await sundayOf(WEEKS.longPressTap)
     const [first, second] = await seedPair(prefix, sunday)
-    const region = await openCalendar(page, 'week', sunday + DAY_MS)
+    const region = await openCalendar(page, 'week', sunday)
     const from = await gripOf(chip(region, first), first)
 
     const cdp = await page.context().newCDPSession(page)

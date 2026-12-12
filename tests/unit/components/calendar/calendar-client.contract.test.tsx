@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CalendarClient } from '@/components/calendar/calendar-client'
@@ -67,13 +67,13 @@ const events = [
   },
 ]
 
-// The Week anchor is the window's second day (#754): Mon 5 Jan shows Sun 4 –
-// Sat 10 Jan, the morning run's week.
-function renderClient(): void {
+// A Week URL's date is its window's first day (#754): Sun 4 – Sat 10 Jan, the
+// morning run's week.
+function renderClient(date = '2026-01-04'): void {
   render(
     <CalendarClient
       view="week"
-      date="2026-01-05"
+      date={date}
       events={events}
       wakeHour={0}
       sleepHour={24}
@@ -193,9 +193,60 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     expect(screen.getByRole('button', { name: 'Sun 4' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Next week' }))
 
-    // The window moves seven days: Sun 11 – Sat 17 Jan, anchored on Mon 12.
+    // The window moves seven days: Sun 11 – Sat 17 Jan.
     expect(await screen.findByRole('button', { name: 'Sun 11' })).toBeInTheDocument()
-    expect(replaceMock).toHaveBeenCalledWith('?view=week&date=2026-01-12', { scroll: false })
+    expect(replaceMock).toHaveBeenCalledWith('?view=week&date=2026-01-11', { scroll: false })
+  })
+
+  // #754: the library draws the rolling window from its first day, never from
+  // that day's Sunday (`weekAlign="date"`).
+  describe('the rolling week window', () => {
+    /** The grid's day header buttons ("Fri 11"), left to right. */
+    function columnDays(): string[] {
+      return within(screen.getByTestId('week-calendar'))
+        .getAllByRole('button', { name: /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d+$/ })
+        .map((button) => button.getAttribute('aria-label') ?? button.textContent ?? '')
+    }
+
+    it('starts its seven columns on a Friday window start, and Next moves them 7 days', async () => {
+      const user = userEvent.setup()
+      renderClient('2026-12-11')
+      expect(columnDays()).toEqual([
+        'Fri 11',
+        'Sat 12',
+        'Sun 13',
+        'Mon 14',
+        'Tue 15',
+        'Wed 16',
+        'Thu 17',
+      ])
+      expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+        'Dec 11 – 17, 2026',
+      )
+      await user.click(screen.getByRole('button', { name: 'Next week' }))
+      expect(await screen.findByRole('button', { name: 'Fri 18' })).toBeInTheDocument()
+      expect(columnDays()[6]).toBe('Thu 24')
+      expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-18', { scroll: false })
+    })
+
+    describe('across a DST change (America/New_York)', () => {
+      beforeEach(() => {
+        vi.stubEnv('TZ', 'America/New_York')
+      })
+
+      afterEach(() => {
+        vi.unstubAllEnvs()
+      })
+
+      // 8 Mar 2026 is 23 hours long, 1 Nov 2026 is 25.
+      it.each([
+        ['2026-03-07', ['Sat 7', 'Sun 8', 'Mon 9', 'Tue 10', 'Wed 11', 'Thu 12', 'Fri 13']],
+        ['2026-10-31', ['Sat 31', 'Sun 1', 'Mon 2', 'Tue 3', 'Wed 4', 'Thu 5', 'Fri 6']],
+      ])('draws seven distinct local days from %s', (date, days) => {
+        renderClient(date)
+        expect(columnDays()).toEqual(days)
+      })
+    })
   })
 
   it('resyncToken re-seeds the calendar from the current events prop after a mutation settles', async () => {

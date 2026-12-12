@@ -112,6 +112,23 @@ export function anchorFromGridStart(view: ColumnView, start: Date): Date {
 }
 
 /**
+ * The `?date=` a view's URL stores (#754, owner spec): Week stores its
+ * window's first day; Day, 3 days and Month store the anchor itself.
+ */
+export function urlDate(view: CalendarView, anchor: Date): Date {
+  return view === 'week' ? gridStart(view, anchor) : localDay(anchor)
+}
+
+/**
+ * The anchor a URL's `?date=` names: `urlDate` reversed. A date with no
+ * `?view=` (a date-only link from search or a session breadcrumb) names the
+ * day to show, so it is the anchor in every view (Week puts it second).
+ */
+export function anchorFromUrlDate(view: CalendarView | undefined, date: Date): Date {
+  return view === 'week' ? anchorFromGridStart(view, date) : localDay(date)
+}
+
+/**
  * The library's `CalendarViewSwitcher` knows a 4-day kind but no 3-day one,
  * so 3 days rides in that slot under its own label.
  */

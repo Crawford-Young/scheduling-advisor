@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   anchorFromGridStart,
+  anchorFromUrlDate,
   calendarViewStorageKey,
   fromSwitcherValue,
   gridStart,
@@ -14,6 +15,7 @@ import {
   SWITCHER_LABELS,
   todayAnchor,
   toSwitcherValue,
+  urlDate,
   viewRange,
 } from './calendar-view'
 
@@ -132,6 +134,85 @@ describe('anchorFromGridStart', () => {
         '2026-12-20',
       )
     }
+  })
+})
+
+// #754 (owner spec): a Week URL stores the window's first day; every other
+// view's URL stores its anchor (the shown day, the middle of 3, a day in the month).
+describe('urlDate', () => {
+  it("is the rolling week's first day, the day before its anchor", () => {
+    const date = urlDate('week', day('2026-12-12', 15))
+    expect(iso(date)).toBe('2026-12-11')
+    expect(date.getHours()).toBe(0)
+    expect(iso(urlDate('week', day('2027-01-01')))).toBe('2026-12-31')
+  })
+
+  it('is the anchor itself in Day, 3 days and Month', () => {
+    for (const view of ['day', '3day', 'month'] as const) {
+      const date = urlDate(view, day('2026-12-12', 15))
+      expect(iso(date)).toBe('2026-12-12')
+      expect(date.getHours()).toBe(0)
+    }
+  })
+})
+
+describe('anchorFromUrlDate', () => {
+  it('reads a Week URL date as the first day of the window, whatever its weekday', () => {
+    // Fri 11 Dec: the window runs Fri 11 – Thu 17, anchored on Sat 12.
+    const anchor = anchorFromUrlDate('week', day('2026-12-11', 0))
+    expect(iso(anchor)).toBe('2026-12-12')
+    expect(viewRange('week', anchor)).toEqual({
+      start: day('2026-12-11', 0),
+      end: day('2026-12-17', 0),
+    })
+  })
+
+  it('reads the date of Day, 3 days and Month URLs as their anchor', () => {
+    for (const view of ['day', '3day', 'month'] as const) {
+      expect(iso(anchorFromUrlDate(view, day('2026-12-11', 0)))).toBe('2026-12-11')
+    }
+  })
+
+  // A date-only link (search, a session breadcrumb) names the day to show, so
+  // a Week opened from it puts that day second, like a mini-month pick.
+  it('reads a date with no view as the anchor', () => {
+    expect(iso(anchorFromUrlDate(undefined, day('2026-12-11', 0)))).toBe('2026-12-11')
+  })
+
+  it('round-trips through urlDate in every view', () => {
+    for (const view of ['day', '3day', 'week', 'month'] as const) {
+      expect(iso(anchorFromUrlDate(view, urlDate(view, day('2026-12-20', 0))))).toBe('2026-12-20')
+    }
+  })
+
+  describe('across a DST change (America/New_York)', () => {
+    beforeEach(() => {
+      vi.stubEnv('TZ', 'America/New_York')
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    // Windows that start the day before, on, and the day after each change
+    // (8 Mar 2026 is 23 hours long, 1 Nov 2026 is 25).
+    it.each([
+      ['2026-03-07', '2026-03-08', '2026-03-13'],
+      ['2026-03-08', '2026-03-09', '2026-03-14'],
+      ['2026-03-09', '2026-03-10', '2026-03-15'],
+      ['2026-10-31', '2026-11-01', '2026-11-06'],
+      ['2026-11-01', '2026-11-02', '2026-11-07'],
+      ['2026-11-02', '2026-11-03', '2026-11-08'],
+    ])('round-trips a Week window starting %s on local midnights', (start, anchor, last) => {
+      const read = anchorFromUrlDate('week', day(start, 0))
+      expect(iso(read)).toBe(anchor)
+      expect(read.getHours()).toBe(0)
+      const range = viewRange('week', read)
+      expect([iso(range.start), iso(range.end)]).toEqual([start, last])
+      const written = urlDate('week', read)
+      expect(iso(written)).toBe(start)
+      expect(written.getHours()).toBe(0)
+    })
   })
 })
 

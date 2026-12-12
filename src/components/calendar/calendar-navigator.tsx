@@ -18,6 +18,7 @@ import {
   PopoverTrigger,
 } from '@/lib/ui'
 import {
+  anchorFromUrlDate,
   calendarViewStorageKey,
   RETIRED_CALENDAR_VIEW_STORAGE_KEY,
   fromSwitcherValue,
@@ -30,6 +31,7 @@ import {
   SWITCHER_LABELS,
   todayAnchor,
   toSwitcherValue,
+  urlDate,
   viewRange,
   type CalendarView,
   type ShortcutAction,
@@ -65,7 +67,8 @@ interface CalendarNavigatorProps {
   /**
    * The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means
    * the range showing today (3 days: yesterday to tomorrow; Week: yesterday to
-   * today + 5). In 3 days it is the middle day, in Week the second.
+   * today + 5). In 3 days it is the middle day. With `?view=week` it is the
+   * window's first day (#754); with no view, the day to show (Week: second).
    */
   readonly initialDate?: string
   /** Event start instants; their local days get a dot in the mini-month. */
@@ -189,7 +192,9 @@ export function CalendarNavigator({
     return initialView(urlView, readStoredView(phoneWidth), phoneWidth)
   })
   const [anchor, setAnchor] = React.useState<Date>(() =>
-    initialDate === undefined ? todayAnchor(new Date()) : parseLocalDay(initialDate),
+    initialDate === undefined
+      ? todayAnchor(new Date())
+      : anchorFromUrlDate(urlView, parseLocalDay(initialDate)),
   )
   const [picked, setPicked] = React.useState<Date | null>(null)
   const [pickerOpen, setPickerOpen] = React.useState(false)
@@ -217,7 +222,7 @@ export function CalendarNavigator({
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)
-    params.set('date', weekParamFromDate(nextAnchor))
+    params.set('date', weekParamFromDate(urlDate(nextView, nextAnchor)))
     // Programmatic nav under experimental.viewTransition must run inside a
     // React transition or the browser aborts it (InvalidStateError).
     React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))

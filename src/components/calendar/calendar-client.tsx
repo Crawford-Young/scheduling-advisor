@@ -837,11 +837,10 @@ export function CalendarClient({
           <ClientWeekCalendar
             dayCount={VIEW_DAYS[columnView]}
             // The library draws from `date`, the window's first day: 3 days are
-            // anchored on their middle day, Week on its second (#754).
-            // TODO(#754): Week must not snap to a Sunday. Pass the library's
-            // date-aligned week prop here (`weekAlign="date"`) once the
-            // installed @crawfordyoung/ui types carry it.
+            // anchored on their middle day, Week on its second (#754), and
+            // `weekAlign="date"` keeps 7 days from snapping to a Sunday.
             date={gridStart(columnView, nav.anchor)}
+            weekAlign="date"
             hideNav
             // The library's nav is hidden; this reports a swipe on Day / 3 days
             // as the new grid start, which maps back to the anchor.
