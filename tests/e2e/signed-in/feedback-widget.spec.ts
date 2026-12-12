@@ -2,9 +2,15 @@ import { test as plain, expect as plainExpect } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { FEEDBACK_SEND_FAILED } from '@/lib/feedback-submit'
 import { axeViolations } from '../support/axe'
-import { createSession, deleteSession, seedFeedbackAdmin } from '../support/database'
+import {
+  createSession,
+  deleteSession,
+  seedFeedbackAdmin,
+  seedFeedbackAdminWeek,
+} from '../support/database'
 import {
   E2E_TIMEZONE,
+  FEEDBACK_ADMIN_IMAGE,
   FEEDBACK_ADMIN_USER,
   SESSION_COOKIE,
   SIGNED_IN_ENABLED,
@@ -93,6 +99,76 @@ for (const theme of THEMES) {
     },
   )
 }
+
+// #673: html-to-image inlines every <img> by fetching it, and the CSP's
+// connect-src refuses a cross-origin avatar (Google's, in production). The
+// failed image used to reject the whole capture ("Screenshot unavailable.").
+// The week is a fixed one filled as a Google import fills it, so no other
+// spec's calendar changes.
+// A Sunday: the week view runs Sunday to Saturday.
+const DENSE_WEEK = { prefix: 'E2E dense', start: '2026-03-01', perDay: 20 } as const
+const PNG_1PX = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+const DAYS_PER_WEEK = 7
+
+plain(
+  'the admin with a cross-origin avatar captures a dense week under the CSP',
+  async ({ page, context, baseURL }) => {
+    plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+    await seedFeedbackAdmin()
+    await seedFeedbackAdminWeek(
+      DENSE_WEEK.prefix,
+      new Date(`${DENSE_WEEK.start}T00:00:00Z`),
+      DENSE_WEEK.perDay,
+    )
+    // Serve the avatar as Google would, so the shell shows the real image.
+    await page.route(FEEDBACK_ADMIN_IMAGE, (route) =>
+      route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX }),
+    )
+    const token = await createSession(FEEDBACK_ADMIN_USER.id)
+    await context.addCookies([
+      { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+    ])
+    await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
+      INTRO_STORAGE_KEY,
+    ] as const)
+    const cspErrors: string[] = []
+    page.on('console', (message) => {
+      const text = message.text()
+      if (text.includes('Content Security Policy') && !text.includes(VERCEL_SCRIPTS_HOST)) {
+        cspErrors.push(text)
+      }
+    })
+
+    try {
+      await page.goto(`/calendar?view=week&date=${DENSE_WEEK.start}`)
+      await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
+      await plainExpect(page.getByRole('img', { name: FEEDBACK_ADMIN_USER.name })).toBeVisible()
+      // By its src: the open dialog later hides the page from the accessibility tree.
+      const avatar = page.locator(`img[src="${FEEDBACK_ADMIN_IMAGE}"]`)
+      await plainExpect(avatar).toHaveCount(1)
+      await plainExpect(page.getByText(new RegExp(`^${DENSE_WEEK.prefix} `))).toHaveCount(
+        DAYS_PER_WEEK * DENSE_WEEK.perDay,
+      )
+
+      const dialog = page.getByRole('dialog', { name: 'Report a problem' })
+      // Retried: a click before hydration opens nothing.
+      await plainExpect(async () => {
+        await page.getByRole('button', { name: 'Report', exact: true }).click()
+        await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
+      }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
+      await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+      await plainExpect(dialog.getByText('Screenshot unavailable.')).toHaveCount(0)
+      // The capture left the page as it found it.
+      await plainExpect(avatar).not.toHaveAttribute('data-feedback-widget')
+      plainExpect(cspErrors).toEqual([])
+    } finally {
+      await deleteSession(token)
+    }
+  },
+)
 
 // cybond-specs#18: on a phone Report is a 44px icon button (still named
 // "Report"), so the top bar's search keeps the room.
