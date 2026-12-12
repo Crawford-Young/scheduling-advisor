@@ -756,6 +756,23 @@ export async function seedUserEvents(rows: readonly UserEventSeed[]): Promise<st
   return inserted.map((row) => row.id)
 }
 
+/** A read-only fixture event under a fixed id (`seedFixedEvents`). */
+export interface FixedEventSeed extends UserEventSeed {
+  readonly id: string
+}
+
+/**
+ * Inserts read-only fixture events for the seeded user under fixed ids.
+ * Idempotent, so a retry or a parallel repeat (`--repeat-each`) of a spec that
+ * only reads them shares one copy instead of racing a delete.
+ */
+export async function seedFixedEvents(rows: readonly FixedEventSeed[]): Promise<void> {
+  await db
+    .insert(schema.events)
+    .values(rows.map((row) => ({ ...row, userId: SEEDED_USER.id })))
+    .onConflictDoNothing()
+}
+
 /** The seeded user's events whose title starts with `prefix`, earliest first. */
 export async function eventsTitled(prefix: string): Promise<StoredUserEvent[]> {
   return db
