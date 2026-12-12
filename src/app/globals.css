@@ -294,13 +294,3 @@ html[data-intro='pending'] [data-intro-cover] {
 [data-picked-row][data-picked-column='6'] [role='row'] > [role='gridcell']:nth-child(7) {
   box-shadow: var(--picked-day-ring, none);
 }
-
-/* An event crossing midnight is two chips in Day / 3 days / Week; the library
-   (@crawfordyoung/ui 0.46) dims the after-midnight one with `opacity-70`, which
-   took its white title and time to 3.1:1 on the light card (#671). It stays
-   opaque here: its own time line (12:00 AM onward) already marks it as the
-   rest of the evening's event. The library adds no other opacity on a chip's
-   root, so this reaches nothing else. Unlayered, so it wins over the utility. */
-[role='region'] > .grid > div > .group.opacity-70 {
-  opacity: 1;
-}

@@ -136,7 +136,12 @@ vi.mock('@/server/google-import/runs', () => ({ syncIfStale: syncIfStaleMock }))
 // The "a Google change overwrites your edit" flag (#444): the reader is mocked,
 // and the real rule (`eventFollowsGoogle`) decides each event's boolean.
 const importedTargetsMock = vi.hoisted(() => vi.fn())
-vi.mock('@/server/google-import/links', () => ({ importedTargets: importedTargetsMock }))
+// #674 C: the Google calendar colours of the session user's imported rows.
+const importedColorsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/google-import/links', () => ({
+  importedTargets: importedTargetsMock,
+  importedColors: importedColorsMock,
+}))
 
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 import { reportMessage } from '@/lib/report-error'
@@ -152,6 +157,7 @@ interface MockClientEvent {
   readonly remindMinutesBefore?: number | null
   readonly seriesId?: string | null
   readonly imported?: boolean
+  readonly colorHex?: string | null
 }
 
 vi.mock('@/components/calendar/calendar-client', () => ({
@@ -194,6 +200,9 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-evt0-remind={String(events[0]?.remindMinutesBefore ?? '')}
       data-evt0-series-id={String(events[0]?.seriesId)}
       data-imported={JSON.stringify(events.map((e) => [e.id, e.imported]))}
+      data-color-hexes={JSON.stringify(
+        events.map((e) => [e.id, 'colorHex' in e ? e.colorHex : 'absent']),
+      )}
       data-events-json={JSON.stringify(events)}
       data-evt0-location-visible={String(events[0]?.locationVisible ?? '')}
       data-evt0-description-visible={String(events[0]?.descriptionVisible ?? '')}
@@ -250,6 +259,62 @@ describe('CalendarPage', () => {
       keptEventIds: new Set(),
       seriesIds: new Set(),
       unfixedSeriesIds: new Set(),
+    })
+    importedColorsMock.mockReset().mockResolvedValue({ events: new Map(), series: new Map() })
+  })
+
+  // #674 C: an imported event shows its Google calendar's colour on the
+  // owner's own calendar. The reader is mocked; the real rule
+  // (`importedEventColor`) decides each event's colour.
+  describe('Google calendar colours', () => {
+    it("reads the session user's colours, by the id auth() gave, and none for the first run", async () => {
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(importedColorsMock).toHaveBeenCalledExactlyOnceWith('user-1')
+      importedColorsMock.mockClear()
+      getPendingFirstRunMock.mockResolvedValue({ name: 'A' })
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(importedColorsMock).not.toHaveBeenCalled()
+    })
+
+    it('colours linked events and imported series, past and completed ones too, unless the person picked a colour', async () => {
+      importedColorsMock.mockResolvedValue({
+        events: new Map([
+          ['evt-linked', '#0b8043'],
+          ['evt-picked', '#0b8043'],
+          ['evt-done', '#d50000'],
+        ]),
+        series: new Map([['ser-imported', '#039be5']]),
+      })
+      getUserEventsMock.mockResolvedValue([
+        makeEvent({ id: 'evt-linked' }),
+        makeEvent({ id: 'occ-imported', seriesId: 'ser-imported' }),
+        makeEvent({ id: 'evt-picked', color: 'violet' }),
+        makeEvent({ id: 'evt-done', status: 'completed' }),
+        makeEvent({ id: 'evt-own' }),
+        makeEvent({ id: 'occ-own', seriesId: 'ser-own' }),
+      ])
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      const hexes = JSON.parse(screen.getByTestId('calendar-client').dataset.colorHexes!) as unknown
+      expect(hexes).toEqual([
+        ['evt-linked', '#0b8043'],
+        ['occ-imported', '#039be5'],
+        ['evt-picked', 'absent'],
+        ['evt-done', '#d50000'],
+        ['evt-own', 'absent'],
+        ['occ-own', 'absent'],
+      ])
+    })
+
+    it('never sends a stored value that is not #rrggbb: the event keeps the normal palette', async () => {
+      importedColorsMock.mockResolvedValue({
+        events: new Map([['evt-linked', 'red;background:url(x)']]),
+        series: new Map(),
+      })
+      getUserEventsMock.mockResolvedValue([makeEvent({ id: 'evt-linked' })])
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      const client = screen.getByTestId('calendar-client')
+      expect(JSON.parse(client.dataset.colorHexes!)).toEqual([['evt-linked', 'absent']])
+      expect(client.dataset.eventsJson).not.toContain('url(x)')
     })
   })
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ImportedTargets } from '@/lib/google-import'
+import type { ImportedColors, ImportedTargets } from '@/lib/google-import'
 import {
   CYBOND_EVENT_ID_PROPERTY,
   NO_CYBOND_EVENT,
@@ -7,6 +7,7 @@ import {
   eventFollowsGoogle,
   googleCalendarColor,
   hasCybondEventRow,
+  importedEventColor,
   importSummaryText,
   isCybondInserted,
   selectImportCalendarSchema,
@@ -256,5 +257,73 @@ describe('eventFollowsGoogle', () => {
   it('is false for a completed event and for one with no time', () => {
     expect(eventFollowsGoogle(event({ status: 'completed' }), TARGETS, NOW)).toBe(false)
     expect(eventFollowsGoogle(event({ startAt: null }), TARGETS, NOW)).toBe(false)
+  })
+})
+
+// #674 part C: an imported event shows its Google calendar's colour on the
+// owner's own calendar, unless the person picked a colour on the event.
+describe('importedEventColor', () => {
+  const COLORS: ImportedColors = {
+    events: new Map([
+      ['evt-linked', '#0b8043'],
+      ['ovr-linked', '#d50000'],
+    ]),
+    series: new Map([['ser-imported', '#039be5']]),
+  }
+
+  function event(over: Partial<Parameters<typeof importedEventColor>[0]> = {}) {
+    return { id: 'evt-linked', seriesId: null, color: null, ...over }
+  }
+
+  it("is the colour of the event's own link", () => {
+    expect(importedEventColor(event(), COLORS)).toBe('#0b8043')
+  })
+
+  it("is the series' colour for an occurrence of an imported series", () => {
+    expect(importedEventColor(event({ id: 'occ-1', seriesId: 'ser-imported' }), COLORS)).toBe(
+      '#039be5',
+    )
+  })
+
+  it("prefers the event's own link over its series' link", () => {
+    expect(importedEventColor(event({ id: 'ovr-linked', seriesId: 'ser-imported' }), COLORS)).toBe(
+      '#d50000',
+    )
+  })
+
+  it('is null once the person picked a colour on the event: their colour wins', () => {
+    expect(importedEventColor(event({ color: 'violet' }), COLORS)).toBeNull()
+    expect(
+      importedEventColor(event({ id: 'occ-1', seriesId: 'ser-imported', color: 'red' }), COLORS),
+    ).toBeNull()
+  })
+
+  it('is null for an event with no link and no imported series', () => {
+    expect(importedEventColor(event({ id: 'evt-own' }), COLORS)).toBeNull()
+    expect(importedEventColor(event({ id: 'occ-2', seriesId: 'ser-own' }), COLORS)).toBeNull()
+  })
+
+  // Owner ruling: no nearest-named-colour fallback. A stored value that is
+  // not `#rrggbb` never reaches a style; the event keeps the normal palette.
+  it.each(['red', '#fff', 'url(x)', '#0b8043;color:red', '', '<b>'])(
+    'is null for a stored colour that is not #rrggbb (%j)',
+    (bad) => {
+      const colors: ImportedColors = {
+        events: new Map([['evt-linked', bad]]),
+        series: new Map([['ser-imported', bad]]),
+      }
+      expect(importedEventColor(event(), colors)).toBeNull()
+      expect(
+        importedEventColor(event({ id: 'occ-1', seriesId: 'ser-imported' }), colors),
+      ).toBeNull()
+    },
+  )
+
+  it('lower-cases a stored colour', () => {
+    const colors: ImportedColors = {
+      events: new Map([['evt-linked', '#0B8043']]),
+      series: new Map(),
+    }
+    expect(importedEventColor(event(), colors)).toBe('#0b8043')
   })
 })

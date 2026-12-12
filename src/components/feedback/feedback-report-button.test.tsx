@@ -2,7 +2,6 @@ import * as React from 'react'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { submitFeedback } from '@/lib/feedback-submit'
-import { captureReportScreenshot } from '@/lib/feedback-screenshot'
 import { FeedbackReportButton } from './feedback-report-button'
 
 interface TriggerContext {
@@ -52,7 +51,6 @@ describe('FeedbackReportButton', () => {
     render(<FeedbackReportButton buildSha="abc123" />)
     expect(widgetProps).toHaveBeenCalledWith({
       onSubmit: submitFeedback,
-      captureScreenshot: captureReportScreenshot,
       buildSha: 'abc123',
       renderTrigger: expect.any(Function),
     })

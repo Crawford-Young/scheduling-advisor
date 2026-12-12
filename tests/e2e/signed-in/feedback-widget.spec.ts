@@ -102,7 +102,8 @@ for (const theme of THEMES) {
 
 // #673: html-to-image inlines every <img> by fetching it, and the CSP's
 // connect-src refuses a cross-origin avatar (Google's, in production). The
-// failed image used to reject the whole capture ("Screenshot unavailable.").
+// shell marks its avatar `data-feedback-widget`, which the library's capture
+// skips, so no fetch is made and no CSP error is logged.
 // The week is a fixed one filled as a Google import fills it, so no other
 // spec's calendar changes.
 // A Sunday: the week view runs Sunday to Saturday.
@@ -161,8 +162,8 @@ plain(
       }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
       await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
       await plainExpect(dialog.getByText('Screenshot unavailable.')).toHaveCount(0)
-      // The capture left the page as it found it.
-      await plainExpect(avatar).not.toHaveAttribute('data-feedback-widget')
+      // The shell marks the avatar so the capture skips it (no fetch for the CSP to refuse).
+      await plainExpect(avatar).toHaveAttribute('data-feedback-widget', '')
       plainExpect(cspErrors).toEqual([])
     } finally {
       await deleteSession(token)

@@ -122,6 +122,12 @@ interface AppCalendarEvent {
    * edit dialog then says so. The only fact of the import the client gets.
    */
   readonly imported: boolean
+  /**
+   * The Google calendar's colour of an imported event the person has not
+   * coloured themselves (`#rrggbb`, #674 C; the page decides it, owner only).
+   * The library paints it over `color` and picks black or white text.
+   */
+  readonly colorHex?: string | null
 }
 
 // ─── Mapping (app → library) ──────────────────────────────────────────────────
@@ -150,6 +156,8 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
     // the only place the app WRITES `locked`; the delete, move and toolbar
     // paths read it back, since the library confirms on its own copy.
     locked: e.fixed ?? undefined,
+    // Only when set: an imported event in its Google calendar's colour.
+    ...(e.colorHex ? { colorHex: e.colorHex } : {}),
   }
 }
 

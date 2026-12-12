@@ -6,7 +6,11 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // in google-import-sync.pg.test.ts.
 
 vi.mock('server-only', () => ({}))
-const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
+// The round's one calendarList reader (#681 m2) is the engine's too: a stand-in here.
+const engine = vi.hoisted(() => ({
+  syncGoogleCalendar: vi.fn(),
+  calendarListOnce: vi.fn(() => vi.fn()),
+}))
 vi.mock('@/server/google-import/sync', () => engine)
 const read = vi.hoisted(() => ({ listGoogleCalendars: vi.fn() }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
@@ -377,8 +381,8 @@ describe('syncIfStale', () => {
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
     expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran', deferred: 0 })
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [OWNER, CAL, NOW],
-      [OWNER, WORK, NOW],
+      [OWNER, CAL, NOW, expect.any(Function)],
+      [OWNER, WORK, NOW, expect.any(Function)],
     ])
   })
 
@@ -404,7 +408,7 @@ describe('syncIfStale', () => {
     await setOwn(WORK, { selected: false, lastSyncedAt: RECENT })
     await setOwn(CAL, { lastSyncedAt: STALE })
     expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran' })
-    expect(engine.syncGoogleCalendar.mock.calls).toEqual([[OWNER, CAL, NOW]])
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([[OWNER, CAL, NOW, expect.any(Function)]])
     expect(await syncIfStale(IDLE, () => NOW)).toEqual({ kind: 'none-selected' })
   })
 
