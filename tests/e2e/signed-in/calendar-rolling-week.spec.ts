@@ -3,13 +3,14 @@ import { test, expect } from '../support/signed-in'
 
 // #754 (owner spec): Week is a rolling window, yesterday and the next five
 // days; the arrows move it by 7 and Today resets it; dates are local and
-// DST-safe; the title follows the window; the mini-month highlights its 7 days
-// and a picked date becomes its second day; the URL stores the window's first
-// day. Pinned to a zone that is not the server's UTC, on a Saturday, so a
+// DST-safe; the title follows the window; today's column stays marked
+// wherever the window puts it; the mini-month highlights its 7 days and a
+// picked date becomes its second day; the URL stores the window's first day.
+// Pinned to a zone that is not the server's UTC, on a Saturday, so a
 // Sunday-first week or a UTC day would show on every assertion.
 const TIME_ZONE = 'America/New_York'
 // Sat 12 Dec 2026, 10:00 in New York (EST, UTC−5).
-const SATURDAY_NOON_UTC = '2026-12-12T15:00:00Z'
+const SATURDAY_10AM_NEW_YORK = '2026-12-12T15:00:00Z'
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const PHONE_VIEWPORT = { width: 390, height: 844 }
 const COLD_ROUTE_TIMEOUT_MS = 90_000
@@ -17,6 +18,10 @@ const COLD_ROUTE_TIMEOUT_MS = 90_000
 const FIRST_LOAD_TIMEOUT_MS = 60_000
 const DAYS_PER_WEEK = 7
 const PICKED_COLUMN = 1
+// Today (Sat 12) is the opened window's second column.
+const TODAY_COLUMN = 1
+// The library shades today's column header with this class, and only that one.
+const TODAY_HEADER_CLASS = /(^|\s)bg-item-hover(\s|$)/
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
 
@@ -116,12 +121,44 @@ async function expectWindow(page: Page, shown: WeekWindow): Promise<void> {
   await expect(titleButton(page)).toHaveText(shown.title)
 }
 
+/** The library's now line, drawn only in today's column. */
+function timeIndicator(page: Page): Locator {
+  return weekRegion(page).getByTestId('time-indicator')
+}
+
+/**
+ * Today stays marked wherever the rolling window puts it: its header alone is
+ * shaded and the now line runs through its column. `column` is null when the
+ * window does not hold today, so nothing is marked.
+ */
+async function expectTodayMarked(page: Page, column: number | null): Promise<void> {
+  await expect
+    .poll(() =>
+      dayHeaders(page).evaluateAll(
+        (headers, pattern) => headers.map((h) => new RegExp(pattern).test(h.className)),
+        TODAY_HEADER_CLASS.source,
+      ),
+    )
+    .toEqual(Array.from({ length: DAYS_PER_WEEK }, (_, i) => i === column))
+  if (column === null) {
+    await expect(timeIndicator(page)).toHaveCount(0)
+    return
+  }
+  await expect(timeIndicator(page)).toHaveCount(1)
+  const header = await dayHeaders(page).nth(column).boundingBox()
+  const line = await timeIndicator(page).boundingBox()
+  if (header === null || line === null) throw new Error("today's header or now line has no box")
+  const lineCentre = line.x + line.width / 2
+  expect(lineCentre).toBeGreaterThan(header.x)
+  expect(lineCentre).toBeLessThan(header.x + header.width)
+}
+
 async function step(page: Page, name: 'Previous week' | 'Next week' | 'Today'): Promise<void> {
   await page.getByRole('button', { name, exact: true }).click()
 }
 
 async function openWeek(page: Page, url: string): Promise<void> {
-  await page.clock.setFixedTime(new Date(SATURDAY_NOON_UTC))
+  await page.clock.setFixedTime(new Date(SATURDAY_10AM_NEW_YORK))
   await gotoAtRest(page, url)
   await expect(weekRegion(page)).toBeVisible()
 }
@@ -130,12 +167,14 @@ async function openWeek(page: Page, url: string): Promise<void> {
 async function expectSteps(page: Page): Promise<void> {
   await step(page, 'Next week')
   await expectWindow(page, NEXT)
+  await expectTodayMarked(page, null)
   await step(page, 'Previous week')
   await expectWindow(page, OPENED)
   await step(page, 'Previous week')
   await expectWindow(page, PREVIOUS)
   await step(page, 'Today')
   await expectWindow(page, OPENED)
+  await expectTodayMarked(page, TODAY_COLUMN)
 }
 
 test.describe('at 1280px', () => {
@@ -148,6 +187,7 @@ test.describe('at 1280px', () => {
     await openWeek(page, '/calendar?view=week')
     await expect(dayHeaders(page)).toHaveText(windowDays(OPENED.start).map(headerText))
     await expect(titleButton(page)).toHaveText(OPENED.title)
+    await expectTodayMarked(page, TODAY_COLUMN)
     const sidebar = page.getByRole('complementary', { name: 'Mini calendar' })
     await expect
       .poll(() => highlighted(sidebar))
@@ -205,6 +245,7 @@ test.describe('at 390px', () => {
     await openWeek(page, '/calendar?view=week')
     await expect(dayHeaders(page)).toHaveText(windowDays(OPENED.start).map(headerText))
     await expect(titleButton(page)).toHaveText(OPENED.title)
+    await expectTodayMarked(page, TODAY_COLUMN)
 
     await expectSteps(page)
 

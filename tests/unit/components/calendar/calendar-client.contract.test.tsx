@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { WeekCalendarView } from '@/lib/ui'
@@ -247,6 +247,46 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
         expect(columnDays()).toEqual(days)
       })
     })
+  })
+
+  // #759: the shaded sleeping hours take a create like any other hour, so a
+  // press at 02:00 under the shading reaches the app's onEventCreate.
+  it('with the sleeping hours shown, a press at 02:00 under the shading creates an event at 02:00', async () => {
+    const user = userEvent.setup()
+    const wakeHour = 7
+    const sleepHour = 23
+    render(
+      <CalendarClient
+        view="day"
+        date="2026-01-05"
+        events={[]}
+        wakeHour={wakeHour}
+        sleepHour={sleepHour}
+        dayWindows={Array.from({ length: 7 }, () => ({ wake: wakeHour, sleep: sleepHour }))}
+        use24h={false}
+        defaultVisibility="private"
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: 'Show sleeping hours' }))
+
+    const grid = screen.getByTestId('week-calendar')
+    const column = grid.querySelector('div:has(> [data-drag-cell])')!
+    // The full day: row 0 is 00:00, and the first band shades 00:00 to wake.
+    const twoAm = column.querySelectorAll(':scope > [data-drag-cell]')[2]!
+    const band = within(column as HTMLElement).getAllByTestId('sleep-region')[0]!
+    expect(band.style.pointerEvents).toBe('none')
+    expect(band).toHaveAttribute('aria-hidden', 'true')
+
+    fireEvent.pointerDown(twoAm, { pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerUp(twoAm, { pointerId: 1, pointerType: 'mouse' })
+    const form = await screen.findByRole('dialog', { name: 'New event' })
+    await user.type(within(form).getByLabelText('Event title'), 'Night feed')
+    await user.click(within(form).getByRole('button', { name: 'Create' }))
+
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    const created = createEventMock.mock.calls[0]![0] as { startAt: string }
+    expect(new Date(created.startAt).getHours()).toBe(2)
+    expect(new Date(created.startAt).getMinutes()).toBe(0)
   })
 
   it('resyncToken re-seeds the calendar from the current events prop after a mutation settles', async () => {

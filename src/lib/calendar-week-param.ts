@@ -5,10 +5,11 @@ const DATE_PAD_WIDTH = 2
 const WEEK_PARAM_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /**
- * Validates the `?week=` URL param: a valid `YYYY-MM-DD` date passes through
- * unchanged (the library snaps any date to its week's Sunday), anything
- * missing or malformed is `undefined`, so the caller can let the browser pick
- * the current week in the viewer's own zone.
+ * Validates a calendar date URL param (`?date=`, or the legacy `?week=`): a
+ * valid `YYYY-MM-DD` date passes through unchanged (what it names depends on
+ * the view, see `weekParamFromDate`), anything missing or malformed is
+ * `undefined`, so the caller can let the browser pick today in the viewer's
+ * own zone.
  */
 export function parseWeekParam(week: string | undefined): string | undefined {
   if (week === undefined || !WEEK_PARAM_RE.test(week)) return undefined
@@ -56,8 +57,10 @@ export function resolveWeekStart(
 
 /**
  * Formats a Date as a local-wall-clock YYYY-MM-DD string, the shape of the
- * calendar's `?date=` (any view: the day shown, the first of 3 days, a day in
- * the week or month) and of the legacy `?week=`.
+ * calendar's `?date=` and of the legacy `?week=`. What `?date=` names depends
+ * on the view (`urlDate` in `@/lib/calendar-view`, #754): the day shown in
+ * Day, the middle day in 3 days, the rolling window's first day in Week, a
+ * day of the month in Month; a date with no `?view=` names the day to show.
  * Local getters per the local-wall-clock invariant — never ISO substrings.
  */
 export function weekParamFromDate(date: Date): string {
