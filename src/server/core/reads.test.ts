@@ -189,6 +189,7 @@ vi.mock('drizzle-orm', () => {
   }
 })
 
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { reportMessage } from '@/lib/report-error'
 import { wholeEventResults } from '@/lib/day-check-in'
@@ -481,6 +482,15 @@ describe('a database failure', () => {
       'A read failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret-param')
+  })
+
+  it('names the driver error inside a DrizzleQueryError, not the wrapper', async () => {
+    fake.failure.error = new DrizzleQueryError('select 1', [], new RangeError('driver failure'))
+    expect(await getHabitsFor(USER_A)).toEqual({ error: READ_FAILED })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_A, read: 'getHabitsFor', errorName: 'RangeError' },
+      'A read failed',
+    )
   })
 
   it('names a thrown value that is not an Error as unknown, and never logs it', async () => {

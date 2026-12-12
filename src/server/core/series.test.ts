@@ -111,6 +111,7 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { and, or } from 'drizzle-orm'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
@@ -1501,5 +1502,44 @@ describe('a series write never runs without its whole condition (#291)', () => {
     // The series row and its carry are one batch: neither is built, so neither is sent.
     expect(mockBatch).not.toHaveBeenCalled()
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+// #665: drizzle wraps a failed statement in DrizzleQueryError; the log names the
+// driver error under it, which is what tells a deadlock from a timeout.
+describe('series write failures log the driver error name (#665)', () => {
+  const wrapped = (): DrizzleQueryError =>
+    new DrizzleQueryError('select 1', [], new RangeError('driver failure'))
+  const loggedWith = (message: string): unknown =>
+    vi.mocked(logger.error).mock.calls.find(([, msg]) => msg === message)?.[0]
+
+  it('create', async () => {
+    mockPlanSeriesGeneration.mockRejectedValueOnce(wrapped())
+    await createSeriesFor(USER_B, WEEKLY)
+    expect(loggedWith('Series create failed')).toMatchObject({ errorName: 'RangeError' })
+  })
+
+  it('rule edit', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+    mockBatch.mockRejectedValueOnce(wrapped())
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+    expect(loggedWith('Series rule edit failed')).toMatchObject({ errorName: 'RangeError' })
+  })
+
+  it('occurrences update', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+    mockBatch.mockRejectedValueOnce(wrapped())
+    await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+    expect(loggedWith('Series occurrences update failed')).toMatchObject({
+      errorName: 'RangeError',
+    })
+  })
+
+  it('delete', async () => {
+    mockBatch.mockRejectedValueOnce(wrapped())
+    await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
+    expect(loggedWith('Series delete failed')).toMatchObject({ errorName: 'RangeError' })
   })
 })

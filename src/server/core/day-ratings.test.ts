@@ -24,6 +24,7 @@ vi.mock('@/db/schema', () => ({
   dayRatings: { userId: 'dayRatings.userId', date: 'dayRatings.date' },
 }))
 
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { dayRatings } from '@/db/schema'
 import { logger } from '@/lib/logger'
@@ -162,6 +163,19 @@ describe('setDayRatingFor', () => {
       'setDayRating failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('long walk')
+  })
+
+  it('logs the driver error name of a drizzle-wrapped failure (#665)', async () => {
+    mockOnConflict.mockRejectedValue(
+      new DrizzleQueryError('select 1', [], new RangeError('driver failure')),
+    )
+
+    await setDayRatingFor(USER_B, { date: TODAY, rating: 4 }, TODAY)
+
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'RangeError' },
+      'setDayRating failed',
+    )
   })
 
   it('logs a thrown value that is no Error as unknown', async () => {

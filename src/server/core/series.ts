@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, count, eq, exists, gt, notExists, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
+import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
@@ -241,7 +242,7 @@ async function createAndGenerate(
   } catch (err) {
     // The name only: a driver error holds the statement and its bound values.
     logger.error(
-      { userId, seriesId: planned.id, errorName: errorName(err) },
+      { userId, seriesId: planned.id, errorName: errorName(unwrapQueryError(err)) },
       'Series create failed',
     )
     return { error: CREATE_FAILED }
@@ -416,7 +417,10 @@ async function editRule(
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
     // The name only: a driver error holds the statement and its bound values.
-    logger.error({ userId, seriesId, errorName: errorName(err) }, 'Series rule edit failed')
+    logger.error(
+      { userId, seriesId, errorName: errorName(unwrapQueryError(err)) },
+      'Series rule edit failed',
+    )
     return { error: OCCURRENCES_UPDATE_ERROR }
   }
 }
@@ -456,7 +460,7 @@ async function carryToOccurrences(
   } catch (err) {
     // The name only: a driver error holds the statement and its bound values.
     logger.error(
-      { userId, seriesId, errorName: errorName(err) },
+      { userId, seriesId, errorName: errorName(unwrapQueryError(err)) },
       'Series occurrences update failed',
     )
     return { error: OCCURRENCES_UPDATE_ERROR }
@@ -752,7 +756,10 @@ export async function deleteSeriesFor(
     // it is this one, its transaction rolled back (unless the reply was lost
     // after a commit, when a retry finds nothing to delete). The name only: a
     // driver error holds the statement and its bound values.
-    logger.error({ userId, seriesId: id, errorName: errorName(err) }, 'Series delete failed')
+    logger.error(
+      { userId, seriesId: id, errorName: errorName(unwrapQueryError(err)) },
+      'Series delete failed',
+    )
     return { error: SERIES_DELETE_FAILED }
   }
 
