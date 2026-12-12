@@ -17,7 +17,10 @@ import {
   generationOptions,
   matchKey,
   needsSlot,
+  needsUidBackfill,
   planSync,
+  uidKey,
+  uidKeyOf,
   withGenerations,
   type FetchedExpansion,
   type LinkRow,
@@ -74,6 +77,7 @@ function link(googleEventId: string, fields: Partial<LinkRow> = {}): LinkRow {
     etag: '"old"',
     exdates: [],
     expandedThrough: null,
+    icalUid: null,
     ...fields,
   }
 }
@@ -2211,6 +2215,81 @@ describe('planSync: a series Google deleted takes its children with it (review 3
   })
 })
 
+describe('planSync: a series Google deleted releases its item (#377)', () => {
+  const soon = new Date(NOW.getTime() + 86_400_000)
+  const past = new Date(NOW.getTime() - 86_400_000)
+  const cancelled = (id: string): GoogleEvent => ({ id, status: 'cancelled', etag: '"x"' })
+  const seriesLink = (id: string, seriesId: string): [string, LinkRow] => [
+    id,
+    link(id, { kind: 'series', seriesId }),
+  ]
+
+  it('stamps released_at on the link it detaches when the series ends, by a cancel or a full list', () => {
+    const links = map<LinkRow>([seriesLink('gym', 's1')])
+    const series = map([['s1', seriesRow('s1')]])
+    for (const path of [{ items: [cancelled('gym')] }, { fullList: true }]) {
+      const p = planSync(state({ firstSync: false, ...path, links, series }))
+      expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW } }])
+      // Detached, so a kept past or fixed row stays; released, so it owns nothing.
+      expect(linkOf(p, 'gym')).toMatchObject({ state: 'detached', seriesId: 's1', releasedAt: NOW })
+    }
+  })
+
+  it('releases a link whose series already ended or is gone: nothing upcoming is held', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [cancelled('ended'), cancelled('gone')],
+        links: map<LinkRow>([seriesLink('ended', 's-ended'), seriesLink('gone', 's-gone')]),
+        series: map([['s-ended', seriesRow('s-ended', { until: past })]]),
+      }),
+    )
+    expect(linkOf(p, 'ended')).toMatchObject({ state: 'detached', releasedAt: NOW })
+    expect(linkOf(p, 'gone')).toMatchObject({ state: 'detached', releasedAt: NOW })
+  })
+
+  it('keeps owning a fixed series (left whole), a kept one-off, kept children and a fallback', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [cancelled('fixed'), cancelled('dentist'), cancelled('team')],
+        links: map<LinkRow>([
+          seriesLink('fixed', 's-fixed'),
+          ['dentist', link('dentist', { eventId: 'e-fixed' })],
+          ['team', link('team', { kind: 'fallback' })],
+          [
+            'fixed_ov',
+            link('fixed_ov', {
+              kind: 'override',
+              eventId: 'e-ov',
+              recurringEventId: 'fixed',
+              originalStartAt: soon,
+            }),
+          ],
+        ]),
+        events: map([
+          ['e-fixed', event('e-fixed', { startAt: soon, fixed: true })],
+          ['e-ov', event('e-ov', { seriesId: 's-fixed', startAt: soon })],
+        ]),
+        series: map([['s-fixed', seriesRow('s-fixed', { fixed: true })]]),
+      }),
+    )
+    for (const id of ['fixed', 'dentist', 'fixed_ov']) {
+      expect(linkOf(p, id)).toMatchObject({ state: 'detached' })
+      expect(linkOf(p, id)).not.toHaveProperty('releasedAt')
+    }
+    // A deleted fallback master is suppressed, which owns nothing outside the backfill.
+    expect(linkOf(p, 'team')).toMatchObject({ state: 'suppressed' })
+    expect(linkOf(p, 'team')).not.toHaveProperty('releasedAt')
+  })
+
+  it('never releases a link on any other write', () => {
+    const p = planSync(state({ items: FIRST }))
+    expect(p.links.length).toBeGreaterThan(0)
+    expect(p.links.filter((l) => 'releasedAt' in l)).toEqual([])
+  })
+})
+
 describe('planSync: a Google edit never rewrites a past or completed event (M1)', () => {
   const PAST = new Date('2027-01-01T12:00:00Z')
   const targets: [string, Partial<TargetEvent>][] = [
@@ -2295,4 +2374,322 @@ describe('planSync: a Google edit never rewrites a past or completed event (M1)'
       expect(linkOf(p, item.id!)).toMatchObject({ state: 'active', etag: item.etag })
     })
   }
+})
+
+describe('planSync: the iCalUID (#377 import once)', () => {
+  const OVERRIDE = byId(FIRST, 'gym0001_20270113T120000Z')
+  const CANCELLED = byId(FIRST, 'gym0001_20270111T120000Z')
+  const { from, through } = expansionWindow(NOW)
+  const teamInstance: GoogleEvent = {
+    id: 'teamsync0001_20270112T150000Z',
+    etag: '"i1"',
+    status: 'confirmed',
+    summary: 'Team sync',
+    recurringEventId: 'teamsync0001',
+    originalStartTime: { dateTime: '2027-01-12T10:00:00-05:00' },
+    start: { dateTime: '2027-01-12T10:00:00-05:00' },
+    end: { dateTime: '2027-01-12T10:30:00-05:00' },
+    iCalUID: 'teamsync0001@google.com',
+  }
+
+  it('writes each new link with its item’s iCalUID, and null for an item Google sent none', () => {
+    const p = planSync(
+      state({
+        items: FIRST,
+        expansions: [
+          { masterId: 'teamsync0001', from, through, full: true, instances: [teamInstance] },
+        ],
+      }),
+    )
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ icalUid: 'dentist0001@google.com' })
+    expect(linkOf(p, 'gym0001')).toMatchObject({ kind: 'series', icalUid: 'gym0001@google.com' })
+    expect(linkOf(p, OVERRIDE.id!)).toMatchObject({
+      kind: 'override',
+      icalUid: 'gym0001@google.com',
+    })
+    expect(linkOf(p, 'teamsync0001')).toMatchObject({
+      kind: 'fallback',
+      icalUid: 'teamsync0001@google.com',
+    })
+    expect(linkOf(p, teamInstance.id!)).toMatchObject({
+      kind: 'instance',
+      icalUid: 'teamsync0001@google.com',
+    })
+    // Google's cancelled stub carries no iCalUID.
+    expect(linkOf(p, CANCELLED.id!)).toMatchObject({ kind: 'cancelled', icalUid: null })
+  })
+
+  it('writes the iCalUID on a suppressed first-sync match too', () => {
+    const p = planSync(
+      state({ items: [DENTIST], matches: map([[matchKey('Dentist', DENTIST_START), 'mine']]) }),
+    )
+    expect(linkOf(p, 'dentist0001')).toMatchObject({
+      state: 'suppressed',
+      icalUid: 'dentist0001@google.com',
+    })
+  })
+
+  it('fills a rewritten link’s null iCalUID, and keeps a stored one Google did not send', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [DENTIST, { ...GYM, iCalUID: undefined }],
+        links: map<LinkRow>([
+          ['dentist0001', link('dentist0001', { eventId: 'e1' })],
+          [
+            'gym0001',
+            link('gym0001', { kind: 'series', seriesId: 's1', icalUid: 'gym0001@google.com' }),
+          ],
+        ]),
+        events: map([['e1', event('e1')]]),
+        series: map([['s1', seriesRow('s1')]]),
+      }),
+    )
+    expect(linkOf(p, 'dentist0001')).toMatchObject({
+      etag: DENTIST.etag,
+      icalUid: 'dentist0001@google.com',
+    })
+    expect(linkOf(p, 'gym0001')).toMatchObject({ icalUid: 'gym0001@google.com' })
+  })
+
+  it('fills the iCalUID of a stored link the run leaves unchanged, of any state (the backfill)', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        items: [DENTIST, GYM, CONFERENCE, OVERRIDE, CANCELLED],
+        links: map<LinkRow>([
+          // Unchanged etag: the plan writes nothing for it, so the fill carries its uid.
+          ['dentist0001', link('dentist0001', { eventId: 'e1', etag: DENTIST.etag! })],
+          [
+            'gym0001',
+            link('gym0001', { kind: 'series', state: 'detached', seriesId: 's1', etag: GYM.etag! }),
+          ],
+          // Already holds a uid: never filled again.
+          [
+            'conference0001',
+            link('conference0001', {
+              eventId: 'e2',
+              etag: CONFERENCE.etag!,
+              icalUid: 'conference0001@google.com',
+            }),
+          ],
+          [
+            OVERRIDE.id!,
+            link(OVERRIDE.id!, {
+              kind: 'override',
+              state: 'suppressed',
+              recurringEventId: 'gym0001',
+              originalStartAt: new Date('2027-01-13T12:00:00Z'),
+              etag: OVERRIDE.etag!,
+            }),
+          ],
+          // Google sent no uid for it: nothing to fill.
+          [
+            CANCELLED.id!,
+            link(CANCELLED.id!, {
+              kind: 'cancelled',
+              seriesId: 's1',
+              recurringEventId: 'gym0001',
+              originalStartAt: new Date('2027-01-11T12:00:00Z'),
+              etag: CANCELLED.etag!,
+            }),
+          ],
+        ]),
+        events: map([
+          ['e1', event('e1', { startAt: DENTIST_START })],
+          ['e2', event('e2')],
+        ]),
+        series: map([['s1', seriesRow('s1')]]),
+      }),
+    )
+    expect(p.links).toEqual([])
+    expect(p.uidFills).toEqual([
+      { googleEventId: 'dentist0001', icalUid: 'dentist0001@google.com' },
+      { googleEventId: 'gym0001', icalUid: 'gym0001@google.com' },
+      { googleEventId: OVERRIDE.id, icalUid: 'gym0001@google.com' },
+    ])
+  })
+
+  it('fills a fallback instance’s iCalUID from its expansion', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        links: map<LinkRow>([
+          ['teamsync0001', link('teamsync0001', { kind: 'fallback', expandedThrough: from })],
+          [
+            teamInstance.id!,
+            link(teamInstance.id!, {
+              kind: 'instance',
+              eventId: 'e1',
+              recurringEventId: 'teamsync0001',
+              originalStartAt: new Date('2027-01-12T15:00:00Z'),
+              etag: teamInstance.etag!,
+            }),
+          ],
+        ]),
+        events: map([['e1', event('e1')]]),
+        expansions: [
+          { masterId: 'teamsync0001', from, through, full: false, instances: [teamInstance] },
+        ],
+      }),
+    )
+    expect(p.uidFills).toEqual([
+      { googleEventId: teamInstance.id, icalUid: 'teamsync0001@google.com' },
+    ])
+  })
+})
+
+describe('uidKey (#377 import once)', () => {
+  const OVERRIDE = byId(FIRST, 'gym0001_20270113T120000Z')
+
+  it('keys a one-off or a master by its iCalUID alone', () => {
+    expect(uidKey(DENTIST, TZ)).toBe(uidKey({ id: 'other', iCalUID: DENTIST.iCalUID }, TZ))
+    expect(uidKey(GYM, TZ)).not.toBe(uidKey(OVERRIDE, TZ))
+  })
+
+  it('keys an instance by its iCalUID and original start, so two instances never share a key', () => {
+    const later = {
+      ...OVERRIDE,
+      id: 'gym0001_20270115T120000Z',
+      originalStartTime: { dateTime: '2027-01-15T07:00:00-05:00' },
+    }
+    expect(uidKey(OVERRIDE, TZ)).not.toBe(uidKey(later, TZ))
+    expect(uidKey(OVERRIDE, TZ)).toBe(
+      uidKey(
+        { ...OVERRIDE, id: 'elsewhere', originalStartTime: { dateTime: '2027-01-13T12:00:00Z' } },
+        TZ,
+      ),
+    )
+    expect(uidKey(OVERRIDE, TZ)).toBe(
+      uidKeyOf({
+        icalUid: 'gym0001@google.com',
+        recurringEventId: 'gym0001',
+        originalStartAt: new Date('2027-01-13T12:00:00Z'),
+      }),
+    )
+    expect(uidKey(GYM, TZ)).toBe(
+      uidKeyOf({ icalUid: 'gym0001@google.com', recurringEventId: null, originalStartAt: null }),
+    )
+  })
+
+  it('has no key without an iCalUID, or for an instance with no readable original start', () => {
+    expect(uidKey({ ...DENTIST, iCalUID: undefined }, TZ)).toBeNull()
+    expect(uidKey({ ...DENTIST, iCalUID: '' }, TZ)).toBeNull()
+    expect(uidKey({ ...OVERRIDE, originalStartTime: undefined }, TZ)).toBeNull()
+    // A stored child with no original start never stands for its master.
+    expect(
+      uidKeyOf({
+        icalUid: 'gym0001@google.com',
+        recurringEventId: 'gym0001',
+        originalStartAt: null,
+      }),
+    ).toBeNull()
+    expect(uidKeyOf({ icalUid: null, recurringEventId: null, originalStartAt: null })).toBeNull()
+  })
+})
+
+describe('needsUidBackfill (#377): a full list fills or retires every link it asks for', () => {
+  const { from } = expansionWindow(NOW)
+  const inWindow = new Date(from.getTime() + 1)
+  const beforeWindow = new Date(from.getTime() - 1)
+  const stored = (links: [string, LinkRow][], fields: Partial<SyncState> = {}) => ({
+    links: map(links),
+    events: map([
+      ['e1', event('e1', { startAt: inWindow })],
+      ['old', event('old', { startAt: beforeWindow })],
+    ]),
+    series: map([
+      ['open', seriesRow('open')],
+      ['ended', seriesRow('ended', { until: beforeWindow })],
+      ['ending', seriesRow('ending', { until: inWindow })],
+    ]),
+    ...fields,
+  })
+
+  it.each<[string, LinkRow]>([
+    ['a one-off in the listed window', link('a', { eventId: 'e1' })],
+    ['an open-ended series', link('a', { kind: 'series', seriesId: 'open' })],
+    ['a series ending in the window', link('a', { kind: 'series', seriesId: 'ending' })],
+  ])('asks for one for %s with no iCalUID', (_, row) => {
+    expect(needsUidBackfill(stored([['a', row]]), NOW)).toBe(true)
+  })
+
+  it('asks for one for a fallback master with a live instance in the window', () => {
+    const instance = link('i', {
+      kind: 'instance',
+      eventId: 'e1',
+      recurringEventId: 'a',
+      originalStartAt: inWindow,
+      icalUid: 'a@google.com',
+    })
+    expect(
+      needsUidBackfill(
+        stored([
+          ['a', link('a', { kind: 'fallback' })],
+          ['i', instance],
+        ]),
+        NOW,
+      ),
+    ).toBe(true)
+    expect(
+      needsUidBackfill(
+        stored([
+          ['a', link('a', { kind: 'fallback' })],
+          ['i', { ...instance, originalStartAt: beforeWindow }],
+        ]),
+        NOW,
+      ),
+    ).toBe(false)
+  })
+
+  it.each<[string, LinkRow]>([
+    ['a link that has its iCalUID', link('a', { eventId: 'e1', icalUid: 'a@google.com' })],
+    ['a one-off before the listed window', link('a', { eventId: 'old' })],
+    ['a series that ended before the window', link('a', { kind: 'series', seriesId: 'ended' })],
+    ['a detached link', link('a', { eventId: 'e1', state: 'detached' })],
+    ['a suppressed link', link('a', { state: 'suppressed' })],
+    ['a link whose row the person deleted', link('a', { eventId: null })],
+    [
+      'an override (it retires with its master, never by itself)',
+      link('a', {
+        kind: 'override',
+        eventId: 'e1',
+        recurringEventId: 'm',
+        originalStartAt: inWindow,
+      }),
+    ],
+    [
+      'a cancelled slot',
+      link('a', {
+        kind: 'cancelled',
+        seriesId: 'open',
+        recurringEventId: 'm',
+        originalStartAt: inWindow,
+      }),
+    ],
+    ['a link of a kind this code does not know', link('a', { kind: 'mystery', eventId: 'e1' })],
+  ])('never asks for one for %s', (_, row) => {
+    expect(needsUidBackfill(stored([['a', row]]), NOW)).toBe(false)
+  })
+
+  it('is bounded: the full list it asks for fills a listed link and retires an unlisted one', () => {
+    const state0 = stored([
+      ['dentist0001', link('dentist0001', { eventId: 'e1', etag: DENTIST.etag! })],
+      ['gone', link('gone', { eventId: 'e2' })],
+    ])
+    const events = map([
+      ['e1', event('e1', { startAt: DENTIST_START })],
+      ['e2', event('e2')],
+    ])
+    expect(needsUidBackfill({ ...state0, events }, NOW)).toBe(true)
+    const p = planSync(
+      state({ ...state0, events, firstSync: false, fullList: true, items: [DENTIST] }),
+    )
+    expect(p.uidFills).toEqual([
+      { googleEventId: 'dentist0001', icalUid: 'dentist0001@google.com' },
+    ])
+    // Missing from the full list: Google deleted it, so it is no longer live.
+    expect(linkOf(p, 'gone')).toMatchObject({ state: 'suppressed' })
+  })
 })

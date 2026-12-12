@@ -833,7 +833,8 @@ export const googleEventLinks = pgTable(
     expandedThrough: timestamp('expanded_through', { withTimezone: true, mode: 'date' }),
     // Google's iCalUID: one meeting across calendars. Null until a sync reads it (#377).
     icalUid: text('ical_uid'),
-    // Set when the owning calendar is deselected, so another calendar may adopt the link.
+    // A released link owns nothing, so another calendar may import (or later adopt) its item.
+    // Set today only on a series link Google's delete ended (#377); a deselect will set it too.
     releasedAt: timestamp('released_at', { withTimezone: true, mode: 'date' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),

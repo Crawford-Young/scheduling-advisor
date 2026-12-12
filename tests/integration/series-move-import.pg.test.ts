@@ -208,6 +208,7 @@ async function seedImported(title: string, master: string): Promise<Seeded> {
       ...link,
       googleEventId: master,
       kind: 'series',
+      icalUid: `${master}@example.test`,
       seriesId: id,
       exdates: [inside.startAt.toISOString(), slot(EXDATE_DAYS).toISOString()],
     },
@@ -305,6 +306,7 @@ function googleMaster(seeded: Seeded, title: string, master: string): GoogleEven
       timeZone: 'UTC',
     },
     recurrence: [`EXDATE:${icalUtc(seeded.inside)},${icalUtc(seeded.exdate)}`, 'RRULE:FREQ=DAILY'],
+    iCalUID: `${master}@example.test`,
   }
 }
 
@@ -460,6 +462,7 @@ describe('a sweep after an "All in series" move keeps what Google holds (#474)',
       etag: '"e1"',
       googleEventId: `${MASTER}dst`,
       kind: 'series',
+      icalUid: `${MASTER}dst@example.test`,
       seriesId: id,
       exdates: [DST_EXDATE.toISOString()],
     })
@@ -510,6 +513,7 @@ describe('a Google change to one instance after an "All in series" move (#496)',
       etag: '"e1"',
       googleEventId: master,
       kind: 'series',
+      icalUid: `${master}@example.test`,
       seriesId: id,
     })
     await db
@@ -652,6 +656,7 @@ describe('an "All in series" move into a DST change keeps what Google holds (#49
         etag: '"e1"',
         googleEventId: `${MASTER}spring${startMinutes}${ms}`,
         kind: 'series',
+        icalUid: `${MASTER}spring${startMinutes}${ms}@example.test`,
         seriesId: id,
         exdates: [SPRING_EXDATE.toISOString()],
       })
@@ -682,6 +687,7 @@ describe('an "All in series" move into a DST change keeps what Google holds (#49
       etag: '"e1"',
       googleEventId: `${MASTER}fallx`,
       kind: 'series',
+      icalUid: `${MASTER}fallx@example.test`,
       seriesId: id,
       exdates: [FALL_SLOT.toISOString()],
     })
@@ -710,6 +716,7 @@ describe('an "All in series" move into a DST change keeps what Google holds (#49
       etag: '"e1"',
       googleEventId: master,
       kind: 'series',
+      icalUid: `${master}@example.test`,
       seriesId: id,
     })
     await db
@@ -761,6 +768,7 @@ describe('an "All in series" move into a DST change keeps what Google holds (#49
       etag: '"e1"',
       googleEventId: master,
       kind: 'series',
+      icalUid: `${master}@example.test`,
       seriesId: id,
     })
     await db
