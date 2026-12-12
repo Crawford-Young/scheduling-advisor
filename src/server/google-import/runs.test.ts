@@ -19,7 +19,7 @@ const proxy = vi.hoisted(() => ({
   queue: [] as unknown[][][],
   fail: null as Error | null,
 }))
-const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
+const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn(), calendarListOnce: vi.fn() }))
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
 
 vi.mock('@/lib/logger', () => ({ logger }))
@@ -81,6 +81,7 @@ function clockOf(...instants: Date[]): () => Date {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  engine.calendarListOnce.mockImplementation(() => vi.fn())
   proxy.calls.length = 0
   proxy.rows = []
   proxy.queue = []
@@ -111,10 +112,22 @@ describe('syncUserCalendars', () => {
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
     const tally = await syncUserCalendars(USER, clockOf(T1, T2))
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, T1],
-      [USER, WORK, T2],
+      [USER, CAL, T1, expect.any(Function)],
+      [USER, WORK, T2, expect.any(Function)],
     ])
     expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0 })
+  })
+
+  it("shares one calendarList reader across the round's calendars (#681 m2)", async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    await syncUserCalendars(USER, clockOf(T1, T2))
+    expect(engine.calendarListOnce.mock.calls).toEqual([[USER]])
+    const [reader] = engine.calendarListOnce.mock.results.map((result) => result.value)
+    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[3])).toEqual([reader, reader])
   })
 
   it('tallies every outcome, each calendar at its own now', async () => {
@@ -133,10 +146,10 @@ describe('syncUserCalendars', () => {
       .mockResolvedValueOnce({ kind: 'lost-lease' })
     const tally = await syncUserCalendars(USER, clockOf(T1, T2, T3, T4))
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, T1],
-      [USER, WORK, T2],
-      [USER, DEN, T3],
-      [USER, GYM, T4],
+      [USER, CAL, T1, expect.any(Function)],
+      [USER, WORK, T2, expect.any(Function)],
+      [USER, DEN, T3, expect.any(Function)],
+      [USER, GYM, T4, expect.any(Function)],
     ])
     expect(tally).toEqual({ synced: 1, failed: 1, skipped: 1, lostLease: 1 })
   })
@@ -290,14 +303,29 @@ describe('syncIfStale', () => {
     })
     expect(proxy.calls[1]!.params).toEqual([USER, true, MAX_SYNC_NOW_CALENDARS])
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, at(1)],
-      [USER, WORK, at(2)],
+      [USER, CAL, at(1), expect.any(Function)],
+      [USER, WORK, at(2), expect.any(Function)],
     ])
     expect(logger.info).toHaveBeenCalledWith(
       { userId: USER, tally: outcome.kind === 'ran' ? outcome.tally : null, deferred: 0 },
       'Synced stale Google calendars',
     )
     expect(JSON.stringify(logger.info.mock.calls)).not.toContain(CAL)
+  })
+
+  it("shares one calendarList reader across the stale round's calendars (#681 m2)", async () => {
+    proxy.queue = [
+      state(2, null),
+      [
+        [USER, CAL],
+        [USER, WORK],
+      ],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    await syncIfStale(USER, clockOf(T1, at(1), at(2)))
+    expect(engine.calendarListOnce.mock.calls).toEqual([[USER]])
+    const [reader] = engine.calendarListOnce.mock.results.map((result) => result.value)
+    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[3])).toEqual([reader, reader])
   })
 
   it('runs when no selected calendar has ever synced', async () => {
@@ -327,7 +355,7 @@ describe('syncIfStale', () => {
       deferred: 2,
     })
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, at(SYNC_ON_READ_BUDGET_MS - 1)],
+      [USER, CAL, at(SYNC_ON_READ_BUDGET_MS - 1), expect.any(Function)],
     ])
   })
 

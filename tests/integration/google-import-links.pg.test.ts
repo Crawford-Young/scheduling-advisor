@@ -6,13 +6,15 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // which events count, so the rows are planted here and the sets read back:
 // the owner's rows only, through active links only, pending upcoming events
 // only, and never an override or an instance the sync has stopped writing.
+// `importedColors` (#674, #681) is read the same way: the owner's own
+// calendar's colour, on the owner's own rows, through any link with a target.
 
 vi.mock('server-only', () => ({}))
 
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { importedTargets } from '@/server/google-import/links'
+import { importedColors, importedTargets } from '@/server/google-import/links'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '8b000000-0000-4000-8000-00000000008b'
@@ -308,5 +310,116 @@ describe('importedTargets: an override or an instance the sync no longer writes 
     const targets = await importedTargets(OWNER, NOW)
     expect(targets.eventIds).toEqual(new Set([live]))
     expect(targets.keptEventIds).toEqual(new Set([retired]))
+  })
+})
+
+describe('importedColors (#674, #681 m4)', () => {
+  const OWNER_COLOR = '#0b8043'
+  const STRANGER_COLOR = '#d50000'
+
+  async function colour(userId: string, calendarId: string, color: string | null): Promise<void> {
+    await db
+      .update(googleImportCalendars)
+      .set({ backgroundColor: color })
+      .where(
+        and(
+          eq(googleImportCalendars.userId, userId),
+          eq(googleImportCalendars.calendarId, calendarId),
+        ),
+      )
+  }
+
+  beforeEach(async () => {
+    // The same calendar id in two colours, one per person; the owner's Work has none.
+    await colour(OWNER, CAL, OWNER_COLOR)
+    await colour(STRANGER, CAL, STRANGER_COLOR)
+  })
+
+  it("colours only the person's own rows, in their own calendar's colour", async () => {
+    const mine = await newEvent()
+    const mySeries = await newSeries()
+    const theirs = await newEvent({}, STRANGER)
+    const theirSeries = await newSeries(false, STRANGER)
+    await link({ googleEventId: 'one-off', kind: 'event', eventId: mine })
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: mySeries })
+    await link({ googleEventId: 'one-off', kind: 'event', eventId: theirs }, STRANGER)
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: theirSeries }, STRANGER)
+
+    expect(await importedColors(OWNER)).toEqual({
+      events: new Map([[mine, OWNER_COLOR]]),
+      series: new Map([[mySeries, OWNER_COLOR]]),
+    })
+    expect(await importedColors(STRANGER)).toEqual({
+      events: new Map([[theirs, STRANGER_COLOR]]),
+      series: new Map([[theirSeries, STRANGER_COLOR]]),
+    })
+  })
+
+  it("never colours another person's row through the owner's own link", async () => {
+    const theirs = await newEvent({}, STRANGER)
+    const theirSeries = await newSeries(false, STRANGER)
+    await link({ googleEventId: 'crossed', kind: 'event', eventId: theirs })
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: theirSeries })
+
+    expect(await importedColors(OWNER)).toEqual({ events: new Map(), series: new Map() })
+  })
+
+  it("never takes another person's colour for the owner's calendar of the same id", async () => {
+    await colour(OWNER, CAL, null)
+    const mine = await newEvent()
+    await link({ googleEventId: 'one-off', kind: 'event', eventId: mine })
+
+    expect(await importedColors(OWNER)).toEqual({ events: new Map(), series: new Map() })
+  })
+
+  it('keeps colouring a kept row: a detached link, past or completed, still has its target', async () => {
+    const kept = await newEvent({ startAt: PAST })
+    const done = await newEvent({ status: 'completed' })
+    const keptSeries = await newSeries(true)
+    await link({ googleEventId: 'kept', kind: 'event', state: 'detached', eventId: kept })
+    await link({ googleEventId: 'done', kind: 'event', eventId: done })
+    await link({ googleEventId: MASTER, kind: 'series', state: 'detached', seriesId: keptSeries })
+
+    expect(await importedColors(OWNER)).toEqual({
+      events: new Map([
+        [kept, OWNER_COLOR],
+        [done, OWNER_COLOR],
+      ]),
+      series: new Map([[keptSeries, OWNER_COLOR]]),
+    })
+  })
+
+  it('colours nothing through a suppressed link: the person kept their own event', async () => {
+    await newEvent({ title: 'Dentist' })
+    await link({ googleEventId: 'matched', kind: 'event', state: 'suppressed' })
+
+    expect(await importedColors(OWNER)).toEqual({ events: new Map(), series: new Map() })
+  })
+
+  it('colours a series through its master link only, never a cancelled slot', async () => {
+    const series = await newSeries()
+    const override = await newEvent({ seriesId: series })
+    const cancelledOnly = await newSeries()
+    await link({ googleEventId: MASTER, kind: 'series', seriesId: series })
+    await link(child('override', `${MASTER}_1`, override, MASTER))
+    await link({
+      googleEventId: 'gone_1',
+      kind: 'cancelled',
+      seriesId: cancelledOnly,
+      recurringEventId: 'gone',
+      originalStartAt: SOON,
+    })
+
+    expect(await importedColors(OWNER)).toEqual({
+      events: new Map([[override, OWNER_COLOR]]),
+      series: new Map([[series, OWNER_COLOR]]),
+    })
+  })
+
+  it('colours nothing from a calendar with no colour', async () => {
+    const work = await newEvent()
+    await link({ googleEventId: 'work', kind: 'event', eventId: work }, OWNER, WORK)
+
+    expect(await importedColors(OWNER)).toEqual({ events: new Map(), series: new Map() })
   })
 })

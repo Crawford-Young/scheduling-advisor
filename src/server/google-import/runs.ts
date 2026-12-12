@@ -10,7 +10,11 @@ import { googleErrorFields } from '@/lib/google-error'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { syncGoogleCalendar } from '@/server/google-import/sync'
+import {
+  calendarListOnce,
+  syncGoogleCalendar,
+  type CalendarListReader,
+} from '@/server/google-import/sync'
 
 /** The most of one person's selected calendars a "Sync now" syncs. */
 export const MAX_SYNC_NOW_CALENDARS = 20
@@ -48,10 +52,12 @@ interface Round {
  * starts none at or after `deadlineMs`. A thrown run (its claim or release
  * failed) counts as failed and the round goes on. Logs carry the internal user
  * id, the error's class name and a Google refusal's status and reason, never
- * the calendar id (the primary calendar's is the person's address).
+ * the calendar id (the primary calendar's is the person's address). The
+ * targets are one person's, and share that person's one calendarList reader.
  */
 async function syncEach(
   targets: readonly Target[],
+  readCalendarList: CalendarListReader,
   clock: Clock,
   deadlineMs = Number.POSITIVE_INFINITY,
 ): Promise<Round> {
@@ -65,7 +71,7 @@ async function syncEach(
       return { tally: { synced, failed, skipped, lostLease }, deferred: targets.length - index }
     }
     try {
-      const outcome = await syncGoogleCalendar(userId, calendarId, now)
+      const outcome = await syncGoogleCalendar(userId, calendarId, now, readCalendarList)
       if (outcome.kind === 'synced') synced += 1
       else if (outcome.kind === 'failed') failed += 1
       else if (outcome.kind === 'lost-lease') lostLease += 1
@@ -96,7 +102,8 @@ export async function syncUserCalendars(
   userId: string,
   clock: Clock = wallClock,
 ): Promise<GoogleSyncTally> {
-  return (await syncEach(await ownSelectedCalendars(userId), clock)).tally
+  const targets = await ownSelectedCalendars(userId)
+  return (await syncEach(targets, calendarListOnce(userId), clock)).tally
 }
 
 /** What `syncIfStale` did. It never throws: a failure is `error`. */
@@ -142,6 +149,7 @@ export async function syncIfStale(
     }
     const { tally, deferred } = await syncEach(
       await ownSelectedCalendars(userId),
+      calendarListOnce(userId),
       clock,
       started + SYNC_ON_READ_BUDGET_MS,
     )
