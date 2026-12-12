@@ -1,9 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mockOrderBy = vi.hoisted(() => vi.fn())
-const mockWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockOrderBy }))
-const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhere }))
-const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
+// Two reads, told apart by their table: db.select(fields).from(table).where(p).orderBy(...order)
+const reads = vi.hoisted(() => ({
+  rows: new Map<unknown, readonly unknown[]>(),
+  calls: [] as {
+    fields: unknown
+    table: unknown
+    where: unknown
+    order: readonly unknown[]
+  }[],
+}))
+const mockSelect = vi.hoisted(() =>
+  vi.fn((fields: unknown) => ({
+    from: (table: unknown) => ({
+      where: (where: unknown) => ({
+        orderBy: (...order: unknown[]) => {
+          reads.calls.push({ fields, table, where, order })
+          return Promise.resolve(reads.rows.get(table) ?? [])
+        },
+      }),
+    }),
+  })),
+)
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/db', () => ({ db: { select: mockSelect } }))
@@ -14,28 +32,65 @@ vi.mock('@/db/schema', () => ({
     name: 'userGear.name',
     nameKey: 'userGear.nameKey',
     activityGroup: 'userGear.activityGroup',
+    seriesId: 'userGear.seriesId',
     createdAt: 'userGear.createdAt',
+  },
+  eventSeries: {
+    id: 'eventSeries.id',
+    userId: 'eventSeries.userId',
+    title: 'eventSeries.title',
+    usesGear: 'eventSeries.usesGear',
   },
 }))
 vi.mock('drizzle-orm', () => ({
+  and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 
 import { auth } from '@/auth'
-import { userGear } from '@/db/schema'
+import { eventSeries, userGear } from '@/db/schema'
+import { GEAR_SUGGESTIONS } from '@/lib/gear'
 import { getMyGear } from './gear'
 
 const USER_ID = 'user-1'
-const ROWS = [
-  { id: 'gear-1', name: 'Pull-Up Bar', group: 'workout' },
-  { id: 'gear-2', name: 'Yoga mat', group: 'stretch' },
+const LIFT = 'series-lift'
+const WORKOUT = 'series-workout'
+const UNMARKED = 'series-unmarked'
+
+/** The caller's marked series, as the read orders them (by title, case-insensitively). */
+const SERIES = [
+  { id: LIFT, title: 'Morning lift' },
+  { id: WORKOUT, title: ' workout ' },
 ]
+const GEAR = [
+  { id: 'gear-1', name: 'Pull-Up Bar', seriesId: WORKOUT },
+  { id: 'gear-2', name: 'Water bottle', seriesId: null },
+  { id: 'gear-3', name: 'Belt', seriesId: LIFT },
+  // Filed under a series that is unmarked now, or deleted, or not the caller's: Other.
+  { id: 'gear-4', name: 'Kindle', seriesId: UNMARKED },
+  { id: 'gear-5', name: 'Kettlebell', seriesId: WORKOUT },
+]
+
+function read(table: unknown): (typeof reads.calls)[number] {
+  const call = reads.calls.find((made) => made.table === table)
+  expect(call).toBeDefined()
+  return call!
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
+  reads.calls.length = 0
+  reads.rows = new Map<unknown, readonly unknown[]>([
+    [eventSeries, SERIES],
+    [userGear, GEAR],
+  ])
   vi.mocked(auth).mockResolvedValue({ user: { id: USER_ID } } as never)
-  mockOrderBy.mockResolvedValue(ROWS)
 })
 
 describe('getMyGear', () => {
@@ -45,26 +100,85 @@ describe('getMyGear', () => {
 
   it('returns nothing, and reads nothing, when signed out', async () => {
     vi.mocked(auth).mockResolvedValueOnce(null as never)
-    expect(await getMyGear()).toEqual([])
+    expect(await getMyGear()).toEqual({ sections: [], other: [] })
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it('selects id, name and group by name, never whole rows', async () => {
-    expect(await getMyGear()).toEqual(ROWS)
-    expect(mockSelect).toHaveBeenCalledWith({
+  it("reads the session user's items by name, never whole rows, oldest first, ties by id", async () => {
+    await getMyGear()
+    const gear = read(userGear)
+    expect(gear.fields).toEqual({
       id: userGear.id,
       name: userGear.name,
-      group: userGear.activityGroup,
+      seriesId: userGear.seriesId,
     })
-    expect(mockFrom).toHaveBeenCalledWith(userGear)
-  })
-
-  it('binds the session user in SQL and orders oldest first, ties by id', async () => {
-    await getMyGear()
-    expect(mockWhere).toHaveBeenCalledWith({ op: 'eq', col: userGear.userId, val: USER_ID })
-    expect(mockOrderBy).toHaveBeenCalledWith(
+    expect(gear.where).toEqual({ op: 'eq', col: userGear.userId, val: USER_ID })
+    expect(gear.order).toEqual([
       { op: 'asc', col: userGear.createdAt },
       { op: 'asc', col: userGear.id },
-    )
+    ])
+  })
+
+  it("reads only the session user's series marked as using gear, by title case-insensitively", async () => {
+    await getMyGear()
+    const series = read(eventSeries)
+    expect(series.fields).toEqual({ id: eventSeries.id, title: eventSeries.title })
+    expect(series.where).toEqual({
+      op: 'and',
+      args: [
+        { op: 'eq', col: eventSeries.userId, val: USER_ID },
+        { op: 'eq', col: eventSeries.usesGear, val: true },
+      ],
+    })
+    expect(series.order).toEqual([
+      { op: 'sql', text: 'lower(?)', values: [eventSeries.title] },
+      { op: 'asc', col: eventSeries.id },
+    ])
+  })
+
+  it('shows one section per marked series in the order read, each with its own items', async () => {
+    const gear = await getMyGear()
+    expect(gear.sections).toEqual([
+      {
+        seriesId: LIFT,
+        title: 'Morning lift',
+        items: [{ id: 'gear-3', name: 'Belt' }],
+        suggestions: [],
+      },
+      {
+        seriesId: WORKOUT,
+        title: ' workout ',
+        items: [
+          { id: 'gear-1', name: 'Pull-Up Bar' },
+          { id: 'gear-5', name: 'Kettlebell' },
+        ],
+        // The title names an old group, so its whole set is offered, owned ones included.
+        suggestions: GEAR_SUGGESTIONS.workout,
+      },
+    ])
+  })
+
+  it('puts items under no series, or one not among the marked series, under Other', async () => {
+    expect((await getMyGear()).other).toEqual([
+      { id: 'gear-2', name: 'Water bottle' },
+      { id: 'gear-4', name: 'Kindle' },
+    ])
+  })
+
+  it('keeps a marked series with nothing in it, and Other empty when every item is filed', async () => {
+    reads.rows.set(userGear, [{ id: 'gear-3', name: 'Belt', seriesId: LIFT }])
+    const gear = await getMyGear()
+    expect(gear.sections.map((section) => [section.seriesId, section.items.length])).toEqual([
+      [LIFT, 1],
+      [WORKOUT, 0],
+    ])
+    expect(gear.other).toEqual([])
+  })
+
+  it('with no marked series, every item is under Other', async () => {
+    reads.rows.set(eventSeries, [])
+    const gear = await getMyGear()
+    expect(gear.sections).toEqual([])
+    expect(gear.other.map((item) => item.id)).toEqual(GEAR.map((item) => item.id))
   })
 })

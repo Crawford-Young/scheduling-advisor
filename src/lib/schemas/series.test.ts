@@ -543,6 +543,28 @@ describe('updateSeriesSchema', () => {
     const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), visibility: 'secret' })
     expect(r.success).toBe(false)
   })
+
+  // #758: the "Uses gear" switch is an edit of an existing series only.
+  it.each([true, false])('keeps a usesGear %s update', (usesGear) => {
+    const r = updateSeriesSchema.parse({ id: crypto.randomUUID(), usesGear })
+    expect(r.usesGear).toBe(usesGear)
+  })
+
+  it('leaves usesGear out when it is not sent', () => {
+    const r = updateSeriesSchema.parse({ id: crypto.randomUUID(), title: 'Run' })
+    expect(r).not.toHaveProperty('usesGear')
+  })
+
+  it.each(['yes', 1, null])('rejects a usesGear of %j', (usesGear) => {
+    const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), usesGear })
+    expect(r.success).toBe(false)
+  })
+
+  it('is the only series schema that takes usesGear: a new series never sends it', () => {
+    expect(createSeriesSchema.parse({ ...base, freq: 'daily', usesGear: true })).not.toHaveProperty(
+      'usesGear',
+    )
+  })
 })
 
 describe('deleteSeriesSchema', () => {

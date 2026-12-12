@@ -385,6 +385,8 @@ export interface SeriesActionsRow {
   readonly remindMinutesBefore: RemindMinutesBefore | null
   /** An imported series (#444): a Google change rewrites it while it is not fixed. */
   readonly imported: boolean
+  /** "Uses gear" (#758): the series gets its own section in My gear on /me. */
+  readonly usesGear: boolean
 }
 
 export interface UseSeriesActionsArgs {
@@ -495,7 +497,7 @@ function buildSeriesRecurrence(series: SeriesActionsRow): EventFormRecurrence {
     weekdays: series.freq === 'weekly' ? (series.weekdays ?? undefined) : undefined,
     dayOfMonth:
       series.freq === 'yearly' || isMonthlyDayMode ? (series.dayOfMonth ?? undefined) : undefined,
-    nthOrdinal: isMonthlyNthMode ? (series.nthOrdinal ?? undefined) : undefined,
+    nthOrdinal: isMonthlyNthMode ? series.nthOrdinal : undefined,
     nthWeekday: isMonthlyNthMode ? (series.nthWeekday ?? undefined) : undefined,
     month: series.freq === 'yearly' ? (series.month ?? undefined) : undefined,
     until: series.until ? toLocalDateString(new Date(series.until)) : null,
@@ -657,6 +659,8 @@ export function useSeriesActions({
         ...trackingFields(values),
         ...fixedField(values),
         ...reminderField(values),
+        // Present only when the switch changed: a switch-only save touches no occurrence.
+        ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
       })
       if ('error' in result) {
         toast.error('Could not save series')
@@ -692,6 +696,7 @@ export function useSeriesActions({
           isPending={isPending}
           use24h={use24h}
           showTracking
+          showUsesGear
           shareDetailsByDefault={shareDetailsByDefault}
           keptFixedCount={keptFixedCount}
           imported={series.imported}
@@ -711,6 +716,7 @@ export function useSeriesActions({
             recurrence: buildSeriesRecurrence(series),
             details: series.details,
             remindMinutesBefore: series.remindMinutesBefore,
+            usesGear: series.usesGear,
           }}
         />
       )}

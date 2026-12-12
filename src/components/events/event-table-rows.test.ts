@@ -47,6 +47,14 @@ describe('toSeriesActionsRow', () => {
     expect(row).not.toHaveProperty('userId')
   })
 
+  // #758: the edit dialog seeds its "Uses gear" switch from the owner's own series row.
+  it('carries the series Uses gear mark', () => {
+    expect(toSeriesActionsRow(seriesRowDb({ usesGear: true }), NO_IMPORT.seriesIds).usesGear).toBe(
+      true,
+    )
+    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT.seriesIds).usesGear).toBe(false)
+  })
+
   it('keeps a series with no end date open-ended', () => {
     expect(toSeriesActionsRow(seriesRowDb({ until: null }), NO_IMPORT.seriesIds).until).toBeNull()
   })

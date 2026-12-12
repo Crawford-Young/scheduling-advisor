@@ -141,6 +141,13 @@ export interface EventFormValues {
    * occurrence's "This event" is refused by the calendar instead (#616).
    */
   readonly wallClockSlot?: WallClockSlot
+  /**
+   * "Uses gear" (#758): the series is an activity My gear files items under.
+   * Emitted only where the switch is shown (`showUsesGear`, a repeating
+   * series) and only when it differs from `initialValues.usesGear`, so an
+   * untouched save never writes it.
+   */
+  readonly usesGear?: boolean
 }
 
 export interface EventFormDialogProps {
@@ -183,6 +190,12 @@ export interface EventFormDialogProps {
    * payload omits `tracked` and `weeklyTarget` entirely.
    */
   readonly showTracking?: boolean
+  /**
+   * Shows the "Uses gear" switch (#758) while the event repeats. Only the
+   * series edit site opts in: a one-off event gets no gear section, and a new
+   * series starts unmarked (`createSeries` does not take the flag).
+   */
+  readonly showUsesGear?: boolean
   /**
    * Offers "Repeat on…" (cybond-specs#19) in create mode while Repeat is
    * "Does not repeat": extra weekdays of the event's week, each saved as its own
@@ -656,6 +669,7 @@ export function EventFormDialog({
   mode,
   showRecurrence = true,
   showTracking = mode === 'create',
+  showUsesGear = false,
   showRepeatOn = false,
   defaultVisibility,
   shareDetailsByDefault = false,
@@ -716,6 +730,12 @@ export function EventFormDialog({
   // event repeats, so a one-off is never submitted tracked — even if seeded so.
   const trackable = showTracking && freq !== 'none'
   const isTracked = trackable && tracked
+
+  // ── Uses gear (#758) ────────────────────────────────────────────────────
+  const seededUsesGear = initialValues?.usesGear ?? false
+  const [usesGear, setUsesGear] = React.useState(seededUsesGear)
+  // Like tracking, offered only while the event repeats: a one-off gets no gear section.
+  const usesGearShown = showUsesGear && freq !== 'none'
 
   // ── Details ─────────────────────────────────────────────────────────────
   const [details, setDetails] = React.useState<readonly DetailBlock[]>(
@@ -779,6 +799,7 @@ export function EventFormDialog({
   const monthlyModeId = React.useId()
   const untilId = React.useId()
   const trackedId = React.useId()
+  const usesGearId = React.useId()
   const fixedId = React.useId()
   const fixedHintId = React.useId()
   const seriesFixedHintId = React.useId()
@@ -986,6 +1007,7 @@ export function EventFormDialog({
       ...(recurrence !== undefined ? { recurrence } : {}),
       ...(repeatOnShown && repeatOn.length > 0 ? { repeatOn } : {}),
       ...tracking,
+      ...(usesGearShown && usesGear !== seededUsesGear ? { usesGear } : {}),
       ...(showReminder ? { remindMinutesBefore } : {}),
       ...(isEdit && sameDetails(savedDetails, initialValues?.details ?? [])
         ? {}
@@ -1373,6 +1395,27 @@ export function EventFormDialog({
                 />
               </div>
             )}
+          </div>
+        )}
+
+        {/* Uses gear (#758) — a repeating series only; gives it a section in My gear. */}
+        {usesGearShown && (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-2">
+              <Switch
+                id={usesGearId}
+                checked={usesGear}
+                onCheckedChange={setUsesGear}
+                aria-labelledby={`${usesGearId}-label`}
+                aria-describedby={`${usesGearId}-hint`}
+              />
+              <Label id={`${usesGearId}-label`} htmlFor={usesGearId}>
+                Uses gear
+              </Label>
+            </div>
+            <p id={`${usesGearId}-hint`} className="text-muted-foreground text-xs">
+              Gives it its own section in My gear, on Me.
+            </p>
           </div>
         )}
 
