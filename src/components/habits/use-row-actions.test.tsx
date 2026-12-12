@@ -71,6 +71,7 @@ interface MockEventValues {
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
   readonly remindMinutesBefore?: number | null
+  readonly usesGear?: boolean
   readonly wallClockSlot?: { readonly startMinutes: number; readonly durationMin: number }
 }
 
@@ -286,6 +287,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     mode,
     showRecurrence,
     showTracking,
+    showUsesGear,
     shareDetailsByDefault,
   }: {
     open: boolean
@@ -296,6 +298,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     mode?: 'create' | 'edit'
     showRecurrence?: boolean
     showTracking?: boolean
+    showUsesGear?: boolean
     shareDetailsByDefault?: boolean
   }) => {
     React.useEffect(() => {
@@ -337,6 +340,8 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-fixed">{String(initialValues?.fixed ?? '')}</span>
         <span data-testid="evt-details">{JSON.stringify(initialValues?.details ?? null)}</span>
         <span data-testid="evt-remind">{String(initialValues?.remindMinutesBefore ?? '')}</span>
+        <span data-testid="evt-show-uses-gear">{String(showUsesGear ?? 'default')}</span>
+        <span data-testid="evt-uses-gear">{String(initialValues?.usesGear ?? '')}</span>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT)}>
           event-save
         </button>
@@ -360,6 +365,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_WEEKLY)}>
           series-save-weekly
+        </button>
+        <button type="button" onClick={() => onSubmit({ ...SERIES_SUBMIT_WEEKLY, usesGear: true })}>
+          series-save-uses-gear
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_DAILY_NO_UNTIL)}>
           series-save-daily
@@ -481,6 +489,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     details: SERIES_DETAILS,
     remindMinutesBefore: 60,
     imported: false,
+    usesGear: false,
     ...over,
   }
 }
@@ -501,6 +510,24 @@ describe('useEventActions (one-off events)', () => {
     await user.click(screen.getByRole('button', { name: 'edit-event' }))
     expect(screen.getByTestId('evt-show-tracking')).toHaveTextContent('default')
     expect(screen.getByTestId('evt-tracked')).toHaveTextContent('')
+  })
+
+  // Gear is filed under a series (#758): a one-off's edit dialog has no "Uses gear" switch.
+  it('opens the event dialog without the Uses gear switch', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-show-uses-gear')).toHaveTextContent('default')
+    expect(screen.getByTestId('evt-uses-gear')).toHaveTextContent('')
+  })
+
+  it('never sends usesGear to updateEvent', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-uses-gear' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalled())
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('usesGear')
   })
 
   it('opens the event dialog seeded from the current event row in edit mode', async () => {
@@ -1026,6 +1053,76 @@ describe('useSeriesActions', () => {
 
     expect(refreshMock).toHaveBeenCalled()
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+  })
+
+  // A row missing a rule field its freq reads (a bad write, or a script) still opens the
+  // dialog: the anchor falls back to the 1st, January, and the field is left unseeded.
+  it.each([
+    ['a yearly row with no month or day', { freq: 'yearly', weekdays: null } as const, 0, 1],
+    ['a monthly day-mode row with no day', { freq: 'monthly', weekdays: null } as const, 0, 1],
+  ])('seeds %s on 1 January', async (_name, over, monthIndex, day) => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries(over)} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    const start = new Date(screen.getByTestId('evt-start').textContent!)
+    expect(start.getMonth()).toBe(monthIndex)
+    expect(start.getDate()).toBe(day)
+    expect(screen.getByTestId('evt-recur-day-of-month')).toHaveTextContent('')
+    expect(screen.getByTestId('evt-recur-month')).toHaveTextContent('')
+  })
+
+  it('leaves weekdays unseeded for a weekly row with none', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ weekdays: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-recur-freq')).toHaveTextContent('weekly')
+    expect(screen.getByTestId('evt-recur-weekdays')).toHaveTextContent('')
+  })
+
+  it('leaves the weekday unseeded for a monthly nth row with none', async () => {
+    const user = userEvent.setup()
+    render(
+      <SeriesHarness
+        series={makeSeries({ freq: 'monthly', weekdays: null, nthOrdinal: 2, nthWeekday: null })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-recur-nth-ordinal')).toHaveTextContent('2')
+    expect(screen.getByTestId('evt-recur-nth-weekday')).toHaveTextContent('')
+  })
+
+  // #758: the series edit dialog shows the "Uses gear" switch, seeded from the row.
+  it('shows the Uses gear switch seeded from the series', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ usesGear: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-show-uses-gear')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-uses-gear')).toHaveTextContent('true')
+  })
+
+  it('seeds an unmarked series with the Uses gear switch off', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-uses-gear')).toHaveTextContent('false')
+  })
+
+  it('sends usesGear to updateSeries when the dialog reports it changed', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-uses-gear' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ id: 'series-1', usesGear: true })
+  })
+
+  it('leaves usesGear out of updateSeries when the dialog does not report it', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ usesGear: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
+    expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('usesGear')
   })
 
   it('saves a daily edit with no until as until: null', async () => {

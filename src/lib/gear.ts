@@ -72,11 +72,6 @@ export interface MyGearView {
   readonly other: readonly GearItem[]
 }
 
-/** An item still shown in the old fixed groups (the `/me` section until it reads `MyGearView`). */
-export interface GroupedGearItem extends GearItem {
-  readonly group: GearGroup
-}
-
 export interface NormalisedGearName {
   /** The display form: as typed, cleaned. */
   readonly name: string
@@ -182,14 +177,6 @@ export const GEAR_SUGGESTIONS: Readonly<Record<GearGroup, readonly string[]>> = 
   other: [],
 }
 
-/** A group's suggestions the person does not own yet, in any group. */
-export function suggestionsFor(
-  group: GearGroup,
-  ownedKeys: ReadonlySet<string>,
-): readonly string[] {
-  return GEAR_SUGGESTIONS[group].filter((name) => !ownedKeys.has(gearKey(name)))
-}
-
 /**
  * The suggestion set of the old group an activity is titled as (case and outer
  * whitespace ignored), else none. Owned items are not removed here: the view
@@ -199,22 +186,4 @@ export function gearSuggestionsForTitle(title: string): readonly string[] {
   const key = title.trim().toLowerCase()
   const group = GEAR_GROUPS.find((known) => GEAR_GROUP_LABELS[known].toLowerCase() === key)
   return group === undefined ? [] : GEAR_SUGGESTIONS[group]
-}
-
-export interface GearGroupView {
-  readonly group: GearGroup
-  readonly label: string
-  readonly items: readonly GroupedGearItem[]
-  readonly suggestions: readonly string[]
-}
-
-/** Every group in display order with its owned items (in the order given) and open suggestions. */
-export function groupGear(items: readonly GroupedGearItem[]): readonly GearGroupView[] {
-  const ownedKeys = new Set(items.map((item) => gearKey(item.name)))
-  return GEAR_GROUPS.map((group) => ({
-    group,
-    label: GEAR_GROUP_LABELS[group],
-    items: items.filter((item) => item.group === group),
-    suggestions: suggestionsFor(group, ownedKeys),
-  }))
 }

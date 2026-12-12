@@ -26,7 +26,7 @@ describe('MeLoading', () => {
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-exit', 'reveal-exit')
   })
 
-  it('matches the page: a form-width column with the avatar, two sharing rows, the gear groups and six rows', () => {
+  it('matches the page: a form-width column with the avatar, two sharing rows, the gear sections and six rows', () => {
     const { container } = render(<MeLoading />)
     const busy = container.querySelector('[aria-busy="true"]')
     expect(busy).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
@@ -42,10 +42,17 @@ describe('MeLoading', () => {
     const { container } = render(<MeLoading />)
     const gear = container.querySelector('[data-skeleton="gear"]')
     expect(gear).not.toBeNull()
-    // Five groups, each a label over a row of 44px pill chips; then the add form's 44px bar.
-    expect(gear?.querySelectorAll('.h-5')).toHaveLength(5)
-    expect(gear?.querySelectorAll('.h-11.rounded-full')).toHaveLength(10)
-    expect(gear?.querySelectorAll('.h-11.rounded-md')).toHaveLength(1)
+    // Two sections (an activity and Other; the real count is not known while loading), each
+    // a heading over a row of 44px pill chips and its own "Add to" form: a 44px field and button.
+    const sections = gear?.querySelectorAll('[data-skeleton="gear-section"]')
+    expect(sections).toHaveLength(2)
+    for (const section of sections ?? []) {
+      expect(section.querySelectorAll('.h-5')).toHaveLength(1)
+      expect(section.querySelectorAll('.h-11.rounded-full')).toHaveLength(2)
+      expect(section.querySelectorAll('.h-11.rounded-md')).toHaveLength(2)
+    }
+    // No form outside the sections: the old single add bar is gone.
+    expect(gear?.querySelectorAll('.h-11.rounded-md')).toHaveLength(4)
     const sharing = container.querySelector('.h-15')
     const account = container.querySelector('.h-12')
     expect(sharing?.compareDocumentPosition(gear as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)

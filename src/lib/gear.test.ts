@@ -14,11 +14,8 @@ import {
   duplicateGearError,
   gearKey,
   gearSuggestionsForTitle,
-  groupGear,
   normaliseGearName,
   removeGearSchema,
-  suggestionsFor,
-  type GroupedGearItem,
 } from './gear'
 
 const ID = '5b0c1f0e-7a55-4b57-9d63-0d3c2a6f1e11'
@@ -233,12 +230,6 @@ describe('suggestions', () => {
     expect(new Set(all.map(gearKey)).size).toBe(all.length)
   })
 
-  it('drops a suggestion the person owns, in whichever group they put it', () => {
-    expect(suggestionsFor('stretch', new Set())).toEqual(['Yoga mat', 'Foam roller'])
-    expect(suggestionsFor('stretch', new Set(['yoga mat']))).toEqual(['Foam roller'])
-    expect(suggestionsFor('other', new Set())).toEqual([])
-  })
-
   it("offers a group's set to an activity titled as that group, ignoring case and outer spaces", () => {
     expect(gearSuggestionsForTitle('Workout')).toEqual(GEAR_SUGGESTIONS.workout)
     expect(gearSuggestionsForTitle('  stretch ')).toEqual(GEAR_SUGGESTIONS.stretch)
@@ -251,42 +242,5 @@ describe('suggestions', () => {
     expect(gearSuggestionsForTitle('Workout plan')).toEqual([])
     expect(gearSuggestionsForTitle('Work out')).toEqual([])
     expect(gearSuggestionsForTitle('')).toEqual([])
-  })
-})
-
-describe('groupGear', () => {
-  const items: readonly GroupedGearItem[] = [
-    { id: 'a', name: 'BENCH', group: 'other' },
-    { id: 'b', name: 'Rope', group: 'workout' },
-    { id: 'c', name: 'Kindle', group: 'read' },
-    { id: 'd', name: 'Bands', group: 'workout' },
-  ]
-
-  it('returns every group in order with its label, owned items and open suggestions', () => {
-    const groups = groupGear(items)
-    expect(groups.map((group) => [group.group, group.label])).toEqual([
-      ['workout', 'Workout'],
-      ['stretch', 'Stretch'],
-      ['read', 'Read'],
-      ['code', 'Code'],
-      ['other', 'Other'],
-    ])
-    expect(groups[0]?.items.map((item) => item.name)).toEqual(['Rope', 'Bands'])
-    expect(groups[2]?.items.map((item) => item.name)).toEqual(['Kindle'])
-    expect(groups[4]?.items.map((item) => item.name)).toEqual(['BENCH'])
-  })
-
-  it('an item owned under another group leaves the offer of the group that suggests it', () => {
-    const workout = groupGear(items)[0]
-    expect(workout?.suggestions).not.toContain('Bench')
-    expect(workout?.suggestions).toContain('Dumbbells')
-  })
-
-  it('with nothing owned, every group is empty and every suggestion is offered', () => {
-    const groups = groupGear([])
-    expect(groups.every((group) => group.items.length === 0)).toBe(true)
-    expect(groups.map((group) => group.suggestions)).toEqual(
-      GEAR_GROUPS.map((group) => GEAR_SUGGESTIONS[group]),
-    )
   })
 })

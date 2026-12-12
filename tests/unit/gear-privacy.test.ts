@@ -42,8 +42,6 @@ interface GearReach {
 }
 
 const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
-  // The skeleton reads GEAR_GROUPS only.
-  'src/app/(app)/me/loading.tsx': { imports: ['src/lib/gear.ts'], namesTable: false },
   'src/app/(app)/me/page.tsx': {
     imports: ['src/components/me/my-gear.tsx', 'src/server/queries/gear.ts'],
     namesTable: false,
@@ -292,6 +290,8 @@ describe('gear privacy: an importer that is not listed is refused', () => {
     ['the table through the schema', CHAT_FIXTURE, 'const table = schema.userGear'],
     ['the table in raw SQL', MCP_FIXTURE, 'const q = sql`select name from user_gear`'],
     ['a test of an unlisted file', 'src/lib/chat/tools.test.ts', "import '@/server/queries/gear'"],
+    // The /me skeleton draws My gear without reading it (#758): it is not listed.
+    ['the /me skeleton', 'src/app/(app)/me/loading.tsx', "import '@/lib/gear'"],
   ])('%s', (_name, file, source) => {
     expect(gearViolations(file, source)).not.toEqual([])
   })
@@ -301,7 +301,7 @@ describe('gear privacy: an importer that is not listed is refused', () => {
     ['a listed file naming the table', "import { userGear } from '@/db/schema'"],
     ['a listed file re-exporting what it may import', "export { GEAR_GROUPS } from '@/lib/gear'"],
   ])('%s', (_name, source) => {
-    expect(gearViolations('src/app/(app)/me/loading.tsx', source)).not.toEqual([])
+    expect(gearViolations('src/components/me/my-gear.tsx', source)).not.toEqual([])
   })
 
   it('names the importer and the module it reached', () => {
@@ -323,10 +323,10 @@ describe('gear privacy: an importer that is not listed is refused', () => {
       CHAT_FIXTURE,
       "import { z } from 'zod'\nconst m = await import('@/lib/logger')",
     ],
-    ['what a listed file is listed for', 'src/app/(app)/me/loading.tsx', "import '@/lib/gear'"],
+    ['what a listed file is listed for', 'src/components/me/my-gear.tsx', "import '@/lib/gear'"],
     [
       'a test of a listed file',
-      'src/app/(app)/me/loading.test.tsx',
+      'src/components/me/my-gear.test.tsx',
       "import { getMyGear } from '@/server/queries/gear'\nconst table = userGear",
     ],
   ])('allows %s', (_name, file, source) => {
