@@ -270,12 +270,38 @@ async function serverHeaderSkeleton(page: Page, url: string): Promise<Box> {
   const serverOnly = await page.context().newPage()
   await serverOnly.route('**/_next/static/**/*.js', (route) => route.abort())
   await serverOnly.goto(url)
-  const visibleSkeleton = serverOnly
-    .getByTestId('calendar-header-skeleton')
-    .filter({ visible: true })
-  await expect(visibleSkeleton).toHaveCount(1)
-  const skeleton = await visibleSkeleton.boundingBox()
-  await serverOnly.close()
+  // Count and measure in ONE page evaluation, retried until it finds the
+  // skeleton: a separate visible-count check and boundingBox() let the
+  // streaming swap hide it in between (#724).
+  let skeleton: Box | null = null
+  try {
+    await expect
+      .poll(
+        async () => {
+          const seen = await serverOnly.evaluate(() => {
+            const visible = [
+              ...document.querySelectorAll('[data-testid="calendar-header-skeleton"]'),
+            ].filter((el) => {
+              const rect = el.getBoundingClientRect()
+              return (
+                rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden'
+              )
+            })
+            const [only] = visible
+            if (visible.length !== 1 || only === undefined)
+              return { count: visible.length, box: null }
+            const { x, y, width, height } = only.getBoundingClientRect()
+            return { count: 1, box: { x, y, width, height } }
+          })
+          skeleton = seen.box
+          return seen.count
+        },
+        { message: 'exactly one header skeleton is visible (received: the visible count)' },
+      )
+      .toBe(1)
+  } finally {
+    await serverOnly.close()
+  }
   if (skeleton === null) throw new Error('the header skeleton has no box')
   return skeleton
 }

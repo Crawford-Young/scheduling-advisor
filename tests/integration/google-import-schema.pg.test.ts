@@ -95,8 +95,13 @@ async function linkOf(googleEventId: string): Promise<typeof googleEventLinks.$i
   return row!
 }
 
-/** The sync's upsert on the link key, as a full resync after a 410 runs it. */
-async function resyncUpsert(fields: NewLink): Promise<void> {
+/**
+ * A bare upsert on the link key that rewrites only `etag`. Not the sync's own:
+ * that one rewrites every column and only on an `active` link
+ * (`google-import-sync.pg.test.ts`, "a link suppressed mid-run keeps every stored column: the upsert updates
+ * active links only").
+ */
+async function upsertOnLinkKey(fields: NewLink): Promise<void> {
   await db
     .insert(googleEventLinks)
     .values(fields)
@@ -337,7 +342,7 @@ describe('google_event_links', () => {
     expect(await linkCount()).toBe(4)
   })
 
-  it('needs a calendar state row, and removing it keeps the Cybond rows', async () => {
+  it('needs a calendar state row; removing it cascades to its links and keeps the Cybond rows', async () => {
     const eventId = await newEvent()
     const orphan = db
       .insert(googleEventLinks)
@@ -455,7 +460,7 @@ describe('google_event_links', () => {
     expect(await linkOf('a')).toMatchObject({ state: 'detached', eventId: null })
   })
 
-  it('restoring a calendar clears its suppressed and target-less links, and only its own', async () => {
+  it('restoring a calendar clears its suppressed and target-less non-fallback links, and only its own', async () => {
     await db.insert(googleImportCalendars).values({
       userId: OWNER,
       calendarId: 'work@example.test',
@@ -481,7 +486,7 @@ describe('google_event_links', () => {
     expect(await linkOf(MASTER)).toMatchObject({ kind: 'fallback', expandedThrough: null })
   })
 
-  it('an upsert on the link key, as a 410 resync runs it, updates a suppressed or detached link in place', async () => {
+  it('the link key keeps one row per Google id: an upsert rewrites a suppressed or detached link in place', async () => {
     const eventId = await newEvent()
     await db
       .insert(googleEventLinks)
@@ -489,8 +494,8 @@ describe('google_event_links', () => {
         link({ googleEventId: 'skip', kind: 'event', state: 'suppressed' }),
         link({ googleEventId: 'kept', kind: 'event', state: 'detached', eventId }),
       ])
-    await resyncUpsert(link({ googleEventId: 'skip', kind: 'event', etag: '"2"' }))
-    await resyncUpsert(link({ googleEventId: 'kept', kind: 'event', etag: '"2"' }))
+    await upsertOnLinkKey(link({ googleEventId: 'skip', kind: 'event', etag: '"2"' }))
+    await upsertOnLinkKey(link({ googleEventId: 'kept', kind: 'event', etag: '"2"' }))
     expect(await linkCount()).toBe(2)
     expect(await linkOf('skip')).toMatchObject({ state: 'suppressed', eventId: null, etag: '"2"' })
     expect(await linkOf('kept')).toMatchObject({ state: 'detached', eventId, etag: '"2"' })
