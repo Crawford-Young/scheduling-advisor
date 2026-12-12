@@ -60,6 +60,9 @@ const WEEKS = {
   axe: 10,
   shiftChipDrag: 11,
   shiftChipClick: 12,
+  longPressRelease: 14,
+  longPressTap: 15,
+  monthLongPress: 16,
 } as const
 
 /** The Sunday (00:00 UTC) of the test's own week. */
@@ -274,6 +277,11 @@ async function moveSelectionTo(page: Page, day: number): Promise<void> {
     date.toLocaleDateString('en-US', { ...options, timeZone: 'UTC' })
   const label = `${part({ weekday: 'long' })}, ${part({ month: 'long' })} ${ordinal(date.getUTCDate())}, ${date.getUTCFullYear()}`
   await page.getByRole('dialog').getByRole('button', { name: label, exact: true }).click()
+}
+
+/** A chip's popover: a Radix dialog with its Edit action (it carries no accessible name). */
+function popover(page: Page): Locator {
+  return page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Edit' }) })
 }
 
 function fixedQuestion(page: Page): Locator {
@@ -660,7 +668,74 @@ test.describe('at 375px with touch', () => {
     await expect(toolbar(page)).toContainText('1 selected')
     await expect(chip(region, first)).toHaveAccessibleName(/, selected$/)
     // The press selected; it did not also open the event's popover.
-    await expect(page.getByRole('dialog', { name: first })).toHaveCount(0)
+    await expect(popover(page)).toHaveCount(0)
+  })
+
+  test('a long-press released over another chip opens no popover', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('release over')
+    const sunday = await sundayOf(WEEKS.longPressRelease)
+    const [first, second] = await seedPair(prefix, sunday)
+    const region = await openCalendar(page, 'week', sunday)
+    const press = { pointerType: 'touch', pointerId: 7, isPrimary: true, button: 0 }
+
+    // Emulated touch never clicks after a drag, and Chromium captures the pointer to the pressed
+    // chip, so the click a browser without capture sends to the chip under the finger is
+    // dispatched by hand: down on one chip, up and click on the other.
+    await chip(region, first).dispatchEvent('pointerdown', press)
+    await page.waitForTimeout(LONG_PRESS_MS)
+    await expect(toolbar(page)).toContainText('1 selected')
+    await chip(region, second).dispatchEvent('pointerup', press)
+    await chip(region, second).dispatchEvent('click')
+
+    await expect(popover(page)).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(toolbar(page)).toContainText('1 selected')
+  })
+
+  test('a tap right after a long-press still opens its popover', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('tap after')
+    const sunday = await sundayOf(WEEKS.longPressTap)
+    const [first, second] = await seedPair(prefix, sunday)
+    const region = await openCalendar(page, 'week', sunday)
+    const from = await gripOf(chip(region, first), first)
+
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] })
+    await page.waitForTimeout(LONG_PRESS_MS)
+    await expect(toolbar(page)).toContainText('1 selected')
+    // The toolbar pushed the grid down, so the second chip is measured only now.
+    const other = await gripOf(chip(region, second), second)
+    // The browser takes the touch over (a scroll, say): pointercancel and no click, so the armed
+    // guard has nothing to swallow and only its 500 ms expiry or the next pointerdown ends it.
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [other] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+
+    await expect(popover(page)).toBeVisible()
+  })
+
+  test('Month: a long-press on a pill selects nothing and opens nothing', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('pill press')
+    const sunday = await sundayOf(WEEKS.monthLongPress)
+    const [first] = await seedPair(prefix, sunday)
+    const region = await openCalendar(page, 'month', sunday)
+    const pill = region.getByRole('button', { name: new RegExp(escapeRegExp(first)) })
+    const point = await centreOf(pill, first)
+
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await page.waitForTimeout(LONG_PRESS_MS)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+
+    // A click on a pill opens its day; the press, swallowed, must not.
+    await expect(page).toHaveURL(/[?&]view=month(&|$)/)
+    await expect(region).toBeVisible()
+    await expect(toolbar(page)).toHaveCount(0)
+    await expect(pill).not.toHaveAccessibleName(/, selected$/)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
   })
 })
 
