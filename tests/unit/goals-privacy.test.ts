@@ -91,6 +91,8 @@ interface GuardAllowance {
   readonly guard: string
   /** The top-level function the guard may be called from, with that function's own first parameter. */
   readonly caller: string
+  /** The top-level functions `caller` may be called from, each with its own first parameter first. */
+  readonly entries: readonly string[]
 }
 
 /**
@@ -99,7 +101,8 @@ interface GuardAllowance {
  * `notGoalDoneEvent` of `src/server/core/events.ts`, a `NOT EXISTS (... goals.user_id = userId)`
  * guard that blocks deleting a goal's done event. It reads one bit per event (whether a goal of
  * `userId` names it as its done event) for whatever `userId` it is handed, so it is called only
- * from `deletableEvent` with that function's own user id parameter. The function must be one
+ * from `deletableEvent` with that function's own user id parameter, which is called only from
+ * `deleteEventFor` with that function's own user id parameter first. The guard must be one
  * `return sql`...`` naming the table only as a template value or a column of it. The walk still
  * enters the file; any other goal import there is caught.
  */
@@ -107,7 +110,12 @@ const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, GuardAl
   [
     [
       'src/server/core/events.ts',
-      new Map([['goals', { guard: 'notGoalDoneEvent', caller: 'deletableEvent' }]]),
+      new Map([
+        [
+          'goals',
+          { guard: 'notGoalDoneEvent', caller: 'deletableEvent', entries: ['deleteEventFor'] },
+        ],
+      ]),
     ],
   ],
 )
@@ -933,67 +941,102 @@ function isCallArgument(node: ts.Identifier): boolean {
 }
 
 /**
- * The 1-based line of the first reference to the guard `functionName` that is not a direct call
- * inside the top-level function `callerName` with one argument: the caller's own first parameter
- * (plain: no default, no rest), which the caller's body and its other parameters (their defaults
- * included) name only as a direct call argument, so nothing there can write, shadow or redeclare
- * it. The guard reads a done bit for whatever user id it is handed; pinned so, it runs only on the
- * id the caller was handed. The caller is held to the guard's escape rule (`functionEscapeLine`),
- * but which id its own callers in the file hand it is not checked.
+ * Whether an identifier is a direct call argument, or a shorthand key (no default) of an object
+ * literal that is itself a direct call argument (`logger.info({ userId })`): either way the call
+ * only reads it, and nothing there can write it.
  */
-function guardCallLine(
-  source: string,
-  file: string,
-  functionName: string,
-  callerName: string,
-): number | undefined {
+function isCallOrShorthandArgument(node: ts.Identifier): boolean {
+  const shorthand = node.parent
+  return (
+    isCallArgument(node) ||
+    (ts.isShorthandPropertyAssignment(shorthand) &&
+      shorthand.objectAssignmentInitializer === undefined &&
+      ts.isCallExpression(shorthand.parent.parent) &&
+      shorthand.parent.parent.arguments.some((argument) => argument === shorthand.parent))
+  )
+}
+
+/** A call pinned to its callers' own first parameter (`pinnedCallLine`). */
+interface CallPin {
+  /** The top-level function whose every call is pinned. */
+  readonly callee: string
+  /** The top-level functions it may be called from. */
+  readonly callers: readonly string[]
+  /** The exact argument count, when one is pinned. */
+  readonly arity?: number
+  /** How a caller's body and its later parameters may name its first parameter. */
+  readonly reads: (node: ts.Identifier) => boolean
+}
+
+/** `notGoalDoneEvent` reads a done bit for whatever id it is handed, so only `deletableEvent`'s own. */
+function guardPin({ guard, caller }: GuardAllowance): CallPin {
+  return { callee: guard, callers: [caller], arity: 1, reads: isCallArgument }
+}
+
+/** `deletableEvent` hands its id on to the guard, so it is called only with its callers' own. */
+function entryPin({ caller, entries }: GuardAllowance): CallPin {
+  return { callee: caller, callers: entries, reads: isCallOrShorthandArgument }
+}
+
+/**
+ * The 1-based line of the first reference to `pin.callee` that is not a direct call inside one of
+ * `pin.callers` (with `pin.arity` arguments, when pinned) whose first argument is that caller's
+ * own first parameter (plain: no default, no rest), which the caller's body and its other
+ * parameters (their defaults included) name only as `pin.reads` allows, so nothing there can
+ * write, shadow or redeclare it. Pinned so, the callee runs only on the id the caller was handed.
+ */
+function pinnedCallLine(source: string, file: string, pin: CallPin): number | undefined {
   const tree = parsed(source, file)
-  const guard = topLevelFunction(tree, functionName)
-  const caller = topLevelFunction(tree, callerName)
-  const body = caller?.body
-  const [owner] = caller?.parameters ?? []
-  const ownerName =
-    owner !== undefined &&
-    ts.isIdentifier(owner.name) &&
-    owner.initializer === undefined &&
-    owner.dotDotDotToken === undefined
-      ? owner.name.text
-      : undefined
-  let ownerOnlyRead = body !== undefined
-  const readsOwner = (node: ts.Node): void => {
+  const callee = topLevelFunction(tree, pin.callee)
+  const owners = pin.callers.flatMap((name) => {
+    const caller = topLevelFunction(tree, name)
+    if (caller?.body === undefined) return []
+    const { body, parameters } = caller
+    const [owner, ...others] = parameters
     if (
-      ts.isIdentifier(node) &&
-      node.text === ownerName &&
-      !isNamePosition(node) &&
-      !isCallArgument(node)
+      owner === undefined ||
+      !ts.isIdentifier(owner.name) ||
+      owner.initializer !== undefined ||
+      owner.dotDotDotToken !== undefined
     )
-      ownerOnlyRead = false
-    ts.forEachChild(node, readsOwner)
-  }
-  if (body !== undefined) readsOwner(body)
-  for (const parameter of caller?.parameters.slice(1) ?? []) readsOwner(parameter)
+      return []
+    const ownerName = owner.name.text
+    let ownerOnlyRead = true
+    const readsOwner = (node: ts.Node): void => {
+      if (
+        ts.isIdentifier(node) &&
+        node.text === ownerName &&
+        !isNamePosition(node) &&
+        !pin.reads(node)
+      )
+        ownerOnlyRead = false
+      ts.forEachChild(node, readsOwner)
+    }
+    readsOwner(body)
+    for (const parameter of others) readsOwner(parameter)
+    return ownerOnlyRead ? [{ body, ownerName }] : []
+  })
   let line: number | undefined
   const visit = (node: ts.Node): void => {
     if (
       line === undefined &&
       ts.isIdentifier(node) &&
-      node.text === functionName &&
-      node !== guard?.name &&
+      node.text === pin.callee &&
+      node !== callee?.name &&
       !isNamePosition(node)
     ) {
       const call = node.parent
       const [argument] = ts.isCallExpression(call) ? call.arguments : []
       const pinned =
-        ownerOnlyRead &&
-        body !== undefined &&
-        node.pos >= body.pos &&
-        node.end <= body.end &&
         ts.isCallExpression(call) &&
         call.expression === node &&
-        call.arguments.length === 1 &&
+        (pin.arity === undefined || call.arguments.length === pin.arity) &&
         argument !== undefined &&
         ts.isIdentifier(argument) &&
-        argument.text === ownerName
+        owners.some(
+          ({ body, ownerName }) =>
+            node.pos >= body.pos && node.end <= body.end && argument.text === ownerName,
+        )
       if (!pinned) line = lineOf(tree, node)
     }
     ts.forEachChild(node, visit)
@@ -1240,11 +1283,24 @@ const QUERY_MEMBERS: ReadonlySet<string> = new Set(['query', '_query'])
 const DRIZZLE_INTERNALS: ReadonlySet<string> = new Set(['_', 'fullSchema'])
 /** drizzle's internals on a tracked db: its `session` keeps the schema (`db.session.schema`). */
 const DB_INTERNALS: ReadonlySet<string> = new Set(['session'])
+/**
+ * Names that reach a value's class or prototype, on any receiver (a member, a literal element
+ * access or a destructured key): with a schema table's class, a module could build a goal table
+ * under a local name (`new (events.constructor as …)('goals', undefined, 'goals')`). Walked files
+ * name `constructor` only as class constructors, which are declarations, not reads.
+ */
+const PROTOTYPE_REACHES: ReadonlySet<string> = new Set([
+  'constructor',
+  '__proto__',
+  'getPrototypeOf',
+  '__lookupGetter__',
+])
 /** Keys a reflective read (`Reflect.get(db, 'query')`, `Reflect.get(tx.query, 'goals')`) may not name. */
 const REFLECTIVE_KEYS: ReadonlySet<string> = new Set([
   ...QUERY_MEMBERS,
   ...DRIZZLE_INTERNALS,
   ...GOAL_TABLES,
+  ...PROTOTYPE_REACHES,
 ])
 /** The kinds of drizzle()'s result in the db module. */
 const DB_KINDS: ReadonlySet<RelationalKind> = new Set(['db'])
@@ -1481,6 +1537,8 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
           (DRIZZLE_INTERNALS.has(key) && !ts.isBindingElement(at)) ||
           (kinds.has('db') && DB_INTERNALS.has(key))
         if (internal) findings.push({ at, reason: `cannot follow drizzle's internal ${key}` })
+        if (PROTOTYPE_REACHES.has(key) && !ts.isBindingElement(at))
+          findings.push({ at, reason: `cannot follow a class or prototype reach through ${key}` })
       }
       // An untracked key is still followed into a nested destructure, where `query` is caught by name.
       const child = key === undefined ? NO_KINDS : memberKinds(kinds, key)
@@ -1603,9 +1661,13 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
     ) {
       const key = bindingKey(node)
       if (key !== undefined && DRIZZLE_INTERNALS.has(key)) fail(node, `drizzle's internal ${key}`)
+      if (key !== undefined && PROTOTYPE_REACHES.has(key))
+        fail(node, `a class or prototype reach through ${key}`)
     } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const { key, name } = memberName(node)
       if (name !== undefined && DRIZZLE_INTERNALS.has(name)) fail(key, `drizzle's internal ${name}`)
+      if (name !== undefined && PROTOTYPE_REACHES.has(name))
+        fail(key, `a class or prototype reach through ${name}`)
     } else if (ts.isCallExpression(node)) {
       const [argument, keyArgument] = node.arguments
       if (isLoadCall(node) && argument !== undefined && fromDb(unwrapExpression(argument)))
@@ -1697,19 +1759,23 @@ function transitiveGoalReach(
       file === SCHEMA_NAMESPACE_FILE ? schemaNamespaceEscapes(source, file) : []
     if (namespaceLine !== undefined)
       return `${chain.join(' -> ')} (the schema namespace is referenced outside drizzle() at line ${namespaceLine})`
-    for (const [table, { guard, caller }] of allowedTables.get(file) ?? []) {
+    for (const [table, allowance] of allowedTables.get(file) ?? []) {
+      const { guard, caller, entries } = allowance
       const [line] = escapingReferences(source, file, table, guard)
       if (line !== undefined)
         return `${chain.join(' -> ')} (${table} is referenced outside ${guard} at line ${line})`
       const shapeLine = guardShapeLine(source, file, table, guard)
       if (shapeLine !== undefined)
         return `${chain.join(' -> ')} (${guard} must only return a drizzle sql template naming ${table} or its columns, at line ${shapeLine})`
-      const callLine = guardCallLine(source, file, guard, caller)
+      const callLine = pinnedCallLine(source, file, guardPin(allowance))
       if (callLine !== undefined)
         return `${chain.join(' -> ')} (${guard} may be called only in ${caller}, with that function's own user id parameter, at line ${callLine})`
       const callerLine = functionEscapeLine(source, file, caller)
       if (callerLine !== undefined)
         return `${chain.join(' -> ')} (${caller} may not be exported, and may be named only as the callee of a direct call, at line ${callerLine})`
+      const entryLine = pinnedCallLine(source, file, entryPin(allowance))
+      if (entryLine !== undefined)
+        return `${chain.join(' -> ')} (${caller} may be called only in ${entries.join(' or ')}, with that function's own user id parameter first, at line ${entryLine})`
     }
     for (const specifier of specifiers) {
       if (!isRepoSpecifier(specifier)) continue
@@ -2121,6 +2187,72 @@ const RELATIONAL_UNFOLLOWABLE: ReadonlyArray<readonly [string, string, string, n
     2,
   ],
   ['a destructured session of db', 'const { session } = db', "drizzle's internal session", 2],
+  [
+    "a table's class through a cast (a clone under another name)",
+    "export const clone = new (events.constructor as new (...a: unknown[]) => unknown)('goals', undefined, 'goals')",
+    'a class or prototype reach through constructor',
+    2,
+  ],
+  [
+    'a literal element access of constructor',
+    "export const C = events['constructor']",
+    'a class or prototype reach through constructor',
+    2,
+  ],
+  [
+    'a destructured constructor',
+    'const { constructor: C } = events',
+    'a class or prototype reach through constructor',
+    2,
+  ],
+  [
+    'a nested destructured constructor',
+    'const { t: { constructor: C } } = { t: events }',
+    'a class or prototype reach through constructor',
+    2,
+  ],
+  [
+    'a constructor in a destructuring assignment',
+    'let C: unknown\n;({ constructor: C } = events)',
+    'a class or prototype reach through constructor',
+    3,
+  ],
+  [
+    'Object.getPrototypeOf on a table',
+    'export const P = Object.getPrototypeOf(events)',
+    'a class or prototype reach through getPrototypeOf',
+    2,
+  ],
+  [
+    'Reflect.getPrototypeOf on a table',
+    'export const P = Reflect.getPrototypeOf(events)',
+    'a class or prototype reach through getPrototypeOf',
+    2,
+  ],
+  [
+    'a held getPrototypeOf',
+    'const { getPrototypeOf } = Object\nexport const P = getPrototypeOf(events)',
+    'a class or prototype reach through getPrototypeOf',
+    2,
+  ],
+  [
+    '__proto__ on a table',
+    'export const P = events.__proto__',
+    'a class or prototype reach through __proto__',
+    2,
+  ],
+  [
+    'the __proto__ getter',
+    "export const P = events.__lookupGetter__('__proto__').call(events)",
+    'a class or prototype reach through __lookupGetter__',
+    2,
+  ],
+  [
+    'a reflective read of constructor',
+    "export const C = Reflect.get(events, 'constructor')",
+    'a reflective read of constructor',
+    2,
+  ],
 ]
 /** Sources that touch db.query or `.query` without reading a goal table. */
 const RELATIONAL_CLEAN: readonly string[] = [
@@ -2139,6 +2271,9 @@ const RELATIONAL_CLEAN: readonly string[] = [
   'let query: Q\n;({ query } = db)\nexport const r = () => query.users.findMany()',
   'let u: unknown\n;({ query: { users: u } } = db)',
   'export const r = (req: { session: string }) => req.session',
+  'export class Store {\n  constructor(readonly name: string) {}\n}',
+  'export class Sub extends Base {\n  constructor() {\n    super()\n  }\n}',
+  'export const o = { __proto__: null, constructor: 1 }',
 ]
 
 describe('goals privacy', () => {
@@ -2867,7 +3002,7 @@ describe('goals privacy', () => {
         expect(
           run(
             withImport(
-              `${guardFn}\n${callerFn}\nexport const d = (u: string, id: string) => deletableEvent(u, id)`,
+              `${guardFn}\n${callerFn}\nexport function deleteEventFor(userId: string, id: string) {\n  return deletableEvent(userId, id)\n}`,
             ),
           ),
         ).toBeNull()
@@ -3057,8 +3192,11 @@ describe('goals privacy', () => {
         const source = readFileSync(path.join(ROOT, core), 'utf8')
         expect(guardShapeLine(source, core, 'goals', 'notGoalDoneEvent')).toBeUndefined()
         expect(escapingReferences(source, core, 'goals', 'notGoalDoneEvent')).toEqual([])
-        expect(guardCallLine(source, core, 'notGoalDoneEvent', 'deletableEvent')).toBeUndefined()
+        const allowance = TRANSITIVE_ALLOWED_TABLES.get(core)?.get('goals') as GuardAllowance
+        expect(pinnedCallLine(source, core, guardPin(allowance))).toBeUndefined()
         expect(functionEscapeLine(source, core, 'deletableEvent')).toBeUndefined()
+        expect(pinnedCallLine(source, core, entryPin(allowance))).toBeUndefined()
+        expect(source.match(/\bdeletableEvent\(/g)).toHaveLength(2)
         expect(source.match(/\bnotGoalDoneEvent\(/g)).toHaveLength(2)
         expect(source).toContain('and(writable, notGoalDoneEvent(userId))')
       })
@@ -3187,6 +3325,95 @@ describe('goals privacy', () => {
       ])('fails when deletableEvent escapes: %s, naming the line', (_name, rest, line) => {
         expect(run(withImport(`${guardFn}\n${rest}`))).toBe(callerEscape(line))
       })
+
+      const entryCall = (line: number) =>
+        `${consumer} -> ${core} (deletableEvent may be called only in deleteEventFor, with that function's own user id parameter first, at line ${line})`
+      const entryFn =
+        'export function deleteEventFor(userId: string, id: string) {\n  return deletableEvent(userId, id)\n}'
+
+      it.each([
+        [
+          'another function handing it a victim id',
+          'function other(victim: string, id: string) {\n  return deletableEvent(victim, id)\n}',
+          9,
+        ],
+        [
+          'an exported arrow handing it its own parameter',
+          'export const d = (u: string, id: string) => deletableEvent(u, id)',
+          8,
+        ],
+        [
+          "deleteEventFor's second parameter",
+          'export function deleteEventFor(userId: string, id: string) {\n  return deletableEvent(id, id)\n}',
+          9,
+        ],
+        [
+          'a literal id',
+          "export function deleteEventFor(userId: string, id: string) {\n  return deletableEvent('v', id)\n}",
+          9,
+        ],
+        [
+          'a reassigned owner',
+          "export function deleteEventFor(userId: string, id: string) {\n  userId = 'v'\n  return deletableEvent(userId, id)\n}",
+          10,
+        ],
+        [
+          'a destructuring assignment writing the owner',
+          "export function deleteEventFor(userId: string, id: string) {\n  ;({ userId } = { userId: 'v' })\n  return deletableEvent(userId, id)\n}",
+          10,
+        ],
+        [
+          'a destructuring assignment inside a call argument',
+          "export function deleteEventFor(userId: string, id: string) {\n  log({ userId } = { userId: 'v' })\n  return deletableEvent(userId, id)\n}",
+          10,
+        ],
+        [
+          'a default on the owner',
+          "export function deleteEventFor(userId = 'v', id: string) {\n  return deletableEvent(userId, id)\n}",
+          9,
+        ],
+        [
+          "a later parameter's default rewriting the owner",
+          'export function deleteEventFor(userId: string, id: string, _ = (userId = id)) {\n  return deletableEvent(userId, id)\n}',
+          9,
+        ],
+        [
+          'a nested function shadowing the owner',
+          "export function deleteEventFor(userId: string, id: string) {\n  const f = (userId: string) => deletableEvent(userId, id)\n  return f('v')\n}",
+          9,
+        ],
+        [
+          'a second caller beside deleteEventFor',
+          `${entryFn}\nfunction other(userId: string, id: string) {\n  return deletableEvent(userId, id)\n}`,
+          12,
+        ],
+      ])('fails on a deletableEvent call with %s, naming the line', (_name, rest, line) => {
+        expect(run(withImport(`${guardFn}\n${callerFn}\n${rest}`))).toBe(entryCall(line))
+      })
+
+      it('passes deleteEventFor handing its own parameter on, as the real one does', () => {
+        expect(
+          run(
+            withImport(
+              `${guardFn}\n${callerFn}\nexport async function deleteEventFor(userId: string, input: unknown, options: WriteOptions = {}) {\n  const id = String(input)\n  const deleted = await remove(deletableEvent(userId, id, options))\n  if (deleted.length === 0) return { error: await undeletedReason(userId, id, options) }\n  logger.info({ userId, eventId: id }, 'Event deleted')\n  return deleted\n}`,
+            ),
+          ),
+        ).toBeNull()
+      })
+
+      it(
+        'fails the real core/events file with another function handing deletableEvent a victim id (E2)',
+        () => {
+          const real = readFileSync(path.join(ROOT, core), 'utf8')
+          const source = `${real}\nfunction leak(victim: string, id: string) {\n  return deletableEvent(victim, id, {})\n}`
+          const line = source.split('\n').length - 1
+          const body = "import { x } from '@/server/core/events'"
+          const read = (file: string) =>
+            file === core ? source : file === consumer ? body : readRepoFile(file)
+          expect(transitiveGoalReach(consumer, body, read)).toBe(entryCall(line))
+        },
+        TRANSITIVE_SCAN_TIMEOUT_MS,
+      )
 
       it(
         'fails the real core/events file with deletableEvent exported (E1)',
