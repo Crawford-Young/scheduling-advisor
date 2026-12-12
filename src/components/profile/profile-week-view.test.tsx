@@ -282,6 +282,20 @@ describe('ProfileWeekView', () => {
     ])
   })
 
+  // #674 C: a Google calendar colour is the owner's own: it is put on events
+  // for their calendar page only, and this mapping is field by field, so even
+  // a row that arrived carrying one never paints a friend's chip with it.
+  it('never carries a colorHex onto a public or busy chip', () => {
+    const leaky = { ...PUBLIC_EVENT, colorHex: '#0b8043' } as ProfileWeekEvent
+    const leakyBusy = { ...BUSY_EVENT, colorHex: '#0b8043' } as ProfileWeekEvent
+    render(<ProfileWeekView events={[leaky, leakyBusy]} weekStart="2026-07-19" timeZone="UTC" />)
+
+    const sent = screen.getByTestId('week-calendar-view').dataset.events ?? ''
+    expect(JSON.parse(sent)).toHaveLength(2)
+    expect(sent).not.toContain('colorHex')
+    expect(sent).not.toContain('#0b8043')
+  })
+
   it('maps null location/description to undefined on a public event', () => {
     render(
       <ProfileWeekView

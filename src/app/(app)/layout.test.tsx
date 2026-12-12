@@ -7,8 +7,13 @@ import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-s
 import AppLayout from './layout'
 
 const toasterProps: { mobileOffset?: unknown } = {}
+const avatarImageProps = vi.hoisted(() => ({ latest: null as Record<string, unknown> | null }))
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
+  AvatarImage: (props: Record<string, unknown>) => {
+    avatarImageProps.latest = props
+    return null
+  },
   Toaster: (props: { mobileOffset?: unknown }) => {
     toasterProps.mobileOffset = props.mobileOffset
     return null
@@ -150,6 +155,14 @@ describe('AppLayout sidebar footer', () => {
     expect(within(sidebar).getByText('Ada Lovelace')).toBeInTheDocument()
     expect(within(sidebar).getByText('A')).toBeInTheDocument()
     expect(within(sidebar).getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+  })
+})
+
+describe('AppLayout avatar and the feedback screenshot (#673)', () => {
+  it('keeps the shell avatar out of the capture, so the CSP never refuses its fetch', async () => {
+    await renderLayout()
+
+    expect(avatarImageProps.latest).toMatchObject({ 'data-feedback-widget': '' })
   })
 })
 

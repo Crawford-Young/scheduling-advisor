@@ -32,7 +32,7 @@ export function ProfileCard({ name, username, image, bio }: ProfileCardProps): R
     <div className="space-y-3">
       <div className="flex items-center gap-4">
         <Avatar size="lg">
-          {image !== null && <AvatarImage src={image} alt={displayName} />}
+          {image !== null && <AvatarImage src={image} alt={displayName} data-feedback-widget="" />}
           <AvatarFallback>{computeInitials(name, username ?? '')}</AvatarFallback>
         </Avatar>
         <div className="min-w-0 flex-1">

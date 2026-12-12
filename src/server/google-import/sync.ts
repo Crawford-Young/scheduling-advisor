@@ -42,6 +42,7 @@ import {
   listGoogleCalendars,
   listGoogleEvents,
   listGoogleInstances,
+  type GoogleCalendarListEntry,
   type GoogleEvent,
   type GoogleEventsList,
 } from '@/server/services/impl/google-calendar-read'
@@ -122,6 +123,20 @@ function ownLinks(userId: string, calendarId: string): SQL {
   return and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.calendarId, calendarId))!
 }
 
+/** One person's calendarList, read for the colour backfill (#674). */
+export type CalendarListReader = () => Promise<readonly GoogleCalendarListEntry[]>
+
+/**
+ * A reader of `userId`'s calendarList that reads it at most once (#681 m2): a
+ * round of syncs shares one, so its uncoloured calendars cost one read between
+ * them, and a round whose calendars all have their colour reads none. A failed
+ * read is shared too; the next round reads again.
+ */
+export function calendarListOnce(userId: string): CalendarListReader {
+  let listed: Promise<readonly GoogleCalendarListEntry[]> | undefined
+  return () => (listed ??= listGoogleCalendars(userId))
+}
+
 /**
  * The calendar's colour from calendarList (#674), for a row stored with none: a
  * one-off backfill for calendars picked before the column existed, so a run
@@ -129,9 +144,13 @@ function ownLinks(userId: string, calendarId: string): SQL {
  * failure is logged by its class name (never the calendar id) and the run goes
  * on without a colour, to try again next run.
  */
-async function backfillColor(userId: string, calendarId: string): Promise<string | null> {
+async function backfillColor(
+  userId: string,
+  calendarId: string,
+  readCalendarList: CalendarListReader,
+): Promise<string | null> {
   try {
-    const listed = await listGoogleCalendars(userId)
+    const listed = await readCalendarList()
     return googleCalendarColor(listed.find((entry) => entry.id === calendarId)?.backgroundColor)
   } catch (err) {
     logger.warn(
@@ -424,8 +443,13 @@ function batchOf(
         lastSummary: plan.summary,
         lastError: null,
         lastErrorAt: null,
-        // A backfilled colour lands only with the run that read it, under its lease.
-        ...(backgroundColor === null ? {} : { backgroundColor }),
+        // A backfilled colour lands only with the run that read it, under its lease,
+        // and never over one a refresh stored after the claim (#681 m1).
+        ...(backgroundColor === null
+          ? {}
+          : {
+              backgroundColor: sql`coalesce(${googleImportCalendars.backgroundColor}, ${backgroundColor})`,
+            }),
         updatedAt: now,
       })
       // Still this run's lease, and still selected: a deselect, a disconnect or a
@@ -551,10 +575,13 @@ async function run(
     readonly timeZone: string | null
     readonly backgroundColor: string | null
   },
+  readCalendarList: CalendarListReader,
 ): Promise<GoogleImportSummary> {
   const timeZone = claimed.timeZone ?? FALLBACK_TIME_ZONE
   const backgroundColor =
-    claimed.backgroundColor === null ? await backfillColor(userId, calendarId) : null
+    claimed.backgroundColor === null
+      ? await backfillColor(userId, calendarId, readCalendarList)
+      : null
   const firstSync = claimed.firstSyncedAt === null
   const listedChanges = await listChanges(userId, calendarId, claimed.syncToken, now)
   const { nextSyncToken, fullList } = listedChanges
@@ -622,11 +649,14 @@ async function run(
  * the calendar's lease first (a held lease or an unselected calendar skips the
  * run); on a failure records `stage:errorName` in `last_error` and keeps the
  * old token; always releases the lease it claimed, and only that one.
+ * `readCalendarList` serves the colour backfill: a round passes its one shared
+ * reader (runs.ts); alone, the run reads calendarList at most once.
  */
 export async function syncGoogleCalendar(
   userId: string,
   calendarId: string,
   now: Date,
+  readCalendarList: CalendarListReader = calendarListOnce(userId),
 ): Promise<SyncOutcome> {
   const own = ownCalendar(userId, calendarId)
   // The lease is set and judged by the database's clock, never the caller's
@@ -661,7 +691,10 @@ export async function syncGoogleCalendar(
   const lease = claimed.lease!
   const held = and(own, eq(googleImportCalendars.syncLockedUntil, lease))
   try {
-    return { kind: 'synced', summary: await run(userId, calendarId, lease, now, claimed) }
+    return {
+      kind: 'synced',
+      summary: await run(userId, calendarId, lease, now, claimed, readCalendarList),
+    }
   } catch (err) {
     // Every step of the run is staged; anything else (the success log) is the batch's.
     const { stage, original }: { readonly stage: Stage; readonly original: unknown } =

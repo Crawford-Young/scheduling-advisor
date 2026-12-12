@@ -15,8 +15,8 @@ import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { syncAfterRead } from '@/server/google-import/on-read'
-import { importedTargets } from '@/server/google-import/links'
-import { eventFollowsGoogle } from '@/lib/google-import'
+import { importedColors, importedTargets } from '@/server/google-import/links'
+import { eventFollowsGoogle, importedEventColor } from '@/lib/google-import'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
 import { getDayNote } from '@/server/queries/day-ratings'
@@ -105,14 +105,16 @@ export default async function CalendarPage({
   // evening prompt can show at all; the browser decides when (CheckInPrompt).
   // My templates (cybond-specs#31) feed both calendar dialogs; slice 1 offers
   // them nowhere else, the first run included. The session user's import
-  // links (#444) stay here: each event gets one boolean from them.
+  // links (#444) stay here: each event gets one boolean from them, and its
+  // Google calendar's colour (#674 C), the owner's own page only.
   const now = new Date()
-  const [dbEvents, reflection, timeZone, myTemplates, imported] = await Promise.all([
+  const [dbEvents, reflection, timeZone, myTemplates, imported, colors] = await Promise.all([
     getUserEvents(),
     getDayReflection(),
     getViewerTimeZone(),
     getMyTemplates(),
     importedTargets(userId, now),
+    importedColors(userId),
   ])
   const answerable = reflection === null ? [] : answerableEvents(reflection)
   const dayEventIds = new Set(reflection?.events.map((e) => e.id))
@@ -140,30 +142,36 @@ export default async function CalendarPage({
   const sessionSummaries = buildSessionSummaries(timedEvents)
   // Event id → read-only note/checklist/link views for the chip popover.
   const detailViews = buildDetailViews(timedEvents)
-  const events = timedEvents.map((e) => ({
-    id: e.id,
-    title: e.title,
-    start: e.startAt!.toISOString(),
-    end: e.endAt!.toISOString(),
-    color: e.color ?? null,
-    allDay: e.allDay,
-    location: e.location ?? null,
-    description: e.description ?? null,
-    status: e.status,
-    fixed: e.fixed,
-    // A series occurrence asks "This event / All in series" (cybond-specs#26).
-    seriesId: e.seriesId,
-    visibility: e.visibility,
-    locationVisible: e.locationVisible,
-    descriptionVisible: e.descriptionVisible,
-    details: e.details,
-    tracked: e.tracked,
-    // A plain integer column, zod-validated at write time to one of the offered
-    // lead times; the dialog contract narrows it to that union.
-    remindMinutesBefore: e.remindMinutesBefore as RemindMinutesBefore | null,
-    // A Google change would rewrite it while it is not fixed (#444).
-    imported: eventFollowsGoogle(e, imported, now),
-  }))
+  const events = timedEvents.map((e) => {
+    const colorHex = importedEventColor(e, colors)
+    return {
+      id: e.id,
+      title: e.title,
+      start: e.startAt!.toISOString(),
+      end: e.endAt!.toISOString(),
+      color: e.color ?? null,
+      allDay: e.allDay,
+      location: e.location ?? null,
+      description: e.description ?? null,
+      status: e.status,
+      fixed: e.fixed,
+      // A series occurrence asks "This event / All in series" (cybond-specs#26).
+      seriesId: e.seriesId,
+      visibility: e.visibility,
+      locationVisible: e.locationVisible,
+      descriptionVisible: e.descriptionVisible,
+      details: e.details,
+      tracked: e.tracked,
+      // A plain integer column, zod-validated at write time to one of the offered
+      // lead times; the dialog contract narrows it to that union.
+      remindMinutesBefore: e.remindMinutesBefore as RemindMinutesBefore | null,
+      // A Google change would rewrite it while it is not fixed (#444).
+      imported: eventFollowsGoogle(e, imported, now),
+      // Its Google calendar's colour, only on an imported event the person has
+      // not given a colour of their own (#674 C); absent otherwise.
+      ...(colorHex === null ? {} : { colorHex }),
+    }
+  })
 
   return (
     <ViewTransition enter="reveal-enter" default="none">

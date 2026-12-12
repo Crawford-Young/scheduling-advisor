@@ -130,6 +130,7 @@ interface MockLibEvent {
   readonly start: string
   readonly end: string
   readonly color?: string
+  readonly colorHex?: string
   readonly location?: string
   readonly description?: string
   readonly allDay?: boolean
@@ -438,6 +439,10 @@ vi.mock('@/lib/ui', () => {
         data-cr-draft-location={props.createRequest?.draft?.location ?? ''}
         data-cr-draft-description={props.createRequest?.draft?.description ?? ''}
         data-event-ids={(props.events ?? []).map((e) => e.id).join(',')}
+        // #674 C: each event's colorHex, or "-" when the key is absent.
+        data-color-hexes={(props.events ?? [])
+          .map((e) => ('colorHex' in e ? String(e.colorHex) : '-'))
+          .join(',')}
         // Activity-picker / edit-activity props are gone: drag-create makes a
         // plain event and no chip offers "Edit activity".
         data-has-create-activity-request={String('onCreateActivityRequest' in props)}
@@ -1134,6 +1139,31 @@ describe('CalendarClient — event mapping', () => {
     expect(view.dataset.evt1Completed).toBe('true')
     // evt-locked: persisted `fixed` flag seeded onto the library's `locked`.
     expect(view.dataset.evtLocked).toBe('true')
+  })
+
+  // #674 C: an imported event's Google colour, decided on the server (owner's
+  // own rows only), reaches the chip; every other event carries no colorHex key.
+  it('passes an imported colour through as colorHex, and no key on any other event', () => {
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={[
+          { ...EVENTS[0]!, colorHex: '#0b8043' },
+          EVENTS[1]!,
+          { ...EVENTS[2]!, colorHex: null },
+        ]}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+    const view = screen.getByTestId('week-calendar-view')
+    expect(view.dataset.colorHexes).toBe('#0b8043,-,-')
+    // The named colour still rides along: the library paints the hex over it.
+    expect(view.dataset.evt0Color).toBe('default')
   })
 
   it('keeps the phone gutter on the delete confirm dialog', () => {

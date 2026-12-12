@@ -1,13 +1,15 @@
 // Google Calendar import (cybond-specs#44): which of the person's own rows the
 // import still writes, for the edit dialog's "a Google change replaces this"
-// note (scheduling-advisor#444). A plain server-only module, never 'use server'
-// and never client-reachable: it takes the caller's `userId`, and only a
-// boolean per row leaves the server. Model: docs/agents/google-import.md.
+// note (scheduling-advisor#444), and the Google calendar colour of each of
+// them (#674 part C). A plain server-only module, never 'use server' and never
+// client-reachable: it takes the caller's `userId`, and only a boolean and a
+// colour per row leave the server, for the owner's own calendar page. Model:
+// docs/agents/google-import.md.
 import { and, eq, gt, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
-import { eventSeries, events, googleEventLinks } from '@/db/schema'
-import type { ImportedTargets } from '@/lib/google-import'
+import { eventSeries, events, googleEventLinks, googleImportCalendars } from '@/db/schema'
+import type { ImportedColors, ImportedTargets } from '@/lib/google-import'
 
 /** A child link's master (an override's series master, an instance's fallback master). */
 const masterLinks = alias(googleEventLinks, 'master_links')
@@ -85,4 +87,55 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
     }
   }
   return { eventIds, keptEventIds, seriesIds, unfixedSeriesIds }
+}
+
+/**
+ * The Google calendar colour of each of `userId`'s own imported rows (#674
+ * part C): an event with a link of its own, and a series through its master
+ * link (`kind = 'series'`). Any link with a target counts, active or kept
+ * (detached), so a kept imported event stays coloured; a suppressed link has no
+ * target, so it colours nothing. The colour is the link's own calendar row's,
+ * joined on `user_id` too, and only when it is set. It returns the person's own
+ * row ids and the colour only, never a Google id, a calendar id or an etag;
+ * each target is joined on `id` AND `user_id`. One statement.
+ */
+export async function importedColors(userId: string): Promise<ImportedColors> {
+  const rows = await db
+    .select({
+      eventId: events.id,
+      seriesId: eventSeries.id,
+      // Never null here: the calendar join requires it.
+      color: sql<string>`${googleImportCalendars.backgroundColor}`,
+    })
+    .from(googleEventLinks)
+    .innerJoin(
+      googleImportCalendars,
+      and(
+        eq(googleImportCalendars.userId, googleEventLinks.userId),
+        eq(googleImportCalendars.calendarId, googleEventLinks.calendarId),
+        isNotNull(googleImportCalendars.backgroundColor),
+      ),
+    )
+    .leftJoin(
+      events,
+      and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
+    )
+    .leftJoin(
+      eventSeries,
+      and(
+        eq(eventSeries.id, googleEventLinks.seriesId),
+        eq(eventSeries.userId, googleEventLinks.userId),
+        eq(googleEventLinks.kind, 'series'),
+      ),
+    )
+    .where(
+      and(eq(googleEventLinks.userId, userId), or(isNotNull(events.id), isNotNull(eventSeries.id))),
+    )
+  const eventColors = new Map<string, string>()
+  const seriesColors = new Map<string, string>()
+  for (const { eventId, seriesId, color } of rows) {
+    if (eventId !== null) eventColors.set(eventId, color)
+    if (seriesId !== null) seriesColors.set(seriesId, color)
+  }
+  return { events: eventColors, series: seriesColors }
 }

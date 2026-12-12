@@ -73,9 +73,16 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
     </div>
   )
 
+  // data-feedback-widget: the report screenshot skips this image, so the CSP never
+  // refuses the cross-origin avatar fetch (#673). A literal, not the library's
+  // FEEDBACK_WIDGET_ATTR: that import is a client reference here.
   const userAvatar = (
     <Avatar size="sm">
-      <AvatarImage src={session.user.image ?? undefined} alt={session.user.name ?? 'User'} />
+      <AvatarImage
+        src={session.user.image ?? undefined}
+        alt={session.user.name ?? 'User'}
+        data-feedback-widget=""
+      />
       <AvatarFallback>{(session.user.name ?? 'U')[0]}</AvatarFallback>
     </Avatar>
   )

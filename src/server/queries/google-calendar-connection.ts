@@ -5,9 +5,12 @@ import { hasCalendarScopes, hasImportScopes } from '@/lib/google-calendar-scopes
 
 export type CalendarConnectionStatus = 'connected' | 'not_connected'
 
-async function googleAccount(
-  userId: string,
-): Promise<{ readonly refresh_token: string | null; readonly scope: string | null } | undefined> {
+interface GoogleAccountGrant {
+  readonly refresh_token: string | null
+  readonly scope: string | null
+}
+
+async function googleAccount(userId: string): Promise<GoogleAccountGrant | undefined> {
   return db.query.accounts.findFirst({
     where: and(eq(accounts.userId, userId), eq(accounts.provider, 'google')),
   })

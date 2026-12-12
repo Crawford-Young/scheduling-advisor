@@ -40,7 +40,11 @@ export interface LinkedHabitsProps {
   readonly linkable: readonly Option[]
 }
 
-type ActionResult = { readonly error: unknown } | object
+interface ActionFailure {
+  readonly error: unknown
+}
+
+type ActionResult = ActionFailure | object
 
 function linkInput(goalId: string, seriesId: string, measureId: string): Record<string, string> {
   return measureId === '' ? { goalId, seriesId } : { goalId, seriesId, promptMeasureId: measureId }

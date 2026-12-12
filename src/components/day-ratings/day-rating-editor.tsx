@@ -29,7 +29,15 @@ interface ShownError {
   readonly text: string
 }
 
-type WriteResult = { data: unknown } | { error: unknown }
+interface WriteOk {
+  readonly data: unknown
+}
+
+interface WriteFailure {
+  readonly error: unknown
+}
+
+type WriteResult = WriteOk | WriteFailure
 
 export interface DayRatingEditorProps {
   /** The local date, `YYYY-MM-DD`; the server refuses one out of its window. */

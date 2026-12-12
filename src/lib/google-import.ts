@@ -283,6 +283,44 @@ export interface ImportedTargets {
   readonly unfixedSeriesIds: ReadonlySet<string>
 }
 
+/**
+ * The Google calendar colour of the person's own imported rows (#674 part C,
+ * `importedColors`, `src/server/google-import/links.ts`): their own event and
+ * series ids only, each with its calendar's stored `background_color`.
+ * Server-side only; the calendar page puts one colour on each of the owner's
+ * own events and nothing else of it leaves the server.
+ */
+export interface ImportedColors {
+  /** Events with a link of their own (active or kept), by event id. */
+  readonly events: ReadonlyMap<string, string>
+  /** Series with a master link (active or kept), by series id. */
+  readonly series: ReadonlyMap<string, string>
+}
+
+/** The fields of an event that decide its imported colour. */
+export interface ImportColorEvent {
+  readonly id: string
+  readonly seriesId: string | null
+  /** The named colour the person picked on the event; null when none. */
+  readonly color: string | null
+}
+
+/**
+ * The chip colour an event takes from its Google calendar, or null for the
+ * normal palette. A colour the person picked on the event wins (null here),
+ * as the library's named colour replaces `colorHex`. Otherwise the event's own
+ * link's colour, then its series' colour, each re-checked as `#rrggbb`: a
+ * stored value that is not one gives null, never a nearest named colour
+ * (owner ruling).
+ */
+export function importedEventColor(event: ImportColorEvent, colors: ImportedColors): string | null {
+  if (event.color !== null) return null
+  const stored =
+    colors.events.get(event.id) ??
+    (event.seriesId === null ? undefined : colors.series.get(event.seriesId))
+  return googleCalendarColor(stored)
+}
+
 /** The fields of an event that decide whether the import still writes it. */
 export interface ImportWritableEvent {
   readonly id: string

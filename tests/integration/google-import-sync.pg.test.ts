@@ -25,6 +25,7 @@ import {
 } from '@/server/google-import/manage'
 import { syncIfStale } from '@/server/google-import/runs'
 import { SYNC_LEASE_MS, syncGoogleCalendar } from '@/server/google-import/sync'
+import { justBefore, restoreFetch } from './support/race'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
 import page2 from '../fixtures/google/events.first-sync.page-2.json'
@@ -170,6 +171,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  restoreFetch()
   await executeRaw('DROP TRIGGER IF EXISTS refuse_link_write ON google_event_links')
 })
 
@@ -188,6 +190,64 @@ describe('the calendar colour backfill (#674)', () => {
     expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
     expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
     expect(await calendarState()).toMatchObject({ backgroundColor: '#f6bf26', syncToken: TOKEN_2 })
+  })
+
+  it('m4 (#681): a run that loses its lease stores no colour', async () => {
+    const OTHER_LEASE = new Date('2027-01-05T12:30:00Z')
+    read.listGoogleCalendars.mockResolvedValue([
+      { id: CAL, accessRole: 'owner', backgroundColor: '#F6BF26' },
+    ])
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      // Another run claimed the calendar after this run read its colour.
+      await db
+        .update(googleImportCalendars)
+        .set({ syncLockedUntil: OTHER_LEASE })
+        .where(eq(googleImportCalendars.userId, OWNER))
+      return listed([], TOKEN_1)
+    })
+
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toEqual({ kind: 'lost-lease' })
+    expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
+    expect(await calendarState()).toMatchObject({
+      backgroundColor: null,
+      syncToken: null,
+      syncLockedUntil: OTHER_LEASE,
+    })
+  })
+
+  it("m1 (#681): never overwrites a colour a refresh stored after the run's read", async () => {
+    read.listGoogleCalendars.mockResolvedValue([
+      { id: CAL, accessRole: 'owner', backgroundColor: '#F6BF26' },
+    ])
+    read.listGoogleEvents.mockResolvedValue(listed([], TOKEN_1))
+    // A refresh lands between the run's calendarList read and its guarded batch.
+    const refreshed = justBefore('with "guard"', () =>
+      db
+        .update(googleImportCalendars)
+        .set({ backgroundColor: '#0b8043' })
+        .where(eq(googleImportCalendars.userId, OWNER)),
+    )
+
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    expect(refreshed()).toBe(true)
+    expect(await calendarState()).toMatchObject({ backgroundColor: '#0b8043', syncToken: TOKEN_1 })
+  })
+
+  it('m2 (#681): one round reads calendarList once for all its uncoloured calendars', async () => {
+    await addCalendar(OTHER_CAL)
+    read.listGoogleCalendars.mockResolvedValue([
+      { id: CAL, accessRole: 'owner', backgroundColor: '#F6BF26' },
+      { id: OTHER_CAL, accessRole: 'writer', backgroundColor: '#16A765' },
+    ])
+    read.listGoogleEvents.mockResolvedValue(listed([], TOKEN_1))
+
+    expect(await syncIfStale(OWNER)).toMatchObject({
+      kind: 'ran',
+      tally: { synced: 2, failed: 0, skipped: 0, lostLease: 0 },
+    })
+    expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
+    expect(await calendarState()).toMatchObject({ backgroundColor: '#f6bf26' })
+    expect(await calendarState(OTHER_CAL)).toMatchObject({ backgroundColor: '#16a765' })
   })
 
   it('leaves the colour null when calendarList fails, and the run still syncs', async () => {

@@ -58,7 +58,7 @@ import { FIRST_SYNC_PAST_DAYS, type GoogleImportSummary } from '@/lib/google-imp
 import { logger } from '@/lib/logger'
 import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import { planSync, type SyncPlan } from '@/server/google-import/plan'
-import { SYNC_LEASE_MS, syncGoogleCalendar } from '@/server/google-import/sync'
+import { SYNC_LEASE_MS, calendarListOnce, syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
 const USER = 'user-a'
@@ -401,7 +401,10 @@ describe('the calendar colour backfill (#674)', () => {
     expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
     expect(read.listGoogleCalendars).toHaveBeenCalledWith(USER)
     // This calendar's colour only, lower-cased, and only if the guard still holds the lease.
-    expect(guardSet()).toContain('"background_color" = ?')
+    // coalesce: a refresh that stored a newer colour after the claim keeps it (#681 m1).
+    expect(guardSet()).toContain(
+      '"background_color" = coalesce("google_import_calendars"."background_color", ?)',
+    )
     const [guard] = batchCalls()
     expect(guard!.params).toContain('#d50000')
     expect(guard!.params).not.toContain('#16a765')
@@ -426,6 +429,30 @@ describe('the calendar colour backfill (#674)', () => {
     })
     expect(guardSet()).not.toContain('background_color')
     expect(logger.warn).not.toHaveBeenCalled()
+  })
+
+  it("reads calendarList through the round's reader when one is passed (#681 m2)", async () => {
+    play({ claimed: UNCOLOURED })
+    const reader = vi.fn(async () => [{ id: CAL, accessRole: 'owner', backgroundColor: '#D50000' }])
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW, reader)).toEqual({
+      kind: 'synced',
+      summary: EMPTY_SUMMARY,
+    })
+
+    expect(reader).toHaveBeenCalledTimes(1)
+    expect(read.listGoogleCalendars).not.toHaveBeenCalled()
+    const [guard] = batchCalls()
+    expect(guard!.params).toContain('#d50000')
+  })
+
+  it("never calls the round's reader for a calendar that has its colour", async () => {
+    const reader = vi.fn(async () => [])
+
+    await syncGoogleCalendar(USER, CAL, NOW, reader)
+
+    expect(reader).not.toHaveBeenCalled()
+    expect(read.listGoogleCalendars).not.toHaveBeenCalled()
   })
 
   it('never fails the run when calendarList fails: it logs the class name and syncs', async () => {
@@ -1261,3 +1288,31 @@ describe('the batch', () => {
 function escape(text: string): string {
   return text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
+
+describe('calendarListOnce (#681 m2)', () => {
+  it('reads nothing until it is called', () => {
+    calendarListOnce(USER)
+
+    expect(read.listGoogleCalendars).not.toHaveBeenCalled()
+  })
+
+  it("reads the person's calendarList once, however many calendars ask", async () => {
+    const entries = [{ id: CAL, backgroundColor: '#d50000' }]
+    read.listGoogleCalendars.mockResolvedValueOnce(entries)
+    const reader = calendarListOnce(USER)
+
+    expect(await reader()).toBe(entries)
+    expect(await reader()).toBe(entries)
+    expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
+    expect(read.listGoogleCalendars).toHaveBeenCalledWith(USER)
+  })
+
+  it('shares a failed read: the round does not retry it, the next round does', async () => {
+    read.listGoogleCalendars.mockRejectedValueOnce(failure('GaxiosError'))
+    const reader = calendarListOnce(USER)
+
+    await expect(reader()).rejects.toThrow()
+    await expect(reader()).rejects.toThrow()
+    expect(read.listGoogleCalendars).toHaveBeenCalledTimes(1)
+  })
+})

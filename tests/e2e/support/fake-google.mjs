@@ -4,7 +4,8 @@
 // google-api-root.ts), set by playwright.config.ts in signed-in mode only.
 // Plain HTTP on loopback; playwright.config.ts passes the port (no default
 // here: e2e-config.ts owns it). Answers only what the import reads:
-//   GET  /calendar/v3/users/me/calendarList    three calendars, one page
+//   GET  /calendar/v3/users/me/calendarList    three calendars, one page, each with
+//                                              its colour (#674)
 //   GET  /calendar/v3/calendars/:id/events     the Team calendar's one-offs;
 //                                              with a syncToken, no changes
 //   POST /revoke                               200 (disconnect)
@@ -13,11 +14,21 @@
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
 
-export const FAKE_GOOGLE_PRIMARY = { id: 'e2e-import@example.test', summary: 'E2E Import' }
-export const FAKE_GOOGLE_TEAM = { id: 'e2e-team@group.calendar.google.com', summary: 'Team' }
+export const FAKE_GOOGLE_PRIMARY = {
+  id: 'e2e-import@example.test',
+  summary: 'E2E Import',
+  backgroundColor: '#4986e7',
+}
+export const FAKE_GOOGLE_TEAM = {
+  id: 'e2e-team@group.calendar.google.com',
+  summary: 'Team',
+  // Upper case, as Google may send it: the app stores and paints it lower-cased.
+  backgroundColor: '#0B8043',
+}
 export const FAKE_GOOGLE_READER = {
   id: 'e2e-holidays@group.v.calendar.google.com',
   summary: 'Holidays',
+  backgroundColor: '#16a765',
 }
 
 /**

@@ -57,6 +57,8 @@ const SETTLE_TIMEOUT_MS = 15_000
 const THEMES = ['light', 'dark'] as const
 const DAY_MS = 86_400_000
 const SYNCED_BOTH = '2 calendars synced.'
+/** The Team calendar's colour (#0B8043 in the fake Google) as the browser computes it (#674). */
+const TEAM_CHIP_BACKGROUND = 'rgb(11, 128, 67)'
 /** Clear of the chip's left edge, where a press is a click and never a resize. */
 const CHIP_GRIP_INSET_PX = 12
 
@@ -231,6 +233,9 @@ for (const theme of THEMES) {
 
     const [{ summary }] = FAKE_GOOGLE_TEAM_EVENTS as [(typeof FAKE_GOOGLE_TEAM_EVENTS)[number]]
     const chip = await openTomorrow(page, summary)
+    // #674, #681 m3: the chip is painted in the Team calendar's Google colour, on
+    // the element around its button.
+    await expect(chip.locator('xpath=..')).toHaveCSS('background-color', TEAM_CHIP_BACKGROUND)
     const edit = await openEditDialog(page, chip, summary)
     const note = edit.getByTestId('google-import-note')
     await expect(note).toBeVisible()

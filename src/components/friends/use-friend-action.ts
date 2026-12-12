@@ -2,9 +2,23 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 
-export type FriendActionResult = { data: unknown } | { error: unknown }
+interface FriendActionOk {
+  readonly data: unknown
+}
+
+interface FriendActionFailure {
+  readonly error: unknown
+}
+
+export type FriendActionResult = FriendActionOk | FriendActionFailure
 
 export const FRIEND_ACTION_ERROR_MESSAGE = 'Something went wrong. Try again.'
+
+interface FriendRequestAction {
+  readonly isPending: boolean
+  readonly hasError: boolean
+  readonly run: (action: () => Promise<FriendActionResult>) => void
+}
 
 /**
  * Runs a friend action inside a transition, refreshing the route on success
@@ -13,11 +27,7 @@ export const FRIEND_ACTION_ERROR_MESSAGE = 'Something went wrong. Try again.'
  * failure. The single home for this sequence — FriendButton, both /friends
  * lists, and the add-friend dialog all consume it.
  */
-export function useFriendRequestAction(): {
-  readonly isPending: boolean
-  readonly hasError: boolean
-  readonly run: (action: () => Promise<FriendActionResult>) => void
-} {
+export function useFriendRequestAction(): FriendRequestAction {
   const router = useRouter()
   const [isPending, startTransition] = React.useTransition()
   const [hasError, setHasError] = React.useState(false)
