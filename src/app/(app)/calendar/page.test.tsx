@@ -641,6 +641,34 @@ describe('CalendarPage', () => {
       }
     }
 
+    // #676: after() flips the render's work unit to the "after" phase once the
+    // request closes (a client abort), and from then on headers()/cookies()/auth()
+    // throw in that render. So the sync is scheduled only after the page's last
+    // request-scoped read, never between them.
+    it('schedules the sync only after every request-scoped read of the page', async () => {
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        date: '2026-12-07',
+        rating: null,
+        events: [reflectionEvent('walk')],
+      })
+      await CalendarPage({ searchParams: Promise.resolve({}) })
+      const scheduled = afterMock.mock.invocationCallOrder[0]!
+      for (const read of [
+        authMock,
+        getCalendarPrefsMock,
+        getPendingFirstRunMock,
+        getUserEventsMock,
+        getDayReflectionMock,
+        getViewerTimeZoneMock,
+        getMyTemplatesMock,
+        getDayNoteMock,
+      ]) {
+        expect(read).toHaveBeenCalled()
+        expect(Math.max(...read.mock.invocationCallOrder)).toBeLessThan(scheduled)
+      }
+    })
+
     function promptProps(): Record<string, unknown> {
       return JSON.parse(screen.getByTestId('check-in-prompt').getAttribute('data-props')!)
     }
