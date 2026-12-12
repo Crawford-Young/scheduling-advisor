@@ -831,6 +831,10 @@ export const googleEventLinks = pgTable(
     exdates: jsonb('exdates').$type<readonly string[]>().notNull().default([]),
     state: text('state', { enum: GOOGLE_LINK_STATES }).notNull().default('active'),
     expandedThrough: timestamp('expanded_through', { withTimezone: true, mode: 'date' }),
+    // Google's iCalUID: one meeting across calendars. Null until a sync reads it (#377).
+    icalUid: text('ical_uid'),
+    // Set when the owning calendar is deselected, so another calendar may adopt the link.
+    releasedAt: timestamp('released_at', { withTimezone: true, mode: 'date' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
@@ -850,6 +854,9 @@ export const googleEventLinks = pgTable(
       .where(sql`${t.recurringEventId} IS NOT NULL`),
     uniqueIndex('google_event_links_event_id_unique').on(t.eventId),
     index('google_event_links_series_id_idx').on(t.seriesId),
+    index('google_event_links_user_ical_uid_idx')
+      .on(t.userId, t.icalUid)
+      .where(sql`${t.icalUid} IS NOT NULL`),
     uniqueIndex('google_event_links_series_master_unique')
       .on(t.seriesId)
       .where(sql`${t.kind} = 'series'`),

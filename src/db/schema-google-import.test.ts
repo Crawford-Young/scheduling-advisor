@@ -184,7 +184,19 @@ describe('googleEventLinks', () => {
       ],
       ['google_event_links_series_id_idx', ['series_id'], false, false],
       ['google_event_links_series_master_unique', ['series_id'], true, true],
+      ['google_event_links_user_ical_uid_idx', ['user_id', 'ical_uid'], false, true],
     ])
+  })
+
+  it('carries a nullable iCalUID and release stamp, filled by the sync (#377, migration 0050)', () => {
+    const t = googleEventLinks
+    expect(t.icalUid.name).toBe('ical_uid')
+    expect(t.icalUid.notNull).toBe(false)
+    expect(t.icalUid.hasDefault).toBe(false)
+    expect(t.releasedAt.name).toBe('released_at')
+    expect(t.releasedAt.notNull).toBe(false)
+    expect(t.releasedAt.hasDefault).toBe(false)
+    expectInstants([t.releasedAt])
   })
 
   it('checks the target, the kind and its shape in the database', () => {

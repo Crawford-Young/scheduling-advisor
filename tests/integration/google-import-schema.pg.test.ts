@@ -504,4 +504,28 @@ describe('google_event_links', () => {
     expect(await linkCount()).toBe(0)
     expect(await db.select().from(googleImportCalendars)).toHaveLength(0)
   })
+
+  it('reads a null iCalUID and release stamp on a link written without them, and indexes the iCalUID per user (0050)', async () => {
+    const eventId = await newEvent()
+    await db
+      .insert(googleEventLinks)
+      .values(link({ googleEventId: 'pre-0050', kind: 'event', eventId }))
+    const before = await linkOf('pre-0050')
+    expect(before.icalUid).toBeNull()
+    expect(before.releasedAt).toBeNull()
+    const releasedAt = new Date('2026-12-12T15:00:00.000Z')
+    await db
+      .update(googleEventLinks)
+      .set({ icalUid: 'meeting-uid@example.test', releasedAt })
+      .where(eq(googleEventLinks.googleEventId, 'pre-0050'))
+    const after = await linkOf('pre-0050')
+    expect(after.icalUid).toBe('meeting-uid@example.test')
+    expect(after.releasedAt?.toISOString()).toBe(releasedAt.toISOString())
+    const indexes = await db.execute<{ indexdef: string }>(
+      sql`SELECT indexdef FROM pg_indexes WHERE indexname = 'google_event_links_user_ical_uid_idx'`,
+    )
+    expect(indexes.rows.map((row) => row.indexdef)).toEqual([
+      expect.stringMatching(/\(user_id, ical_uid\) WHERE \(ical_uid IS NOT NULL\)$/),
+    ])
+  })
 })
