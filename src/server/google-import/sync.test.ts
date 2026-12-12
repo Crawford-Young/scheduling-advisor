@@ -1580,7 +1580,26 @@ describe('the mapper-version full list (#756)', () => {
 
 describe('a delta that brings a fallback master back as a series (#756)', () => {
   /** The live fallback link of `team`, stored before the person edited its rule. */
-  const teamLink = ['team', 'fallback', 'active', null, null, null, null, '"old"', '[]', null]
+  // Each with its iCalUID, so no run lists in full to backfill one (#377).
+  const teamLink = [
+    ...['team', 'fallback', 'active', null, null, null, null, '"old"', '[]', null],
+    'team@google.com',
+  ]
+  /** A live instance link of `team` from `at`, a full list holding its master from the window on. */
+  const instanceLink = (at: Date) => [
+    `team_${at.toISOString().replaceAll(/[-:]|\.\d{3}/g, '')}`,
+    'instance',
+    'active',
+    EVENT,
+    null,
+    'team',
+    at.toISOString().replace('T', ' ').replace('.000Z', '+00'),
+    '"i"',
+    '[]',
+    null,
+    'team@google.com',
+  ]
+  const inWindow = instanceLink(new Date('2026-01-08T14:00:00Z'))
   const NOW_DAILY: GoogleEvent = {
     ...FALLBACK_MASTER,
     etag: '"team2"',
@@ -1588,7 +1607,7 @@ describe('a delta that brings a fallback master back as a series (#756)', () => 
   }
 
   it('lists again in full, keeping its token, so only a full list adopts its rows', async () => {
-    play({ links: [teamLink] })
+    play({ links: [teamLink, inWindow] })
     read.listGoogleEvents
       .mockResolvedValueOnce(listed([NOW_DAILY]))
       .mockResolvedValueOnce(listed([NOW_DAILY], 'token-full'))
@@ -1610,8 +1629,106 @@ describe('a delta that brings a fallback master back as a series (#756)', () => 
     )
   })
 
+  it('plans the delta of one whose instances all ended before the window, once (review 3)', async () => {
+    // A full list (from now - 30 days) leaves such a master out: relisting
+    // for it would keep the token and ask again every run.
+    const ended = instanceLink(new Date(NOW.getTime() - (FIRST_SYNC_PAST_DAYS + 1) * MS_PER_DAY))
+    play({ links: [teamLink, ended] })
+    read.listGoogleEvents.mockResolvedValueOnce(listed([NOW_DAILY]))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: false })
+    const [planned] = vi.mocked(planSync).mock.results
+    expect((planned!.value as SyncPlan).links).toContainEqual(
+      expect.objectContaining({ googleEventId: 'team', kind: 'series' }),
+    )
+    expect(batchCalls()[0]!.params).toContain(NEW_TOKEN)
+
+    // The next run reads the series link that batch stored: its delta asks nothing.
+    vi.clearAllMocks()
+    proxy.calls.length = 0
+    const teamSeries = [
+      ...['team', 'series', 'active', null, SERIES, null, null, '"team2"', '[]', null],
+      'team@google.com',
+    ]
+    play({ links: [teamSeries, ended] })
+    read.listGoogleEvents.mockResolvedValueOnce(listed([NOW_DAILY], 'token-next'))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ adoptionRelist: false }),
+      'Google calendar synced',
+    )
+  })
+
+  describe('one a deselected calendar’s link brings here (#377 move, review 3)', () => {
+    const UID = 'team@example.test'
+    const FROM = 'deselected@example.test'
+    // Weekly on Tuesdays plus one Saturday RDATE, which the move takes by iCalUID.
+    const MOVED: GoogleEvent = {
+      ...NOW_DAILY,
+      id: 'team-b',
+      iCalUID: UID,
+      recurrence: ['RDATE;TZID=America/New_York:20260110T090000', 'RRULE:FREQ=WEEKLY;BYDAY=TU'],
+    }
+    const donor = (id: string, googleEventId: string, fields: unknown[]) => [
+      id,
+      FROM,
+      '2026-01-01 00:00:00',
+      googleEventId,
+      ...fields,
+      DESELECTED_ETAG,
+      '[]',
+      null,
+      UID,
+    ]
+    const masterDonor = donor('d-master', 'team-a', [
+      'fallback',
+      'detached',
+      null,
+      null,
+      null,
+      null,
+    ])
+    const rdateDonor = donor('d-rdate', 'team-a_20260110T140000Z', [
+      'instance',
+      'detached',
+      EVENT,
+      null,
+      'team-a',
+      '2026-01-10 14:00:00+00',
+    ])
+
+    it('lists again in full when the master moves in with a live instance to adopt', async () => {
+      play({ donors: [masterDonor, rdateDonor] })
+      read.listGoogleEvents
+        .mockResolvedValueOnce(listed([MOVED]))
+        .mockResolvedValueOnce(listed([MOVED], 'token-full'))
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      expect(read.listGoogleEvents).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: true })
+      expect(batchCalls()[0]!.params).toContain(OLD_TOKEN)
+    })
+
+    it('plans the delta as it is when the moving master holds no instance', async () => {
+      play({ donors: [masterDonor] })
+      read.listGoogleEvents.mockResolvedValueOnce(listed([MOVED]))
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
+      expect(batchCalls()[0]!.params).toContain(NEW_TOKEN)
+    })
+  })
+
   it('plans a delta as it is when no listed fallback master maps', async () => {
-    play({ links: [teamLink] })
+    play({ links: [teamLink, inWindow] })
     read.listGoogleEvents.mockResolvedValueOnce(listed([{ ...FALLBACK_MASTER, etag: '"team2"' }]))
     read.listGoogleInstances.mockResolvedValueOnce([])
 

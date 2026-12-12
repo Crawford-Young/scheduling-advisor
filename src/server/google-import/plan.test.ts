@@ -4034,7 +4034,7 @@ describe('a fallback master a delta brings back as a series (#756 review 2)', ()
   const AT = new Date('2027-02-01T12:00:00Z')
   const INSTANCE = 'gym0001_20270201T120000Z'
   const RENAMED: GoogleEvent = { ...GYM, etag: '"new2"', summary: 'Gym (renamed)' }
-  const links = (fields: Partial<LinkRow> = {}) =>
+  const links = (fields: Partial<LinkRow> = {}, instance: Partial<LinkRow> = {}) =>
     map<LinkRow>([
       ['gym0001', link('gym0001', { kind: 'fallback', ...fields })],
       [
@@ -4044,23 +4044,38 @@ describe('a fallback master a delta brings back as a series (#756 review 2)', ()
           eventId: 'i1',
           recurringEventId: 'gym0001',
           originalStartAt: AT,
+          ...instance,
         }),
       ],
     ])
+  const asks = (items: GoogleEvent[], stored: Map<string, LinkRow>): boolean =>
+    needsAdoptionList(items, stored, TZ, NOW)
 
   it('asks for a full list when a listed fallback master now maps', () => {
-    expect(needsAdoptionList([RENAMED], links(), TZ)).toBe(true)
+    expect(asks([RENAMED], links())).toBe(true)
   })
 
   it('asks for none for a master still a fallback, a series, a dead or unknown link', () => {
     const still: GoogleEvent = { ...RENAMED, recurrence: ['RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO'] }
-    expect(needsAdoptionList([still], links(), TZ)).toBe(false)
-    expect(needsAdoptionList([RENAMED], links({ kind: 'series' }), TZ)).toBe(false)
-    expect(needsAdoptionList([RENAMED], links({ state: 'suppressed' }), TZ)).toBe(false)
-    expect(needsAdoptionList([RENAMED], new Map(), TZ)).toBe(false)
-    expect(needsAdoptionList([{ ...RENAMED, id: undefined }], links(), TZ)).toBe(false)
+    expect(asks([still], links())).toBe(false)
+    expect(asks([RENAMED], links({ kind: 'series' }))).toBe(false)
+    expect(asks([RENAMED], links({ state: 'suppressed' }))).toBe(false)
+    expect(asks([RENAMED], new Map())).toBe(false)
+    expect(asks([{ ...RENAMED, id: undefined }], links())).toBe(false)
     const child: GoogleEvent = { ...RENAMED, id: INSTANCE, recurringEventId: 'gym0001' }
-    expect(needsAdoptionList([child], links(), TZ)).toBe(false)
+    expect(asks([child], links())).toBe(false)
+  })
+
+  it('asks only while a live instance link is one a full list adopts (#756 review 3)', () => {
+    // A full list (timeMin = now - 30 days) leaves out a master whose instances
+    // all ended before it, so relisting for one would repeat every run.
+    const { from } = expansionWindow(NOW)
+    expect(asks([RENAMED], links({}, { originalStartAt: from }))).toBe(true)
+    const before = new Date(from.getTime() - 1)
+    expect(asks([RENAMED], links({}, { originalStartAt: before }))).toBe(false)
+    expect(asks([RENAMED], links({}, { state: 'detached' }))).toBe(false)
+    expect(asks([RENAMED], links({}, { recurringEventId: 'other' }))).toBe(false)
+    expect(asks([RENAMED], links({}, { kind: 'override' }))).toBe(false)
   })
 
   it('in that full list, the adopted row follows the master’s new text', () => {
@@ -4080,6 +4095,8 @@ describe('a fallback master a delta brings back as a series (#756 review 2)', ()
     expect(p.eventUpdates).toEqual([
       { id: 'i1', fields: { title: 'Gym (renamed)', description: null, location: null } },
     ])
+    // The adopted row is the new series' own occurrence, not an updated event.
+    expect(p.summary).toMatchObject({ created: 1, updated: 0, removed: 0 })
   })
 
   it('leaves a past adopted row’s text, as every Google edit does', () => {
@@ -4108,6 +4125,124 @@ describe('a fallback master a delta brings back as a series (#756 review 2)', ()
     )
     expect(p.adoptions.map((a) => a.eventId)).toEqual(['i1'])
     expect(p.eventUpdates).toEqual([])
+  })
+})
+
+describe('a fallback master that now maps, after review 3 (#756)', () => {
+  const fallback = (id: string, etag: string): LinkRow =>
+    link(id, { kind: 'fallback', etag, icalUid: `${id}@google.com` })
+  const instance = (id: string, master: string, at: Date, eventId: string): LinkRow =>
+    link(id, {
+      kind: 'instance',
+      eventId,
+      recurringEventId: master,
+      originalStartAt: at,
+      etag: '"i1"',
+      icalUid: `${master}@google.com`,
+    })
+  const HOUR = 3_600_000
+
+  describe('one whose every instance ended before the listed window', () => {
+    // Mondays 09:00 New York until June 2026: a full list (timeMin = now - 30
+    // days) never holds it, so only its delta can remap it.
+    const ENDED: GoogleEvent = {
+      id: 'ended1',
+      iCalUID: 'ended1@google.com',
+      etag: '"e2"',
+      status: 'confirmed',
+      summary: 'Old class',
+      start: { dateTime: '2026-01-05T09:00:00-05:00', timeZone: TZ },
+      end: { dateTime: '2026-01-05T10:00:00-05:00', timeZone: TZ },
+      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20260601T000000Z'],
+    }
+    const AT = new Date('2026-05-25T13:00:00Z')
+    const INSTANCE = 'ended1_20260525T130000Z'
+    const links = map<LinkRow>([
+      ['ended1', fallback('ended1', '"e1"')],
+      [INSTANCE, instance(INSTANCE, 'ended1', AT, 'e-old')],
+    ])
+    const events = map<TargetEvent>([
+      ['e-old', event('e-old', { startAt: AT, endAt: new Date(AT.getTime() + HOUR) })],
+    ])
+
+    it('asks for no full list, which would leave it out and ask again every run', () => {
+      expect(needsAdoptionList([ENDED], links, TZ, NOW)).toBe(false)
+      const full = planSync(state({ firstSync: false, fullList: true, links, events }))
+      expect(full.links).toEqual([])
+      expect(full.linkDeletes).toEqual([])
+      expect(full.seriesInserts).toEqual([])
+    })
+
+    it('is remapped by the delta itself, so no later delta lists it as a fallback', () => {
+      const p = planSync(state({ firstSync: false, items: [ENDED], links, events }))
+      const seriesId = p.seriesInserts[0]!.id
+      expect(linkOf(p, 'ended1')).toMatchObject({ kind: 'series', seriesId })
+      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId }])
+      expect(linkOf(p, INSTANCE)).toMatchObject({ kind: 'override', eventId: 'e-old' })
+      expect(p.eventDeletes).toEqual([])
+    })
+  })
+
+  describe('one whose Google edit also changed its length (review 3)', () => {
+    // Every 2 weeks for 60 minutes, stored as a fallback; the person makes it
+    // weekly for 90 minutes, which Cybond repeats.
+    const TEAM90: GoogleEvent = {
+      id: 'tm',
+      iCalUID: 'tm@google.com',
+      etag: '"m2"',
+      status: 'confirmed',
+      summary: 'Team',
+      start: { dateTime: '2027-01-04T09:00:00-05:00', timeZone: TZ },
+      end: { dateTime: '2027-01-04T10:30:00-05:00', timeZone: TZ },
+      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO'],
+    }
+    const AT = new Date('2027-01-11T14:00:00Z')
+    const EDITED_AT = new Date('2027-01-18T14:00:00Z')
+    const links = map<LinkRow>([
+      ['tm', fallback('tm', '"m1"')],
+      ['tm_20270111T140000Z', instance('tm_20270111T140000Z', 'tm', AT, 'e1')],
+      ['tm_20270118T140000Z', instance('tm_20270118T140000Z', 'tm', EDITED_AT, 'e2')],
+    ])
+    const events = map<TargetEvent>([
+      ['e1', event('e1', { startAt: AT, endAt: new Date(AT.getTime() + HOUR) })],
+      [
+        'e2',
+        event('e2', {
+          startAt: EDITED_AT,
+          endAt: new Date(EDITED_AT.getTime() + HOUR),
+          editedSinceSync: true,
+        }),
+      ],
+    ])
+    const remap = (master: GoogleEvent) =>
+      planSync(state({ firstSync: false, fullList: true, items: [master], links, events }))
+
+    it('makes an unlisted, unedited row on the rule a plain occurrence with the new end', () => {
+      const p = remap(TEAM90)
+      expect(p.adoptions.map((a) => a.eventId)).toEqual(['e1', 'e2'])
+      expect(p.linkDeletes).toEqual(['tm_20270111T140000Z'])
+      expect(p.eventUpdates).toEqual([
+        {
+          id: 'e1',
+          fields: {
+            title: 'Team',
+            description: null,
+            location: null,
+            startAt: AT,
+            endAt: new Date(AT.getTime() + 1.5 * HOUR),
+          },
+        },
+      ])
+      // The person's own edit stays theirs: an override, untouched.
+      expect(linkOf(p, 'tm_20270118T140000Z')).toMatchObject({ kind: 'override', eventId: 'e2' })
+    })
+
+    it('keeps a row whose end differs under an unchanged master an override', () => {
+      const p = remap({ ...TEAM90, etag: '"m1"' })
+      expect(p.linkDeletes).toEqual([])
+      expect(p.eventUpdates).toEqual([])
+      expect(linkOf(p, 'tm_20270111T140000Z')).toMatchObject({ kind: 'override', eventId: 'e1' })
+    })
   })
 })
 

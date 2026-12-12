@@ -440,14 +440,40 @@ function remapsFallback(item: GoogleEvent, link: LinkRow | undefined, timeZone: 
  * lists a fallback master that now maps (`remapsFallback`), whose rows only a
  * full list adopts as plain occurrences (an instance it leaves out is
  * unmodified, its text the master's); a delta's adoption would leave each one
- * an override for good, following no later master edit.
+ * an override for good, following no later master edit. Only while the master
+ * holds a live `instance` link a full list would hold it for (`hasInstanceFrom`):
+ * a full list leaves out a master whose instances all ended before its window,
+ * so relisting for one would repeat every run; its delta remaps it, its rows
+ * (all past, never rewritten) adopted as overrides. `links` holds the donors
+ * the delta's masters take (#377 move).
  */
 export function needsAdoptionList(
   items: readonly GoogleEvent[],
   links: ReadonlyMap<string, LinkRow>,
   timeZone: string,
+  now: Date,
 ): boolean {
-  return items.some((item) => remapsFallback(item, links.get(item.id ?? ''), timeZone))
+  const { from } = expansionWindow(now)
+  return items.some((item) => {
+    const link = links.get(item.id ?? '')
+    return remapsFallback(item, link, timeZone) && hasInstanceFrom(links, link!, from)
+  })
+}
+
+/** Whether a fallback master holds a live `instance` link starting at or after `from`. */
+function hasInstanceFrom(
+  links: ReadonlyMap<string, LinkRow>,
+  master: LinkRow,
+  from: Date,
+): boolean {
+  return [...links.values()].some(
+    (child) =>
+      child.kind === 'instance' &&
+      child.state === 'active' &&
+      child.recurringEventId === master.googleEventId &&
+      child.originalStartAt !== null &&
+      child.originalStartAt.getTime() >= from.getTime(),
+  )
 }
 
 /** The window a fallback master's instances are expanded into. */
@@ -574,13 +600,7 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
       return series !== undefined && (series.until === null || at(series.until))
     }
     case 'fallback':
-      return [...state.links.values()].some(
-        (child) =>
-          child.kind === 'instance' &&
-          child.state === 'active' &&
-          child.recurringEventId === link.googleEventId &&
-          at(child.originalStartAt),
-      )
+      return hasInstanceFrom(state.links, link, from)
     default:
       return false
   }
@@ -1123,15 +1143,16 @@ export function planSync(input: SyncState): SyncPlan {
    * never deleted and imported again. Each live `instance` link's row at a
    * slot Google holds (the rule's, bar an EXDATE, or an RDATE) joins the
    * series (`adoptions`), whatever its status or age, and is never moved: one
-   * exactly where the series puts it, untouched since the sync and no listed
-   * child's, in a full list (one a delta leaves out may be a text-only Google
-   * exception: only a full list says its text is the master's), becomes a plain
-   * occurrence (its link goes; an RDATE one takes an RDATE link under Google's
-   * instance id) and, when the master changed since it was stored (`edited`)
-   * and the row is still `changeable`, takes the master's text, as Google shows
-   * it; any other an override (its link retagged, keeping its row, original
-   * start and etag). A delta that lists such a master is listed again in full
-   * first (`needsAdoptionList`), so the delta path is a guard only. A row off
+   * exactly where the series puts it (its end too, unless the master changed
+   * since it was stored, `edited`: the same edit may have changed its length),
+   * untouched since the sync and no listed child's, in a full list (one a delta
+   * leaves out may be a text-only Google exception: only a full list says its
+   * text is the master's), becomes a plain occurrence (its link goes; an RDATE
+   * one takes an RDATE link under Google's instance id) and, when `edited` and
+   * the row is still `changeable`, takes the master's text and the slot's end,
+   * as Google shows it; any other an override (its link retagged, keeping its
+   * row, original start and etag). A delta that lists such a master with a row
+   * to adopt is listed again in full first (`needsAdoptionList`). A row off
    * the rule goes as a gone master's instance does, or stays with its link
    * detached when it must (`changeable`) or the person edited it. Every adopted
    * row's original slot and start, and the original slot of a link with no live
@@ -1181,13 +1202,16 @@ export function planSync(input: SyncState): SyncPlan {
       hold(at)
       hold(row.startAt)
       plan.adoptions.push({ eventId: row.id, seriesId: series.id })
+      // Unlisted in a full list, a row on its slot the person left is Google's
+      // unmodified instance: when the master changed, its end is the new one.
+      const sameEnd = row.endAt?.getTime() === end.getTime()
       const exact =
         state.fullList &&
         !listed.has(link.googleEventId) &&
         !row.editedSinceSync &&
         !row.allDay &&
         row.startAt?.getTime() === at.getTime() &&
-        row.endAt?.getTime() === end.getTime()
+        (sameEnd || edited)
       if (!exact) {
         const override = linkWrite(link, { kind: 'override' })
         retagged.set(link.googleEventId, override)
@@ -1199,9 +1223,10 @@ export function planSync(input: SyncState): SyncPlan {
       } else {
         plan.linkDeletes.push(link.googleEventId)
       }
+      // The row is the new series' occurrence: counted with it, not as an update.
       if (exact && edited && changeable(row, now)) {
-        plan.eventUpdates.push({ id: row.id, fields: masterText(item) })
-        counts.updated++
+        const times = sameEnd ? {} : { startAt: at, endAt: end }
+        plan.eventUpdates.push({ id: row.id, fields: { ...masterText(item), ...times } })
       }
     }
   }

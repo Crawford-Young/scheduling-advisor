@@ -628,6 +628,48 @@ async function readDonors(
   items: readonly GoogleEvent[],
   now: Date,
 ): Promise<DonorRead> {
+  const donors = await readDonorLinks(userId, calendarId, items)
+  const eventIds = donors.flatMap((donor) => (donor.eventId === null ? [] : [donor.eventId]))
+  const seriesIds = donors.flatMap((donor) =>
+    donor.kind === 'series' && donor.seriesId !== null ? [donor.seriesId] : [],
+  )
+  const read: DonorRead = { donors, events: [], series: [] }
+  for (const chunk of chunks(eventIds)) {
+    const rows = await db
+      .select(eventColumns)
+      .from(events)
+      .where(and(eq(events.userId, userId), inArray(events.id, chunk)))
+    read.events.push(...(rows as TargetEvent[]))
+  }
+  for (const chunk of chunks(seriesIds)) {
+    read.series.push(
+      ...(await db
+        .select()
+        .from(eventSeries)
+        .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, chunk)))),
+    )
+    const rows = await db
+      .select(eventColumns)
+      .from(events)
+      .where(
+        and(
+          eq(events.userId, userId),
+          inArray(events.seriesId, chunk),
+          eq(events.status, 'pending'),
+          gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
+        ),
+      )
+    read.events.push(...(rows as TargetEvent[]))
+  }
+  return read
+}
+
+/** The donor links alone (`readDonors`): owner-scoped, in chunks of iCalUIDs never logged. */
+async function readDonorLinks(
+  userId: string,
+  calendarId: string,
+  items: readonly GoogleEvent[],
+): Promise<DonorLink[]> {
   const uids = new Set<string>()
   for (const item of items) if (item.iCalUID) uids.add(item.iCalUID)
   const donors: DonorLink[] = []
@@ -662,39 +704,27 @@ async function readDonors(
       )
     donors.push(...rows)
   }
-  const eventIds = donors.flatMap((donor) => (donor.eventId === null ? [] : [donor.eventId]))
-  const seriesIds = donors.flatMap((donor) =>
-    donor.kind === 'series' && donor.seriesId !== null ? [donor.seriesId] : [],
-  )
-  const read: DonorRead = { donors, events: [], series: [] }
-  for (const chunk of chunks(eventIds)) {
-    const rows = await db
-      .select(eventColumns)
-      .from(events)
-      .where(and(eq(events.userId, userId), inArray(events.id, chunk)))
-    read.events.push(...(rows as TargetEvent[]))
-  }
-  for (const chunk of chunks(seriesIds)) {
-    read.series.push(
-      ...(await db
-        .select()
-        .from(eventSeries)
-        .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, chunk)))),
-    )
-    const rows = await db
-      .select(eventColumns)
-      .from(events)
-      .where(
-        and(
-          eq(events.userId, userId),
-          inArray(events.seriesId, chunk),
-          eq(events.status, 'pending'),
-          gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
-        ),
-      )
-    read.events.push(...(rows as TargetEvent[]))
-  }
-  return read
+  return donors
+}
+
+/**
+ * Whether a delta must be listed again in full (`needsAdoptionList`), read over
+ * this calendar's links and the donor links its masters would take (#377
+ * move): a fallback master moving in as a series adopts its rows from a full
+ * list, as one of this calendar's does. A delta listing no master reads no donors.
+ */
+async function needsRelist(
+  userId: string,
+  calendarId: string,
+  items: readonly GoogleEvent[],
+  links: ReadonlyMap<string, LinkRow>,
+  timeZone: string,
+  now: Date,
+): Promise<boolean> {
+  const masters = items.filter((item) => item.recurrence?.length)
+  const donors = await readDonorLinks(userId, calendarId, masters)
+  const merged = withDonors(items, [], links, donors, timeZone, listedWhole({ fullList: false }))
+  return needsAdoptionList(items, merged.links, timeZone, now)
 }
 
 /** The calendar's links and every Cybond row the plan may touch. */
@@ -1107,10 +1137,15 @@ async function run(
   const adoptionList = page !== null && page.uids.length >= MAX_ADOPTIONS_PER_RUN
   const keepToken = uidBackfill || remap || adoptionList
   const delta = await listChanges(userId, calendarId, keepToken ? null : claimed.syncToken, now)
-  // A delta listing a fallback master that now maps (#756) is listed again in
-  // full, keeping its token as the remap's list does: only a full list adopts
-  // the master's rows as plain occurrences (`needsAdoptionList`).
-  const adoptionRelist = !delta.fullList && needsAdoptionList(delta.items, stored.links, timeZone)
+  // A delta listing a fallback master that now maps (#756), its own or one it
+  // takes from a deselected calendar (#377 move), with a row to adopt is listed
+  // again in full, keeping its token as the remap's list does: only a full list
+  // adopts the master's rows as plain occurrences (`needsAdoptionList`).
+  const adoptionRelist =
+    !delta.fullList &&
+    (await at('read', () =>
+      needsRelist(userId, calendarId, delta.items, stored.links, timeZone, now),
+    ))
   const listedChanges = adoptionRelist ? await listChanges(userId, calendarId, null, now) : delta
   const { nextSyncToken, fullList } = listedChanges
   // A full list holds every copy already. The page's list passes its settled rows;
