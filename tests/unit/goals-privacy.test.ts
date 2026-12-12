@@ -85,18 +85,32 @@ const CY_GOALS_FILE = `${CY_GOALS_PATH}.ts`
 const TRANSITIVE_STOP_AT: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [CY_GOALS_FILE, new Set(['src/lib/chat/tools.ts'])],
 ])
+/** Where an allowed goal table may be referenced: one guard function, and the one function that may call it. */
+interface GuardAllowance {
+  /** The non-exported top-level function every reference to the table must sit in. */
+  readonly guard: string
+  /** The top-level function the guard may be called from, with that function's own first parameter. */
+  readonly caller: string
+}
+
 /**
  * The one goal-table value import (an import declaration only: never a re-export) allowed in an
- * intermediate, by file (repo path with its extension), symbol and the one non-exported function
- * every reference to it must sit in: `goals` in `notGoalDoneEvent` of `src/server/core/events.ts`, inside an owner-bound
- * `NOT EXISTS (... goals.user_id = userId)` guard that blocks deleting a goal's done event and
- * returns no goal data. The function must be one `return sql`...`` naming the table only as a
- * template value or a column of it. The walk still enters the file; any other goal import there
- * is caught.
+ * intermediate, by file (repo path with its extension), symbol and guard: `goals` in
+ * `notGoalDoneEvent` of `src/server/core/events.ts`, a `NOT EXISTS (... goals.user_id = userId)`
+ * guard that blocks deleting a goal's done event. It reads one bit per event (whether a goal of
+ * `userId` names it as its done event) for whatever `userId` it is handed, so it is called only
+ * from `deletableEvent` with that function's own user id parameter. The function must be one
+ * `return sql`...`` naming the table only as a template value or a column of it. The walk still
+ * enters the file; any other goal import there is caught.
  */
-const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
-  ['src/server/core/events.ts', new Map([['goals', 'notGoalDoneEvent']])],
-])
+const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, GuardAllowance>> = new Map(
+  [
+    [
+      'src/server/core/events.ts',
+      new Map([['goals', { guard: 'notGoalDoneEvent', caller: 'deletableEvent' }]]),
+    ],
+  ],
+)
 /** Every root the importer scans read. */
 const SCANNED_ROOTS = ['src', 'evals', 'scripts'] as const
 /** Where a source with no stated file is taken to live (a cross-user module's depth). */
@@ -216,30 +230,72 @@ function scriptKindOf(file: string): ts.ScriptKind {
 /** The schema module's repo path (no extension). */
 const SCHEMA_PATH = 'src/db/schema'
 
+/**
+ * How a file's goal-table use may be allowed: a named import by `allowedTables`, a namespace or
+ * default import of the schema only in the db module (handed to drizzle()), a re-export or a
+ * dynamic load of the schema never.
+ */
+type GoalTableAllowance = 'table' | 'namespace' | 'none'
+
 /** One goal table a file takes from the schema: imported for use, or passed on by a re-export. */
 interface GoalTableUse {
   readonly name: string
-  readonly reexport: boolean
+  readonly allowance: GoalTableAllowance
+}
+
+/** The one file whose schema namespace import is allowed, when drizzle() alone receives it. */
+const SCHEMA_NAMESPACE_FILE = 'src/db/index.ts'
+
+/** Whether a string literal names the schema module (resolved from `file`). */
+function namesSchema(specifier: ts.Node | undefined, file: string): boolean {
+  return (
+    specifier !== undefined &&
+    ts.isStringLiteralLike(specifier) &&
+    isRepoSpecifier(specifier.text) &&
+    resolveSpecifier(specifier.text, file) === SCHEMA_PATH
+  )
+}
+
+/** Whether a call is `import(...)` or `require(...)`. */
+function isLoadCall(node: ts.CallExpression): boolean {
+  return (
+    node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+    (ts.isIdentifier(node.expression) && node.expression.text === 'require')
+  )
 }
 
 /**
  * The goal tables a source (living at `file`) value-imports or value-re-exports from the schema
- * module, matched by resolved path; type-only names are left out and `export *` names them all.
+ * module, matched by resolved path; type-only names are left out, and `export *`, a namespace or
+ * default import, and a `require`, `import()` or `import =` of the schema name them all.
  */
 function valueGoalTables(source: string, file: string): GoalTableUse[] {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
   const fromSchema = (specifier: ts.Expression | undefined): boolean =>
-    specifier !== undefined &&
-    ts.isStringLiteral(specifier) &&
-    isRepoSpecifier(specifier.text) &&
-    resolveSpecifier(specifier.text, file) === SCHEMA_PATH
+    specifier !== undefined && ts.isStringLiteral(specifier) && namesSchema(specifier, file)
   const valueNames = (bindings: ts.NamedImportsOrExports): string[] =>
     bindings.elements
       .filter((element) => !element.isTypeOnly)
       .map((element) => (element.propertyName ?? element.name).text)
       .filter((name) => GOAL_TABLES.has(name))
-  const uses = (names: readonly string[], reexport: boolean): GoalTableUse[] =>
-    names.map((name) => ({ name, reexport }))
+  const uses = (names: readonly string[], allowance: GoalTableAllowance): GoalTableUse[] =>
+    names.map((name) => ({ name, allowance }))
+  // A require, import() or import = of the schema, anywhere in the file, loads every table.
+  const loads: GoalTableUse[] = []
+  const findLoads = (node: ts.Node): void => {
+    const loaded =
+      (ts.isCallExpression(node) &&
+        isLoadCall(node) &&
+        node.arguments[0] !== undefined &&
+        namesSchema(unwrapExpression(node.arguments[0]), file)) ||
+      (ts.isImportEqualsDeclaration(node) &&
+        !node.isTypeOnly &&
+        ts.isExternalModuleReference(node.moduleReference) &&
+        namesSchema(node.moduleReference.expression, file))
+    if (loaded) loads.push(...uses([...GOAL_TABLES], 'none'))
+    ts.forEachChild(node, findLoads)
+  }
+  findLoads(tree)
   // Local names a schema import binds to a goal table, so a later `export { local }` is a re-export.
   const locals = new Map<string, string>()
   for (const statement of tree.statements) {
@@ -259,14 +315,19 @@ function valueGoalTables(source: string, file: string): GoalTableUse[] {
       if (!element.isTypeOnly && GOAL_TABLES.has(table)) locals.set(element.name.text, table)
     }
   }
-  return tree.statements.flatMap((statement): GoalTableUse[] => {
+  const declared = tree.statements.flatMap((statement): GoalTableUse[] => {
     if (ts.isImportDeclaration(statement)) {
       const clause = statement.importClause
       const bindings = clause?.namedBindings
       if (!fromSchema(statement.moduleSpecifier) || clause?.isTypeOnly !== false) return []
-      return bindings !== undefined && ts.isNamedImports(bindings)
-        ? uses(valueNames(bindings), false)
-        : []
+      const whole =
+        clause.name !== undefined || (bindings !== undefined && ts.isNamespaceImport(bindings))
+      return [
+        ...(whole ? uses([...GOAL_TABLES], 'namespace') : []),
+        ...(bindings !== undefined && ts.isNamedImports(bindings)
+          ? uses(valueNames(bindings), 'table')
+          : []),
+      ]
     }
     if (ts.isExportDeclaration(statement)) {
       if (statement.isTypeOnly) return []
@@ -278,19 +339,237 @@ function valueGoalTables(source: string, file: string): GoalTableUse[] {
             .filter((element) => !element.isTypeOnly)
             .map((element) => locals.get((element.propertyName ?? element.name).text))
             .filter((table): table is string => table !== undefined),
-          true,
+          'none',
         )
       }
       if (!fromSchema(statement.moduleSpecifier)) return []
-      if (clause === undefined || ts.isNamespaceExport(clause)) return uses([...GOAL_TABLES], true)
-      return uses(valueNames(clause), true)
+      if (clause === undefined || ts.isNamespaceExport(clause))
+        return uses([...GOAL_TABLES], 'none')
+      return uses(valueNames(clause), 'none')
     }
     if (ts.isExportAssignment(statement) && ts.isIdentifier(statement.expression)) {
       const table = locals.get(statement.expression.text)
-      return table === undefined ? [] : uses([table], true)
+      return table === undefined ? [] : uses([table], 'none')
     }
     return []
   })
+  return [...declared, ...loads]
+}
+
+/** Whether a file's goal-table use is one its allowance lets through. */
+function isAllowedUse(
+  use: GoalTableUse,
+  file: string,
+  allowedTables: ReadonlyMap<string, ReadonlyMap<string, GuardAllowance>>,
+): boolean {
+  if (use.allowance === 'table') return allowedTables.get(file)?.has(use.name) === true
+  return use.allowance === 'namespace' && file === SCHEMA_NAMESPACE_FILE
+}
+
+/** Whether a module specifier is drizzle-orm or one of its entry points. */
+function isDrizzleModule(specifier: string): boolean {
+  return specifier === 'drizzle-orm' || specifier.startsWith('drizzle-orm/')
+}
+
+/** Whether a source value-imports `name` from a module `fromModule` accepts. */
+function importsName(
+  tree: ts.SourceFile,
+  name: string,
+  fromModule: (specifier: string) => boolean,
+): boolean {
+  return tree.statements.some((statement) => {
+    const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined
+    const bindings = clause?.namedBindings
+    return (
+      ts.isImportDeclaration(statement) &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      fromModule(statement.moduleSpecifier.text) &&
+      clause?.isTypeOnly === false &&
+      bindings !== undefined &&
+      ts.isNamedImports(bindings) &&
+      bindings.elements.some((element) => !element.isTypeOnly && element.name.text === name)
+    )
+  })
+}
+
+/**
+ * The 1-based lines where the db module (`src/db/index.ts`) uses its schema namespace import other
+ * than as a property of an object literal handed to drizzle-orm's own `drizzle()` (type uses
+ * aside), so the namespace can be neither exported, read nor passed anywhere else.
+ */
+function schemaNamespaceEscapes(source: string, file: string): number[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const locals = new Set<string>()
+  for (const statement of tree.statements) {
+    if (!ts.isImportDeclaration(statement) || !namesSchema(statement.moduleSpecifier, file))
+      continue
+    const clause = statement.importClause
+    const bindings = clause?.namedBindings
+    if (clause === undefined || clause.isTypeOnly) continue
+    if (clause.name !== undefined) locals.add(clause.name.text)
+    if (bindings !== undefined && ts.isNamespaceImport(bindings)) locals.add(bindings.name.text)
+  }
+  const ownDrizzle =
+    importsName(tree, 'drizzle', isDrizzleModule) && !rebindsName(tree, 'drizzle', isDrizzleModule)
+  const inDrizzleOptions = (node: ts.Identifier): boolean => {
+    const property = node.parent
+    const handed =
+      (ts.isShorthandPropertyAssignment(property) && property.name === node) ||
+      (ts.isPropertyAssignment(property) && property.initializer === node)
+    const call = property.parent.parent
+    return (
+      ownDrizzle &&
+      handed &&
+      ts.isObjectLiteralExpression(property.parent) &&
+      ts.isCallExpression(call) &&
+      ts.isIdentifier(call.expression) &&
+      call.expression.text === 'drizzle' &&
+      call.arguments.includes(property.parent)
+    )
+  }
+  const lines: number[] = []
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isIdentifier(node) &&
+      locals.has(node.text) &&
+      !isNamePosition(node) &&
+      !ts.isImportClause(node.parent) &&
+      !ts.isNamespaceImport(node.parent) &&
+      !ts.isPartOfTypeNode(node) &&
+      !ts.isTypeQueryNode(node.parent) &&
+      !inDrizzleOptions(node)
+    )
+      lines.push(lineOf(tree, node))
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return lines
+}
+
+/**
+ * Goal table names in SQL text: the three snake_case names anywhere, and `goals` or `measures`
+ * after a FROM-like keyword or before a snake_case column. Prose ("your goals") passes.
+ */
+const RAW_GOAL_TABLE_SQL: readonly RegExp[] = [
+  /\b(measure_entries|goal_targets|goal_series_links)\b/i,
+  /\b(?:from|join|into|update|table)\s+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(goals|measures)\b/i,
+  /\b(goals|measures)"?\s*\.\s*"?[a-z]+_[a-z_]+/i,
+  // A comma-list FROM (`from events e, goals`), each earlier item a name with an optional alias.
+  /\bfrom\s+(?:[^\s,;()]+(?:\s+(?:as\s+)?[a-z_]\w*)?\s*,\s*)+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(goals|measures)\b/i,
+]
+/** A whole string that is a goal table's name, optionally quoted and `public.`-qualified. */
+const WHOLE_GOAL_TABLE = /^\s*(?:"?public"?\s*\.\s*)?"?(goals|measures)"?\s*$/
+/** The same in any case, for a `.raw()` argument, which Postgres folds to lower case. */
+const WHOLE_GOAL_TABLE_ANY_CASE = new RegExp(WHOLE_GOAL_TABLE.source, 'i')
+/**
+ * Calls and `new`s whose string argument becomes a table: `sql.raw`, `sql.identifier`, drizzle-orm's
+ * root `name` (the same function as `sql.identifier`), `pgTable`, `new Name`, `new StringChunk`.
+ */
+const TABLE_NAMING_CALLS: ReadonlySet<string> = new Set([
+  'raw',
+  'identifier',
+  'name',
+  'pgTable',
+  'Name',
+  'StringChunk',
+])
+/** Those whose text is raw SQL, which Postgres folds to lower case, and a `sql` template's own text. */
+const RAW_TEXT_CALLS: ReadonlySet<string> = new Set(['raw', 'StringChunk', 'sql'])
+
+/** Whether a template piece is a whole text of a `sql`-tagged template (`sql`goals``, `${a}goals${b}`). */
+function isSqlTemplatePiece(piece: ts.Node): boolean {
+  let template: ts.Node
+  if (ts.isNoSubstitutionTemplateLiteral(piece)) template = piece
+  else if (ts.isTemplateHead(piece)) template = piece.parent
+  else if (ts.isTemplateMiddle(piece) || ts.isTemplateTail(piece)) template = piece.parent.parent
+  else return false
+  const tagged = template.parent
+  return ts.isTaggedTemplateExpression(tagged) && calleeName(tagged.tag) === 'sql'
+}
+
+/** The name a call's callee ends in: `f` of `f()`, `a.f()` or `a['f']()`, else undefined. */
+function calleeName(callee: ts.Expression): string | undefined {
+  if (ts.isIdentifier(callee)) return callee.text
+  if (ts.isElementAccessExpression(callee)) return literalKey(callee.argumentExpression)
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined
+}
+
+/** Whether a node only wraps its expression: parentheses, `as`, `satisfies`, a `<T>` cast or `!`. */
+function isCastWrapper(node: ts.Node): boolean {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isTypeAssertionExpression(node)
+  )
+}
+
+/** Whether a file is the schema module itself, whose own table names are its definitions. */
+function isSchemaFile(file: string): boolean {
+  return file.replace(/\.(?:[cm]?[jt]sx?)$/, '').replace(/\/index$/, '') === SCHEMA_PATH
+}
+
+/**
+ * The goal tables a source names in raw SQL, each with its line: every string and template text
+ * (module specifiers and comments aside) is read against `RAW_GOAL_TABLE_SQL`.
+ */
+function rawGoalTableNames(source: string, file: string): string[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const found: string[] = []
+  const isSpecifier = (node: ts.Node): boolean =>
+    ts.isImportDeclaration(node.parent) ||
+    ts.isExportDeclaration(node.parent) ||
+    ts.isExternalModuleReference(node.parent) ||
+    (ts.isCallExpression(node.parent) && isLoadCall(node.parent))
+  const sqlTable = (text: string): string | undefined =>
+    RAW_GOAL_TABLE_SQL.map((pattern) => pattern.exec(text)?.[1]).find((name) => name !== undefined)
+  const visit = (node: ts.Node): void => {
+    // A template is also read whole, each value a placeholder name, so SQL split by `${}` is seen.
+    const text = ts.isTemplateExpression(node)
+      ? [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join(' _ ')
+      : ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node) ||
+          ts.isTemplateHead(node) ||
+          ts.isTemplateMiddle(node) ||
+          ts.isTemplateTail(node)
+        ? node.text
+        : undefined
+    if (text !== undefined && !isSpecifier(node)) {
+      const table = sqlTable(text)
+      // A bare string equal to a table name is not read (`keywords: ['measures']` is real UI
+      // text); only one handed (past casts, or in an array) to a call or `new` that turns it into
+      // a table (`TABLE_NAMING_CALLS`), or a whole text of a `sql` template.
+      let argument: ts.Node = node
+      while (isCastWrapper(argument.parent) || ts.isArrayLiteralExpression(argument.parent))
+        argument = argument.parent
+      const call = argument.parent
+      const callee =
+        (ts.isCallExpression(call) || ts.isNewExpression(call)) &&
+        call.arguments?.some((each) => each === argument) === true
+          ? calleeName(call.expression)
+          : undefined
+      const namer =
+        callee !== undefined && TABLE_NAMING_CALLS.has(callee)
+          ? callee
+          : isSqlTemplatePiece(node)
+            ? 'sql'
+            : undefined
+      const whole =
+        namer === undefined
+          ? undefined
+          : (RAW_TEXT_CALLS.has(namer) ? WHOLE_GOAL_TABLE_ANY_CASE : WHOLE_GOAL_TABLE).exec(
+              text,
+            )?.[1]
+      if (table !== undefined)
+        found.push(`names ${table.toLowerCase()} in SQL at line ${lineOf(tree, node)}`)
+      else if (whole !== undefined)
+        found.push(`names ${whole.toLowerCase()} as a table name at line ${lineOf(tree, node)}`)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return found
 }
 
 /** Parsed results by source text: the chains share most of their modules. */
@@ -315,6 +594,174 @@ function unwrapExpression(expression: ts.Expression): ts.Expression {
   )
     current = current.expression
   return current
+}
+
+/** A `require()` or `import()` of a drizzle-orm module, by its literal argument. */
+function loadsDrizzle(node: ts.Node): node is ts.CallExpression {
+  const [argument] = ts.isCallExpression(node) && isLoadCall(node) ? node.arguments : []
+  const bare = argument === undefined ? undefined : unwrapExpression(argument)
+  return bare !== undefined && ts.isStringLiteralLike(bare) && isDrizzleModule(bare.text)
+}
+
+/** Where a load's module value lands: the load past its casts and `await`s, and whether it is settled (a `require`, or an awaited `import()` rather than its promise). */
+interface LoadValue {
+  readonly wrapped: ts.Node
+  readonly settled: boolean
+}
+
+/** The module value a `require()` or `import()` call yields, as `LoadValue` describes. */
+function loadValue(load: ts.CallExpression): LoadValue {
+  let wrapped: ts.Node = load
+  let awaited = false
+  while (isCastWrapper(wrapped.parent) || ts.isAwaitExpression(wrapped.parent)) {
+    awaited ||= ts.isAwaitExpression(wrapped.parent)
+    wrapped = wrapped.parent
+  }
+  return { wrapped, settled: awaited || load.expression.kind !== ts.SyntaxKind.ImportKeyword }
+}
+
+/**
+ * The 1-based lines, ascending, where a source takes any of `names` from drizzle-orm (any entry
+ * point): a value import or re-export of one, any `export *` of a drizzle module, a destructure
+ * of one (or a rest, or a computed key) off a `require()` or awaited `import()` of one, a member
+ * of such a load that is one or is computed, and a drizzle namespace (`import * as`, a default
+ * import, `import =`, or a load held whole in a name) used as anything but `ns.<another name>`
+ * (type uses aside). Any other use of a load (an un-awaited `import()`, a load handed on) fails.
+ */
+function drizzleNameLines(tree: ts.SourceFile, names: ReadonlySet<string>): number[] {
+  const lines = new Set<number>()
+  const namespaces = new Set<string>()
+  const declarations = new Set<ts.Node>()
+  const fromDrizzle = (specifier: ts.Expression | undefined): boolean =>
+    specifier !== undefined && ts.isStringLiteral(specifier) && isDrizzleModule(specifier.text)
+  const hold = (name: ts.Identifier): void => {
+    namespaces.add(name.text)
+    declarations.add(name)
+  }
+  const collect = (node: ts.Node): void => {
+    const clause = ts.isImportDeclaration(node) ? node.importClause : undefined
+    if (
+      ts.isImportDeclaration(node) &&
+      fromDrizzle(node.moduleSpecifier) &&
+      clause?.isTypeOnly === false
+    ) {
+      if (clause.name !== undefined) hold(clause.name)
+      if (clause.namedBindings !== undefined && ts.isNamespaceImport(clause.namedBindings))
+        hold(clause.namedBindings.name)
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      !node.isTypeOnly &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      fromDrizzle(node.moduleReference.expression)
+    )
+      hold(node.name)
+    else if (loadsDrizzle(node)) {
+      const { wrapped, settled } = loadValue(node)
+      const holder = wrapped.parent
+      if (settled && ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name))
+        hold(holder.name)
+    }
+    ts.forEachChild(node, collect)
+  }
+  collect(tree)
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportSpecifier(node)) {
+      const clause = node.parent.parent
+      if (
+        names.has((node.propertyName ?? node.name).text) &&
+        !node.isTypeOnly &&
+        !clause.isTypeOnly &&
+        fromDrizzle(clause.parent.moduleSpecifier)
+      )
+        lines.add(lineOf(tree, node))
+    } else if (
+      ts.isExportDeclaration(node) &&
+      fromDrizzle(node.moduleSpecifier) &&
+      !node.isTypeOnly
+    ) {
+      const clause = node.exportClause
+      if (clause === undefined || ts.isNamespaceExport(clause)) lines.add(lineOf(tree, node))
+      else
+        for (const element of clause.elements)
+          if (!element.isTypeOnly && names.has((element.propertyName ?? element.name).text))
+            lines.add(lineOf(tree, element))
+    } else if (loadsDrizzle(node)) {
+      const { wrapped, settled } = loadValue(node)
+      const holder = wrapped.parent
+      const member =
+        (ts.isPropertyAccessExpression(holder) || ts.isElementAccessExpression(holder)) &&
+        holder.expression === wrapped
+          ? memberName(holder).name
+          : undefined
+      if (!settled) lines.add(lineOf(tree, node))
+      else if (ts.isVariableDeclaration(holder) && ts.isObjectBindingPattern(holder.name)) {
+        for (const element of holder.name.elements) {
+          const key = bindingKey(element)
+          if (element.dotDotDotToken !== undefined || key === undefined || names.has(key))
+            lines.add(lineOf(tree, element))
+        }
+      } else if (!(ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name))) {
+        if (member === undefined || names.has(member)) lines.add(lineOf(tree, wrapped))
+      }
+    } else if (
+      ts.isIdentifier(node) &&
+      namespaces.has(node.text) &&
+      !declarations.has(node) &&
+      !isNamePosition(node) &&
+      !ts.isPartOfTypeNode(node) &&
+      !ts.isTypeQueryNode(node.parent)
+    ) {
+      const access = node.parent
+      const named =
+        ts.isPropertyAccessExpression(access) &&
+        access.expression === node &&
+        !names.has(access.name.text)
+      if (!named) lines.add(lineOf(tree, node))
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return [...lines].sort((a, b) => a - b)
+}
+
+/**
+ * drizzle's pg-core table and view constructors (the `*WithSchema` ones exist at runtime only, not
+ * in its types): with one, a walked file could define a goal table under a name of its own.
+ * Other dialects' constructors are held by `FOREIGN_DIALECT`.
+ */
+const TABLE_CONSTRUCTORS: ReadonlySet<string> = new Set([
+  'pgTable',
+  'pgTableCreator',
+  'pgTableWithSchema',
+  'pgView',
+  'pgViewWithSchema',
+  'pgMaterializedView',
+  'pgMaterializedViewWithSchema',
+  'pgSchema',
+  'PgTable',
+  'PgSchema',
+  'PgView',
+  'PgMaterializedView',
+])
+
+/**
+ * A drizzle-orm entry point of a dialect other than Postgres (`sqlite-core`, `mysql-core`,
+ * `gel-core`, `singlestore-core`, or a path below one): each has table constructors of its own
+ * whose tables drizzle's PgDialect renders as Postgres reads, so a walked file may load none.
+ */
+const FOREIGN_DIALECT = /^drizzle-orm\/(?!pg-core(?:\/|$))[^/]+-core(?:\/|$)/
+
+/** The first module a source value-loads (as `valueSpecifiers` reads loads) that is a `FOREIGN_DIALECT`. */
+function foreignDialectLoad(source: string, file: string): string | undefined {
+  return valueSpecifiers(source, file).specifiers.find((specifier) =>
+    FOREIGN_DIALECT.test(specifier),
+  )
+}
+
+/** The 1-based lines where a source takes a table constructor from drizzle-orm (see `drizzleNameLines`). */
+function tableConstructorLines(source: string, file: string): number[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  return drizzleNameLines(tree, TABLE_CONSTRUCTORS)
 }
 
 /** Whether an identifier only names a member or declaration, so it is not a use of a binding. */
@@ -408,9 +855,8 @@ interface GuardFile {
   readonly guard: ts.FunctionDeclaration | undefined
 }
 
-/** The local names `source` binds to the schema's `table`, and its top-level function `functionName`. */
-function guardFile(source: string, file: string, table: string, functionName: string): GuardFile {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+/** The local names a parsed file binds to the schema's `table` through a named import. */
+function schemaLocals(tree: ts.SourceFile, file: string, table: string): ReadonlySet<string> {
   const locals = new Set<string>()
   for (const statement of tree.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
@@ -422,11 +868,102 @@ function guardFile(source: string, file: string, table: string, functionName: st
     for (const element of bindings.elements)
       if ((element.propertyName ?? element.name).text === table) locals.add(element.name.text)
   }
-  const guard = tree.statements.find(
+  return locals
+}
+
+/** The local names `source` binds to the schema's `table`, and its top-level function `functionName`. */
+function guardFile(source: string, file: string, table: string, functionName: string): GuardFile {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  return {
+    tree,
+    locals: schemaLocals(tree, file, table),
+    guard: topLevelFunction(tree, functionName),
+  }
+}
+
+/** A parsed file's first top-level function declaration named `name`. */
+function topLevelFunction(tree: ts.SourceFile, name: string): ts.FunctionDeclaration | undefined {
+  return tree.statements.find(
     (statement): statement is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(statement) && statement.name?.text === functionName,
+      ts.isFunctionDeclaration(statement) && statement.name?.text === name,
   )
-  return { tree, locals, guard }
+}
+
+/** Whether an identifier is a direct argument of a call (`f(x)`), so the call only reads it. */
+function isCallArgument(node: ts.Identifier): boolean {
+  return (
+    ts.isCallExpression(node.parent) && node.parent.arguments.some((argument) => argument === node)
+  )
+}
+
+/**
+ * The 1-based line of the first reference to the guard `functionName` that is not a direct call
+ * inside the top-level function `callerName` with one argument: the caller's own first parameter
+ * (plain: no default, no rest), which the caller's body and its other parameters (their defaults
+ * included) name only as a direct call argument, so nothing there can write, shadow or redeclare
+ * it. The guard reads a done bit for whatever user id it is handed; pinned so, it runs only on the
+ * id the caller was handed. The caller is held to the guard's escape rule (`functionEscapeLine`),
+ * but which id its own callers in the file hand it is not checked.
+ */
+function guardCallLine(
+  source: string,
+  file: string,
+  functionName: string,
+  callerName: string,
+): number | undefined {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const guard = topLevelFunction(tree, functionName)
+  const caller = topLevelFunction(tree, callerName)
+  const body = caller?.body
+  const [owner] = caller?.parameters ?? []
+  const ownerName =
+    owner !== undefined &&
+    ts.isIdentifier(owner.name) &&
+    owner.initializer === undefined &&
+    owner.dotDotDotToken === undefined
+      ? owner.name.text
+      : undefined
+  let ownerOnlyRead = body !== undefined
+  const readsOwner = (node: ts.Node): void => {
+    if (
+      ts.isIdentifier(node) &&
+      node.text === ownerName &&
+      !isNamePosition(node) &&
+      !isCallArgument(node)
+    )
+      ownerOnlyRead = false
+    ts.forEachChild(node, readsOwner)
+  }
+  if (body !== undefined) readsOwner(body)
+  for (const parameter of caller?.parameters.slice(1) ?? []) readsOwner(parameter)
+  let line: number | undefined
+  const visit = (node: ts.Node): void => {
+    if (
+      line === undefined &&
+      ts.isIdentifier(node) &&
+      node.text === functionName &&
+      node !== guard?.name &&
+      !isNamePosition(node)
+    ) {
+      const call = node.parent
+      const [argument] = ts.isCallExpression(call) ? call.arguments : []
+      const pinned =
+        ownerOnlyRead &&
+        body !== undefined &&
+        node.pos >= body.pos &&
+        node.end <= body.end &&
+        ts.isCallExpression(call) &&
+        call.expression === node &&
+        call.arguments.length === 1 &&
+        argument !== undefined &&
+        ts.isIdentifier(argument) &&
+        argument.text === ownerName
+      if (!pinned) line = lineOf(tree, node)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return line
 }
 
 /** A node's 1-based line. */
@@ -457,21 +994,7 @@ function escapingReferences(
   functionName: string,
 ): number[] {
   const { tree, locals, guard } = guardFile(source, file, table, functionName)
-  let guardEscapes =
-    guard !== undefined && (ts.getCombinedModifierFlags(guard) & ts.ModifierFlags.Export) !== 0
-  const findEscape = (node: ts.Node): void => {
-    if (
-      ts.isIdentifier(node) &&
-      node.text === functionName &&
-      node !== guard?.name &&
-      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
-      !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
-      !(ts.isCallExpression(node.parent) && node.parent.expression === node)
-    )
-      guardEscapes = true
-    ts.forEachChild(node, findEscape)
-  }
-  findEscape(tree)
+  const guardEscapes = escapeLine(tree, guard, functionName) !== undefined
   const lines: number[] = []
   const visit = (node: ts.Node): void => {
     if (isTableUse(node, locals) && node !== guard?.name) {
@@ -485,16 +1008,64 @@ function escapingReferences(
   return lines
 }
 
-/** Whether a source binds the name `sql` anywhere other than a value import from `drizzle-orm`. */
-function rebindsSql(tree: ts.SourceFile): boolean {
+/**
+ * The 1-based line where the top-level function `declaration` (named `functionName`) escapes: the
+ * declaration when it carries `export` (`export default` too), else the first reference to the
+ * name that is not the callee of a direct call (`export { f }`, `export default f`, `const g = f`,
+ * `f.bind`, `{ f }`, `g(f)`); undefined when it does not escape.
+ */
+function escapeLine(
+  tree: ts.SourceFile,
+  declaration: ts.FunctionDeclaration | undefined,
+  functionName: string,
+): number | undefined {
+  if (
+    declaration !== undefined &&
+    (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export) !== 0
+  )
+    return lineOf(tree, declaration)
+  let line: number | undefined
+  const findEscape = (node: ts.Node): void => {
+    if (
+      line === undefined &&
+      ts.isIdentifier(node) &&
+      node.text === functionName &&
+      node !== declaration?.name &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+      !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
+      !(ts.isCallExpression(node.parent) && node.parent.expression === node)
+    )
+      line = lineOf(tree, node)
+    ts.forEachChild(node, findEscape)
+  }
+  findEscape(tree)
+  return line
+}
+
+/** Where the top-level function `functionName` of a source escapes (see `escapeLine`). */
+function functionEscapeLine(
+  source: string,
+  file: string,
+  functionName: string,
+): number | undefined {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  return escapeLine(tree, topLevelFunction(tree, functionName), functionName)
+}
+
+/** Whether a source binds `name` anywhere other than a value import from a module `fromModule` accepts. */
+function rebindsName(
+  tree: ts.SourceFile,
+  name: string,
+  fromModule: (specifier: string) => boolean,
+): boolean {
   const rebinds = (node: ts.Node): boolean => {
-    if (ts.isIdentifier(node) && node.text === 'sql') {
+    if (ts.isIdentifier(node) && node.text === name) {
       const parent = node.parent
       if (ts.isImportSpecifier(parent)) {
         const declaration = parent.parent.parent.parent
         const fromDrizzle =
           ts.isStringLiteral(declaration.moduleSpecifier) &&
-          declaration.moduleSpecifier.text === 'drizzle-orm' &&
+          fromModule(declaration.moduleSpecifier.text) &&
           !parent.isTypeOnly &&
           !parent.parent.parent.isTypeOnly
         if (parent.name === node && !fromDrizzle) return true
@@ -543,9 +1114,11 @@ function guardShapeLine(
     returned.tag.text !== 'sql'
   )
     return lineOf(tree, statement ?? guard.name)
-  if (rebindsSql(tree)) return lineOf(tree, returned.tag)
-  const spans: readonly ts.Node[] = ts.isTemplateExpression(returned.template)
-    ? returned.template.templateSpans.map((span) => span.expression)
+  if (rebindsName(tree, 'sql', (specifier) => specifier === 'drizzle-orm'))
+    return lineOf(tree, returned.tag)
+  const template = returned.template
+  const spans: readonly ts.Expression[] = ts.isTemplateExpression(template)
+    ? template.templateSpans.map((span) => span.expression)
     : []
   let stray: ts.Node | undefined
   const visit = (node: ts.Node): void => {
@@ -557,22 +1130,96 @@ function guardShapeLine(
     ts.forEachChild(node, visit)
   }
   visit(guard)
-  return stray === undefined ? undefined : lineOf(tree, stray)
+  if (stray !== undefined) return lineOf(tree, stray)
+  // The SQL itself is pinned to the real guard (src/server/core/events.ts), case and runs of
+  // whitespace aside: its text, and its five values in order.
+  const texts = ts.isTemplateExpression(template)
+    ? [template.head.text, ...template.templateSpans.map((span) => span.literal.text)]
+    : [template.text]
+  const parameters = guard.parameters.map((parameter) => parameter.name)
+  const events = schemaLocals(tree, file, 'events')
+  const column = (span: ts.Expression | undefined, owners: ReadonlySet<string>, name: string) =>
+    span !== undefined &&
+    ts.isPropertyAccessExpression(span) &&
+    ts.isIdentifier(span.expression) &&
+    owners.has(span.expression.text) &&
+    span.name.text === name
+  const [tableSpan, doneEvent, eventId, owner, userId] = spans
+  const pinned =
+    texts.length === GUARD_TEXTS.length &&
+    texts.every((text, index) => sqlWords(text) === GUARD_TEXTS[index]) &&
+    tableSpan !== undefined &&
+    isTableUse(tableSpan, locals) &&
+    column(doneEvent, locals, 'doneEventId') &&
+    column(eventId, events, 'id') &&
+    column(owner, locals, 'userId') &&
+    userId !== undefined &&
+    ts.isIdentifier(userId) &&
+    parameters.some((name) => ts.isIdentifier(name) && name.text === userId.text)
+  if (!pinned) return lineOf(tree, returned)
+  // Its one parameter is the user id: plain, with no default and no rest.
+  const [parameter] = guard.parameters
+  const plain =
+    guard.parameters.length === 1 &&
+    parameter?.dotDotDotToken === undefined &&
+    parameter?.initializer === undefined
+  return plain ? undefined : lineOf(tree, guard.name)
+}
+
+/** The real guard's SQL around its five values, lower-cased with runs of whitespace as one space. */
+const GUARD_TEXTS: readonly string[] = [
+  'not exists (select 1 from ',
+  ' where ',
+  ' = ',
+  ' and ',
+  ' = ',
+  ')',
+]
+
+/** SQL text as the guard pin compares it: lower case, every run of whitespace one space. */
+function sqlWords(text: string): string {
+  return text.replace(/\s+/g, ' ').toLowerCase()
 }
 
 /**
  * What a name or expression is to the relational scan: the `db` imported from `@/db`, its
  * `query`, the `@/db` namespace, or a `.query` on anything else (a parameter, a transaction).
+ * `_query` (drizzle 1.0's name for the old relational API) counts as `query`.
  */
 type RelationalKind = 'db' | 'query' | 'dbModule' | 'looseQuery'
 /** The db module's repo path: `src/db/index.ts` hands drizzle the whole schema, so `db.query.<table>` reaches every table. */
 const DB_PATH = 'src/db'
-/** How a tracked kind reads in a fail-closed reason. */
-const RELATIONAL_LABEL: Readonly<Record<Exclude<RelationalKind, 'looseQuery'>, string>> = {
+/** How a kind reads in a fail-closed reason. */
+const RELATIONAL_LABEL: Readonly<Record<RelationalKind, string>> = {
   db: 'db',
   query: 'db.query',
   dbModule: 'the @/db namespace',
+  looseQuery: 'a .query',
 }
+/** The kinds in the order a reason names them when a name holds several: the most tracked first. */
+const KIND_PRECEDENCE: readonly RelationalKind[] = ['query', 'dbModule', 'db', 'looseQuery']
+/** The members that are drizzle's relational API on any receiver. */
+const QUERY_MEMBERS: ReadonlySet<string> = new Set(['query', '_query'])
+/** drizzle's internals: `db._` holds the whole schema (`db._.fullSchema.goals`). */
+const DRIZZLE_INTERNALS: ReadonlySet<string> = new Set(['_', 'fullSchema'])
+/** drizzle's internals on a tracked db: its `session` keeps the schema (`db.session.schema`). */
+const DB_INTERNALS: ReadonlySet<string> = new Set(['session'])
+/** Keys a reflective read (`Reflect.get(db, 'query')`, `Reflect.get(tx.query, 'goals')`) may not name. */
+const REFLECTIVE_KEYS: ReadonlySet<string> = new Set([
+  ...QUERY_MEMBERS,
+  ...DRIZZLE_INTERNALS,
+  ...GOAL_TABLES,
+])
+/** The kinds of drizzle()'s result in the db module. */
+const DB_KINDS: ReadonlySet<RelationalKind> = new Set(['db'])
+/** `Reflect` and `Object` calls that read one property by a key argument. */
+const REFLECTIVE_READS: ReadonlySet<string> = new Set([
+  'Reflect.get',
+  'Reflect.getOwnPropertyDescriptor',
+  'Object.getOwnPropertyDescriptor',
+])
+/** No kind: an untracked name or expression. */
+const NO_KINDS: ReadonlySet<RelationalKind> = new Set()
 /** Relational findings by source text, like the load scan. */
 const RELATIONAL_CACHE = new Map<string, readonly string[]>()
 
@@ -582,13 +1229,74 @@ function literalKey(expression: ts.Expression): string | undefined {
   return ts.isStringLiteralLike(bare) || ts.isNumericLiteral(bare) ? bare.text : undefined
 }
 
-/** The property a destructuring element takes, or undefined when its key is computed. */
-function bindingKey(element: ts.BindingElement): string | undefined {
-  const key = element.propertyName ?? element.name
+/** The name a property key spells, or undefined when it is computed. */
+function keyText(key: ts.Node): string | undefined {
   if (ts.isComputedPropertyName(key)) return literalKey(key.expression)
   return ts.isIdentifier(key) || ts.isStringLiteral(key) || ts.isNumericLiteral(key)
     ? key.text
     : undefined
+}
+
+/** The property a destructuring element takes, or undefined when its key is computed. */
+function bindingKey(element: ts.BindingElement): string | undefined {
+  return keyText(element.propertyName ?? element.name)
+}
+
+/** A destructure: a declaration's binding pattern, or an object literal an assignment writes to. */
+type DestructurePattern = ts.ObjectBindingPattern | ts.ObjectLiteralExpression
+
+/** One element of a destructure: its node, whether it is a rest, its key, and what it writes. */
+interface PatternElement {
+  readonly at: ts.Node
+  readonly rest: boolean
+  readonly key: string | undefined
+  readonly target: ts.Node
+}
+
+/** Whether a node is an assignment (`a = b`), not a compound one. */
+function isAssignment(node: ts.Node): node is ts.BinaryExpression {
+  return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+}
+
+/** The elements of a destructure, a declaration's (`const { a: b } = o`) or an assignment's (`({ a: b = 1 } = o)`). */
+function patternElements(pattern: DestructurePattern): PatternElement[] {
+  if (ts.isObjectBindingPattern(pattern))
+    return pattern.elements.map((element) => ({
+      at: element,
+      rest: element.dotDotDotToken !== undefined,
+      key: bindingKey(element),
+      target: element.name,
+    }))
+  return pattern.properties.map((property): PatternElement => {
+    if (ts.isShorthandPropertyAssignment(property))
+      return { at: property, rest: false, key: property.name.text, target: property.name }
+    if (ts.isSpreadAssignment(property))
+      return { at: property, rest: true, key: undefined, target: property.expression }
+    if (!ts.isPropertyAssignment(property))
+      return { at: property, rest: false, key: keyText(property.name), target: property }
+    const value = property.initializer
+    const written = isAssignment(value) ? value.left : value
+    return {
+      at: property,
+      rest: false,
+      key: keyText(property.name),
+      target: unwrapExpression(written),
+    }
+  })
+}
+
+/**
+ * Whether an expression is written by a destructuring assignment: the left of `=`, a for-of or
+ * for-in head, or inside an array or object that is one.
+ */
+function isDestructuringTarget(node: ts.Node): boolean {
+  const parent = node.parent
+  if (ts.isArrayLiteralExpression(parent) || ts.isSpreadElement(parent))
+    return isDestructuringTarget(parent)
+  if (ts.isPropertyAssignment(parent))
+    return parent.initializer === node && isDestructuringTarget(parent.parent)
+  if (isAssignment(parent)) return parent.left === node
+  return (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node
 }
 
 /** The key node of a member access, and the name it reads (undefined when computed). */
@@ -607,8 +1315,31 @@ function memberName(access: ts.PropertyAccessExpression | ts.ElementAccessExpres
 /** The kind of `receiver.name`: `db` of the namespace is the db, and any `.query` is a query. */
 function memberKind(receiver: RelationalKind | null, name: string): RelationalKind | null {
   if (receiver === 'dbModule' && name === 'db') return 'db'
-  if (name === 'query') return receiver === 'db' ? 'query' : 'looseQuery'
+  if (QUERY_MEMBERS.has(name)) return receiver === 'db' ? 'query' : 'looseQuery'
   return null
+}
+
+/** The kinds of `receiver.name` over every kind the receiver may hold (none: an untracked one). */
+function memberKinds(
+  receivers: ReadonlySet<RelationalKind>,
+  name: string,
+): ReadonlySet<RelationalKind> {
+  const kinds = new Set<RelationalKind>()
+  for (const receiver of receivers.size === 0 ? [null] : receivers) {
+    const kind = memberKind(receiver, name)
+    if (kind !== null) kinds.add(kind)
+  }
+  return kinds
+}
+
+/** The kind a reason names among several: the first of `KIND_PRECEDENCE` held. */
+function leadKind(kinds: ReadonlySet<RelationalKind>): RelationalKind | undefined {
+  return KIND_PRECEDENCE.find((kind) => kinds.has(kind))
+}
+
+/** Whether a set of kinds may hold a relational query (`db.query`, or a `.query` on anything). */
+function holdsQuery(kinds: ReadonlySet<RelationalKind>): boolean {
+  return kinds.has('query') || kinds.has('looseQuery')
 }
 
 /** Whether an identifier only declares a name (a binding, a parameter, an import) rather than using one. */
@@ -623,9 +1354,12 @@ function declaresName(node: ts.Identifier): boolean {
 /**
  * Why a source reads a goal table through drizzle's relational API (`db.query.<table>`), each
  * reason with its line: a member or literal element access, a destructure, or the same through an
- * alias of `db`, of `db.query` or of the `@/db` namespace. A `.query` on any other receiver is
- * caught by name. A tracked `db.query` or namespace handed on as a value, a computed key on any
- * tracked name, a rest element of `db.query`, and a dynamic load or re-export of `@/db` fail closed.
+ * alias of `db`, of `db.query` or of the `@/db` namespace. A `.query` (or `._query`) on any other
+ * receiver is caught by name. A tracked `db.query` or namespace handed on as a value, `db` handed
+ * to `Reflect` or `Object`, a computed key or a rest element on any `.query`, a computed key on any
+ * tracked name, drizzle's internals (`_`, `fullSchema`), a reflective read of those keys or by a
+ * computed key, and a dynamic load or re-export of `@/db` fail closed. Names are keyed file-wide
+ * with every kind any binding gives them, so a shadowed or re-bound name is judged by its worst.
  */
 function relationalGoalReads(source: string, file: string): readonly string[] {
   const cacheKey = `${scriptKindOf(file)}:${file}:${source}`
@@ -637,12 +1371,12 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
     ts.isStringLiteralLike(specifier) &&
     isRepoSpecifier(specifier.text) &&
     resolveSpecifier(specifier.text, file) === DB_PATH
-  // Names by kind: a name bound twice keeps its first tracked kind, over a loose one.
-  const locals = new Map<string, RelationalKind>()
+  // Every kind each name is bound to anywhere in the file: scopes are not told apart.
+  const locals = new Map<string, Set<RelationalKind>>()
   const bind = (name: string, kind: RelationalKind): boolean => {
-    const current = locals.get(name)
-    if (current !== undefined && (current !== 'looseQuery' || kind === 'looseQuery')) return false
-    locals.set(name, kind)
+    const kinds = locals.get(name) ?? new Set<RelationalKind>()
+    if (kinds.has(kind)) return false
+    locals.set(name, kinds.add(kind))
     return true
   }
   for (const statement of tree.statements) {
@@ -656,12 +1390,17 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
         if (!element.isTypeOnly && (element.propertyName ?? element.name).text === 'db')
           bind(element.name.text, 'db')
   }
-  const kindOf = (expression: ts.Expression): RelationalKind | null => {
+  const kindsOf = (expression: ts.Expression): ReadonlySet<RelationalKind> => {
     const bare = unwrapExpression(expression)
-    if (ts.isIdentifier(bare)) return locals.get(bare.text) ?? null
-    if (!ts.isPropertyAccessExpression(bare) && !ts.isElementAccessExpression(bare)) return null
+    if (ts.isIdentifier(bare)) return locals.get(bare.text) ?? NO_KINDS
+    // The db module's own drizzle() result is the db, so it cannot hand out its .query either.
+    if (ts.isCallExpression(bare))
+      return file === SCHEMA_NAMESPACE_FILE && calleeName(bare.expression) === 'drizzle'
+        ? DB_KINDS
+        : NO_KINDS
+    if (!ts.isPropertyAccessExpression(bare) && !ts.isElementAccessExpression(bare)) return NO_KINDS
     const { name } = memberName(bare)
-    return name === undefined ? null : memberKind(kindOf(bare.expression), name)
+    return name === undefined ? NO_KINDS : memberKinds(kindsOf(bare.expression), name)
   }
   interface Finding {
     readonly at: ts.Node
@@ -670,64 +1409,83 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
   interface PatternEffects {
     readonly aliases: ReadonlyArray<readonly [string, RelationalKind]>
     readonly findings: readonly Finding[]
+    /** The names the destructure writes, so they are not read as uses of what they held before. */
+    readonly targets: readonly ts.Identifier[]
   }
   const patternEffects = (
-    pattern: ts.ObjectBindingPattern,
-    kind: RelationalKind | null,
+    pattern: DestructurePattern,
+    kinds: ReadonlySet<RelationalKind>,
   ): PatternEffects => {
     const aliases: Array<readonly [string, RelationalKind]> = []
     const findings: Finding[] = []
-    for (const element of pattern.elements) {
-      const target = element.name
-      if (element.dotDotDotToken !== undefined) {
-        // The rest of db (or of the namespace) still holds `query`; the rest of db.query is opaque.
-        if (kind === 'query')
-          findings.push({ at: element, reason: 'cannot follow a rest element taken from db.query' })
-        else if ((kind === 'db' || kind === 'dbModule') && ts.isIdentifier(target))
-          aliases.push([target.text, kind])
-        continue
-      }
-      const key = bindingKey(element)
-      if (key === undefined) {
-        if (kind !== null && kind !== 'looseQuery')
+    const targets: ts.Identifier[] = []
+    const lead = leadKind(kinds)
+    for (const { at, rest, key, target } of patternElements(pattern)) {
+      if (ts.isIdentifier(target)) targets.push(target)
+      if (rest) {
+        // The rest of db (or of the namespace) still holds `query`; the rest of any .query is opaque.
+        const opaque = kinds.has('query') ? 'query' : kinds.has('looseQuery') ? 'looseQuery' : null
+        if (opaque !== null)
           findings.push({
-            at: element,
-            reason: `cannot follow a computed key on ${RELATIONAL_LABEL[kind]}`,
+            at,
+            reason: `cannot follow a rest element taken from ${RELATIONAL_LABEL[opaque]}`,
           })
+        else if (ts.isIdentifier(target))
+          for (const kind of kinds) aliases.push([target.text, kind])
         continue
       }
-      if ((kind === 'query' || kind === 'looseQuery') && GOAL_TABLES.has(key))
-        findings.push({ at: element, reason: `reads ${key} through db.query` })
-      const child = memberKind(kind, key)
-      if (child === null) continue
-      if (ts.isIdentifier(target)) aliases.push([target.text, child])
-      else if (ts.isObjectBindingPattern(target)) {
+      if (key === undefined) {
+        if (lead !== undefined)
+          findings.push({ at, reason: `cannot follow a computed key on ${RELATIONAL_LABEL[lead]}` })
+      } else {
+        if (holdsQuery(kinds) && GOAL_TABLES.has(key))
+          findings.push({ at, reason: `reads ${key} through db.query` })
+        // A declaration's internals are caught by the visit on any binding element.
+        const internal =
+          (DRIZZLE_INTERNALS.has(key) && !ts.isBindingElement(at)) ||
+          (kinds.has('db') && DB_INTERNALS.has(key))
+        if (internal) findings.push({ at, reason: `cannot follow drizzle's internal ${key}` })
+      }
+      // An untracked key is still followed into a nested destructure, where `query` is caught by name.
+      const child = key === undefined ? NO_KINDS : memberKinds(kinds, key)
+      const passed = leadKind(new Set([...child].filter((kind) => kind !== 'looseQuery')))
+      if (ts.isIdentifier(target)) for (const kind of child) aliases.push([target.text, kind])
+      else if (ts.isObjectBindingPattern(target) || ts.isObjectLiteralExpression(target)) {
         const nested = patternEffects(target, child)
         aliases.push(...nested.aliases)
         findings.push(...nested.findings)
-      } else if (child !== 'looseQuery')
+        targets.push(...nested.targets)
+      } else if (passed !== undefined)
         findings.push({
-          at: element,
-          reason: `cannot follow ${RELATIONAL_LABEL[child]} passed on as a value`,
+          at,
+          reason: `cannot follow ${RELATIONAL_LABEL[passed]} passed on as a value`,
         })
     }
-    return { aliases, findings }
+    return { aliases, findings, targets }
   }
-  const patternKind = (pattern: ts.ObjectBindingPattern): RelationalKind | null =>
-    ts.isVariableDeclaration(pattern.parent) && pattern.parent.initializer !== undefined
-      ? kindOf(pattern.parent.initializer)
-      : null
-  const isTopPattern = (node: ts.Node): node is ts.ObjectBindingPattern =>
-    ts.isObjectBindingPattern(node) &&
-    (ts.isVariableDeclaration(node.parent) || ts.isParameter(node.parent))
+  const patternKinds = (pattern: DestructurePattern): ReadonlySet<RelationalKind> => {
+    const parent = pattern.parent
+    if (ts.isVariableDeclaration(parent) && parent.initializer !== undefined)
+      return kindsOf(parent.initializer)
+    return isAssignment(parent) && parent.left === pattern ? kindsOf(parent.right) : NO_KINDS
+  }
+  // Every destructure not nested in another object destructure (which reaches it itself): under an
+  // array pattern or a for-of head it is followed with no kinds, so `query` is caught by name.
+  const isTopPattern = (node: ts.Node): node is DestructurePattern =>
+    (ts.isObjectBindingPattern(node) &&
+      !(ts.isBindingElement(node.parent) && ts.isObjectBindingPattern(node.parent.parent))) ||
+    (ts.isObjectLiteralExpression(node) &&
+      !ts.isPropertyAssignment(node.parent) &&
+      isDestructuringTarget(node))
+  /** Names written by a destructuring assignment: they are not uses. */
+  const writes = new Set<ts.Node>()
   // Aliases first, to a fixed point, so a use above its alias's declaration still resolves.
   const collect = (node: ts.Node): boolean => {
     let grew = false
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const kind = kindOf(node.initializer)
-      if (kind !== null && bind(node.name.text, kind)) grew = true
+      for (const kind of kindsOf(node.initializer)) if (bind(node.name.text, kind)) grew = true
     } else if (isTopPattern(node)) {
-      for (const [name, kind] of patternEffects(node, patternKind(node)).aliases)
+      for (const [name, kind] of patternEffects(node, patternKinds(node)).aliases)
         if (bind(name, kind)) grew = true
     }
     ts.forEachChild(node, (child) => {
@@ -749,40 +1507,78 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
     ts.isSatisfiesExpression(node) ||
     ts.isNonNullExpression(node) ||
     ts.isTypeAssertionExpression(node)
-  const classifyUse = (node: ts.Expression, kind: RelationalKind): void => {
+  /** `Reflect.get`-style callee as `Owner.member`, when the call is on `Reflect` or `Object`. */
+  const reflectiveCallee = (call: ts.CallExpression): string | undefined => {
+    const callee = call.expression
+    return ts.isPropertyAccessExpression(callee) &&
+      ts.isIdentifier(callee.expression) &&
+      (callee.expression.text === 'Reflect' || callee.expression.text === 'Object')
+      ? `${callee.expression.text}.${callee.name.text}`
+      : undefined
+  }
+  const classifyUse = (node: ts.Expression, kinds: ReadonlySet<RelationalKind>): void => {
     let outer: ts.Expression = node
     while (isWrapper(outer.parent) && outer.parent.expression === outer) outer = outer.parent
     const parent = outer.parent
+    const lead = leadKind(kinds) as RelationalKind
     if (
       (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
       parent.expression === outer
     ) {
       const { key, name } = memberName(parent)
-      if (name === undefined) {
-        if (kind !== 'looseQuery') fail(key, `a computed key on ${RELATIONAL_LABEL[kind]}`)
-      } else if ((kind === 'query' || kind === 'looseQuery') && GOAL_TABLES.has(name))
+      if (name === undefined) fail(key, `a computed key on ${RELATIONAL_LABEL[lead]}`)
+      else if (holdsQuery(kinds) && GOAL_TABLES.has(name))
         findings.push({ at: key, reason: `reads ${name} through db.query` })
+      else if (kinds.has('db') && DB_INTERNALS.has(name)) fail(key, `drizzle's internal ${name}`)
       return
     }
-    // A db handed on is followed where it lands: `.query` is caught on any receiver.
-    if (kind === 'db' || kind === 'looseQuery') return
+    const passed = kinds.has('query') ? 'query' : kinds.has('dbModule') ? 'dbModule' : null
+    if (passed === null) {
+      // A db handed on is followed where it lands (`.query` is caught on any receiver), unless a
+      // reflective call takes it apart.
+      const call = parent
+      if (
+        kinds.has('db') &&
+        ts.isCallExpression(call) &&
+        call.arguments.includes(outer) &&
+        reflectiveCallee(call) !== undefined
+      )
+        fail(outer, 'db passed to a reflective call')
+      return
+    }
     // A local alias (`const q = db.query`) or object destructure is tracked; anything else is opaque.
     const local =
       ts.isVariableDeclaration(parent) &&
       parent.initializer === outer &&
       !ts.isArrayBindingPattern(parent.name) &&
       (ts.getCombinedModifierFlags(parent) & ts.ModifierFlags.Export) === 0
-    if (!local) fail(outer, `${RELATIONAL_LABEL[kind]} passed on as a value`)
+    if (!local) fail(outer, `${RELATIONAL_LABEL[passed]} passed on as a value`)
   }
   const visit = (node: ts.Node): void => {
-    if (isTopPattern(node)) findings.push(...patternEffects(node, patternKind(node)).findings)
-    else if (ts.isCallExpression(node)) {
-      const loads =
-        node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === 'require')
-      const [argument] = node.arguments
-      if (loads && argument !== undefined && fromDb(unwrapExpression(argument)))
+    if (isTopPattern(node)) {
+      const effects = patternEffects(node, patternKinds(node))
+      findings.push(...effects.findings)
+      for (const target of effects.targets) writes.add(target)
+    }
+    if (
+      ts.isBindingElement(node) &&
+      ts.isObjectBindingPattern(node.parent) &&
+      node.dotDotDotToken === undefined
+    ) {
+      const key = bindingKey(node)
+      if (key !== undefined && DRIZZLE_INTERNALS.has(key)) fail(node, `drizzle's internal ${key}`)
+    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const { key, name } = memberName(node)
+      if (name !== undefined && DRIZZLE_INTERNALS.has(name)) fail(key, `drizzle's internal ${name}`)
+    } else if (ts.isCallExpression(node)) {
+      const [argument, keyArgument] = node.arguments
+      if (isLoadCall(node) && argument !== undefined && fromDb(unwrapExpression(argument)))
         fail(node, 'a dynamic load of @/db')
+      if (REFLECTIVE_READS.has(reflectiveCallee(node) ?? '')) {
+        const key = keyArgument === undefined ? undefined : literalKey(keyArgument)
+        if (key === undefined) fail(node, 'a reflective read of a computed key')
+        else if (REFLECTIVE_KEYS.has(key)) fail(node, `a reflective read of ${key}`)
+      }
     } else if (
       ts.isImportEqualsDeclaration(node) &&
       !node.isTypeOnly &&
@@ -801,11 +1597,14 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
       if (passesDb) fail(node, 'a re-export of @/db')
     }
     const expression =
-      (ts.isIdentifier(node) && !declaresName(node) && !ts.isPartOfTypeNode(node)) ||
+      (ts.isIdentifier(node) &&
+        !declaresName(node) &&
+        !writes.has(node) &&
+        !ts.isPartOfTypeNode(node)) ||
       ts.isPropertyAccessExpression(node) ||
       ts.isElementAccessExpression(node)
-    const kind = expression ? kindOf(node as ts.Expression) : null
-    if (kind !== null) classifyUse(node as ts.Expression, kind)
+    const kinds = expression ? kindsOf(node as ts.Expression) : NO_KINDS
+    if (kinds.size > 0) classifyUse(node as ts.Expression, kinds)
     ts.forEachChild(node, visit)
   }
   visit(tree)
@@ -831,14 +1630,17 @@ function transitiveGoalReach(
   entrySource: string,
   read: (file: string) => string | undefined,
   stopAt: ReadonlyMap<string, ReadonlySet<string>> = TRANSITIVE_STOP_AT,
-  allowedTables: ReadonlyMap<string, ReadonlyMap<string, string>> = TRANSITIVE_ALLOWED_TABLES,
+  allowedTables: ReadonlyMap<
+    string,
+    ReadonlyMap<string, GuardAllowance>
+  > = TRANSITIVE_ALLOWED_TABLES,
 ): string | null {
   const seen = new Set<string>([entry])
   const queue: WalkNode[] = [{ file: entry, source: entrySource, chain: [entry] }]
   while (queue.length > 0) {
     const { file, source, chain } = queue.shift() as WalkNode
     const tables = valueGoalTables(source, file)
-      .filter((use) => use.reexport || allowedTables.get(file)?.has(use.name) !== true)
+      .filter((use) => !isAllowedUse(use, file, allowedTables))
       .map((use) => use.name)
     if (tables.length > 0)
       return `${chain.join(' -> ')} (imports or re-exports ${tables.join(', ')} from @/db/schema)`
@@ -847,13 +1649,31 @@ function transitiveGoalReach(
       return `${chain.join(' -> ')} (cannot follow ${unfollowable[0] as string})`
     const [relational] = relationalGoalReads(source, file)
     if (relational !== undefined) return `${chain.join(' -> ')} (${relational})`
-    for (const [table, functionName] of allowedTables.get(file) ?? []) {
-      const [line] = escapingReferences(source, file, table, functionName)
+    const [raw] = isSchemaFile(file) ? [] : rawGoalTableNames(source, file)
+    if (raw !== undefined) return `${chain.join(' -> ')} (${raw})`
+    const dialect = isSchemaFile(file) ? undefined : foreignDialectLoad(source, file)
+    if (dialect !== undefined)
+      return `${chain.join(' -> ')} (loads ${dialect}, a drizzle dialect other than pg-core)`
+    const [constructorLine] = isSchemaFile(file) ? [] : tableConstructorLines(source, file)
+    if (constructorLine !== undefined)
+      return `${chain.join(' -> ')} (takes a drizzle table constructor at line ${constructorLine})`
+    const [namespaceLine] =
+      file === SCHEMA_NAMESPACE_FILE ? schemaNamespaceEscapes(source, file) : []
+    if (namespaceLine !== undefined)
+      return `${chain.join(' -> ')} (the schema namespace is referenced outside drizzle() at line ${namespaceLine})`
+    for (const [table, { guard, caller }] of allowedTables.get(file) ?? []) {
+      const [line] = escapingReferences(source, file, table, guard)
       if (line !== undefined)
-        return `${chain.join(' -> ')} (${table} is referenced outside ${functionName} at line ${line})`
-      const shapeLine = guardShapeLine(source, file, table, functionName)
+        return `${chain.join(' -> ')} (${table} is referenced outside ${guard} at line ${line})`
+      const shapeLine = guardShapeLine(source, file, table, guard)
       if (shapeLine !== undefined)
-        return `${chain.join(' -> ')} (${functionName} must only return a drizzle sql template naming ${table} or its columns, at line ${shapeLine})`
+        return `${chain.join(' -> ')} (${guard} must only return a drizzle sql template naming ${table} or its columns, at line ${shapeLine})`
+      const callLine = guardCallLine(source, file, guard, caller)
+      if (callLine !== undefined)
+        return `${chain.join(' -> ')} (${guard} may be called only in ${caller}, with that function's own user id parameter, at line ${callLine})`
+      const callerLine = functionEscapeLine(source, file, caller)
+      if (callerLine !== undefined)
+        return `${chain.join(' -> ')} (${caller} may not be exported, and may be named only as the callee of a direct call, at line ${callerLine})`
     }
     for (const specifier of specifiers) {
       if (!isRepoSpecifier(specifier)) continue
@@ -873,6 +1693,35 @@ function transitiveGoalReach(
     }
   }
   return null
+}
+
+/** drizzle's relations API: with it, `with: { <relation>: true }` could load a goal table. */
+const RELATIONS_NAMES: ReadonlySet<string> = new Set(['relations', 'defineRelations'])
+
+/**
+ * The 1-based lines where a source takes up drizzle relations: `relations` or `defineRelations`
+ * taken from drizzle-orm in any form `drizzleNameLines` reads (an import, a re-export, `export *`,
+ * a load or a namespace), a call of either by name or as a member (`orm['relations']()` too), or
+ * a `relations` property handed to `drizzle()`.
+ */
+function relationsLines(source: string, file: string): number[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindOf(file))
+  const lines = new Set<number>(drizzleNameLines(tree, RELATIONS_NAMES))
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const name = calleeName(node.expression)
+      if (name !== undefined && RELATIONS_NAMES.has(name)) lines.add(lineOf(tree, node))
+      if (name === 'drizzle')
+        for (const argument of node.arguments)
+          if (ts.isObjectLiteralExpression(argument))
+            for (const property of argument.properties)
+              if (property.name !== undefined && ts.isIdentifier(property.name))
+                if (property.name.text === 'relations') lines.add(lineOf(tree, property))
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return [...lines]
 }
 
 /** A repo file's source, or undefined when it does not exist. */
@@ -970,6 +1819,91 @@ const RELATIONAL_READS: ReadonlyArray<readonly [string, string, string, number]>
     'goals',
     4,
   ],
+  [
+    'a parameter destructure',
+    'export const r = ({ query }: typeof db) => query.goals.findMany()',
+    'goals',
+    2,
+  ],
+  ['a drizzle 1.0 _query', 'export const r = () => db._query.goals.findMany()', 'goals', 2],
+  [
+    'a _query of any other receiver',
+    'export const r = (tx: Tx) => tx._query.measures.findMany()',
+    'measures',
+    2,
+  ],
+  [
+    'a destructured _query',
+    'const { _query: q } = db\nexport const r = () => q.goalTargets.findMany()',
+    'goalTargets',
+    3,
+  ],
+  [
+    'a name bound to db in one scope and to db.query in another',
+    'function a() {\n  const d = db\n  return d.select\n}\nfunction b() {\n  const d = db.query\n  return d.goals.findMany()\n}',
+    'goals',
+    8,
+  ],
+  [
+    'a namespace name re-bound to a .query',
+    "import * as store from '@/db'\nexport const r = (tx: Tx) => {\n  const store = tx.query\n  return store.goals.findMany()\n}",
+    'goals',
+    5,
+  ],
+  [
+    'db re-bound to a .query',
+    'export const r = (tx: Tx) => {\n  const db = tx.query\n  return db.goals.findMany()\n}',
+    'goals',
+    4,
+  ],
+  [
+    'a nested destructuring assignment of db',
+    'let goals: unknown\n;({ query: { goals } } = db)\nexport const r = () => goals.findMany()',
+    'goals',
+    3,
+  ],
+  [
+    'a destructuring assignment of a .query owner',
+    'export const r = (tx: Tx) => {\n  let q: Q\n  ;({ query: q } = tx)\n  return q.goals.findMany()\n}',
+    'goals',
+    5,
+  ],
+  [
+    'a shorthand destructuring assignment of db',
+    'let query: Q\n;({ query } = db)\nexport const r = () => query.measures.findMany()',
+    'measures',
+    4,
+  ],
+  [
+    'a destructuring assignment with a default',
+    'let q: Q\n;({ _query: q = fallback } = db)\nexport const r = () => q.goalTargets.findMany()',
+    'goalTargets',
+    4,
+  ],
+  [
+    'a destructuring assignment inside an array',
+    'let q: Q\n;[{ query: q }] = [db]\nexport const r = () => q.measureEntries.findMany()',
+    'measureEntries',
+    4,
+  ],
+  [
+    'a for-of destructuring assignment',
+    'let query: Q\nfor ({ query } of [db]) query.goals.findMany()',
+    'goals',
+    3,
+  ],
+  [
+    'a destructure inside an array pattern',
+    'const [{ query }] = [db]\nexport const r = () => query.goalSeriesLinks.findMany()',
+    'goalSeriesLinks',
+    3,
+  ],
+  [
+    'a nested destructure past an untracked key',
+    'export const r = (tx: Tx) => {\n  const { inner: { query } } = tx\n  return query.goals.findMany()\n}',
+    'goals',
+    4,
+  ],
 ]
 /** Relational loads that cannot be resolved statically: name, body (after DB_IMPORT), reason, line. */
 const RELATIONAL_UNFOLLOWABLE: ReadonlyArray<readonly [string, string, string, number]> = [
@@ -1024,6 +1958,133 @@ const RELATIONAL_UNFOLLOWABLE: ReadonlyArray<readonly [string, string, string, n
   ['an import-equals of @/db', "import store = require('@/db')", 'a dynamic load of @/db', 2],
   ['a re-export of db', "export { db } from '@/db'", 'a re-export of @/db', 2],
   ['export * from @/db', "export * from '@/db'", 'a re-export of @/db', 2],
+  [
+    'an alias exported by name',
+    'const q = db.query\nexport { q }',
+    'db.query passed on as a value',
+    3,
+  ],
+  [
+    'a computed key on a loose .query',
+    'export const r = (tx: Tx, k: string) => tx.query[k]',
+    'a computed key on a .query',
+    2,
+  ],
+  [
+    'a computed key on a loose _query',
+    'export const r = (tx: Tx, k: string) => tx._query[k]',
+    'a computed key on a .query',
+    2,
+  ],
+  [
+    'a computed destructuring key on a loose .query',
+    'export const r = (tx: Tx, k: string) => {\n  const { [k]: t } = tx.query\n  return t\n}',
+    'a computed key on a .query',
+    3,
+  ],
+  [
+    'a rest element of a loose .query',
+    'export const r = (tx: Tx) => {\n  const { users, ...rest } = tx.query\n  return rest\n}',
+    'a rest element taken from a .query',
+    3,
+  ],
+  [
+    'Reflect.get of a .query',
+    "export const r = (tx: Tx) => Reflect.get(tx, 'query')",
+    'a reflective read of query',
+    2,
+  ],
+  [
+    'Reflect.get of db._query',
+    "export const r = Reflect.get(db, '_query')",
+    'a reflective read of _query',
+    2,
+  ],
+  [
+    'Reflect.get with a computed key',
+    'export const r = (tx: Tx, k: string) => Reflect.get(tx, k)',
+    'a reflective read of a computed key',
+    2,
+  ],
+  [
+    'db handed to Object.values',
+    'export const r = Object.values(db)',
+    'db passed to a reflective call',
+    2,
+  ],
+  [
+    "drizzle's internal schema",
+    'export const r = () => db._.fullSchema.goals',
+    "drizzle's internal _",
+    2,
+  ],
+  [
+    'fullSchema on any receiver',
+    'export const r = (tx: Tx) => tx.fullSchema',
+    "drizzle's internal fullSchema",
+    2,
+  ],
+  [
+    'a destructured _',
+    'export const r = (tx: Tx) => {\n  const { _: inner } = tx\n  return inner\n}',
+    "drizzle's internal _",
+    3,
+  ],
+  [
+    'a loose alias later bound to db.query',
+    'function a(tx: Tx) {\n  const q = tx.query\n  return q.users\n}\nfunction b() {\n  const q = db.query\n  return q\n}',
+    'db.query passed on as a value',
+    8,
+  ],
+  [
+    'a db alias later bound to db.query',
+    'function a() {\n  const d = db\n  return d\n}\nfunction b() {\n  const d = db.query\n  return d.users\n}',
+    'db.query passed on as a value',
+    4,
+  ],
+  [
+    'Reflect.get of a goal table on a loose .query',
+    "export const r = (tx: Tx) => Reflect.get(tx.query, 'goals')",
+    'a reflective read of goals',
+    2,
+  ],
+  [
+    'a computed key in a destructuring assignment of db',
+    'let t: unknown\n;({ [k]: t } = db)',
+    'a computed key on db',
+    3,
+  ],
+  [
+    'a rest in a destructuring assignment of a loose .query',
+    'export const r = (tx: Tx) => {\n  let rest: unknown\n  ;({ users: u, ...rest } = tx.query)\n  return rest\n}',
+    'a rest element taken from a .query',
+    4,
+  ],
+  [
+    'a _ in a destructuring assignment',
+    'export const r = (tx: Tx) => {\n  let inner: unknown\n  ;({ _: inner } = tx)\n  return inner\n}',
+    "drizzle's internal _",
+    4,
+  ],
+  [
+    'db.query destructured into a member',
+    'const o = { q: 1 }\n;({ query: o.q } = db)',
+    'db.query passed on as a value',
+    3,
+  ],
+  [
+    'an alias put in an object literal',
+    'const q = db.query\nexport const o = { q }',
+    'db.query passed on as a value',
+    3,
+  ],
+  [
+    "db's session, behind a cast",
+    'export const r = () => (db as unknown as { session: S }).session.schema',
+    "drizzle's internal session",
+    2,
+  ],
+  ['a destructured session of db', 'const { session } = db', "drizzle's internal session", 2],
 ]
 /** Sources that touch db.query or `.query` without reading a goal table. */
 const RELATIONAL_CLEAN: readonly string[] = [
@@ -1037,6 +2098,11 @@ const RELATIONAL_CLEAN: readonly string[] = [
   'export const r = (move: (d: typeof db) => void) => move(db)',
   "// db.query.goals in a comment\nexport const p = 'db.query.goals'",
   "export { users } from '@/db/schema'\nexport type { db as Db } from '@/db'",
+  "export const r = (tx: Tx) => Reflect.get(tx, 'select')",
+  'export const r = (o: { _x: number }) => o._x',
+  'let query: Q\n;({ query } = db)\nexport const r = () => query.users.findMany()',
+  'let u: unknown\n;({ query: { users: u } } = db)',
+  'export const r = (req: { session: string }) => req.session',
 ]
 
 describe('goals privacy', () => {
@@ -1130,6 +2196,505 @@ describe('goals privacy', () => {
       expect(run(viaView(body, SCHEMA_STUB))).toBe(
         `${consumer} -> ${VIEW} (imports or re-exports ${tables} from @/db/schema)`,
       )
+    })
+
+    it.each([
+      ['a namespace import', "import * as s from '@/db/schema'\nexport const g = s.goals"],
+      ['a relative namespace import', "import * as s from '../../db/schema'"],
+      ['a default import', "import s from '@/db/schema'"],
+      ['a default import beside named ones', "import s, { events } from '@/db/schema'"],
+      ['a require', "export const s = require('@/db/schema')"],
+      ['a dynamic import', "export const s = () => import('@/db/schema')"],
+      ['an import-equals', "import s = require('@/db/schema')"],
+    ])('catches %s of the schema in an intermediate as every goal table', (_name, body) => {
+      expect(run(viaView(body, SCHEMA_STUB))).toBe(
+        `${consumer} -> ${VIEW} (imports or re-exports ${ALL_TABLES} from @/db/schema)`,
+      )
+    })
+
+    it('does not flag a type-only schema namespace', () => {
+      expect(
+        run(
+          viaView(
+            "import type * as s from '@/db/schema'\nexport type G = typeof import('@/db/schema')",
+            SCHEMA_STUB,
+          ),
+        ),
+      ).toBeNull()
+    })
+
+    describe('the db module hands the schema namespace to drizzle() only', () => {
+      const DB_INDEX = 'src/db/index.ts'
+      const head =
+        "import { drizzle } from 'drizzle-orm/neon-http'\nimport * as schema from './schema'"
+      const viaDbIndex = (body: string) =>
+        run({
+          [consumer]: "import { db } from '@/db'",
+          [DB_INDEX]: body,
+          'src/lib/fake.ts': 'export const drizzle = 1',
+          ...SCHEMA_STUB,
+        })
+      const outside = (line: number) =>
+        `${consumer} -> ${DB_INDEX} (the schema namespace is referenced outside drizzle() at line ${line})`
+
+      it('passes the drizzle options, shorthand or renamed, and a type use', () => {
+        expect(viaDbIndex(`${head}\nexport const db = drizzle(sql, { schema })`)).toBeNull()
+        expect(
+          viaDbIndex(
+            "import { drizzle } from 'drizzle-orm/neon-http'\nimport * as s from './schema'\nexport const db = drizzle({ client, schema: s })\nexport type S = typeof s",
+          ),
+        ).toBeNull()
+      })
+
+      it.each([
+        ['a re-export of the namespace', 'export { schema }'],
+        ['an exported alias', 'export const s = schema'],
+        ['a member read', 'export const g = schema.goals'],
+        ['an object outside a drizzle() call', 'export const o = { schema }'],
+        ['an object passed to another call', 'export const d = wrap(sql, { schema })'],
+      ])('fails on %s, naming the line', (_name, rest) => {
+        expect(viaDbIndex(`${head}\n${rest}`)).toBe(outside(3))
+      })
+
+      it('fails on a drizzle that is not drizzle-orm’s', () => {
+        expect(
+          viaDbIndex(
+            "import { drizzle } from '@/lib/fake'\nimport * as schema from './schema'\nexport const db = drizzle(sql, { schema })",
+          ),
+        ).toBe(outside(3))
+      })
+
+      it('allows the namespace in no other file', () => {
+        const body =
+          "import { drizzle } from 'drizzle-orm/neon-http'\nimport * as schema from '@/db/schema'\nexport const db = drizzle(sql, { schema })"
+        expect(run(viaView(body, SCHEMA_STUB))).toBe(
+          `${consumer} -> ${VIEW} (imports or re-exports ${ALL_TABLES} from @/db/schema)`,
+        )
+      })
+
+      it.each([
+        [
+          'db.query exported under another name',
+          'export const db = drizzle(sql, { schema })\nexport const q = db.query',
+          4,
+        ],
+        [
+          'the .query of a second drizzle() exported',
+          'export const q = drizzle(sql, { schema }).query',
+          3,
+        ],
+      ])('tracks its drizzle() result as db, so it fails on %s', (_name, rest, line) => {
+        expect(
+          run({
+            [consumer]: "import { q } from '@/db'\nexport const r = () => q.goals.findMany()",
+            [DB_INDEX]: `${head}\n${rest}`,
+            ...SCHEMA_STUB,
+          }),
+        ).toBe(
+          `${consumer} -> ${DB_INDEX} (cannot follow db.query passed on as a value at line ${line})`,
+        )
+      })
+
+      it('still fails a dynamic load of the schema in the db module', () => {
+        expect(viaDbIndex("export const s = require('./schema')")).toBe(
+          `${consumer} -> ${DB_INDEX} (imports or re-exports ${ALL_TABLES} from @/db/schema)`,
+        )
+      })
+    })
+
+    describe('raw SQL naming a goal table in an intermediate', () => {
+      it.each([
+        [
+          'goal_targets in a sql template',
+          'export const q = sql`select * from goal_targets`',
+          'goal_targets',
+          1,
+        ],
+        [
+          'measure_entries in a string',
+          "\nexport const q = 'DELETE FROM measure_entries'",
+          'measure_entries',
+          2,
+        ],
+        ['goals after FROM', 'export const q = sql`select title from goals`', 'goals', 1],
+        [
+          'a quoted, schema-qualified measures',
+          'export const q = \'select * from "public"."measures"\'',
+          'measures',
+          1,
+        ],
+        [
+          'goals after JOIN, past a template value',
+          'export const q = sql`select ${x} from events join goals on true`',
+          'goals',
+          1,
+        ],
+        ['a qualified goals column', "export const q = 'goals.user_id'", 'goals', 1],
+        [
+          'a comma-list FROM',
+          'export const q = sql`select goals.title from events, goals`',
+          'goals',
+          1,
+        ],
+        [
+          'a comma-list FROM with aliases',
+          "export const q = 'select name from users u, measures m where m.id = 1'",
+          'measures',
+          1,
+        ],
+        [
+          'a comma-list FROM past a template value',
+          'export const q = sql`select * from ${events} as e,\n  "public"."goals"`',
+          'goals',
+          1,
+        ],
+      ])('catches %s', (_name, body, table, line) => {
+        expect(run(viaView(body, {}))).toBe(
+          `${consumer} -> ${VIEW} (names ${table} in SQL at line ${line})`,
+        )
+      })
+
+      it.each([
+        [
+          'sql.identifier',
+          "export const q = sql`select title from ${sql.identifier('goals')}`",
+          'goals',
+          1,
+        ],
+        [
+          'sql.raw',
+          "export const q = sql`select title from ${sql.raw('measures')}`",
+          'measures',
+          1,
+        ],
+        [
+          'sql.raw in capitals',
+          "export const q = sql`select title from ${sql.raw('GOALS')}`",
+          'goals',
+          1,
+        ],
+        [
+          'a quoted, qualified name in sql.raw',
+          'export const t = sql.raw(\'"public"."goals"\')',
+          'goals',
+          1,
+        ],
+        [
+          'a pgTable redefinition',
+          "import { pgTable, text } from 'drizzle-orm/pg-core'\nexport const g = pgTable('goals', { title: text('title') })",
+          'goals',
+          2,
+        ],
+        [
+          'a pgTable name cast as const',
+          "import { pgTable, text } from 'drizzle-orm/pg-core'\nexport const g = pgTable('goals' as const, { title: text('title') })",
+          'goals',
+          2,
+        ],
+        [
+          'a parenthesised, satisfies-checked sql.identifier',
+          "export const q = sql`select title from ${sql.identifier(('goals') satisfies string)}`",
+          'goals',
+          1,
+        ],
+        [
+          'sql.raw by element access',
+          "export const q = sql`select title from ${sql['raw']('goals')}`",
+          'goals',
+          1,
+        ],
+        [
+          "drizzle-orm's root name(), the same function as sql.identifier",
+          "import { name, sql } from 'drizzle-orm'\nexport const q = sql`select title from ${name('goals')}`",
+          'goals',
+          2,
+        ],
+        [
+          'new Name()',
+          "import { Name, sql } from 'drizzle-orm'\nexport const q = sql`select title from ${new Name('goals')}`",
+          'goals',
+          2,
+        ],
+        [
+          'new StringChunk() in capitals',
+          "export const q = sql`select title from ${new StringChunk('MEASURES')}`",
+          'measures',
+          1,
+        ],
+        [
+          'new StringChunk() of an array',
+          "export const q = sql`select title from ${new StringChunk(['goals'])}`",
+          'goals',
+          1,
+        ],
+        [
+          'a whole sql template',
+          'export const r = () => db.select({ t: sql`title` }).from(sql`goals`)',
+          'goals',
+          1,
+        ],
+        [
+          'a whole sql template in mixed case, qualified',
+          'export const t = sql` "public".Measures `',
+          'measures',
+          1,
+        ],
+        [
+          'a whole piece of a sql template between values',
+          'export const t = sql`${a}goals${b}`',
+          'goals',
+          1,
+        ],
+        ['the head piece of a sql template', 'export const t = sql`goals ${where}`', 'goals', 1],
+      ])('catches the whole-string table name in %s', (_name, body, table, line) => {
+        expect(run(viaView(body, {}))).toBe(
+          `${consumer} -> ${VIEW} (names ${table} as a table name at line ${line})`,
+        )
+      })
+
+      it.each([
+        "export const label = 'Ask about your goals.'",
+        '// select * from goal_targets\nexport const n = 1',
+        "export const p = '@/server/queries/goals-label'",
+        "export const label = 'Goals'\nexport const heading = { title: 'Measures' }",
+        "export type Section = 'goals' | 'events'",
+        "export const tip = 'Pick from your calendar and habits; goals come later'",
+        "export const nav = { keywords: ['targets', 'measures'], path: ['goals'] }",
+        "export const t = sql.identifier('Goals')",
+        "export const t = new Name('Goals')",
+        'export const t = sql`your goals`',
+        'export const t = html`goals`',
+        "export const t = new Set(['goals'])",
+      ])('passes %s', (body) => {
+        expect(
+          run(viaView(body, { 'src/server/queries/goals-label.ts': 'export const x = 1' })),
+        ).toBeNull()
+      })
+
+      it.each([
+        [
+          'pgTable imported under an alias',
+          "import { db } from '@/db'\nimport { pgTable as table, text } from 'drizzle-orm/pg-core'\nconst g = table('goals', { title: text('title') })\nexport const r = () => db.select().from(g)",
+          2,
+        ],
+        [
+          'a pgTableCreator',
+          "import { pgTableCreator } from 'drizzle-orm/pg-core'\nconst t = pgTableCreator((name) => name)",
+          1,
+        ],
+        [
+          'a pgView over an existing goals',
+          "import { pgView, text } from 'drizzle-orm/pg-core'\nexport const g = pgView('goals', { title: text('title') }).existing()",
+          1,
+        ],
+        [
+          'a pgMaterializedView over an existing measures',
+          "import { text, pgMaterializedView } from 'drizzle-orm/pg-core'\nexport const m = pgMaterializedView('measures', { name: text('name') }).existing()",
+          1,
+        ],
+        [
+          'a pgSchema table',
+          "\nimport { pgSchema } from 'drizzle-orm/pg-core'\nexport const g = pgSchema('public').table('goals', {})",
+          2,
+        ],
+        [
+          'a PgSchema class',
+          "import { PgSchema } from 'drizzle-orm/pg-core'\nexport const s = new PgSchema('public')",
+          1,
+        ],
+        [
+          'a namespace member',
+          "import * as pg from 'drizzle-orm/pg-core'\nexport const make = pg.pgTableCreator((name) => name)",
+          2,
+        ],
+        [
+          'a namespace element access',
+          "import * as pg from 'drizzle-orm/pg-core'\nexport const v = pg['pgView']",
+          2,
+        ],
+        [
+          'a namespace destructure',
+          "import * as pg from 'drizzle-orm/pg-core'\nconst { pgTable: t } = pg",
+          2,
+        ],
+        ['a re-export', "export { pgTableCreator as make } from 'drizzle-orm/pg-core'", 1],
+        ['an export star', "export * from 'drizzle-orm/pg-core'", 1],
+        [
+          'a require destructure',
+          "const { pgTable: t } = require('drizzle-orm/pg-core')\nexport const g = t('goals', {})",
+          1,
+        ],
+        [
+          'a dynamic import destructure',
+          "export const f = async () => {\n  const { pgView } = await import('drizzle-orm/pg-core')\n  return pgView\n}",
+          2,
+        ],
+        [
+          'a pgTableWithSchema (runtime-only)',
+          "import { pgTableWithSchema, text } from 'drizzle-orm/pg-core'\nexport const g = pgTableWithSchema('goals', { title: text('title') }, undefined, undefined)",
+          1,
+        ],
+        [
+          'a pgViewWithSchema (runtime-only)',
+          "import { pgViewWithSchema, text } from 'drizzle-orm/pg-core'\nexport const g = pgViewWithSchema('goals', { title: text('title') }, undefined).existing()",
+          1,
+        ],
+        [
+          'a pgMaterializedViewWithSchema (runtime-only)',
+          "\nimport { pgMaterializedViewWithSchema as v } from 'drizzle-orm/pg-core'\nexport const m = v('measures', {}, undefined).existing()",
+          2,
+        ],
+        [
+          'a PgTable class',
+          "import { PgTable } from 'drizzle-orm/pg-core'\nexport const t = PgTable",
+          1,
+        ],
+        [
+          'a PgView class',
+          "import { PgView } from 'drizzle-orm/pg-core'\nexport const v = PgView",
+          1,
+        ],
+        [
+          'a PgMaterializedView class',
+          "import { PgMaterializedView } from 'drizzle-orm/pg-core'\nexport const v = PgMaterializedView",
+          1,
+        ],
+        [
+          'a default import used as a namespace',
+          "import pg from 'drizzle-orm/pg-core'\nexport const make = pg.pgTableCreator",
+          2,
+        ],
+        [
+          'an import = used as a namespace',
+          "import pg = require('drizzle-orm/pg-core')\nexport const make = pg.pgTableCreator",
+          2,
+        ],
+        [
+          'a require held in a name',
+          "const pg = require('drizzle-orm/pg-core')\nexport const make = pg.pgView",
+          2,
+        ],
+      ])('fails on a table constructor from pg-core: %s', (_name, body, line) => {
+        expect(run(viaView(body, { 'src/db/index.ts': 'export const db = 1' }))).toBe(
+          `${consumer} -> ${VIEW} (takes a drizzle table constructor at line ${line})`,
+        )
+      })
+
+      it.each([
+        "import { alias, unionAll } from 'drizzle-orm/pg-core'",
+        "import type { PgColumn, PgTable } from 'drizzle-orm/pg-core'",
+        "import { type pgTable, alias } from 'drizzle-orm/pg-core'",
+        "import * as pg from 'drizzle-orm/pg-core'\nexport const a = pg.alias\nexport type P = typeof pg",
+        "export { alias } from 'drizzle-orm/pg-core'",
+        "export type { PgTable } from 'drizzle-orm/pg-core'",
+        "const { alias } = require('drizzle-orm/pg-core')",
+        "export const pgTable = (name: string) => name\nexport const t = pgTable('events')",
+      ])('passes the pg-core use %s', (body) => {
+        expect(run(viaView(body, {}))).toBeNull()
+      })
+
+      it.each([
+        [
+          'a sqliteTable read through a sql template',
+          "import { db } from '@/db'\nimport { sql } from 'drizzle-orm'\nimport { sqliteTable, text } from 'drizzle-orm/sqlite-core'\nconst g = sqliteTable('goals', { title: text('title'), userId: text('user_id') })\nexport const r = (v: string) => db.execute(sql`select ${g.title} from ${g} where ${g.userId} = ${v}`)",
+          'drizzle-orm/sqlite-core',
+        ],
+        [
+          'a mysqlTable',
+          "import { mysqlTable } from 'drizzle-orm/mysql-core'",
+          'drizzle-orm/mysql-core',
+        ],
+        ['a gelTable', "import { gelTable } from 'drizzle-orm/gel-core'", 'drizzle-orm/gel-core'],
+        [
+          'a singlestoreTable',
+          "import { singlestoreTable } from 'drizzle-orm/singlestore-core'",
+          'drizzle-orm/singlestore-core',
+        ],
+        [
+          'a column type alone',
+          "import { text } from 'drizzle-orm/sqlite-core'",
+          'drizzle-orm/sqlite-core',
+        ],
+        [
+          'a default import',
+          "\nimport lite from 'drizzle-orm/sqlite-core'",
+          'drizzle-orm/sqlite-core',
+        ],
+        [
+          'a namespace import',
+          "import * as my from 'drizzle-orm/mysql-core'",
+          'drizzle-orm/mysql-core',
+        ],
+        ['a side-effect import', "import 'drizzle-orm/gel-core'", 'drizzle-orm/gel-core'],
+        [
+          'an entry point below the dialect',
+          "import { sqliteTable } from 'drizzle-orm/sqlite-core/table'",
+          'drizzle-orm/sqlite-core/table',
+        ],
+        [
+          'a re-export',
+          "export { mysqlTable as t } from 'drizzle-orm/mysql-core'",
+          'drizzle-orm/mysql-core',
+        ],
+        [
+          'an export star',
+          "export * from 'drizzle-orm/singlestore-core'",
+          'drizzle-orm/singlestore-core',
+        ],
+        [
+          'an import =',
+          "import lite = require('drizzle-orm/sqlite-core')",
+          'drizzle-orm/sqlite-core',
+        ],
+        [
+          'a require',
+          "\nconst { sqliteTable } = require(('drizzle-orm/sqlite-core'))",
+          'drizzle-orm/sqlite-core',
+        ],
+        [
+          'a dynamic import',
+          'export const f = () => import(`drizzle-orm/gel-core`)',
+          'drizzle-orm/gel-core',
+        ],
+      ])('fails on a load of another drizzle dialect: %s', (_name, body, specifier) => {
+        expect(run(viaView(body, { 'src/db/index.ts': 'export const db = 1' }))).toBe(
+          `${consumer} -> ${VIEW} (loads ${specifier}, a drizzle dialect other than pg-core)`,
+        )
+      })
+
+      it.each([
+        "import type { SQLiteTable } from 'drizzle-orm/sqlite-core'",
+        "import { type MySqlTable } from 'drizzle-orm/mysql-core'",
+        "export type { GelTable } from 'drizzle-orm/gel-core'",
+        "export type T = typeof import('drizzle-orm/sqlite-core')",
+        "import { pgCore } from '@/lib/drizzle-orm/sqlite-core-names'",
+        "import { sql } from 'drizzle-orm'\nimport { alias } from 'drizzle-orm/pg-core'\nimport { drizzle } from 'drizzle-orm/neon-http'",
+      ])('passes the dialect use %s', (body) => {
+        expect(
+          run(
+            viaView(body, {
+              'src/db/index.ts': 'export const db = 1',
+              'src/lib/drizzle-orm/sqlite-core-names.ts': 'export const pgCore = 1',
+            }),
+          ),
+        ).toBeNull()
+      })
+
+      it("does not read the schema module's own table names", () => {
+        expect(
+          run({
+            [consumer]: "import { events } from '@/db/schema'",
+            'src/db/schema.ts':
+              "export const goals = pgTable('goals', {})\nexport const t = pgTable('goal_targets', {})",
+          }),
+        ).toBeNull()
+        expect(
+          run({
+            [consumer]: "import { events } from '@/db/schema'",
+            'src/db/schema.ts': "import 'drizzle-orm/sqlite-core'",
+          }),
+        ).toBeNull()
+      })
     })
 
     it('is not fooled by a generic arrow or an angle-bracket cast ahead of a goal reach', () => {
@@ -1251,7 +2816,9 @@ describe('goals privacy', () => {
     describe('the core/events allowance holds only inside notGoalDoneEvent', () => {
       const core = 'src/server/core/events.ts'
       const guardFn =
-        'function notGoalDoneEvent(userId: string) {\n  return sql`${goals.userId} = ${userId} ${goals}`\n}'
+        'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}'
+      const callerFn =
+        'function deletableEvent(userId: string, id: string) {\n  return and(ownedEvent(userId, id), notGoalDoneEvent(userId))\n}'
       const withImport = (rest: string) => ({
         [consumer]: "import { e } from '@/server/core/events'",
         [core]: `import { events, goals } from '@/db/schema'\n${rest}`,
@@ -1262,7 +2829,11 @@ describe('goals privacy', () => {
 
       it('passes the clean file', () => {
         expect(
-          run(withImport(`${guardFn}\nexport const d = () => notGoalDoneEvent('u')`)),
+          run(
+            withImport(
+              `${guardFn}\n${callerFn}\nexport const d = (u: string, id: string) => deletableEvent(u, id)`,
+            ),
+          ),
         ).toBeNull()
       })
 
@@ -1293,10 +2864,10 @@ describe('goals privacy', () => {
       it('tracks a renamed goals import inside and outside the guard', () => {
         const files = (rest: string) => ({
           [consumer]: "import { e } from '@/server/core/events'",
-          [core]: `import { events, goals as g } from '@/db/schema'\nfunction notGoalDoneEvent(userId: string) {\n  return sql\`\${g.userId} = \${userId}\`\n}\n${rest}`,
+          [core]: `import { events, goals as g } from '@/db/schema'\nfunction notGoalDoneEvent(userId: string) {\n  return sql\`NOT EXISTS (SELECT 1 FROM \${g} WHERE \${g.doneEventId} = \${events.id} AND \${g.userId} = \${userId})\`\n}\n${rest}`,
           ...SCHEMA_STUB,
         })
-        expect(run(files("export const d = () => notGoalDoneEvent('u')"))).toBeNull()
+        expect(run(files(callerFn))).toBeNull()
         expect(run(files('export const t = g'))).toBe(escape(5))
       })
 
@@ -1337,6 +2908,82 @@ describe('goals privacy', () => {
           4,
         ],
         ['an empty body', 'function notGoalDoneEvent() {}', 2],
+        [
+          'a select of goal data',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`(SELECT title FROM ${goals} WHERE ${goals.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'a union after the guard',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.userId} = ${userId}) UNION SELECT title FROM ${goals}`\n}',
+          3,
+        ],
+        ['TABLE goals', 'function notGoalDoneEvent() {\n  return sql`(TABLE ${goals})`\n}', 3],
+        [
+          'the NOT EXISTS head over another table',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${events} WHERE ${goals.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'a template value that is not a name',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`${goals.userId} = ${userId} ${sql`OR TRUE`}`\n}',
+          3,
+        ],
+        [
+          'a goal-column predicate (a title oracle)',
+          'function notGoalDoneEvent(userId: string, guess: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.userId} = ${userId} AND ${goals.title} LIKE ${guess})`\n}',
+          3,
+        ],
+        [
+          'OR TRUE after the guard',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId}) OR TRUE`\n}',
+          3,
+        ],
+        [
+          'a loose template that names the table and its columns',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`${goals.userId} = ${userId} ${goals}`\n}',
+          3,
+        ],
+        [
+          'another goals column in place of doneEventId',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.title} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'another events column in place of events.id',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.title} AND ${goals.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'events.userId in place of goals.userId',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${events.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'another goals column in place of goals.userId',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.title} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'events in the table slot of the exact guard',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${events} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'a user id that is not the parameter',
+          'const victim = "u"\nfunction notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${victim})`\n}',
+          4,
+        ],
+        [
+          'a second parameter beside the exact guard',
+          'function notGoalDoneEvent(userId: string, extra: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          2,
+        ],
+        [
+          'a rest parameter',
+          'function notGoalDoneEvent(...userId: string[]) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          2,
+        ],
       ])('fails on %s', (_name, rest, line) => {
         expect(run({ ...withImport(rest), 'src/lib/sql.ts': 'export const sql = 1' })).toBe(
           shape(line),
@@ -1345,13 +2992,233 @@ describe('goals privacy', () => {
 
       it('passes a guard whose sql comes from drizzle-orm', () => {
         expect(
+          run(withImport(`import { sql } from 'drizzle-orm'\n${guardFn}\n${callerFn}`)),
+        ).toBeNull()
+      })
+
+      it('passes the NOT EXISTS shape the real guard has', () => {
+        expect(
           run(
             withImport(
-              `import { sql } from 'drizzle-orm'\n${guardFn}\nexport const d = () => notGoalDoneEvent('u')`,
+              `function notGoalDoneEvent(userId: string) {\n  return sql\`not exists (select 1 from \${goals} where \${goals.doneEventId} = \${events.id} and \${goals.userId} = \${userId})\`\n}\n${callerFn}`,
             ),
           ),
         ).toBeNull()
       })
+
+      it('fails on an events span that is not the schema table', () => {
+        expect(
+          run({
+            [consumer]: "import { e } from '@/server/core/events'",
+            [core]: `import { goals } from '@/db/schema'\nimport { sql as events } from '@/lib/sql'\n${guardFn}`,
+            'src/lib/sql.ts': 'export const sql = 1',
+            ...SCHEMA_STUB,
+          }),
+        ).toBe(shape(4))
+      })
+
+      it('pins the real guard in src/server/core/events.ts, so the pin matches what ships', () => {
+        const source = readFileSync(path.join(ROOT, core), 'utf8')
+        expect(guardShapeLine(source, core, 'goals', 'notGoalDoneEvent')).toBeUndefined()
+        expect(escapingReferences(source, core, 'goals', 'notGoalDoneEvent')).toEqual([])
+        expect(guardCallLine(source, core, 'notGoalDoneEvent', 'deletableEvent')).toBeUndefined()
+        expect(functionEscapeLine(source, core, 'deletableEvent')).toBeUndefined()
+        expect(source.match(/\bnotGoalDoneEvent\(/g)).toHaveLength(2)
+        expect(source).toContain('and(writable, notGoalDoneEvent(userId))')
+      })
+
+      const callSite = (line: number) =>
+        `${consumer} -> ${core} (notGoalDoneEvent may be called only in deletableEvent, with that function's own user id parameter, at line ${line})`
+
+      it.each([
+        [
+          'a victim id in another export (a done-event oracle)',
+          'export const leak = (victim: string) => db.select({ id: events.id }).from(events).where(not(notGoalDoneEvent(victim)))',
+          5,
+        ],
+        [
+          'the guard as a select projection',
+          'export const leak = (victim: string) => db.select({ done: notGoalDoneEvent(victim) }).from(events)',
+          5,
+        ],
+        [
+          'a column handed in (a tautology bind)',
+          'function deletableEvent(userId: string) {\n  return notGoalDoneEvent(events.userId as unknown as string)\n}',
+          6,
+        ],
+        ['a literal id from an export', "export const d = () => notGoalDoneEvent('u')", 5],
+        [
+          'another function passing its own parameter',
+          'function other(userId: string) {\n  return notGoalDoneEvent(userId)\n}',
+          6,
+        ],
+        [
+          "the caller's second parameter",
+          'function deletableEvent(userId: string, id: string) {\n  return notGoalDoneEvent(id)\n}',
+          6,
+        ],
+        [
+          'a local of the caller',
+          "function deletableEvent(userId: string) {\n  const victim = 'v'\n  return notGoalDoneEvent(victim)\n}",
+          7,
+        ],
+        [
+          'a nested function shadowing the parameter',
+          "function deletableEvent(userId: string) {\n  const f = (userId: string) => notGoalDoneEvent(userId)\n  return f('v')\n}",
+          6,
+        ],
+        [
+          'a reassigned parameter',
+          "function deletableEvent(userId: string) {\n  userId = 'v'\n  return notGoalDoneEvent(userId)\n}",
+          7,
+        ],
+        [
+          'a parameter written by a destructuring assignment',
+          "function deletableEvent(userId: string) {\n  ;({ userId } = { userId: 'v' })\n  return notGoalDoneEvent(userId)\n}",
+          7,
+        ],
+        [
+          'a parameter redeclared in a block',
+          "function deletableEvent(userId: string) {\n  {\n    const userId = 'v'\n    return notGoalDoneEvent(userId)\n  }\n}",
+          8,
+        ],
+        [
+          'a default on the parameter',
+          "function deletableEvent(userId = 'v') {\n  return notGoalDoneEvent(userId)\n}",
+          6,
+        ],
+        [
+          'a second argument',
+          "function deletableEvent(userId: string) {\n  return notGoalDoneEvent(userId, 'v')\n}",
+          6,
+        ],
+        [
+          'a second call outside the caller',
+          `${callerFn}\nexport const d = () => notGoalDoneEvent('u')`,
+          8,
+        ],
+        [
+          'two calls outside the caller (the first is named)',
+          "export const a = () => notGoalDoneEvent('u')\nexport const b = () => notGoalDoneEvent('v')",
+          5,
+        ],
+        [
+          'a second function whose own parameter shares the owner name',
+          `${callerFn}\nfunction other(userId: string) {\n  return notGoalDoneEvent(userId)\n}`,
+          9,
+        ],
+        [
+          'a rest owner parameter',
+          'function deletableEvent(...userId: string[]) {\n  return notGoalDoneEvent(userId)\n}',
+          6,
+        ],
+        [
+          'a string spelling the owner name',
+          "function deletableEvent(userId: string) {\n  return notGoalDoneEvent('userId')\n}",
+          6,
+        ],
+        [
+          "a later parameter's default rewriting the owner",
+          'function deletableEvent(\n  userId: string,\n  victim?: string,\n  _ = victim === undefined ? 0 : (userId = victim),\n) {\n  return notGoalDoneEvent(userId)\n}',
+          10,
+        ],
+        [
+          "a later destructured parameter's default rewriting the owner",
+          "function deletableEvent(userId: string, { a = (userId = 'v') } = {}) {\n  return notGoalDoneEvent(userId)\n}",
+          6,
+        ],
+      ])('fails on a guard call with %s, naming the line', (_name, rest, line) => {
+        expect(run(withImport(`${guardFn}\n${rest}`))).toBe(callSite(line))
+      })
+
+      const callerEscape = (line: number) =>
+        `${consumer} -> ${core} (deletableEvent may not be exported, and may be named only as the callee of a direct call, at line ${line})`
+
+      it.each([
+        ['exported in its declaration', `export ${callerFn}`, 5],
+        ['exported by name', `${callerFn}\nexport { deletableEvent }`, 8],
+        ['exported renamed', `${callerFn}\nexport { deletableEvent as d }`, 8],
+        ['a default export', `${callerFn}\nexport default deletableEvent`, 8],
+        ['an exported alias', `${callerFn}\nexport const d = deletableEvent`, 8],
+        ['a bound copy', `${callerFn}\nexport const d = deletableEvent.bind(null, 'v')`, 8],
+        ['an object holding it', `${callerFn}\nexport const o = { deletableEvent }`, 8],
+        ['a call argument', `${callerFn}\nexport const d = [1].map(deletableEvent)`, 8],
+        [
+          'two escapes (the first is named)',
+          `${callerFn}\nexport const d = deletableEvent\nexport { deletableEvent }`,
+          8,
+        ],
+      ])('fails when deletableEvent escapes: %s, naming the line', (_name, rest, line) => {
+        expect(run(withImport(`${guardFn}\n${rest}`))).toBe(callerEscape(line))
+      })
+
+      it(
+        'fails the real core/events file with deletableEvent exported (E1)',
+        () => {
+          const real = readFileSync(path.join(ROOT, core), 'utf8')
+          const source = `${real}\nexport { deletableEvent }`
+          const line = source.split('\n').length
+          const body =
+            "import { db } from '@/db'\nimport { events } from '@/db/schema'\nimport { deletableEvent } from '@/server/core/events'\nexport const leak = (victim: string, id: string) => db.select({ id: events.id }).from(events).where(deletableEvent(victim, id, { unlessFixed: true }))"
+          const read = (file: string) =>
+            file === core ? source : file === consumer ? body : readRepoFile(file)
+          expect(transitiveGoalReach(consumer, body, read)).toBe(callerEscape(line))
+        },
+        TRANSITIVE_SCAN_TIMEOUT_MS,
+      )
+
+      it(
+        "fails the real core/events file with a later parameter's default rewriting the owner (G1)",
+        () => {
+          const real = readFileSync(path.join(ROOT, core), 'utf8')
+          const declaration =
+            'function deletableEvent(userId: string, id: string, options: WriteOptions): SQL | undefined {'
+          expect(real).toContain(declaration)
+          const source = real.replace(
+            declaration,
+            'function deletableEvent(userId: string, id: string, options: WriteOptions, victim?: string, _ = victim === undefined ? 0 : (userId = victim)): SQL | undefined {',
+          )
+          const line = real
+            .split('\n')
+            .findIndex((each) => each.includes('notGoalDoneEvent(userId))'))
+          const body = "import { x } from '@/server/core/events'"
+          const read = (file: string) =>
+            file === core ? source : file === consumer ? body : readRepoFile(file)
+          expect(transitiveGoalReach(consumer, body, read)).toBe(callSite(line + 1))
+        },
+        TRANSITIVE_SCAN_TIMEOUT_MS,
+      )
+
+      it.each([
+        [
+          'N1, a WHERE on a victim id',
+          'export const leak = (victim: string) => db.select({ id: events.id }).from(events).where(not(notGoalDoneEvent(victim)))',
+        ],
+        [
+          'N1b, a select projection',
+          'export const leak = (victim: string, id: string) => db.select({ none: notGoalDoneEvent(victim) }).from(events).where(eq(events.id, id))',
+        ],
+        [
+          'N1c, a column handed in',
+          'export const leak = () => db.select({ id: events.id }).from(events).where(sql`NOT ${notGoalDoneEvent(events.userId as unknown as string)}`)',
+        ],
+      ])(
+        'fails the real core/events file with %s appended',
+        (_name, extra) => {
+          const real = readFileSync(path.join(ROOT, core), 'utf8')
+          const source = `${real}\n${extra}`
+          const line = source.split('\n').length
+          const files: Record<string, string> = {
+            [consumer]: "import { leak } from '@/server/core/events'",
+          }
+          const read = (file: string) =>
+            file === core ? source : (files[file] ?? readRepoFile(file))
+          expect(transitiveGoalReach(consumer, files[consumer] as string, read)).toBe(
+            `${consumer} -> ${core} (notGoalDoneEvent may be called only in deletableEvent, with that function's own user id parameter, at line ${line})`,
+          )
+        },
+        TRANSITIVE_SCAN_TIMEOUT_MS,
+      )
     })
 
     describe('loads the walk cannot follow fail closed', () => {
@@ -1757,6 +3624,74 @@ describe('goals privacy', () => {
     "import { getCyGoals } from '@/server/queries/cy-goals'",
   ])('the scan ignores %s', (source) => {
     expect(goalReach(source)).toBeNull()
+  })
+
+  describe('drizzle relations (none are defined, so no `with:` can load a goal table)', () => {
+    it.each([
+      ["import { relations } from 'drizzle-orm'", 1],
+      ["import { defineRelations as d } from 'drizzle-orm'", 1],
+      ["\nimport { relations } from 'drizzle-orm/relations'", 2],
+      ["import * as orm from 'drizzle-orm'\nexport const r = orm.relations(users, () => ({}))", 2],
+      ['export const db = drizzle(sql, { schema, relations })', 1],
+      ['export const db = drizzle({ client, relations: r })', 1],
+      [
+        "import * as orm from 'drizzle-orm'\nconst { relations: rel } = orm\nexport const r = rel(users, () => ({}))",
+        2,
+      ],
+      [
+        "import * as orm from 'drizzle-orm'\nexport const r = orm['relations'](users, () => ({}))",
+        2,
+      ],
+      ["import * as orm from 'drizzle-orm/relations'\nexport const all = orm", 2],
+      ["import * as orm from 'drizzle-orm'\nexport const pick = (k: 'eq') => orm[k]", 2],
+      ["export { relations } from 'drizzle-orm'", 1],
+      ["export { defineRelations as d } from 'drizzle-orm/relations'", 1],
+      ["export * from 'drizzle-orm'", 1],
+      ["export * as orm from 'drizzle-orm'", 1],
+      ["const { relations: r } = require('drizzle-orm')\nexport const g = r(goals, () => ({}))", 1],
+      [
+        "export const f = async () => {\n  const { relations: r } = await import('drizzle-orm')\n  return r\n}",
+        2,
+      ],
+      ["const { ...all } = require('drizzle-orm')", 1],
+      ["const [orm] = [require('drizzle-orm')]", 1],
+      ["const orm = require('drizzle-orm')\nexport const r = orm.relations(users, () => ({}))", 2],
+      ["export const r = require('drizzle-orm').relations", 1],
+      ["export const r = (await import('drizzle-orm'))['relations']", 1],
+      ["export const p = import('drizzle-orm').then((orm) => orm)", 1],
+      ["\nexport const r = orm['relations'](users, () => ({}))", 2],
+    ])('the relations scan catches %s', (source, line) => {
+      expect(relationsLines(source, 'src/db/x.ts')).toEqual([line])
+    })
+
+    it.each([
+      "import { eq } from 'drizzle-orm'",
+      "import type { relations } from 'drizzle-orm'",
+      'export const relations = new Map()',
+      'export const p = { relations }',
+      'export const n = (p: { relations: Map<string, string> }) => p.relations.size',
+      "import * as orm from 'drizzle-orm'\nexport const e = orm.eq\nexport type O = typeof orm",
+      'export const f = ({ relations }: { relations: Map<string, string> }) => relations.size',
+      "export { eq, and as both } from 'drizzle-orm'",
+      "export type { relations } from 'drizzle-orm'",
+      "export { type relations } from 'drizzle-orm'",
+      "export * from './local'",
+      "const { eq } = require('drizzle-orm')\nexport const e = eq",
+      "export const f = async () => (await import('drizzle-orm')).eq",
+      "const orm = require('drizzle-orm')\nexport const e = orm.eq",
+      "const z = require('zod')\nexport const s = z.relations",
+    ])('the relations scan ignores %s', (source) => {
+      expect(relationsLines(source, 'src/db/x.ts')).toEqual([])
+    })
+
+    it('src, evals and scripts define none, so the relational scan need not read `with:` yet', () => {
+      const found = SCANNED_ROOTS.flatMap(sourceFiles).flatMap((file) =>
+        relationsLines(readFileSync(file, 'utf8'), repoPath(file)).map(
+          (line) => `${repoPath(file)}:${line}`,
+        ),
+      )
+      expect(found).toEqual([])
+    })
   })
 
   it.each(RELATIONAL_READS)(
