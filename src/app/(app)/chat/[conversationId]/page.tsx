@@ -3,6 +3,7 @@ import { redirect, notFound } from 'next/navigation'
 import { db } from '@/db'
 import { conversations } from '@/db/schema'
 import { eq, and, isNull } from 'drizzle-orm'
+import { z } from 'zod'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
@@ -10,6 +11,12 @@ import { getDayReflection } from '@/server/queries/day-reflection'
 import { buildReflectionPrompt } from '@/lib/day-check-in'
 import { FullPageChatLayout } from '@/components/chat/full-page-chat-layout'
 import React from 'react'
+
+/**
+ * `conversations.id` is a Postgres uuid: an id outside its 8-4-4-4-12 hex shape (a typo, the
+ * retired `/chat/new`) is not found before the query, so it never reaches the database.
+ */
+const conversationIdSchema = z.guid()
 
 interface PageProps {
   readonly params: Promise<{ conversationId: string }>
@@ -39,6 +46,7 @@ export default async function ChatPage({
   if (!session?.user?.id) redirect('/login')
 
   const { conversationId } = await params
+  if (!conversationIdSchema.safeParse(conversationId).success) notFound()
 
   const [conversation] = await db
     .select()
