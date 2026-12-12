@@ -92,7 +92,9 @@ export const ADOPT_ROWS_PER_READ = MAX_ADOPTIONS_PER_RUN * 4
  * `SYNC_LEASE_MS` after its claim, which follows its `now`. So a release stamped
  * at or before `now - ADOPT_SETTLE_MS` committed before this run began, and the
  * read sees it; a newer one may still be in flight. Twice the lease leaves a
- * lease of slack for the clocks of the app and the database.
+ * lease of slack for the gap between a run's `now` and its claim, its batch's
+ * commit, and clock skew between app instances. One clock's offset cancels: the
+ * stamp and this bound read the app's clock, the lease and its guard the database's.
  */
 export const ADOPT_SETTLE_MS = 2 * SYNC_LEASE_MS
 /** The lowest uuid: a cursor at (t, NIL_UUID) passes nothing released at `t`. */
@@ -353,6 +355,20 @@ interface AdoptCursor {
   readonly linkId: string
 }
 
+/** A released link of another calendar, as the adoption read returns it. */
+interface ReleasedLink {
+  readonly id: string
+  readonly icalUid: string
+  readonly releasedAt: Date
+}
+
+/** The calendar's columns `adoptStart` reads. */
+interface AdoptStartFields {
+  readonly firstSyncedAt: Date
+  readonly adoptCursorReleasedAt: Date | null
+  readonly adoptCursorLinkId: string | null
+}
+
 /** The meetings a run looks up, and where the next run reads from (null: where this one did). */
 interface Adoptable {
   readonly uids: readonly string[]
@@ -365,11 +381,7 @@ interface Adoptable {
  * which held every copy whose release had landed, and every release stamped
  * before that start had landed by then (`ADOPT_SETTLE_MS` says why).
  */
-function adoptStart(claimed: {
-  readonly firstSyncedAt: Date
-  readonly adoptCursorReleasedAt: Date | null
-  readonly adoptCursorLinkId: string | null
-}): AdoptCursor {
+function adoptStart(claimed: AdoptStartFields): AdoptCursor {
   return claimed.adoptCursorReleasedAt === null
     ? {
         releasedAt: new Date(claimed.firstSyncedAt.getTime() - ADOPT_SETTLE_MS),
@@ -393,7 +405,7 @@ async function readAdoptable(
   userId: string,
   calendarId: string,
   start: AdoptCursor,
-): Promise<{ readonly id: string; readonly icalUid: string; readonly releasedAt: Date }[]> {
+): Promise<ReleasedLink[]> {
   const owner = alias(googleEventLinks, 'owner')
   const rows = await db
     .select({
@@ -442,10 +454,7 @@ async function readAdoptable(
  * nothing is passed like any other, so an absent meeting is never read again
  * once settled. Null: nothing settled was consumed, and the cursor stays.
  */
-function adoptionPage(
-  rows: readonly { readonly id: string; readonly icalUid: string; readonly releasedAt: Date }[],
-  settled: number,
-): Adoptable {
+function adoptionPage(rows: readonly ReleasedLink[], settled: number): Adoptable {
   const uids: string[] = []
   const taken = new Set<string>()
   let cursor: AdoptCursor | null = null

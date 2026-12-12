@@ -1902,47 +1902,59 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
         read.listGoogleEventsByUid.mockResolvedValue([])
       })
 
-      it('adopts a release stamped before its run but committed after its read, on its next run (overlapping rounds)', async () => {
+      it('adopts a release stamped before its run but committed after its read, past a later one already read (overlapping rounds)', async () => {
+        const THIRD_CAL = 'family@example.com'
+        const released = (calendarId: string, id: string, releasedAt: Date) => ({
+          userId: OWNER,
+          calendarId,
+          googleEventId: id,
+          kind: 'event' as const,
+          state: 'suppressed' as const,
+          etag: '"gone"',
+          icalUid: `${id}@example.test`,
+          releasedAt,
+        })
         await addCalendar(OTHER_CAL)
+        await addCalendar(THIRD_CAL)
         read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST], TOKEN_1))
         await syncGoogleCalendar(OWNER, CAL, NOW)
         read.listGoogleEvents.mockResolvedValueOnce(listed([shared(DENTIST, 'dentist-b')], TOKEN_1))
         await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
-        // An earlier, settled release the second calendar's next run passes.
+
+        // The first calendar's round begins a minute before the second calendar's
+        // run, so its release of the dentist carries that earlier stamp; but its batch
+        // lands only after that run's read. Meanwhile a third calendar's round, begun
+        // later, has committed a release stamped after it, and one long settled.
+        const stamped = new Date(LATER.getTime() - 60_000)
         const early = new Date(NOW.getTime() + 10 * 60_000)
-        await db.insert(googleEventLinks).values({
-          userId: OWNER,
-          calendarId: CAL,
-          googleEventId: 'early',
-          kind: 'event',
-          state: 'suppressed',
-          etag: '"gone"',
-          icalUid: 'early@example.test',
-          releasedAt: early,
-        })
+        const recent = new Date(LATER.getTime() - 30_000)
+        await db
+          .insert(googleEventLinks)
+          .values([released(CAL, 'early', early), released(THIRD_CAL, 'recent', recent)])
         read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_2))
         await syncGoogleCalendar(OWNER, OTHER_CAL, LATER)
-        expect(lookedUp()).toEqual(['early@example.test'])
+        expect(lookedUp()).toEqual(['early@example.test', 'recent@example.test'])
+        // The cursor passes the settled release, not the one stamped inside the margin.
         expect(await calendarState(OTHER_CAL)).toMatchObject({
           lastSyncedAt: LATER,
           adoptCursorReleasedAt: early,
         })
 
-        // The first calendar's round began a minute before that run, so its release
-        // carries the earlier stamp, but its batch lands only after that run's read.
         const gone = { id: 'dentist0001', etag: '"gone"', status: 'cancelled' } as GoogleEvent
-        const stamped = new Date(LATER.getTime() - 60_000)
         read.listGoogleEvents.mockResolvedValueOnce(listed([gone], TOKEN_2))
         await syncGoogleCalendar(OWNER, CAL, stamped)
         expect(await linkOf('dentist0001')).toMatchObject({ releasedAt: stamped })
 
+        // The next run reads from the settled cursor, so the late commit lands ahead
+        // of it; the later release is looked up again, now settled, and passed.
         read.listGoogleEventsByUid.mockClear()
         read.listGoogleEventsByUid.mockResolvedValueOnce([shared(DENTIST, 'dentist-b')])
         read.listGoogleEvents.mockResolvedValueOnce(listed([], 'token-3'))
         await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)
-        expect(lookedUp()).toEqual([DENTIST.iCalUID])
+        expect(lookedUp()).toEqual([DENTIST.iCalUID, 'recent@example.test'])
         expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({ state: 'active' })
         expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(1)
+        expect(await calendarState(OTHER_CAL)).toMatchObject({ adoptCursorReleasedAt: recent })
       })
 
       it("never reads another person's released links", async () => {
