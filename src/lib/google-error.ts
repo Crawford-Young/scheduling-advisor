@@ -31,7 +31,9 @@ export interface GoogleErrorFields {
 
 const MIN_HTTP_STATUS = 100
 const MAX_HTTP_STATUS = 599
+export const HTTP_UNAUTHORIZED = 401
 export const HTTP_FORBIDDEN = 403
+export const HTTP_TOO_MANY_REQUESTS = 429
 /** The reasons that mean the Calendar API is not enabled for the app's Google project. */
 const NOT_SET_UP_REASONS: ReadonlySet<GoogleReason> = new Set([
   'accessNotConfigured',

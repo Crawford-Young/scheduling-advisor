@@ -33,7 +33,12 @@ import {
   type GoogleImportSummary,
 } from '@/lib/google-import'
 import { unwrapQueryError } from '@/lib/db-errors'
-import { HTTP_FORBIDDEN, googleErrorFields } from '@/lib/google-error'
+import {
+  HTTP_FORBIDDEN,
+  HTTP_TOO_MANY_REQUESTS,
+  HTTP_UNAUTHORIZED,
+  googleErrorFields,
+} from '@/lib/google-error'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
@@ -116,8 +121,6 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
 /** Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with no row. */
 const DIVISION_BY_ZERO = '22012'
-const HTTP_UNAUTHORIZED = 401
-const HTTP_TOO_MANY_REQUESTS = 429
 const HTTP_CLIENT_ERROR = 400
 const HTTP_SERVER_ERROR = 500
 /**
@@ -497,9 +500,10 @@ function withAdopted(
 
 /**
  * What a failed adoption lookup does to the run (#744): `fail` rethrows (no
- * status: network, token refresh or unknown; 401, 403, 429; anything below
- * 4xx), `skip` drops that uid (any other 4xx: Google refusing that one uid),
- * `outage` drops it only when another lookup of the page answered (5xx).
+ * status, such as a network error or a revoked grant; 401, 403, 429; anything
+ * below 4xx), `skip` drops that uid (any other 4xx: Google refusing that one
+ * uid), `outage` is retried once and then dropped only when another lookup of
+ * the page answered (5xx).
  */
 function lookupFailure(err: unknown): 'fail' | 'skip' | 'outage' {
   const { httpStatus } = googleErrorFields(err)
@@ -513,33 +517,67 @@ function lookupFailure(err: unknown): 'fail' | 'skip' | 'outage' {
   return httpStatus >= HTTP_SERVER_ERROR ? 'outage' : 'skip'
 }
 
+/** The adoptable meetings' items found in this calendar, and how many lookups were skipped. */
+interface AdoptedLookups {
+  readonly items: readonly GoogleEvent[]
+  readonly skipped: number
+}
+
+/** A 5xx lookup is tried this many times in a run before it may be skipped (#744). */
+const OUTAGE_ATTEMPTS = 2
+
+/** One uid's adoption lookup, once it no longer throws. */
+type UidLookup =
+  | { readonly kind: 'found'; readonly items: readonly GoogleEvent[] }
+  | { readonly kind: 'skip' }
+  | { readonly kind: 'outage'; readonly error: unknown }
+
+/**
+ * One uid's lookup: its items, `skip` for a 4xx Google gives that uid alone, or
+ * the last 5xx once `OUTAGE_ATTEMPTS` all failed with one. A `fail` rethrows.
+ */
+async function lookUpUid(userId: string, calendarId: string, iCalUID: string): Promise<UidLookup> {
+  let error: unknown
+  for (let attempt = 0; attempt < OUTAGE_ATTEMPTS; attempt += 1) {
+    try {
+      return { kind: 'found', items: await listGoogleEventsByUid(userId, { calendarId, iCalUID }) }
+    } catch (err) {
+      const failure = lookupFailure(err)
+      if (failure === 'fail') throw err
+      if (failure === 'skip') return { kind: 'skip' }
+      error = err
+    }
+  }
+  return { kind: 'outage', error }
+}
+
 /**
  * Each adoptable meeting looked up in this calendar by iCalUID, one Google list
  * each, with the count of lookups skipped. A uid Google refuses on its own (a
- * 4xx other than auth or rate limits, or a 5xx while another lookup of the page
- * answered) contributes no items and the cursor still passes it, so one bad uid
- * never stops the calendar's sync for good. If no lookup answered, the first 5xx
- * is rethrown: an outage must not skip a whole page. Nothing of a uid is logged.
+ * 4xx other than auth or rate limits, or a 5xx on every attempt while another
+ * lookup of the page answered) contributes no items and the cursor still passes
+ * it, so one bad uid never stops the calendar's sync for good. If no lookup
+ * answered, the first 5xx is rethrown: an outage must not skip a whole page.
+ * Nothing of a uid is logged.
  */
 async function lookUpAdoptable(
   userId: string,
   calendarId: string,
   uids: readonly string[],
-): Promise<{ readonly items: GoogleEvent[]; readonly skipped: number }> {
+): Promise<AdoptedLookups> {
   const items: GoogleEvent[] = []
   const outages: unknown[] = []
   let skipped = 0
   let answered = false
   for (const iCalUID of uids) {
-    try {
-      items.push(...(await listGoogleEventsByUid(userId, { calendarId, iCalUID })))
+    const found = await lookUpUid(userId, calendarId, iCalUID)
+    if (found.kind === 'found') {
+      items.push(...found.items)
       answered = true
-    } catch (err) {
-      const failure = lookupFailure(err)
-      if (failure === 'fail') throw err
-      if (failure === 'outage') outages.push(err)
-      skipped += 1
+      continue
     }
+    if (found.kind === 'outage') outages.push(found.error)
+    skipped += 1
   }
   if (!answered && outages.length > 0) throw outages[0]
   return { items, skipped }
