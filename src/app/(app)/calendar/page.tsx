@@ -76,10 +76,6 @@ export default async function CalendarPage({
     )
   }
 
-  // cybond-specs#44: the stored rows are served now; a Google import over an
-  // hour old syncs after the response (`after()`), never awaited here.
-  syncAfterRead(userId)
-
   const params = await searchParams
   // Only an explicit ?view= and ?date= (or a legacy ?week=, which older links
   // carry) are decided here. "Today" depends on the viewer's zone, which the
@@ -124,6 +120,13 @@ export default async function CalendarPage({
   // note is read for the owner only when it can.
   const promptDay = reflection !== null && answerable.length > 0 ? reflection : null
   const dayNote = promptDay === null ? null : await getDayNote(promptDay.date)
+
+  // cybond-specs#44: the stored rows are served now; a Google import over an
+  // hour old syncs after the response (`after()`), never awaited here. Scheduled
+  // after the page's last request-scoped read (auth, cookies): once the request
+  // closes, `after()` flips this render to the "after" phase and any later
+  // headers()/cookies() read in it throws (#676).
+  syncAfterRead(userId)
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
   // Each event's details are validated once here (an invalid list is reported
