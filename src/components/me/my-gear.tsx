@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { Plus, X } from 'lucide-react'
-import { Button, Input } from '@/lib/ui'
+import { Button, Input, Label } from '@/lib/ui'
 import { addGear, removeGear } from '@/server/actions/gear'
 import {
   GEAR_OTHER_LABEL,
@@ -44,6 +44,9 @@ interface SectionView {
   /** The activity's suggestions not owned yet, in any section. */
   readonly suggestions: readonly string[]
 }
+
+/** What the status region says: a saved add (titled when shown) or a removed name. */
+type Said = { readonly added: SavedGearItem } | { readonly removed: string } | null
 
 interface Notice {
   /** Keys the alert, so a repeat of the same message is announced again. */
@@ -89,6 +92,41 @@ function restore(
   return latest.map((listed) => (listed === twin ? item : listed))
 }
 
+/**
+ * The page's new list, less the items whose remove is still open, plus the
+ * adds still open that it does not hold yet (one chip per name, as ever).
+ */
+function resync(
+  fresh: readonly SavedGearItem[],
+  latest: readonly SavedGearItem[],
+  removing: ReadonlySet<string>,
+): readonly SavedGearItem[] {
+  const kept = fresh.filter((item) => !removing.has(item.id))
+  const keys = new Set(kept.map((item) => gearKey(item.name)))
+  const open = latest.filter((item) => isPending(item.id) && !keys.has(gearKey(item.name)))
+  return [...kept, ...open]
+}
+
+/** How names compare when read out: spacing and case aside. */
+function spoken(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/**
+ * The marked sections, each titled as shown: its title, numbered from 2 when
+ * an earlier section (Other counted first) is already called that, so no two
+ * groups, fields or buttons share a name.
+ */
+function namedSections(gear: MyGearView): MyGearView['sections'] {
+  const used = new Set([spoken(GEAR_OTHER_LABEL)])
+  return gear.sections.map((section) => {
+    let title = section.title
+    for (let count = 2; used.has(spoken(title)); count += 1) title = `${section.title} (${count})`
+    used.add(spoken(title))
+    return { ...section, title }
+  })
+}
+
 /** A suggestion button's id: its place among the suggestions its section shows now. */
 function suggestionId(key: string, position: number): string {
   return `${SUGGESTION_ID_PREFIX}${key}-${position}`
@@ -105,9 +143,12 @@ function suggestionId(key: string, position: number): string {
  */
 export function MyGear({ gear }: MyGearProps): React.JSX.Element {
   const [items, setItems] = useState<readonly SavedGearItem[]>(() => flatten(gear))
-  const [names, setNames] = useState<Readonly<Record<string, string>>>({})
+  // The view the list was last taken from, and the items whose remove is still open.
+  const [shownView, setShownView] = useState(gear)
+  const [removing, setRemoving] = useState<ReadonlySet<string>>(() => new Set())
+  const [typed, setTyped] = useState<Readonly<Record<string, string>>>({})
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [announcement, setAnnouncement] = useState('')
+  const [said, setSaid] = useState<Said>(null)
   const attempt = useRef(0)
   // The id of an element to focus once it is on the page: a chip that is not rendered yet.
   const focusOnceShown = useRef<string | null>(null)
@@ -121,13 +162,21 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     focusOnceShown.current = null
   })
 
+  // A new view from the page (after revalidatePath): take its list, keeping open saves (during render).
+  if (shownView !== gear) {
+    setShownView(gear)
+    setItems((latest) => resync(flatten(gear), latest, removing))
+  }
+
+  const sections = namedSections(gear)
   // An item whose series is not among the marked ones shows under Other, as on the server.
-  const marked = new Set(gear.sections.map((section) => section.seriesId))
-  const shownUnder = (item: SavedGearItem): string | null =>
-    item.seriesId !== null && marked.has(item.seriesId) ? item.seriesId : null
+  const homeOf = (item: SavedGearItem) =>
+    sections.find((section) => section.seriesId === item.seriesId)
+  const shownUnder = (item: SavedGearItem): string | null => homeOf(item)?.seriesId ?? null
+  const titleOf = (item: SavedGearItem): string => homeOf(item)?.title ?? GEAR_OTHER_LABEL
   const ownedKeys = new Set(items.map((item) => gearKey(item.name)))
   const views: readonly SectionView[] = [
-    ...gear.sections.map((section) => ({
+    ...sections.map((section) => ({
       key: section.seriesId,
       seriesId: section.seriesId,
       title: section.title,
@@ -142,18 +191,16 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
       suggestions: [],
     },
   ]
-  const titleOf = (seriesId: string | null): string =>
-    gear.sections.find((section) => section.seriesId === seriesId)?.title ?? GEAR_OTHER_LABEL
 
   function begin(): number {
     attempt.current += 1
     setNotice(null)
-    setAnnouncement('')
+    setSaid(null)
     return attempt.current
   }
 
   function setName(key: string, next: (latest: string) => string): void {
-    setNames((latest) => ({ ...latest, [key]: next(latest[key] ?? '') }))
+    setTyped((latest) => ({ ...latest, [key]: next(latest[key] ?? '') }))
   }
 
   function inputOf(key: string): HTMLElement | null {
@@ -192,7 +239,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
         )
         // A refusal raised against a field while this save was open is out of date now.
         setNotice((latest) => (latest?.field === true ? null : latest))
-        setAnnouncement(`Added ${saved.name} to ${titleOf(saved.seriesId)}`)
+        setSaid({ added: saved })
         return
       }
       // The chip about to go may hold focus: the last suggestion of a section hands it there.
@@ -228,7 +275,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
 
   function submit(view: SectionView, event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault()
-    const name = names[view.key] ?? ''
+    const name = typed[view.key] ?? ''
     // A second Enter or click lands on the field the first one just emptied: nothing to refuse.
     if (name === '' && (addsInFlight.current.get(view.key) ?? 0) > 0) return
     const parsed = addGearSchema.safeParse({ name, seriesId: view.seriesId })
@@ -238,7 +285,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     }
     const existing = items.find((item) => gearKey(item.name) === parsed.data.nameKey)
     if (existing) {
-      refuse(view.key, duplicateGearError(titleOf(shownUnder(existing))))
+      refuse(view.key, duplicateGearError(titleOf(existing)))
       return
     }
     setName(view.key, () => '')
@@ -263,6 +310,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     const key = sectionKey(shownUnder(item))
     moveFocusFrom(item)
     setItems((latest) => latest.filter((listed) => listed.id !== item.id))
+    setRemoving((latest) => new Set(latest).add(item.id))
     startSaving(async () => {
       let failed: boolean
       try {
@@ -270,12 +318,13 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
       } catch {
         failed = true
       }
+      setRemoving((latest) => new Set([...latest].filter((id) => id !== item.id)))
       if (failed) {
         setItems((latest) => restore(latest, item, index))
         setNotice({ attempt: current, message: SAVE_ERROR, field: false, section: key })
         return
       }
-      setAnnouncement(`Removed ${item.name}`)
+      setSaid({ removed: item.name })
     })
   }
 
@@ -346,31 +395,28 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
                   ))}
                 </ul>
               )}
-              <form
-                onSubmit={(event) => submit(view, event)}
-                noValidate
-                className="flex items-center gap-2"
-              >
-                <Input
-                  id={inputId}
-                  value={names[view.key] ?? ''}
-                  onChange={(event) => setName(view.key, () => event.target.value)}
-                  autoComplete="off"
-                  placeholder={`Add to ${view.title}`}
-                  className="h-11 min-w-0 flex-1"
-                  aria-label={`Add to ${view.title}`}
-                  aria-invalid={fieldError || undefined}
-                  aria-describedby={fieldError ? errorId : undefined}
-                />
-                <Button
-                  type="submit"
-                  variant="outline"
-                  className="h-11 shrink-0"
-                  aria-label={`Add to ${view.title}`}
-                >
-                  <Plus aria-hidden="true" className={ICON_CLASS} />
-                  Add
-                </Button>
+              <form onSubmit={(event) => submit(view, event)} noValidate className="space-y-1">
+                <Label htmlFor={inputId}>Add to {view.title}</Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id={inputId}
+                    value={typed[view.key] ?? ''}
+                    onChange={(event) => setName(view.key, () => event.target.value)}
+                    autoComplete="off"
+                    className="h-11 min-w-0 flex-1"
+                    aria-invalid={fieldError || undefined}
+                    aria-describedby={fieldError ? errorId : undefined}
+                  />
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    className="h-11 shrink-0"
+                    aria-label={`Add to ${view.title}`}
+                  >
+                    <Plus aria-hidden="true" className={ICON_CLASS} />
+                    Add
+                  </Button>
+                </div>
               </form>
               {shownNotice !== null && (
                 <p
@@ -387,7 +433,11 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
         })}
       </div>
       <p role="status" className="sr-only">
-        {announcement}
+        {said === null
+          ? ''
+          : 'added' in said
+            ? `Added ${said.added.name} to ${titleOf(said.added)}`
+            : `Removed ${said.removed}`}
       </p>
     </section>
   )

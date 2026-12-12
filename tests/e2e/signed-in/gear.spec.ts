@@ -37,8 +37,6 @@ const EDGE_TOLERANCE_PX = 1
 const THEMES = ['light', 'dark'] as const
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
-// Each hydration probe waits this long for the dialog before pressing again.
-const HYDRATION_ATTEMPT_TIMEOUT_MS = 2_000
 // Invented activities. "Workout" matches an old group's title, so it brings suggestions.
 const TRAIL = 'Trail running'
 const WORKOUT = 'Workout'
@@ -116,19 +114,29 @@ function field(page: Page, title: string): Locator {
   return gear(page).getByRole('textbox', { name: `Add to ${title}`, exact: true })
 }
 
+/**
+ * Waits until React has attached its handlers to every element `selector`
+ * matches (at least one): a press on a client component before hydration is lost.
+ */
+async function hydrated(page: Page, selector: string): Promise<void> {
+  await page.waitForFunction(
+    (css) => {
+      const found = [...document.querySelectorAll(css)]
+      return (
+        found.length > 0 &&
+        found.every((element) => Object.keys(element).some((key) => key.startsWith('__reactProps')))
+      )
+    },
+    selector,
+    { timeout: SETTLE_TIMEOUT_MS },
+  )
+}
+
 async function openMe(page: Page): Promise<void> {
   await page.goto('/me')
   await expect(gear(page).getByRole('heading', { level: 2, name: 'My gear' })).toBeVisible()
-  // The section is a client component: a press before hydration is lost, so wait
-  // until React has attached its handlers to Other's field (always rendered).
-  await page.waitForFunction(
-    (id) => {
-      const input = document.getElementById(id)
-      return input !== null && Object.keys(input).some((key) => key.startsWith('__reactProps'))
-    },
-    OTHER_FIELD_ID,
-    { timeout: SETTLE_TIMEOUT_MS },
-  )
+  // Other's field is always rendered.
+  await hydrated(page, `#${OTHER_FIELD_ID}`)
   await settle(page)
 }
 
@@ -139,15 +147,15 @@ async function addTyped(page: Page, text: string, title: string): Promise<void> 
     .click()
 }
 
-/** Opens the series' edit dialog from its row on /events, retried until hydration makes it live. */
+/** Opens the series' edit dialog from its row on /events, once hydration has made the row live. */
 async function openSeriesEdit(page: Page, title: string): Promise<Locator> {
   await page.goto('/events')
   await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
+  const label = `Edit series: ${title}`
+  await hydrated(page, `button[aria-label="${label}"]`)
+  await page.getByRole('button', { name: label }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit event' })
-  await expect(async () => {
-    await page.getByRole('button', { name: `Edit series: ${title}` }).click()
-    await expect(dialog).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
-  }).toPass({ timeout: SETTLE_TIMEOUT_MS })
+  await expect(dialog).toBeVisible()
   return dialog
 }
 

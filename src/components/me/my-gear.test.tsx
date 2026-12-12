@@ -827,7 +827,169 @@ describe('MyGear', () => {
     })
   })
 
+  describe('when the page sends a new view', () => {
+    it('shows an item under its activity once that activity is marked elsewhere', () => {
+      const { rerender } = render(<MyGear gear={{ sections: [], other: [MAT] }} />)
+      expect(within(list('Other')).getByText('Yoga mat')).toBeInTheDocument()
+      rerender(
+        <MyGear
+          gear={{
+            sections: [{ seriesId: STRETCH_ID, title: 'Stretch', items: [MAT], suggestions: [] }],
+            other: [],
+          }}
+        />,
+      )
+      expect(within(list('Stretch')).getByText('Yoga mat')).toBeInTheDocument()
+      expect(within(part('Other')).getByText('Nothing yet')).toBeInTheDocument()
+    })
+
+    it('moves an item to Other once its activity is unmarked, and lists an item added elsewhere', () => {
+      const { rerender } = render(<MyGear gear={gear({ workout: [BENCH] })} />)
+      rerender(<MyGear gear={{ sections: [], other: [BENCH, BIKE] }} />)
+      expect(screen.queryByRole('group', { name: 'Workout' })).toBeNull()
+      const names = within(list('Other'))
+        .getAllByRole('button', { name: /^Remove / })
+        .map((button) => button.getAttribute('aria-label'))
+      expect(names).toEqual(['Remove Bench', 'Remove Bike'])
+    })
+
+    it('keeps an add still open, and swaps in its saved row when it answers', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      const { rerender } = render(<MyGear gear={gear()} />)
+      await typeAndAdd(user, 'Workout', 'Rope')
+      rerender(<MyGear gear={gear({ other: [BIKE] })} />)
+      expect(within(list('Workout')).getByText('Rope')).toBeInTheDocument()
+      expect(within(list('Other')).getByText('Bike')).toBeInTheDocument()
+      call.settle({ data: { id: SAVED_ID, name: 'Rope', seriesId: WORKOUT_ID } })
+      expect(await screen.findByText('Added Rope to Workout')).toBe(screen.getByRole('status'))
+      expect(within(list('Workout')).getByRole('button', { name: 'Remove Rope' })).toHaveAttribute(
+        'id',
+        `me-gear-remove-${SAVED_ID}`,
+      )
+    })
+
+    it('shows an add under Other, and says so, when its activity was unmarked while it was open', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      const { rerender } = render(<MyGear gear={gear()} />)
+      await typeAndAdd(user, 'Morning run', 'Bottle')
+      rerender(<MyGear gear={{ sections: [], other: [] }} />)
+      expect(within(list('Other')).getByText('Bottle')).toBeInTheDocument()
+      call.settle({ data: { id: SAVED_ID, name: 'Bottle', seriesId: RUN_ID } })
+      expect(await screen.findByText('Added Bottle to Other')).toBe(screen.getByRole('status'))
+      expect(within(list('Other')).getByRole('button', { name: 'Remove Bottle' })).toBeEnabled()
+    })
+
+    it('shows one chip when the new view already holds an add still open', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      const rope: GearItem = { id: SAVED_ID, name: 'Rope' }
+      const { rerender } = render(<MyGear gear={gear()} />)
+      await typeAndAdd(user, 'Workout', 'Rope')
+      rerender(<MyGear gear={gear({ workout: [rope] })} />)
+      expect(screen.getAllByRole('button', { name: 'Remove Rope' })).toHaveLength(1)
+      call.settle({ data: { id: SAVED_ID, name: 'Rope', seriesId: WORKOUT_ID } })
+      expect(await screen.findByText('Added Rope to Workout')).toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: 'Remove Rope' })).toHaveLength(1)
+    })
+
+    it('keeps an item whose remove is still open off the list, and puts it back if that fails', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      removeGear.mockReturnValueOnce(call.promise)
+      const { rerender } = render(<MyGear gear={gear({ workout: [BENCH] })} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      rerender(<MyGear gear={gear({ workout: [BENCH], other: [BIKE] })} />)
+      expect(screen.queryByRole('button', { name: 'Remove Bench' })).toBeNull()
+      expect(within(list('Other')).getByText('Bike')).toBeInTheDocument()
+      call.settle({ error: 'Failed to remove gear', code: 'failed' })
+      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(screen.getAllByRole('button', { name: 'Remove Bench' })).toHaveLength(1)
+    })
+
+    it('keeps its own list when rendered again with the same view', async () => {
+      const user = userEvent.setup()
+      const view = gear()
+      const { rerender } = render(<MyGear gear={view} />)
+      await typeAndAdd(user, 'Workout', 'Rope')
+      expect(await screen.findByText('Added Rope to Workout')).toBeInTheDocument()
+      rerender(<MyGear gear={view} />)
+      expect(within(list('Workout')).getByText('Rope')).toBeInTheDocument()
+    })
+  })
+
+  describe('sections with the same name', () => {
+    const YOGA_ONE = 'f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1'
+    const YOGA_TWO = 'f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2'
+    const twins: MyGearView = {
+      sections: [
+        { seriesId: YOGA_ONE, title: 'Yoga', items: [], suggestions: [] },
+        { seriesId: YOGA_TWO, title: ' yoga', items: [MAT], suggestions: [] },
+        { seriesId: RUN_ID, title: 'Other', items: [], suggestions: [] },
+      ],
+      other: [],
+    }
+
+    it('numbers a repeated title, and a series titled Other, so every name is unique', () => {
+      render(<MyGear gear={twins} />)
+      const headings = within(section()).getAllByRole('heading', { level: 3 })
+      expect(headings.map((heading) => heading.textContent)).toEqual([
+        'Yoga',
+        ' yoga (2)',
+        'Other (2)',
+        'Other',
+      ])
+      for (const name of ['Yoga', 'yoga (2)', 'Other (2)', 'Other']) {
+        expect(part(name)).toBeInTheDocument()
+        expect(nameInput(name)).toBeInTheDocument()
+        expect(addButton(name)).toBeInTheDocument()
+      }
+      expect(within(list('yoga (2)')).getByText('Yoga mat')).toBeInTheDocument()
+    })
+
+    it('names the numbered section a duplicate is already in', async () => {
+      const user = userEvent.setup()
+      render(<MyGear gear={twins} />)
+      await typeAndAdd(user, 'Other', 'yoga mat')
+      expect(within(part('Other')).getByRole('alert')).toHaveTextContent(
+        'Already in your gear, under yoga (2)',
+      )
+    })
+
+    it('announces an add by the numbered name', async () => {
+      const user = userEvent.setup()
+      render(<MyGear gear={twins} />)
+      await typeAndAdd(user, 'Other (2)', 'Strap')
+      expect(await screen.findByText('Added Strap to Other (2)')).toBe(screen.getByRole('status'))
+    })
+
+    it('passes axe', async () => {
+      render(
+        <main>
+          <MyGear gear={twins} />
+        </main>,
+      )
+      expect(await axe(document.body)).toHaveNoViolations()
+    })
+  })
+
   describe('accessibility', () => {
+    it('gives every name field a visible label tied to it, "Add to <activity>"', () => {
+      render(<MyGear gear={gear()} />)
+      for (const name of ['Workout', 'Stretch', 'Read', 'Code', 'Morning run', 'Other']) {
+        const input = nameInput(name)
+        const label = within(part(name)).getByText(`Add to ${name}`, { selector: 'label' })
+        expect(label).toBeVisible()
+        expect(label).not.toHaveClass('sr-only')
+        expect(label).toHaveAttribute('for', input.id)
+        expect(input).not.toHaveAttribute('aria-label')
+      }
+    })
+
     it('passes axe when empty', async () => {
       render(
         <main>
