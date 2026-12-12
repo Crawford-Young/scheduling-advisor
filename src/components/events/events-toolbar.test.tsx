@@ -46,14 +46,14 @@ describe('EventsToolbar', () => {
 
   it('searches once typing pauses, from page one, keeping sort and scroll', () => {
     vi.useFakeTimers()
-    render(<EventsToolbar view={view({ sort: 'when', dir: 'desc', page: 3 })} />)
+    render(<EventsToolbar view={view({ sort: 'title', dir: 'desc', page: 3 })} />)
     fireEvent.change(search(), { target: { value: 'r' } })
     fireEvent.change(search(), { target: { value: 'run' } })
     act(() => vi.advanceTimersByTime(DEBOUNCE_MS - 1))
     expect(replaceMock).not.toHaveBeenCalled()
     act(() => vi.advanceTimersByTime(1))
     expect(replaceMock).toHaveBeenCalledTimes(1)
-    expect(replaceMock).toHaveBeenCalledWith('/events?q=run&sort=when&dir=desc', { scroll: false })
+    expect(replaceMock).toHaveBeenCalledWith('/events?q=run&sort=title&dir=desc', { scroll: false })
   })
 
   it('does not navigate when the trimmed search already matches the URL', () => {
