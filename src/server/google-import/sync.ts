@@ -26,6 +26,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import {
+  DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
   MAX_IMPORT_ERROR_LENGTH,
   googleCalendarColor,
@@ -48,7 +49,9 @@ import {
   planSync,
   uidKey,
   uidKeyOf,
+  withDonors,
   withGenerations,
+  type DonorLink,
   type FetchedExpansion,
   type LinkRow,
   type SyncPlan,
@@ -593,6 +596,96 @@ async function readSlotRows(
   return rows
 }
 
+/** The donors `readDonors` found, with the rows they point at. */
+interface DonorRead {
+  readonly donors: DonorLink[]
+  readonly events: TargetEvent[]
+  readonly series: (typeof eventSeries.$inferSelect)[]
+}
+
+/**
+ * The links a deselect released in the person's other calendars (#377 move):
+ * `detached`, stamped, with `DESELECTED_ETAG`, for the listed items' iCalUIDs,
+ * with their targets, their series and those series' pending occurrences, as
+ * `readState` reads this calendar's. The plan takes one per item (`withDonors`)
+ * and the batch moves it here. Owner-scoped; read in chunks of `INSERT_CHUNK`
+ * iCalUIDs and ids, which are never logged.
+ */
+async function readDonors(
+  userId: string,
+  calendarId: string,
+  items: readonly GoogleEvent[],
+  now: Date,
+): Promise<DonorRead> {
+  const uids = new Set<string>()
+  for (const item of items) if (item.iCalUID) uids.add(item.iCalUID)
+  const donors: DonorLink[] = []
+  for (const chunk of chunks([...uids])) {
+    const rows = await db
+      .select({
+        id: googleEventLinks.id,
+        calendarId: googleEventLinks.calendarId,
+        createdAt: googleEventLinks.createdAt,
+        googleEventId: googleEventLinks.googleEventId,
+        kind: googleEventLinks.kind,
+        state: googleEventLinks.state,
+        eventId: googleEventLinks.eventId,
+        seriesId: googleEventLinks.seriesId,
+        recurringEventId: googleEventLinks.recurringEventId,
+        originalStartAt: googleEventLinks.originalStartAt,
+        etag: googleEventLinks.etag,
+        exdates: googleEventLinks.exdates,
+        expandedThrough: googleEventLinks.expandedThrough,
+        icalUid: googleEventLinks.icalUid,
+      })
+      .from(googleEventLinks)
+      .where(
+        and(
+          eq(googleEventLinks.userId, userId),
+          ne(googleEventLinks.calendarId, calendarId),
+          eq(googleEventLinks.state, 'detached'),
+          eq(googleEventLinks.etag, DESELECTED_ETAG),
+          isNotNull(googleEventLinks.releasedAt),
+          inArray(googleEventLinks.icalUid, chunk),
+        ),
+      )
+    donors.push(...rows)
+  }
+  const eventIds = donors.flatMap((donor) => (donor.eventId === null ? [] : [donor.eventId]))
+  const seriesIds = donors.flatMap((donor) =>
+    donor.kind === 'series' && donor.seriesId !== null ? [donor.seriesId] : [],
+  )
+  const read: DonorRead = { donors, events: [], series: [] }
+  for (const chunk of chunks(eventIds)) {
+    const rows = await db
+      .select(eventColumns)
+      .from(events)
+      .where(and(eq(events.userId, userId), inArray(events.id, chunk)))
+    read.events.push(...(rows as TargetEvent[]))
+  }
+  for (const chunk of chunks(seriesIds)) {
+    read.series.push(
+      ...(await db
+        .select()
+        .from(eventSeries)
+        .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, chunk)))),
+    )
+    const rows = await db
+      .select(eventColumns)
+      .from(events)
+      .where(
+        and(
+          eq(events.userId, userId),
+          inArray(events.seriesId, chunk),
+          eq(events.status, 'pending'),
+          gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
+        ),
+      )
+    read.events.push(...(rows as TargetEvent[]))
+  }
+  return read
+}
+
 /** The calendar's links and every Cybond row the plan may touch. */
 async function readState(userId: string, calendarId: string, now: Date) {
   const linkRows = await db
@@ -740,6 +833,41 @@ function batchOf(
       .returning({ userId: googleImportCalendars.userId }),
   )
   const writes: BatchItem<'pg'>[] = []
+  // Each donor link moves here first (#377), one row at a time, and only while
+  // it is still the deselect's release: a reselect, another calendar's move or
+  // a removal since the read makes its `1 / count(*)` divide by zero, so the
+  // whole batch rolls back as a lost lease and the next run reads again.
+  for (const move of plan.moves) {
+    const moved = db.$with('moved').as(
+      db
+        .update(googleEventLinks)
+        .set({
+          calendarId,
+          googleEventId: move.googleEventId,
+          recurringEventId: move.recurringEventId,
+          state: 'active',
+          releasedAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(googleEventLinks.id, move.linkId),
+            eq(googleEventLinks.userId, userId),
+            eq(googleEventLinks.calendarId, move.fromCalendarId),
+            eq(googleEventLinks.state, 'detached'),
+            eq(googleEventLinks.etag, DESELECTED_ETAG),
+            isNotNull(googleEventLinks.releasedAt),
+          ),
+        )
+        .returning({ id: googleEventLinks.id }),
+    )
+    writes.push(
+      db
+        .with(moved)
+        .select({ matched: sql<number>`1 / count(*)` })
+        .from(moved),
+    )
+  }
   for (const rows of chunks(plan.seriesInserts)) writes.push(db.insert(eventSeries).values(rows))
   for (const { id, fields } of plan.seriesUpdates) {
     writes.push(
@@ -934,10 +1062,23 @@ async function run(
     const copies = await readCopies(userId, calendarId, listedItems)
     const owned = await readUidOwners(userId, calendarId, listedItems)
     const kept = withoutCopies(listedItems, stored.links, copies, owned, timeZone)
-    const held = await readSlotRows(userId, kept, stored, timeZone)
+    const donated = await readDonors(userId, calendarId, kept, now)
+    const series = new Map([
+      ...stored.series,
+      ...donated.series.map((row) => [row.id, row] as const),
+    ])
+    // A child under a donor series looks its slot up there (#377 move).
+    const merged = withDonors(kept, [], stored.links, donated.donors, timeZone)
+    const held = await readSlotRows(userId, kept, { links: merged.links, series }, timeZone)
     return {
       ...stored,
-      events: new Map([...stored.events, ...held.map((row) => [row.id, row] as const)]),
+      series,
+      donors: donated.donors,
+      events: new Map([
+        ...stored.events,
+        ...donated.events.map((row) => [row.id, row] as const),
+        ...held.map((row) => [row.id, row] as const),
+      ]),
       items: kept,
       matches: firstSync ? await readMatches(userId, kept, timeZone) : new Map<string, string>(),
     }
@@ -990,6 +1131,7 @@ async function run(
       copies: listedItems.length - items.length,
       expansions: expansions.length,
       links: plan.links.length,
+      moved: plan.moves.length,
       uidBackfill,
       uidFills: plan.uidFills.length,
       unknownKinds: plan.unknownKinds,

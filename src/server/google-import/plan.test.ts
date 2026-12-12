@@ -4,7 +4,7 @@ import page1 from '../../../tests/fixtures/google/events.first-sync.page-1.json'
 import page2 from '../../../tests/fixtures/google/events.first-sync.page-2.json'
 import incremental from '../../../tests/fixtures/google/events.incremental.json'
 import type { eventSeries } from '@/db/schema'
-import { GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
+import { DESELECTED_ETAG, GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
 import { ruleEditWindow } from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
@@ -22,6 +22,7 @@ import {
   uidKey,
   uidKeyOf,
   withGenerations,
+  type DonorLink,
   type FetchedExpansion,
   type LinkRow,
   type SyncState,
@@ -2771,5 +2772,283 @@ describe('needsUidBackfill (#377): a full list fills or retires every link it as
     ])
     // Missing from the full list: Google deleted it, so it is no longer live.
     expect(linkOf(p, 'gone')).toMatchObject({ state: 'suppressed' })
+  })
+})
+
+describe('planSync: a deselected calendar’s link moves here (#377 donors)', () => {
+  const FROM = 'a@example.com'
+  const OVERRIDE = byId(FIRST, 'gym0001_20270113T120000Z')
+  const OVERRIDE_START = new Date('2027-01-13T12:00:00Z')
+  const soon = new Date(NOW.getTime() + 86_400_000)
+  const past = new Date(NOW.getTime() - 86_400_000)
+  const teamInstance: GoogleEvent = {
+    id: 'teamsync0001_20270112T150000Z',
+    etag: '"i1"',
+    status: 'confirmed',
+    summary: 'Team sync',
+    recurringEventId: 'teamsync0001',
+    originalStartTime: { dateTime: '2027-01-12T10:00:00-05:00' },
+    start: { dateTime: '2027-01-12T10:00:00-05:00' },
+    end: { dateTime: '2027-01-12T10:30:00-05:00' },
+    iCalUID: 'teamsync0001@google.com',
+  }
+
+  /** A link the deselect of calendar `FROM` released, under that calendar's Google id. */
+  function donor(id: string, fields: Partial<DonorLink> = {}): DonorLink {
+    return {
+      ...link(`${id}-a`, { state: 'detached', etag: DESELECTED_ETAG }),
+      id,
+      calendarId: FROM,
+      createdAt: NOW,
+      ...fields,
+    }
+  }
+  const dentistDonor = (id: string, fields: Partial<DonorLink> = {}): DonorLink =>
+    donor(id, { eventId: 'e1', icalUid: DENTIST.iCalUID!, ...fields })
+  const gymDonor = (fields: Partial<DonorLink> = {}): DonorLink =>
+    donor('l-gym', { kind: 'series', seriesId: 's1', icalUid: GYM.iCalUID!, ...fields })
+  const overrideDonor = (fields: Partial<DonorLink> = {}): DonorLink =>
+    donor('l-ov', {
+      kind: 'override',
+      eventId: 'e-ov',
+      recurringEventId: 'l-gym-a',
+      originalStartAt: OVERRIDE_START,
+      icalUid: GYM.iCalUID!,
+      ...fields,
+    })
+  const later = (overrides: Partial<SyncState>): SyncState =>
+    state({ firstSync: false, ...overrides })
+  const moveOf = (
+    linkId: string,
+    googleEventId: string,
+    recurringEventId: string | null = null,
+  ) => ({
+    linkId,
+    fromCalendarId: FROM,
+    googleEventId,
+    recurringEventId,
+  })
+
+  it('moves a donor one-off under this calendar’s Google id and rewrites its changeable row', () => {
+    const p = planSync(
+      later({
+        items: [DENTIST],
+        donors: [dentistDonor('l1')],
+        events: map([['e1', event('e1', { startAt: soon })]]),
+      }),
+    )
+    expect(p.moves).toEqual([moveOf('l1', 'dentist0001')])
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['e1'])
+    expect(p.eventInserts).toEqual([])
+    expect(linkOf(p, 'dentist0001')).toMatchObject({
+      state: 'active',
+      eventId: 'e1',
+      etag: DENTIST.etag,
+      icalUid: DENTIST.iCalUID,
+    })
+    expect(linkOf(p, 'dentist0001')).not.toHaveProperty('releasedAt')
+    expect(p.summary).toMatchObject({ created: 0, updated: 1 })
+  })
+
+  it('moves a fixed, past or completed donor, then detaches it with its row untouched', () => {
+    for (const held of [
+      event('e1', { startAt: soon, fixed: true }),
+      event('e1', { startAt: past }),
+      event('e1', { startAt: soon, status: 'completed' }),
+    ]) {
+      const p = planSync(
+        later({ items: [DENTIST], donors: [dentistDonor('l1')], events: map([['e1', held]]) }),
+      )
+      expect(p.moves).toEqual([moveOf('l1', 'dentist0001')])
+      expect(p.eventUpdates).toEqual([])
+      expect(p.eventDeletes).toEqual([])
+      expect(p.eventInserts).toEqual([])
+      expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'detached', eventId: 'e1' })
+      expect(linkOf(p, 'dentist0001')).not.toHaveProperty('releasedAt')
+    }
+  })
+
+  it('moves a series donor: a fixed series is detached, an unfixed one rewritten', () => {
+    const fixed = planSync(
+      later({
+        items: [GYM],
+        donors: [gymDonor()],
+        series: map([['s1', seriesRow('s1', { fixed: true })]]),
+      }),
+    )
+    expect(fixed.moves).toEqual([moveOf('l-gym', 'gym0001')])
+    expect(fixed.seriesUpdates).toEqual([])
+    expect(fixed.seriesInserts).toEqual([])
+    expect(linkOf(fixed, 'gym0001')).toMatchObject({ state: 'detached', seriesId: 's1' })
+
+    const free = planSync(
+      later({ items: [GYM], donors: [gymDonor()], series: map([['s1', seriesRow('s1')]]) }),
+    )
+    expect(free.moves).toEqual([moveOf('l-gym', 'gym0001')])
+    expect(free.seriesInserts).toEqual([])
+    expect(free.seriesUpdates.map((u) => u.id)).toEqual(['s1'])
+    expect(linkOf(free, 'gym0001')).toMatchObject({ state: 'active', seriesId: 's1' })
+  })
+
+  it('moves a child with its master, matched by iCalUID and original start', () => {
+    const base = {
+      items: [GYM, OVERRIDE],
+      series: map([['s1', seriesRow('s1')]]),
+      events: map([['e-ov', event('e-ov', { seriesId: 's1', startAt: soon })]]),
+    }
+    const p = planSync(later({ ...base, donors: [gymDonor(), overrideDonor()] }))
+    expect(p.moves).toEqual([moveOf('l-gym', 'gym0001'), moveOf('l-ov', OVERRIDE.id!, 'gym0001')])
+    expect(linkOf(p, OVERRIDE.id!)).toMatchObject({
+      kind: 'override',
+      eventId: 'e-ov',
+      recurringEventId: 'gym0001',
+    })
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['e-ov'])
+
+    // Another original start is another instance: no donor for it.
+    const elsewhere = planSync(
+      later({
+        ...base,
+        donors: [gymDonor(), overrideDonor({ originalStartAt: soon })],
+      }),
+    )
+    expect(elsewhere.moves).toEqual([moveOf('l-gym', 'gym0001')])
+  })
+
+  it('never moves a child alone: its master must be this calendar’s own link or move with it', () => {
+    const events = map([['e-ov', event('e-ov', { seriesId: 's1', startAt: soon })]])
+    const series = map([['s1', seriesRow('s1')]])
+    // No master here at all.
+    const orphan = planSync(later({ items: [OVERRIDE], donors: [overrideDonor()], events, series }))
+    expect(orphan.moves).toEqual([])
+    expect(orphan.links).toEqual([])
+    // The master moves from one calendar, the child's only donor is another's.
+    const split = planSync(
+      later({
+        items: [GYM, OVERRIDE],
+        donors: [gymDonor(), overrideDonor({ calendarId: 'c@example.com' })],
+        events,
+        series,
+      }),
+    )
+    expect(split.moves).toEqual([moveOf('l-gym', 'gym0001')])
+    // The master is this calendar's own link: the child moves alone.
+    const own = planSync(
+      later({
+        items: [OVERRIDE],
+        links: map([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+        donors: [overrideDonor()],
+        events,
+        series,
+      }),
+    )
+    expect(own.moves).toEqual([moveOf('l-ov', OVERRIDE.id!, 'gym0001')])
+  })
+
+  it('moves a fallback master’s expanded instances with it', () => {
+    const { from, through } = expansionWindow(NOW)
+    const p = planSync(
+      later({
+        items: [TEAM],
+        donors: [
+          donor('l-team', { kind: 'fallback', icalUid: TEAM.iCalUID! }),
+          donor('l-inst', {
+            kind: 'instance',
+            eventId: 'e-inst',
+            recurringEventId: 'l-team-a',
+            originalStartAt: new Date('2027-01-12T15:00:00Z'),
+            icalUid: TEAM.iCalUID!,
+          }),
+        ],
+        events: map([['e-inst', event('e-inst', { startAt: soon })]]),
+        expansions: [{ masterId: TEAM.id!, from, through, full: true, instances: [teamInstance] }],
+      }),
+    )
+    expect(p.moves).toEqual([
+      moveOf('l-team', TEAM.id!),
+      moveOf('l-inst', teamInstance.id!, TEAM.id!),
+    ])
+    expect(p.eventInserts).toEqual([])
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['e-inst'])
+    expect(linkOf(p, teamInstance.id!)).toMatchObject({ kind: 'instance', eventId: 'e-inst' })
+  })
+
+  it('lets this calendar’s own link win over a donor, a suppressed one included', () => {
+    for (const own of [
+      link('dentist0001', { eventId: 'e-own' }),
+      link('dentist0001', { state: 'suppressed' }),
+    ]) {
+      const p = planSync(
+        later({
+          items: [DENTIST],
+          links: map([['dentist0001', own]]),
+          donors: [dentistDonor('l1')],
+          events: map([
+            ['e-own', event('e-own', { startAt: soon })],
+            ['e1', event('e1', { startAt: soon })],
+          ]),
+        }),
+      )
+      expect(p.moves).toEqual([])
+      expect(p.eventUpdates.map((u) => u.id)).not.toContain('e1')
+    }
+  })
+
+  it('takes the earliest donor for one meeting (created_at, then id), and each donor once', () => {
+    const at = (ms: number): Date => new Date(NOW.getTime() + ms)
+    const p = planSync(
+      later({
+        items: [DENTIST, { ...DENTIST, id: 'dentist-copy' }],
+        donors: [
+          dentistDonor('l-late', { createdAt: at(2) }),
+          dentistDonor('l-b', { createdAt: at(1) }),
+          dentistDonor('l-a', { createdAt: at(1) }),
+        ],
+        events: map([['e1', event('e1', { startAt: soon })]]),
+      }),
+    )
+    expect(p.moves).toEqual([moveOf('l-a', 'dentist0001'), moveOf('l-b', 'dentist-copy')])
+  })
+
+  it('takes no donor that is not a deselect’s release: an ended series’ quoted etag, an active link', () => {
+    for (const notDonor of [
+      gymDonor({ etag: '"3410000000000001"' }),
+      gymDonor({ state: 'active' }),
+      gymDonor({ kind: 'mystery' }),
+      // A child with no original start has no uid key: it never stands for its master.
+      gymDonor({ recurringEventId: 'l-gym-a', originalStartAt: null }),
+    ]) {
+      const p = planSync(
+        later({ items: [GYM], donors: [notDonor], series: map([['s1', seriesRow('s1')]]) }),
+      )
+      expect(p.moves).toEqual([])
+      expect(p.seriesInserts).toHaveLength(1)
+    }
+  })
+
+  it('moves nothing for a cancelled top-level item, nor for a link the plan does not write', () => {
+    const cancelled = planSync(
+      later({
+        items: [{ ...DENTIST, status: 'cancelled' }],
+        donors: [dentistDonor('l1')],
+        events: map([['e1', event('e1', { startAt: soon })]]),
+      }),
+    )
+    expect(cancelled.moves).toEqual([])
+    expect(cancelled.links).toEqual([])
+    // No readable start: the plan writes nothing for it, so nothing moves.
+    const startless = planSync(
+      later({
+        items: [{ ...DENTIST, start: {} }],
+        donors: [dentistDonor('l1')],
+        events: map([['e1', event('e1', { startAt: soon })]]),
+      }),
+    )
+    expect(startless.moves).toEqual([])
+    expect(startless.links).toEqual([])
+  })
+
+  it('plans no move without donors', () => {
+    expect(planSync(later({ items: [DENTIST] })).moves).toEqual([])
   })
 })

@@ -7,6 +7,7 @@
 // docs/agents/google-import.md.
 import type { eventSeries, events } from '@/db/schema'
 import {
+  DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
   hasCybondEventRow,
   type GoogleImportSummary,
@@ -83,6 +84,26 @@ export interface LinkRow {
   readonly icalUid: string | null
 }
 
+/**
+ * A link a deselect released in another of the person's calendars (#377):
+ * `detached`, stamped, with `DESELECTED_ETAG`. This calendar takes it over
+ * (a move) instead of importing its meeting again.
+ */
+export interface DonorLink extends LinkRow {
+  /** The link row's own id: the move rewrites that one row. */
+  readonly id: string
+  readonly calendarId: string
+  readonly createdAt: Date
+}
+
+/** One donor link the batch moves into this calendar, under this calendar's Google ids. */
+export interface LinkMove {
+  readonly linkId: string
+  readonly fromCalendarId: string
+  readonly googleEventId: string
+  readonly recurringEventId: string | null
+}
+
 /** A Cybond event the sync may touch: a link's target or a linked series' occurrence. */
 export interface TargetEvent {
   readonly id: string
@@ -128,6 +149,11 @@ export interface SyncState {
   readonly items: readonly GoogleEvent[]
   /** Every link of this calendar, by Google id. */
   readonly links: ReadonlyMap<string, LinkRow>
+  /**
+   * Deselected calendars' released links for the listed meetings (#377), any
+   * number per uid key; the plan picks one per item (`withDonors`).
+   */
+  readonly donors?: readonly DonorLink[]
   /**
    * Link targets, the pending occurrences of linked series, and the series'
    * rows of any status and age at a listed override's slot (#420), by id.
@@ -206,6 +232,8 @@ export interface SyncPlan {
   readonly links: LinkWrite[]
   /** Null iCalUIDs of stored links filled from this run's items: the upsert skips a non-active one. */
   readonly uidFills: UidFill[]
+  /** Donor links the batch moves here before its other writes, each one the plan writes. */
+  readonly moves: LinkMove[]
   readonly generations: SeriesGeneration[]
   readonly summary: GoogleImportSummary
   /** Links whose stored kind this code does not know: left alone. */
@@ -512,9 +540,80 @@ interface Counts {
   fallbackMasters: number
 }
 
+/** A donor that is a deselect's release, of a kind this code knows (#377). */
+function isDonor(link: DonorLink): boolean {
+  return link.state === 'detached' && link.etag === DESELECTED_ETAG && isKnownKind(link.kind)
+}
+
+/** Oldest first: `created_at`, then id. */
+function byAge(a: DonorLink, b: DonorLink): number {
+  // Link ids are unique: two donors never tie on both.
+  return a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1)
+}
+
+/** This calendar's links with the donors it takes, and the donor behind each taken item. */
+export interface DonorMerge {
+  readonly links: ReadonlyMap<string, LinkRow>
+  readonly donated: ReadonlyMap<string, DonorLink>
+}
+
+/**
+ * The links the plan reads (#377 move): this calendar's own link for an item
+ * by its Google id first, else the oldest unused donor with the item's uid key
+ * (`uidKeyOf`), keyed by this calendar's Google id and planned as an active
+ * link of its own. A cancelled one-off or master takes none. A child (an
+ * override, a cancelled slot or an expanded instance) takes one only when its
+ * master is this calendar's own link, or takes a donor here too, from the same
+ * calendar: so a child never moves without its series.
+ */
+export function withDonors(
+  items: readonly GoogleEvent[],
+  expansions: readonly FetchedExpansion[],
+  links: ReadonlyMap<string, LinkRow>,
+  donors: readonly DonorLink[],
+  timeZone: string,
+): DonorMerge {
+  const merged = new Map(links)
+  const donated = new Map<string, DonorLink>()
+  const byKey = new Map<string, DonorLink[]>()
+  for (const donor of donors.filter(isDonor).sort(byAge)) {
+    const key = uidKeyOf(donor)
+    if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), donor])
+  }
+  const used = new Set<string>()
+  const take = (item: Item, masterId: string | null): void => {
+    if (merged.has(item.id)) return
+    const master = masterId === null ? undefined : donated.get(masterId)
+    if (masterId !== null && !master && !links.has(masterId)) return
+    const donor = byKey
+      .get(uidKey(item, timeZone) ?? '')
+      ?.find((d) => !used.has(d.id) && (!master || d.calendarId === master.calendarId))
+    if (!donor) return
+    used.add(donor.id)
+    donated.set(item.id, donor)
+    merged.set(item.id, {
+      ...donor,
+      googleEventId: item.id,
+      recurringEventId: masterId,
+      state: 'active',
+    })
+  }
+  const listed = normalise(items)
+  for (const item of listed) {
+    if (!item.recurringEventId && item.status !== 'cancelled') take(item, null)
+  }
+  for (const item of listed) if (item.recurringEventId) take(item, item.recurringEventId)
+  for (const expansion of expansions) {
+    for (const instance of normalise(expansion.instances)) take(instance, expansion.masterId)
+  }
+  return { links: merged, donated }
+}
+
 /** Plans one sync run. Pure: every write is returned, none is made. */
-export function planSync(state: SyncState): SyncPlan {
-  const { now, timeZone } = state
+export function planSync(input: SyncState): SyncPlan {
+  const { now, timeZone } = input
+  const merge = withDonors(input.items, input.expansions, input.links, input.donors ?? [], timeZone)
+  const state: SyncState = { ...input, links: merge.links }
   const items = normalise(state.items)
   const plan: SyncPlan = {
     seriesInserts: [],
@@ -525,6 +624,7 @@ export function planSync(state: SyncState): SyncPlan {
     eventUpdates: [],
     links: [],
     uidFills: [],
+    moves: [],
     generations: [],
     summary: { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
     unknownKinds: 0,
@@ -1118,6 +1218,16 @@ export function planSync(state: SyncState): SyncPlan {
 
   const kept = keptStarts()
   plan.links.push(...written.values())
+  for (const [googleEventId, donor] of merge.donated) {
+    if (!written.has(googleEventId)) continue
+    const recurringEventId = state.links.get(googleEventId)!.recurringEventId
+    plan.moves.push({
+      linkId: donor.id,
+      fromCalendarId: donor.calendarId,
+      googleEventId,
+      recurringEventId,
+    })
+  }
   // The backfill (#377): every stored link with no iCalUID yet takes its listed
   // item's, whether or not the run writes it, so a detached or suppressed link
   // the upsert leaves alone is filled too (sync.ts sends it as its own UPDATE).
