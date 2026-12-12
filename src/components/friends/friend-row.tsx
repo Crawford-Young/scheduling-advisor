@@ -55,7 +55,9 @@ export function FriendRow({ user, children }: FriendRowProps): React.JSX.Element
     <div className="hover:bg-muted/50 relative flex items-center justify-between gap-4 rounded-md px-2 py-3 transition-colors">
       <div className="flex items-center gap-3">
         <Avatar>
-          {user.image !== null && <AvatarImage src={user.image} alt={displayName} />}
+          {user.image !== null && (
+            <AvatarImage src={user.image} alt={displayName} data-feedback-widget="" />
+          )}
           <AvatarFallback>{initials}</AvatarFallback>
         </Avatar>
         <div>

@@ -45,7 +45,9 @@ export function ProfileHeader({ identity, action }: ProfileHeaderProps): React.J
     <div className="space-y-3">
       <div className="flex items-center gap-4">
         <Avatar size="lg">
-          {identity.image !== null && <AvatarImage src={identity.image} alt={displayName} />}
+          {identity.image !== null && (
+            <AvatarImage src={identity.image} alt={displayName} data-feedback-widget="" />
+          )}
           <AvatarFallback>{initials}</AvatarFallback>
         </Avatar>
         <div className="min-w-0">

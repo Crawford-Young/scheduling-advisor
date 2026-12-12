@@ -2,7 +2,16 @@
 import * as React from 'react'
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Avatar, AvatarFallback, AvatarImage, Button, Input, Label, TimeInput } from '@/lib/ui'
+import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
+  Button,
+  FEEDBACK_WIDGET_ATTR,
+  Input,
+  Label,
+  TimeInput,
+} from '@/lib/ui'
 import { setUsername, updateProfile } from '@/server/actions/profile'
 import { setCalendarWindow } from '@/server/actions/calendar-prefs'
 import { completeFirstRun } from '@/server/actions/first-run'
@@ -175,7 +184,11 @@ export function FirstRun({
           <>
             <div className="flex items-center gap-3">
               <Avatar>
-                <AvatarImage src={profile.image ?? undefined} alt="" />
+                <AvatarImage
+                  src={profile.image ?? undefined}
+                  alt=""
+                  {...{ [FEEDBACK_WIDGET_ATTR]: '' }}
+                />
                 <AvatarFallback>{(name || username || 'U')[0]!.toUpperCase()}</AvatarFallback>
               </Avatar>
               <p className="text-muted-foreground text-sm">Photo from your Google account</p>
