@@ -1310,6 +1310,20 @@ const REFLECTIVE_READS: ReadonlySet<string> = new Set([
   'Reflect.getOwnPropertyDescriptor',
   'Object.getOwnPropertyDescriptor',
 ])
+/** `Reflect` and `Object` reads that may be named only as a direct callee, never held or passed on. */
+const DIRECT_ONLY_READS: ReadonlySet<string> = new Set([
+  ...REFLECTIVE_READS,
+  'Object.getOwnPropertyDescriptors',
+])
+/** Descriptor reads, held only off `Reflect` or `Object` themselves and only as a direct callee. */
+const DESCRIPTOR_READS: ReadonlySet<string> = new Set([
+  'getOwnPropertyDescriptor',
+  'getOwnPropertyDescriptors',
+])
+/** `Reflect` calls that run a function or constructor on built arguments: what they read is opaque. */
+const REFLECTIVE_INVOKES: ReadonlySet<string> = new Set(['Reflect.apply', 'Reflect.construct'])
+/** The global named only as `Reflect.<method>` (or a literal `Reflect['<method>']`). */
+const REFLECT = 'Reflect'
 /** No kind: an untracked name or expression. */
 const NO_KINDS: ReadonlySet<RelationalKind> = new Set()
 /** Relational findings by source text, like the load scan. */
@@ -1434,6 +1448,74 @@ function holdsQuery(kinds: ReadonlySet<RelationalKind>): boolean {
   return kinds.has('query') || kinds.has('looseQuery')
 }
 
+/** What a destructure takes apart: a declaration's initializer or an assignment's right side. */
+function patternSource(pattern: DestructurePattern): ts.Expression | undefined {
+  const parent = pattern.parent
+  if (ts.isVariableDeclaration(parent)) return parent.initializer
+  return isAssignment(parent) && parent.left === pattern ? parent.right : undefined
+}
+
+/** Whether an expression is an element access by a non-literal key (`tx[k]`). */
+function isComputedAccess(expression: ts.Expression): expression is ts.ElementAccessExpression {
+  return (
+    ts.isElementAccessExpression(expression) &&
+    literalKey(expression.argumentExpression) === undefined
+  )
+}
+
+/**
+ * Every name a file binds, defaults or assigns to a reflective key string anywhere
+ * (`const k = 'query'`, `(k = 'query') =>`, `k = '_query'`), with that key. Scopes are not told
+ * apart, so any binding of the name counts.
+ */
+function reflectiveKeyNames(tree: ts.SourceFile): ReadonlyMap<string, string> {
+  const names = new Map<string, string>()
+  const visit = (node: ts.Node): void => {
+    const [target, value] =
+      ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)
+        ? [node.name, node.initializer]
+        : ts.isBinaryExpression(node) &&
+            node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+            node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+          ? [node.left, node.right]
+          : [undefined, undefined]
+    const key = value === undefined ? undefined : literalKey(value)
+    if (
+      target !== undefined &&
+      ts.isIdentifier(target) &&
+      key !== undefined &&
+      REFLECTIVE_KEYS.has(key)
+    )
+      names.set(target.text, key)
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return names
+}
+
+/**
+ * Why a name read off any receiver or destructured cannot be followed: a prototype reach,
+ * `Reflect` itself (`globalThis.Reflect`) or a descriptor read held other than as a direct call.
+ */
+function namedReach(name: string): string | undefined {
+  if (PROTOTYPE_REACHES.has(name)) return `a class or prototype reach through ${name}`
+  if (name === REFLECT) return `${REFLECT} used as a value`
+  return DESCRIPTOR_READS.has(name) ? `${name} named other than as a direct callee` : undefined
+}
+
+/** A member read off `Reflect` or `Object` as `Owner.member` (`.member` or a literal `['member']`). */
+function reflectiveMember(
+  access: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+): string | undefined {
+  const receiver = unwrapExpression(access.expression)
+  const { name } = memberName(access)
+  return name !== undefined &&
+    ts.isIdentifier(receiver) &&
+    (receiver.text === REFLECT || receiver.text === 'Object')
+    ? `${receiver.text}.${name}`
+    : undefined
+}
+
 /** Whether an identifier only declares a name (a binding, a parameter, an import) rather than using one. */
 function declaresName(node: ts.Identifier): boolean {
   const parent = node.parent
@@ -1450,8 +1532,11 @@ function declaresName(node: ts.Identifier): boolean {
  * receiver is caught by name. A tracked `db.query` or namespace handed on as a value, `db` handed
  * to `Reflect` or `Object`, a computed key or a rest element on any `.query`, a computed key on any
  * tracked name, drizzle's internals (`_`, `fullSchema`), a reflective read of those keys or by a
- * computed key, and a dynamic load or re-export of `@/db` fail closed. Names are keyed file-wide
- * with every kind any binding gives them, so a shadowed or re-bound name is judged by its worst.
+ * computed key, `Reflect` or a reflective read named other than as a direct call, `Reflect.apply`
+ * and `Reflect.construct`, a computed key whose name the file binds to a reflective key, a goal
+ * table read off a computed key, and a dynamic load or re-export of `@/db` fail closed. Names are
+ * keyed file-wide with every kind any binding gives them, so a shadowed or re-bound name is judged
+ * by its worst.
  */
 function relationalGoalReads(source: string, file: string): readonly string[] {
   const cacheKey = `${scriptKindOf(file)}:${file}:${source}`
@@ -1537,8 +1622,9 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
           (DRIZZLE_INTERNALS.has(key) && !ts.isBindingElement(at)) ||
           (kinds.has('db') && DB_INTERNALS.has(key))
         if (internal) findings.push({ at, reason: `cannot follow drizzle's internal ${key}` })
-        if (PROTOTYPE_REACHES.has(key) && !ts.isBindingElement(at))
-          findings.push({ at, reason: `cannot follow a class or prototype reach through ${key}` })
+        const reach = namedReach(key)
+        if (reach !== undefined && !ts.isBindingElement(at))
+          findings.push({ at, reason: `cannot follow ${reach}` })
       }
       // An untracked key is still followed into a nested destructure, where `query` is caught by name.
       const child = key === undefined ? NO_KINDS : memberKinds(kinds, key)
@@ -1558,10 +1644,8 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
     return { aliases, findings, targets }
   }
   const patternKinds = (pattern: DestructurePattern): ReadonlySet<RelationalKind> => {
-    const parent = pattern.parent
-    if (ts.isVariableDeclaration(parent) && parent.initializer !== undefined)
-      return kindsOf(parent.initializer)
-    return isAssignment(parent) && parent.left === pattern ? kindsOf(parent.right) : NO_KINDS
+    const source = patternSource(pattern)
+    return source === undefined ? NO_KINDS : kindsOf(source)
   }
   // Every destructure not nested in another object destructure (which reaches it itself): under an
   // array pattern or a for-of head it is followed with no kinds, so `query` is caught by name.
@@ -1589,6 +1673,7 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
   }
   let grew = collect(tree)
   while (grew) grew = collect(tree)
+  const keyConstants = reflectiveKeyNames(tree)
   const findings: Finding[] = []
   const fail = (at: ts.Node, reason: string): void => {
     findings.push({ at, reason: `cannot follow ${reason}` })
@@ -1603,12 +1688,63 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
     ts.isTypeAssertionExpression(node)
   /** `Reflect.get`-style callee as `Owner.member`, when the call is on `Reflect` or `Object`. */
   const reflectiveCallee = (call: ts.CallExpression): string | undefined => {
-    const callee = call.expression
-    return ts.isPropertyAccessExpression(callee) &&
-      ts.isIdentifier(callee.expression) &&
-      (callee.expression.text === 'Reflect' || callee.expression.text === 'Object')
-      ? `${callee.expression.text}.${callee.name.text}`
+    const callee = unwrapExpression(call.expression)
+    return ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)
+      ? reflectiveMember(callee)
       : undefined
+  }
+  /** The outermost of a node's wrappers (parentheses, casts, `!`), so its real parent is next. */
+  const outermost = (node: ts.Expression): ts.Expression => {
+    let outer = node
+    while (isWrapper(outer.parent) && outer.parent.expression === outer) outer = outer.parent
+    return outer
+  }
+  /** Whether an expression is the callee of a call, past its wrappers: `Reflect.get(…)`. */
+  const isDirectCallee = (node: ts.Expression): boolean => {
+    const outer = outermost(node)
+    return ts.isCallExpression(outer.parent) && outer.parent.expression === outer
+  }
+  /** `Reflect` is used only as the receiver of a named member: `Reflect.get`, `Reflect['get']`. */
+  const isReflectMember = (node: ts.Identifier): boolean => {
+    const outer = outermost(node)
+    const parent = outer.parent
+    return (
+      (ts.isPropertyAccessExpression(parent) && parent.expression === outer) ||
+      (ts.isElementAccessExpression(parent) &&
+        parent.expression === outer &&
+        literalKey(parent.argumentExpression) !== undefined)
+    )
+  }
+  /** The goal tables a destructure takes straight off a computed access (`const { goals } = tx[k]`). */
+  const computedSourceReads = (pattern: DestructurePattern): readonly Finding[] => {
+    const source = patternSource(pattern)
+    if (source === undefined || !isComputedAccess(unwrapExpression(source))) return []
+    return patternElements(pattern).flatMap(({ at, key }) =>
+      key !== undefined && GOAL_TABLES.has(key)
+        ? [{ at, reason: `cannot follow a goal table read off a computed key (${key})` }]
+        : [],
+    )
+  }
+  /** Why a member read cannot be followed: a reflective invoke, a held reflective read, or a reach. */
+  const memberReach = (
+    access: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+    name: string,
+  ): string | undefined => {
+    const qualified = reflectiveMember(access)
+    if (qualified !== undefined && REFLECTIVE_INVOKES.has(qualified))
+      return `a reflective call through ${qualified}`
+    if (qualified !== undefined && DIRECT_ONLY_READS.has(qualified))
+      return isDirectCallee(access) ? undefined : `${qualified} named other than as a direct callee`
+    return namedReach(name)
+  }
+  /** A computed key in a destructure: a binding element's, or an assignment pattern's property's. */
+  const isDestructuredKey = (name: ts.ComputedPropertyName): boolean =>
+    ts.isBindingElement(name.parent) ||
+    (ts.isPropertyAssignment(name.parent) && isDestructuringTarget(name.parent.parent))
+  /** A computed key (`tx[k]`, `{ [k]: q } = tx`) that resolves file-wide to a reflective key. */
+  const resolvedKey = (expression: ts.Expression): string | undefined => {
+    const bare = unwrapExpression(expression)
+    return ts.isIdentifier(bare) ? keyConstants.get(bare.text) : undefined
   }
   const classifyUse = (node: ts.Expression, kinds: ReadonlySet<RelationalKind>): void => {
     let outer: ts.Expression = node
@@ -1651,7 +1787,7 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
   const visit = (node: ts.Node): void => {
     if (isTopPattern(node)) {
       const effects = patternEffects(node, patternKinds(node))
-      findings.push(...effects.findings)
+      findings.push(...effects.findings, ...computedSourceReads(node))
       for (const target of effects.targets) writes.add(target)
     }
     if (
@@ -1661,14 +1797,38 @@ function relationalGoalReads(source: string, file: string): readonly string[] {
     ) {
       const key = bindingKey(node)
       if (key !== undefined && DRIZZLE_INTERNALS.has(key)) fail(node, `drizzle's internal ${key}`)
-      if (key !== undefined && PROTOTYPE_REACHES.has(key))
-        fail(node, `a class or prototype reach through ${key}`)
+      const reach = key === undefined ? undefined : namedReach(key)
+      if (reach !== undefined) fail(node, reach)
     } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const { key, name } = memberName(node)
       if (name !== undefined && DRIZZLE_INTERNALS.has(name)) fail(key, `drizzle's internal ${name}`)
-      if (name !== undefined && PROTOTYPE_REACHES.has(name))
-        fail(key, `a class or prototype reach through ${name}`)
-    } else if (ts.isCallExpression(node)) {
+      const reach = name === undefined ? undefined : memberReach(node, name)
+      if (reach !== undefined) fail(key, reach)
+      // An untracked receiver's computed key is opaque unless it resolves to a reflective key.
+      const resolved =
+        ts.isElementAccessExpression(node) && kindsOf(node.expression).size === 0
+          ? resolvedKey(node.argumentExpression)
+          : undefined
+      if (resolved !== undefined) fail(key, `a computed key resolving to ${resolved}`)
+      if (
+        name !== undefined &&
+        GOAL_TABLES.has(name) &&
+        isComputedAccess(unwrapExpression(node.expression))
+      )
+        fail(key, `a goal table read off a computed key (${name})`)
+    } else if (ts.isComputedPropertyName(node) && isDestructuredKey(node)) {
+      const resolved = resolvedKey(node.expression)
+      if (resolved !== undefined) fail(node, `a computed key resolving to ${resolved}`)
+    } else if (
+      ts.isIdentifier(node) &&
+      node.text === REFLECT &&
+      !declaresName(node) &&
+      !ts.isPartOfTypeNode(node) &&
+      ts.findAncestor(node, ts.isTypeQueryNode) === undefined &&
+      !isReflectMember(node)
+    )
+      fail(node, `${REFLECT} used as a value`)
+    else if (ts.isCallExpression(node)) {
       const [argument, keyArgument] = node.arguments
       if (isLoadCall(node) && argument !== undefined && fromDb(unwrapExpression(argument)))
         fail(node, 'a dynamic load of @/db')
@@ -2253,6 +2413,132 @@ const RELATIONAL_UNFOLLOWABLE: ReadonlyArray<readonly [string, string, string, n
     'a reflective read of constructor',
     2,
   ],
+  [
+    'Reflect held as a value',
+    "const R = Reflect\nexport const r = (tx: Tx) => R.get(tx, 'query')",
+    'Reflect used as a value',
+    2,
+  ],
+  [
+    'Reflect passed as an argument',
+    "export const r = (tx: Tx) => pick(Reflect)(tx, 'query')",
+    'Reflect used as a value',
+    2,
+  ],
+  [
+    'Reflect destructured',
+    "const { get } = Reflect\nexport const r = (tx: Tx) => get(tx, 'query')",
+    'Reflect used as a value',
+    2,
+  ],
+  [
+    'Reflect read off globalThis',
+    "export const r = (tx: Tx) => globalThis.Reflect.get(tx, 'query')",
+    'Reflect used as a value',
+    2,
+  ],
+  [
+    'Reflect.apply',
+    "export const r = (tx: Tx) => Reflect.apply(read, null, [tx, 'query'])",
+    'a reflective call through Reflect.apply',
+    2,
+  ],
+  [
+    'Reflect.construct',
+    "export const T = Reflect.construct(Table, ['goals'])",
+    'a reflective call through Reflect.construct',
+    2,
+  ],
+  [
+    'a held Reflect.get',
+    "const get = Reflect.get\nexport const r = (tx: Tx) => get(tx, 'query')",
+    'Reflect.get named other than as a direct callee',
+    2,
+  ],
+  [
+    'Reflect.get through .call',
+    "export const r = (tx: Tx) => Reflect.get.call(null, tx, 'query')",
+    'Reflect.get named other than as a direct callee',
+    2,
+  ],
+  [
+    'a destructured Object.getOwnPropertyDescriptor',
+    "const { getOwnPropertyDescriptor: d } = Object\nexport const r = (tx: Tx) => d(tx, 'query')",
+    'getOwnPropertyDescriptor named other than as a direct callee',
+    2,
+  ],
+  [
+    'an assigned Object.getOwnPropertyDescriptor',
+    'let d: unknown\n;({ getOwnPropertyDescriptor: d } = Object)',
+    'getOwnPropertyDescriptor named other than as a direct callee',
+    3,
+  ],
+  [
+    'Object.getOwnPropertyDescriptors mapped',
+    'export const r = (tx: Tx) => [tx].map(Object.getOwnPropertyDescriptors)',
+    'Object.getOwnPropertyDescriptors named other than as a direct callee',
+    2,
+  ],
+  [
+    'an element-access Object.getOwnPropertyDescriptor',
+    "export const r = Object['getOwnPropertyDescriptor'](db, 'query')",
+    'a reflective read of query',
+    2,
+  ],
+  [
+    'an element-access Reflect.get on a loose receiver',
+    "export const r = (tx: Tx) => Reflect['get'](tx, 'query')",
+    'a reflective read of query',
+    2,
+  ],
+  [
+    'a const-resolved query key',
+    "const k = 'query' as const\nexport const r = (tx: Tx) => tx[k]",
+    'a computed key resolving to query',
+    3,
+  ],
+  [
+    'an assigned _query key',
+    "let k = ''\nk = '_query'\nexport const r = (tx: Tx) => tx[k]",
+    'a computed key resolving to _query',
+    4,
+  ],
+  [
+    'a defaulted query key',
+    "export const r = (tx: Tx, k = 'query') => tx[k]",
+    'a computed key resolving to query',
+    2,
+  ],
+  [
+    'a destructured key defaulting to query',
+    "export const r = (tx: Tx, { k = 'query' }: Opts) => tx[k]",
+    'a computed key resolving to query',
+    2,
+  ],
+  [
+    'a const-resolved query key in a destructure',
+    "const k = 'query'\nexport const r = (tx: Tx) => {\n  const { [k]: q } = tx\n  return q\n}",
+    'a computed key resolving to query',
+    4,
+  ],
+  [
+    'a goal table off a computed key',
+    'export const r = (tx: Tx, k: string) => tx[k].goals.findMany()',
+    'a goal table read off a computed key (goals)',
+    2,
+  ],
+  [
+    'a literal goal table off a computed key',
+    "export const r = (tx: Tx, k: string) => tx[k]!['measures']",
+    'a goal table read off a computed key (measures)',
+    2,
+  ],
+  [
+    'a goal table destructured off a computed key',
+    'export const r = (tx: Tx, k: string) => {\n  const { goals } = tx[k]\n  return goals\n}',
+    'a goal table read off a computed key (goals)',
+    3,
+  ],
 ]
 /** Sources that touch db.query or `.query` without reading a goal table. */
 const RELATIONAL_CLEAN: readonly string[] = [
@@ -2274,6 +2560,16 @@ const RELATIONAL_CLEAN: readonly string[] = [
   'export class Store {\n  constructor(readonly name: string) {}\n}',
   'export class Sub extends Base {\n  constructor() {\n    super()\n  }\n}',
   'export const o = { __proto__: null, constructor: 1 }',
+  "export const d = Object.getOwnPropertyDescriptor(window, 'sessionStorage')",
+  "export const r = (o: object) => Reflect.deleteProperty(o, 'x')",
+  "export const r = (o: object) => Reflect['has'](o, 'x')",
+  'export type R = typeof Reflect',
+  'export type G = typeof Reflect.get',
+  'export const o = { getOwnPropertyDescriptor: 1, get: 2, Reflect: 3 }',
+  'export const r = (o: { get: () => number }) => [o.get, o.get()]',
+  "const k = 'name' as const\nexport const r = (o: Record<string, string>) => o[k]",
+  'export const r = (cols: Record<string, { name: string }>, key: string) => cols[key].name',
+  'export const r = (rows: Array<{ goals: number }>) => rows[0].goals',
 ]
 
 describe('goals privacy', () => {
