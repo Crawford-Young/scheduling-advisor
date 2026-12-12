@@ -23,6 +23,7 @@ export function seriesRowDb(overrides: Partial<SeriesRowDb> = {}): SeriesRowDb {
     details: [],
     fixed: false,
     remindMinutesBefore: null,
+    usesGear: false,
     freq: 'weekly',
     weekdays: [1, 3, 5],
     dayOfMonth: null,
