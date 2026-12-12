@@ -151,6 +151,36 @@ describe('google_import_calendars', () => {
       .values({ userId: OWNER, calendarId: PRIMARY_ALIAS, summary: 'Me', accessRole: 'owner' })
     expect(await sqlStateOf(alias)).toBe(CHECK_VIOLATION)
   })
+
+  it('reads a null adoption cursor on a row written without it, and keeps it after its link goes (0051)', async () => {
+    const [before] = await db.select().from(googleImportCalendars)
+    expect(before!.adoptCursorReleasedAt).toBeNull()
+    expect(before!.adoptCursorLinkId).toBeNull()
+    const eventId = await newEvent()
+    await db
+      .insert(googleEventLinks)
+      .values(link({ googleEventId: 'cursor-0051', kind: 'event', eventId }))
+    const { id } = await linkOf('cursor-0051')
+    const releasedAt = new Date('2026-12-12T17:09:00.000Z')
+    await db
+      .update(googleImportCalendars)
+      .set({ adoptCursorReleasedAt: releasedAt, adoptCursorLinkId: id })
+      .where(eq(googleImportCalendars.userId, OWNER))
+    // No FK: a cursor position outlives the link it last named.
+    await db.delete(googleEventLinks).where(eq(googleEventLinks.id, id))
+    const [after] = await db.select().from(googleImportCalendars)
+    expect(after!.adoptCursorReleasedAt?.toISOString()).toBe(releasedAt.toISOString())
+    expect(after!.adoptCursorLinkId).toBe(id)
+    const columns = await db.execute<{ column_name: string; data_type: string }>(
+      sql`SELECT column_name, data_type FROM information_schema.columns
+          WHERE table_name = 'google_import_calendars' AND column_name LIKE 'adopt_cursor_%'
+          ORDER BY column_name`,
+    )
+    expect(columns.rows).toEqual([
+      { column_name: 'adopt_cursor_link_id', data_type: 'uuid' },
+      { column_name: 'adopt_cursor_released_at', data_type: 'timestamp with time zone' },
+    ])
+  })
 })
 
 describe('google_event_links', () => {

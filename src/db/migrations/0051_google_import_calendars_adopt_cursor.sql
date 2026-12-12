@@ -1,0 +1,2 @@
+ALTER TABLE "google_import_calendars" ADD COLUMN "adopt_cursor_released_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "google_import_calendars" ADD COLUMN "adopt_cursor_link_id" uuid;

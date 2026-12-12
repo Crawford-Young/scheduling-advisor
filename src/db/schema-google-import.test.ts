@@ -101,6 +101,18 @@ describe('googleImportCalendars', () => {
     ])
   })
 
+  it('carries a nullable adoption cursor, a (released_at, id) keyset with no FK (#377, migration 0051)', () => {
+    const t = googleImportCalendars
+    expect(t.adoptCursorReleasedAt.name).toBe('adopt_cursor_released_at')
+    expect(t.adoptCursorReleasedAt.notNull).toBe(false)
+    expect(t.adoptCursorReleasedAt.hasDefault).toBe(false)
+    expectInstants([t.adoptCursorReleasedAt])
+    expect(t.adoptCursorLinkId.name).toBe('adopt_cursor_link_id')
+    expect(t.adoptCursorLinkId.getSQLType()).toBe('uuid')
+    expect(t.adoptCursorLinkId.notNull).toBe(false)
+    expect(t.adoptCursorLinkId.hasDefault).toBe(false)
+  })
+
   it('goes with its owner and is indexed by last sync and guarded by its checks', () => {
     expect(foreignKeysOf(googleImportCalendars)).toEqual([['user_id', 'id', users, 'cascade']])
     expect(indexesOf(googleImportCalendars)).toEqual([
