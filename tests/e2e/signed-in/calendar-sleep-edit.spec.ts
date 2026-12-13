@@ -313,16 +313,169 @@ function fixedTest(
   })
 }
 
+// Sleeping hours OFF (the default): the grid is cut to the wake-to-bedtime
+// window, so a 02:00 event is not drawn; the day's "N while asleep" marker
+// lists it, and its chip there opens the same popover.
+const MARKER_OPEN_TIMEOUT_MS = 1500
+const MARKER_NAME = /^\d+ while asleep before /
+
+/** Opens the day's "N while asleep" marker and returns its list popover. */
+async function openMarker(
+  page: Page,
+  region: Locator,
+  input: Input,
+  phone: boolean,
+): Promise<Locator> {
+  const marker = region.getByRole('button', { name: MARKER_NAME })
+  await expect(marker).toBeVisible()
+  const list = page.getByRole('dialog', { name: /, before / })
+  // A press that lands before the marker hydrates does nothing, so press again
+  // until it is open (never toggling it shut).
+  await expect(async () => {
+    if ((await marker.getAttribute('aria-expanded')) !== 'true') {
+      if (input === 'keyboard') await marker.press('Enter')
+      else if (phone) await marker.tap()
+      else await marker.click()
+    }
+    await expect(list).toBeVisible({ timeout: MARKER_OPEN_TIMEOUT_MS })
+  }).toPass({ timeout: SETTLE_TIMEOUT_MS })
+  return list
+}
+
+/** From the marker's list, opens `title`'s own popover. */
+async function openFromMarker(
+  page: Page,
+  region: Locator,
+  title: string,
+  phone: boolean,
+  input: Input,
+): Promise<Locator> {
+  const list = await openMarker(page, region, input, phone)
+  const listed = chip(list, title)
+  if (input === 'keyboard') await listed.press('Enter')
+  else if (phone) await listed.tap()
+  else await listed.click()
+  const popover = page.getByRole('dialog', { name: title, exact: true })
+  await expect(popover).toBeVisible()
+  return popover
+}
+
+/** Every combination of view and input at one width, each on its own week, hours hidden. */
+function markerTests(phone: boolean, firstIndex: number): void {
+  for (const [viewIndex, { view, region: regionName }] of VIEWS.entries()) {
+    for (const [inputIndex, input] of INPUTS.entries()) {
+      const index = firstIndex + viewIndex * INPUTS.length + inputIndex
+      test(`${view}, ${input}: a hidden event opens from the marker, edits and deletes`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        const day = testDay(index)
+        const prefix = await freshPrefix(
+          `${TITLE_SCOPE} marker`,
+          `${phone ? 'phone' : 'desktop'} ${view} ${input}`,
+        )
+        const renamed = `${prefix} edited`
+        await seedUserEvents([
+          {
+            title: prefix,
+            startAt: new Date(day.at(SEEDED_HOUR)),
+            endAt: new Date(day.at(SEEDED_HOUR + 1)),
+          },
+        ])
+        const region = await openAtRest(page, view, day.date, regionName)
+        await expect(chip(region, prefix)).toHaveCount(0)
+
+        const popover = await openFromMarker(page, region, prefix, phone, input)
+        await press(popover.getByRole('button', { name: 'Edit', exact: true }), input)
+        await press(popover.getByRole('button', { name: 'Save', exact: true }), input)
+        const edit = page.getByRole('dialog', { name: 'Edit event' })
+        await edit.getByLabel('Title').fill(renamed)
+        await press(edit.getByRole('button', { name: 'Save', exact: true }), input)
+        await expect(edit).toHaveCount(0)
+        await expect
+          .poll(async () => (await eventsTitled(prefix)).map(snapshot), {
+            timeout: SETTLE_TIMEOUT_MS,
+          })
+          .toEqual([[renamed, day.at(SEEDED_HOUR), day.at(SEEDED_HOUR + 1)]])
+
+        const again = await openFromMarker(page, region, renamed, phone, input)
+        await press(again.getByRole('button', { name: 'Delete', exact: true }), input)
+        const confirm = page.getByRole('alertdialog', { name: 'Delete event' })
+        await press(confirm.getByRole('button', { name: 'Delete', exact: true }), input)
+        await expect
+          .poll(async () => (await eventsTitled(prefix)).length, { timeout: SETTLE_TIMEOUT_MS })
+          .toBe(0)
+        await expect(region.getByRole('button', { name: MARKER_NAME })).toHaveCount(0)
+      })
+    }
+  }
+}
+
+/** A fixed hidden event: Edit and Delete from the marker each ask "… anyway?" first. */
+function markerFixedTest(
+  phone: boolean,
+  index: number,
+  { view, region: regionName }: ViewCase,
+  input: Input,
+): void {
+  test(`${view}, ${input}: a fixed hidden event asks from the marker before an edit and a delete`, async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const day = testDay(index)
+    const prefix = await freshPrefix(
+      `${TITLE_SCOPE} marker`,
+      `${phone ? 'phone' : 'desktop'} fixed`,
+    )
+    const renamed = `${prefix} edited`
+    const seeded = [day.at(SEEDED_HOUR), day.at(SEEDED_HOUR + 1)] as const
+    await seedUserEvents([
+      { title: prefix, startAt: new Date(seeded[0]), endAt: new Date(seeded[1]), fixed: true },
+    ])
+    const stored = async (): Promise<unknown[]> =>
+      (await eventsTitled(prefix)).map((e) => [...snapshot(e), e.fixed])
+    const region = await openAtRest(page, view, day.date, regionName)
+
+    let popover = await openFromMarker(page, region, prefix, phone, input)
+    await press(popover.getByRole('button', { name: 'Edit', exact: true }), input)
+    await press(popover.getByRole('button', { name: 'Save', exact: true }), input)
+    await expect(fixedQuestion(page)).toContainText(`Edit "${prefix}" anyway?`)
+    await press(fixedQuestion(page).getByRole('button', { name: 'Edit anyway' }), input)
+    const edit = page.getByRole('dialog', { name: 'Edit event' })
+    await edit.getByLabel('Title').fill(renamed)
+    await press(edit.getByRole('button', { name: 'Save', exact: true }), input)
+    await expect
+      .poll(stored, { timeout: SETTLE_TIMEOUT_MS })
+      .toEqual([[renamed, seeded[0], seeded[1], true]])
+
+    popover = await openFromMarker(page, region, renamed, phone, input)
+    await press(popover.getByRole('button', { name: 'Delete', exact: true }), input)
+    await expect(fixedQuestion(page)).toContainText(`Delete "${renamed}" anyway?`)
+    await press(fixedQuestion(page).getByRole('button', { name: 'Cancel' }), input)
+    expect(await stored()).toEqual([[renamed, seeded[0], seeded[1], true]])
+
+    popover = await openFromMarker(page, region, renamed, phone, input)
+    await press(popover.getByRole('button', { name: 'Delete', exact: true }), input)
+    await press(fixedQuestion(page).getByRole('button', { name: 'Delete anyway' }), input)
+    await expect.poll(stored, { timeout: SETTLE_TIMEOUT_MS }).toEqual([])
+  })
+}
+
 const COMBINATIONS = VIEWS.length * INPUTS.length
+const MARKER_FIRST_INDEX = 4 * COMBINATIONS
 
 test.describe('at 1440px', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
   editAndDeleteTests(false, 0)
   fixedTest(false, 2 * COMBINATIONS, WEEK_VIEW, 'pointer')
+  markerTests(false, MARKER_FIRST_INDEX)
+  markerFixedTest(false, MARKER_FIRST_INDEX + 2 * COMBINATIONS, WEEK_VIEW, 'pointer')
 })
 
 test.describe('at 390px with touch', () => {
   test.use({ viewport: PHONE_VIEWPORT, hasTouch: true, isMobile: true })
   editAndDeleteTests(true, COMBINATIONS)
   fixedTest(true, 2 * COMBINATIONS + 1, DAY_VIEW, 'keyboard')
+  markerTests(true, MARKER_FIRST_INDEX + COMBINATIONS)
+  markerFixedTest(true, MARKER_FIRST_INDEX + 2 * COMBINATIONS + 1, DAY_VIEW, 'keyboard')
 })
