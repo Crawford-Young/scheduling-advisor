@@ -2,10 +2,10 @@
  * Whether a library day-header click holds a column wide (#784).
  *
  * `@crawfordyoung/ui`'s `WeekCalendarView` widens a column to 3fr when its day
- * header is clicked (its own `expandedDayIndex`, `chunk-WIM5OBIU.mjs:943`),
- * and that expansion wins over `expandedDate` while it holds (`:945-947`). The
+ * header is clicked (its own `expandedDayIndex`, 0.49.1 `chunk-Y5MSHI2X.mjs:950`),
+ * and that expansion wins over `expandedDate` while it holds (`:963`). The
  * library reports it through no prop or callback, only through each header
- * button's `aria-pressed` (`:1375`), so this watches that: the header buttons
+ * button's `aria-pressed` (`:1392`), so this watches that: the header buttons
  * are the region's `.grid` row of buttons, the same hook `globals.css` uses to
  * tint a picked day's header. A `MutationObserver` sees a header toggle (an
  * `aria-pressed` change) and a header leaving or arriving with the grid (a
