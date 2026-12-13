@@ -156,7 +156,10 @@ export async function planSeriesGeneration(
       row.startAt > replacing.after &&
       !(replacing.keepFixed && row.fixed)
     ) {
-      // Kept for its check-in alone (#771): its instant, never its day.
+      // Kept for its check-in alone (#771): its instant, never its day. Read
+      // before the caller's batch: a check-in saved in between is kept by the
+      // DELETE but not deduplicated here, and one removed in between leaves the
+      // slot empty, as a row fixed or un-fixed in that window does.
       if (row.checkedIn === true) existingStartAtMs.add(row.startAt.getTime())
       continue
     }

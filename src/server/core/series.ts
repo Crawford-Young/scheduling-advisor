@@ -340,7 +340,10 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * (`replacing`); the batch then cannot read between its statements. A row
  * fixed after that read and before the batch is still kept by the DELETE's
  * WHERE, but its day was not skipped; one un-fixed in that window is removed
- * by the DELETE though its day was skipped. A failure anywhere writes nothing.
+ * by the DELETE though its day was skipped. Check-ins the same way (#771): one
+ * saved in that window is kept by the DELETE but its slot is not deduplicated,
+ * and one removed in that window leaves its slot empty. A failure anywhere
+ * writes nothing.
  *
  * An imported series keeps what Google holds (#416, docs/agents/google-import.md):
  * the rebuild skips the slots Google does not hold (`importedSkipSlots`, the

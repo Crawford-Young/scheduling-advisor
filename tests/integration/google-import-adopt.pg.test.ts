@@ -380,7 +380,7 @@ async function titlesById(): Promise<Map<string, string>> {
 }
 
 describe('a delta that lists a fallback master that now maps (#756)', () => {
-  it('lists again in full, so its rows take the new text and follow a later rename', async () => {
+  it('lists again in full, so its rows take the new text; its plain rows follow a later rename, a checked-in one is kept as it is (#771)', async () => {
     const seeded = await seedFallback()
     // This calendar last synced under the current mapper: no remap list.
     await db

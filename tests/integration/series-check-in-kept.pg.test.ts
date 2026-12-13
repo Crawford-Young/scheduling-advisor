@@ -47,6 +47,8 @@ const MINUTES_PER_HOUR = 60
 const MS_PER_MINUTE = 60_000
 const OLD_START_HOUR = 6
 const NEW_START_HOUR = 7
+/** How far the new-time edit moves each slot. */
+const MOVE_MS = (NEW_START_HOUR - OLD_START_HOUR) * MINUTES_PER_HOUR * MS_PER_MINUTE
 const OLD_DURATION_MIN = 30
 /** A longer session at the same time: every slot keeps its instant. */
 const NEW_DURATION_MIN = 45
@@ -168,6 +170,11 @@ describe('a rule edit keeps a checked-in upcoming occurrence (#771)', () => {
       expect.objectContaining({ id: seeded.checkedIn }),
     ])
     expect(await checkInEventIds()).toEqual([seeded.checkedIn])
+    // The new rule's slot that day is generated beside it: the row holds no day.
+    const newSlot = new Date(seeded.slot.getTime() + MOVE_MS)
+    expect(await rowsAt(seeded.id, newSlot)).toEqual([
+      expect.objectContaining({ id: expect.not.stringMatching(seeded.checkedIn) }),
+    ])
   })
 
   it('the edit dialog counts the checked-in row among the occurrences it keeps', async () => {
@@ -182,25 +189,39 @@ describe('a rule edit keeps a checked-in upcoming occurrence (#771)', () => {
   })
 })
 
+/** A first sync of the fixtures' calendar, then a check-in on the gym series' plain row at `GYM_SLOT`. */
+async function importCheckedInGym() {
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId: CAL,
+    summary: CAL,
+    timeZone: 'America/New_York',
+    accessRole: 'owner',
+    selected: true,
+  })
+  read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, 'token-1'))
+  await syncGoogleCalendar(OWNER, CAL, NOW)
+  const [master] = await db
+    .select({ seriesId: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.googleEventId, 'gym0001')))
+  const seriesId = master!.seriesId!
+  const [row] = await rowsAt(seriesId, GYM_SLOT)
+  await checkIn(row!.id, seriesId, GYM_SLOT)
+  return { seriesId, checkedIn: row!.id }
+}
+
+/** Every row of the owner's at `startAt`, whatever its series. */
+async function ownRowsAt(startAt: Date) {
+  return db
+    .select({ id: events.id, seriesId: events.seriesId })
+    .from(events)
+    .where(and(eq(events.userId, OWNER), eq(events.startAt, startAt)))
+}
+
 describe('an import sync’s series rebuild keeps a checked-in upcoming occurrence (#771)', () => {
   it('a changed master keeps the row and its check-in, and puts no second row on its slot', async () => {
-    await db.insert(googleImportCalendars).values({
-      userId: OWNER,
-      calendarId: CAL,
-      summary: CAL,
-      timeZone: 'America/New_York',
-      accessRole: 'owner',
-      selected: true,
-    })
-    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, 'token-1'))
-    await syncGoogleCalendar(OWNER, CAL, NOW)
-    const [master] = await db
-      .select({ seriesId: googleEventLinks.seriesId })
-      .from(googleEventLinks)
-      .where(and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.googleEventId, 'gym0001')))
-    const seriesId = master!.seriesId!
-    const [row] = await rowsAt(seriesId, GYM_SLOT)
-    await checkIn(row!.id, seriesId, GYM_SLOT)
+    const { seriesId, checkedIn } = await importCheckedInGym()
     // The incremental list ends the gym master's rule (an UNTIL): the series is rebuilt.
     read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, 'token-2'))
 
@@ -208,7 +229,57 @@ describe('an import sync’s series rebuild keeps a checked-in upcoming occurren
 
     const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seriesId))
     expect(series!.until).toEqual(new Date('2027-03-31T03:59:59Z'))
-    expect(await rowsAt(seriesId, GYM_SLOT)).toEqual([expect.objectContaining({ id: row!.id })])
-    expect(await checkInEventIds()).toEqual([row!.id])
+    expect(await rowsAt(seriesId, GYM_SLOT)).toEqual([expect.objectContaining({ id: checkedIn })])
+    expect(await checkInEventIds()).toEqual([checkedIn])
+  })
+})
+
+// A series END is not a rebuild: the series stops at `until`, so nothing of it
+// may stand past that, checked in or not. A check-in outlives its event.
+describe('an import sync’s series end still removes a checked-in upcoming occurrence (#771)', () => {
+  it('a master deleted in Google leaves no row of the series past its end', async () => {
+    const { seriesId } = await importCheckedInGym()
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ id: 'gym0001', status: 'cancelled', etag: '"m-gone"' } as GoogleEvent], 'token-2'),
+    )
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seriesId))
+    expect(series!.until).toEqual(LATER)
+    const left = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(and(eq(events.seriesId, seriesId), gt(events.startAt, LATER)))
+    expect(left).toEqual([])
+    expect(await checkInEventIds()).toEqual([null])
+  })
+
+  it('a master that turns fallback leaves one row on the slot: its instance', async () => {
+    await importCheckedInGym()
+    const gym = FIRST.find((item) => item.id === 'gym0001')!
+    // An INTERVAL with several weekdays: a rule the mapper does not repeat.
+    const changed = {
+      ...gym,
+      etag: '"m-fallback"',
+      recurrence: ['RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR'],
+    } as GoogleEvent
+    const instance = {
+      etag: '"i-fallback"',
+      id: 'gym0001_20270108T120000Z',
+      status: 'confirmed',
+      recurringEventId: 'gym0001',
+      iCalUID: 'gym0001@google.com',
+      summary: 'Gym',
+      originalStartTime: { dateTime: '2027-01-08T07:00:00-05:00', timeZone: 'America/New_York' },
+      start: { dateTime: '2027-01-08T07:00:00-05:00', timeZone: 'America/New_York' },
+      end: { dateTime: '2027-01-08T08:00:00-05:00', timeZone: 'America/New_York' },
+    } as GoogleEvent
+    read.listGoogleEvents.mockResolvedValue(listed([changed, instance], 'token-2'))
+    read.listGoogleInstances.mockResolvedValue([instance])
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    expect(await ownRowsAt(GYM_SLOT)).toHaveLength(1)
   })
 })

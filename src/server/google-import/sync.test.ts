@@ -83,6 +83,8 @@ const OLD_TOKEN = 'token-old'
 const NEW_TOKEN = 'token-new'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const EVENT = '22222222-2222-4222-8222-bbbbbbbbbbbb'
+/** A series the run ends (#771): its upcoming rows go, checked in or not. */
+const ENDED_SERIES = '33333333-3333-4333-8333-cccccccccccc'
 const MINE = '33333333-3333-4333-8333-cccccccccccc'
 const STAMP = '2026-01-01 00:00:00+00'
 const MARK = new Date('2026-03-02T00:00:00.000Z')
@@ -2330,6 +2332,7 @@ describe('the batch', () => {
       ],
       seriesUpdates: [{ id: SERIES, fields: { title: 'Gym 2' } }],
       seriesClears: [SERIES],
+      seriesEnds: [ENDED_SERIES],
       eventDeletes: [EVENT],
       eventInserts: Array.from({ length: MANY_EVENTS }, () => event),
       eventUpdates: [
@@ -2361,6 +2364,36 @@ describe('the batch', () => {
     }
   }
 
+  // #771: an end alone keeps no checked-in row; a rebuild's clear alone keeps one.
+  it('an end alone deletes with no check-in condition', async () => {
+    vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesClears: [] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const removal = shape(batchCalls()[3]!.sql)
+    expect(removal).toContain('where ("events"."user_id" = ? and "events"."series_id" in (?) and')
+    expect(removal).not.toContain('check_ins')
+  })
+
+  it('a rebuild’s clear alone keeps every row a check-in names', async () => {
+    vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesEnds: [] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(shape(batchCalls()[3]!.sql)).toContain(
+      'where ("events"."user_id" = ? and ("events"."series_id" in (?)' +
+        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id"))',
+    )
+  })
+
+  it('sends no series removal when the run neither ends nor rebuilds one', async () => {
+    vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesClears: [], seriesEnds: [] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(batchCalls().filter((call) => call.sql.includes('"series_id" in'))).toEqual([])
+  })
+
   it('sends the guard, then every write in order, each scoped to the owner', async () => {
     vi.mocked(planSync).mockReturnValueOnce(everyWrite())
 
@@ -2384,14 +2417,17 @@ describe('the batch', () => {
     expect(statements[2]).toMatch(
       /where \("event_series"\."id" = \? and "event_series"\."user_id" = \? and "event_series"\."fixed" = \?\)$/,
     )
-    // The series clear keeps fixed, started, linked and checked-in rows: strictly
-    // after now (review m1), and never a row a check-in names (#771).
+    // The series ends and clears keep fixed, started and linked rows: strictly
+    // after now (review m1). A rebuild's clear also keeps a row a check-in names;
+    // an end does not, since nothing of an ended series stands past its end (#771).
     expect(statements[3]).toBe(
-      'delete from "events" where ("events"."user_id" = ? and "events"."series_id" in (?)' +
+      'delete from "events" where ("events"."user_id" = ?' +
+        ' and ("events"."series_id" in (?) or ("events"."series_id" in (?)' +
+        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")))' +
         ' and "events"."status" = ? and "events"."start_at" > ? and "events"."fixed" = ?' +
-        ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id"))' +
-        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id"))',
+        ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id")))',
     )
+    expect(batchCalls()[3]!.params.slice(0, 3)).toEqual([USER, ENDED_SERIES, SERIES])
     // A retire or cancel never deletes a row edited after the run began (review 6 m4):
     // its stamp is judged against the run's own `now`, never the database's clock.
     expect(statements[4]).toBe(

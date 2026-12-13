@@ -1034,21 +1034,28 @@ function batchOf(
         ),
     )
   }
-  if (plan.seriesClears.length > 0) {
+  // A rebuild's clear keeps a row a check-in names (#771): generation's own read
+  // sees it kept and puts no second occurrence on its slot. An end does not:
+  // nothing of an ended series stands past its end, and the check-in outlives it.
+  const ended = plan.seriesEnds.length > 0 ? inArray(events.seriesId, plan.seriesEnds) : undefined
+  const cleared =
+    plan.seriesClears.length > 0
+      ? and(inArray(events.seriesId, plan.seriesClears), noCheckIn())
+      : undefined
+  if (ended !== undefined || cleared !== undefined) {
     writes.push(
-      db.delete(events).where(
-        and(
-          eq(events.userId, userId),
-          inArray(events.seriesId, plan.seriesClears),
-          eq(events.status, 'pending'),
-          gt(events.startAt, now),
-          eq(events.fixed, false),
-          notLinked(),
-          // A row a check-in names stays with its id (#771); generation's own
-          // read sees it kept and puts no second occurrence on its slot.
-          noCheckIn(),
+      db
+        .delete(events)
+        .where(
+          and(
+            eq(events.userId, userId),
+            or(ended, cleared),
+            eq(events.status, 'pending'),
+            gt(events.startAt, now),
+            eq(events.fixed, false),
+            notLinked(),
+          ),
         ),
-      ),
     )
   }
   if (plan.eventDeletes.length > 0) {

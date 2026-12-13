@@ -249,8 +249,17 @@ export interface Adoption {
 export interface SyncPlan {
   readonly seriesInserts: PlannedSeries[]
   readonly seriesUpdates: { readonly id: string; readonly fields: Partial<PlannedSeries> }[]
-  /** Series whose upcoming, pending, unfixed, unlinked occurrences are deleted. */
+  /**
+   * Series rebuilt by this run: their upcoming, pending, unfixed, unlinked
+   * occurrences named by no check-in are deleted (#771); the rest stay.
+   */
   readonly seriesClears: string[]
+  /**
+   * Series this run ends (`endSeries`): their upcoming, pending, unfixed,
+   * unlinked occurrences are deleted, a checked-in one too, since nothing of an
+   * ended series stands past its end (#771). The check-in keeps its row.
+   */
+  readonly seriesEnds: string[]
   readonly eventDeletes: string[]
   readonly eventInserts: EventInsert[]
   readonly eventUpdates: { readonly id: string; readonly fields: EventFields }[]
@@ -284,7 +293,8 @@ export function matchKey(title: string, startAt: Date): string {
  * The generation options of one planned series. Every import skips a day the
  * person fixed, the slots Google does not hold, and the instants of the
  * series' linked rows (#475). A rebuild plans as the batch's series clear will
- * leave the rows: it reads every loose one as removed, keeps the fixed ones,
+ * leave the rows: it reads every loose one but a checked-in one (#771) as
+ * removed, keeps the fixed ones,
  * and is told where the linked ones the clear spares stand
  * (`replacing.keptStartAtMs`, as a rule edit is, src/server/core/series.ts);
  * it also skips a day already started. A new series has no rows to read: its
@@ -813,6 +823,7 @@ export function planSync(input: SyncState): SyncPlan {
     seriesInserts: [],
     seriesUpdates: [],
     seriesClears: [],
+    seriesEnds: [],
     eventDeletes: [],
     eventInserts: [],
     eventUpdates: [],
@@ -944,7 +955,7 @@ export function planSync(input: SyncState): SyncPlan {
     if (!series) return true
     if (series.fixed) return false
     if (series.until !== null && series.until.getTime() <= now.getTime()) return true
-    clearSeries(series.id)
+    plan.seriesEnds.push(series.id)
     plan.seriesUpdates.push({ id: series.id, fields: { until: now } })
     counts.removed++
     return true
