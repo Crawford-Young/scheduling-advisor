@@ -94,6 +94,17 @@ function allOf(...conditions: readonly (SQL | undefined)[]): SQL {
 
 type CarriedValues = { [K in keyof EventInsert]?: EventInsert[K] | SQL }
 
+/** A no-rule save's change that `carriedOccurrenceValues` writes onto the upcoming occurrences. */
+interface CarriedChange {
+  readonly fixed?: boolean
+  readonly lead?: { readonly value: number | null }
+}
+
+/** A no-rule save's whole change: the carried one, plus `tracked` (#798, `trackedCarry`). */
+interface OccurrenceChange extends CarriedChange {
+  readonly tracked?: boolean
+}
+
 /**
  * What a reminder-only or fixed-only series save writes onto the upcoming
  * occurrences (#490). A new lead time clears `reminder_sent_at` only on rows
@@ -101,10 +112,7 @@ type CarriedValues = { [K in keyof EventInsert]?: EventInsert[K] | SQL }
  * test the rule-edit path uses: a row already on the new lead time keeps its
  * stamp.
  */
-export function carriedOccurrenceValues(
-  now: Date,
-  change: { readonly fixed?: boolean; readonly lead?: { readonly value: number | null } },
-): CarriedValues {
+export function carriedOccurrenceValues(now: Date, change: CarriedChange): CarriedValues {
   const carried: CarriedValues = { updatedAt: now }
   if (change.fixed !== undefined) carried.fixed = change.fixed
   if (change.lead) {
@@ -474,7 +482,7 @@ async function carryToOccurrences(
   seriesId: string,
   values: Partial<SeriesInsert>,
   now: Date,
-  change: Parameters<typeof carriedOccurrenceValues>[1] & { readonly tracked?: boolean },
+  change: OccurrenceChange,
 ): Promise<SeriesResult> {
   try {
     // Built before the batch: a missing part throws with nothing sent.

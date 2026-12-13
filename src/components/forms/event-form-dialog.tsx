@@ -756,7 +756,8 @@ export function EventFormDialog({
   // Offered for tracked events and exercise sessions, and wherever a reminder
   // is already stored (so it can be turned off). A seeded-tracked event counts
   // only where the form hides tracking (a tracked occurrence); elsewhere the
-  // live toggle and Repeat decide, so a new habit loses it when untracked.
+  // live switch alone decides (#798: a one-off can be tracked too), so a new
+  // event loses it when switched off.
   const showReminder =
     isTracked ||
     (!showTracking && initialValues?.tracked === true) ||
