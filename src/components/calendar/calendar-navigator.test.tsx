@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CalendarNavigator, type CalendarNav } from './calendar-navigator'
@@ -45,6 +45,7 @@ interface Options {
   readonly onCreate?: () => void
   readonly showSleep?: boolean
   readonly onShowSleepChange?: (show: boolean) => void
+  readonly grid?: (nav: CalendarNav) => React.JSX.Element
 }
 
 const ADD_MENU = (
@@ -64,7 +65,7 @@ function renderNavigator(options: Options = {}): void {
       onShowSleepChange={options.onShowSleepChange ?? vi.fn()}
       addMenu={ADD_MENU}
     >
-      {renderGrid}
+      {options.grid ?? renderGrid}
     </CalendarNavigator>,
   )
 }
@@ -1234,5 +1235,114 @@ describe('CalendarNavigator — Today widens today', () => {
     expect(grid()).toHaveAttribute('data-view', 'week')
     expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
     expect(today()).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  // #784: a pressed Today never outlives its day.
+  describe('across midnight', () => {
+    const ONE_MINUTE_MS = 60_000
+    // Two minutes before Sunday 13 Dec 2026.
+    const SATURDAY_LATE = new Date(2026, 11, 12, 23, 58)
+
+    it('lets go of the old day at midnight, and the next Today widens the new one', () => {
+      // fireEvent, not userEvent: Testing Library's async wrapper waits on a
+      // real setTimeout, which these fake timers hold.
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      vi.setSystemTime(SATURDAY_LATE)
+      renderNavigator({ view: 'week' })
+      fireEvent.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      act(() => vi.advanceTimersByTime(ONE_MINUTE_MS))
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+      act(() => vi.advanceTimersByTime(ONE_MINUTE_MS))
+      expect(grid()).toHaveAttribute('data-expanded', 'none')
+      expect(today()).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-13')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    // A sleeping laptop or a throttled tab can run the midnight reset late.
+    it('widens the new day on a Today pressed after midnight before the reset ran', async () => {
+      vi.setSystemTime(SATURDAY_LATE)
+      renderNavigator({ view: '3day' })
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await user.click(today())
+      vi.setSystemTime(new Date(2026, 11, 13, 0, 1))
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-13')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
+  })
+
+  // #784: a library day-header click (its own `expandedDayIndex`, 3fr) wins
+  // over `expandedDate` while it holds a column, so Today reads not pressed
+  // then. The stand-in mirrors the library's header markup: buttons in the
+  // region's first `.grid`, each a toggle with `aria-pressed`.
+  describe('under a library day-header click', () => {
+    function DayHeaders({ nav }: { readonly nav: CalendarNav }): React.JSX.Element {
+      const [held, setHeld] = React.useState<number | null>(null)
+      return (
+        <div role="region" aria-label="Week calendar">
+          <div className="grid">
+            <div aria-hidden="true" />
+            {['Sat 12', 'Sun 13'].map((label, i) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={held === i}
+                onClick={() => setHeld((prev) => (prev === i ? null : i))}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {renderGrid(nav)}
+        </div>
+      )
+    }
+
+    // Like the library: Month draws no day headers.
+    function withHeaders(nav: CalendarNav): React.JSX.Element {
+      return nav.view === 'month' ? renderGrid(nav) : <DayHeaders nav={nav} />
+    }
+
+    function header(): HTMLElement {
+      return screen.getByRole('button', { name: 'Sun 13' })
+    }
+
+    it('reads not pressed while a header click holds a column, and pressed once it lets go', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await widen(user)
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'true'))
+    })
+
+    it('keeps Today a widen, not a clear, while the header holds, so it shows once it lets go', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await user.click(header())
+      await waitFor(() => expect(header()).toHaveAttribute('aria-pressed', 'true'))
+      await user.click(today())
+      await user.click(today())
+      expect(today()).toHaveAttribute('aria-pressed', 'false')
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'true'))
+    })
+
+    it('reads pressed again once the view drops the held header', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await widen(user)
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
+      // Month draws no day headers; Today there is no toggle. Back in Week the
+      // widening is gone (a view switch clears it) and nothing holds a column.
+      press('m')
+      press('w')
+      await user.click(today())
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
   })
 })
