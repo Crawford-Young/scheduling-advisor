@@ -1,3 +1,5 @@
+import * as React from 'react'
+import { renderToString } from 'react-dom/server'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
@@ -10,7 +12,12 @@ import {
   seriesTableRow,
 } from '../../../tests/mocks/events-table-fixtures'
 import type { EventGroupsData } from './event-table-rows'
-import { EVENT_GROUP_STORAGE_PREFIX, EventsList, type EventsListProps } from './events-list'
+import {
+  EVENT_GROUP_STORAGE_PREFIX,
+  EventsList,
+  resetEventGroupsForTests,
+  type EventsListProps,
+} from './events-list'
 
 const router = vi.hoisted(() => ({ replace: vi.fn(), refresh: vi.fn() }))
 vi.mock('next/navigation', () => ({
@@ -67,6 +74,7 @@ function listOf(name: RegExp): HTMLElement {
 beforeEach(() => {
   vi.clearAllMocks()
   window.localStorage.clear()
+  resetEventGroupsForTests()
 })
 
 afterEach(() => {
@@ -77,11 +85,12 @@ describe('EventsList — groups', () => {
   it('lists Upcoming, Recurring and Past in that order, each an h2 toggle naming its count', () => {
     render(<EventsList {...props()} />)
     const headings = screen.getAllByRole('heading', { level: 2 })
-    expect(headings.map((heading) => heading.textContent)).toEqual([
-      'Upcoming, 2',
-      'Recurring, 1',
-      'Past, 4',
-    ])
+    // Each heading holds one toggle, named by its own label.
+    const names = headings.map((heading) =>
+      within(heading).getByRole('button').getAttribute('aria-label'),
+    )
+    expect(names).toEqual(['Upcoming, 2', 'Recurring, 1', 'Past, 4'])
+    for (const name of names) expect(toggle(new RegExp(`^${name}$`))).toBeInTheDocument()
     expect(toggle(/^Upcoming, 2$/)).toHaveAttribute('aria-expanded', 'true')
     expect(toggle(/^Recurring, 1$/)).toHaveAttribute('aria-expanded', 'true')
     expect(toggle(/^Past, 4$/)).toHaveAttribute('aria-expanded', 'false')
@@ -148,6 +157,41 @@ describe('EventsList — collapsing Upcoming and Recurring', () => {
     expect(window.localStorage.getItem(`${EVENT_GROUP_STORAGE_PREFIX}recurring`)).toBeNull()
   })
 
+  it('reads a group stored closed in its first render, with no open-then-closed flash', () => {
+    window.localStorage.setItem(`${EVENT_GROUP_STORAGE_PREFIX}upcoming`, 'closed')
+    // Upcoming's state as each commit painted it.
+    const painted: (string | null)[] = []
+    const record = (): void => {
+      const upcoming = screen.queryByRole('button', { name: /^Upcoming/ })
+      painted.push(upcoming?.getAttribute('aria-expanded') ?? null)
+    }
+    render(
+      <React.Profiler id="list" onRender={record}>
+        <EventsList {...props()} />
+      </React.Profiler>,
+    )
+    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle(/^Recurring/)).toHaveAttribute('aria-expanded', 'true')
+    expect(painted.length).toBeGreaterThan(0)
+    expect(painted).not.toContain('true')
+  })
+
+  it('renders every group expanded on the server, whatever this device stored', () => {
+    window.localStorage.setItem(`${EVENT_GROUP_STORAGE_PREFIX}upcoming`, 'closed')
+    const html = renderToString(<EventsList {...props()} />)
+    const host = document.createElement('div')
+    host.innerHTML = html
+    const expanded = [...host.querySelectorAll('h2 button')].map((button) => [
+      button.getAttribute('aria-label'),
+      button.getAttribute('aria-expanded'),
+    ])
+    expect(expanded).toEqual([
+      ['Upcoming, 2', 'true'],
+      ['Recurring, 1', 'true'],
+      ['Past, 4', 'false'],
+    ])
+  })
+
   it('still collapses when storage is blocked', async () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('blocked')
@@ -199,6 +243,35 @@ describe('EventsList — Past', () => {
     expect(router.replace).toHaveBeenCalledWith('/events', { scroll: false })
   })
 
+  it('a second click while the first is on its way closes it again', async () => {
+    const user = userEvent.setup()
+    // The URL change suspends while Past's rows load, holding the transition pending.
+    const never = new Promise<never>(() => undefined)
+    function Loading({ past }: { readonly past: boolean }): null {
+      if (past) React.use(never)
+      return null
+    }
+    function Page(): React.JSX.Element {
+      const [past, setPast] = React.useState(false)
+      router.replace.mockImplementation((href: string) => setPast(href.includes('past=1')))
+      return (
+        <React.Suspense>
+          <EventsList {...props({}, { past })} />
+          <Loading past={past} />
+        </React.Suspense>
+      )
+    }
+    render(<Page />)
+
+    await user.click(toggle(/^Past/))
+    expect(toggle(/^Past/)).toHaveAttribute('aria-expanded', 'true')
+    expect(router.replace).toHaveBeenLastCalledWith('/events?past=1', { scroll: false })
+
+    await user.click(toggle(/^Past/))
+    expect(router.replace).toHaveBeenLastCalledWith('/events', { scroll: false })
+    expect(toggle(/^Past/)).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('says it is loading while its rows are on their way', () => {
     render(<EventsList {...props({}, { past: true })} />)
     expect(screen.getByRole('status')).toHaveTextContent('Loading past events…')
@@ -217,6 +290,12 @@ describe('EventsList — a group longer than it shows', () => {
     const region = listOf(/^Upcoming/)
     expect(region).toHaveTextContent('Showing 2 of 340. Search to narrow the list.')
     expect(listOf(/^Recurring/)).not.toHaveTextContent('Showing')
+  })
+
+  it('says nothing of a count for a closed Past, whose rows were never read', () => {
+    render(<EventsList {...props()} />)
+    expect(toggle(/^Past, 4$/)).toHaveAttribute('aria-expanded', 'false')
+    expect(listOf(/^Past/)).not.toHaveTextContent('Showing')
   })
 })
 

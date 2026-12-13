@@ -29,6 +29,8 @@ export interface EventsListProps {
 }
 
 type GroupKey = keyof EventGroupsData
+/** The groups that open and close in place, remembered on this device. */
+type LocalGroup = Exclude<GroupKey, 'past'>
 
 /** `<prefix><group>` = 'closed' while that group is collapsed on this device. */
 export const EVENT_GROUP_STORAGE_PREFIX = 'events-group-'
@@ -40,7 +42,13 @@ const GROUP_LABELS: Readonly<Record<GroupKey, string>> = {
   past: 'Past',
 }
 
-function readClosed(group: GroupKey): boolean {
+/** Choices made this page load; they win, since storage may have refused them. */
+const memoryClosed = new Map<LocalGroup, boolean>()
+const listeners = new Set<() => void>()
+
+function readClosed(group: LocalGroup): boolean {
+  const chosen = memoryClosed.get(group)
+  if (chosen !== undefined) return chosen
   try {
     return window.localStorage.getItem(`${EVENT_GROUP_STORAGE_PREFIX}${group}`) === CLOSED
   } catch {
@@ -48,14 +56,39 @@ function readClosed(group: GroupKey): boolean {
   }
 }
 
-function rememberOpen(group: GroupKey, open: boolean): void {
+// The server render (and the hydration pass) shows every group open.
+function readClosedOnServer(): boolean {
+  return false
+}
+
+function subscribe(onChange: () => void): () => void {
+  listeners.add(onChange)
+  return () => {
+    listeners.delete(onChange)
+  }
+}
+
+function rememberClosed(group: LocalGroup, closed: boolean): void {
+  memoryClosed.set(group, closed)
   try {
     const key = `${EVENT_GROUP_STORAGE_PREFIX}${group}`
-    if (open) window.localStorage.removeItem(key)
-    else window.localStorage.setItem(key, CLOSED)
+    if (closed) window.localStorage.setItem(key, CLOSED)
+    else window.localStorage.removeItem(key)
   } catch {
-    // Unwritable storage: the group still holds for this page load.
+    // Unwritable storage: memoryClosed holds the choice for this page load.
   }
+  listeners.forEach((notify) => notify())
+}
+
+/** Test seam: forget this page load's choices. */
+export function resetEventGroupsForTests(): void {
+  memoryClosed.clear()
+}
+
+/** Whether `group` is collapsed, read in the first client render (no settle after mount). */
+function useGroupClosed(group: LocalGroup): boolean {
+  const read = React.useCallback(() => readClosed(group), [group])
+  return React.useSyncExternalStore(subscribe, read, readClosedOnServer)
 }
 
 function keyOf(row: EventsListRowData): string {
@@ -103,7 +136,6 @@ function GroupSection({
             aria-hidden
           />
           {label}
-          <span className="sr-only">, </span>
           <span className="text-muted-foreground font-normal tabular-nums">{data.count}</span>
         </button>
       </h2>
@@ -134,7 +166,11 @@ function GroupSection({
   )
 }
 
-function NoResults({ view }: { readonly view: EventsView }): React.JSX.Element {
+interface NoResultsProps {
+  readonly view: EventsView
+}
+
+function NoResults({ view }: NoResultsProps): React.JSX.Element {
   const cleared = {
     ...view,
     q: DEFAULT_EVENTS_VIEW.q,
@@ -164,18 +200,12 @@ export function EventsList({
   shareDetailsByDefault,
 }: EventsListProps): React.JSX.Element {
   const router = useRouter()
-  const [closed, setClosed] = React.useState<ReadonlySet<GroupKey>>(new Set())
+  const closed: Readonly<Record<LocalGroup, boolean>> = {
+    upcoming: useGroupClosed('upcoming'),
+    recurring: useGroupClosed('recurring'),
+  }
   const [pastOpen, setPastOpen] = React.useOptimistic(view.past)
   const [, startTransition] = React.useTransition()
-
-  // Read after mount: the server renders every group open, so the first paint matches.
-  React.useEffect(() => {
-    const stored = (['upcoming', 'recurring'] as const).filter(readClosed)
-    // A one-time default->stored settle after hydration (as use-fab-position
-    // does); local state stays the source, so blocked storage still collapses.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (stored.length > 0) setClosed(new Set(stored))
-  }, [])
 
   if (groups.upcoming.count + groups.recurring.count + groups.past.count === 0) {
     return hasActiveFilters(view) ? (
@@ -190,16 +220,9 @@ export function EventsList({
     )
   }
 
-  const toggleLocal = (group: GroupKey): void => {
-    const next = new Set(closed)
-    const open = next.has(group)
-    if (open) next.delete(group)
-    else next.add(group)
-    rememberOpen(group, open)
-    setClosed(next)
-  }
   const togglePast = (): void => {
-    const next = !view.past
+    // From what the toggle shows: a second click before the URL lands undoes the first.
+    const next = !pastOpen
     startTransition(() => {
       setPastOpen(next)
       router.replace(eventsViewHref({ ...view, past: next }), { scroll: false })
@@ -216,8 +239,8 @@ export function EventsList({
               key={group}
               group={group}
               data={groups[group]}
-              open={!closed.has(group)}
-              onToggle={() => toggleLocal(group)}
+              open={!closed[group]}
+              onToggle={() => rememberClosed(group, !closed[group])}
               {...display}
             />
           ),

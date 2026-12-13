@@ -38,7 +38,7 @@ export interface SeriesWeekCount {
 }
 
 export interface EventTableData {
-  /** One-offs still ahead: not completed and starting after now, or with no time. */
+  /** One-offs still ahead: not completed and not over yet (ending after now), or with no time. */
   readonly upcoming: EventGroup<EventTableEvent>
   /** Series still running: no end, an end ahead, or an occurrence after now. */
   readonly recurring: EventGroup<SeriesTableEntry>
@@ -55,6 +55,10 @@ const LIKE_SPECIAL = /[\\%_]/g
 const LIKE_ESCAPE = '\\'
 const COMPLETED: EventRowDb['status'] = 'completed'
 const FALLBACK_ZONE = 'UTC'
+// SQLSTATE invalid_parameter_value, which Postgres raises for a zone it does
+// not know, together with its words for that case (the code alone is broader).
+const INVALID_PARAMETER_VALUE = '22023'
+const UNKNOWN_ZONE_MESSAGE = /time zone .* not recognized/
 const WEEK_KEY_FORMAT = 'YYYY-MM-DD'
 
 /** `%q%` with the user's own `%`, `_` and `\` matched literally. */
@@ -79,11 +83,23 @@ function emptyData(weekZone: string): EventTableData {
   }
 }
 
+interface DriverError {
+  readonly code?: unknown
+  readonly message?: unknown
+}
+
+/** Whether a failed query is Postgres refusing a zone: drizzle wraps the driver's error as `cause`. */
+function isUnknownZone(error: unknown): boolean {
+  const { code, message }: DriverError = Object(Object(error).cause)
+  return code === INVALID_PARAMETER_VALUE && UNKNOWN_ZONE_MESSAGE.test(String(message))
+}
+
 /**
  * Completed sessions per series and week, the week named by its Sunday in
  * `timeZone`. The zone is the viewer's `tz` cookie: Intl accepted it, but
  * Postgres keeps its own zone list, so a zone it refuses retries in UTC
- * (`weekZone` says which) rather than failing the page. Grouped by position:
+ * (`weekZone` says which) rather than failing the page; any other failure is
+ * thrown. Grouped by position:
  * the zone param repeated in GROUP BY would be a different expression.
  */
 async function readWeekCounts(
@@ -114,7 +130,7 @@ async function readWeekCounts(
   try {
     return { weekCounts: await countIn(timeZone), weekZone: timeZone }
   } catch (error) {
-    if (timeZone === FALLBACK_ZONE) throw error
+    if (timeZone === FALLBACK_ZONE || !isUnknownZone(error)) throw error
     return { weekCounts: await countIn(FALLBACK_ZONE), weekZone: FALLBACK_ZONE }
   }
 }
@@ -161,9 +177,10 @@ export async function getEventTable(
   // A series is still running with no end, an end ahead, or an occurrence
   // after now (a series whose `until` passed may still have one generated).
   const recurring = sql`(${eventSeries.until} is null or ${eventSeries.until} > ${nowAt} or exists (select 1 ${occurrenceOf} and "e"."start_at" > ${nowAt}))`
-  // A one-off is ahead while it is not done and starts after now; a timeless
-  // to-do has no "past", so it stays here too.
-  const upcoming = sql`(${events.status} <> ${COMPLETED} and (${events.startAt} is null or ${events.startAt} > ${nowAt}))`
+  // A one-off is ahead while it is not done and not over: until it ends (its
+  // start when it has no end), so an all-day to-do or a meeting under way today
+  // stays. A timeless to-do has no "past", so it stays here too.
+  const upcoming = sql`(${events.status} <> ${COMPLETED} and (${events.startAt} is null or coalesce(${events.endAt}, ${events.startAt}) > ${nowAt}))`
   const nextStart = sql<Date | null>`(select min("e"."start_at") ${occurrenceOf} and "e"."start_at" > ${nowAt})`
   // A past series has nothing ahead, so its latest occurrence is its last one.
   const lastStart = sql<Date | null>`(select max("e"."start_at") ${occurrenceOf})`

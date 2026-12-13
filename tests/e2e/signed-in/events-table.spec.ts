@@ -85,6 +85,15 @@ function groupHeadings(page: Page): Locator {
   return page.locator('h2:has(> button[aria-expanded])')
 }
 
+/** The shown groups, in page order, by their toggles' accessible names ("<group>, <count>"). */
+async function expectGroups(page: Page, names: readonly string[]): Promise<void> {
+  const toggles = groupHeadings(page).getByRole('button')
+  await expect(toggles).toHaveCount(names.length)
+  for (const [index, name] of names.entries()) {
+    await expect(toggles.nth(index)).toHaveAccessibleName(name)
+  }
+}
+
 /** A group's h2 toggle, named "<group>, <count>". */
 function toggle(page: Page, group: GroupName): Locator {
   return groupHeadings(page).getByRole('button', { name: new RegExp(`^${group}, \\d+$`) })
@@ -153,12 +162,20 @@ async function expectTapTargetInView(page: Page, target: Locator): Promise<void>
 
 test('lists Upcoming, Recurring and Past under toggles naming their counts', async ({ page }) => {
   await openEvents(page)
-  await expect(groupHeadings(page)).toHaveText([
+  await expectGroups(page, [
     `Upcoming, ${EVENTS_TABLE_ONE_OFFS}`,
     `Recurring, ${RECURRING_TITLES.length}`,
     `Past, ${PAST_TITLES.length}`,
   ])
   await expect(toggle(page, 'Upcoming')).toHaveAccessibleName(`Upcoming, ${EVENTS_TABLE_ONE_OFFS}`)
+  // The toggle's label names its heading too, so heading navigation reads the count.
+  await expect(
+    page.getByRole('heading', {
+      level: 2,
+      name: `Upcoming, ${EVENTS_TABLE_ONE_OFFS}`,
+      exact: true,
+    }),
+  ).toBeVisible()
   await expect(toggle(page, 'Upcoming')).toHaveAttribute('aria-expanded', 'true')
   await expect(toggle(page, 'Recurring')).toHaveAttribute('aria-expanded', 'true')
   await expect(toggle(page, 'Past')).toHaveAttribute('aria-expanded', 'false')
@@ -228,10 +245,10 @@ test('searches titles across the groups once typing pauses', async ({ page }) =>
   }).toPass()
   await expect(titlesOf(page, 'Upcoming')).toHaveText(SEARCH_MATCHES)
   // A group with no match is not shown at all.
-  await expect(groupHeadings(page)).toHaveText([`Upcoming, ${SEARCH_MATCHES.length}`])
+  await expectGroups(page, [`Upcoming, ${SEARCH_MATCHES.length}`])
 
   await search.fill('swap')
-  await expect(groupHeadings(page)).toHaveText(['Past, 1'])
+  await expectGroups(page, ['Past, 1'])
   await expect(titlesOf(page, 'Past')).toHaveText([EVENTS_TABLE_PAST_TITLES.swap])
 
   await search.fill('no such event')
@@ -247,17 +264,14 @@ test('searches titles across the groups once typing pauses', async ({ page }) =>
 test('filters by type and by tracking across the groups', async ({ page }) => {
   await openEvents(page, '/events?past=1')
   await choose(page, 'Type', 'Repeating', /[?&]type=repeating&past=1$/)
-  await expect(groupHeadings(page)).toHaveText([`Recurring, ${RECURRING_TITLES.length}`, 'Past, 1'])
+  await expectGroups(page, [`Recurring, ${RECURRING_TITLES.length}`, 'Past, 1'])
   await expect(titlesOf(page, 'Past')).toHaveText([EVENTS_TABLE_PAST_TITLES.course])
 
   await choose(page, 'Tracking', 'Not tracked', /[?&]type=repeating&tracking=untracked&past=1$/)
   await expect(titlesOf(page, 'Recurring')).toHaveText([EVENTS_TABLE_TITLES.standup])
 
   await choose(page, 'Type', 'One-off', /[?&]type=one-off&tracking=untracked&past=1$/)
-  await expect(groupHeadings(page)).toHaveText([
-    `Upcoming, ${EVENTS_TABLE_ONE_OFFS}`,
-    `Past, ${PAST_ONE_OFFS}`,
-  ])
+  await expectGroups(page, [`Upcoming, ${EVENTS_TABLE_ONE_OFFS}`, `Past, ${PAST_ONE_OFFS}`])
 
   await choose(page, 'Tracking', 'Tracked', /[?&]type=one-off&tracking=tracked&past=1$/)
   await expect(page.getByText('No events match this search and filters.')).toBeVisible()

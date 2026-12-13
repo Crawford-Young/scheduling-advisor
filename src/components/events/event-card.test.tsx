@@ -119,6 +119,24 @@ describe('EventCard — a series', () => {
     expect(card()).toHaveTextContent('4-week streak')
   })
 
+  it('counts sessions with no bar when there is no weekly target', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ weeklyTarget: null }) }))
+    expect(card()).toHaveTextContent('2 done')
+    expect(card()).not.toHaveTextContent('2 of')
+    expect(within(card()).queryByRole('progressbar')).toBeNull()
+  })
+
+  it('says one week in the singular', () => {
+    renderCard(seriesTableRow({ streak: 1 }))
+    expect(card()).toHaveTextContent('1-week streak')
+  })
+
+  it('reads "No streak yet" before the first week is met', () => {
+    renderCard(seriesTableRow({ streak: 0 }))
+    expect(card()).toHaveTextContent('No streak yet')
+    expect(card()).not.toHaveTextContent('0-week')
+  })
+
   it('shows "Not tracked" and no progress for an untracked series', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
     expect(card()).toHaveTextContent('Not tracked')
@@ -173,6 +191,17 @@ describe('EventCard — a series', () => {
     expect(screen.getByTestId('series-dialogs')).toHaveAttribute('data-title', 'Morning run')
     expect(seriesActions.args[0]).toMatchObject({ use24h: false, shareDetailsByDefault: true })
   })
+
+  it('edits the series the optimistic switch shows, so a save keeps the new tracking', async () => {
+    let resolve: (value: unknown) => void = () => undefined
+    vi.mocked(updateSeries).mockReturnValue(new Promise((r) => (resolve = r)) as never)
+    const user = userEvent.setup()
+    renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
+    await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
+    expect(seriesActions.args.at(-1)).toMatchObject({ series: { tracked: true } })
+    // Settle it: React holds every optimistic value until ALL transitions end.
+    await act(async () => resolve({ data: {} }))
+  })
 })
 
 describe('EventCard — a one-off event', () => {
@@ -215,6 +244,17 @@ describe('EventCard — a one-off event', () => {
     await user.click(screen.getByRole('switch', { name: 'Track Dentist' }))
     expect(updateEvent).toHaveBeenCalledWith({ id: 'evt-1', tracked: true })
     expect(refreshMock).toHaveBeenCalled()
+  })
+
+  it('a refused one-off change toasts and goes back', async () => {
+    vi.mocked(updateEvent).mockResolvedValue({ error: 'Not found' } as never)
+    const user = userEvent.setup()
+    renderCard(eventTableRow({ tracked: true }))
+    await user.click(screen.getByRole('switch', { name: 'Track Dentist' }))
+    expect(updateEvent).toHaveBeenCalledWith({ id: 'evt-1', tracked: false })
+    expect(toast.error).toHaveBeenCalledWith('Could not update tracking for Dentist')
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Track Dentist' })).toBeChecked())
+    expect(refreshMock).not.toHaveBeenCalled()
   })
 
   it('completes, edits and deletes through the shared event actions, with 44px buttons', async () => {

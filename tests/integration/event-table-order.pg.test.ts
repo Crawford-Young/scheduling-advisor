@@ -98,6 +98,9 @@ interface EventSeed {
   readonly startAt: Date | null
   readonly seriesId?: string
   readonly status?: 'pending' | 'completed'
+  /** Half an hour after the start unless given (null: no end). */
+  readonly endAt?: Date | null
+  readonly allDay?: boolean
 }
 
 function eventValues(seed: EventSeed): typeof events.$inferInsert {
@@ -107,7 +110,10 @@ function eventValues(seed: EventSeed): typeof events.$inferInsert {
     title: seed.title,
     startAt: seed.startAt,
     endAt:
-      seed.startAt === null ? null : new Date(seed.startAt.getTime() + HALF_HOUR_MIN * MINUTE_MS),
+      seed.endAt !== undefined || seed.startAt === null
+        ? (seed.endAt ?? null)
+        : new Date(seed.startAt.getTime() + HALF_HOUR_MIN * MINUTE_MS),
+    allDay: seed.allDay ?? false,
     status: seed.status ?? 'pending',
   }
 }
@@ -165,21 +171,33 @@ beforeAll(async () => {
   await event({ userId: STRANGER, seriesId: ended, title: 'Planted', startAt: at(MINUTE_MS) })
 
   // Upcoming one-offs by start, ties by title with case aside, then the timeless.
+  // A one-off stays until it ends: today's all-day to-do (stored as the day's
+  // 00:00 to 23:59) and a meeting under way both started before now.
+  await event({
+    userId: OWNER,
+    title: 'All day today',
+    startAt: new Date('2030-03-12T00:00:00.000Z'),
+    endAt: new Date('2030-03-12T23:59:00.000Z'),
+    allDay: true,
+  })
+  await event({ userId: OWNER, title: 'In progress', startAt: at(-HOUR_MS), endAt: at(HOUR_MS) })
   await event({ userId: OWNER, title: 'Dentist', startAt: at(2 * HOUR_MS) })
   await event({ userId: OWNER, title: 'Beta', startAt: at(TIE_HOURS * HOUR_MS) })
   await event({ userId: OWNER, title: 'alpha', startAt: at(TIE_HOURS * HOUR_MS) })
   await event({ userId: OWNER, title: 'No time', startAt: null })
 
-  // Past one-offs, most recent first: done ahead of time, starting right now,
-  // earlier today, then a to-do done with no time at all.
+  // Past one-offs, most recent first: done ahead of time, ending right now,
+  // over earlier today, one with no end (over at its start), then a to-do done
+  // with no time at all.
   await event({
     userId: OWNER,
     title: 'Completed call',
     startAt: at(HALF_HOUR_MIN * MINUTE_MS),
     status: 'completed',
   })
-  await event({ userId: OWNER, title: 'Starts now', startAt: NOW })
+  await event({ userId: OWNER, title: 'Ends now', startAt: at(-HALF_HOUR_MIN * MINUTE_MS) })
   await event({ userId: OWNER, title: 'Past lunch', startAt: at(-HOUR_MS) })
+  await event({ userId: OWNER, title: 'No end', startAt: at(-2 * HOUR_MS), endAt: null })
   await event({ userId: OWNER, title: 'Done to-do', startAt: null, status: 'completed' })
 
   // More upcoming one-offs than one group shows.
@@ -246,11 +264,22 @@ function weeksOf(data: EventTableData): Record<string, number> {
 describe('the Events list, in groups', () => {
   it('splits every row into Upcoming, Recurring and Past, each in its own order', async () => {
     expect(await groups(OWNER, { past: true })).toEqual({
-      upcoming: { titles: ['Dentist', 'alpha', 'Beta', 'No time'], count: 4 },
+      upcoming: {
+        titles: ['All day today', 'In progress', 'Dentist', 'alpha', 'Beta', 'No time'],
+        count: 6,
+      },
       recurring: { titles: ['Run', 'Late end', 'Yoga', 'empty series', 'Swim'], count: 5 },
       past: {
-        titles: ['Completed call', 'Starts now', 'Past lunch', 'Course', 'Ended', 'Done to-do'],
-        count: 6,
+        titles: [
+          'Completed call',
+          'Ends now',
+          'Past lunch',
+          'No end',
+          'Course',
+          'Ended',
+          'Done to-do',
+        ],
+        count: 7,
       },
     })
   })
@@ -258,7 +287,7 @@ describe('the Events list, in groups', () => {
   it('Past closed: its count, but none of its rows', async () => {
     const { past } = await groups(OWNER)
 
-    expect(past).toEqual({ titles: [], count: 6 })
+    expect(past).toEqual({ titles: [], count: 7 })
   })
 
   it('reads the next start from SQL, never from another user’s row', async () => {
@@ -279,17 +308,26 @@ describe('the Events list, in groups', () => {
       past: { titles: ['Course', 'Ended'], count: 2 },
     })
     expect(await groups(OWNER, { type: 'one-off', past: true })).toEqual({
-      upcoming: { titles: ['Dentist', 'alpha', 'Beta', 'No time'], count: 4 },
+      upcoming: {
+        titles: ['All day today', 'In progress', 'Dentist', 'alpha', 'Beta', 'No time'],
+        count: 6,
+      },
       recurring: { titles: [], count: 0 },
-      past: { titles: ['Completed call', 'Starts now', 'Past lunch', 'Done to-do'], count: 4 },
+      past: {
+        titles: ['Completed call', 'Ends now', 'Past lunch', 'No end', 'Done to-do'],
+        count: 5,
+      },
     })
   })
 
   it('searches across every group', async () => {
     expect(await groups(OWNER, { q: 'e', past: true })).toEqual({
-      upcoming: { titles: ['Dentist', 'Beta', 'No time'], count: 3 },
+      upcoming: { titles: ['In progress', 'Dentist', 'Beta', 'No time'], count: 4 },
       recurring: { titles: ['Late end', 'empty series'], count: 2 },
-      past: { titles: ['Completed call', 'Course', 'Ended', 'Done to-do'], count: 4 },
+      past: {
+        titles: ['Completed call', 'Ends now', 'No end', 'Course', 'Ended', 'Done to-do'],
+        count: 6,
+      },
     })
   })
 

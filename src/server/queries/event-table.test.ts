@@ -101,6 +101,18 @@ interface FakeData {
   readonly weeks?: readonly (readonly [string, string, number])[]
   /** The zones the week-count query refuses, as Postgres does an unknown one. */
   readonly badZones?: readonly string[]
+  /** Any other failure of the week-count query, whatever the zone. */
+  readonly weekFailure?: Error
+}
+
+/** A driver error as the Neon driver raises it: a message and a SQLSTATE `code`. */
+function dbError(message: string, code: string): Error {
+  return Object.assign(new Error(message), { code })
+}
+
+// Postgres's own words for a zone it does not know (SQLSTATE 22023).
+function unknownZone(zone: string): Error {
+  return dbError(`time zone "${zone}" not recognized`, '22023')
 }
 
 function serve(data: FakeData): void {
@@ -122,9 +134,9 @@ function serve(data: FakeData): void {
       ])
     }
     if (sql.includes('to_char(')) {
-      if (params.some((param) => (data.badZones ?? []).includes(String(param)))) {
-        throw new Error('time zone not recognized')
-      }
+      if (data.weekFailure) throw data.weekFailure
+      const bad = params.find((param) => (data.badZones ?? []).includes(String(param)))
+      if (bad !== undefined) throw unknownZone(String(bad))
       return (data.weeks ?? []).map(([id, week, count]) => [id, week, String(count)])
     }
     if (sql.includes('from "event_series"')) {
@@ -260,14 +272,16 @@ describe('getEventTable', () => {
     expect(counts.params).toContain(NOW.toISOString())
   })
 
-  it('splits one-offs into Upcoming and Past: a timeless to-do is still upcoming', async () => {
+  it('splits one-offs into Upcoming and Past: one not over yet, or a timeless to-do, is upcoming', async () => {
     const { getEventTable } = await import('./event-table')
 
     await getEventTable(view(), NOW, ZONE)
 
     const counts = callWith('as "upcoming"')
+    // Until it ends (its start when it has no end), so an all-day to-do or a
+    // meeting under way today stays in Upcoming.
     expect(counts.sql).toMatch(
-      /count\(\*\) filter \(where \("events"."status" <> \$\d+ and \("events"."start_at" is null or "events"."start_at" > \$\d+::timestamptz\)\)\) as "upcoming"/,
+      /count\(\*\) filter \(where \("events"."status" <> \$\d+ and \("events"."start_at" is null or coalesce\("events"."end_at", "events"."start_at"\) > \$\d+::timestamptz\)\)\) as "upcoming"/,
     )
     expect(counts.sql).toMatch(/"events"."series_id" is null/)
     expect(counts.params).toContain('completed')
@@ -449,6 +463,32 @@ describe('getEventTable', () => {
     await expect(getEventTable(view(), NOW, 'UTC')).rejects.toThrow(
       /Failed query: select "series_id", to_char/,
     )
+  })
+
+  it('any other week-count failure is not retried in UTC, but thrown', async () => {
+    serve({
+      counts: { recurring: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      weekFailure: dbError('canceling statement due to statement timeout', '57014'),
+    })
+    const { getEventTable } = await import('./event-table')
+
+    await expect(getEventTable(view(), NOW, ZONE)).rejects.toThrow(
+      /Failed query: select "series_id", to_char/,
+    )
+    expect(proxy.calls.filter((c) => c.sql.includes('to_char('))).toHaveLength(1)
+  })
+
+  it('another invalid-parameter failure is not taken for an unknown zone', async () => {
+    serve({
+      counts: { recurring: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      weekFailure: dbError('invalid value for parameter', '22023'),
+    })
+    const { getEventTable } = await import('./event-table')
+
+    await expect(getEventTable(view(), NOW, ZONE)).rejects.toThrow(/Failed query/)
+    expect(proxy.calls.filter((c) => c.sql.includes('to_char('))).toHaveLength(1)
   })
 
   it('a one-off type filter reads no series at all', async () => {
