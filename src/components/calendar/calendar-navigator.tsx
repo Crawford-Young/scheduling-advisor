@@ -41,6 +41,7 @@ import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
+import { watchDayHeaderExpansion } from '@/components/calendar/day-header-expansion'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
@@ -210,6 +211,10 @@ export function CalendarNavigator({
   )
   const [picked, setPicked] = React.useState<Date | null>(null)
   const [expandedDate, setExpandedDate] = React.useState<string | undefined>(undefined)
+  // A library day-header click holds a column (#784): its 3fr wins over
+  // expandedDate, so Today reads not pressed while it holds.
+  const [headerHeld, setHeaderHeld] = React.useState(false)
+  const watchHeaders = React.useMemo(() => watchDayHeaderExpansion(setHeaderHeld), [])
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const titleRef = React.useRef<HTMLButtonElement>(null)
@@ -222,6 +227,21 @@ export function CalendarNavigator({
   }, [titleFocusRequest])
 
   React.useEffect(forgetRetiredView, [])
+
+  // Today's wider column never outlives its day (#784): at the local midnight
+  // after the widened day, equal widths return and the next Today widens the
+  // new day. The delay comes from that day's key, so an effect that runs after
+  // midnight resets at once instead of a day late.
+  React.useEffect(() => {
+    if (expandedDate === undefined) return
+    const dayAfter = parseLocalDay(expandedDate)
+    dayAfter.setDate(dayAfter.getDate() + 1)
+    const id = window.setTimeout(
+      () => setExpandedDate(undefined),
+      Math.max(0, dayAfter.getTime() - Date.now()),
+    )
+    return () => window.clearTimeout(id)
+  }, [expandedDate])
 
   // Every move clears the picked day except a mini-month pick, which marks it,
   // and today's wider column except Today, which sets it (#762).
@@ -245,12 +265,15 @@ export function CalendarNavigator({
   }
 
   // Today (and `t`): the range holding today; in Week and 3 days it also
-  // widens today's column, and a second press while widened restores equal
-  // widths (#762).
+  // widens today's column, and a press while today shows widened restores
+  // equal widths (#762). A day left widened past midnight (a late reset) or
+  // hidden under a held header click is not showing, so Today widens (#784).
   function goToday(): void {
     const now = new Date()
-    const widen = TODAY_WIDENS.has(view) && expandedDate === undefined
-    navigate(view, todayAnchor(now), null, widen ? weekParamFromDate(now) : undefined)
+    const todayKey = weekParamFromDate(now)
+    const showing = expandedDate === todayKey && !headerHeld
+    const widen = TODAY_WIDENS.has(view) && !showing
+    navigate(view, todayAnchor(now), null, widen ? todayKey : undefined)
   }
 
   function openDay(date: Date): void {
@@ -303,6 +326,7 @@ export function CalendarNavigator({
   const range = viewRange(view, anchor)
   const title = rangeTitle(view, anchor)
   const noun = STEP_NOUNS[view]
+  const todayKey = weekParamFromDate(new Date())
   const markedDates = React.useMemo(
     () => eventStarts.map((start) => new Date(start)),
     [eventStarts],
@@ -321,8 +345,9 @@ export function CalendarNavigator({
         />
       </aside>
       {/* The header lays out by its own width (a container query), not the
-          viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
-      <div className="@container flex min-w-0 grow flex-col">
+          viewport's: beside the expanded app sidebar a tablet has a phone's room.
+          watchHeaders reads the grid's day headers below it (#784). */}
+      <div ref={watchHeaders} className="@container flex min-w-0 grow flex-col">
         <div
           className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'flex-wrap gap-x-2 gap-y-3')}
         >
@@ -341,8 +366,12 @@ export function CalendarNavigator({
               type="button"
               variant="outline"
               className={cn('h-11', phone && 'px-2')}
-              // A toggle only where Today widens a column (#762).
-              aria-pressed={TODAY_WIDENS.has(view) ? expandedDate !== undefined : undefined}
+              // A toggle only where Today widens a column (#762), pressed only
+              // while today is the wide column: a held header click wins, and a
+              // day left widened past midnight is not today (#784).
+              aria-pressed={
+                TODAY_WIDENS.has(view) ? expandedDate === todayKey && !headerHeld : undefined
+              }
               onClick={goToday}
             >
               Today
