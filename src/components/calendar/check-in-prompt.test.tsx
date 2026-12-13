@@ -156,6 +156,56 @@ describe('CheckInPrompt', () => {
     expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
   })
 
+  // #803: below xl the calendar's first control is the hidden mini-month's;
+  // focus on an unrendered button is a no-op that drops it to <body>.
+  it('skips controls that are not rendered, as Tab does', () => {
+    render(
+      <>
+        {prompt()}
+        <div>
+          <aside style={{ display: 'none' }}>
+            <button type="button">Previous month</button>
+          </aside>
+          <button type="button">Previous week</button>
+        </div>
+      </>,
+    )
+    fireEvent.click(dismissButton())
+    expect(screen.getByRole('button', { name: 'Previous week' })).toHaveFocus()
+  })
+
+  // Safari before 17.4 has no checkVisibility; Dismiss must still work there.
+  it('falls back to layout boxes where checkVisibility is missing', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'checkVisibility')
+    Reflect.deleteProperty(Element.prototype, 'checkVisibility')
+    const rects = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (
+      this: Element,
+    ) {
+      const hidden = this.closest('aside') !== null
+      return { length: hidden ? 0 : 1 } as DOMRectList
+    })
+    try {
+      render(
+        <>
+          {prompt()}
+          <div>
+            <aside>
+              <button type="button">Previous month</button>
+            </aside>
+            <button type="button">Previous week</button>
+          </div>
+        </>,
+      )
+      fireEvent.click(dismissButton())
+      expect(card()).toBeNull()
+      expect(window.localStorage.getItem(DISMISSED_TODAY)).not.toBeNull()
+      expect(screen.getByRole('button', { name: 'Previous week' })).toHaveFocus()
+    } finally {
+      rects.mockRestore()
+      if (descriptor) Object.defineProperty(Element.prototype, 'checkVisibility', descriptor)
+    }
+  })
+
   it('leaves focus where it was when nothing after the card can take it', () => {
     render(
       <>
