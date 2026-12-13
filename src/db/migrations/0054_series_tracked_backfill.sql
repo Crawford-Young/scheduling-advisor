@@ -8,8 +8,9 @@
 -- with no exceptions keeps neither marker after those paths, but each of them
 -- ends it first, so an ENDED series with no marker stays untracked too when its
 -- owner has a google_import_calendars row (any state; the app never deletes
--- one). The cost: a series the person made, ended, of a person who has ever
--- picked an import calendar stays untracked; it generates nothing more
+-- one). The cost: a series the person made, ended, of a person with any
+-- google_import_calendars row (which exists once they refresh the import
+-- calendar list) stays untracked; it generates nothing more
 -- (docs/agents/database-and-migrations.md). A null `until` (an open series)
 -- never compares true. The series update stamps `updated_at` as SERIES_STAMP
 -- does (src/server/series-stamp.ts), so a sweep that read the series before it

@@ -9,8 +9,10 @@ import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
 // "remove" or a master that turned fallback or one-off. An ended series with
 // neither marker, whose owner has an import calendar row, stays untracked too:
 // that is what those paths leave of a series with no exceptions. Completed
-// occurrences and one-off events keep what they had. The statements are read from the
-// migration file and sent one by one, as the neon-http migrator sends them, on
+// occurrences and one-off events keep what they had. Each rule has a fixture
+// only it holds: the series link (IMPORTED), the row link (ROW_LINKED, open, so
+// the ended rule cannot hold it) and the ended rule (TURNED_FALLBACK_BARE). The
+// statements are read from the migration file and sent one by one, as the neon-http migrator sends them, on
 // a schema the migrator has already taken past 0054, as a re-run would meet it.
 
 vi.mock('server-only', () => ({}))
@@ -42,6 +44,7 @@ const TURNED_FALLBACK = '00000000-0000-4000-8000-00000000a706'
 const TURNED_ONE_OFF = '00000000-0000-4000-8000-00000000a707'
 const TURNED_FALLBACK_BARE = '00000000-0000-4000-8000-00000000a708'
 const ENDS_LATER = '00000000-0000-4000-8000-00000000a709'
+const ROW_LINKED = '00000000-0000-4000-8000-00000000a70a'
 const SAM_PLAIN = '00000000-0000-4000-8000-00000000b701'
 const SAM_ENDED = '00000000-0000-4000-8000-00000000b702'
 const NOOR_REMOVED = '00000000-0000-4000-8000-00000000c701'
@@ -107,6 +110,8 @@ const SERIES: readonly SeriesSeed[] = [
   },
   // The person's, ending later: open still, so tracked though Robin imports.
   { id: ENDS_LATER, userId: ROBIN, trackedBefore: false, trackedAfter: true, until: FUTURE },
+  // Open, no link names it: only its override row's link (by event) marks it, so rule 2 alone holds it.
+  { id: ROW_LINKED, userId: ROBIN, trackedBefore: false, trackedAfter: false },
   { id: SAM_PLAIN, userId: SAM, trackedBefore: false, trackedAfter: true },
   // The person's, ended: tracked, as Sam has never had an import calendar.
   { id: SAM_ENDED, userId: SAM, trackedBefore: false, trackedAfter: true, until: PAST },
@@ -214,6 +219,24 @@ const EVENTS: readonly EventSeed[] = [
     startAt: FUTURE,
     trackedBefore: false,
     trackedAfter: true,
+  },
+  {
+    title: 'Row-linked override',
+    userId: ROBIN,
+    seriesId: ROW_LINKED,
+    status: 'pending',
+    startAt: FUTURE,
+    trackedBefore: false,
+    trackedAfter: false,
+  },
+  {
+    title: 'Row-linked future pending',
+    userId: ROBIN,
+    seriesId: ROW_LINKED,
+    status: 'pending',
+    startAt: FUTURE,
+    trackedBefore: false,
+    trackedAfter: false,
   },
   {
     title: 'Turned one-off completed override',
@@ -369,6 +392,14 @@ function links(eventIds: ReadonlyMap<string, string>): NewLink[] {
       recurringEventId: 'g-one-off',
       originalStartAt: PAST,
       state: 'detached',
+    }),
+    // An open series with no series link: its override's link (by event) is its only marker.
+    robinLink({
+      googleEventId: 'g-row-linked_1',
+      kind: 'override',
+      eventId: eventId('Row-linked override'),
+      recurringEventId: 'g-row-linked',
+      originalStartAt: FUTURE,
     }),
     // Noor's import, before the disconnect.
     {
