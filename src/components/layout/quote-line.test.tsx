@@ -137,7 +137,7 @@ describe('QuoteLine', () => {
     expect(tokens.some((token) => token.startsWith('line-clamp'))).toBe(false)
   })
 
-  it('centres the quote, wrapped lines included (cybond-specs#760)', () => {
+  it('centres the quote, wrapped lines included (#760)', () => {
     render(<QuoteLine />)
     expect(classes(button())).toContain('text-center')
     expect(classes(button())).not.toContain('text-left')
