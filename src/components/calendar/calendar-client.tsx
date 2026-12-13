@@ -61,6 +61,7 @@ import { createEvents } from '@/server/actions/chat-mutations'
 import { moveEvents, updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { createDaySeries, createSeries } from '@/server/actions/series'
 import { deriveDaySeries } from '@/lib/day-series'
+import { inlineCreateTimes } from '@/lib/inline-create-times'
 import { seriesScopeEdit } from '@/lib/series-scope-edit'
 import {
   SERIES_DAYS_ERROR,
@@ -674,10 +675,11 @@ export function CalendarClient({
       })
       return
     }
+    // An all-day create is stored as its day's 00:00–23:59, not the grid's
+    // exclusive next-day midnight (inlineCreateTimes).
     const inputs = payloads.map((payload) => ({
       title: payload.title,
-      startAt: new Date(payload.start).toISOString(),
-      endAt: new Date(payload.end).toISOString(),
+      ...inlineCreateTimes(payload),
       allDay: payload.allDay ?? false,
       color: payload.color ?? null,
       location: payload.location ?? null,

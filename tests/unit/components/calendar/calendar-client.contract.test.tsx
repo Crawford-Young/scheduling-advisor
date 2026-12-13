@@ -289,6 +289,45 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     expect(new Date(created.startAt).getMinutes()).toBe(0)
   })
 
+  // ui 0.50.0 sends an inline all-day create as [00:00, next day's 00:00); the
+  // app stores an all-day day as its own local 00:00–23:59 (EventFormDialog,
+  // the Google import), so the end never reaches into the next day.
+  it("an inline all-day create is stored as the day's local 00:00–23:59", async () => {
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        view="day"
+        date="2026-01-05"
+        events={[]}
+        wakeHour={0}
+        sleepHour={24}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="private"
+      />,
+    )
+    const grid = screen.getByTestId('week-calendar')
+    const column = grid.querySelector('div:has(> [data-drag-cell])')!
+    const nineAm = column.querySelectorAll(':scope > [data-drag-cell]')[9]!
+
+    fireEvent.pointerDown(nineAm, { pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerUp(nineAm, { pointerId: 1, pointerType: 'mouse' })
+    const form = await screen.findByRole('dialog', { name: 'New event' })
+    await user.type(within(form).getByLabelText('Event title'), 'Holiday')
+    await user.click(within(form).getByLabelText('All day'))
+    await user.click(within(form).getByRole('button', { name: 'Create' }))
+
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    expect(createEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Holiday',
+        allDay: true,
+        startAt: new Date(2026, 0, 5, 0, 0).toISOString(),
+        endAt: new Date(2026, 0, 5, 23, 59).toISOString(),
+      }),
+    )
+  })
+
   // #761: hidden sleeping hours hold the grid to wake..bedtime (`fixedWindow`,
   // ui 0.49.0). An event in the sleeping hours, Sleep included, never stretches
   // it; one crossing bedtime is drawn cut at the edge. Shown, the whole day is

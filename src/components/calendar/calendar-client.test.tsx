@@ -470,10 +470,12 @@ vi.mock('@/lib/ui', () => {
         <button
           type="button"
           onClick={() =>
+            // The library's all-day shape (ui >=0.50.0): local 00:00 to the
+            // next local midnight, exclusive.
             props.onEventCreate?.({
               title: 'Drawn',
-              start: '2026-01-05T09:00:00.000Z',
-              end: '2026-01-06T10:00:00.000Z',
+              start: '2026-01-05T00:00:00',
+              end: '2026-01-06T00:00:00',
               allDay: true,
               color: 'violet',
               location: 'Gym',
@@ -1237,10 +1239,11 @@ describe('CalendarClient — create', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-create' }))
 
     await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    // Stored as the day's own local 00:00–23:59 (inlineCreateTimes).
     expect(createEventMock).toHaveBeenCalledWith({
       title: 'Drawn',
-      startAt: '2026-01-05T09:00:00.000Z',
-      endAt: '2026-01-06T10:00:00.000Z',
+      startAt: new Date(2026, 0, 5, 0, 0).toISOString(),
+      endAt: new Date(2026, 0, 5, 23, 59).toISOString(),
       allDay: true,
       color: 'violet',
       location: 'Gym',
