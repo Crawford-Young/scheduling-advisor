@@ -1299,32 +1299,48 @@ describe('CalendarNavigator — Today widens today', () => {
     })
   })
 
-  // #784: a library day-header click (its own `expandedDayIndex`, 3fr) wins
-  // over `expandedDate` while it holds a column, so Today reads not pressed
-  // then. The stand-in mirrors the library's header markup: buttons in the
-  // region's first `.grid`, each a toggle with `aria-pressed`.
+  // #784, #791: a library day-header click (its own `expandedDayIndex`, 3fr)
+  // wins over `expandedDate` while it holds a column, so Today reads not
+  // pressed then. The library reports that hold through `onExpandedDayChange`
+  // (ui 0.50.0), the navigator's only channel: the stand-in draws no library
+  // header markup, so nothing but the callback can tell the navigator. Like
+  // the library it reports from an effect, only on a change, never on mount;
+  // a new view (dayCount), range or `expandedDate` drops the hold and reports
+  // null; and unmounting (a switch to Month) reports nothing.
   describe('under a library day-header click', () => {
+    const HEADER_DAYS: readonly Date[] = [new Date(2026, 11, 12), new Date(2026, 11, 13)]
+
     interface DayHeadersProps {
       readonly nav: CalendarNav
     }
 
     function DayHeaders({ nav }: DayHeadersProps): React.JSX.Element {
       const [held, setHeld] = React.useState<number | null>(null)
+      const propsKey = `${nav.view}|${localDayKey(nav.anchor)}|${nav.expandedDate ?? ''}`
+      const [seenKey, setSeenKey] = React.useState(propsKey)
+      if (seenKey !== propsKey) {
+        setSeenKey(propsKey)
+        setHeld(null)
+      }
+      const reported = React.useRef<number | null>(null)
+      const { onExpandedDayChange } = nav
+      React.useEffect(() => {
+        if (held === reported.current) return
+        reported.current = held
+        onExpandedDayChange(held === null ? null : HEADER_DAYS[held]!)
+      }, [held, onExpandedDayChange])
       return (
-        <div role="region" aria-label="Week calendar">
-          <div className="grid">
-            <div aria-hidden="true" />
-            {['Sat 12', 'Sun 13'].map((label, i) => (
-              <button
-                key={label}
-                type="button"
-                aria-pressed={held === i}
-                onClick={() => setHeld((prev) => (prev === i ? null : i))}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div>
+          {['Sat 12', 'Sun 13'].map((label, i) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={held === i}
+              onClick={() => setHeld((prev) => (prev === i ? null : i))}
+            >
+              {label}
+            </button>
+          ))}
           {renderGrid(nav)}
         </div>
       )
@@ -1349,12 +1365,16 @@ describe('CalendarNavigator — Today widens today', () => {
       await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'true'))
     })
 
+    // The one press that leaves the hold: today already widened, same range,
+    // so no prop of the grid changes and the library keeps the header held.
     it('keeps Today a widen, not a clear, while the header holds, so it shows once it lets go', async () => {
       const user = setup({ view: 'week', grid: withHeaders })
+      await widen(user)
       await user.click(header())
-      await waitFor(() => expect(header()).toHaveAttribute('aria-pressed', 'true'))
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
       await user.click(today())
       await user.click(today())
+      expect(header()).toHaveAttribute('aria-pressed', 'true')
       expect(today()).toHaveAttribute('aria-pressed', 'false')
       expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
       await user.click(header())
@@ -1366,11 +1386,24 @@ describe('CalendarNavigator — Today widens today', () => {
       await widen(user)
       await user.click(header())
       await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
-      // Month draws no day headers; Today there is no toggle. Back in Week the
-      // widening is gone (a view switch clears it) and nothing holds a column.
+      // Month draws no day headers; Today there is no toggle. The library's
+      // grid unmounts without reporting, so the navigator drops the hold
+      // itself. Back in Week the widening is gone (a view switch clears it)
+      // and nothing holds a column.
       press('m')
       press('w')
       await user.click(today())
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('reads pressed again once a change of view reports the hold gone', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await user.click(header())
+      await waitFor(() => expect(header()).toHaveAttribute('aria-pressed', 'true'))
+      press('x')
+      expect(header()).toHaveAttribute('aria-pressed', 'false')
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
       expect(today()).toHaveAttribute('aria-pressed', 'true')
     })
   })

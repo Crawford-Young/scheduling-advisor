@@ -83,6 +83,7 @@ const nav = vi.hoisted(() => ({
   expandedDate: undefined as string | undefined,
   goTo: vi.fn<(date: Date) => void>(),
   openDay: vi.fn<(date: Date) => void>(),
+  onExpandedDayChange: vi.fn<(day: Date | null) => void>(),
   props: null as null | Record<string, unknown>,
 }))
 
@@ -104,6 +105,7 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
           expandedDate: nav.expandedDate,
           goTo: nav.goTo,
           openDay: nav.openDay,
+          onExpandedDayChange: nav.onExpandedDayChange,
         })}
       </div>
     )
@@ -187,6 +189,7 @@ interface WeekCalendarViewProps {
   readonly date?: Date
   readonly hideNav?: boolean
   readonly onDateChange?: (date: Date, source: string) => void
+  readonly onExpandedDayChange?: (day: Date | null) => void
   readonly resyncToken?: string | number
   readonly hourStart?: number
   readonly hourCount?: number
@@ -493,6 +496,13 @@ vi.mock('@/lib/ui', () => {
           }
         >
           trigger-create-min
+        </button>
+        {/* A day-header click holding Wed 7 Jan, then its clear (#791). */}
+        <button type="button" onClick={() => props.onExpandedDayChange?.(new Date(2026, 0, 7))}>
+          trigger-header-hold
+        </button>
+        <button type="button" onClick={() => props.onExpandedDayChange?.(null)}>
+          trigger-header-clear
         </button>
         <button type="button" onClick={() => props.onEventDelete?.(STUB_EDIT_LIB_EVENT)}>
           trigger-delete
@@ -2645,6 +2655,7 @@ describe('CalendarClient — views', () => {
     nav.expandedDate = undefined
     nav.goTo.mockClear()
     nav.openDay.mockClear()
+    nav.onExpandedDayChange.mockClear()
     nav.props = null
   })
 
@@ -2840,6 +2851,22 @@ describe('CalendarClient — views', () => {
       const view = screen.getByTestId('week-calendar-view')
       expect(view).toHaveAttribute('data-expanded-date', '2026-01-06')
       expect(view.dataset.resyncToken).toBe('0')
+    },
+  )
+
+  // #791: the library reports a day-header click's hold (and its end) through
+  // onExpandedDayChange; the grid hands each report to the navigator as is.
+  it.each(['day', '3day', 'week'] as const)(
+    "hands the %s grid's header holds to the navigator",
+    async (v) => {
+      const user = userEvent.setup()
+      nav.view = v
+      renderClient()
+      await user.click(screen.getByRole('button', { name: 'trigger-header-hold' }))
+      expect(nav.onExpandedDayChange).toHaveBeenLastCalledWith(new Date(2026, 0, 7))
+      await user.click(screen.getByRole('button', { name: 'trigger-header-clear' }))
+      expect(nav.onExpandedDayChange).toHaveBeenLastCalledWith(null)
+      expect(nav.onExpandedDayChange).toHaveBeenCalledTimes(2)
     },
   )
 

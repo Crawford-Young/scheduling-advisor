@@ -882,6 +882,9 @@ export function CalendarClient({
             // Today's wider column in Week and 3 days (#762), the navigator's
             // transient state; the library ignores it at dayCount 1.
             expandedDate={nav.expandedDate}
+            // A day-header click's own hold (3fr) wins over it; the navigator
+            // hears of it here, so Today reads not pressed meanwhile (#791).
+            onExpandedDayChange={nav.onExpandedDayChange}
             sleepEnabled={sleepEnabled}
             sleepStart={sleepStart}
             sleepEnd={sleepEnd}
