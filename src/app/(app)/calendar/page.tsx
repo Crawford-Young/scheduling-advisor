@@ -177,7 +177,7 @@ export default async function CalendarPage({
     <ViewTransition enter="reveal-enter" default="none">
       {/* A column at least the scroller's height: Month grows into it
           (cybond-specs#25); the other views keep their own height. */}
-      <div className="mx-auto flex min-h-full max-w-5xl flex-col space-y-6">
+      <div className="flex min-h-full flex-col space-y-6">
         <h1 className="sr-only">Calendar</h1>
         {/* Mounts only with an event to answer; the day's rating rides along on
             the card but never mounts it on its own (cybond-specs#34). */}
