@@ -178,8 +178,8 @@ export async function getEventTable(
   // after now (a series whose `until` passed may still have one generated).
   const recurring = sql`(${eventSeries.until} is null or ${eventSeries.until} > ${nowAt} or exists (select 1 ${occurrenceOf} and "e"."start_at" > ${nowAt}))`
   // A one-off is ahead while it is not done and not over: until it ends (its
-  // start when it has no end), so an all-day to-do or a meeting under way today
-  // stays. A timeless to-do has no "past", so it stays here too.
+  // start when it has no end), so a meeting under way, or an all-day to-do with
+  // its end stored (the dialog stores one), stays until it ends. A timeless to-do has no "past", so it stays here too.
   const upcoming = sql`(${events.status} <> ${COMPLETED} and (${events.startAt} is null or coalesce(${events.endAt}, ${events.startAt}) > ${nowAt}))`
   const nextStart = sql<Date | null>`(select min("e"."start_at") ${occurrenceOf} and "e"."start_at" > ${nowAt})`
   // A past series has nothing ahead, so its latest occurrence is its last one.

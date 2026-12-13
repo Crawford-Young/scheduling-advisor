@@ -193,13 +193,13 @@ describe('EventsList — collapsing Upcoming and Recurring', () => {
   })
 
   it('still collapses when storage is blocked', async () => {
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
       throw new Error('blocked')
     })
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
       throw new Error('blocked')
     })
-    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+    vi.spyOn(window.localStorage, 'removeItem').mockImplementation(() => {
       throw new Error('blocked')
     })
     const user = userEvent.setup()
@@ -212,6 +212,10 @@ describe('EventsList — collapsing Upcoming and Recurring', () => {
     expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'true')
   })
 })
+
+interface LoadingProps {
+  readonly past: boolean
+}
 
 describe('EventsList — Past', () => {
   it('is collapsed by default and opens through the URL, keeping the search and filters', async () => {
@@ -247,7 +251,7 @@ describe('EventsList — Past', () => {
     const user = userEvent.setup()
     // The URL change suspends while Past's rows load, holding the transition pending.
     const never = new Promise<never>(() => undefined)
-    function Loading({ past }: { readonly past: boolean }): null {
+    function Loading({ past }: LoadingProps): null {
       if (past) React.use(never)
       return null
     }
