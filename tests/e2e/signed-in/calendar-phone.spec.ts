@@ -1039,12 +1039,13 @@ for (const { width, folded } of HEADER_TIERS) {
         } else {
           await expect(viewMenu(page)).toBeHidden()
         }
+        const title = await boxOf(titleButton(page), 'the title')
         const parts: Record<string, Box> = {
           steps: await boxOf(
             row.getByRole('button', { name: /^Previous / }).locator('..'),
             'steps',
           ),
-          title: await boxOf(titleButton(page), 'the title'),
+          title,
           ...(folded
             ? { viewMenu: await boxOf(viewMenu(page), 'the view menu') }
             : {
@@ -1068,7 +1069,7 @@ for (const { width, folded } of HEADER_TIERS) {
           el.scrollWidth - el.clientWidth,
         ])
         expect(spill, `${view}: title text spill`).toEqual([0, 0])
-        expect(parts.title.height, `${view}: title height`).toBe(MIN_TAP_TARGET_PX)
+        expect(title.height, `${view}: title height`).toBe(MIN_TAP_TARGET_PX)
       }
     })
   })
