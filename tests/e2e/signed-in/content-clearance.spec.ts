@@ -22,7 +22,7 @@ import { settle } from '../support/settle'
 // a full gutter above the phone tab bar (or the desktop Cy fab) once `main` is
 // scrolled to the end, while the surfaces that fill the shell (chat, Month)
 // still end exactly one gutter above `main`'s bottom. Each test signs in as
-// its own fresh user (`seedEventsTableUser`, 24 rows: /events has a pager).
+// its own fresh user (`seedEventsTableUser`: /events is a long grouped list).
 const AD_NETWORK = /googlesyndication\.com|doubleclick\.net|googletagservices\.com/
 const test = base.extend<{ readonly userId: string }>({
   timezoneId: E2E_TIMEZONE,

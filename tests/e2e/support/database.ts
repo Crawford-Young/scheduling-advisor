@@ -879,8 +879,20 @@ export function eventsTableOneOffTitle(index: number): string {
   return `One-off ${String(index).padStart(2, '0')}`
 }
 
-/** One-offs `seedEventsTableUser` adds: with the three series, one row past a 20-row page. */
+/** Upcoming one-offs `seedEventsTableUser` adds, a day apart from tomorrow. */
 export const EVENTS_TABLE_ONE_OFFS = 21
+
+/**
+ * What `seedEventsTableUser` puts in Past, latest first: a one-off already
+ * done though it is still ahead, two one-offs behind now (one done), and a
+ * series whose end has passed.
+ */
+export const EVENTS_TABLE_PAST_TITLES = {
+  early: 'Packed early',
+  checkup: 'Annual checkup',
+  swap: 'Book swap',
+  course: 'Spring course',
+} as const
 
 /** What `seedEventsTableUser` made: the user and the ids a spec drives. */
 export interface EventsTableUser {
@@ -906,16 +918,24 @@ const MON_WED_FRI = [1, 3, 5]
 const WEEKDAYS = [1, 2, 3, 4, 5]
 // Mobility met its target in each of the two weeks before this one: a 2-week streak.
 const STREAK_WEEKS = 2
+// Past: the done one-off still ahead, the two behind now, and the ended series' last two sessions.
+const EARLY_DAYS_AHEAD = 2
+const CHECKUP_DAYS_AGO = 3
+const SWAP_DAYS_AGO = 6
+const COURSE_LAST_DAYS_AGO = 14
+const COURSE_DURATION_MIN = 60
+const COURSE_START_MINUTES = 18 * 60
 
 /**
  * A fresh user (unique id, finished first run, answered sharing step) owning
- * a full Events table: two habits (tracked series), one untracked series and
- * `EVENTS_TABLE_ONE_OFFS` one-offs a day apart from tomorrow — 24 rows, two
- * pages. Mobility met its weekly target in each of the two weeks before this
- * one and has one session done this week. Every series has one pending
- * session next week and a `generatedThrough` past the 8-week window, so the
- * page's generation sweep adds nothing. Its own user, so a spec can toggle
- * tracking without touching rows another spec reads; delete it with `deleteUser`.
+ * a full Events list: Upcoming holds `EVENTS_TABLE_ONE_OFFS` one-offs a day
+ * apart from tomorrow; Recurring holds two habits (tracked series) and one
+ * untracked series; Past holds `EVENTS_TABLE_PAST_TITLES`. Mobility met its
+ * weekly target in each of the two weeks before this one and has one session
+ * done this week. Every running series has one pending session next week and
+ * a `generatedThrough` past the 8-week window, so the page's generation sweep
+ * adds nothing. Its own user, so a spec can toggle tracking without touching
+ * rows another spec reads; delete it with `deleteUser`.
  */
 export async function seedEventsTableUser(): Promise<EventsTableUser> {
   const id = `e2e-events-${randomUUID()}`
@@ -935,6 +955,12 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
     noon.getTime() + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
   )
   const seriesIds = { mobility: randomUUID(), reading: randomUUID(), standup: randomUUID() }
+  const courseId = randomUUID()
+  const courseLast = new Date(
+    noon.getTime() - COURSE_LAST_DAYS_AGO * DAY_MS - NOON_UTC_HOUR * MS_PER_HOUR,
+  )
+  const courseStart = (daysBefore: number): Date =>
+    new Date(courseLast.getTime() - daysBefore * DAY_MS + COURSE_START_MINUTES * MS_PER_MINUTE)
   const common = { userId: id, timeZone: 'UTC', generatedThrough } as const
   await db.insert(schema.eventSeries).values([
     {
@@ -968,6 +994,17 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
       weekdays: WEEKDAYS,
       startMinutes: STANDUP_START_MINUTES,
       durationMin: STANDUP_DURATION_MIN,
+    },
+    {
+      ...common,
+      id: courseId,
+      title: EVENTS_TABLE_PAST_TITLES.course,
+      freq: 'weekly',
+      weekdays: [courseLast.getUTCDay()],
+      startMinutes: COURSE_START_MINUTES,
+      durationMin: COURSE_DURATION_MIN,
+      // Ended the day after its last session.
+      until: new Date(courseLast.getTime() + DAY_MS),
     },
   ])
 
@@ -1019,7 +1056,27 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
       endAt: new Date(startAt.getTime() + HALF_HOUR_MS),
     }
   })
+  const pastOneOff = (
+    title: string,
+    daysFromNoon: number,
+    status: 'pending' | 'completed',
+  ): typeof schema.events.$inferInsert => {
+    const startAt = new Date(noon.getTime() + daysFromNoon * DAY_MS)
+    return { userId: id, title, startAt, endAt: new Date(startAt.getTime() + HALF_HOUR_MS), status }
+  }
   await db.insert(schema.events).values([
+    pastOneOff(EVENTS_TABLE_PAST_TITLES.early, EARLY_DAYS_AHEAD, 'completed'),
+    pastOneOff(EVENTS_TABLE_PAST_TITLES.checkup, -CHECKUP_DAYS_AGO, 'pending'),
+    pastOneOff(EVENTS_TABLE_PAST_TITLES.swap, -SWAP_DAYS_AGO, 'completed'),
+    ...[DAYS_PER_WEEK, 0].map((daysBefore) =>
+      occurrence(
+        courseId,
+        EVENTS_TABLE_PAST_TITLES.course,
+        courseStart(daysBefore),
+        COURSE_DURATION_MIN,
+        false,
+      ),
+    ),
     ...streakSessions,
     // This week's one completed session, at the week's first instant: inside the
     // week and never after now on any weekday or hour, so it is never a next start.

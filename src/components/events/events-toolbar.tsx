@@ -5,7 +5,6 @@ import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } 
 import {
   MAX_EVENTS_SEARCH_LENGTH,
   eventsViewHref,
-  patchEventsView,
   type EventTypeFilter,
   type EventsView,
   type TrackingFilter,
@@ -37,9 +36,10 @@ export interface EventsToolbarProps {
 }
 
 /**
- * Search plus the Type and Tracking filters of the Events table. Every change
- * replaces the URL inside a transition (the page re-renders on the server)
- * and starts over on page one; the search waits for typing to pause.
+ * Search plus the Type and Tracking filters of the Events list. Every change
+ * replaces the URL inside a transition (the page re-renders on the server),
+ * keeping the rest of the view, an open Past included; the search waits for
+ * typing to pause.
  */
 export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
   const router = useRouter()
@@ -57,7 +57,7 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
   const navigate = React.useCallback(
     (patch: Partial<EventsView>): void => {
       React.startTransition(() => {
-        router.replace(eventsViewHref(patchEventsView(view, patch)), { scroll: false })
+        router.replace(eventsViewHref({ ...view, ...patch }), { scroll: false })
       })
     },
     [router, view],

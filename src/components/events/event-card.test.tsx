@@ -11,7 +11,7 @@ import {
   seriesActionsRow,
   seriesTableRow,
 } from '../../../tests/mocks/events-table-fixtures'
-import type { EventsTableRowData } from './event-table-rows'
+import type { EventsListRowData } from './event-table-rows'
 import { EventCard } from './event-card'
 
 const refreshMock = vi.fn()
@@ -60,7 +60,7 @@ vi.mock('@/components/habits/use-row-actions', () => ({
   }),
 }))
 
-function renderCard(row: EventsTableRowData): { readonly container: HTMLElement } {
+function renderCard(row: EventsListRowData): { readonly container: HTMLElement } {
   return render(
     <ul>
       <EventCard row={row} use24h={false} shareDetailsByDefault />
@@ -237,6 +237,38 @@ describe('EventCard — a one-off event', () => {
     eventActions.completeLabel = 'Mark pending'
     renderCard(eventTableRow())
     expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeDisabled()
+  })
+})
+
+describe('EventCard — one entry at every width (#802)', () => {
+  it('titles the entry with an h3, under its group heading', () => {
+    renderCard(seriesTableRow())
+    expect(within(card()).getByRole('heading', { level: 3, name: 'Morning run' })).toBeVisible()
+  })
+
+  it('renders each entry once: one switch and one set of actions, no second layout', () => {
+    renderCard(eventTableRow())
+    expect(screen.getAllByRole('switch')).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Edit event: Dentist' })).toHaveLength(1)
+  })
+
+  it.each([
+    ['a series', seriesTableRow()],
+    ['a one-off', eventTableRow()],
+  ])('lays %s out as one row from sm: title, timing, progress, switch, actions', (_, row) => {
+    renderCard(row)
+    expect(card()).toHaveClass('grid', 'sm:items-center')
+    const title = within(card()).getByRole('heading').closest('[data-part]')
+    const timing = card().querySelector('[data-part="meta"]')
+    const progress = card().querySelector('[data-part="tracking"]')
+    const toggle = screen.getByRole('switch').closest('[data-part]')
+    const actions = card().querySelector('[data-part="actions"]')
+    expect(title).toHaveClass('sm:col-start-1', 'sm:row-start-1')
+    expect(timing).toHaveClass('sm:col-start-2', 'sm:row-start-1')
+    expect(progress).toHaveClass('sm:col-start-3', 'sm:row-start-1')
+    expect(toggle).toHaveClass('sm:col-start-4', 'sm:row-start-1')
+    // A fixed actions column, so two and three buttons line up across rows.
+    expect(actions).toHaveClass('sm:col-start-5', 'sm:row-start-1', 'sm:w-33')
   })
 })
 

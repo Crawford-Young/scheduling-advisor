@@ -3,6 +3,7 @@ import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
   EVENTS_TABLE_ONE_OFFS,
+  EVENTS_TABLE_PAST_TITLES,
   EVENTS_TABLE_TITLES,
   createSession,
   deleteSession,
@@ -19,11 +20,14 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 
-// cybond-specs#30: /events lists every series and one-off in one table with
-// search, Type and Tracking filters, sort-link headers, a pager and a per-row
-// track switch, all in the URL. Each test signs in as its OWN fresh user
-// (`seedEventsTableUser`, 24 rows: two pages), so a toggle never touches rows
-// another spec reads and the row counts are exact.
+// cybond-specs#30, #802: /events lists every series and one-off in one
+// scrolling list of three groups (Upcoming, Recurring, Past), each under an h2
+// toggle naming its count, with search, Type and Tracking filters and a
+// per-entry track switch. Search, filters and an open Past live in the URL;
+// Upcoming and Recurring remember being closed on the device. Each test signs
+// in as its OWN fresh user (`seedEventsTableUser`: 21 upcoming, 3 recurring,
+// 4 past), so a toggle never touches rows another spec reads and the counts
+// are exact. Every entry renders once, at every width.
 const test = base.extend<{ readonly eventsUser: EventsTableUser }>({
   timezoneId: E2E_TIMEZONE,
   eventsUser: [
@@ -54,21 +58,53 @@ const MIN_TAP_PX = 44
 // A 44px box can measure 43.9999 after fractional layout; that is not a smaller target.
 const LAYOUT_ROUNDING_PX = 0.01
 const THEMES = ['light', 'dark'] as const
-const PAGE_SIZE = 20
-const TOTAL_ROWS = EVENTS_TABLE_ONE_OFFS + Object.keys(EVENTS_TABLE_TITLES).length
-const LAST_PAGE_ROWS = TOTAL_ROWS - PAGE_SIZE
+const RECURRING_TITLES = [
+  EVENTS_TABLE_TITLES.mobility,
+  EVENTS_TABLE_TITLES.standup,
+  EVENTS_TABLE_TITLES.reading,
+]
+const PAST_TITLES = [
+  EVENTS_TABLE_PAST_TITLES.early,
+  EVENTS_TABLE_PAST_TITLES.checkup,
+  EVENTS_TABLE_PAST_TITLES.swap,
+  EVENTS_TABLE_PAST_TITLES.course,
+]
+// The three past one-offs: everything in Past but the ended series.
+const PAST_ONE_OFFS = PAST_TITLES.length - 1
 const SEARCH_MATCHES = ['One-off 20', 'One-off 21']
+const GROUP_STORAGE_PREFIX = 'events-group-'
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 // Each hydration probe waits this long for the URL before retrying.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 2_000
 
-function bodyRows(page: Page): Locator {
-  return page.locator('table tbody tr')
+type GroupName = 'Upcoming' | 'Recurring' | 'Past'
+
+/** The list's group headings (an h2 holding its toggle), in page order. */
+function groupHeadings(page: Page): Locator {
+  return page.locator('h2:has(> button[aria-expanded])')
 }
 
-function firstTitle(page: Page): Locator {
-  return bodyRows(page).first().locator('td').first()
+/** A group's h2 toggle, named "<group>, <count>". */
+function toggle(page: Page, group: GroupName): Locator {
+  return groupHeadings(page).getByRole('button', { name: new RegExp(`^${group}, \\d+$`) })
+}
+
+/** A group's entries: the list its toggle names. */
+function entries(page: Page, group: GroupName): Locator {
+  return page.getByRole('list', { name: new RegExp(`^${group}, \\d+$`) }).locator(':scope > li')
+}
+
+/** The titles of a group's entries, in order. */
+function titlesOf(page: Page, group: GroupName): Locator {
+  return entries(page, group).getByRole('heading', { level: 3 })
+}
+
+/** The entry headed `title`, in whichever group holds it. */
+function entry(page: Page, title: string): Locator {
+  return page
+    .locator('li')
+    .filter({ has: page.getByRole('heading', { level: 3, name: title, exact: true }) })
 }
 
 async function openEvents(page: Page, path = '/events'): Promise<void> {
@@ -85,26 +121,14 @@ async function choose(page: Page, filter: string, option: string, url: RegExp): 
   }).toPass()
 }
 
-/**
- * Clicks a link (a sort header or the pager) until the URL matches: a click
- * landing mid-hydration can be lost (seen on real Postgres runs). A repeat is
- * safe, because the link's href comes from the render the URL check still sees.
- */
-async function follow(page: Page, link: Locator, url: RegExp): Promise<void> {
+/** Presses a group toggle until it reads `expanded`: a press before hydration does nothing. */
+async function press(page: Page, group: GroupName, expanded: boolean): Promise<void> {
   await expect(async () => {
-    await link.click()
-    await expect(page).toHaveURL(url, { timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+    await toggle(page, group).click()
+    await expect(toggle(page, group)).toHaveAttribute('aria-expanded', String(expanded), {
+      timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
+    })
   }).toPass()
-}
-
-/** The phone layout's entries: one card per row, in the list named like the table. */
-function cards(page: Page): Locator {
-  return page.getByRole('list', { name: /^Your events: / }).getByRole('listitem')
-}
-
-/** The phone's card for `title`. */
-function card(page: Page, title: string): Locator {
-  return cards(page).filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 }
 
 /** Whether the document and `main` both fit their width (no sideways scroll). */
@@ -127,139 +151,124 @@ async function expectTapTargetInView(page: Page, target: Locator): Promise<void>
   expect(box!.height).toBeGreaterThanOrEqual(MIN_TAP_PX - LAYOUT_ROUNDING_PX)
 }
 
-/** Overflowing px of the document and of the `main` scroller (0 when none). */
-async function horizontalOverflow(page: Page): Promise<readonly number[]> {
-  return page.evaluate(() =>
-    [document.documentElement, document.querySelector('main')].map((el) =>
-      el ? el.scrollWidth - el.clientWidth : 0,
-    ),
-  )
-}
-
-test('pages the table 20 rows at a time, by what comes next', async ({ page }) => {
+test('lists Upcoming, Recurring and Past under toggles naming their counts', async ({ page }) => {
   await openEvents(page)
-  await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
-  await expect(firstTitle(page)).toHaveText(eventsTableOneOffTitle(1))
-  // A series sorts by its next session: all three fall on next week's Monday,
-  // at 07:00, 09:30 and 21:00, among the daily one-offs.
-  const titles = await bodyRows(page).locator('td:first-child').allInnerTexts()
-  const rowOf = (title: string): number => titles.map((text) => text.trim()).indexOf(title)
-  expect(rowOf(EVENTS_TABLE_TITLES.mobility)).toBeGreaterThan(0)
-  expect(rowOf(EVENTS_TABLE_TITLES.standup)).toBeGreaterThan(rowOf(EVENTS_TABLE_TITLES.mobility))
-  expect(rowOf(EVENTS_TABLE_TITLES.reading)).toBeGreaterThan(rowOf(EVENTS_TABLE_TITLES.standup))
-  await expect(page.getByText('Page 1 of 2', { exact: true })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Previous page' })).toHaveCount(0)
+  await expect(groupHeadings(page)).toHaveText([
+    `Upcoming, ${EVENTS_TABLE_ONE_OFFS}`,
+    `Recurring, ${RECURRING_TITLES.length}`,
+    `Past, ${PAST_TITLES.length}`,
+  ])
+  await expect(toggle(page, 'Upcoming')).toHaveAccessibleName(`Upcoming, ${EVENTS_TABLE_ONE_OFFS}`)
+  await expect(toggle(page, 'Upcoming')).toHaveAttribute('aria-expanded', 'true')
+  await expect(toggle(page, 'Recurring')).toHaveAttribute('aria-expanded', 'true')
+  await expect(toggle(page, 'Past')).toHaveAttribute('aria-expanded', 'false')
 
-  await follow(page, page.getByRole('link', { name: 'Next page' }), /\/events\?page=2$/)
-  await expect(bodyRows(page)).toHaveCount(LAST_PAGE_ROWS)
-  await expect(page.getByText('Page 2 of 2', { exact: true })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Next page' })).toHaveCount(0)
+  // Upcoming soonest first; Recurring by next session (all next Monday:
+  // 07:00, 09:30, 21:00); Past's rows are not read while it is closed.
+  await expect(entries(page, 'Upcoming')).toHaveCount(EVENTS_TABLE_ONE_OFFS)
+  await expect(titlesOf(page, 'Upcoming').first()).toHaveText(eventsTableOneOffTitle(1))
+  await expect(titlesOf(page, 'Upcoming').last()).toHaveText(
+    eventsTableOneOffTitle(EVENTS_TABLE_ONE_OFFS),
+  )
+  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
+  await expect(entries(page, 'Past')).toHaveCount(0)
+  for (const title of PAST_TITLES) await expect(entry(page, title)).toHaveCount(0)
+  // Every entry once: no second layout hidden at this width.
   await expect(
-    page.getByRole('cell', { name: eventsTableOneOffTitle(EVENTS_TABLE_ONE_OFFS), exact: true }),
-  ).toBeVisible()
+    page.getByRole('heading', { level: 3, name: eventsTableOneOffTitle(1), exact: true }),
+  ).toHaveCount(1)
+})
 
-  await page.getByRole('link', { name: 'Previous page' }).click()
+test('a group closes and opens in place, remembered on this device', async ({ page }) => {
+  await openEvents(page)
+  const stored = (): Promise<string | null> =>
+    page.evaluate((key) => window.localStorage.getItem(key), `${GROUP_STORAGE_PREFIX}recurring`)
+
+  await press(page, 'Recurring', false)
+  await expect(entries(page, 'Recurring').first()).toBeHidden()
   await expect(page).toHaveURL(/\/events$/)
-  await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
+  expect(await stored()).toBe('closed')
+
+  await page.reload()
+  await expect(toggle(page, 'Recurring')).toHaveAttribute('aria-expanded', 'false')
+  await expect(entries(page, 'Recurring').first()).toBeHidden()
+  await expect(entries(page, 'Upcoming').first()).toBeVisible()
+
+  // By keyboard: the toggle is a button in the tab order.
+  await toggle(page, 'Recurring').focus()
+  await page.keyboard.press('Enter')
+  await expect(toggle(page, 'Recurring')).toHaveAttribute('aria-expanded', 'true')
+  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
+  expect(await stored()).toBeNull()
 })
 
-test('a page past the last shows the last page', async ({ page }) => {
-  await openEvents(page, '/events?page=9')
-  await expect(page.getByText('Page 2 of 2', { exact: true })).toBeVisible()
-  await expect(bodyRows(page)).toHaveCount(LAST_PAGE_ROWS)
+test('Past opens into the URL, latest first, and closes again', async ({ page }) => {
+  await openEvents(page)
+  await press(page, 'Past', true)
+  await expect(page).toHaveURL(/\/events\?past=1$/)
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
+
+  await page.reload()
+  await expect(toggle(page, 'Past')).toHaveAttribute('aria-expanded', 'true')
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
+
+  await press(page, 'Past', false)
+  await expect(page).toHaveURL(/\/events$/)
+  await expect(entries(page, 'Past').first()).toBeHidden()
 })
 
-test('searches titles once typing pauses, back on page one', async ({ page }) => {
-  await openEvents(page, '/events?page=2')
+test('searches titles across the groups once typing pauses', async ({ page }) => {
+  await openEvents(page, '/events?past=1')
   const search = page.getByRole('searchbox', { name: 'Search events' })
   await expect(async () => {
     await search.fill('one-off 2')
-    await expect(page).toHaveURL(/[?&]q=one-off(\+|%20)2$/, {
+    await expect(page).toHaveURL(/[?&]q=one-off(\+|%20)2&past=1$/, {
       timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
     })
   }).toPass()
-  await expect(bodyRows(page)).toHaveCount(SEARCH_MATCHES.length)
-  for (const title of SEARCH_MATCHES) {
-    await expect(page.getByRole('cell', { name: title, exact: true })).toBeVisible()
-  }
-  await expect(page.getByRole('navigation', { name: 'Pages' })).toHaveCount(0)
+  await expect(titlesOf(page, 'Upcoming')).toHaveText(SEARCH_MATCHES)
+  // A group with no match is not shown at all.
+  await expect(groupHeadings(page)).toHaveText([`Upcoming, ${SEARCH_MATCHES.length}`])
+
+  await search.fill('swap')
+  await expect(groupHeadings(page)).toHaveText(['Past, 1'])
+  await expect(titlesOf(page, 'Past')).toHaveText([EVENTS_TABLE_PAST_TITLES.swap])
 
   await search.fill('no such event')
   await expect(page.getByText('No events match this search and filters.')).toBeVisible()
   await page.getByRole('link', { name: 'Clear filters' }).click()
-  await expect(page).toHaveURL(/\/events$/)
+  // Clearing keeps Past open.
+  await expect(page).toHaveURL(/\/events\?past=1$/)
   await expect(search).toHaveValue('')
-  await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
+  await expect(entries(page, 'Upcoming')).toHaveCount(EVENTS_TABLE_ONE_OFFS)
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
 })
 
-test('filters by type and by tracking', async ({ page }) => {
-  await openEvents(page)
-  await choose(page, 'Type', 'Repeating', /[?&]type=repeating$/)
-  await expect(bodyRows(page)).toHaveCount(Object.keys(EVENTS_TABLE_TITLES).length)
-  await expect(
-    page.getByRole('cell', { name: eventsTableOneOffTitle(1), exact: true }),
-  ).toHaveCount(0)
+test('filters by type and by tracking across the groups', async ({ page }) => {
+  await openEvents(page, '/events?past=1')
+  await choose(page, 'Type', 'Repeating', /[?&]type=repeating&past=1$/)
+  await expect(groupHeadings(page)).toHaveText([`Recurring, ${RECURRING_TITLES.length}`, 'Past, 1'])
+  await expect(titlesOf(page, 'Past')).toHaveText([EVENTS_TABLE_PAST_TITLES.course])
 
-  await choose(page, 'Tracking', 'Not tracked', /[?&]type=repeating&tracking=untracked$/)
-  await expect(bodyRows(page)).toHaveCount(1)
-  await expect(firstTitle(page)).toHaveText(EVENTS_TABLE_TITLES.standup)
+  await choose(page, 'Tracking', 'Not tracked', /[?&]type=repeating&tracking=untracked&past=1$/)
+  await expect(titlesOf(page, 'Recurring')).toHaveText([EVENTS_TABLE_TITLES.standup])
 
-  await choose(page, 'Type', 'One-off', /[?&]type=one-off&tracking=untracked$/)
-  await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
-  await expect(firstTitle(page)).toHaveText(eventsTableOneOffTitle(1))
+  await choose(page, 'Type', 'One-off', /[?&]type=one-off&tracking=untracked&past=1$/)
+  await expect(groupHeadings(page)).toHaveText([
+    `Upcoming, ${EVENTS_TABLE_ONE_OFFS}`,
+    `Past, ${PAST_ONE_OFFS}`,
+  ])
 
-  await choose(page, 'Tracking', 'Tracked', /[?&]type=one-off&tracking=tracked$/)
+  await choose(page, 'Tracking', 'Tracked', /[?&]type=one-off&tracking=tracked&past=1$/)
   await expect(page.getByText('No events match this search and filters.')).toBeVisible()
-})
-
-test('sorts from the column header links, with aria-sort on the sorted column', async ({
-  page,
-}) => {
-  await openEvents(page)
-  const header = (name: string): Locator => page.getByRole('columnheader', { name })
-  // The page opens on what comes next.
-  await expect(header('When')).toHaveAttribute('aria-sort', 'ascending')
-  await expect(header('Title')).not.toHaveAttribute('aria-sort')
-
-  // A sort header is a link (it keeps the URL state).
-  await follow(page, header('Title').getByRole('link'), /[?&]sort=title$/)
-  await expect(header('Title')).toHaveAttribute('aria-sort', 'ascending')
-  await expect(header('When')).not.toHaveAttribute('aria-sort')
-  await expect(firstTitle(page)).toHaveText(EVENTS_TABLE_TITLES.reading)
-
-  await follow(page, header('Title').getByRole('link'), /[?&]sort=title&dir=desc$/)
-  await expect(header('Title')).toHaveAttribute('aria-sort', 'descending')
-  await expect(firstTitle(page)).toHaveText(EVENTS_TABLE_TITLES.standup)
-
-  // Back to "When", soonest first: the default view, so the bare path.
-  await header('When').getByRole('link').click()
-  await expect(page).toHaveURL(/\/events$/)
-  await expect(header('When')).toHaveAttribute('aria-sort', 'ascending')
-  await expect(firstTitle(page)).toHaveText(eventsTableOneOffTitle(1))
-
-  await header('When').getByRole('link').click()
-  await expect(page).toHaveURL(/[?&]dir=desc$/)
-  await expect(header('When')).toHaveAttribute('aria-sort', 'descending')
-  await expect(firstTitle(page)).toHaveText(eventsTableOneOffTitle(EVENTS_TABLE_ONE_OFFS))
-
-  await header('Type').getByRole('link').click()
-  await expect(page).toHaveURL(/[?&]sort=type$/)
-  // Habits first (title order), then repeating events, then one-offs.
-  await expect(bodyRows(page).nth(0).locator('td').first()).toHaveText(EVENTS_TABLE_TITLES.reading)
-  await expect(bodyRows(page).nth(1).locator('td').first()).toHaveText(EVENTS_TABLE_TITLES.mobility)
-  await expect(bodyRows(page).nth(2).locator('td').first()).toHaveText(EVENTS_TABLE_TITLES.standup)
-
-  // The sort links are reachable and named by keyboard.
-  await header('Title').getByRole('link').focus()
-  await expect(header('Title').getByRole('link')).toBeFocused()
 })
 
 test('shows a habit’s week and its streak', async ({ page }) => {
   await openEvents(page)
-  const row = bodyRows(page).filter({ hasText: EVENTS_TABLE_TITLES.mobility })
-  await expect(row.getByText('1 of 3')).toBeVisible()
-  await expect(row.getByText('2-week streak')).toBeVisible()
-  const reading = bodyRows(page).filter({ hasText: EVENTS_TABLE_TITLES.reading })
+  const mobility = entry(page, EVENTS_TABLE_TITLES.mobility)
+  await expect(mobility.getByText('1 of 3')).toBeVisible()
+  await expect(mobility.getByText('2-week streak')).toBeVisible()
+  const reading = entry(page, EVENTS_TABLE_TITLES.reading)
   await expect(reading.getByText('No streak yet')).toBeVisible()
 })
 
@@ -290,8 +299,7 @@ test('the track switch saves for a series and a one-off, and survives a reload',
   await page.reload()
   await expect(reading).toHaveAttribute('aria-checked', 'false')
   await expect(oneOff).toHaveAttribute('aria-checked', 'true')
-  const oneOffRow = bodyRows(page).filter({ hasText: eventsTableOneOffTitle(1) })
-  await expect(oneOffRow.getByText('Not done')).toBeVisible()
+  await expect(entry(page, eventsTableOneOffTitle(1)).getByText('Not done')).toBeVisible()
 })
 
 test('/habits redirects here and ?edit= opens that series’ edit dialog', async ({
@@ -342,7 +350,7 @@ test('closing the ?edit= dialog drops the param, and following the link again re
 
 test('an ?edit= id that is not one of the viewer’s series is ignored', async ({ page }) => {
   await openEvents(page, '/events?edit=00000000-0000-4000-8000-000000000000')
-  await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
+  await expect(entries(page, 'Upcoming')).toHaveCount(EVENTS_TABLE_ONE_OFFS)
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
@@ -350,15 +358,17 @@ for (const width of PHONE_WIDTHS) {
   test.describe(`on a ${width}px phone`, () => {
     test.use({ viewport: { width, height: PHONE_HEIGHT } })
 
-    test('shows each entry as a card with its switch and actions in view, no sideways scroll', async ({
+    test('keeps every switch, action and toggle in view at 44px, no sideways scroll', async ({
       page,
     }) => {
-      await openEvents(page)
-      await expect(cards(page)).toHaveCount(PAGE_SIZE)
-      await expect(page.locator('table')).toBeHidden()
+      await openEvents(page, '/events?past=1')
+      await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
       expect(await fitsWidth(page)).toEqual([true, true])
 
-      const habit = card(page, EVENTS_TABLE_TITLES.mobility)
+      for (const group of ['Upcoming', 'Recurring', 'Past'] as const) {
+        await expectTapTargetInView(page, toggle(page, group))
+      }
+      const habit = entry(page, EVENTS_TABLE_TITLES.mobility)
       await expect(habit.getByText('1 of 3')).toBeVisible()
       await expect(habit.getByText('2-week streak')).toBeVisible()
       const habitSwitch = habit.getByRole('switch', {
@@ -371,7 +381,7 @@ for (const width of PHONE_WIDTHS) {
           habit.getByRole('button', { name: `${name}: ${EVENTS_TABLE_TITLES.mobility}` }),
         )
       }
-      const oneOff = card(page, eventsTableOneOffTitle(1))
+      const oneOff = entry(page, eventsTableOneOffTitle(1))
       for (const name of ['Edit event', 'Delete event']) {
         await expectTapTargetInView(
           page,
@@ -379,28 +389,13 @@ for (const width of PHONE_WIDTHS) {
         )
       }
     })
-
-    // A middle page's Previous, count and Next need ~300px, over a 320px phone's
-    // 288: the count gets its own line above the links, so no width squeezes it.
-    test('puts the pager’s page count on its own line above the page links', async ({ page }) => {
-      await openEvents(page, '/events?page=2')
-      const pager = page.getByRole('navigation', { name: 'Pages' })
-      const count = await pager.getByText('Page 2 of 2', { exact: true }).boundingBox()
-      const previous = pager.getByRole('link', { name: 'Previous page' })
-      const link = await previous.boundingBox()
-      expect(count).not.toBeNull()
-      expect(link).not.toBeNull()
-      expect(count!.y + count!.height).toBeLessThanOrEqual(link!.y)
-      await expectTapTargetInView(page, previous)
-      expect(await fitsWidth(page)).toEqual([true, true])
-    })
   })
 }
 
 test.describe('on a 375px phone', () => {
   test.use({ viewport: PHONE })
 
-  test('the card switch saves and survives a reload', async ({ page, eventsUser }) => {
+  test('the entry switch saves and survives a reload', async ({ page, eventsUser }) => {
     await openEvents(page)
     const oneOff = page.getByRole('switch', { name: `Track ${eventsTableOneOffTitle(1)}` })
     await expect(oneOff).toHaveAttribute('aria-checked', 'false')
@@ -416,23 +411,14 @@ test.describe('on a 375px phone', () => {
     }).toPass()
     await page.reload()
     await expect(oneOff).toHaveAttribute('aria-checked', 'true')
-    await expect(card(page, eventsTableOneOffTitle(1)).getByText('Not done')).toBeVisible()
+    await expect(entry(page, eventsTableOneOffTitle(1)).getByText('Not done')).toBeVisible()
   })
 
-  test('sorts from the sort row and filters from the wrapped toolbar', async ({ page }) => {
+  test('filters from the wrapped toolbar', async ({ page }) => {
     await openEvents(page)
-    const sort = page.getByRole('navigation', { name: 'Sort' })
-    await expect(sort.getByRole('link', { name: 'When, soonest first' })).toHaveAttribute(
-      'aria-current',
-      'true',
-    )
-    await expect(cards(page).first().getByRole('heading')).toHaveText(eventsTableOneOffTitle(1))
-    await follow(page, sort.getByRole('link', { name: 'Title' }), /[?&]sort=title$/)
-    await expect(sort.getByRole('link', { name: 'Title, A to Z' })).toBeVisible()
-    await expect(cards(page).first().getByRole('heading')).toHaveText(EVENTS_TABLE_TITLES.reading)
-
-    await choose(page, 'Type', 'Repeating', /[?&]type=repeating&sort=title$/)
-    await expect(cards(page)).toHaveCount(Object.keys(EVENTS_TABLE_TITLES).length)
+    await choose(page, 'Type', 'Repeating', /[?&]type=repeating$/)
+    await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
+    await expect(toggle(page, 'Upcoming')).toHaveCount(0)
     expect(await fitsWidth(page)).toEqual([true, true])
   })
 })
@@ -442,10 +428,18 @@ for (const viewport of [PHONE, DESKTOP]) {
     test.use({ viewport })
 
     if (viewport === DESKTOP) {
-      test('has no sideways page overflow; the table scrolls in its own box', async ({ page }) => {
+      test('lays each entry out on one row with no sideways overflow', async ({ page }) => {
         await openEvents(page)
-        await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
-        expect(await horizontalOverflow(page)).toEqual([0, 0])
+        const first = entry(page, eventsTableOneOffTitle(1))
+        const title = await first.getByRole('heading', { level: 3 }).boundingBox()
+        const toggleBox = await first.getByRole('switch').boundingBox()
+        expect(title).not.toBeNull()
+        expect(toggleBox).not.toBeNull()
+        // From sm the title and the switch share the row's line.
+        expect(
+          Math.abs(title!.y + title!.height / 2 - (toggleBox!.y + toggleBox!.height / 2)),
+        ).toBeLessThan(MIN_TAP_PX / 2)
+        expect(await fitsWidth(page)).toEqual([true, true])
       })
     }
 
@@ -453,9 +447,10 @@ for (const viewport of [PHONE, DESKTOP]) {
       test(`has no WCAG AA axe violations in the ${theme} theme`, async ({ page }) => {
         test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
         await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-        await openEvents(page)
+        // Past open, so every group's entries are on the page.
+        await openEvents(page, '/events?past=1')
         await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-        await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
+        await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
         })

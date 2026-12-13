@@ -6,8 +6,8 @@ import { SIGNED_IN_ENABLED } from '../support/e2e-config'
 // cybond-specs#11 WP4: the status tones moved from raw palette classes to the
 // library's tone-as-text tokens. jsdom/happy-dom compute no contrast, so the
 // proof is axe in a real browser, on each touched view, in BOTH themes.
-// Events searches for its completed one-off, which a 20-row page could otherwise push past.
-const EVENTS_PATH = '/events?q=completed+errand'
+// Events searches for its completed one-off, with Past (where a done one-off lives) open.
+const EVENTS_PATH = '/events?q=completed+errand&past=1'
 const ROUTES = [
   { path: EVENTS_PATH, ready: 'E2E completed errand' },
   { path: '/reflections', ready: 'Planning the week' },
@@ -51,11 +51,7 @@ for (const theme of THEMES) {
       await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
       await page.goto(path)
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-      // The visible match: /events renders each entry twice, a phone card and a
-      // table row, and shows one per width.
-      await expect(
-        page.getByText(ready, { exact: true }).filter({ visible: true }).first(),
-      ).toBeVisible()
+      await expect(page.getByText(ready, { exact: true }).first()).toBeVisible()
       // Retried briefly: an element still mid reveal-fade reads as low contrast
       // (seen once on the old /habits); a real violation persists and fails.
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
@@ -73,11 +69,7 @@ for (const theme of THEMES) {
       await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
       await page.goto(path)
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-      // The visible match: /events renders each entry twice, a phone card and a
-      // table row, and shows one per width.
-      await expect(
-        page.getByText(ready, { exact: true }).filter({ visible: true }).first(),
-      ).toBeVisible()
+      await expect(page.getByText(ready, { exact: true }).first()).toBeVisible()
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
       })

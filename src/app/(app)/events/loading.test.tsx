@@ -30,7 +30,7 @@ describe('EventsLoading', () => {
     const { container } = render(<EventsLoading />)
     const busy = container.querySelector('[aria-busy="true"]')
     expect(busy).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
-    // One section, like the page: header, toolbar and table 16px apart.
+    // One section, like the page: header, toolbar and list 16px apart.
     expect(busy?.children).toHaveLength(1)
     expect(busy?.firstElementChild).toHaveClass('space-y-4')
   })
@@ -50,37 +50,41 @@ describe('EventsLoading', () => {
     for (const control of toolbar?.children ?? []) expect(control).toHaveClass('h-11')
   })
 
-  it('shapes the table as a 44px header row over hairline-ruled rows', () => {
+  it('shapes the list as group headers over hairline-ruled entries, one DOM for every width', () => {
     const { container } = render(<EventsLoading />)
-    const table = container.querySelector('[data-skeleton="table"]')
-    expect(table).not.toBeNull()
-    const head = table?.querySelector(':scope > [data-skeleton="table-head"]')
-    expect(head).toHaveClass('h-11', 'border-b', 'border-border')
-    const rows = table?.querySelectorAll(':scope > [data-skeleton="row"]') ?? []
-    expect(rows.length).toBeGreaterThanOrEqual(3)
-    for (const row of rows) expect(row).toHaveClass('min-h-15', 'border-b', 'border-border')
+    const groups = container.querySelectorAll('[data-skeleton="group"]')
+    expect(groups.length).toBeGreaterThanOrEqual(2)
+    for (const group of groups) {
+      expect(group.querySelector(':scope > [data-skeleton="group-head"]')).toHaveClass(
+        'flex',
+        'min-h-11',
+        'items-center',
+      )
+      const entries = group.querySelectorAll('[data-skeleton="entry"]')
+      expect(entries.length).toBeGreaterThanOrEqual(2)
+      for (const entry of entries) {
+        // The entry card's own grid: two columns on phones, one row of five from sm.
+        expect(entry).toHaveClass(
+          'grid',
+          'grid-cols-[minmax(0,1fr)_auto]',
+          'sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto]',
+          'border-b',
+          'border-border',
+        )
+      }
+    }
   })
 
-  it('shows the table placeholder only from sm up', () => {
+  it('has no sort row, no table head and no width-only variants (#802)', () => {
     const { container } = render(<EventsLoading />)
-    expect(container.querySelector('[data-skeleton="table"]')).toHaveClass('hidden', 'sm:block')
+    for (const gone of ['sort', 'cards', 'table', 'table-head', 'row']) {
+      expect(container.querySelector(`[data-skeleton="${gone}"]`)).toBeNull()
+    }
+    expect(container.innerHTML).not.toMatch(/sm:hidden|hidden sm:block/)
   })
 
-  it('on phones, shapes the sort row and stacked cards like the page', () => {
+  it('stays inside a 375px viewport: no placeholder sets a fixed pixel width', () => {
     const { container } = render(<EventsLoading />)
-    const sort = container.querySelector('[data-skeleton="sort"]')
-    expect(sort).toHaveClass('flex', 'min-h-11', 'sm:hidden')
-    const cards = container.querySelector('[data-skeleton="cards"]')
-    expect(cards).toHaveClass('sm:hidden')
-    const items = cards?.querySelectorAll(':scope > [data-skeleton="card"]') ?? []
-    expect(items.length).toBeGreaterThanOrEqual(3)
-    for (const item of items) expect(item).toHaveClass('border-b', 'border-border')
-    expect(cards?.innerHTML).not.toMatch(/\[\d+px\]/)
-  })
-
-  it('stays inside a 375px viewport: the table placeholder never sets a fixed width', () => {
-    const { container } = render(<EventsLoading />)
-    const table = container.querySelector('[data-skeleton="table"]')
-    expect(table).toHaveClass('w-full', 'overflow-hidden')
+    expect(container.innerHTML).not.toMatch(/\[\d+px\]/)
   })
 })
