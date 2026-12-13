@@ -178,8 +178,10 @@ export function CheckInPrompt({
 
   function dismiss(): void {
     // The focused X is about to unmount; hand focus on to the calendar after
-    // the card (the next Tab stop) rather than let it drop to <body>.
-    const next = sectionRef.current?.nextElementSibling?.querySelector<HTMLElement>(FOCUSABLE)
+    // the card (the next Tab stop) rather than let it drop to <body>. Only a
+    // rendered control: below xl the first one is the hidden mini-month's.
+    const after = sectionRef.current?.nextElementSibling?.querySelectorAll<HTMLElement>(FOCUSABLE)
+    const next = Array.from(after ?? []).find((el) => el.checkVisibility())
     storeDismissal(today)
     setDismissedHere(today)
     next?.focus()

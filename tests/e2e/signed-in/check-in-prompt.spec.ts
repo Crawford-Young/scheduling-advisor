@@ -56,8 +56,9 @@ const LAYOUT_EPSILON_PX = 1
 // Each Ctrl+K hydration probe waits this long for focus before retrying.
 const FOCUS_ATTEMPT_TIMEOUT_MS = 500
 const CARD_NAME = 'Check in on today'
-// The calendar's first Tab stop after the card, where Dismiss hands focus.
-const FIRST_CALENDAR_CONTROL = 'Show sleeping hours'
+// The calendar's first Tab stop after the card, where Dismiss hands focus: at
+// 1280 (xl) the sidebar mini-month's, since the toolbar row went (#803).
+const FIRST_CALENDAR_CONTROL = 'Previous month'
 const DISMISS_NAME = 'Dismiss the check-in reminder for today'
 const CHECK_IN_HREF = '/reflections#day-check-in'
 const TAB_BAR = 'nav[aria-label="Main"]'
@@ -148,7 +149,7 @@ test.describe('at 1280px', () => {
     await expect(card(page)).toHaveCount(0)
     // Focus moves on to the calendar's first control (the next Tab stop)
     // instead of dropping to <body>.
-    await expect(page.getByRole('switch', { name: FIRST_CALENDAR_CONTROL })).toBeFocused()
+    await expect(page.getByRole('button', { name: FIRST_CALENDAR_CONTROL })).toBeFocused()
     expect(
       await page.evaluate(
         (key) => window.localStorage.getItem(key),

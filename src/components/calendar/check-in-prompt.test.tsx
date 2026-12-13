@@ -156,6 +156,24 @@ describe('CheckInPrompt', () => {
     expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
   })
 
+  // #803: below xl the calendar's first control is the hidden mini-month's;
+  // focus on an unrendered button is a no-op that drops it to <body>.
+  it('skips controls that are not rendered, as Tab does', () => {
+    render(
+      <>
+        {prompt()}
+        <div>
+          <aside style={{ display: 'none' }}>
+            <button type="button">Previous month</button>
+          </aside>
+          <button type="button">Previous week</button>
+        </div>
+      </>,
+    )
+    fireEvent.click(dismissButton())
+    expect(screen.getByRole('button', { name: 'Previous week' })).toHaveFocus()
+  })
+
   it('leaves focus where it was when nothing after the card can take it', () => {
     render(
       <>

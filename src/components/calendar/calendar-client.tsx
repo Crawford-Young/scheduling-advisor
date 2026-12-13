@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { CalendarPlus, Lock, Plus } from 'lucide-react'
 import {
-  SleepToggle,
   Button,
   toast,
   AlertDialog,
@@ -43,7 +42,6 @@ import {
   anchorFromGridStart,
   gridStart,
   pickedCell,
-  SLEEP_TOGGLE_LABEL,
   VIEW_DAYS,
   type CalendarView,
 } from '@/lib/calendar-view'
@@ -908,7 +906,7 @@ export function CalendarClient({
     )
   }
 
-  // One Add menu (44px): the toolbar's on desktop, the navigator's phone header's below md.
+  // One Add menu (44px), which ends the navigator's one-row header at every width (#803).
   // Non-modal, so its siblings never sit aria-hidden around focusable controls
   // (axe aria-hidden-focus).
   const addMenu = (
@@ -948,28 +946,18 @@ export function CalendarClient({
 
   return (
     <>
-      {/* Toolbar, one row 16px over the grid (data-surface rhythm). The
-          first-run cue takes the row's otherwise empty left side, so the grid
-          stays where a populated week has it; on phones it takes a full row
-          above the actions. It reads the persisted `events` prop, so an
-          optimistic drag-create keeps it until the refresh lands. */}
-      {/* Below md the navigator's one-row header holds Add and the sleep
-          switch (cybond-specs#18), so this row shows there only for the cue.
-          CSS, not the width hook, so the server render already has the shape. */}
-      <div
-        className={cn(
-          'mb-4 flex flex-wrap items-center gap-x-4 gap-y-3',
-          events.length > 0 && 'max-md:hidden',
-        )}
-      >
-        {events.length === 0 && (
+      {/* The first-run cue: a row of its own, 16px over the header (which
+          holds every control, #803), only while the calendar is empty. It
+          reads the persisted `events` prop, so an optimistic drag-create
+          keeps it until the refresh lands. */}
+      {events.length === 0 && (
+        <div className="mb-4 flex">
           <p
             data-testid="calendar-empty-cue"
-            className="text-muted-foreground flex basis-full items-start gap-2 text-sm sm:flex-1 sm:basis-0"
+            className="text-muted-foreground flex items-start gap-2 text-sm"
           >
             <CalendarPlus className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
-              {/* Short enough for one desktop line beside the actions. */}
               Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
               <Link
                 href="/settings#integrations"
@@ -980,13 +968,8 @@ export function CalendarClient({
               .
             </span>
           </p>
-        )}
-        {/* Actions, right-aligned: the sleep toggle and one Add menu (44px). */}
-        <div className="ml-auto flex items-center gap-4 max-md:hidden">
-          <SleepToggle label={SLEEP_TOGGLE_LABEL} enabled={showFullDay} onToggle={setShowFullDay} />
-          {addMenu}
         </div>
-      </div>
+      )}
 
       {isClient ? (
         <CalendarNavigator

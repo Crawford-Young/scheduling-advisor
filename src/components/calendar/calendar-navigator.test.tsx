@@ -408,12 +408,92 @@ describe('CalendarNavigator — header', () => {
     expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-09', { scroll: false })
   })
 
-  it('renders neither the view menu nor the Add menu on desktop', () => {
+  // #803: the whole toolbar is one row from md (owner: save vertical space).
+  it('puts the steps, title, switcher, sleeping-hours switch and Add in one unwrapped row, in that order', () => {
     stubPhone(false)
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    expect(screen.getByRole('radiogroup', { name: 'Calendar view' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Calendar view/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'add-menu' })).not.toBeInTheDocument()
+    const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    const row = switcher.parentElement!
+    const order = [
+      screen.getByRole('button', { name: 'Previous week' }),
+      screen.getByRole('button', { name: /^Choose date/ }),
+      switcher,
+      screen.getByRole('switch', { name: 'Show sleeping hours' }),
+      screen.getByRole('button', { name: 'add-menu' }),
+    ]
+    for (const control of order) expect(row).toContainElement(control)
+    for (const [i, control] of order.slice(1).entries()) {
+      expect(order[i]!.compareDocumentPosition(control)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    }
+    expect(row).toHaveClass('flex', 'items-center')
+    expect(row).not.toHaveClass('flex-wrap')
+  })
+
+  // #803, browser-measured: beside the switcher a long range wraps to two
+  // lines, which fit the 44px title only at a tight line height (text-base's
+  // own is 24px), and only in a flex slot (an inline box adds the strut's
+  // descender, so the row grew to 46px).
+  it('sets a two-line title tight, in a flex slot, so the row stays 44px', () => {
+    stubPhone(false)
+    renderNavigator({ view: '3day', date: '2026-12-31' })
+    const title = screen.getByRole('button', { name: /^Choose date/ })
+    expect(title).toHaveClass('h-11', 'text-base', 'leading-tight')
+    expect(title.parentElement).toHaveClass('flex', 'min-w-0', 'flex-1')
+  })
+
+  it('shows the sleeping-hours switch on desktop, reflecting and reporting it', async () => {
+    stubPhone(false)
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const onShowSleepChange = vi.fn()
+    renderNavigator({ view: 'week', date: '2026-12-09', onShowSleepChange })
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep).toHaveAttribute('aria-checked', 'false')
+    await user.click(sleep)
+    expect(onShowSleepChange).toHaveBeenCalledWith(true)
+  })
+
+  // Under 53rem the label folds to a moon (the switch keeps its name) and the
+  // switcher's options pad tighter, so a 1280px window keeps them in the row.
+  it("folds the switch's label to a moon under a 53rem header, keeping its name", () => {
+    stubPhone(false)
+    renderNavigator({ view: 'week', date: '2026-12-09', showSleep: true })
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep).toHaveAttribute('aria-checked', 'true')
+    const label = document.querySelector(`label[for="${sleep.id}"]`)!
+    expect(within(label as HTMLElement).getByText('Show sleeping hours')).toHaveClass(
+      '@max-[53rem]:sr-only',
+    )
+    const moon = label.querySelector('svg')
+    expect(moon).toHaveAttribute('aria-hidden', 'true')
+    expect(moon).toHaveClass('@min-[53rem]:hidden')
+    const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    expect(switcher).toHaveClass('[&>button]:px-2', '@min-[53rem]:[&>button]:px-3')
+  })
+
+  // A header under 43rem (a tablet beside the expanded sidebar) has a phone's
+  // room: the switcher and the switch fold into the phone's view menu, so the
+  // header stays one row instead of giving the switcher a row of its own.
+  it('folds the switcher and the switch into the view menu under a 43rem header', async () => {
+    stubPhone(false)
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const onShowSleepChange = vi.fn()
+    renderNavigator({ view: 'week', date: '2026-12-09', onShowSleepChange })
+    const menuButton = screen.getByRole('button', { name: 'Calendar view, Week' })
+    expect(menuButton).toHaveClass('h-11', 'w-11', '@min-[43rem]:hidden')
+    expect(screen.getByRole('radiogroup', { name: 'Calendar view' })).toHaveClass(
+      '@max-[43rem]:hidden',
+    )
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep.parentElement).toHaveClass('@max-[43rem]:hidden')
+    // The menu trigger sits where the switcher does, before Add.
+    expect(
+      menuButton.compareDocumentPosition(screen.getByRole('button', { name: 'add-menu' })),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+
+    await user.click(menuButton)
+    const menu = await screen.findByRole('menu')
+    await user.click(within(menu).getByRole('menuitemcheckbox', { name: 'Show sleeping hours' }))
+    expect(onShowSleepChange).toHaveBeenCalledWith(true)
   })
 
   it('re-centres 3 days on today from Today and t', async () => {
@@ -495,6 +575,10 @@ describe('CalendarNavigator — phone header', () => {
     expect(row).toHaveClass('flex', 'items-center')
     expect(row).not.toHaveClass('flex-wrap')
     expect(screen.queryByRole('radiogroup', { name: 'Calendar view' })).not.toBeInTheDocument()
+    // The sleeping hours are the view menu's item only.
+    expect(screen.queryByRole('switch', { name: 'Show sleeping hours' })).not.toBeInTheDocument()
+    // Nothing in a phone's row hides by the header's width.
+    expect(viewMenuButton()).not.toHaveClass('@min-[43rem]:hidden')
   })
 
   it('keeps every header control 44px tall, and the view menu 44px square', () => {
