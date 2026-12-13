@@ -3565,6 +3565,70 @@ describe('planSync: RDATE occurrences (#756)', () => {
       expect(startsOf(p)).toEqual([nov(10, 16).getTime()])
     })
 
+    describe('the rows the rebuild keeps hold their instant (#771)', () => {
+      const RDATES = [...WEEKEND.recurrence!, 'RDATE:20261110T150000Z']
+      const rebuild = (
+        events: [string, TargetEvent][],
+        extra: { now?: Date; items?: GoogleEvent[]; links?: [string, LinkRow][] } = {},
+      ): ReturnType<typeof planSync> =>
+        planSync(
+          state({
+            now: extra.now ?? RDATE_NOW,
+            firstSync: false,
+            items: extra.items ?? [edited(RDATES)],
+            ...imported({ events, links: extra.links }),
+          }),
+        )
+      const heldAt = (p: ReturnType<typeof planSync>, at: Date): boolean =>
+        p.generations[0]!.keptStartAtMs.has(at.getTime())
+
+      it.each<[string, Partial<TargetEvent>]>([
+        ['a fixed row', { fixed: true }],
+        ['a fixed, checked-in row', { fixed: true, checkedIn: true }],
+      ])('adds no RDATE beside %s the clear keeps', (_n, fields) => {
+        const kept = event('k1', { seriesId: 'sw', startAt: nov(10, 15), ...fields })
+        const p = rebuild([['k1', kept]])
+        expect(p.seriesClears).toEqual(['sw'])
+        expect(startsOf(p)).toEqual([])
+        expect(linkOf(p, instanceId(nov(10, 15)))).toBeUndefined()
+        expect(heldAt(p, nov(10, 15))).toBe(true)
+      })
+
+      it('holds no instant of a past checked-in row, which the rebuild never reads', () => {
+        const past = event('k1', { seriesId: 'sw', startAt: nov(9, 15), checkedIn: true })
+        const p = rebuild([['k1', past]], { now: nov(10, 0) })
+        expect(p.seriesClears).toEqual(['sw'])
+        expect(heldAt(p, nov(9, 15))).toBe(false)
+      })
+
+      it('holds no instant of a completed checked-in row (a pending read never lists one)', () => {
+        const done = event('k1', {
+          seriesId: 'sw',
+          startAt: nov(12, 15),
+          status: 'completed',
+          checkedIn: true,
+        })
+        const p = rebuild([['k1', done]])
+        expect(heldAt(p, nov(12, 15))).toBe(false)
+      })
+
+      it('leaves a checked-in row another link names to that link, not to the clear', () => {
+        const named = event('k1', { seriesId: 'sw', startAt: nov(10, 15), checkedIn: true })
+        const p = rebuild([['k1', named]], {
+          links: [['other0001', link('other0001', { kind: 'instance', eventId: 'k1' })]],
+        })
+        expect(startsOf(p)).toEqual([nov(10, 15).getTime()])
+      })
+
+      it('drops the instant of a checked-in row this run deletes', () => {
+        const gone = event('k1', { seriesId: 'sw', startAt: nov(10, 15), checkedIn: true })
+        const cancelled = child(nov(10, 15), { status: 'cancelled' })
+        const p = rebuild([['k1', gone]], { items: [edited(RDATES), cancelled] })
+        expect(p.eventDeletes).toEqual(['k1'])
+        expect(heldAt(p, nov(10, 15))).toBe(false)
+      })
+    })
+
     it('adds a new RDATE and leaves a past one, a suppressed one and a Google one as they are', () => {
       // Sunday Nov 1, 10:00: off the 09:00 rule, and already past.
       const past = nov(1, 15)

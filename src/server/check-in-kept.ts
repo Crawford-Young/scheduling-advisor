@@ -4,7 +4,7 @@
 // rule edit's DELETE (src/server/core/series.ts), the import sync's series
 // clear (src/server/google-import/sync.ts) and the rebuilds' reads
 // (`planSeriesGeneration`, src/server/generation.ts, and the sync's occurrence
-// read, whose `checkedIn` the plan's `checkedInStarts` holds), so all agree on
+// read, whose `checkedIn` the plan's `clearKeptStarts` holds), so all agree on
 // which rows stay.
 import { eq, exists, notExists, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
