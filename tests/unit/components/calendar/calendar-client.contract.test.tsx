@@ -289,6 +289,45 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     expect(new Date(created.startAt).getMinutes()).toBe(0)
   })
 
+  // ui 0.50.0 sends an inline all-day create as [00:00, next day's 00:00); the
+  // app stores an all-day day as its own local 00:00–23:59 (EventFormDialog,
+  // the Google import), so the end never reaches into the next day.
+  it("an inline all-day create is stored as the day's local 00:00–23:59", async () => {
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        view="day"
+        date="2026-01-05"
+        events={[]}
+        wakeHour={0}
+        sleepHour={24}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="private"
+      />,
+    )
+    const grid = screen.getByTestId('week-calendar')
+    const column = grid.querySelector('div:has(> [data-drag-cell])')!
+    const nineAm = column.querySelectorAll(':scope > [data-drag-cell]')[9]!
+
+    fireEvent.pointerDown(nineAm, { pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerUp(nineAm, { pointerId: 1, pointerType: 'mouse' })
+    const form = await screen.findByRole('dialog', { name: 'New event' })
+    await user.type(within(form).getByLabelText('Event title'), 'Holiday')
+    await user.click(within(form).getByLabelText('All day'))
+    await user.click(within(form).getByRole('button', { name: 'Create' }))
+
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    expect(createEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Holiday',
+        allDay: true,
+        startAt: new Date(2026, 0, 5, 0, 0).toISOString(),
+        endAt: new Date(2026, 0, 5, 23, 59).toISOString(),
+      }),
+    )
+  })
+
   // #761: hidden sleeping hours hold the grid to wake..bedtime (`fixedWindow`,
   // ui 0.49.0). An event in the sleeping hours, Sleep included, never stretches
   // it; one crossing bedtime is drawn cut at the edge. Shown, the whole day is
@@ -364,6 +403,27 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
       expect(chip(/Late film/)!.closest('.rounded-b-none')).not.toBeNull()
     })
 
+    // ui 0.50.0: a day's events hidden in its sleeping hours sit behind an
+    // edge marker above wake and below bedtime, whose popover lists them as
+    // the grid's own chips. A night crossing midnight counts on each day it
+    // covers: Monday's morning holds Sunday's Sleep and the Night feed.
+    it('lists each side of the night behind a marker that opens the hidden chips', async () => {
+      const user = userEvent.setup()
+      renderDay()
+      const grid = within(screen.getByTestId('week-calendar'))
+      expect(grid.getAllByRole('button', { name: /while asleep/ })).toHaveLength(2)
+      await user.click(
+        grid.getByRole('button', { name: '2 while asleep before 07:00 on Monday 5' }),
+      )
+      const before = await screen.findByRole('dialog', { name: 'Monday 5, before 07:00' })
+      expect(within(before).getByRole('button', { name: /Night feed/ })).toBeInTheDocument()
+      expect(within(before).getByRole('button', { name: /Sleep/ })).toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      await user.click(grid.getByRole('button', { name: '1 while asleep after 23:00 on Monday 5' }))
+      const after = await screen.findByRole('dialog', { name: 'Monday 5, after 23:00' })
+      expect(within(after).getByRole('button', { name: /Sleep/ })).toBeInTheDocument()
+    })
+
     it('shows the whole day and every event once the sleeping hours are shown', async () => {
       const user = userEvent.setup()
       renderDay()
@@ -414,6 +474,7 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
 
     // #784: the library's own header click (3fr) wins while it holds a
     // column; Today reads not pressed then, and pressed again once it lets go.
+    // The navigator hears both through onExpandedDayChange (ui 0.50.0, #791).
     it('reads Today not pressed while a day-header click holds a column', async () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       renderClient('2026-12-11')
@@ -431,6 +492,25 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
       await user.click(sunday)
       expect(columns()).toBe(`3rem ${EQUAL} ${WIDE} ${Array(5).fill(EQUAL).join(' ')}`)
       await waitFor(() => expect(today).toHaveAttribute('aria-pressed', 'true'))
+    })
+
+    // #791: the library reports the hold through onExpandedDayChange, but not
+    // its own unmount; Month unmounts the grid, so the navigator drops the
+    // hold there and Today in Week afterwards reads pressed again.
+    it('reads Today pressed after a held header leaves with the grid for Month', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderClient('2026-12-11')
+      await user.click(
+        within(screen.getByTestId('week-calendar')).getByRole('button', { name: 'Sun 13' }),
+      )
+      expect(columns()).toContain('minmax(0, 3fr)')
+      await user.keyboard('m')
+      expect(screen.queryByTestId('week-calendar')).not.toBeInTheDocument()
+      await user.keyboard('w')
+      const today = screen.getByRole('button', { name: 'Today' })
+      await user.click(today)
+      expect(columns()).toBe(`3rem ${EQUAL} ${WIDE} ${Array(5).fill(EQUAL).join(' ')}`)
+      expect(today).toHaveAttribute('aria-pressed', 'true')
     })
 
     // ui 0.49.1 (component-library #355): a new `expandedDate` releases the
