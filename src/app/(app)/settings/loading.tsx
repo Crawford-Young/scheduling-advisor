@@ -11,7 +11,7 @@ export default function SettingsLoading() {
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-2xl">
         {/* The back link to Me (#804). */}
-        <Skeleton className="mb-2 h-8 w-16" />
+        <Skeleton className="mb-2 h-8 w-16 max-md:h-11" />
         <Skeleton className="mb-6 h-8 w-32" />
         <div className="space-y-6">
           {SECTION_ROWS.map((rows, section) => (

@@ -34,7 +34,9 @@ interface SettingsPageProps {
   readonly searchParams: Promise<{ from?: string | string[] }>
 }
 
-export default async function SettingsPage({ searchParams }: SettingsPageProps) {
+export default async function SettingsPage({
+  searchParams,
+}: SettingsPageProps): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
   // #804: back to Me, the hub Settings' rows live on, unless a link said otherwise.
