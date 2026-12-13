@@ -46,6 +46,17 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
   'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/** Whether Tab could reach `el`. `checkVisibility` arrived in Safari 17.4; the
+ * layout-box test is the fallback for older Safari. */
+interface MaybeCheckVisibility {
+  readonly checkVisibility?: () => boolean
+}
+
+function isRendered(el: HTMLElement): boolean {
+  const supported = (el as MaybeCheckVisibility).checkVisibility !== undefined
+  return supported ? el.checkVisibility() : el.getClientRects().length > 0
+}
+
 // The clock is minute-grained: the snapshot holds still within a minute, and
 // the card appears at most a minute after its time.
 function subscribeMinute(onTick: () => void): () => void {
@@ -181,7 +192,7 @@ export function CheckInPrompt({
     // the card (the next Tab stop) rather than let it drop to <body>. Only a
     // rendered control: below xl the first one is the hidden mini-month's.
     const after = sectionRef.current?.nextElementSibling?.querySelectorAll<HTMLElement>(FOCUSABLE)
-    const next = Array.from(after ?? []).find((el) => el.checkVisibility())
+    const next = Array.from(after ?? []).find(isRendered)
     storeDismissal(today)
     setDismissedHere(today)
     next?.focus()
