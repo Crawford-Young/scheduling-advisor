@@ -432,6 +432,23 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
       expect(columns()).toBe(`3rem ${EQUAL} ${WIDE} ${Array(5).fill(EQUAL).join(' ')}`)
       await waitFor(() => expect(today).toHaveAttribute('aria-pressed', 'true'))
     })
+
+    // ui 0.49.1 (component-library #355): a new `expandedDate` releases the
+    // library's header hold, so Today pressed under a held header widens at once.
+    it('releases a held header when Today sets the widening', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderClient('2026-12-11')
+      const sunday = within(screen.getByTestId('week-calendar')).getByRole('button', {
+        name: 'Sun 13',
+      })
+      await user.click(sunday)
+      expect(columns()).toContain('minmax(0, 3fr)')
+      const today = screen.getByRole('button', { name: 'Today' })
+      await user.click(today)
+      expect(columns()).toBe(`3rem ${EQUAL} ${WIDE} ${Array(5).fill(EQUAL).join(' ')}`)
+      expect(sunday).toHaveAttribute('aria-pressed', 'false')
+      await waitFor(() => expect(today).toHaveAttribute('aria-pressed', 'true'))
+    })
   })
 
   it('resyncToken re-seeds the calendar from the current events prop after a mutation settles', async () => {
