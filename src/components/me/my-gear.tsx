@@ -461,7 +461,9 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
                 </ul>
               )}
               <form onSubmit={(event) => submit(view, event)} noValidate className="space-y-1">
-                <Label htmlFor={inputId}>Add to {view.title}</Label>
+                <Label htmlFor={inputId} className="text-muted-foreground">
+                  Add to {view.title}
+                </Label>
                 <div className="flex items-center gap-2">
                   <Input
                     id={inputId}
