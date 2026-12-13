@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   computeWeeklyFit,
-  computeWeeklyStreak,
+  weeklyStreakFromCounts,
   zonedWeekBounds,
   zonedWeekBoundsForDay,
+  zonedWeekKey,
 } from '@/lib/weekly-fit'
 
 // Every instant here is a literal UTC ISO string and every zone is named, so
@@ -228,108 +229,141 @@ describe('computeWeeklyFit', () => {
   })
 })
 
-describe('computeWeeklyStreak', () => {
+describe('zonedWeekKey', () => {
+  it("names the week by its Sunday in the zone, as 'YYYY-MM-DD'", () => {
+    // Wednesday 2026-01-07 belongs to the week of Sunday 2026-01-04.
+    expect(zonedWeekKey(at('2026-01-07T17:00:00.000Z'), 'UTC')).toBe('2026-01-04')
+  })
+
+  it('a Sunday is its own week', () => {
+    expect(zonedWeekKey(at('2026-01-04T00:00:00.000Z'), 'UTC')).toBe('2026-01-04')
+  })
+
+  it('reads the day off the zone: Saturday night in New York is last week', () => {
+    // Sunday 03:00 UTC is Saturday 22:00 in New York.
+    expect(zonedWeekKey(at('2026-01-04T03:00:00.000Z'), NY)).toBe('2025-12-28')
+    expect(zonedWeekKey(at('2026-01-04T03:00:00.000Z'), 'UTC')).toBe('2026-01-04')
+  })
+
+  it('rolls back across a month and a year', () => {
+    expect(zonedWeekKey(at('2026-03-02T12:00:00.000Z'), TOKYO)).toBe('2026-03-01')
+    expect(zonedWeekKey(at('2025-01-01T12:00:00.000Z'), LA)).toBe('2024-12-29')
+  })
+
+  it('a DST change inside the week keeps one key', () => {
+    // US spring-forward is Sunday 2026-03-08; Saturday 2026-03-14 is the same week.
+    expect(zonedWeekKey(at('2026-03-08T12:00:00.000Z'), NY)).toBe('2026-03-08')
+    expect(zonedWeekKey(at('2026-03-15T03:59:00.000Z'), NY)).toBe('2026-03-08')
+  })
+})
+
+describe('weeklyStreakFromCounts', () => {
   // Wednesday 2026-01-07 in UTC: this week runs Sun Jan 4 – Sat Jan 10, the
   // weeks before start Dec 28, Dec 21 and Dec 14.
   const now = at('2026-01-07T17:00:00.000Z')
 
-  function done(
-    startAt: string,
-    seriesId = 'ser-1',
-  ): {
-    id: string
-    seriesId: string
-    status: string
-    startAt: Date
-  } {
-    return { id: `e-${seriesId}-${startAt}`, seriesId, status: 'completed', startAt: at(startAt) }
+  /** Completed sessions per week, keyed as the SQL count query keys them. */
+  function countsOf(starts: readonly string[], timeZone = 'UTC'): Map<string, number> {
+    const counts = new Map<string, number>()
+    for (const iso of starts) {
+      const key = zonedWeekKey(at(iso), timeZone)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return counts
   }
 
   it('is 0 with no completed occurrences', () => {
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 2 }, [], now, 'UTC')).toBe(0)
+    expect(weeklyStreakFromCounts(new Map(), 2, now, 'UTC')).toBe(0)
   })
 
   it('treats a stored target of 0 as 1, so the count always ends', () => {
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 0 }, [], now, 'UTC')).toBe(0)
+    expect(weeklyStreakFromCounts(new Map(), 0, now, 'UTC')).toBe(0)
+    expect(weeklyStreakFromCounts(countsOf(['2026-01-05T09:00:00.000Z']), 0, now, 'UTC')).toBe(1)
   })
 
   it('is 1 when only this week has met its target', () => {
-    const events = [done('2026-01-05T09:00:00.000Z'), done('2026-01-06T09:00:00.000Z')]
+    const counts = countsOf(['2026-01-05T09:00:00.000Z', '2026-01-06T09:00:00.000Z'])
 
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 2 }, events, now, 'UTC')).toBe(1)
+    expect(weeklyStreakFromCounts(counts, 2, now, 'UTC')).toBe(1)
   })
 
   it('counts back through consecutive met weeks until the first missed one', () => {
-    const events = [
-      done('2026-01-05T09:00:00.000Z'),
-      done('2025-12-29T09:00:00.000Z'),
-      done('2025-12-22T09:00:00.000Z'),
+    const counts = countsOf([
+      '2026-01-05T09:00:00.000Z',
+      '2025-12-29T09:00:00.000Z',
+      '2025-12-22T09:00:00.000Z',
       // Dec 14–20 is missed, so Dec 7–13 no longer joins the streak.
-      done('2025-12-08T09:00:00.000Z'),
-    ]
+      '2025-12-08T09:00:00.000Z',
+    ])
 
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 1 }, events, now, 'UTC')).toBe(3)
+    expect(weeklyStreakFromCounts(counts, 1, now, 'UTC')).toBe(3)
   })
 
   it('does not break the streak for a week still under way', () => {
     // This week has 1 of 2 so far; the two weeks before both met 2.
-    const events = [
-      done('2026-01-05T09:00:00.000Z'),
-      done('2025-12-29T09:00:00.000Z'),
-      done('2025-12-31T09:00:00.000Z'),
-      done('2025-12-22T09:00:00.000Z'),
-      done('2025-12-24T09:00:00.000Z'),
-    ]
+    const counts = countsOf([
+      '2026-01-05T09:00:00.000Z',
+      '2025-12-29T09:00:00.000Z',
+      '2025-12-31T09:00:00.000Z',
+      '2025-12-22T09:00:00.000Z',
+      '2025-12-24T09:00:00.000Z',
+    ])
 
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 2 }, events, now, 'UTC')).toBe(2)
+    expect(weeklyStreakFromCounts(counts, 2, now, 'UTC')).toBe(2)
   })
 
   it('a week short of the target ends the streak', () => {
-    const events = [
-      done('2026-01-05T09:00:00.000Z'),
-      done('2026-01-06T09:00:00.000Z'),
+    const counts = countsOf([
+      '2026-01-05T09:00:00.000Z',
+      '2026-01-06T09:00:00.000Z',
       // Only one of two last week.
-      done('2025-12-29T09:00:00.000Z'),
-      done('2025-12-22T09:00:00.000Z'),
-      done('2025-12-23T09:00:00.000Z'),
-    ]
+      '2025-12-29T09:00:00.000Z',
+      '2025-12-22T09:00:00.000Z',
+      '2025-12-23T09:00:00.000Z',
+    ])
 
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 2 }, events, now, 'UTC')).toBe(1)
+    expect(weeklyStreakFromCounts(counts, 2, now, 'UTC')).toBe(1)
   })
 
   it('with no target, one completed occurrence a week keeps the streak', () => {
-    const events = [done('2025-12-29T09:00:00.000Z'), done('2025-12-22T09:00:00.000Z')]
+    const counts = countsOf(['2025-12-29T09:00:00.000Z', '2025-12-22T09:00:00.000Z'])
 
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: null }, events, now, 'UTC')).toBe(2)
+    expect(weeklyStreakFromCounts(counts, null, now, 'UTC')).toBe(2)
   })
 
-  it('ignores other series, pending occurrences and occurrences with no start', () => {
-    const events = [
-      done('2026-01-05T09:00:00.000Z', 'ser-2'),
-      { id: 'p1', seriesId: 'ser-1', status: 'pending', startAt: at('2026-01-05T09:00:00.000Z') },
-      { id: 'n1', seriesId: 'ser-1', status: 'completed', startAt: null },
-    ]
+  it('walks back by calendar weeks across a DST change', () => {
+    // US fall-back is Sunday 2025-11-02: each Monday 09:00 NY from Oct 20 to Nov 10.
+    const nowNy = at('2025-11-12T17:00:00.000Z')
+    const counts = countsOf(
+      [
+        '2025-11-10T14:00:00.000Z',
+        '2025-11-03T14:00:00.000Z',
+        '2025-10-27T13:00:00.000Z',
+        '2025-10-20T13:00:00.000Z',
+      ],
+      NY,
+    )
 
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 1 }, events, now, 'UTC')).toBe(0)
+    expect(weeklyStreakFromCounts(counts, 1, nowNy, NY)).toBe(4)
   })
 
   it("buckets by the viewer's week, not UTC's (#85)", () => {
     // Saturday 2026-01-03 22:00 in New York is Sunday 03:00 UTC: in New York it
     // belongs to last week, which keeps a one-week streak alive mid-week.
-    const events = [done('2026-01-04T03:00:00.000Z')]
+    const instant = ['2026-01-04T03:00:00.000Z']
 
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 1 }, events, now, NY)).toBe(1)
+    expect(weeklyStreakFromCounts(countsOf(instant, NY), 1, now, NY)).toBe(1)
     // In UTC the same instant is this week's Sunday, so the streak is also 1 —
     // but last week (Dec 28 – Jan 3 UTC) is empty, so it is this week alone.
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 1 }, [...events], now, 'UTC')).toBe(1)
+    expect(weeklyStreakFromCounts(countsOf(instant), 1, now, 'UTC')).toBe(1)
   })
 
   it('separates the zones when only the zone decides the week', () => {
     // Saturday 2025-12-27 22:00 NY = Sunday Dec 28 03:00 UTC; with this week
     // done too, NY sees a gap week (Dec 28 – Jan 3 NY is empty) and UTC does not.
-    const events = [done('2026-01-05T09:00:00.000Z'), done('2025-12-28T03:00:00.000Z')]
+    const starts = ['2026-01-05T09:00:00.000Z', '2025-12-28T03:00:00.000Z']
 
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 1 }, events, now, 'UTC')).toBe(2)
-    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 1 }, events, now, NY)).toBe(1)
+    expect(weeklyStreakFromCounts(countsOf(starts), 1, now, 'UTC')).toBe(2)
+    expect(weeklyStreakFromCounts(countsOf(starts, NY), 1, now, NY)).toBe(1)
   })
 })

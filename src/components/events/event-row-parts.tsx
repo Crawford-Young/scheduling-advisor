@@ -1,8 +1,8 @@
 'use client'
-// The pieces both layouts of an Events entry share: the table row (from `sm`)
-// and the phone card. Each entry's state and wiring live in one hook per kind
-// (`useSeriesEntry`, `useOneOffEntry`), and every label, line and control is
-// one component here, so the two layouts differ only in where they put them.
+// The pieces of an Events entry (`event-card.tsx`, one responsive DOM). Each
+// entry's state and wiring live in one hook per kind (`useSeriesEntry`,
+// `useOneOffEntry`), and every label, line and control is one component here,
+// so the card only decides where each one sits.
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, Pencil, Trash2 } from 'lucide-react'
@@ -17,7 +17,7 @@ import { formatSeriesLabel } from '@/lib/pattern-label'
 import { cn } from '@/lib/utils'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
-import type { EventTableRowData, SeriesTableRowData } from './event-table-rows'
+import type { EventListRowData, SeriesListRowData } from './event-table-rows'
 
 const PERCENT_MAX = 100
 const NO_TIME_SET = 'No time set'
@@ -108,7 +108,7 @@ export interface SeriesEntry extends EntryActions {
 
 /** A series entry's tracking, pattern and edit/delete wiring. */
 export function useSeriesEntry(
-  row: SeriesTableRowData,
+  row: SeriesListRowData,
   { use24h, shareDetailsByDefault }: EntryDisplayProps,
 ): SeriesEntry {
   const { series } = row
@@ -142,7 +142,7 @@ export interface OneOffEntry extends EntryActions {
 
 /** A one-off entry's tracking, start and complete/edit/delete wiring. */
 export function useOneOffEntry(
-  row: EventTableRowData,
+  row: EventListRowData,
   { use24h, shareDetailsByDefault }: EntryDisplayProps,
 ): OneOffEntry {
   const { event } = row
@@ -174,28 +174,23 @@ interface TrackSwitchProps {
   readonly title: string
   readonly checked: boolean
   readonly onCheckedChange: (next: boolean) => void
-  /** Show "Track" beside the switch (the card has no column header to say it). */
-  readonly showLabel?: boolean
 }
 
 export function TrackSwitch({
   title,
   checked,
   onCheckedChange,
-  showLabel = false,
 }: TrackSwitchProps): React.JSX.Element {
   const id = React.useId()
   return (
-    // The 20px switch sits in a 44px label, so the whole square is the target.
+    // The 20px switch sits in a 44px-high label with "Track" beside it (the
+    // list has no column header to say it), so the whole label is the target.
     <label
       htmlFor={id}
-      className={cn(
-        'inline-flex shrink-0 cursor-pointer items-center justify-center',
-        showLabel ? 'min-h-11 gap-2 text-sm' : 'size-11',
-      )}
+      className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 text-sm"
     >
       <span className="sr-only">{`Track ${title}`}</span>
-      {showLabel && <span aria-hidden>Track</span>}
+      <span aria-hidden>Track</span>
       <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
     </label>
   )
@@ -281,7 +276,7 @@ export function SeriesProgress({
 }
 
 interface SeriesTrackingProps {
-  readonly row: SeriesTableRowData
+  readonly row: SeriesListRowData
   readonly tracked: boolean
   readonly className?: string
 }

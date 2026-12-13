@@ -84,9 +84,11 @@ async function openEvents(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
 }
 
-/** The series' table row (the phone cards are in the DOM too, hidden at this width). */
-function seriesTableRow(page: Page): Locator {
-  return page.locator('table tbody tr').filter({ hasText: KEPT_FIXED_TITLE })
+/** The series' entry in the Events list. */
+function seriesEntry(page: Page): Locator {
+  return page
+    .locator('li')
+    .filter({ has: page.getByRole('heading', { level: 3, name: KEPT_FIXED_TITLE, exact: true }) })
 }
 
 test('a rule edit says one occurrence is kept, and keeps it alone on its day', async ({
@@ -154,7 +156,7 @@ test('"Delete future events too" says one fixed occurrence is kept, and leaves i
   const question = page.getByRole('alertdialog', { name: 'Delete this series?' })
   // Retried until hydration makes the row's button live.
   await expect(async () => {
-    await seriesTableRow(page)
+    await seriesEntry(page)
       .getByRole('button', { name: `Delete series: ${KEPT_FIXED_TITLE}` })
       .click()
     await expect(question).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
@@ -178,10 +180,11 @@ test('"Delete future events too" says one fixed occurrence is kept, and leaves i
   })
   expect(rows[0]).toMatchObject({ seriesId: null, status: 'completed' })
 
-  // The kept occurrence is now a one-off row of the table.
+  // The kept occurrence is now an upcoming one-off; the completed one is in Past.
   await expect(
-    page.getByRole('button', { name: `Delete event: ${KEPT_FIXED_TITLE}`, exact: true }).filter({
-      visible: true,
-    }),
-  ).toHaveCount(rows.length)
+    page
+      .getByRole('list', { name: /^Upcoming, \d+$/ })
+      .getByRole('button', { name: `Delete event: ${KEPT_FIXED_TITLE}`, exact: true }),
+  ).toHaveCount(1)
+  await expect(page.getByRole('button', { name: 'Past, 1', exact: true })).toBeVisible()
 })

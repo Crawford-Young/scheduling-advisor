@@ -50,14 +50,20 @@ function zonedMidnight(timeZone: string, { year, month, day }: CalendarDay): Dat
   return wallClockToUtc(timeZone, year, month, day, 0, 0, 0, 0)
 }
 
+const PAD_2 = 2
+
+function sundayOf({ year, month, day }: CalendarDay): CalendarDay {
+  return addCalendarDays(year, month, day, -localWeekday(year, month, day))
+}
+
+function dayKey({ year, month, day }: CalendarDay): string {
+  const pad = (n: number): string => String(n).padStart(PAD_2, '0')
+  return `${year}-${pad(month + 1)}-${pad(day)}`
+}
+
 /** The Sunday–Saturday week, in `timeZone`, that holds the calendar day `day`. */
 export function zonedWeekBoundsForDay(timeZone: string, day: CalendarDay): WeekBounds {
-  const sunday = addCalendarDays(
-    day.year,
-    day.month,
-    day.day,
-    -localWeekday(day.year, day.month, day.day),
-  )
+  const sunday = sundayOf(day)
   const nextSunday = addCalendarDays(sunday.year, sunday.month, sunday.day, DAYS_PER_WEEK)
   return { start: zonedMidnight(timeZone, sunday), end: zonedMidnight(timeZone, nextSunday) }
 }
@@ -96,38 +102,40 @@ export function computeWeeklyFit(
 /** The week a target of "none" asks for: at least one completed session. */
 const DEFAULT_WEEKLY_GOAL = 1
 
-/** The Sunday–Saturday week, in `timeZone`, just before `week`. */
-function previousWeek(week: WeekBounds, timeZone: string): WeekBounds {
-  return zonedWeekBounds(new Date(week.start.getTime() - 1), timeZone)
+/**
+ * The Sunday–Saturday week, in `timeZone`, that holds `instant`, named by its
+ * Sunday as `YYYY-MM-DD` — the key the Events query's per-week counts carry.
+ */
+export function zonedWeekKey(instant: Date, timeZone: string): string {
+  return dayKey(sundayOf(zonedWallClock(timeZone, instant)))
 }
 
 /**
  * Consecutive weeks, counting back from the one that holds `now`, in which a
- * habit met its weekly target (one completed session when it has none). The
+ * habit met its weekly target (one completed session when it has none), read
+ * from completed sessions per week (`counts`, keyed by `zonedWeekKey`). The
  * current week joins the streak once met, but a week still under way never
- * breaks it: unmet, the count starts from the week before. Same occurrences
- * and same viewer-zone weeks as `computeWeeklyFit`.
+ * breaks it: unmet, the count starts from the week before. Weeks step back by
+ * calendar days, so a DST week is still one week.
  */
-export function computeWeeklyStreak(
-  habit: WeeklyFitHabit,
-  events: readonly WeeklyFitEvent[],
+export function weeklyStreakFromCounts(
+  counts: ReadonlyMap<string, number>,
+  weeklyTarget: number | null,
   now: Date,
   timeZone: string,
 ): number {
-  const goal = Math.max(1, habit.weeklyTarget ?? DEFAULT_WEEKLY_GOAL)
-  const doneAt = events
-    .filter((event) => event.seriesId === habit.id && event.status === 'completed')
-    .flatMap((event) => (event.startAt === null ? [] : [event.startAt.getTime()]))
-  const metIn = ({ start, end }: WeekBounds): boolean =>
-    doneAt.filter((ms) => ms >= start.getTime() && ms < end.getTime()).length >= goal
+  const goal = Math.max(1, weeklyTarget ?? DEFAULT_WEEKLY_GOAL)
+  const metIn = (sunday: CalendarDay): boolean => (counts.get(dayKey(sunday)) ?? 0) >= goal
+  const before = ({ year, month, day }: CalendarDay): CalendarDay =>
+    addCalendarDays(year, month, day, -DAYS_PER_WEEK)
 
-  let week = zonedWeekBounds(now, timeZone)
-  let streak = metIn(week) ? 1 : 0
-  week = previousWeek(week, timeZone)
+  let sunday = sundayOf(zonedWallClock(timeZone, now))
+  let streak = metIn(sunday) ? 1 : 0
+  sunday = before(sunday)
   // Ends at the first missed week; one with no sessions at all always misses.
-  while (metIn(week)) {
+  while (metIn(sunday)) {
     streak += 1
-    week = previousWeek(week, timeZone)
+    sunday = before(sunday)
   }
   return streak
 }

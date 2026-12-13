@@ -1,10 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The Events table's "when" order (#757) against a real Postgres
-// (docs/agents/testing-and-qa.md, "Postgres integration tests"). The order is
-// a union's ORDER BY over SQL-computed columns, so only Postgres can answer
-// it: each case reads the titles `getEventTable` returns, with `now` passed
-// in. Only the session (auth()) is mocked.
+// The Events list's groups and their order (#757, #802) against a real
+// Postgres (docs/agents/testing-and-qa.md, "Postgres integration tests").
+// Which group a row joins, each group's order and cap, and the per-week
+// completion counts are all computed in SQL, so only Postgres can answer
+// them: each case reads what `getEventTable` returns, with `now` passed in.
+// Only the session (auth()) is mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
@@ -12,20 +13,29 @@ vi.mock('@/auth', () => ({ auth: vi.fn() }))
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
-import { DEFAULT_EVENTS_VIEW, type EventsView } from '@/lib/events-view'
-import { getEventTable } from '@/server/queries/event-table'
+import { DEFAULT_EVENTS_VIEW, EVENTS_GROUP_LIMIT, type EventsView } from '@/lib/events-view'
+import { zonedWeekKey } from '@/lib/weekly-fit'
+import {
+  getEventTable,
+  type EventTableData,
+  type EventTableEntry,
+} from '@/server/queries/event-table'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '7a000000-0000-4000-8000-00000000007a'
 const STRANGER = '7b000000-0000-4000-8000-00000000007b'
-const ALL_PAST = '7c000000-0000-4000-8000-00000000007c'
+const CAPPED = '7c000000-0000-4000-8000-00000000007c'
+const WEEKLY = '7d000000-0000-4000-8000-00000000007d'
+// Tuesday 2030-03-12; US clocks sprang forward on Sunday 2030-03-10.
 const NOW = new Date('2030-03-12T12:00:00.000Z')
+const NY = 'America/New_York'
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS
 const HALF_HOUR_MIN = 30
 const NINE_AM_MINUTES = 9 * 60
 const TIE_HOURS = 5
+const OVER_CAP = 5
 
 function at(offsetMs: number): Date {
   return new Date(NOW.getTime() + offsetMs)
@@ -35,13 +45,37 @@ function signedInAs(userId: string): void {
   vi.mocked(auth).mockResolvedValue({ user: { id: userId } } as never)
 }
 
-async function titles(userId: string, view: Partial<EventsView> = {}): Promise<string[]> {
+async function read(
+  userId: string,
+  view: Partial<EventsView> = {},
+  timeZone = 'UTC',
+): Promise<EventTableData> {
   signedInAs(userId)
-  const { entries } = await getEventTable({ ...DEFAULT_EVENTS_VIEW, ...view }, NOW)
-  return entries.map((entry) => (entry.kind === 'series' ? entry.series.title : entry.event.title))
+  return getEventTable({ ...DEFAULT_EVENTS_VIEW, ...view }, NOW, timeZone)
 }
 
-async function series(userId: string, title: string): Promise<string> {
+function titleOf(entry: EventTableEntry): string {
+  return entry.kind === 'series' ? entry.series.title : entry.event.title
+}
+
+/** Each group's titles in order, with its count. */
+async function groups(
+  userId: string,
+  view: Partial<EventsView> = {},
+): Promise<Record<'upcoming' | 'recurring' | 'past', { titles: string[]; count: number }>> {
+  const data = await read(userId, view)
+  const shape = (group: EventTableData['past']): { titles: string[]; count: number } => ({
+    titles: group.entries.map(titleOf),
+    count: group.count,
+  })
+  return {
+    upcoming: shape(data.upcoming),
+    recurring: shape(data.recurring),
+    past: shape(data.past),
+  }
+}
+
+async function series(userId: string, title: string, until: Date | null = null): Promise<string> {
   const [row] = await db
     .insert(eventSeries)
     .values({
@@ -51,6 +85,7 @@ async function series(userId: string, title: string): Promise<string> {
       startMinutes: NINE_AM_MINUTES,
       durationMin: HALF_HOUR_MIN,
       timeZone: 'UTC',
+      until,
       generatedThrough: at(DAY_MS),
     })
     .returning({ id: eventSeries.id })
@@ -63,24 +98,46 @@ interface EventSeed {
   readonly startAt: Date | null
   readonly seriesId?: string
   readonly status?: 'pending' | 'completed'
+  /** Half an hour after the start unless given (null: no end). */
+  readonly endAt?: Date | null
+  readonly allDay?: boolean
 }
 
-async function event(seed: EventSeed): Promise<void> {
-  await db.insert(events).values({
+function eventValues(seed: EventSeed): typeof events.$inferInsert {
+  return {
     userId: seed.userId,
     seriesId: seed.seriesId ?? null,
     title: seed.title,
     startAt: seed.startAt,
     endAt:
-      seed.startAt === null ? null : new Date(seed.startAt.getTime() + HALF_HOUR_MIN * MINUTE_MS),
+      seed.endAt !== undefined || seed.startAt === null
+        ? (seed.endAt ?? null)
+        : new Date(seed.startAt.getTime() + HALF_HOUR_MIN * MINUTE_MS),
+    allDay: seed.allDay ?? false,
     status: seed.status ?? 'pending',
-  })
+  }
 }
+
+async function event(seed: EventSeed): Promise<void> {
+  await db.insert(events).values(eventValues(seed))
+}
+
+// Completed sessions of WEEKLY's series around the spring-forward weekend:
+// Saturday 23:30 EST is already Sunday in UTC, and Saturday 23:30 EDT a week
+// later is too, so New York and UTC put them in different weeks.
+const WEEK_SESSIONS = [
+  '2030-03-02T15:00:00.000Z',
+  '2030-03-10T04:30:00.000Z',
+  '2030-03-10T05:30:00.000Z',
+  '2030-03-10T07:30:00.000Z',
+  '2030-03-11T14:00:00.000Z',
+].map((iso) => new Date(iso))
+let weeklySeries = ''
 
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values(
-    [OWNER, STRANGER, ALL_PAST].map((id, index) => ({
+    [OWNER, STRANGER, CAPPED, WEEKLY].map((id, index) => ({
       id,
       email: `pg-event-order-${index}@example.test`,
       name: `User ${index}`,
@@ -88,116 +145,228 @@ beforeAll(async () => {
     })),
   )
 
-  // A series sorts by its next occurrence, not its first or its last.
+  // Recurring, by next start: a series comes next at its earliest occurrence after now.
   const run = await series(OWNER, 'Run')
   await event({ userId: OWNER, seriesId: run, title: 'Run', startAt: at(-DAY_MS) })
   await event({ userId: OWNER, seriesId: run, title: 'Run', startAt: at(HOUR_MS) })
   await event({ userId: OWNER, seriesId: run, title: 'Run', startAt: at(3 * DAY_MS) })
-  await event({ userId: OWNER, title: 'Dentist', startAt: at(2 * HOUR_MS) })
-
-  // Three at the same instant, a series among them: title order, case aside.
-  await event({ userId: OWNER, title: 'Beta', startAt: at(TIE_HOURS * HOUR_MS) })
-  await event({ userId: OWNER, title: 'alpha', startAt: at(TIE_HOURS * HOUR_MS) })
   const yoga = await series(OWNER, 'Yoga')
   await event({ userId: OWNER, seriesId: yoga, title: 'Yoga', startAt: at(TIE_HOURS * HOUR_MS) })
+  // Its end has passed, but an occurrence is still ahead: still recurring.
+  const late = await series(OWNER, 'Late end', at(-HOUR_MS))
+  await event({ userId: OWNER, seriesId: late, title: 'Late end', startAt: at(2 * HOUR_MS) })
+  // No end, nothing ahead: recurring, after those with a next start, by title.
+  // Another user's row naming it must not give it one.
+  const swim = await series(OWNER, 'Swim')
+  await event({ userId: OWNER, seriesId: swim, title: 'Swim', startAt: at(-5 * DAY_MS) })
+  await event({ userId: STRANGER, seriesId: swim, title: 'Planted', startAt: at(MINUTE_MS) })
+  await series(OWNER, 'empty series')
 
-  // Done ahead of time: not upcoming, though it starts after now.
+  // Past series: ended, with nothing of the owner's ahead (a planted row does not count).
+  const course = await series(OWNER, 'Course', at(-DAY_MS))
+  await event({ userId: OWNER, seriesId: course, title: 'Course', startAt: at(-5 * DAY_MS) })
+  await event({ userId: OWNER, seriesId: course, title: 'Course', startAt: at(-2 * DAY_MS) })
+  const ended = await series(OWNER, 'Ended', at(-3 * DAY_MS))
+  await event({ userId: OWNER, seriesId: ended, title: 'Ended', startAt: at(-4 * DAY_MS) })
+  await event({ userId: STRANGER, seriesId: ended, title: 'Planted', startAt: at(MINUTE_MS) })
+
+  // Upcoming one-offs by start, ties by title with case aside, then the timeless.
+  // A one-off stays until it ends: today's all-day to-do (stored as the day's
+  // 00:00 to 23:59) and a meeting under way both started before now.
+  await event({
+    userId: OWNER,
+    title: 'All day today',
+    startAt: new Date('2030-03-12T00:00:00.000Z'),
+    endAt: new Date('2030-03-12T23:59:00.000Z'),
+    allDay: true,
+  })
+  await event({ userId: OWNER, title: 'In progress', startAt: at(-HOUR_MS), endAt: at(HOUR_MS) })
+  await event({ userId: OWNER, title: 'Dentist', startAt: at(2 * HOUR_MS) })
+  await event({ userId: OWNER, title: 'Beta', startAt: at(TIE_HOURS * HOUR_MS) })
+  await event({ userId: OWNER, title: 'alpha', startAt: at(TIE_HOURS * HOUR_MS) })
+  await event({ userId: OWNER, title: 'No time', startAt: null })
+
+  // Past one-offs, most recent first: done ahead of time, ending right now,
+  // over earlier today, one with no end (over at its start), then a to-do done
+  // with no time at all.
   await event({
     userId: OWNER,
     title: 'Completed call',
     startAt: at(HALF_HOUR_MIN * MINUTE_MS),
     status: 'completed',
   })
-  // Starting right now is no longer upcoming.
-  await event({ userId: OWNER, title: 'Starts now', startAt: NOW })
+  await event({ userId: OWNER, title: 'Ends now', startAt: at(-HALF_HOUR_MIN * MINUTE_MS) })
   await event({ userId: OWNER, title: 'Past lunch', startAt: at(-HOUR_MS) })
-  // A series with no future occurrence is past as of its latest one. Another
-  // user's row naming it must not make it upcoming.
-  const swim = await series(OWNER, 'Swim')
-  await event({ userId: OWNER, seriesId: swim, title: 'Swim', startAt: at(-5 * DAY_MS) })
-  await event({ userId: OWNER, seriesId: swim, title: 'Swim', startAt: at(-2 * HOUR_MS) })
-  await event({ userId: STRANGER, seriesId: swim, title: 'Planted', startAt: at(MINUTE_MS) })
-  // Nothing to place in time: last, by title.
-  await event({ userId: OWNER, title: 'No time', startAt: null })
-  await series(OWNER, 'Empty series')
+  await event({ userId: OWNER, title: 'No end', startAt: at(-2 * HOUR_MS), endAt: null })
+  await event({ userId: OWNER, title: 'Done to-do', startAt: null, status: 'completed' })
 
-  await event({ userId: ALL_PAST, title: 'Last month', startAt: at(-30 * DAY_MS) })
-  await event({ userId: ALL_PAST, title: 'Yesterday', startAt: at(-DAY_MS) })
+  // More upcoming one-offs than one group shows.
+  await db.insert(events).values(
+    Array.from({ length: EVENTS_GROUP_LIMIT + OVER_CAP }, (_, index) =>
+      eventValues({
+        userId: CAPPED,
+        title: `Item ${String(index).padStart(3, '0')}`,
+        startAt: at((index + 1) * HOUR_MS),
+      }),
+    ),
+  )
+
+  weeklySeries = await series(WEEKLY, 'Weekly')
+  for (const startAt of WEEK_SESSIONS) {
+    await event({
+      userId: WEEKLY,
+      seriesId: weeklySeries,
+      title: 'Weekly',
+      startAt,
+      status: 'completed',
+    })
+  }
+  // None of these count: pending, no time, or another user's row.
+  await event({ userId: WEEKLY, seriesId: weeklySeries, title: 'Weekly', startAt: at(-HOUR_MS) })
   await event({
-    userId: ALL_PAST,
-    title: 'Done last week',
-    startAt: at(-7 * DAY_MS),
+    userId: WEEKLY,
+    seriesId: weeklySeries,
+    title: 'Weekly',
+    startAt: null,
     status: 'completed',
   })
-  const old = await series(ALL_PAST, 'Old habit')
-  await event({ userId: ALL_PAST, seriesId: old, title: 'Old habit', startAt: at(-3 * DAY_MS) })
+  await event({
+    userId: STRANGER,
+    seriesId: weeklySeries,
+    title: 'Planted',
+    startAt: at(-HOUR_MS),
+    status: 'completed',
+  })
 })
 
 beforeEach(() => {
   vi.mocked(auth).mockReset()
 })
 
-describe('the Events table, sorted by when', () => {
-  it('opens on upcoming items by next start, then past and completed ones, then the timeless', async () => {
-    expect(await titles(OWNER)).toEqual([
-      'Run',
-      'Dentist',
-      'alpha',
-      'Beta',
-      'Yoga',
-      'Completed call',
-      'Starts now',
-      'Past lunch',
-      'Swim',
-      'Empty series',
-      'No time',
-    ])
+/** The JS week keys of WEEKLY's sessions in `timeZone`, counted. */
+function expectedWeeks(timeZone: string): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const startAt of WEEK_SESSIONS) {
+    const key = zonedWeekKey(startAt, timeZone)
+    counts[key] = (counts[key] ?? 0) + 1
+  }
+  return counts
+}
+
+function weeksOf(data: EventTableData): Record<string, number> {
+  return Object.fromEntries(
+    data.weekCounts
+      .filter((row) => row.seriesId === weeklySeries)
+      .map((row) => [row.week, row.count]),
+  )
+}
+
+describe('the Events list, in groups', () => {
+  it('splits every row into Upcoming, Recurring and Past, each in its own order', async () => {
+    expect(await groups(OWNER, { past: true })).toEqual({
+      upcoming: {
+        titles: ['All day today', 'In progress', 'Dentist', 'alpha', 'Beta', 'No time'],
+        count: 6,
+      },
+      recurring: { titles: ['Run', 'Late end', 'Yoga', 'empty series', 'Swim'], count: 5 },
+      past: {
+        titles: [
+          'Completed call',
+          'Ends now',
+          'Past lunch',
+          'No end',
+          'Course',
+          'Ended',
+          'Done to-do',
+        ],
+        count: 7,
+      },
+    })
   })
 
-  it('latest first reverses only the upcoming items; the rest still follow', async () => {
-    expect(await titles(OWNER, { dir: 'desc' })).toEqual([
-      'alpha',
-      'Beta',
-      'Yoga',
-      'Dentist',
-      'Run',
-      'Completed call',
-      'Starts now',
-      'Past lunch',
-      'Swim',
-      'Empty series',
-      'No time',
-    ])
+  it('Past closed: its count, but none of its rows', async () => {
+    const { past } = await groups(OWNER)
+
+    expect(past).toEqual({ titles: [], count: 7 })
   })
 
-  it('with nothing upcoming, lists the most recent first', async () => {
-    expect(await titles(ALL_PAST)).toEqual([
-      'Yesterday',
-      'Old habit',
-      'Done last week',
-      'Last month',
-    ])
+  it('reads the next start from SQL, never from another user’s row', async () => {
+    const { recurring } = await read(OWNER)
+    const nextOf = (title: string): string | null => {
+      const entry = recurring.entries.find((row) => row.series.title === title)
+      return entry?.nextStart?.toISOString() ?? null
+    }
+
+    expect(nextOf('Run')).toBe(at(HOUR_MS).toISOString())
+    expect(nextOf('Swim')).toBeNull()
   })
 
-  it('keeps the order under the type filters', async () => {
-    expect(await titles(OWNER, { type: 'repeating' })).toEqual([
-      'Run',
-      'Yoga',
-      'Swim',
-      'Empty series',
-    ])
-    expect(await titles(OWNER, { type: 'one-off' })).toEqual([
-      'Dentist',
-      'alpha',
-      'Beta',
-      'Completed call',
-      'Starts now',
-      'Past lunch',
-      'No time',
-    ])
+  it('keeps the groups under the type filters', async () => {
+    expect(await groups(OWNER, { type: 'repeating', past: true })).toEqual({
+      upcoming: { titles: [], count: 0 },
+      recurring: { titles: ['Run', 'Late end', 'Yoga', 'empty series', 'Swim'], count: 5 },
+      past: { titles: ['Course', 'Ended'], count: 2 },
+    })
+    expect(await groups(OWNER, { type: 'one-off', past: true })).toEqual({
+      upcoming: {
+        titles: ['All day today', 'In progress', 'Dentist', 'alpha', 'Beta', 'No time'],
+        count: 6,
+      },
+      recurring: { titles: [], count: 0 },
+      past: {
+        titles: ['Completed call', 'Ends now', 'Past lunch', 'No end', 'Done to-do'],
+        count: 5,
+      },
+    })
+  })
+
+  it('searches across every group', async () => {
+    expect(await groups(OWNER, { q: 'e', past: true })).toEqual({
+      upcoming: { titles: ['In progress', 'Dentist', 'Beta', 'No time'], count: 4 },
+      recurring: { titles: ['Late end', 'empty series'], count: 2 },
+      past: {
+        titles: ['Completed call', 'Ends now', 'No end', 'Course', 'Ended', 'Done to-do'],
+        count: 6,
+      },
+    })
+  })
+
+  it('caps a group at EVENTS_GROUP_LIMIT rows, soonest first, and still counts them all', async () => {
+    const { upcoming } = await read(CAPPED)
+
+    expect(upcoming.count).toBe(EVENTS_GROUP_LIMIT + OVER_CAP)
+    expect(upcoming.entries).toHaveLength(EVENTS_GROUP_LIMIT)
+    expect(titleOf(upcoming.entries[0]!)).toBe('Item 000')
+    expect(titleOf(upcoming.entries.at(-1)!)).toBe(`Item ${EVENTS_GROUP_LIMIT - 1}`)
   })
 
   it("never lists another user's rows", async () => {
-    expect(await titles(STRANGER)).toEqual([])
+    const data = await read(STRANGER, { past: true })
+
+    expect(data.upcoming.count + data.recurring.count + data.past.count).toBe(0)
+    expect(data.weekCounts).toEqual([])
+  })
+})
+
+describe('per-week completions', () => {
+  it("keys each week by its Sunday in the viewer's zone, as zonedWeekKey does, across DST", async () => {
+    const data = await read(WEEKLY, {}, NY)
+
+    expect(data.weekZone).toBe(NY)
+    expect(weeksOf(data)).toEqual(expectedWeeks(NY))
+    // The zone decides the week: New York and UTC split these sessions apart.
+    expect(expectedWeeks(NY)).not.toEqual(expectedWeeks('UTC'))
+  })
+
+  it('counts the same sessions in UTC weeks for a UTC viewer', async () => {
+    expect(weeksOf(await read(WEEKLY, {}, 'UTC'))).toEqual(expectedWeeks('UTC'))
+  })
+
+  it('a zone Postgres does not know falls back to UTC weeks instead of failing', async () => {
+    const data = await read(WEEKLY, {}, 'Mars/Olympus_Mons')
+
+    expect(data.weekZone).toBe('UTC')
+    expect(weeksOf(data)).toEqual(expectedWeeks('UTC'))
+    expect(data.recurring.entries.map(titleOf)).toEqual(['Weekly'])
   })
 })
