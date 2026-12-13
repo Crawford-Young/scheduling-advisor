@@ -23,6 +23,7 @@ import {
   skippedDays,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import { planSeriesGeneration } from '@/server/generation'
 import {
@@ -360,7 +361,15 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * its original day. An override Google moved to another day holds only its
  * own instant there (#475), beside that day's own occurrence, as in Google.
  *
- * Every kept row, linked or fixed on its own, still carries the old reminder
+ * An occurrence a check-in names is kept too (#771): the DELETE leaves it out
+ * (`noCheckIn`, src/server/check-in-kept.ts, as the sync's series clear does),
+ * so it keeps its id and the check-in its `event_id`, and the plan's own read
+ * sees it kept and puts no new occurrence on its instant
+ * (`planSeriesGeneration`). Like a linked row it holds no day, so a new time
+ * of day stands beside it, and it takes a new `fixed` or reminder lead time
+ * with the other kept rows (below).
+ *
+ * Every kept row, linked, checked in or fixed on its own, still carries the old reminder
  * lead time when this call changes it: the batch gives it the new one after
  * the DELETE, re-armed, as a reminder change with no rule change reaches every
  * upcoming occurrence (#480, cybond-specs#5). `is distinct from` compares, so a
@@ -383,8 +392,8 @@ async function editRule(
   try {
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
     const removed = current.fixed
-      ? allOf(upcoming, notLinked())
-      : allOf(upcoming, eq(events.fixed, false), notLinked())
+      ? allOf(upcoming, notLinked(), noCheckIn())
+      : allOf(upcoming, eq(events.fixed, false), notLinked(), noCheckIn())
     const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -667,9 +676,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
  * How many of a series' occurrences a change would keep (#285, #481): its
  * upcoming pending occurrences fixed on their own (none when the series row is
  * fixed itself). The `delete` kind counts exactly that, what `deleteFuture`
- * spares. The `edit` kind adds the rows a Google link points at, which a rule
- * edit also spares (`notLinked` in `editRule`); one WHERE, so a row both fixed
- * and linked counts once. A series `userId` does not own counts zero.
+ * spares. The `edit` kind adds the rows a Google link points at and the rows
+ * a check-in names (#771), which a rule edit also spares (`notLinked` and
+ * `noCheckIn` in `editRule`); one WHERE, so a row that is two of those counts
+ * once. A series `userId` does not own counts zero.
  */
 export async function countKeptFixedOccurrencesFor(
   userId: string,
@@ -686,7 +696,7 @@ export async function countKeptFixedOccurrencesFor(
     .where(
       allOf(
         futurePendingOccurrences(id, userId, new Date()),
-        kind === 'edit' ? or(fixedOnItsOwn, linked()) : fixedOnItsOwn,
+        kind === 'edit' ? or(fixedOnItsOwn, linked(), hasCheckIn()) : fixedOnItsOwn,
       ),
     )
   return { data: { count: row?.count ?? 0 } }

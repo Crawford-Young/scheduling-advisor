@@ -2384,11 +2384,13 @@ describe('the batch', () => {
     expect(statements[2]).toMatch(
       /where \("event_series"\."id" = \? and "event_series"\."user_id" = \? and "event_series"\."fixed" = \?\)$/,
     )
-    // The series clear keeps fixed, started and linked rows: strictly after now (review m1).
+    // The series clear keeps fixed, started, linked and checked-in rows: strictly
+    // after now (review m1), and never a row a check-in names (#771).
     expect(statements[3]).toBe(
       'delete from "events" where ("events"."user_id" = ? and "events"."series_id" in (?)' +
         ' and "events"."status" = ? and "events"."start_at" > ? and "events"."fixed" = ?' +
-        ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id")))',
+        ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id"))' +
+        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id"))',
     )
     // A retire or cancel never deletes a row edited after the run began (review 6 m4):
     // its stamp is judged against the run's own `now`, never the database's clock.

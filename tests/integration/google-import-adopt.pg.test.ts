@@ -448,18 +448,24 @@ describe('a delta that lists a fallback master that now maps (#756)', () => {
       seriesId,
     })
 
-    // A later rename in Google reaches them through the series, as any of its occurrences.
+    // A later rename in Google reaches the plain one through the series, as any
+    // of its occurrences. The checked-in one is kept by the rebuild (#771): the
+    // same row, in the text it had, still named by its check-in, alone on its slot.
     const again: GoogleEvent = { ...master, etag: '"m3"', summary: 'Team sync (again)' }
     await sync([again], 'token-756-later')
 
     expect(read.listGoogleEvents.mock.calls[2]![1]).toMatchObject({ syncToken: OLD_TOKEN })
     const after = await titlesById()
-    for (const slot of [slots.checkedIn, slots.plain]) {
-      const rows = await rowsAt(slot)
-      expect(rows.map((row) => [row.seriesId, after.get(row.id)])).toEqual([
-        [seriesId, 'Team sync (again)'],
-      ])
-    }
+    const plainRows = await rowsAt(slots.plain)
+    expect(plainRows.map((row) => [row.seriesId, after.get(row.id)])).toEqual([
+      [seriesId, 'Team sync (again)'],
+    ])
+    const checkedInRows = await rowsAt(slots.checkedIn)
+    expect(checkedInRows.map((row) => [row.id, row.seriesId, after.get(row.id)])).toEqual([
+      [seeded.checkedIn, seriesId, 'Team sync (renamed)'],
+    ])
+    const [checkIn] = await db.select().from(checkIns).where(eq(checkIns.userId, OWNER))
+    expect(checkIn).toMatchObject({ eventId: seeded.checkedIn })
   })
 })
 

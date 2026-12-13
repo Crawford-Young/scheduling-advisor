@@ -68,6 +68,7 @@ import {
   type SyncState,
   type TargetEvent,
 } from '@/server/google-import/plan'
+import { noCheckIn } from '@/server/check-in-kept'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
@@ -1035,18 +1036,19 @@ function batchOf(
   }
   if (plan.seriesClears.length > 0) {
     writes.push(
-      db
-        .delete(events)
-        .where(
-          and(
-            eq(events.userId, userId),
-            inArray(events.seriesId, plan.seriesClears),
-            eq(events.status, 'pending'),
-            gt(events.startAt, now),
-            eq(events.fixed, false),
-            notLinked(),
-          ),
+      db.delete(events).where(
+        and(
+          eq(events.userId, userId),
+          inArray(events.seriesId, plan.seriesClears),
+          eq(events.status, 'pending'),
+          gt(events.startAt, now),
+          eq(events.fixed, false),
+          notLinked(),
+          // A row a check-in names stays with its id (#771); generation's own
+          // read sees it kept and puts no second occurrence on its slot.
+          noCheckIn(),
         ),
+      ),
     )
   }
   if (plan.eventDeletes.length > 0) {
