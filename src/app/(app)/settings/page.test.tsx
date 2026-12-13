@@ -94,11 +94,14 @@ afterEach(() => {
   document.documentElement.className = ''
 })
 
-async function renderPage(user: Record<string, unknown> = {}): Promise<void> {
+async function renderPage(
+  user: Record<string, unknown> = {},
+  searchParams: { readonly from?: string } = {},
+): Promise<void> {
   authMock.mockResolvedValue({ user: { id: 'user-1' } })
   findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada', ...user })
   // AppShell's <main> is the scroll container the page renders into.
-  render(<main>{await SettingsPage()}</main>)
+  render(<main>{await SettingsPage({ searchParams: Promise.resolve(searchParams) })}</main>)
 }
 
 function headingLevels(): number[] {
@@ -235,6 +238,24 @@ describe('SettingsPage', () => {
     await renderPage()
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+  })
+
+  // #804: Settings was hard to leave. A back link to Me, the account hub its
+  // rows live on, sits over the heading.
+  it('leads with a way back to Me, above the heading', async () => {
+    await renderPage()
+    const back = screen.getByRole('link', { name: 'Me' })
+    expect(back).toHaveAttribute('href', '/me')
+    expect(
+      back.compareDocumentPosition(screen.getByRole('heading', { level: 1 })) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
+  it('goes back to the Calendar when the calendar sent the person here', async () => {
+    await renderPage({}, { from: 'calendar' })
+    expect(screen.getByRole('link', { name: 'Calendar' })).toHaveAttribute('href', '/calendar')
+    expect(screen.queryByRole('link', { name: 'Me' })).toBeNull()
   })
 
   // Short sections fit without a jump nav: the strip cost a row of

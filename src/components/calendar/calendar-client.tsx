@@ -960,7 +960,7 @@ export function CalendarClient({
             <span>
               Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
               <Link
-                href="/settings#integrations"
+                href="/settings?from=calendar#integrations"
                 className="text-foreground font-medium underline underline-offset-4"
               >
                 Settings

@@ -68,7 +68,7 @@ export default auth((req) => {
  */
 export const config = {
   matcher: [
-    '/(calendar|chat|events|friends|goals|me|reflections|sessions|settings|tokens|u|upgrade)(/.*)?',
+    '/(calendar|chat|check-in|events|friends|goals|me|reflections|sessions|settings|tokens|u|upgrade)(/.*)?',
     // The OAuth consent page. `/oauth/authorize` is deliberately absent: it
     // calls auth() itself, so a signed-out person reaches /login WITH a
     // callbackUrl back to the request (cybond-specs#37).

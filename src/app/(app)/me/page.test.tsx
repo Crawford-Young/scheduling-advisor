@@ -237,7 +237,7 @@ describe('MePage', () => {
     const nav = screen.getByRole('navigation', { name: 'Account' })
     const links = within(nav).getAllByRole('link')
     expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
-      ['Daily check-in', '/reflections#day-check-in'],
+      ['Daily check-in', '/check-in?from=me'],
       ['Goals', '/goals'],
       ['Settings', '/settings'],
       ['Integrations', '/settings#integrations'],

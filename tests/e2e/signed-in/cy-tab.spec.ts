@@ -11,8 +11,8 @@ import {
 import { E2E_TIMEZONE, SIGNED_IN_ENABLED } from '../support/e2e-config'
 
 // Owner ruling: "cy nav should send to reflections not to chat". The Cy tab
-// (tab bar and sidebar) always lands on /reflections, today's check-in above
-// the conversation list, whatever conversations exist and wherever it is
+// (tab bar and sidebar) always lands on /reflections, the conversation list
+// (the day check-in has its own page since #804), whatever conversations exist and wherever it is
 // tapped from, and it reads as current there and in every chat. It never opens
 // a conversation by itself (the earlier owner bug: the tab resumed the most
 // recent one). Reflections is the one home for Cy: the bare /chat index
@@ -35,7 +35,7 @@ const CY_REPLY = 'Happy to help with that.'
 // chat "New conversation" reopens, so parallel tests would share it.
 test.describe.configure({ mode: 'default' })
 
-// The check-in card is "today" in the viewer's zone: pin it to the seed's.
+// Dates on the page follow the viewer's zone: pin it to the seed's.
 test.use({ timezoneId: E2E_TIMEZONE })
 
 test.beforeAll(async () => {
@@ -46,19 +46,14 @@ test.beforeAll(async () => {
 const composer = (page: Page): Locator => page.getByRole('textbox', { name: 'Message Cy' })
 
 /**
- * Reflections: today's check-in above the conversation list holding `listed`,
- * and no chat on screen, new or resumed.
+ * Reflections: the conversation list holding `listed`, no day check-in (its
+ * own page since #804), and no chat on screen, new or resumed.
  */
 async function expectReflections(page: Page, listed: string = CHAT_FIXTURE_TITLE): Promise<void> {
   await expect(page).toHaveURL(REFLECTIONS_PAGE)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Reflections')
-  const checkIn = page.getByRole('heading', { level: 2, name: /^Today · / })
-  const conversation = page.getByRole('main').getByRole('link', { name: listed })
-  await expect(checkIn).toBeVisible()
-  await expect(conversation).toBeVisible()
-  const checkInBox = await checkIn.boundingBox()
-  const conversationBox = await conversation.boundingBox()
-  expect(checkInBox?.y ?? Infinity).toBeLessThan(conversationBox?.y ?? -Infinity)
+  await expect(page.getByRole('main').getByRole('link', { name: listed })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 2, name: /^Today · / })).toHaveCount(0)
   // No chat is open, new or resumed (the table's Preview column may quote a message).
   await expect(composer(page)).toHaveCount(0)
 }

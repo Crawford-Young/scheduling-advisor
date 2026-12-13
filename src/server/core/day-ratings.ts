@@ -74,6 +74,7 @@ export async function setDayRatingFor(
     // A write that carried a note is a note save: the editor shows this as is.
     return { error: note === undefined ? RATING_SAVE_FAILED : NOTE_SAVE_FAILED }
   }
+  revalidatePath('/check-in')
   revalidatePath('/reflections')
   revalidatePath('/calendar')
   return { data: { date, rating: rating as DayRating } }

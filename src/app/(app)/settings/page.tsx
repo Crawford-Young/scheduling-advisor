@@ -10,6 +10,8 @@ import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
 import { TemplatesSection } from './templates-section'
 import { ScrollToHash } from './scroll-to-hash'
+import { BackLink } from '@/components/layout/back-link'
+import { BACK_TO_ME, backTargetFor } from '@/lib/back-link'
 import { env } from '@/env'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
@@ -28,9 +30,17 @@ import {
   MAX_DISPLAY_MINUTES,
 } from '@/lib/calendar-windows'
 
-export default async function SettingsPage() {
+interface SettingsPageProps {
+  readonly searchParams: Promise<{ from?: string | string[] }>
+}
+
+export default async function SettingsPage({
+  searchParams,
+}: SettingsPageProps): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
+  // #804: back to Me, the hub Settings' rows live on, unless a link said otherwise.
+  const back = backTargetFor((await searchParams).from, BACK_TO_ME)
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   const prefs = await getCalendarPrefs()
   const calendarStatus = await getCalendarConnection(session.user.id)
@@ -54,6 +64,9 @@ export default async function SettingsPage() {
     <ViewTransition enter="reveal-enter" default="none">
       <div className="mx-auto max-w-2xl">
         <ScrollToHash />
+        <div className="mb-2">
+          <BackLink href={back.href} label={back.label} />
+        </div>
         <h1 className="text-foreground mb-6 text-2xl font-bold tracking-tight">Settings</h1>
         <SettingsForm
           initialName={user?.name ?? ''}

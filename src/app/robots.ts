@@ -22,6 +22,7 @@ export default function robots(): MetadataRoute.Robots {
           '/api/',
           '/calendar',
           '/chat',
+          '/check-in',
           '/events',
           '/friends',
           '/goals',

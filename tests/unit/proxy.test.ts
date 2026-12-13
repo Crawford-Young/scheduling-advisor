@@ -76,6 +76,8 @@ const PROTECTED_PATHS = [
   '/calendar',
   '/calendar/anything',
   '/chat/abc123',
+  // The daily check-in's own page (#804).
+  '/check-in',
   '/me',
   '/goals',
   '/goals/new',

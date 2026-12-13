@@ -67,9 +67,9 @@ export default async function MePage(): Promise<React.JSX.Element> {
           <MyGear gear={gear} />
           <nav aria-label="Account">
             <ul className="divide-border divide-y">
-              {/* The day check-in lives on /reflections, which no tab reaches. */}
+              {/* The check-in is sidebar-only, so this row is how phones reach it. */}
               <ListRowLink
-                href="/reflections#day-check-in"
+                href="/check-in?from=me"
                 icon={<ClipboardCheck className={ICON_CLASS} />}
                 label="Daily check-in"
               />

@@ -58,6 +58,7 @@ describe('setDayRatingFor', () => {
     expect(mockOnConflict).toHaveBeenCalledWith(
       expect.objectContaining({ target: [dayRatings.userId, dayRatings.date] }),
     )
+    expect(revalidatePath).toHaveBeenCalledWith('/check-in')
     expect(revalidatePath).toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })

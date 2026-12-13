@@ -17,9 +17,9 @@ import {
 import type { DayRating } from '@/lib/day-rating'
 import { setDayRating } from '@/server/actions/day-ratings'
 
-// The calendar's evening "Check in on today" card: the day check-in lives on
-// /reflections, which no nav tab reaches, so the main screen points at it once
-// the day is done. It also takes the day's 1-5 rating (cybond-specs#34), saved
+// The calendar's evening "Check in on today" card: the day check-in has its own
+// page (/check-in), which no phone tab reaches, so the main screen points at it
+// once the day is done. It also takes the day's 1-5 rating (cybond-specs#34), saved
 // on tap, and once the day is rated its optional private note (DayNoteField):
 // the two share the card's one status line and alert, and never write at once.
 // Dismissing the card with unsaved note text saves it. Visibility depends on the browser's clock and storage, so nothing
@@ -211,7 +211,7 @@ export function CheckInPrompt({
         <p className="text-muted-foreground text-sm">How did your day go?</p>
       </div>
       <Button asChild size="sm" className="min-h-11 shrink-0">
-        <Link href="/reflections#day-check-in">
+        <Link href="/check-in?from=calendar">
           Check in
           <LinkPendingReporter />
         </Link>
