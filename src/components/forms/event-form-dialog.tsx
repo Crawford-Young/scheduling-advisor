@@ -95,8 +95,9 @@ export interface EventFormValues {
   /** Absent/null = one-off event. Present = the event is (or becomes) a series. */
   readonly recurrence?: EventFormRecurrence | null
   /**
-   * Habit tracking. Emitted only where the dialog shows the tracking fields
-   * (`showTracking`); `weeklyTarget` is null whenever `tracked` is false.
+   * Tracking (#798). Emitted only where the dialog shows the tracking fields
+   * (`showTracking`). A series is tracked unless switched off; a one-off only
+   * when switched on. `weeklyTarget` is null unless a tracked series sends it.
    */
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
@@ -185,9 +186,10 @@ export interface EventFormDialogProps {
    */
   readonly showRecurrence?: boolean
   /**
-   * Shows the "Track as a habit" switch and "Weekly target" field. Defaults to
-   * create mode only; the Events page's series edit site opts in. When hidden, the
-   * payload omits `tracked` and `weeklyTarget` entirely.
+   * Shows the tracking switch ("Track as a habit" while repeating, "Track this
+   * event" for a one-off) and, for a tracked series, the "Weekly target" field.
+   * Defaults to create mode only; the Events page's series edit site opts in.
+   * When hidden, the payload omits `tracked` and `weeklyTarget` entirely.
    */
   readonly showTracking?: boolean
   /**
@@ -716,7 +718,10 @@ export function EventFormDialog({
   const [repeatOn, setRepeatOn] = React.useState<number[]>([])
 
   // ── Habit tracking ──────────────────────────────────────────────────────
-  const [tracked, setTracked] = React.useState(initialValues?.tracked ?? false)
+  // #798: until the person flips the switch (or the dialog is seeded with a value), tracking
+  // follows Repeat: a series is tracked, a one-off is not.
+  const [tracked, setTracked] = React.useState(initialValues?.tracked ?? seeded.freq !== 'none')
+  const [trackedTouched, setTrackedTouched] = React.useState(initialValues?.tracked !== undefined)
   // undefined = not typed yet: the field shows (and submits) the rule's
   // sessions per week, following Repeat edits until the user types a value.
   const [typedTarget, setTypedTarget] = React.useState<number | undefined>(
@@ -726,15 +731,15 @@ export function EventFormDialog({
     initialValues?.weeklyTarget !== undefined && initialValues.weeklyTarget !== null,
   )
   const weeklyTarget = targetTyped ? typedTarget : sessionsPerWeek(freq, weekdays)
-  // A habit is a tracked SERIES (habits slice 2): tracking exists only while the
-  // event repeats, so a one-off is never submitted tracked — even if seeded so.
-  const trackable = showTracking && freq !== 'none'
-  const isTracked = trackable && tracked
+  const repeats = freq !== 'none'
+  const isTracked = showTracking && tracked
+  // A habit is a tracked SERIES: only it has a weekly target.
+  const isHabit = isTracked && repeats
 
   // ── Uses gear (#758) ────────────────────────────────────────────────────
   const seededUsesGear = initialValues?.usesGear ?? false
   const [usesGear, setUsesGear] = React.useState(seededUsesGear)
-  // Like tracking, offered only while the event repeats: a one-off gets no gear section.
+  // Offered only while the event repeats: a one-off gets no gear section.
   const usesGearShown = showUsesGear && freq !== 'none'
 
   // ── Details ─────────────────────────────────────────────────────────────
@@ -774,6 +779,11 @@ export function EventFormDialog({
     if (!allDay && !(storedFixed && fixed)) {
       setEndTime(templateEndTime(startTime, template.durationMinutes))
     }
+  }
+
+  function handleTrackedChange(checked: boolean): void {
+    setTrackedTouched(true)
+    setTracked(checked)
   }
 
   function handleTargetChange(value: number | undefined): void {
@@ -897,7 +907,7 @@ export function EventFormDialog({
     timeInGap,
     repeatOnInGap: repeatOnGapDay !== null,
     weekdaysMissing: freq === 'weekly' && weekdays.length === 0,
-    weeklyTargetInvalid: isTracked && !isValidWeeklyTarget(weeklyTarget),
+    weeklyTargetInvalid: isHabit && !isValidWeeklyTarget(weeklyTarget),
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
   const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount, 'edit') : null
@@ -910,8 +920,9 @@ export function EventFormDialog({
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
     setFreq(nextFreq)
-    // Turning Repeat off only hides tracking (the payload gates it on a set Repeat); the switch
-    // keeps its state, so a Repeat round trip never silently untracks a habit being edited.
+    // Tracking follows Repeat until the switch is flipped; once flipped (or seeded) it keeps
+    // its state, so a Repeat round trip never silently untracks a habit being edited.
+    if (!trackedTouched) setTracked(nextFreq !== 'none')
     if (nextFreq === 'weekly') {
       setWeekdays([anchor.getDay()])
     } else if (nextFreq === 'monthly') {
@@ -986,7 +997,7 @@ export function EventFormDialog({
 
     const recurrence = showRecurrence ? buildRecurrence() : undefined
     const tracking = showTracking
-      ? { tracked: isTracked, weeklyTarget: isTracked ? (weeklyTarget ?? null) : null }
+      ? { tracked: isTracked, weeklyTarget: isHabit ? (weeklyTarget ?? null) : null }
       : {}
 
     const { startAt, endAt, slot } = built
@@ -1367,21 +1378,21 @@ export function EventFormDialog({
           </div>
         )}
 
-        {/* Habit tracking — a tracked series is a habit; offered only while repeating. */}
-        {trackable && (
+        {/* Tracking (#798) — a tracked series is a habit, with a weekly target. */}
+        {showTracking && (
           <div className="border-border flex flex-col gap-4 border-t pt-4">
             <div className="flex items-center gap-2">
               <Switch
                 id={trackedId}
                 checked={tracked}
-                onCheckedChange={setTracked}
+                onCheckedChange={handleTrackedChange}
                 aria-labelledby={`${trackedId}-label`}
               />
               <Label id={`${trackedId}-label`} htmlFor={trackedId}>
-                Track as a habit
+                {repeats ? 'Track as a habit' : 'Track this event'}
               </Label>
             </div>
-            {tracked && (
+            {isHabit && (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor={targetId}>Weekly target</Label>
                 <NumberInput
@@ -1419,7 +1430,7 @@ export function EventFormDialog({
           </div>
         )}
 
-        {/* Remind me (cybond-specs#5) — habits and exercise sessions only. */}
+        {/* Remind me (cybond-specs#5) — tracked events and exercise sessions only. */}
         {showReminder && (
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={remindId}>Remind me</Label>

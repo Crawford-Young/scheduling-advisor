@@ -31,6 +31,8 @@ export interface SeriesOccurrence {
   readonly seriesId: string | null
   readonly startAt: Date | null
   readonly status: string
+  /** Only a tracked occurrence counts toward the streak (#798). */
+  readonly tracked: boolean
 }
 
 export interface EventTableData {
@@ -205,6 +207,7 @@ export async function getEventTable(view: EventsView, now: Date): Promise<EventT
             seriesId: events.seriesId,
             startAt: events.startAt,
             status: events.status,
+            tracked: events.tracked,
           })
           .from(events)
           .where(and(eq(events.userId, userId), inArray(events.seriesId, seriesIds))),

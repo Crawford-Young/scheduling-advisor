@@ -26,6 +26,7 @@ import {
 } from '@/server/google-import/manage'
 import { collapseDuplicates } from '@/server/google-import/collapse'
 import { syncIfStale } from '@/server/google-import/runs'
+import { updateSeriesFor } from '@/server/core/series'
 import {
   MAX_ADOPTIONS_PER_RUN,
   SYNC_LEASE_MS,
@@ -676,6 +677,85 @@ describe('the 410 resync', () => {
       lastErrorAt: LATER,
       syncLockedUntil: null,
     })
+  })
+})
+
+// #798: the person turns tracking on for an imported series. The save reaches
+// the series' pending rows and rewrites no rule, and the next sync keeps it:
+// the import never writes `tracked` on a series or a row it already holds, a
+// new override or RDATE row takes the series' value, and a Google rule change
+// rebuilds from the stored series, flag included. No row is duplicated.
+describe('tracking an imported series (#798)', () => {
+  async function trackGym(): Promise<string> {
+    await firstSync()
+    const seriesId = (await linkOf('gym0001'))!.seriesId!
+    const saved = await updateSeriesFor(OWNER, { id: seriesId, tracked: true })
+    expect(saved).toHaveProperty('data')
+    return seriesId
+  }
+
+  async function rowsOf(seriesId: string) {
+    return (await eventsOf()).filter((row) => row.seriesId === seriesId)
+  }
+
+  function expectTrackedAndUnique(rows: Awaited<ReturnType<typeof rowsOf>>): void {
+    const pending = rows.filter((row) => row.status === 'pending')
+    expect(pending.length).toBeGreaterThan(0)
+    expect(pending.every((row) => row.tracked)).toBe(true)
+    const starts = rows.map((row) => row.startAt!.getTime())
+    expect(new Set(starts).size).toBe(starts.length)
+  }
+
+  it('the save tracks every pending row of it and rebuilds none', async () => {
+    await firstSync()
+    const seriesId = (await linkOf('gym0001'))!.seriesId!
+    const before = (await rowsOf(seriesId)).map((row) => row.id).sort()
+
+    await updateSeriesFor(OWNER, { id: seriesId, tracked: true })
+
+    const rows = await rowsOf(seriesId)
+    expect(rows.map((row) => row.id).sort()).toEqual(before)
+    expectTrackedAndUnique(rows)
+  })
+
+  it('stays tracked through a 410 full re-list, on the same rows, with no duplicate', async () => {
+    const seriesId = await trackGym()
+    const before = (await rowsOf(seriesId)).map((row) => row.id).sort()
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(await eventSeriesById(seriesId)).toMatchObject({ tracked: true })
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'active', seriesId })
+    const rows = await rowsOf(seriesId)
+    expect(rows.map((row) => row.id).sort()).toEqual(before)
+    expectTrackedAndUnique(rows)
+  })
+
+  it('stays tracked through an incremental sync: its rebuilt rows and new override too', async () => {
+    const seriesId = await trackGym()
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(await eventSeriesById(seriesId)).toMatchObject({ tracked: true })
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'active', seriesId })
+    const moved = await linkOf('gym0001_20270115T120000Z')
+    expect(await eventById(moved!.eventId)).toMatchObject({ seriesId, tracked: true })
+    expectTrackedAndUnique(await rowsOf(seriesId))
+  })
+
+  it('an untracked imported series gives its new override no tracking', async () => {
+    await firstSync()
+    const seriesId = (await linkOf('gym0001'))!.seriesId!
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    const moved = await linkOf('gym0001_20270115T120000Z')
+    expect(await eventById(moved!.eventId)).toMatchObject({ seriesId, tracked: false })
   })
 })
 

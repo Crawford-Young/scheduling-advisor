@@ -263,7 +263,7 @@ describe('toSeriesSubmitInput', () => {
     expect(input).not.toHaveProperty('activityId')
   })
 
-  it('defaults tracking off and until to null', () => {
+  it('defaults tracking on (a series is a habit, #798) and until to null', () => {
     const input = toSeriesSubmitInput({
       title: 'Sync',
       startAt: start.toISOString(),
@@ -280,7 +280,7 @@ describe('toSeriesSubmitInput', () => {
       description: 'd',
       location: 'l',
       color: 'blue',
-      tracked: false,
+      tracked: true,
       weeklyTarget: null,
       dayOfMonth: 7,
       until: null,

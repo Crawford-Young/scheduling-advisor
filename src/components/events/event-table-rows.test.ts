@@ -19,8 +19,9 @@ function occurrence(
   startAt: string | null,
   status: 'pending' | 'completed',
   seriesId = 'ser-1',
+  tracked = true,
 ): SeriesOccurrence {
-  return { id, seriesId, startAt: startAt === null ? null : new Date(startAt), status }
+  return { id, seriesId, startAt: startAt === null ? null : new Date(startAt), status, tracked }
 }
 
 describe('toSeriesActionsRow', () => {
@@ -133,18 +134,18 @@ describe('toEventsTableRows', () => {
     })
   })
 
-  it('computes progress for an untracked series too, so turning tracking on shows it at once', () => {
+  it('counts this week for an untracked series too, but its streak only from tracked sessions (#798)', () => {
     const [row] = toEventsTableRows(
       {
         entries: [{ kind: 'series', series: seriesRowDb({ tracked: false, weeklyTarget: null }) }],
-        occurrences: [occurrence('a', '2026-12-07T07:00:00.000Z', 'completed')],
+        occurrences: [occurrence('a', '2026-12-07T07:00:00.000Z', 'completed', 'ser-1', false)],
       },
       NOW,
       'UTC',
       {},
       NO_IMPORT,
     )
-    expect(row).toMatchObject({ completedThisWeek: 1, streak: 1, nextStartIso: null })
+    expect(row).toMatchObject({ completedThisWeek: 1, streak: 0, nextStartIso: null })
   })
 
   it('gives each series row the goals it works toward, and none to an unlinked one', () => {

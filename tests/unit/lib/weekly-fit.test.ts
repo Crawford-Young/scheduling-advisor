@@ -236,13 +236,21 @@ describe('computeWeeklyStreak', () => {
   function done(
     startAt: string,
     seriesId = 'ser-1',
+    tracked = true,
   ): {
     id: string
     seriesId: string
     status: string
     startAt: Date
+    tracked: boolean
   } {
-    return { id: `e-${seriesId}-${startAt}`, seriesId, status: 'completed', startAt: at(startAt) }
+    return {
+      id: `e-${seriesId}-${startAt}`,
+      seriesId,
+      status: 'completed',
+      startAt: at(startAt),
+      tracked,
+    }
   }
 
   it('is 0 with no completed occurrences', () => {
@@ -306,11 +314,27 @@ describe('computeWeeklyStreak', () => {
   it('ignores other series, pending occurrences and occurrences with no start', () => {
     const events = [
       done('2026-01-05T09:00:00.000Z', 'ser-2'),
-      { id: 'p1', seriesId: 'ser-1', status: 'pending', startAt: at('2026-01-05T09:00:00.000Z') },
-      { id: 'n1', seriesId: 'ser-1', status: 'completed', startAt: null },
+      {
+        id: 'p1',
+        seriesId: 'ser-1',
+        status: 'pending',
+        startAt: at('2026-01-05T09:00:00.000Z'),
+        tracked: true,
+      },
+      { id: 'n1', seriesId: 'ser-1', status: 'completed', startAt: null, tracked: true },
     ]
 
     expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 1 }, events, now, 'UTC')).toBe(0)
+  })
+
+  it('counts only tracked occurrences: one done while the series was untracked does not (#798)', () => {
+    const events = [
+      done('2026-01-05T09:00:00.000Z'),
+      done('2025-12-29T09:00:00.000Z', 'ser-1', false),
+      done('2025-12-22T09:00:00.000Z'),
+    ]
+
+    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 1 }, events, now, 'UTC')).toBe(1)
   })
 
   it("buckets by the viewer's week, not UTC's (#85)", () => {
