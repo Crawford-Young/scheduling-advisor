@@ -107,7 +107,7 @@ async function openAtRest(
   return region
 }
 
-/** Turns "Show sleeping hours" on, from the toolbar's switch or the phone's view menu. */
+/** Turns "Show sleeping hours" on, from the header's switch or the phone's view menu. */
 async function showSleepingHours(page: Page, phone: boolean, input: Input): Promise<void> {
   if (!phone) {
     const toggle = page.getByRole('switch', { name: 'Show sleeping hours' })
