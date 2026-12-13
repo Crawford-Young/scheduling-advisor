@@ -41,7 +41,6 @@ import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
-import { watchDayHeaderExpansion } from '@/components/calendar/day-header-expansion'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
@@ -66,6 +65,11 @@ export interface CalendarNav {
   readonly goTo: (date: Date) => void
   /** Opens `date` in Day view (a Month day or pill). */
   readonly openDay: (date: Date) => void
+  /**
+   * The library's report of a day-header click holding a column (its day) or
+   * letting go (null): `WeekCalendarView`'s `onExpandedDayChange` (#791).
+   */
+  readonly onExpandedDayChange: (day: Date | null) => void
 }
 
 interface CalendarNavigatorProps {
@@ -212,9 +216,14 @@ export function CalendarNavigator({
   const [picked, setPicked] = React.useState<Date | null>(null)
   const [expandedDate, setExpandedDate] = React.useState<string | undefined>(undefined)
   // A library day-header click holds a column (#784): its 3fr wins over
-  // expandedDate, so Today reads not pressed while it holds.
+  // expandedDate, so Today reads not pressed while it holds. The library
+  // reports the hold and its end (#791), but not its own unmount: Month
+  // unmounts the grid, so navigate drops the hold there.
   const [headerHeld, setHeaderHeld] = React.useState(false)
-  const watchHeaders = React.useMemo(() => watchDayHeaderExpansion(setHeaderHeld), [])
+  const onExpandedDayChange = React.useCallback(
+    (day: Date | null) => setHeaderHeld(day !== null),
+    [],
+  )
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const titleRef = React.useRef<HTMLButtonElement>(null)
@@ -255,6 +264,7 @@ export function CalendarNavigator({
     setAnchor(nextAnchor)
     setPicked(nextPicked)
     setExpandedDate(nextExpandedDate)
+    if (nextView === 'month') setHeaderHeld(false)
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)
@@ -345,9 +355,8 @@ export function CalendarNavigator({
         />
       </aside>
       {/* The header lays out by its own width (a container query), not the
-          viewport's: beside the expanded app sidebar a tablet has a phone's room.
-          watchHeaders reads the grid's day headers below it (#784). */}
-      <div ref={watchHeaders} className="@container flex min-w-0 grow flex-col">
+          viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
+      <div className="@container flex min-w-0 grow flex-col">
         <div
           className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'flex-wrap gap-x-2 gap-y-3')}
         >
@@ -482,6 +491,7 @@ export function CalendarNavigator({
           expandedDate,
           goTo: (date) => navigate(view, date),
           openDay,
+          onExpandedDayChange,
         })}
       </div>
       <CalendarShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} />
