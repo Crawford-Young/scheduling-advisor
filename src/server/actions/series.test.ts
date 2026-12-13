@@ -286,7 +286,8 @@ describe('createSeries', () => {
         weekdays: [1, 3, 5],
         generatedThrough: expect.any(Date),
         startsAt: null,
-        tracked: false,
+        // #798: a series is tracked unless the input says otherwise.
+        tracked: true,
         weeklyTarget: null,
       }),
     )
@@ -563,7 +564,8 @@ describe('createDaySeries', () => {
         title: 'Span',
         color: 'violet',
         visibility: 'busy',
-        tracked: false,
+        // #798: a dragged series is tracked, like every new series.
+        tracked: true,
         fixed: false,
         weeklyTarget: null,
         freq: 'weekly',

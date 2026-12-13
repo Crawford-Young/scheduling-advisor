@@ -7,6 +7,7 @@ import {
   dayRatingsOf,
   deleteSession,
   deleteUser,
+  REFLECTION_EVENT_TITLES,
   seedDayRating,
   seedReflectionUser,
   setBirthYearOf,
@@ -26,7 +27,8 @@ import { settle } from '../support/settle'
 // the calendar's evening card, see it coloured in the year heatmap, set and
 // clear the birth year behind the life-in-weeks grid, and axe both views. Each
 // test signs in as its OWN fresh user (seedReflectionUser: three events today,
-// UTC), so no shared row changes and the evening card is not pre-dismissed.
+// UTC, the reading block untracked), so no shared row changes and the evening
+// card is not pre-dismissed.
 const test = base.extend<{ readonly rater: ReflectionUser }>({
   timezoneId: E2E_TIMEZONE,
   rater: [
@@ -317,6 +319,13 @@ test.describe('on /reflections', () => {
     rater,
   }) => {
     await openReflections(page)
+    // #798: the Today card lists tracked events only.
+    await expect(
+      checkIn(page).getByText(REFLECTION_EVENT_TITLES.walk, { exact: true }),
+    ).toBeVisible()
+    await expect(
+      checkIn(page).getByText(REFLECTION_EVENT_TITLES.read, { exact: true }),
+    ).toHaveCount(0)
     await tapRating(checkIn(page), 4)
     await saveCheckIn(page)
     await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])

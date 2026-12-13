@@ -77,8 +77,9 @@ export function zonedWeekBounds(now: Date, timeZone: string): WeekBounds {
  * weekly target. Counts events that (a) are the series' occurrences
  * (`seriesId`), (b) are `completed`, and (c) start inside the week, in
  * `timeZone`, that holds `now`. A series' occurrences count whatever their
- * own `tracked` flag says: tracking is a fill field, so occurrences generated
- * before tracking was switched on still belong to the habit.
+ * own `tracked` flag says: switching tracking on reaches pending rows only
+ * (#798), so a row completed before then still counts this week. The streak
+ * (`computeWeeklyStreak`) does not count it.
  */
 export function computeWeeklyFit(
   habit: WeeklyFitHabit,

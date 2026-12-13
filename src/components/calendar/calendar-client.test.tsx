@@ -2390,7 +2390,8 @@ describe('CalendarClient — Add menu Event recurrence routing', () => {
       location: 'Office',
       color: 'blue',
       visibility: 'busy',
-      tracked: false,
+      // #798: a series with no tracking value from the form is tracked.
+      tracked: true,
       fixed: false,
       weeklyTarget: null,
       details: [
