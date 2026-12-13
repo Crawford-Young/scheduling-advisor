@@ -1150,6 +1150,12 @@ describe('MyGear', () => {
       }
     })
 
+    it('mutes the add label so it reads below the section heading (#780)', () => {
+      render(<MyGear gear={gear()} />)
+      const label = within(part('Workout')).getByText('Add to Workout', { selector: 'label' })
+      expect(label).toHaveClass('text-muted-foreground')
+    })
+
     it('passes axe when empty', async () => {
       render(
         <main>
