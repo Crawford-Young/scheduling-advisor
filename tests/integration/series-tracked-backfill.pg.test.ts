@@ -6,14 +6,16 @@ import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
 // It is known by either marker: a google_event_links row targets it (any kind,
 // any state), or one of its rows (any status) is a link's event (an override
 // or an RDATE row), which outlives the master link after a disconnect with
-// "remove" or a master that turned fallback or one-off. Completed occurrences
-// and one-off events keep what they had. The statements are read from the
+// "remove" or a master that turned fallback or one-off. An ended series with
+// neither marker, whose owner has an import calendar row, stays untracked too:
+// that is what those paths leave of a series with no exceptions. Completed
+// occurrences and one-off events keep what they had. The statements are read from the
 // migration file and sent one by one, as the neon-http migrator sends them, on
 // a schema the migrator has already taken past 0054, as a re-run would meet it.
 
 vi.mock('server-only', () => ({}))
 
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, or } from 'drizzle-orm'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { disconnectImport } from '@/server/google-import/manage'
@@ -38,8 +40,14 @@ const IMPORTED_DETACHED = '00000000-0000-4000-8000-00000000a704'
 const CANCELLED_ONLY = '00000000-0000-4000-8000-00000000a705'
 const TURNED_FALLBACK = '00000000-0000-4000-8000-00000000a706'
 const TURNED_ONE_OFF = '00000000-0000-4000-8000-00000000a707'
+const TURNED_FALLBACK_BARE = '00000000-0000-4000-8000-00000000a708'
+const ENDS_LATER = '00000000-0000-4000-8000-00000000a709'
 const SAM_PLAIN = '00000000-0000-4000-8000-00000000b701'
+const SAM_ENDED = '00000000-0000-4000-8000-00000000b702'
 const NOOR_REMOVED = '00000000-0000-4000-8000-00000000c701'
+const NOOR_REMOVED_BARE = '00000000-0000-4000-8000-00000000c702'
+/** A series' title ends with the last hex digits of its id. */
+const TITLE_ID_DIGITS = 3
 
 const START_MINUTES = 420
 const DURATION_MIN = 30
@@ -66,7 +74,7 @@ interface SeriesSeed {
   readonly userId: string
   readonly trackedBefore: boolean
   readonly trackedAfter: boolean
-  /** Set on a series the import ended (`endSeries` in plan.ts). */
+  /** Set on a series that ended (`endSeries` in plan.ts), or will end. */
   readonly until?: Date
 }
 
@@ -89,8 +97,22 @@ const SERIES: readonly SeriesSeed[] = [
   { id: CANCELLED_ONLY, userId: ROBIN, trackedBefore: false, trackedAfter: false },
   { id: TURNED_FALLBACK, userId: ROBIN, trackedBefore: false, trackedAfter: false, until: PAST },
   { id: TURNED_ONE_OFF, userId: ROBIN, trackedBefore: false, trackedAfter: false, until: PAST },
+  // No exceptions: its master turned fallback and no link or row of it is left to name it.
+  {
+    id: TURNED_FALLBACK_BARE,
+    userId: ROBIN,
+    trackedBefore: false,
+    trackedAfter: false,
+    until: PAST,
+  },
+  // The person's, ending later: open still, so tracked though Robin imports.
+  { id: ENDS_LATER, userId: ROBIN, trackedBefore: false, trackedAfter: true, until: FUTURE },
   { id: SAM_PLAIN, userId: SAM, trackedBefore: false, trackedAfter: true },
+  // The person's, ended: tracked, as Sam has never had an import calendar.
+  { id: SAM_ENDED, userId: SAM, trackedBefore: false, trackedAfter: true, until: PAST },
   { id: NOOR_REMOVED, userId: NOOR, trackedBefore: false, trackedAfter: false },
+  // No exceptions: the "remove" disconnect ends it and deletes its only link.
+  { id: NOOR_REMOVED_BARE, userId: NOOR, trackedBefore: false, trackedAfter: false },
 ]
 
 const EVENTS: readonly EventSeed[] = [
@@ -176,6 +198,24 @@ const EVENTS: readonly EventSeed[] = [
     trackedAfter: false,
   },
   {
+    title: 'Turned fallback bare past pending',
+    userId: ROBIN,
+    seriesId: TURNED_FALLBACK_BARE,
+    status: 'pending',
+    startAt: PAST,
+    trackedBefore: false,
+    trackedAfter: false,
+  },
+  {
+    title: 'Ends later future pending',
+    userId: ROBIN,
+    seriesId: ENDS_LATER,
+    status: 'pending',
+    startAt: FUTURE,
+    trackedBefore: false,
+    trackedAfter: true,
+  },
+  {
     title: 'Turned one-off completed override',
     userId: ROBIN,
     seriesId: TURNED_ONE_OFF,
@@ -239,6 +279,15 @@ const EVENTS: readonly EventSeed[] = [
     trackedAfter: true,
   },
   {
+    title: 'Sam ended past pending',
+    userId: SAM,
+    seriesId: SAM_ENDED,
+    status: 'pending',
+    startAt: PAST,
+    trackedBefore: false,
+    trackedAfter: true,
+  },
+  {
     title: 'Removed past override',
     userId: NOOR,
     seriesId: NOOR_REMOVED,
@@ -251,6 +300,16 @@ const EVENTS: readonly EventSeed[] = [
     title: 'Removed past pending',
     userId: NOOR,
     seriesId: NOOR_REMOVED,
+    status: 'pending',
+    startAt: PAST,
+    trackedBefore: false,
+    trackedAfter: false,
+  },
+  // Its upcoming rows are generated, so the "remove" disconnect deletes them; this one stays.
+  {
+    title: 'Removed bare past pending',
+    userId: NOOR,
+    seriesId: NOOR_REMOVED_BARE,
     status: 'pending',
     startAt: PAST,
     trackedBefore: false,
@@ -276,7 +335,7 @@ function links(eventIds: ReadonlyMap<string, string>): NewLink[] {
       seriesId: IMPORTED_DETACHED,
       state: 'detached',
     }),
-    // A skipped slot: the series' only link (its master turned fallback, below).
+    // A skipped slot, and the series' only link: its master's link (`g-cancelled`) is not seeded.
     robinLink({
       googleEventId: 'g-cancelled_1',
       kind: 'cancelled',
@@ -287,6 +346,8 @@ function links(eventIds: ReadonlyMap<string, string>): NewLink[] {
     // A series that turned fallback: `retire` ends it, the master's link is
     // rewritten with no target (`fresh`), and its override link stays active.
     robinLink({ googleEventId: 'g-fallback', kind: 'fallback' }),
+    // Another that turned fallback, with no override: the target-less link is all it leaves.
+    robinLink({ googleEventId: 'g-fallback-bare', kind: 'fallback' }),
     robinLink({
       googleEventId: 'g-fallback_1',
       kind: 'override',
@@ -328,6 +389,14 @@ function links(eventIds: ReadonlyMap<string, string>): NewLink[] {
       recurringEventId: 'g-removed',
       originalStartAt: PAST,
     },
+    {
+      userId: NOOR,
+      calendarId: NOOR_CALENDAR,
+      etag: ETAG,
+      googleEventId: 'g-removed-bare',
+      kind: 'series',
+      seriesId: NOOR_REMOVED_BARE,
+    },
   ]
 }
 
@@ -355,7 +424,7 @@ async function seed(): Promise<void> {
     SERIES.map(({ id, userId, trackedBefore, until }) => ({
       id,
       userId,
-      title: `Series ${id.slice(-3)}`,
+      title: `Series ${id.slice(-TITLE_ID_DIGITS)}`,
       tracked: trackedBefore,
       freq: 'daily' as const,
       startMinutes: START_MINUTES,
@@ -380,7 +449,7 @@ async function seed(): Promise<void> {
   await db
     .insert(googleEventLinks)
     .values(links(new Map(inserted.map(({ id, title }) => [title, id]))))
-  // Ends Noor's series and deletes its master link; the past override's link stays, detached.
+  // Ends Noor's series and deletes their master links; the past override's link stays, detached.
   await disconnectImport(NOOR, 'remove', NOW)
 }
 
@@ -452,6 +521,32 @@ it('meets an orphan after the "remove" disconnect: no link names the series, one
   expect(series!.until).toEqual(NOW)
 })
 
+it('meets a bare orphan after the "remove" disconnect: ended, and no link names it or its rows', async () => {
+  const [series] = await db
+    .select({ until: eventSeries.until })
+    .from(eventSeries)
+    .where(eq(eventSeries.id, NOOR_REMOVED_BARE))
+  expect(series!.until).toEqual(NOW)
+  const rows = await db
+    .select({ id: events.id, title: events.title })
+    .from(events)
+    .where(eq(events.seriesId, NOOR_REMOVED_BARE))
+  expect(rows.map(({ title }) => title)).toEqual(['Removed bare past pending'])
+  const named = await db
+    .select({ id: googleEventLinks.id })
+    .from(googleEventLinks)
+    .where(
+      or(
+        eq(googleEventLinks.seriesId, NOOR_REMOVED_BARE),
+        inArray(
+          googleEventLinks.eventId,
+          rows.map(({ id }) => id),
+        ),
+      ),
+    )
+  expect(named).toEqual([])
+})
+
 it('tracks every series the person made, and leaves every imported series untracked', async () => {
   await runStatements(STATEMENTS)
 
@@ -515,7 +610,8 @@ it('changes nothing, not even a stamp, when run again, in either order', async (
   expect(await allEvents()).toEqual(eventsOnce)
 })
 
-it('gives the same result when the event update runs before the series update', async () => {
+// Only on a still database: with the old code live, only the series update first is safe (the doc).
+it('gives the same result on a still database when the event update runs first', async () => {
   await runStatements([...STATEMENTS].reverse())
 
   expect(await trackedSeries()).toEqual(SERIES_AFTER)
