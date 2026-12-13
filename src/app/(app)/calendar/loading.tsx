@@ -15,7 +15,7 @@ const NO_EVENTS: readonly never[] = []
 export default function CalendarLoading() {
   return (
     <ViewTransition exit="reveal-exit">
-      <div className="mx-auto flex min-h-full max-w-5xl flex-col space-y-6">
+      <div className="flex min-h-full flex-col space-y-6">
         <div className="mb-4 flex h-11 justify-end max-md:hidden">
           <Skeleton className="h-11 w-55" />
         </div>
