@@ -1716,6 +1716,20 @@ describe('a delta that brings a fallback master back as a series (#756)', () => 
       expect(batchCalls()[0]!.params).toContain(OLD_TOKEN)
     })
 
+    it('plans the delta as it is when another calendar owns the master, so the run takes no donor (#778)', async () => {
+      // The run skips a copy (`withoutCopies`) before it reads donors: a relist
+      // predicted from the unfiltered delta would adopt nothing, keep the token
+      // and ask again on every run.
+      play({ donors: [masterDonor, rdateDonor], copies: [['team-b']] })
+      read.listGoogleEvents.mockResolvedValueOnce(listed([MOVED]))
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(planSync).mock.calls[0]![0]).toMatchObject({ fullList: false, items: [] })
+      expect(batchCalls()[0]!.params).toContain(NEW_TOKEN)
+    })
+
     it('plans the delta as it is when the moving master holds no instance', async () => {
       play({ donors: [masterDonor] })
       read.listGoogleEvents.mockResolvedValueOnce(listed([MOVED]))
@@ -2391,15 +2405,18 @@ describe('the batch', () => {
       NOW.toISOString(),
       NOW.toISOString(),
     ])
-    // An update keeps a row that became fixed, started or completed after the read (M1).
+    // An update keeps a row that became fixed, started or completed after the read (M1),
+    // and, as the delete does, a row edited after the run began (#777).
     expect(statements[7]).toMatch(
       new RegExp(
         escape(
           'where ("events"."id" = ? and "events"."user_id" = ? and "events"."fixed" = ?' +
-            ' and "events"."status" = ? and "events"."start_at" > ?)',
+            ' and "events"."status" = ? and "events"."start_at" > ?' +
+            ' and "events"."updated_at" <= ?)',
         ) + '$',
       ),
     )
+    expect(batchCalls()[7]!.params.slice(-2)).toEqual([NOW.toISOString(), NOW.toISOString()])
     expect(statements[8]).toContain(
       'on conflict ("user_id","calendar_id","google_event_id") do update set ',
     )

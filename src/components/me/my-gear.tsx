@@ -26,12 +26,21 @@ const OTHER_KEY = 'other'
 // An item shown before its save answers carries this in place of a row id.
 const PENDING_ID_PREFIX = 'pending-'
 // Refusals that tell the person what to change; their message is shown as is.
-const REFUSAL_CODES: ReadonlySet<string> = new Set(['invalid', 'duplicate', 'cap', 'not_found'])
+const REFUSAL_CODES: ReadonlySet<string> = new Set(['invalid', 'cap', 'not_found'])
 const ICON_CLASS = 'h-4 w-4'
 const HELP_CLASS = 'text-muted-foreground text-sm'
 
 interface MyGearProps {
   readonly gear: MyGearView
+}
+
+type AddAnswer = Awaited<ReturnType<typeof addGear>>
+/** Where the action says a name it refused is already shown: a series, or null for Other. */
+type ShownIn = Extract<AddAnswer, { readonly code: 'duplicate' }>['series']
+
+/** The action's duplicate refusal, worded when shown, with the name the section has then. */
+interface AlreadyListed {
+  readonly shownIn: ShownIn
 }
 
 /** One section as shown: a marked activity, or Other (`seriesId` null). */
@@ -61,7 +70,7 @@ type Said = SaidAdded | SaidRemoved | null
 interface Notice {
   /** Keys the alert, so a repeat of the same message is announced again. */
   readonly attempt: number
-  readonly message: string
+  readonly message: string | AlreadyListed
   /** True when the section's name field itself is what needs changing. */
   readonly field: boolean
   /** The section the alert shows in. */
@@ -87,33 +96,44 @@ function flatten(gear: MyGearView): readonly SavedGearItem[] {
 }
 
 /**
- * Puts back an item whose remove failed, keeping one chip per name. The name
- * may be listed again by now: a re-add still waiting on its save gives way to
- * the row that never left, and one that has saved stands as it is.
+ * Puts back an item whose remove failed, keeping one chip per name: after the
+ * last of the items that came before it (`before`, by name key) still listed,
+ * else first, so a re-sync while the remove was open does not shift it. The
+ * name may be listed again by now: a re-add still waiting on its save gives
+ * way to the row that never left, and one that has saved stands as it is.
  */
 function restore(
   latest: readonly SavedGearItem[],
   item: SavedGearItem,
-  index: number,
+  before: ReadonlySet<string>,
 ): readonly SavedGearItem[] {
   const twin = latest.find((listed) => gearKey(listed.name) === gearKey(item.name))
-  if (twin === undefined) return [...latest.slice(0, index), item, ...latest.slice(index)]
+  if (twin === undefined) {
+    const at = latest.findLastIndex((listed) => before.has(gearKey(listed.name))) + 1
+    return [...latest.slice(0, at), item, ...latest.slice(at)]
+  }
   if (!isPending(twin.id)) return latest
   return latest.map((listed) => (listed === twin ? item : listed))
 }
 
 /**
- * The page's new list, less the items whose remove is still open, plus the
- * adds still open that it does not hold yet (one chip per name, as ever).
+ * The page's new list, less the items removed here (open or saved), plus the
+ * adds it does not hold yet: still open, or saved here and held by no view
+ * yet (one chip per name, as ever). A view can be older than an answer
+ * already shown: a navigation to /me that cuts in on an open save renders
+ * before the write, and Next refreshes only once it lands.
  */
 function resync(
   fresh: readonly SavedGearItem[],
   latest: readonly SavedGearItem[],
-  removing: ReadonlySet<string>,
+  removed: ReadonlySet<string>,
+  unseen: ReadonlySet<string>,
 ): readonly SavedGearItem[] {
-  const kept = fresh.filter((item) => !removing.has(item.id))
+  const kept = fresh.filter((item) => !removed.has(item.id))
   const keys = new Set(kept.map((item) => gearKey(item.name)))
-  const open = latest.filter((item) => isPending(item.id) && !keys.has(gearKey(item.name)))
+  const open = latest.filter(
+    (item) => (isPending(item.id) || unseen.has(item.id)) && !keys.has(gearKey(item.name)),
+  )
   return [...kept, ...open]
 }
 
@@ -122,16 +142,29 @@ function spoken(name: string): string {
   return name.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
+/** `title`, else `title (2)`, `(3)` and on: the first whose spoken form is not `taken`. */
+function firstFree(title: string, taken: (name: string) => boolean): string {
+  let name = title
+  for (let count = 2; taken(spoken(name)); count += 1) name = `${title} (${count})`
+  return name
+}
+
 /**
- * The marked sections, each titled as shown: its title, numbered from 2 when
- * an earlier section (Other counted first) is already called that, so no two
- * groups, fields or buttons share a name.
+ * The marked sections, each titled as shown: its title, numbered when an
+ * earlier section (Other counted first) is already called that, so no two
+ * groups, fields or buttons share a name. A number never makes another
+ * series' real title: "Yoga", "Yoga", "Yoga (2)" show as "Yoga", "Yoga (3)",
+ * "Yoga (2)".
  */
 function namedSections(gear: MyGearView): MyGearView['sections'] {
+  const titles = new Set(gear.sections.map((section) => spoken(section.title)))
   const used = new Set([spoken(GEAR_OTHER_LABEL)])
   return gear.sections.map((section) => {
-    let title = section.title
-    for (let count = 2; used.has(spoken(title)); count += 1) title = `${section.title} (${count})`
+    const own = spoken(section.title)
+    const title = firstFree(
+      section.title,
+      (name) => used.has(name) || (name !== own && titles.has(name)),
+    )
     used.add(spoken(title))
     return { ...section, title }
   })
@@ -153,9 +186,11 @@ function suggestionId(key: string, position: number): string {
  */
 export function MyGear({ gear }: MyGearProps): React.JSX.Element {
   const [items, setItems] = useState<readonly SavedGearItem[]>(() => flatten(gear))
-  // The view the list was last taken from, and the items whose remove is still open.
+  // The view the list was last taken from; the items removed here, the remove open or saved
+  // (a deleted row's id never comes back); and the adds saved here that no view has held yet.
   const [shownView, setShownView] = useState(gear)
-  const [removing, setRemoving] = useState<ReadonlySet<string>>(() => new Set())
+  const [removed, setRemoved] = useState<ReadonlySet<string>>(() => new Set())
+  const [unseen, setUnseen] = useState<ReadonlySet<string>>(() => new Set())
   const [typed, setTyped] = useState<Readonly<Record<string, string>>>({})
   const [notice, setNotice] = useState<Notice | null>(null)
   const [said, setSaid] = useState<Said>(null)
@@ -174,8 +209,11 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
 
   // A new view from the page (after revalidatePath): take its list, keeping open saves (during render).
   if (shownView !== gear) {
+    const fresh = flatten(gear)
+    const held = new Set(fresh.map((item) => item.id))
     setShownView(gear)
-    setItems((latest) => resync(flatten(gear), latest, removing))
+    setItems((latest) => resync(fresh, latest, removed, unseen))
+    setUnseen((latest) => new Set([...latest].filter((id) => !held.has(id))))
   }
 
   const sections = namedSections(gear)
@@ -201,6 +239,14 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
       suggestions: [],
     },
   ]
+  const shownNames = new Set(views.map((view) => spoken(view.title)))
+
+  /** The name a section is shown by; one this view lacks is numbered clear of every shown name. */
+  function nameOf(shownIn: ShownIn): string {
+    if (shownIn === null) return GEAR_OTHER_LABEL
+    const shown = sections.find((section) => section.seriesId === shownIn.id)
+    return shown?.title ?? firstFree(shownIn.title, (name) => shownNames.has(name))
+  }
 
   function begin(): number {
     attempt.current += 1
@@ -230,7 +276,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     setItems((latest) => [...latest, { id: pendingId, name: itemName, seriesId }])
     countAdd(key, 1)
     startSaving(async () => {
-      let result: Awaited<ReturnType<typeof addGear>> | null
+      let result: AddAnswer | null
       try {
         result = await addGear({ name: itemName, seriesId })
       } catch {
@@ -249,6 +295,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
         )
         // A refusal raised against a field while this save was open is out of date now.
         setNotice((latest) => (latest?.field === true ? null : latest))
+        setUnseen((latest) => new Set(latest).add(saved.id))
         setSaid({ added: saved })
         return
       }
@@ -259,7 +306,14 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
       setItems((latest) => latest.filter((item) => item.id !== pendingId))
       // Hand the typed text back unless the person has started on something else.
       if (typed !== null) setName(key, (latest) => (latest === '' ? typed : latest))
-      const message = result && REFUSAL_CODES.has(result.code) ? result.error : SAVE_ERROR
+      const message =
+        result === null
+          ? SAVE_ERROR
+          : result.code === 'duplicate'
+            ? { shownIn: result.series }
+            : REFUSAL_CODES.has(result.code)
+              ? result.error
+              : SAVE_ERROR
       setNotice({ attempt: current, message, field: false, section: key })
     })
     return pendingId
@@ -316,11 +370,12 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
   function remove(item: SavedGearItem): void {
     if (isPending(item.id)) return
     const current = begin()
-    const index = items.findIndex((listed) => listed.id === item.id)
+    const position = items.findIndex((listed) => listed.id === item.id)
+    const before = new Set(items.slice(0, position).map((listed) => gearKey(listed.name)))
     const key = sectionKey(shownUnder(item))
     moveFocusFrom(item)
     setItems((latest) => latest.filter((listed) => listed.id !== item.id))
-    setRemoving((latest) => new Set(latest).add(item.id))
+    setRemoved((latest) => new Set(latest).add(item.id))
     startSaving(async () => {
       let failed: boolean
       try {
@@ -328,9 +383,9 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
       } catch {
         failed = true
       }
-      setRemoving((latest) => new Set([...latest].filter((id) => id !== item.id)))
       if (failed) {
-        setItems((latest) => restore(latest, item, index))
+        setRemoved((latest) => new Set([...latest].filter((id) => id !== item.id)))
+        setItems((latest) => restore(latest, item, before))
         setNotice({ attempt: current, message: SAVE_ERROR, field: false, section: key })
         return
       }
@@ -435,7 +490,9 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
                   role="alert"
                   className="text-destructive-text text-xs"
                 >
-                  {shownNotice.message}
+                  {typeof shownNotice.message === 'string'
+                    ? shownNotice.message
+                    : duplicateGearError(nameOf(shownNotice.message.shownIn))}
                 </p>
               )}
             </div>
