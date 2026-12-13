@@ -3527,6 +3527,44 @@ describe('planSync: RDATE occurrences (#756)', () => {
       expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2'])
     })
 
+    it('adds no RDATE on the instant of a checked-in row the clear keeps (#771)', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited([...WEEKEND.recurrence!, 'RDATE:20261110T150000Z,20261111T150000Z'])],
+          ...imported({
+            events: [
+              ['k1', event('k1', { seriesId: 'sw', startAt: nov(10, 15), checkedIn: true })],
+              ['k2', event('k2', { seriesId: 'sw', startAt: nov(11, 15), checkedIn: false })],
+            ],
+          }),
+        }),
+      )
+      // k1 keeps its instant; k2, named by no check-in, goes with the clear and the RDATE fills it.
+      expect(startsOf(p)).toEqual([nov(11, 15).getTime()])
+      expect(linkOf(p, instanceId(nov(10, 15)))).toBeUndefined()
+      expect(p.seriesClears).toEqual(['sw'])
+      const kept = p.generations[0]!.keptStartAtMs
+      expect(kept.has(nov(10, 15).getTime())).toBe(true)
+    })
+
+    it('a checked-in row of another series holds no RDATE instant of this one', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited([...WEEKEND.recurrence!, 'RDATE:20261110T160000Z'])],
+          ...imported({
+            events: [
+              ['k1', event('k1', { seriesId: 'other', startAt: nov(10, 16), checkedIn: true })],
+            ],
+          }),
+        }),
+      )
+      expect(startsOf(p)).toEqual([nov(10, 16).getTime()])
+    })
+
     it('adds a new RDATE and leaves a past one, a suppressed one and a Google one as they are', () => {
       // Sunday Nov 1, 10:00: off the 09:00 rule, and already past.
       const past = nov(1, 15)

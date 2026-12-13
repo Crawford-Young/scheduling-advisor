@@ -68,7 +68,7 @@ import {
   type SyncState,
   type TargetEvent,
 } from '@/server/google-import/plan'
-import { noCheckIn } from '@/server/check-in-kept'
+import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
@@ -889,7 +889,8 @@ async function readState(userId: string, calendarId: string, now: Date) {
     seriesIds.length === 0
       ? []
       : await db
-          .select(eventColumns)
+          // `checkedIn`: the row a rebuild's series clear keeps (#771), as `noCheckIn()` spares it.
+          .select({ ...eventColumns, checkedIn: hasCheckIn() })
           .from(events)
           .where(
             and(

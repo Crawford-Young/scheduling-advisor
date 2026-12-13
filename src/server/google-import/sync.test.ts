@@ -873,6 +873,10 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const [occurrences] = callsMatching(OCCURRENCE_READ)
+    // The plan's `checkedIn`: the rows a rebuild's series clear keeps (#771).
+    expect(shape(occurrences!.sql)).toMatch(
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
+    )
     expect(shape(occurrences!.sql)).toMatch(
       /where \("events"\."user_id" = \? and "events"\."series_id" in \(\?\) and "events"\."status" = \? and "events"\."start_at" >= \?\)$/,
     )

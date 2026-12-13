@@ -232,6 +232,26 @@ describe('an import sync’s series rebuild keeps a checked-in upcoming occurren
     expect(await rowsAt(seriesId, GYM_SLOT)).toEqual([expect.objectContaining({ id: checkedIn })])
     expect(await checkInEventIds()).toEqual([checkedIn])
   })
+
+  it('an RDATE on the checked-in slot adds no second row beside it', async () => {
+    const { seriesId, checkedIn } = await importCheckedInGym()
+    const gym = FIRST.find((item) => item.id === 'gym0001')!
+    // The new rule leaves Fridays, but an RDATE names the checked-in Friday again.
+    const changed = {
+      ...gym,
+      etag: '"m-rdate"',
+      recurrence: [
+        'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,TH',
+        'RDATE;TZID=America/New_York:20270108T070000',
+      ],
+    } as GoogleEvent
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    expect(await ownRowsAt(GYM_SLOT)).toEqual([{ id: checkedIn, seriesId }])
+    expect(await checkInEventIds()).toEqual([checkedIn])
+  })
 })
 
 // A series END is not a rebuild: the series stops at `until`, so nothing of it
@@ -256,7 +276,7 @@ describe('an import sync’s series end still removes a checked-in upcoming occu
   })
 
   it('a master that turns fallback leaves one row on the slot: its instance', async () => {
-    await importCheckedInGym()
+    const { checkedIn } = await importCheckedInGym()
     const gym = FIRST.find((item) => item.id === 'gym0001')!
     // An INTERVAL with several weekdays: a rule the mapper does not repeat.
     const changed = {
@@ -275,11 +295,14 @@ describe('an import sync’s series end still removes a checked-in upcoming occu
       start: { dateTime: '2027-01-08T07:00:00-05:00', timeZone: 'America/New_York' },
       end: { dateTime: '2027-01-08T08:00:00-05:00', timeZone: 'America/New_York' },
     } as GoogleEvent
-    read.listGoogleEvents.mockResolvedValue(listed([changed, instance], 'token-2'))
-    read.listGoogleInstances.mockResolvedValue([instance])
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed, instance], 'token-2'))
+    read.listGoogleInstances.mockResolvedValueOnce([instance])
 
     expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
 
-    expect(await ownRowsAt(GYM_SLOT)).toHaveLength(1)
+    const rows = await ownRowsAt(GYM_SLOT)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.id).not.toBe(checkedIn)
+    expect(await checkInEventIds()).toEqual([null])
   })
 })
