@@ -1083,7 +1083,7 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(cue).toHaveTextContent(/Google Calendar/)
     expect(within(cue).getByRole('link', { name: 'Settings' })).toHaveAttribute(
       'href',
-      '/settings#integrations',
+      '/settings?from=calendar#integrations',
     )
   })
 

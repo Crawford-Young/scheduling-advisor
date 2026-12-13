@@ -27,6 +27,8 @@ const WARM_ROUTES = [
   '/settings',
   '/tokens',
   '/reflections',
+  // The daily check-in's own page (#804).
+  '/check-in',
   '/me',
   // Goals (cybond-specs#39): the list and the builder (a goal page needs a goal).
   '/goals',

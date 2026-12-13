@@ -1658,7 +1658,7 @@ const CHECK_IN_RUN_PLAN: SessionPlan = {
  * cybond-specs#39 slice 2: a weekly running-distance goal (no entries) and a
  * "Morning run" weekly series with one occurrence today at 00:00 UTC, so it has
  * started whenever the spec runs and its day is today. Without `session` it is
- * a plain event the /reflections day check-in answers; with it, a session.
+ * a plain event the /check-in day check-in answers; with it, a session.
  */
 export async function seedCheckInGoal(
   userId: string,

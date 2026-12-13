@@ -22,8 +22,8 @@ import {
 import { recordServerActions } from '../support/server-actions'
 import { settle } from '../support/settle'
 
-// cybond-specs#34 against the real database: rate a day on /reflections and on
-// the calendar's evening card, see it coloured in the year heatmap, set and
+// cybond-specs#34 against the real database: rate a day on /check-in and on
+// the calendar's evening card, see it coloured in /reflections' year heatmap, set and
 // clear the birth year behind the life-in-weeks grid, and axe both views. Each
 // test signs in as its OWN fresh user (seedReflectionUser: three events today,
 // UTC), so no shared row changes and the evening card is not pre-dismissed.
@@ -144,8 +144,9 @@ function rate(scope: Locator, rating: number): Locator {
     .getByRole('radio', { name: `Rate today ${rating} of 5` })
 }
 
+/** The day check-in on /check-in (#804), its region named by its "Today · <day>" heading. */
 function checkIn(page: Page): Locator {
-  return page.locator('#day-check-in')
+  return page.getByRole('region', { name: /^Today · / })
 }
 
 function yourDays(page: Page): Locator {
@@ -195,8 +196,16 @@ async function openReflections(page: Page, theme: Theme = 'dark'): Promise<void>
   await pinTheme(page, theme)
   await page.goto('/reflections')
   await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-  await expect(checkIn(page).getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
   await expect(yearGrid(page)).toBeVisible()
+  await settle(page)
+}
+
+/** The day check-in's own page (#804). */
+async function openCheckIn(page: Page, theme: Theme = 'dark'): Promise<void> {
+  await pinTheme(page, theme)
+  await page.goto('/check-in')
+  await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+  await expect(checkIn(page).getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
   await settle(page)
 }
 
@@ -309,14 +318,14 @@ test.beforeEach(() => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
 })
 
-test.describe('on /reflections', () => {
+test.describe('on /check-in and /reflections', () => {
   test.use({ viewport: DESKTOP })
 
   test('rates today on the Today card, saves it, and edits it the same day', async ({
     page,
     rater,
   }) => {
-    await openReflections(page)
+    await openCheckIn(page)
     await tapRating(checkIn(page), 4)
     await saveCheckIn(page)
     await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
@@ -335,9 +344,11 @@ test.describe('on /reflections', () => {
     test(`colours today's heatmap cell with its rating token, ${theme} theme`, async ({ page }) => {
       await openReflections(page, theme)
       await expect(todayCell(page)).not.toHaveAttribute('data-rating')
+      await openCheckIn(page, theme)
       await tapRating(checkIn(page), 4)
       await saveCheckIn(page)
-      // The save revalidates the page: the heatmap picks the rating up in place.
+      // The save revalidates /reflections: its heatmap shows the rating.
+      await openReflections(page, theme)
       await expect(todayCell(page)).toHaveAttribute('data-rating', '4')
       const colours = await paintedColours(todayCell(page), 'rating-4')
       expect(colours.fill).toEqual(colours.token)
@@ -601,7 +612,7 @@ test.describe('the day note at 375px', () => {
     const FIRST = 'Good morning run.'
     const NOTE = 'Good morning run, slow afternoon.'
     const EDITED = 'Good morning run, slow afternoon, early night.'
-    await openReflections(page)
+    await openCheckIn(page)
     // Nothing rated: no field.
     await expect(todayNote(checkIn(page))).toHaveCount(0)
     await tapRating(checkIn(page), 4)
@@ -805,7 +816,6 @@ for (const [width, viewport] of WIDTHS) {
       test(`/reflections, Year and Life in weeks, ${theme} theme`, async ({ page, rater }) => {
         await setBirthYearOf(rater.id, BIRTH_YEAR)
         await openReflections(page, theme)
-        await tapRating(checkIn(page), 3)
         expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
@@ -869,18 +879,19 @@ for (const [width, viewport] of WIDTHS) {
       })
 
       // With E2E_SCREENSHOT_DIR set, the Today card and the read-only sheet are saved.
-      test(`/reflections, today's note field and an old day's read-only sheet, ${theme} theme`, async ({
+      test(`/check-in's note field and an old day's read-only sheet on /reflections, ${theme} theme`, async ({
         page,
         rater,
       }) => {
         const old = daysAgo(READ_ONLY_DAYS_BACK)
         await seedDayRating(rater.id, today(), 4, 'A steady day.')
         await seedDayRating(rater.id, old, 3, 'Rain all day; read on the sofa.')
-        await openReflections(page, theme)
+        await openCheckIn(page, theme)
         await expect(todayNote(checkIn(page))).toHaveValue('A steady day.')
         await expectFitsWidth(page, checkIn(page), viewport.width)
         await expectNoAxeViolations(page)
         await shoot(page, `today-note-${width}-${theme}`)
+        await openReflections(page, theme)
         await openSheet(page, old)
         await expect(sheet(page).getByText('Rain all day; read on the sofa.')).toBeVisible()
         await expectFitsWidth(page, sheet(page), viewport.width)
@@ -893,7 +904,7 @@ for (const [width, viewport] of WIDTHS) {
         page,
         rater,
       }) => {
-        await openReflections(page, theme)
+        await openCheckIn(page, theme)
         await tapRating(checkIn(page), 4)
         await todayNote(checkIn(page)).fill('Slept well, long walk at lunch.')
         await expectFitsWidth(page, checkIn(page), viewport.width)

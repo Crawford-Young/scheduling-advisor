@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { PAGE_INDEX, filterPages } from '@/lib/search-pages'
 
 describe('PAGE_INDEX', () => {
-  it('indexes the five nav destinations first, in nav order, then Goals, Tokens and Settings', () => {
+  it('indexes the five nav destinations first, in nav order, then Goals, the check-in, Tokens and Settings', () => {
     expect(PAGE_INDEX.map((p) => [p.label, p.route])).toEqual([
       ['Calendar', '/calendar'],
       ['Events', '/events'],
@@ -10,6 +10,7 @@ describe('PAGE_INDEX', () => {
       ['Friends', '/friends'],
       ['Me', '/me'],
       ['Goals', '/goals'],
+      ['Daily check-in', '/check-in'],
       ['Tokens', '/tokens'],
       ['Settings', '/settings'],
     ])
@@ -32,6 +33,19 @@ describe('PAGE_INDEX', () => {
   it('finds Cy by reflections and chat', () => {
     for (const query of ['reflections', 'chat', 'history']) {
       expect(filterPages(query, PAGE_INDEX).map((p) => p.route)).toContain('/reflections')
+    }
+  })
+
+  // #804: the check-in is its own page, found by its name and the day's words.
+  it('finds the daily check-in by its name and the day', () => {
+    for (const query of ['check-in', 'check in', 'today', 'rating']) {
+      expect(filterPages(query, PAGE_INDEX).map((p) => p.route)).toContain('/check-in')
+    }
+  })
+
+  it('finds Settings by preferences and integrations', () => {
+    for (const query of ['settings', 'preferences', 'integrations']) {
+      expect(filterPages(query, PAGE_INDEX).map((p) => p.route)).toContain('/settings')
     }
   })
 

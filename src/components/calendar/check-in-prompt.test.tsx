@@ -97,13 +97,13 @@ describe('CheckInPrompt', () => {
     expect(html).toBe('')
   })
 
-  it('shows in the evening, linking to the check-in on /reflections', () => {
+  it('shows in the evening, linking to the check-in page', () => {
     renderPrompt()
     expect(card()).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 2, name: 'Check in on today' })).toBeVisible()
     expect(screen.getByRole('link', { name: 'Check in' })).toHaveAttribute(
       'href',
-      '/reflections#day-check-in',
+      '/check-in?from=calendar',
     )
   })
 

@@ -98,6 +98,7 @@ describe('setDayRating', () => {
       target: [dayRatings.userId, dayRatings.date],
       set: { rating: 4, updatedAt: NOW },
     })
+    expect(revalidatePath).toHaveBeenCalledWith('/check-in')
     expect(revalidatePath).toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
@@ -211,6 +212,7 @@ describe('clearDayRating', () => {
         { op: 'eq', col: dayRatings.date, val: TODAY },
       ],
     })
+    expect(revalidatePath).toHaveBeenCalledWith('/check-in')
     expect(revalidatePath).toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })

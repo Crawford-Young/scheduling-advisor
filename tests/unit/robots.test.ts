@@ -7,6 +7,11 @@ describe('robots', () => {
     expect(rule?.disallow).toEqual(expect.arrayContaining(['/goals', '/me', '/events', '/u/']))
   })
 
+  it('keeps the daily check-in page out of the crawl (#804)', () => {
+    const [rule] = [robots().rules].flat()
+    expect(rule?.disallow).toEqual(expect.arrayContaining(['/check-in']))
+  })
+
   it('keeps the OAuth authorize and consent pages out of the crawl (cybond-specs#37)', () => {
     const [rule] = [robots().rules].flat()
     expect(rule?.disallow).toEqual(expect.arrayContaining(['/oauth/']))

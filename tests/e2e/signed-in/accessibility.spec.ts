@@ -15,6 +15,8 @@ const ROUTES = [
   { path: '/tokens', ready: 'Cy chat' },
   { path: '/settings', ready: 'Show intro animation' },
   { path: '/me', ready: 'Sign out' },
+  // The daily check-in's own page (#804).
+  { path: '/check-in', ready: 'Save check-in' },
 ] as const
 const THEMES = ['light', 'dark'] as const
 // A first visit to a route the setup does not warm compiles it on the dev server.
@@ -34,6 +36,9 @@ const PHONE_ROUTES = [
   { path: '/me', ready: 'Sign out' },
   { path: '/reflections', ready: 'Planning the week' },
   { path: `/chat/${A11Y_FIXTURE_IDS.general}`, ready: 'Reflections' },
+  // #804: both pages now lead with a back link.
+  { path: '/check-in', ready: 'Save check-in' },
+  { path: '/settings', ready: 'Show intro animation' },
 ] as const
 
 // Signed out (no E2E_PG_URL) the fixture skips every test; there is no database to seed.

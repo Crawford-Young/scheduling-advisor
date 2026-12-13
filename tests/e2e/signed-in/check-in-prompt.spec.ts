@@ -18,8 +18,8 @@ import {
 import { settle } from '../support/settle'
 
 // cybond-specs#29 follow-up: the calendar's evening "Check in on today" card
-// and the Me page's "Daily check-in" row, both pointing at the day check-in on
-// /reflections. Each test signs in as its OWN fresh user (seedReflectionUser:
+// and the Me page's "Daily check-in" row, both pointing at the day check-in's
+// own page, /check-in (#804), each saying where it came from. Each test signs in as its OWN fresh user (seedReflectionUser:
 // three events today, UTC, none checked in by the day check-in), because the
 // shared fixture pre-dismisses today's card for the seeded user. The browser
 // clock is pinned to 19:00 today in the pinned zone, past the card's 18:00.
@@ -59,7 +59,8 @@ const CARD_NAME = 'Check in on today'
 // The calendar's first Tab stop after the card, where Dismiss hands focus.
 const FIRST_CALENDAR_CONTROL = 'Show sleeping hours'
 const DISMISS_NAME = 'Dismiss the check-in reminder for today'
-const CHECK_IN_HREF = '/reflections#day-check-in'
+const CARD_HREF = '/check-in?from=calendar'
+const ME_ROW_HREF = '/check-in?from=me'
 const TAB_BAR = 'nav[aria-label="Main"]'
 const FAB = '[data-testid="chat-fab-wrapper"] button'
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
@@ -163,15 +164,22 @@ test.describe('at 1280px', () => {
     await expect(card(page)).toHaveCount(0)
   })
 
-  test('"Check in" opens the day check-in on /reflections', async ({ page }) => {
+  test('"Check in" opens the check-in page, whose back link returns to the Calendar', async ({
+    page,
+  }) => {
     await openCalendar(page)
     const link = card(page).getByRole('link', { name: 'Check in' })
-    await expect(link).toHaveAttribute('href', CHECK_IN_HREF)
+    await expect(link).toHaveAttribute('href', CARD_HREF)
     await link.click()
-    await expect(page).toHaveURL(/\/reflections#day-check-in$/, { timeout: SETTLE_TIMEOUT_MS })
-    const checkIn = page.locator('#day-check-in')
-    await expect(checkIn.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
-    await expect(checkIn.getByRole('button', { name: 'Save check-in' })).toBeVisible()
+    await expect(page).toHaveURL(/\/check-in\?from=calendar$/, { timeout: SETTLE_TIMEOUT_MS })
+    const main = page.getByRole('main')
+    await expect(main.getByRole('heading', { level: 1, name: 'Daily check-in' })).toBeVisible()
+    await expect(main.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
+    await expect(main.getByRole('button', { name: 'Save check-in' })).toBeVisible()
+    await expect(main.getByRole('link', { name: 'Calendar', exact: true })).toHaveAttribute(
+      'href',
+      '/calendar',
+    )
   })
 
   test('the card does not sit under the Cy fab', async ({ page }) => {
@@ -186,14 +194,14 @@ test.describe('at 1280px', () => {
     const account = page.getByRole('navigation', { name: 'Account' })
     const row = account.getByRole('link', { name: 'Daily check-in' })
     await expect(account.getByRole('link').first()).toHaveText('Daily check-in')
-    await expect(row).toHaveAttribute('href', CHECK_IN_HREF)
+    await expect(row).toHaveAttribute('href', ME_ROW_HREF)
     await settle(page)
     await capture(page, 'me-daily-check-in-1280')
     await row.click()
-    await expect(page).toHaveURL(/\/reflections#day-check-in$/)
-    await expect(
-      page.locator('#day-check-in').getByRole('heading', { level: 2, name: /^Today · / }),
-    ).toBeVisible()
+    await expect(page).toHaveURL(/\/check-in\?from=me$/)
+    const main = page.getByRole('main')
+    await expect(main.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
+    await expect(main.getByRole('link', { name: 'Me', exact: true })).toHaveAttribute('href', '/me')
   })
 
   for (const theme of THEMES) {
