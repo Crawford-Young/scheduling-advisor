@@ -8,11 +8,14 @@ import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
 // or an RDATE row), which outlives the master link after a disconnect with
 // "remove" or a master that turned fallback or one-off. An ended series with
 // neither marker, whose owner has an import calendar row, stays untracked too:
-// that is what those paths leave of a series with no exceptions. Completed
-// occurrences and one-off events keep what they had. Each rule has a fixture
-// only it holds: the series link (IMPORTED), the row link (ROW_LINKED, open, so
-// the ended rule cannot hold it) and the ended rule (TURNED_FALLBACK_BARE). The
-// statements are read from the migration file and sent one by one, as the neon-http migrator sends them, on
+// that is what those paths leave of a series with no exceptions. Each rule has
+// a fixture only it holds: the series link (IMPORTED), the row link
+// (ROW_LINKED, open, so the ended rule cannot hold it) and the ended rule
+// (TURNED_FALLBACK_BARE). First, though, the completed rows of a series already
+// tracked (imported ones included) become tracked: #798's streak counts only
+// tracked rows, and those rows counted before it. Completed rows of a series
+// 0054 tracks, and one-off events, keep what they had. The migration is one
+// statement, read from its file and sent as the neon-http migrator sends it, on
 // a schema the migrator has already taken past 0054, as a re-run would meet it.
 
 vi.mock('server-only', () => ({}))
@@ -20,9 +23,10 @@ vi.mock('server-only', () => ({}))
 import { eq, inArray, or } from 'drizzle-orm'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { computeWeeklyStreak, zonedWeekBounds, type WeeklyFitEvent } from '@/lib/weekly-fit'
 import { disconnectImport } from '@/server/google-import/manage'
 import { resetDatabase } from '../e2e/support/database'
-import { migrationStatements, runStatements } from './support/gear-backfill'
+import { doBlock, migrationStatements, runStatements } from './support/gear-backfill'
 
 const STATEMENTS = migrationStatements('0054_series_tracked_backfill')
 
@@ -45,6 +49,9 @@ const TURNED_ONE_OFF = '00000000-0000-4000-8000-00000000a707'
 const TURNED_FALLBACK_BARE = '00000000-0000-4000-8000-00000000a708'
 const ENDS_LATER = '00000000-0000-4000-8000-00000000a709'
 const ROW_LINKED = '00000000-0000-4000-8000-00000000a70a'
+const HABIT = '00000000-0000-4000-8000-00000000a70b'
+const HAND_MADE = '00000000-0000-4000-8000-00000000a70c'
+const IMPORTED_TRACKED = '00000000-0000-4000-8000-00000000a70d'
 const SAM_PLAIN = '00000000-0000-4000-8000-00000000b701'
 const SAM_ENDED = '00000000-0000-4000-8000-00000000b702'
 const NOOR_REMOVED = '00000000-0000-4000-8000-00000000c701'
@@ -69,6 +76,26 @@ const SIDE_DAYS = 2
 const NOW = new Date()
 const PAST = new Date(NOW.getTime() - SIDE_DAYS * DAY_MS)
 const FUTURE = new Date(NOW.getTime() + SIDE_DAYS * DAY_MS)
+
+/** The suite runs in UTC (vitest.integration.config.ts), and so do its weeks. */
+const ZONE = 'UTC'
+const DAYS_PER_WEEK = 7
+/** Wednesday 00:00: a week's rows start here, a day's slots at most from it, so never across a week. */
+const MIDWEEK_DAYS = 3
+const THIS_WEEK_START = zonedWeekBounds(NOW, ZONE).start
+
+/** Midweek of the week `weeks` before the one holding now. */
+function weeksAgo(weeks: number): Date {
+  return new Date(THIS_WEEK_START.getTime() + (MIDWEEK_DAYS - weeks * DAYS_PER_WEEK) * DAY_MS)
+}
+
+/** HABIT's sessions, one in each of the last three weeks: its streak before #798. */
+const HABIT_WEEKS = 3
+/** IMPORTED_TRACKED's one session, last week. */
+const IMPORTED_TRACKED_WEEKS = 1
+/** HAND_MADE's sessions, one in each of the last two weeks, done while it was untracked. */
+const HAND_MADE_WEEKS = 2
+const NO_STREAK = 0
 
 type Status = 'pending' | 'completed'
 
@@ -112,6 +139,12 @@ const SERIES: readonly SeriesSeed[] = [
   { id: ENDS_LATER, userId: ROBIN, trackedBefore: false, trackedAfter: true, until: FUTURE },
   // Open, no link names it: only its override row's link (by event) marks it, so rule 2 alone holds it.
   { id: ROW_LINKED, userId: ROBIN, trackedBefore: false, trackedAfter: false },
+  // A habit before #798: tracking switched on after some sessions were done.
+  { id: HABIT, userId: ROBIN, trackedBefore: true, trackedAfter: true },
+  // The person's, untracked until 0054: its past sessions were not done as a habit.
+  { id: HAND_MADE, userId: ROBIN, trackedBefore: false, trackedAfter: true },
+  // The import's, tracked by its owner: rule 1 names it, and it stays tracked.
+  { id: IMPORTED_TRACKED, userId: ROBIN, trackedBefore: true, trackedAfter: true },
   { id: SAM_PLAIN, userId: SAM, trackedBefore: false, trackedAfter: true },
   // The person's, ended: tracked, as Sam has never had an import calendar.
   { id: SAM_ENDED, userId: SAM, trackedBefore: false, trackedAfter: true, until: PAST },
@@ -338,6 +371,68 @@ const EVENTS: readonly EventSeed[] = [
     trackedBefore: false,
     trackedAfter: false,
   },
+  // Done before tracking was switched on, so generated untracked: they counted, and still must.
+  {
+    title: 'Habit legacy session, 1 week ago',
+    userId: ROBIN,
+    seriesId: HABIT,
+    status: 'completed',
+    startAt: weeksAgo(1),
+    trackedBefore: false,
+    trackedAfter: true,
+  },
+  {
+    title: 'Habit tracked session, 2 weeks ago',
+    userId: ROBIN,
+    seriesId: HABIT,
+    status: 'completed',
+    startAt: weeksAgo(2),
+    trackedBefore: true,
+    trackedAfter: true,
+  },
+  {
+    title: 'Habit legacy session, 3 weeks ago',
+    userId: ROBIN,
+    seriesId: HABIT,
+    status: 'completed',
+    startAt: weeksAgo(3),
+    trackedBefore: false,
+    trackedAfter: true,
+  },
+  {
+    title: 'Imported tracked legacy session, 1 week ago',
+    userId: ROBIN,
+    seriesId: IMPORTED_TRACKED,
+    status: 'completed',
+    startAt: weeksAgo(1),
+    trackedBefore: false,
+    trackedAfter: true,
+  },
+  {
+    title: 'Hand-made session, 1 week ago',
+    userId: ROBIN,
+    seriesId: HAND_MADE,
+    status: 'completed',
+    startAt: weeksAgo(1),
+    trackedBefore: false,
+    trackedAfter: false,
+  },
+  {
+    title: 'Hand-made session, 2 weeks ago',
+    userId: ROBIN,
+    seriesId: HAND_MADE,
+    status: 'completed',
+    startAt: weeksAgo(2),
+    trackedBefore: false,
+    trackedAfter: false,
+  },
+]
+
+/** Completed rows of the series 0054 itself tracks: left untracked, so a re-run would track them. */
+const RERUN_TRACKS = [
+  'Plain completed',
+  'Hand-made session, 1 week ago',
+  'Hand-made session, 2 weeks ago',
 ]
 
 type NewLink = typeof googleEventLinks.$inferInsert
@@ -352,6 +447,7 @@ function links(eventIds: ReadonlyMap<string, string>): NewLink[] {
   const eventId = (title: string): string => eventIds.get(title)!
   return [
     robinLink({ googleEventId: 'g-imported', kind: 'series', seriesId: IMPORTED }),
+    robinLink({ googleEventId: 'g-imported-tracked', kind: 'series', seriesId: IMPORTED_TRACKED }),
     robinLink({
       googleEventId: 'g-imported-detached',
       kind: 'series',
@@ -518,6 +614,29 @@ function without<T extends object>(rows: readonly T[], names: readonly string[])
   )
 }
 
+/** A habit with no weekly target: one completed session meets a week. */
+function habit(id: string) {
+  return { id, weeklyTarget: null }
+}
+
+/** The streak before #798: every completed occurrence counts (`computeWeeklyStreak` on this branch). */
+function streakBefore798(id: string, rows: readonly WeeklyFitEvent[]): number {
+  return computeWeeklyStreak(habit(id), rows, NOW, ZONE)
+}
+
+/**
+ * The streak #798 shows: only tracked completed occurrences count. It mirrors
+ * the app's filter (`seriesId === habit.id && status === 'completed' &&
+ * tracked`, `computeWeeklyStreak` in src/lib/weekly-fit.ts on the #798 app
+ * branch) by handing this branch's streak the tracked rows only.
+ */
+function streakAfter798(id: string, rows: readonly (WeeklyFitEvent & { tracked: boolean })[]) {
+  return streakBefore798(
+    id,
+    rows.filter(({ tracked }) => tracked),
+  )
+}
+
 beforeAll(async () => {
   await resetDatabase()
 })
@@ -526,12 +645,22 @@ beforeEach(async () => {
   await seed()
 })
 
-it('holds plain statements only: no DO block, no transaction, nothing but two updates', () => {
-  expect(STATEMENTS).toHaveLength(2)
-  for (const statement of STATEMENTS) {
-    expect(statement).not.toMatch(/\bDO \$\$|\bBEGIN\b|\bCOMMIT\b/i)
-    expect(statement).toMatch(/^(--[^\n]*\n)*UPDATE "(event_series|events)"/)
-  }
+it('is one DO block, so it commits all or nothing: completed rows first, then series, then pending rows', () => {
+  expect(STATEMENTS).toHaveLength(1)
+  const [statement] = STATEMENTS
+  expect(statement).toMatch(/^(--[^\n]*\n)*DO \$\$/)
+  expect(doBlock(statement!)).toBe(statement!.slice(statement!.indexOf('DO $$')))
+  expect(statement).not.toMatch(/\bCOMMIT\b|\bROLLBACK\b/i)
+  // Each update by its table, and by the status it picks when it picks one.
+  const updates = statement!
+    .split(/^\s*UPDATE /m)
+    .slice(1)
+    .map((update) => [/^"(\w+)"/.exec(update)?.[1], /"status" = '(\w+)'/.exec(update)?.[1]])
+  expect(updates).toEqual([
+    ['events', 'completed'],
+    ['event_series', undefined],
+    ['events', 'pending'],
+  ])
 })
 
 it('meets an orphan after the "remove" disconnect: no link names the series, one names its row', async () => {
@@ -584,10 +713,36 @@ it('tracks every series the person made, and leaves every imported series untrac
   expect(await trackedSeries()).toEqual(SERIES_AFTER)
 })
 
-it("tracks those series' pending rows, and leaves completed, imported and one-off rows alone", async () => {
+it("tracks those series' pending rows and every tracked series' completed rows, imported ones too; leaves the rest alone", async () => {
   await runStatements(STATEMENTS)
 
   expect(await trackedEvents()).toEqual(EVENTS_AFTER)
+})
+
+it("keeps an existing habit's streak: #798's tracked-only count after 0054 equals the old count before", async () => {
+  const before = await allEvents()
+  // Without the completed-row step, #798 would cut these streaks short.
+  expect(streakAfter798(HABIT, before)).toBe(NO_STREAK)
+
+  await runStatements(STATEMENTS)
+
+  const after = await allEvents()
+  for (const [id, weeks] of [
+    [HABIT, HABIT_WEEKS],
+    [IMPORTED_TRACKED, IMPORTED_TRACKED_WEEKS],
+  ] as const) {
+    expect(streakBefore798(id, before)).toBe(weeks)
+    expect(streakAfter798(id, after)).toBe(weeks)
+  }
+})
+
+it('gives a series 0054 newly tracks no streak from the weeks before it was tracked', async () => {
+  // The sessions are there; they were done while it was untracked.
+  expect(streakBefore798(HAND_MADE, await allEvents())).toBe(HAND_MADE_WEEKS)
+
+  await runStatements(STATEMENTS)
+
+  expect(streakAfter798(HAND_MADE, await allEvents())).toBe(NO_STREAK)
 })
 
 it('writes only tracked and updated_at on series, only tracked on events, and keeps every row', async () => {
@@ -629,22 +784,23 @@ it('stamps a series it tracks a step past a stamp ahead of the clock, as SERIES_
   expect(row!.updatedAt).toEqual(new Date(ahead.getTime() + STAMP_STEP_MS))
 })
 
-it('changes nothing, not even a stamp, when run again, in either order', async () => {
+// Why the header forbids a re-run: the series 0054 tracked now pass the
+// completed-row step, so their past sessions would join the streak.
+it('must never run twice: a re-run tracks the past sessions of the series the first run tracked, and nothing else', async () => {
   await runStatements(STATEMENTS)
   const seriesOnce = await allSeries()
   const eventsOnce = await allEvents()
 
   await runStatements(STATEMENTS)
-  await runStatements([...STATEMENTS].reverse())
 
   expect(await allSeries()).toEqual(seriesOnce)
-  expect(await allEvents()).toEqual(eventsOnce)
-})
-
-// Only on a still database: with the old code live, only the series update first is safe (the doc).
-it('gives the same result on a still database when the event update runs first', async () => {
-  await runStatements([...STATEMENTS].reverse())
-
-  expect(await trackedSeries()).toEqual(SERIES_AFTER)
-  expect(await trackedEvents()).toEqual(EVENTS_AFTER)
+  const eventsTwice = await allEvents()
+  expect(without(eventsTwice, ['tracked'])).toEqual(without(eventsOnce, ['tracked']))
+  const changed = eventsTwice
+    .filter((row, index) => row.tracked !== eventsOnce[index]!.tracked)
+    .map(({ title, tracked }) => [title, tracked])
+  expect(Object.fromEntries(changed)).toEqual(
+    Object.fromEntries(RERUN_TRACKS.map((title) => [title, true])),
+  )
+  expect(streakAfter798(HAND_MADE, eventsTwice)).toBe(HAND_MADE_WEEKS)
 })
