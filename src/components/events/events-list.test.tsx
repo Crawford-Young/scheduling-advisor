@@ -193,23 +193,28 @@ describe('EventsList — collapsing Upcoming and Recurring', () => {
   })
 
   it('still collapses when storage is blocked', async () => {
-    vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
+    const blocked = (): never => {
       throw new Error('blocked')
-    })
-    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
-      throw new Error('blocked')
-    })
-    vi.spyOn(window.localStorage, 'removeItem').mockImplementation(() => {
-      throw new Error('blocked')
-    })
-    const user = userEvent.setup()
-    render(<EventsList {...props()} />)
-    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'true')
+    }
+    // happy-dom's localStorage is a proxy: restoreAllMocks does not undo
+    // these, so each is restored here or later tests run with storage blocked.
+    const spies = [
+      vi.spyOn(window.localStorage, 'getItem').mockImplementation(blocked),
+      vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked),
+      vi.spyOn(window.localStorage, 'removeItem').mockImplementation(blocked),
+    ]
+    try {
+      const user = userEvent.setup()
+      render(<EventsList {...props()} />)
+      expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'true')
 
-    await user.click(toggle(/^Upcoming/))
-    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'false')
-    await user.click(toggle(/^Upcoming/))
-    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'true')
+      await user.click(toggle(/^Upcoming/))
+      expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'false')
+      await user.click(toggle(/^Upcoming/))
+      expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'true')
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
   })
 })
 
