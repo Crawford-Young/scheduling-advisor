@@ -423,7 +423,10 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
         name: 'Sun 13',
       })
       await user.click(sunday)
-      expect(columns()).toBe('3rem 1fr 1fr 3fr 1fr 1fr 1fr 1fr')
+      // ui 0.49.1 (#350) tracks the held column as minmax(0, …) so chips clip.
+      expect(columns()).toBe(
+        `3rem ${['1fr', '1fr', '3fr', '1fr', '1fr', '1fr', '1fr'].map((t) => `minmax(0, ${t})`).join(' ')}`,
+      )
       await waitFor(() => expect(today).toHaveAttribute('aria-pressed', 'false'))
       await user.click(sunday)
       expect(columns()).toBe(`3rem ${EQUAL} ${WIDE} ${Array(5).fill(EQUAL).join(' ')}`)
