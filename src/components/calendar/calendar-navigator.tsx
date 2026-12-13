@@ -228,16 +228,17 @@ export function CalendarNavigator({
 
   React.useEffect(forgetRetiredView, [])
 
-  // Today's wider column never outlives its day (#784): at local midnight the
-  // widened day is no longer today, so equal widths return and the next Today
-  // widens the new day.
+  // Today's wider column never outlives its day (#784): at the local midnight
+  // after the widened day, equal widths return and the next Today widens the
+  // new day. The delay comes from that day's key, so an effect that runs after
+  // midnight resets at once instead of a day late.
   React.useEffect(() => {
     if (expandedDate === undefined) return
-    const now = new Date()
-    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+    const dayAfter = parseLocalDay(expandedDate)
+    dayAfter.setDate(dayAfter.getDate() + 1)
     const id = window.setTimeout(
       () => setExpandedDate(undefined),
-      midnight.getTime() - now.getTime(),
+      Math.max(0, dayAfter.getTime() - Date.now()),
     )
     return () => window.clearTimeout(id)
   }, [expandedDate])
@@ -325,6 +326,7 @@ export function CalendarNavigator({
   const range = viewRange(view, anchor)
   const title = rangeTitle(view, anchor)
   const noun = STEP_NOUNS[view]
+  const todayKey = weekParamFromDate(new Date())
   const markedDates = React.useMemo(
     () => eventStarts.map((start) => new Date(start)),
     [eventStarts],
@@ -365,9 +367,10 @@ export function CalendarNavigator({
               variant="outline"
               className={cn('h-11', phone && 'px-2')}
               // A toggle only where Today widens a column (#762), pressed only
-              // while the widening shows: a held header click wins (#784).
+              // while today is the wide column: a held header click wins, and a
+              // day left widened past midnight is not today (#784).
               aria-pressed={
-                TODAY_WIDENS.has(view) ? expandedDate !== undefined && !headerHeld : undefined
+                TODAY_WIDENS.has(view) ? expandedDate === todayKey && !headerHeld : undefined
               }
               onClick={goToday}
             >

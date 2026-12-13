@@ -3,10 +3,12 @@ import { watchDayHeaderExpansion } from './day-header-expansion'
 
 // The library's header markup: a region whose first `.grid` holds the day
 // header buttons, each a toggle with `aria-pressed`.
-function mountHeaders(pressed: readonly boolean[]): {
+interface MountedHeaders {
   readonly wrapper: HTMLElement
   readonly buttons: readonly HTMLButtonElement[]
-} {
+}
+
+function mountHeaders(pressed: readonly boolean[]): MountedHeaders {
   const wrapper = document.createElement('div')
   const region = document.createElement('div')
   region.setAttribute('role', 'region')

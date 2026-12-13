@@ -1272,6 +1272,31 @@ describe('CalendarNavigator — Today widens today', () => {
       expect(grid()).toHaveAttribute('data-expanded', '2026-12-13')
       expect(today()).toHaveAttribute('aria-pressed', 'true')
     })
+
+    // Today pressed in the last ms of Saturday, the effect running after midnight:
+    // the key names Saturday, so the reset is due now, not a day on.
+    function pressTodayAsMidnightPasses(): void {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      vi.setSystemTime(new Date(2026, 11, 12, 23, 59, 59, 999))
+      renderNavigator({ view: 'week' })
+      replaceMock.mockImplementationOnce(() => vi.setSystemTime(new Date(2026, 11, 13, 0, 0, 0, 1)))
+      fireEvent.click(today())
+    }
+
+    it('clears a day already past when the reset is set, not a day later', () => {
+      pressTodayAsMidnightPasses()
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      act(() => vi.advanceTimersByTime(0))
+      expect(grid()).toHaveAttribute('data-expanded', 'none')
+    })
+
+    it('reads not pressed while a past day is still the wide one, then widens today', () => {
+      pressTodayAsMidnightPasses()
+      expect(today()).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-13')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
   })
 
   // #784: a library day-header click (its own `expandedDayIndex`, 3fr) wins
@@ -1279,7 +1304,11 @@ describe('CalendarNavigator — Today widens today', () => {
   // then. The stand-in mirrors the library's header markup: buttons in the
   // region's first `.grid`, each a toggle with `aria-pressed`.
   describe('under a library day-header click', () => {
-    function DayHeaders({ nav }: { readonly nav: CalendarNav }): React.JSX.Element {
+    interface DayHeadersProps {
+      readonly nav: CalendarNav
+    }
+
+    function DayHeaders({ nav }: DayHeadersProps): React.JSX.Element {
       const [held, setHeld] = React.useState<number | null>(null)
       return (
         <div role="region" aria-label="Week calendar">
