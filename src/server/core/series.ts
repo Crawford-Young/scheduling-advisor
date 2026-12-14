@@ -74,7 +74,8 @@ const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 const RULE_FLOOR_OFFSET_MS = 1
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
 const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
-const DEFAULT_TIME_ZONE = 'UTC'
+/** The zone a series with none is read in. */
+export const DEFAULT_TIME_ZONE = 'UTC'
 
 export const NOT_FOUND = 'Not found'
 export const SERIES_FIXED = 'This series is fixed'
@@ -202,7 +203,7 @@ function anchorMark(anchor: Date): Date {
  * refusing the save. A weekly rule with no weekdays keeps the list, so the
  * missing weekdays are what validation reports.
  */
-export function variantsOnRuleDays(
+function variantsOnRuleDays(
   variants: readonly DayVariant[],
   freq: SeriesRow['freq'],
   weekdays: readonly number[] | undefined,
@@ -235,8 +236,30 @@ function slotOn(series: SeriesSlot, weekday: number): string {
  * a series with the same base rule: a variant time added, changed or removed.
  * A variant that names the base time changes nothing.
  */
-export function weekdaysWithNewSlot(before: SeriesSlot, after: SeriesSlot): number[] {
+function weekdaysWithNewSlot(before: SeriesSlot, after: SeriesSlot): number[] {
   return WEEKDAYS.filter((weekday) => slotOn(before, weekday) !== slotOn(after, weekday))
+}
+
+/**
+ * What a weekday-scoped rebuild gives that weekday's kept rows (cybond-specs#46):
+ * each title or description the edited variant names with a value other than
+ * the stored variant's.
+ */
+function variantFill(
+  before: readonly DayVariant[],
+  after: readonly DayVariant[],
+  weekday: number,
+): DayFill {
+  const stored = before.find((variant) => variant.weekday === weekday)
+  const edited = after.find((variant) => variant.weekday === weekday)
+  return {
+    ...(edited?.title !== undefined && edited.title !== stored?.title
+      ? { title: edited.title }
+      : {}),
+    ...(edited?.description !== undefined && edited.description !== stored?.description
+      ? { description: edited.description }
+      : {}),
+  }
 }
 
 /** The row's start falls on `weekday` (0 = Sunday) on the wall clock of `zone`. */
@@ -782,7 +805,9 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   let updated: SeriesRow
   if (rebuild) {
     const weekday = scoped ? newSlotDays[0] : undefined
-    const edited = await editRule(userId, current, updateValues, editWindow, now, weekday)
+    const fill =
+      weekday === undefined ? {} : variantFill(current.dayVariants, merged.dayVariants, weekday)
+    const edited = await editRule(userId, current, updateValues, editWindow, now, weekday, fill)
     if ('error' in edited) return edited
     updated = edited.data
   } else if (fixedChanged || reminderChanged || trackedChanged) {

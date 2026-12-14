@@ -98,13 +98,6 @@ export interface GenerationOptions {
    */
   readonly skipLocalDays?: ReadonlySet<string>
   /**
-   * A merge's gap fill (cybond-specs#46, used from PR-E): the starts of the
-   * rows a merge re-parents onto the series. Each holds its LOCAL DAY in the
-   * series' zone, not its instant, since a re-parented row keeps any time the
-   * person gave it on its own: that day gets no new row at any time.
-   */
-  readonly holdDayStartAts?: readonly Date[]
-  /**
    * A weekday-scoped rule edit (cybond-specs#46): only this weekday's days
    * (0 = Sunday, in the series' zone) are planned; the rest keep their rows.
    */
@@ -159,7 +152,7 @@ export async function planSeriesGeneration(
   const replacing = options.replacing
   const existingStartAtMs = new Set<number>(options.skipStartAtMs)
   for (const ms of replacing?.keptStartAtMs ?? []) existingStartAtMs.add(ms)
-  const keptStartAts: Date[] = [...(options.holdDayStartAts ?? [])]
+  const keptStartAts: Date[] = []
   const keptAllDaySpans: KeptSpan[] = []
   for (const row of existingRows) {
     if (row.startAt === null) continue

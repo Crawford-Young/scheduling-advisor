@@ -7,19 +7,23 @@ import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
+  NOT_ON_SERIES_DAY,
+  SERIES_DAY_CROSSING_ERROR,
+  SERIES_DAY_FREQ_ERROR,
   SERIES_DAYS_ERROR,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
+  updateSeriesDaySchema,
   updateSeriesOccurrencesSchema,
 } from '@/lib/schemas/event-bulk'
-import { MAX_DESCRIPTION_LENGTH } from '@/lib/schemas/event'
-import { dayVariantSchema, type DayVariant } from '@/lib/schemas/series-variants'
-import { localWeekday, zonedWallClock } from '@/lib/series-generation'
+import type { DayVariant } from '@/lib/schemas/series-variants'
+import { MINUTES_PER_HOUR, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { shiftSeriesRule } from '@/lib/series-rule-shift'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
+  DEFAULT_TIME_ZONE,
   SERIES_FIXED,
   onWeekday,
   rebuildSeriesWeekdayFor,
@@ -234,7 +238,7 @@ export async function updateSeriesOccurrencesFor(
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
-    const zone = series.timeZone ?? 'UTC'
+    const zone = series.timeZone ?? DEFAULT_TIME_ZONE
     // A time typed in a spring-forward gap (#616), when `start` is where the
     // series' zone generates it: the move to the typed slot itself. A gap time
     // is never what a row shows, so it is always a change.
@@ -415,40 +419,6 @@ export async function updateSeriesOccurrencesFor(
   return { data: { count: updated.length } }
 }
 
-/** "Every <Weekday>" refused: a monthly or yearly series has no weekday of its own. */
-export const SERIES_DAY_FREQ_ERROR = 'Only a weekly or daily series can change one weekday'
-/** "Every <Weekday>" refused: a new time on another day of the week. */
-export const SERIES_DAY_CROSSING_ERROR =
-  "A weekday's events stay on that day. Move this one on its own, or change the repeat days on the Events page."
-/** "Every <Weekday>" refused: the event was moved on its own to a day the series skips. */
-export const NOT_ON_SERIES_DAY = "This event isn't on one of its series' days"
-
-const MINUTES_PER_HOUR = 60
-
-const updateSeriesDaySchema = z
-  .strictObject({
-    eventId: z.uuid(),
-    title: dayVariantSchema.shape.title,
-    description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
-    startAt: z.iso.datetime().optional(),
-    endAt: z.iso.datetime().optional(),
-    allowFixed: z.boolean().optional(),
-  })
-  .refine((u) => (u.startAt === undefined) === (u.endAt === undefined), {
-    message: 'startAt and endAt go together',
-    path: ['endAt'],
-  })
-  .refine(
-    (u) =>
-      u.startAt === undefined ||
-      u.endAt === undefined ||
-      new Date(u.endAt).getTime() > new Date(u.startAt).getTime(),
-    { message: 'endAt must be after startAt', path: ['endAt'] },
-  )
-  .refine((u) => u.title !== undefined || u.description !== undefined || u.startAt !== undefined, {
-    message: 'Nothing to change',
-  })
-
 interface SeriesDayEdited {
   readonly data: { readonly weekday: number }
 }
@@ -460,38 +430,44 @@ interface VariantChange extends DayFill {
   readonly durationMin?: number
 }
 
+/** The keys an "Every <Weekday>" edit sets on, or drops from, a weekday's variant. */
+const VARIANT_KEYS = ['title', 'description', 'startMinutes', 'durationMin'] as const
+type VariantKey = (typeof VARIANT_KEYS)[number]
+
+/** Sets `key` on `variant` to `value`, or drops it when `value` is the series' own; `undefined` leaves it. */
+function setOrDrop<K extends VariantKey>(
+  variant: DayVariant,
+  key: K,
+  value: DayVariant[K],
+  base: DayVariant[K],
+): void {
+  if (value === undefined) return
+  if (value === base) delete variant[key]
+  else variant[key] = value
+}
+
 /**
  * The weekday's variant with `change` written over the stored one. A value
  * the series itself has is no variant: the key goes, so the weekday follows
  * the series again (a later rename reaches it).
  */
-function editedVariant(
-  series: SeriesRow,
-  weekday: number,
-  change: VariantChange,
-): Record<string, unknown> {
-  const base: Record<keyof VariantChange, unknown> = {
+function editedVariant(series: SeriesRow, weekday: number, change: VariantChange): DayVariant {
+  const base: Pick<DayVariant, VariantKey> = {
     title: series.title,
     description: series.description ?? null,
     startMinutes: series.startMinutes,
     durationMin: series.durationMin,
   }
   const stored = series.dayVariants.find((variant) => variant.weekday === weekday)
-  const variant: Record<string, unknown> = { ...stored, weekday }
-  for (const key of Object.keys(change) as (keyof VariantChange)[]) {
-    if (change[key] === base[key]) delete variant[key]
-    else variant[key] = change[key]
-  }
+  const variant: DayVariant = { ...stored, weekday }
+  for (const key of VARIANT_KEYS) setOrDrop(variant, key, change[key], base[key])
   return variant
 }
 
 /** The stored list with `variant` in its weekday's place, Sunday first; one with only its weekday goes. */
-function withVariant(
-  variants: readonly DayVariant[],
-  variant: Record<string, unknown>,
-): DayVariant[] {
+function withVariant(variants: readonly DayVariant[], variant: DayVariant): DayVariant[] {
   const others = variants.filter((stored) => stored.weekday !== variant.weekday)
-  const kept = Object.keys(variant).length > 1 ? [variant as unknown as DayVariant] : []
+  const kept = Object.keys(variant).length > 1 ? [variant] : []
   return [...others, ...kept].sort((a, b) => a.weekday - b.weekday)
 }
 
@@ -528,12 +504,14 @@ function wallClockDay(zone: string, instant: Date): WallClockDay {
  * (`SERIES_FIXED`) or a fixed event (`FIXED_EVENT_ERROR`), and it rebuilds that
  * weekday alone (`rebuildSeriesWeekdayFor`, the weekday-scoped rule edit), a
  * title or description in the same batch. The rebuild keeps what any rule edit
- * keeps: rows fixed on their own, linked or checked in stay at their time.
+ * keeps: rows fixed on their own, linked or checked in stay at their time. A
+ * `wallClockSlot` the new start stands for (#616) is stored as the weekday's
+ * time. The stored times with no title or description write nothing.
  */
 export async function updateSeriesDayFor(userId: string, input: unknown): Promise<SeriesDayResult> {
   const parsed = updateSeriesDaySchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const { eventId, title, description, startAt, endAt, allowFixed } = parsed.data
+  const { eventId, title, description, startAt, endAt, wallClockSlot, allowFixed } = parsed.data
 
   const [edited] = await db
     .select({
@@ -555,7 +533,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   if (series.freq !== 'weekly' && series.freq !== 'daily') return { error: SERIES_DAY_FREQ_ERROR }
   if (edited.startAt === null) return { error: NO_TIME }
 
-  const zone = series.timeZone ?? 'UTC'
+  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
   const { weekday } = wallClockDay(zone, edited.startAt)
   if (series.freq === 'weekly' && !(series.weekdays ?? []).includes(weekday)) {
     return { error: NOT_ON_SERIES_DAY }
@@ -567,10 +545,26 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   }
   const start = startAt === undefined ? null : new Date(startAt)
   const end = endAt === undefined ? null : new Date(endAt)
+  // A time typed in a spring-forward gap (#616), when `start` is where the
+  // series' zone generates it: the typed slot itself, always a change, as
+  // "All in series" reads it.
+  const slotMinutes =
+    series.dayVariants.find((variant) => variant.weekday === weekday)?.startMinutes ??
+    series.startMinutes
+  const typedSlot =
+    wallClockSlot !== undefined &&
+    start !== null &&
+    typedSlotMove(zone, slotMinutes, edited.startAt, start, wallClockSlot) !== null
+      ? wallClockSlot
+      : null
   const timeChanged =
     start !== null &&
     end !== null &&
-    (start.getTime() !== edited.startAt.getTime() || end.getTime() !== edited.endAt?.getTime())
+    (typedSlot !== null ||
+      start.getTime() !== edited.startAt.getTime() ||
+      end.getTime() !== edited.endAt?.getTime())
+  // The stored times and nothing else: nothing to write.
+  if (!timeChanged && Object.keys(fill).length === 0) return { data: { weekday } }
 
   if (start !== null && end !== null && timeChanged) {
     const moved = wallClockDay(zone, start)
@@ -583,8 +577,8 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
     const length = wallLength > 0 ? wallLength : (end.getTime() - start.getTime()) / MS_PER_SECOND
     const variant = editedVariant(series, weekday, {
       ...fill,
-      startMinutes: moved.minutes,
-      durationMin: Math.ceil(length / SECONDS_PER_MINUTE),
+      startMinutes: typedSlot?.startMinutes ?? moved.minutes,
+      durationMin: typedSlot?.durationMin ?? Math.ceil(length / SECONDS_PER_MINUTE),
     })
     const dayVariants = withVariant(series.dayVariants, variant)
     const rebuilt = await rebuildSeriesWeekdayFor(userId, series, { weekday, dayVariants, fill })

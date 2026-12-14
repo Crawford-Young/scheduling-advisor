@@ -797,6 +797,44 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     )
   })
 
+  it('a weekday-scoped rebuild gives the weekday’s kept rows the variant’s new title and description', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }] }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [{ weekday: 1, title: 'Arms', description: null, startMinutes: 420 }],
+    })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith({
+      title: 'Arms',
+      description: null,
+      updatedAt: expect.any(Date),
+    })
+  })
+
+  it('a weekday-scoped rebuild leaves the kept rows’ fill alone where the variant’s is unchanged or unnamed', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }] }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [{ weekday: 1, title: 'Legs', startMinutes: 420 }],
+    })
+
+    expect(mockUpdateSet).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Legs', updatedAt: expect.any(Date) }),
+    )
+    expect(mockUpdateSet).not.toHaveBeenCalledWith(
+      expect.objectContaining({ description: expect.anything(), updatedAt: expect.any(Date) }),
+    )
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toHaveProperty('onlyWeekday', 1)
+  })
+
   it('a weekday-scoped rebuild keeps the plan’s mark when it is the earlier one', async () => {
     mockSelectLimit.mockResolvedValueOnce([
       seriesRow({ generatedThrough: new Date('2026-06-01T00:00:00.000Z') }),

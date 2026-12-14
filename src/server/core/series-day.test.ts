@@ -55,16 +55,18 @@ import { getTableColumns } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
-import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
+import {
+  NOT_ON_SERIES_DAY,
+  SERIES_DAY_CROSSING_ERROR,
+  SERIES_DAY_FREQ_ERROR,
+  SERIES_EDIT_FAILED,
+} from '@/lib/schemas/event-bulk'
 import { SERIES_FIXED } from '@/server/core/series'
 import {
   FIXED_EVENT_ERROR,
   NOT_FOUND,
   NOT_IN_SERIES,
-  NOT_ON_SERIES_DAY,
   NO_TIME,
-  SERIES_DAY_CROSSING_ERROR,
-  SERIES_DAY_FREQ_ERROR,
   updateSeriesDayFor,
 } from '@/server/core/series-edit'
 import { planSeriesGeneration } from '@/server/generation'
@@ -336,6 +338,18 @@ describe('updateSeriesDayFor: a fill-only change', () => {
     expect(writes()).toHaveLength(2)
   })
 
+  it('the same times as stored and nothing else change nothing: no write', async () => {
+    const result = await updateSeriesDayFor(USER, {
+      eventId: EVENT,
+      startAt: MONDAY_START,
+      endAt: MONDAY_END,
+    })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    expect(writes()).toEqual([])
+    expect(planSeriesGeneration).not.toHaveBeenCalled()
+  })
+
   it('a series gone since the read is Not found', async () => {
     proxy.respond = storedAs({ seriesWritten: false })
 
@@ -370,6 +384,10 @@ describe('updateSeriesDayFor: refusals', () => {
     ['a start without an end', { eventId: EVENT, startAt: MONDAY_START }],
     ['an end before the start', { eventId: EVENT, startAt: MONDAY_END, endAt: MONDAY_START }],
     ['an unknown key', { eventId: EVENT, title: 'Legs', userId: 'user-b' }],
+    [
+      'a wall-clock slot without a time',
+      { eventId: EVENT, title: 'Legs', wallClockSlot: { startMinutes: 150, durationMin: 30 } },
+    ],
   ])('refuses %s', async (_case, input) => {
     expect(await updateSeriesDayFor(USER, input)).toHaveProperty('error')
     expect(proxy.calls).toEqual([])
@@ -493,6 +511,56 @@ describe('updateSeriesDayFor: a time change', () => {
       ZONE,
       MONDAY,
     ])
+  })
+
+  describe('a time typed in a spring-forward gap (#616)', () => {
+    /** Sunday 29 March 2026: Berlin's clocks skip from 02:00 to 03:00. */
+    const GAP_SUNDAY = { startAt: '2026-03-29T01:00:00.000Z', endAt: '2026-03-29T01:30:00.000Z' }
+    /** 02:30 for 30 minutes, the slot typed, which generation places at 03:00. */
+    const TYPED_SLOT = { startMinutes: 150, durationMin: 30 }
+
+    it('stores the typed slot, not the instant’s wall clock', async () => {
+      proxy.respond = storedAs({
+        event: { startAt: '2026-03-29T07:00:00.000Z', endAt: '2026-03-29T07:30:00.000Z' },
+        series: { weekdays: [0, 1, 3] },
+      })
+
+      const result = await updateSeriesDayFor(USER, {
+        eventId: EVENT,
+        ...GAP_SUNDAY,
+        wallClockSlot: TYPED_SLOT,
+      })
+
+      expect(result).toEqual({ data: { weekday: 0 } })
+      expect(writtenVariants()).toEqual([{ weekday: 0, startMinutes: 150 }])
+      expect(planSeriesGeneration).toHaveBeenCalled()
+    })
+
+    it('is a change though the instants are the stored ones', async () => {
+      proxy.respond = storedAs({
+        event: GAP_SUNDAY,
+        series: { weekdays: [0, 1, 3], dayVariants: [{ weekday: 0, startMinutes: 180 }] },
+      })
+
+      await updateSeriesDayFor(USER, {
+        eventId: EVENT,
+        ...GAP_SUNDAY,
+        wallClockSlot: { startMinutes: 150, durationMin: 45 },
+      })
+
+      expect(writtenVariants()).toEqual([{ weekday: 0, startMinutes: 150, durationMin: 45 }])
+      expect(planSeriesGeneration).toHaveBeenCalled()
+    })
+
+    it('a slot the instant does not stand for is ignored: the instant’s wall clock is stored', async () => {
+      await updateSeriesDayFor(USER, {
+        eventId: EVENT,
+        ...MOVED,
+        wallClockSlot: TYPED_SLOT,
+      })
+
+      expect(writtenVariants()).toEqual([{ weekday: MONDAY, startMinutes: 600 }])
+    })
   })
 
   it('refuses a move to another weekday, and writes nothing', async () => {

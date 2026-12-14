@@ -1018,16 +1018,6 @@ describe('planSeriesGeneration — day variants', () => {
     expect(reportMessage).toHaveBeenCalledTimes(1)
   })
 
-  it('holdDayStartAts holds each local day in the series’ zone, whatever the time', async () => {
-    const series = makeSeriesRow({ weekdays: [1, 2], timeZone: 'America/New_York' })
-    // Monday 22:00 New York is Tuesday in UTC: it holds Monday, not Tuesday.
-    const held = [new Date('2026-01-06T03:00:00.000Z')]
-
-    const plan = await planSeriesGeneration(series, now, week, { holdDayStartAts: held })
-
-    expect(plan.rows.map((row) => row.startAt!.toISOString())).toEqual(['2026-01-06T15:00:00.000Z'])
-  })
-
   it('onlyWeekday plans that weekday’s rows alone', async () => {
     const series = makeSeriesRow({ weekdays: [1, 2] })
 
