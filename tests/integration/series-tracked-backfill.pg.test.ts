@@ -642,7 +642,10 @@ function streakBefore798(id: string, rows: readonly WeeklyFitEvent[]): number {
   return streakOf(id, rows)
 }
 
-/** The streak #798 shows: only tracked completed occurrences count. */
+/**
+ * The streak #798 shows: only tracked completed occurrences count, as the
+ * Events query's `trackedCount` counts them (src/server/queries/event-table.ts).
+ */
 function streakAfter798(
   id: string,
   rows: readonly (WeeklyFitEvent & { readonly tracked: boolean })[],

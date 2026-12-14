@@ -97,8 +97,8 @@ interface FakeData {
   readonly pastKeys?: readonly (readonly ['series' | 'event', string])[]
   readonly pastSeries?: readonly Record<string, unknown>[]
   readonly pastEvents?: readonly Record<string, unknown>[]
-  /** `[seriesId, week, count]` rows of the week-count query. */
-  readonly weeks?: readonly (readonly [string, string, number])[]
+  /** `[seriesId, week, count, trackedCount]` rows of the week-count query. */
+  readonly weeks?: readonly (readonly [string, string, number, number])[]
   /** The zones the week-count query refuses, as Postgres does an unknown one. */
   readonly badZones?: readonly string[]
   /** Any other failure of the week-count query, whatever the zone. */
@@ -137,7 +137,12 @@ function serve(data: FakeData): void {
       if (data.weekFailure) throw data.weekFailure
       const bad = params.find((param) => (data.badZones ?? []).includes(String(param)))
       if (bad !== undefined) throw unknownZone(String(bad))
-      return (data.weeks ?? []).map(([id, week, count]) => [id, week, String(count)])
+      return (data.weeks ?? []).map(([id, week, count, tracked]) => [
+        id,
+        week,
+        String(count),
+        String(tracked),
+      ])
     }
     if (sql.includes('from "event_series"')) {
       return (data.pastSeries ?? []).map((row) => driverRow(eventSeries, row))
@@ -236,7 +241,7 @@ describe('getEventTable', () => {
       ],
       pastSeries: [seriesRow('s2', 'Course')],
       pastEvents: [eventRow('e2', 'Checkup')],
-      weeks: [['s1', '2026-01-04', 1]],
+      weeks: [['s1', '2026-01-04', 1, 1]],
     })
     const { getEventTable } = await import('./event-table')
 
@@ -388,15 +393,15 @@ describe('getEventTable', () => {
     expect(seriesById).toHaveLength(0)
   })
 
-  it('counts completed sessions per week, in the zone, for the shown series only', async () => {
+  it('counts completed sessions per week, in the zone, for the shown series only, and apart those done tracked (#798)', async () => {
     serve({
       counts: { recurring: 1, seriesPast: 1 },
       recurring: [[seriesRow('s1', 'Run'), NEXT]],
       pastKeys: [['series', 's2']],
       pastSeries: [seriesRow('s2', 'Course')],
       weeks: [
-        ['s1', '2026-01-04', 2],
-        ['s2', '2025-12-28', 1],
+        ['s1', '2026-01-04', 2, 1],
+        ['s2', '2025-12-28', 1, 0],
       ],
     })
     const { getEventTable } = await import('./event-table')
@@ -410,14 +415,16 @@ describe('getEventTable', () => {
     expect(weeks.sql).toMatch(/"events"."series_id" in \(\$\d+, \$\d+\)/)
     expect(weeks.sql).toMatch(/"events"."status" = \$\d+/)
     expect(weeks.sql).toMatch(/"events"."start_at" is not null/)
+    // Only a session done while tracked counts toward the streak; the week's fit takes them all.
+    expect(weeks.sql).toMatch(/count\(\*\), count\(\*\) filter \(where "tracked"\)/)
     // Positional: the zone param repeated in GROUP BY would not match the select's.
     expect(weeks.sql).toMatch(/group by 1, 2$/)
     expect(weeks.params).toEqual(
       expect.arrayContaining([ZONE, 's1', 's2', 'completed', 'YYYY-MM-DD']),
     )
     expect(result.weekCounts).toEqual([
-      { seriesId: 's1', week: '2026-01-04', count: 2 },
-      { seriesId: 's2', week: '2025-12-28', count: 1 },
+      { seriesId: 's1', week: '2026-01-04', count: 2, trackedCount: 1 },
+      { seriesId: 's2', week: '2025-12-28', count: 1, trackedCount: 0 },
     ])
     expect(result.weekZone).toBe(ZONE)
   })
@@ -439,7 +446,7 @@ describe('getEventTable', () => {
     serve({
       counts: { recurring: 1 },
       recurring: [[seriesRow('s1', 'Run'), NEXT]],
-      weeks: [['s1', '2026-01-04', 1]],
+      weeks: [['s1', '2026-01-04', 1, 1]],
       badZones: ['Mars/Olympus'],
     })
     const { getEventTable } = await import('./event-table')
@@ -447,7 +454,9 @@ describe('getEventTable', () => {
     const result = await getEventTable(view(), NOW, 'Mars/Olympus')
 
     expect(result.weekZone).toBe('UTC')
-    expect(result.weekCounts).toEqual([{ seriesId: 's1', week: '2026-01-04', count: 1 }])
+    expect(result.weekCounts).toEqual([
+      { seriesId: 's1', week: '2026-01-04', count: 1, trackedCount: 1 },
+    ])
     expect(callWith('to_char(').params).toContain('Mars/Olympus')
     expect(proxy.calls.filter((c) => c.sql.includes('to_char('))[1]!.params).toContain('UTC')
   })

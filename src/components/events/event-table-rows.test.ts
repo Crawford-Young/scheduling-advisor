@@ -35,8 +35,14 @@ function pastRows(
   return [...toEventGroups(data, NOW, labels, imported).past.rows]
 }
 
-function week(seriesId: string, weekKey: string, count: number): SeriesWeekCount {
-  return { seriesId, week: weekKey, count }
+/** A week's completed sessions; `trackedCount` of them done while tracked (all, by default). */
+function week(
+  seriesId: string,
+  weekKey: string,
+  count: number,
+  trackedCount = count,
+): SeriesWeekCount {
+  return { seriesId, week: weekKey, count, trackedCount }
 }
 
 describe('toSeriesActionsRow', () => {
@@ -160,7 +166,7 @@ describe('toEventGroups', () => {
     })
   })
 
-  it('computes progress for an untracked series too, so turning tracking on shows it at once', () => {
+  it('counts this week for an untracked series too, but its streak only from tracked sessions (#798)', () => {
     const groups = toEventGroups(
       tableData({
         past: {
@@ -173,7 +179,14 @@ describe('toEventGroups', () => {
           ],
           count: 1,
         },
-        weekCounts: [week('ser-1', '2026-12-06', 1)],
+        weekCounts: [
+          // This week's one session was done untracked; last week's two were tracked.
+          week('ser-1', '2026-12-06', 1, 0),
+          week('ser-1', '2026-11-29', 2, 2),
+          // Two weeks back, done untracked only: it ends the streak.
+          week('ser-1', '2026-11-22', 1, 0),
+          week('ser-1', '2026-11-15', 1, 1),
+        ],
       }),
       NOW,
       {},

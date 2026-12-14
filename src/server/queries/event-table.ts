@@ -34,7 +34,10 @@ export interface SeriesWeekCount {
   readonly seriesId: string
   /** The week's Sunday in `weekZone`, `YYYY-MM-DD`. */
   readonly week: string
+  /** Every completed session, tracked or not: the week's fit. */
   readonly count: number
+  /** Those done while tracked: only they count toward the streak (#798). */
+  readonly trackedCount: number
 }
 
 export interface EventTableData {
@@ -96,7 +99,7 @@ function isUnknownZone(error: unknown): boolean {
 
 /**
  * Completed sessions per series and week, the week named by its Sunday in
- * `timeZone`. The zone is the viewer's `tz` cookie: Intl accepted it, but
+ * `timeZone`, all of them and those done while tracked. The zone is the viewer's `tz` cookie: Intl accepted it, but
  * Postgres keeps its own zone list, so a zone it refuses retries in UTC
  * (`weekZone` says which) rather than failing the page; any other failure is
  * thrown. Grouped by position:
@@ -115,6 +118,7 @@ async function readWeekCounts(
         seriesId: sql<string>`${events.seriesId}`,
         week: sql<string>`to_char(${local}::date - extract(dow from ${local})::int, ${WEEK_KEY_FORMAT})`,
         count: sql<number>`count(*)`.mapWith(Number),
+        trackedCount: sql<number>`count(*) filter (where ${events.tracked})`.mapWith(Number),
       })
       .from(events)
       .where(

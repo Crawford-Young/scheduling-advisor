@@ -118,13 +118,16 @@ export interface EventGroupsData {
   readonly past: EventRowGroup
 }
 
-/** Completed sessions per week, by series then week key. */
-function weeksBySeries(weekCounts: readonly SeriesWeekCount[]): Map<string, Map<string, number>> {
+/** One of a week's counts, by series then week key: all completed sessions, or the tracked ones. */
+function weeksBySeries(
+  weekCounts: readonly SeriesWeekCount[],
+  field: 'count' | 'trackedCount',
+): Map<string, Map<string, number>> {
   const bySeries = new Map<string, Map<string, number>>()
-  for (const { seriesId, week, count } of weekCounts) {
-    const weeks = bySeries.get(seriesId) ?? new Map<string, number>()
-    weeks.set(week, count)
-    bySeries.set(seriesId, weeks)
+  for (const row of weekCounts) {
+    const weeks = bySeries.get(row.seriesId) ?? new Map<string, number>()
+    weeks.set(row.week, row[field])
+    bySeries.set(row.seriesId, weeks)
   }
   return bySeries
 }
@@ -132,7 +135,8 @@ function weeksBySeries(weekCounts: readonly SeriesWeekCount[]): Map<string, Map<
 /**
  * The list's three groups, rows in display order. Fit and streak are read
  * for every series, tracked or not, so the track switch can show progress the
- * moment it flips; "this week" is the Sunday–Saturday of `data.weekZone`, the
+ * moment it flips: this week's fit counts every completed session, the streak
+ * only those done while tracked (#798); "this week" is the Sunday–Saturday of `data.weekZone`, the
  * zone the query keyed its counts in (the viewer's, or UTC as a fallback).
  * `labelsBySeries` (`getGoalLabelsBySeries`) names each series' goals, and
  * `imported` (`importedTargets`) becomes one boolean per row (#444).
@@ -143,7 +147,8 @@ export function toEventGroups(
   labelsBySeries: Readonly<Record<string, readonly GoalLabel[]>>,
   imported: ImportedTargets,
 ): EventGroupsData {
-  const weeks = weeksBySeries(data.weekCounts)
+  const done = weeksBySeries(data.weekCounts, 'count')
+  const doneTracked = weeksBySeries(data.weekCounts, 'trackedCount')
   const thisWeek = zonedWeekKey(now, data.weekZone)
   const toRow = (entry: EventTableEntry): EventsListRowData => {
     if (entry.kind === 'event') {
@@ -154,13 +159,13 @@ export function toEventGroups(
       }
     }
     const { series } = entry
-    const counts = weeks.get(series.id) ?? new Map<string, number>()
+    const tracked = doneTracked.get(series.id) ?? new Map<string, number>()
     return {
       kind: 'series',
       series: toSeriesActionsRow(series, imported.seriesIds),
       nextStartIso: toIso(entry.nextStart),
-      completedThisWeek: counts.get(thisWeek) ?? 0,
-      streak: weeklyStreakFromCounts(counts, series.weeklyTarget, now, data.weekZone),
+      completedThisWeek: done.get(series.id)?.get(thisWeek) ?? 0,
+      streak: weeklyStreakFromCounts(tracked, series.weeklyTarget, now, data.weekZone),
       goals: labelsBySeries[series.id] ?? [],
     }
   }

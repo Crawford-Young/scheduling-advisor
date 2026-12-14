@@ -26,6 +26,7 @@ const OWNER = '7a000000-0000-4000-8000-00000000007a'
 const STRANGER = '7b000000-0000-4000-8000-00000000007b'
 const CAPPED = '7c000000-0000-4000-8000-00000000007c'
 const WEEKLY = '7d000000-0000-4000-8000-00000000007d'
+const SWITCHED = '7e000000-0000-4000-8000-00000000007e'
 // Tuesday 2030-03-12; US clocks sprang forward on Sunday 2030-03-10.
 const NOW = new Date('2030-03-12T12:00:00.000Z')
 const NY = 'America/New_York'
@@ -101,6 +102,7 @@ interface EventSeed {
   /** Half an hour after the start unless given (null: no end). */
   readonly endAt?: Date | null
   readonly allDay?: boolean
+  readonly tracked?: boolean
 }
 
 function eventValues(seed: EventSeed): typeof events.$inferInsert {
@@ -115,6 +117,7 @@ function eventValues(seed: EventSeed): typeof events.$inferInsert {
         : new Date(seed.startAt.getTime() + HALF_HOUR_MIN * MINUTE_MS),
     allDay: seed.allDay ?? false,
     status: seed.status ?? 'pending',
+    tracked: seed.tracked ?? false,
   }
 }
 
@@ -137,7 +140,7 @@ let weeklySeries = ''
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values(
-    [OWNER, STRANGER, CAPPED, WEEKLY].map((id, index) => ({
+    [OWNER, STRANGER, CAPPED, WEEKLY, SWITCHED].map((id, index) => ({
       id,
       email: `pg-event-order-${index}@example.test`,
       name: `User ${index}`,
@@ -237,6 +240,24 @@ beforeAll(async () => {
     startAt: at(-HOUR_MS),
     status: 'completed',
   })
+
+  // A series tracked part-way through a week: two sessions done while
+  // tracked, one done before tracking was switched on (#798).
+  const switched = await series(SWITCHED, 'Switched')
+  for (const [startAt, tracked] of [
+    [at(-DAY_MS), true],
+    [at(-2 * HOUR_MS), true],
+    [at(-DAY_MS - HOUR_MS), false],
+  ] as const) {
+    await event({
+      userId: SWITCHED,
+      seriesId: switched,
+      title: 'Switched',
+      startAt,
+      status: 'completed',
+      tracked,
+    })
+  }
 })
 
 beforeEach(() => {
@@ -360,6 +381,19 @@ describe('per-week completions', () => {
 
   it('counts the same sessions in UTC weeks for a UTC viewer', async () => {
     expect(weeksOf(await read(WEEKLY, {}, 'UTC'))).toEqual(expectedWeeks('UTC'))
+  })
+
+  it('counts every completed session for the week, but only those done tracked toward the streak (#798)', async () => {
+    const data = await read(SWITCHED, {}, 'UTC')
+
+    expect(data.weekCounts).toEqual([
+      {
+        seriesId: data.recurring.entries[0]!.series.id,
+        week: zonedWeekKey(NOW, 'UTC'),
+        count: 3,
+        trackedCount: 2,
+      },
+    ])
   })
 
   it('a zone Postgres does not know falls back to UTC weeks instead of failing', async () => {
