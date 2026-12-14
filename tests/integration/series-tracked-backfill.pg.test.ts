@@ -24,10 +24,10 @@ import { eq, inArray, or } from 'drizzle-orm'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import {
-  computeWeeklyStreak,
+  weeklyStreakFromCounts,
   zonedWeekBounds,
+  zonedWeekKey,
   type WeeklyFitEvent,
-  type WeeklyStreakEvent,
 } from '@/lib/weekly-fit'
 import { disconnectImport } from '@/server/google-import/manage'
 import { resetDatabase } from '../e2e/support/database'
@@ -620,27 +620,40 @@ function without<T extends object>(rows: readonly T[], names: readonly string[])
 }
 
 /** A habit with no weekly target: one completed session meets a week. */
-function habit(id: string): { readonly id: string; readonly weeklyTarget: null } {
-  return { id, weeklyTarget: null }
+const NO_WEEKLY_TARGET = null
+
+/**
+ * The streak of series `id` over `rows`: completed sessions with a start,
+ * counted per week as the Events query keys them (`zonedWeekKey`), then read
+ * by the app's `weeklyStreakFromCounts`.
+ */
+function streakOf(id: string, rows: readonly WeeklyFitEvent[]): number {
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    if (row.seriesId !== id || row.status !== 'completed' || row.startAt === null) continue
+    const week = zonedWeekKey(row.startAt, ZONE)
+    counts.set(week, (counts.get(week) ?? 0) + 1)
+  }
+  return weeklyStreakFromCounts(counts, NO_WEEKLY_TARGET, NOW, ZONE)
+}
+
+/** The streak before #798: every completed occurrence counted. */
+function streakBefore798(id: string, rows: readonly WeeklyFitEvent[]): number {
+  return streakOf(id, rows)
 }
 
 /**
- * The streak before #798: every completed occurrence counted. The app's
- * `computeWeeklyStreak` now counts tracked completed rows only, so every row
- * is handed to it as tracked.
+ * The streak #798 shows: only tracked completed occurrences count, as the
+ * Events query's `trackedCount` counts them (src/server/queries/event-table.ts).
  */
-function streakBefore798(id: string, rows: readonly WeeklyFitEvent[]): number {
-  return computeWeeklyStreak(
-    habit(id),
-    rows.map((row) => ({ ...row, tracked: true })),
-    NOW,
-    ZONE,
+function streakAfter798(
+  id: string,
+  rows: readonly (WeeklyFitEvent & { readonly tracked: boolean })[],
+): number {
+  return streakOf(
+    id,
+    rows.filter(({ tracked }) => tracked),
   )
-}
-
-/** The streak #798 shows: the app's `computeWeeklyStreak`, tracked completed rows only. */
-function streakAfter798(id: string, rows: readonly WeeklyStreakEvent[]): number {
-  return computeWeeklyStreak(habit(id), rows, NOW, ZONE)
 }
 
 beforeAll(async () => {

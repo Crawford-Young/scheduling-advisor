@@ -409,6 +409,7 @@ async function saveAnswers(
 }
 
 function revalidateCheckIns(): void {
+  revalidatePath('/check-in')
   revalidatePath('/reflections')
   revalidatePath('/calendar')
   revalidatePath('/events')

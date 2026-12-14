@@ -4,12 +4,16 @@ import { redirect } from 'next/navigation'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
+import { LayoutTemplate } from 'lucide-react'
 import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
 import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
-import { TemplatesSection } from './templates-section'
+import { SettingsSection } from './settings-section'
 import { ScrollToHash } from './scroll-to-hash'
+import { BackLink } from '@/components/layout/back-link'
+import { ListRowLink } from '@/components/ui-shims/list-row'
+import { BACK_TO_ME, backTargetFor } from '@/lib/back-link'
 import { env } from '@/env'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
@@ -21,16 +25,23 @@ import { listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
-import { getMyTemplates } from '@/server/queries/event-templates'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
   MAX_DISPLAY_MINUTES,
 } from '@/lib/calendar-windows'
 
-export default async function SettingsPage() {
+interface SettingsPageProps {
+  readonly searchParams: Promise<{ from?: string | string[] }>
+}
+
+export default async function SettingsPage({
+  searchParams,
+}: SettingsPageProps): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
+  // #804: back to Me, the hub Settings' rows live on, unless a link said otherwise.
+  const back = backTargetFor((await searchParams).from, BACK_TO_ME)
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   const prefs = await getCalendarPrefs()
   const calendarStatus = await getCalendarConnection(session.user.id)
@@ -42,10 +53,9 @@ export default async function SettingsPage() {
         listImportCalendars(session.user.id),
       ])
     : [false, []]
-  const [connections, timeZone, templates] = await Promise.all([
+  const [connections, timeZone] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
-    getMyTemplates(),
   ])
   // The stored zone the MCP reads (#362), not the browser's `tz` cookie.
   const storedTimeZone = settingsTimeZone(user?.timezone)
@@ -54,6 +64,9 @@ export default async function SettingsPage() {
     <ViewTransition enter="reveal-enter" default="none">
       <div className="mx-auto max-w-2xl">
         <ScrollToHash />
+        <div className="mb-2">
+          <BackLink href={back.href} label={back.label} />
+        </div>
         <h1 className="text-foreground mb-6 text-2xl font-bold tracking-tight">Settings</h1>
         <SettingsForm
           initialName={user?.name ?? ''}
@@ -76,8 +89,20 @@ export default async function SettingsPage() {
           initialTimeZone={storedTimeZone}
           timeZoneOptions={timeZoneOptions(storedTimeZone)}
         >
-          {/* Rename and delete save on their own: nothing here joins the sticky Save. */}
-          <TemplatesSection templates={templates} />
+          {/* #828: templates live on their own page; the anchor stays for old links. */}
+          <SettingsSection
+            id="templates"
+            title="My templates"
+            description="Private. Make and edit them on the Templates page."
+          >
+            <ul>
+              <ListRowLink
+                href="/templates"
+                icon={<LayoutTemplate className="h-4 w-4" />}
+                label="Templates"
+              />
+            </ul>
+          </SettingsSection>
           <IntegrationsSection
             status={calendarStatus}
             remindersEnabled={prefs?.remindersEnabled ?? false}

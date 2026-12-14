@@ -44,16 +44,18 @@ describe('EventsToolbar', () => {
     expect(screen.getByRole('combobox', { name: 'Tracking' })).toHaveTextContent('Not tracked')
   })
 
-  it('searches once typing pauses, from page one, keeping sort and scroll', () => {
+  it('searches once typing pauses, keeping an open Past and the scroll', () => {
     vi.useFakeTimers()
-    render(<EventsToolbar view={view({ sort: 'title', dir: 'desc', page: 3 })} />)
+    render(<EventsToolbar view={view({ type: 'repeating', past: true })} />)
     fireEvent.change(search(), { target: { value: 'r' } })
     fireEvent.change(search(), { target: { value: 'run' } })
     act(() => vi.advanceTimersByTime(DEBOUNCE_MS - 1))
     expect(replaceMock).not.toHaveBeenCalled()
     act(() => vi.advanceTimersByTime(1))
     expect(replaceMock).toHaveBeenCalledTimes(1)
-    expect(replaceMock).toHaveBeenCalledWith('/events?q=run&sort=title&dir=desc', { scroll: false })
+    expect(replaceMock).toHaveBeenCalledWith('/events?q=run&type=repeating&past=1', {
+      scroll: false,
+    })
   })
 
   it('does not navigate when the trimmed search already matches the URL', () => {
@@ -88,11 +90,13 @@ describe('EventsToolbar', () => {
     expect(search()).toHaveValue('')
   })
 
-  it('filters by type from page one', async () => {
+  it('filters by type, keeping the search and an open Past', async () => {
     const user = userEvent.setup()
-    render(<EventsToolbar view={view({ page: 2 })} />)
+    render(<EventsToolbar view={view({ q: 'run', past: true })} />)
     await choose(user, 'Type', 'One-off')
-    expect(replaceMock).toHaveBeenCalledWith('/events?type=one-off', { scroll: false })
+    expect(replaceMock).toHaveBeenCalledWith('/events?q=run&type=one-off&past=1', {
+      scroll: false,
+    })
   })
 
   it('filters by tracking, and back to everything', async () => {

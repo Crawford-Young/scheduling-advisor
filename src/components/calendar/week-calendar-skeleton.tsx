@@ -86,23 +86,21 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
 }
 
 /**
- * Zone-free stand-in for `CalendarNavigator`'s header row (step buttons and
- * Today, the range title, the view switcher; all 44 px), 16 px over the grid
- * as the header is. Below md the header is one row (the view menu and Add
- * sit in it, cybond-specs#18), so the placeholder is one full-width bar. From
- * md, under a 600 px header (its `@container` parent's width: a tablet beside
- * the expanded app sidebar) the switcher takes a full second row, 12 px under
- * the first, so the placeholder is two rows there.
+ * Zone-free stand-in for `CalendarNavigator`'s header: ONE 44 px row at every
+ * width (#803), 16 px over the grid as the header is. Below md the view menu
+ * and Add sit in the row too (cybond-specs#18), so the placeholder is one
+ * full-width bar; from md it is the steps and title, then the controls (the
+ * switcher, the sleeping-hours switch and Add) at the row's end.
  */
 export function CalendarHeaderSkeleton(): React.JSX.Element {
   return (
     <div
       data-testid="calendar-header-skeleton"
       aria-hidden="true"
-      className="mb-4 flex h-11 flex-wrap items-center gap-x-2 gap-y-3 md:@max-[600px]:h-[100px]"
+      className="mb-4 flex h-11 items-center gap-2"
     >
       <Skeleton className="h-11 w-72 max-md:w-full" />
-      <Skeleton className="h-11 w-full max-md:hidden @min-[600px]:ml-auto @min-[600px]:w-72" />
+      <Skeleton className="ml-auto h-11 w-72 max-md:hidden" />
     </div>
   )
 }

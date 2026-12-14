@@ -23,8 +23,15 @@ vi.mock('@/components/calendar/client-week-calendar', () => ({
   ),
 }))
 vi.mock('@/components/calendar/calendar-navigator', () => ({
-  CalendarNavigator: ({ children }: { children: (nav: unknown) => React.ReactNode }) => (
+  CalendarNavigator: ({
+    addMenu,
+    children,
+  }: {
+    addMenu: React.ReactNode
+    children: (nav: unknown) => React.ReactNode
+  }) => (
     <div data-testid="navigator">
+      {addMenu}
       {children({
         view: 'week',
         anchor: new Date(2026, 0, 4),
@@ -37,7 +44,6 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
 }))
 vi.mock('@/lib/ui', () => ({
   Skeleton: ({ className }: { className?: string }) => <div className={className} />,
-  SleepToggle: () => <button type="button">sleep-toggle</button>,
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
@@ -75,12 +81,17 @@ function renderCalendar(): void {
 }
 
 describe('CalendarClient at phone width', () => {
-  it('keeps the actions on one row: the sleep toggle beside the Add menu', () => {
+  // #803: every control sits in the navigator's one header row, so with an
+  // empty calendar the only row above it is the cue.
+  it('keeps Add in the header row and above it only the empty cue', () => {
     renderCalendar()
 
-    const actions = screen.getByRole('button', { name: 'Add' }).parentElement as HTMLElement
-    expect(actions).toContainElement(screen.getByRole('button', { name: 'sleep-toggle' }))
-    expect(actions).not.toHaveClass('flex-wrap')
+    const navigator = screen.getByTestId('navigator')
+    expect(navigator).toContainElement(screen.getByRole('button', { name: 'Add' }))
+    expect(screen.queryByRole('button', { name: 'sleep-toggle' })).not.toBeInTheDocument()
+    const cueRow = screen.getByTestId('calendar-empty-cue').parentElement as HTMLElement
+    expect(cueRow.nextElementSibling).toBe(navigator)
+    expect(cueRow.children).toHaveLength(1)
   })
 
   it('squeezes the week below md instead of scrolling it sideways', () => {
@@ -101,13 +112,12 @@ describe('CalendarClient at phone width', () => {
     expect(holder.querySelector('[data-testid="navigator"]')).toBeNull()
     const header = holder.querySelector('[data-testid="calendar-header-skeleton"]')
     expect(header).toHaveClass('mb-4', 'h-11')
-    // Phones draw one 44px row (cybond-specs#18); only from md does a header
-    // under 600px take the switcher's second row.
-    expect(header).toHaveClass('md:@max-[600px]:h-[100px]')
-    expect(header).not.toHaveClass('@max-[600px]:h-[100px]')
-    const [title, switcher] = Array.from(header?.children ?? [])
+    // One 44px row at every width (#803): the header never takes a second row.
+    expect(header?.className).not.toMatch(/h-\[100px\]/)
+    expect(header).not.toHaveClass('flex-wrap')
+    const [title, controls] = Array.from(header?.children ?? [])
     expect(title).toHaveClass('h-11', 'max-md:w-full')
-    expect(switcher).toHaveClass('max-md:hidden')
+    expect(controls).toHaveClass('h-11', 'max-md:hidden')
     expect(header?.nextElementSibling).toHaveAttribute('data-testid', 'week-calendar-skeleton')
     expect(holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')).toBeNull()
   })

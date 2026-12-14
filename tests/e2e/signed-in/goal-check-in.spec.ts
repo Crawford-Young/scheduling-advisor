@@ -21,7 +21,7 @@ import {
 import { settle } from '../support/settle'
 
 // cybond-specs#39 slice 2 against the real database: link a habit to a weekly
-// distance goal, check its occurrence in with a distance on /reflections and
+// distance goal, check its occurrence in with a distance on /check-in and
 // on its session page, and see the goal's weekly total rise. A re-save changes
 // the value in place: the partial unique index on (check_in_id, measure_id) is
 // the ON CONFLICT target, proven here on real Postgres. Each test signs in as
@@ -124,7 +124,9 @@ async function saveDay(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Save check-in' }).click()
   await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
   // The empty alert is display:none (empty:hidden), so a role query cannot find it.
-  await expect(page.locator('#day-check-in [role="alert"]')).toBeEmpty()
+  await expect(
+    page.getByRole('region', { name: /^Today · / }).locator('[role="alert"]'),
+  ).toBeEmpty()
 }
 
 test.beforeEach(() => {
@@ -134,7 +136,7 @@ test.beforeEach(() => {
 test.describe('goal values at check-in, 1280px', () => {
   test.use({ viewport: DESKTOP })
 
-  test('links Morning run, checks in 8 km on /reflections, the weekly total rises; a re-save replaces it', async ({
+  test('links Morning run, checks in 8 km on /check-in, the weekly total rises; a re-save replaces it', async ({
     page,
     owner,
   }) => {
@@ -157,7 +159,7 @@ test.describe('goal values at check-in, 1280px', () => {
     }).toPass()
 
     // Check in: Did, 8 km.
-    await open(page, '/reflections', /^Today · /)
+    await open(page, '/check-in', /^Today · /)
     await expect(page.getByRole('group', { name: `For your goals, ${HABIT}` })).toBeVisible()
     await answerDid(page)
     await page.getByRole('spinbutton', { name: DISTANCE_FIELD }).fill('8')
@@ -168,7 +170,7 @@ test.describe('goal values at check-in, 1280px', () => {
     await expect(weekly(page, 10)).toBeVisible()
 
     // A reload shows the logged value; changing only it resends only it, in place.
-    await open(page, '/reflections', /^Today · /)
+    await open(page, '/check-in', /^Today · /)
     const distance = page.getByRole('spinbutton', { name: DISTANCE_FIELD })
     await expect(distance).toHaveValue('8')
     await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
@@ -218,18 +220,18 @@ for (const [label, viewport] of WIDTHS) {
     test.use({ viewport })
 
     for (const theme of THEMES) {
-      test(`/reflections, the session page and the goal page pass axe, ${theme} theme`, async ({
+      test(`/check-in, the session page and the goal page pass axe, ${theme} theme`, async ({
         page,
         owner,
       }) => {
         const { goalId, eventId } = await seedCheckInGoal(owner.id, { session: true, linked: true })
         await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
 
-        await open(page, '/reflections', /^Today · /)
+        await open(page, '/check-in', /^Today · /)
         await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
         await expect(page.getByRole('group', { name: `For your goals, ${HABIT}` })).toBeVisible()
         await cleanPage(page)
-        if (label === '375') await shoot(page, `goal-check-in-reflections-${theme}`)
+        if (label === '375') await shoot(page, `goal-check-in-day-${theme}`)
 
         await open(page, `/sessions/${eventId}`, HABIT)
         await expect(page.getByRole('group', { name: 'For your goals' })).toBeVisible()

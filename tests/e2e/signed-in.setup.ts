@@ -23,10 +23,14 @@ const WARM_ROUTES = [
   // Month renders MonthCalendarView, a client chunk the other views never load.
   '/calendar?view=month',
   '/events',
+  // Templates (#828): the owner's list, with the a11y fixture's template once seeded.
+  '/templates',
   '/friends',
   '/settings',
   '/tokens',
   '/reflections',
+  // The daily check-in's own page (#804).
+  '/check-in',
   '/me',
   // Goals (cybond-specs#39): the list and the builder (a goal page needs a goal).
   '/goals',

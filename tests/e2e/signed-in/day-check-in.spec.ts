@@ -19,8 +19,8 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 
-// cybond-specs#29, against the real database: the "Today" check-in on
-// /reflections. Every test signs in as its OWN fresh user (seedReflectionUser:
+// cybond-specs#29, against the real database: the "Today" check-in on its own
+// page, /check-in (#804). Every test signs in as its OWN fresh user (seedReflectionUser:
 // three events today, the last with a detailed session check-in, the reading
 // block untracked), so the seeded user other specs read is never touched;
 // deleting the user cascades.
@@ -51,7 +51,7 @@ async function signIn(
 }
 
 async function openToday(page: Page): Promise<void> {
-  await page.goto('/reflections')
+  await page.goto('/check-in')
   await expect(page.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
   await expect(page.getByText(WALK, { exact: true })).toBeVisible()
   // #798: the day check-in lists tracked events only; the reading block is not.

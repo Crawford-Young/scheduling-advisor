@@ -15,9 +15,9 @@ import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
 import { NewHabitButton } from '@/components/habits/new-habit-button'
 import { EventsToolbar } from '@/components/events/events-toolbar'
-import { EventsTable } from '@/components/events/events-table'
+import { EventsList } from '@/components/events/events-list'
 import { EditSeriesDeepLink } from '@/components/events/edit-series-deep-link'
-import { toEventsTableRows, toSeriesActionsRow } from '@/components/events/event-table-rows'
+import { toEventGroups, toSeriesActionsRow } from '@/components/events/event-table-rows'
 import { hasActiveFilters, parseEventsView, type EventsSearchParams } from '@/lib/events-view'
 
 const editParamSchema = z.uuid()
@@ -27,8 +27,9 @@ interface EventsPageProps {
 }
 
 /**
- * Events: every series and one-off of the user in one searchable, filterable,
- * sortable table, paged on the server from the URL state (`events-view.ts`).
+ * Events: every series and one-off of the user in one searchable, filterable
+ * list, grouped into Upcoming, Recurring and Past on the server from the URL
+ * state (`events-view.ts`, #802).
  */
 export default async function EventsPage({
   searchParams,
@@ -45,16 +46,17 @@ export default async function EventsPage({
   await safeGenerateEvents()
 
   // ?edit=<seriesId> (global search, old /habits links): a uuid naming one of
-  // the user's own series, looked up apart from the table so its page, search
+  // the user's own series, looked up apart from the list so its groups, search
   // and filters don't matter. Anything else is ignored, never an error.
   const parsedEdit = editParamSchema.safeParse(params.edit)
   const now = new Date()
+  // The list's weeks (fit, streak) are the viewer's, so the zone comes first.
+  const timeZone = await getViewerTimeZone()
   // The session user's import links (#444) stay on the server: each row gets
   // one boolean from them.
-  const [prefs, data, timeZone, editSeries, goalLabels, imported] = await Promise.all([
+  const [prefs, data, editSeries, goalLabels, imported] = await Promise.all([
     getCalendarPrefs(),
-    getEventTable(view, now),
-    getViewerTimeZone(),
+    getEventTable(view, now, timeZone),
     parsedEdit.success ? getSeriesByIdForUser(userId, parsedEdit.data) : Promise.resolve(null),
     getGoalLabelsBySeries(),
     importedTargets(userId, now),
@@ -62,7 +64,7 @@ export default async function EventsPage({
   const use24h = prefs?.use24h ?? false
   // Seeds the Shared toggles of every dialog on the page (cybond-specs#8).
   const shareDetailsByDefault = prefs?.shareDetailsByDefault ?? false
-  const shownView = { ...view, page: data.page }
+  const total = data.upcoming.count + data.recurring.count + data.past.count
 
   return (
     <>
@@ -77,13 +79,10 @@ export default async function EventsPage({
                 shareDetailsByDefault={shareDetailsByDefault}
               />
             </div>
-            {(data.total > 0 || hasActiveFilters(view)) && <EventsToolbar view={shownView} />}
-            <EventsTable
-              rows={toEventsTableRows(data, now, timeZone, goalLabels, imported)}
-              view={shownView}
-              total={data.total}
-              page={data.page}
-              pageCount={data.pageCount}
+            {(total > 0 || hasActiveFilters(view)) && <EventsToolbar view={view} />}
+            <EventsList
+              groups={toEventGroups(data, now, goalLabels, imported)}
+              view={view}
               use24h={use24h}
               shareDetailsByDefault={shareDetailsByDefault}
             />

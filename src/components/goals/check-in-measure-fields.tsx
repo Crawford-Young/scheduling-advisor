@@ -12,7 +12,7 @@ import {
 // "For your goals": the optional values a check-in asks for, one per prompt
 // measure of the active goals its habit is linked to (cybond-specs#39). The
 // drafts and the save live with the check-in that shows them (the session page
-// and /reflections); this renders the fields. Inputs are h-11: 44 px on phones.
+// and /check-in); this renders the fields. Inputs are h-11: 44 px on phones.
 
 const FIELD_CLASS = 'h-11 font-mono tabular-nums'
 const LEGEND = 'For your goals'

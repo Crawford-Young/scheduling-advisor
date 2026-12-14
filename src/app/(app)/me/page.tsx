@@ -2,7 +2,7 @@ import * as React from 'react'
 import { ViewTransition } from 'react'
 import { redirect } from 'next/navigation'
 import { eq } from 'drizzle-orm'
-import { ClipboardCheck, Coins, Goal, LogOut, Plug, Settings } from 'lucide-react'
+import { ClipboardCheck, Coins, Goal, LayoutTemplate, LogOut, Plug, Settings } from 'lucide-react'
 import { auth, signOut } from '@/auth'
 import { db } from '@/db'
 import { users } from '@/db/schema'
@@ -67,14 +67,20 @@ export default async function MePage(): Promise<React.JSX.Element> {
           <MyGear gear={gear} />
           <nav aria-label="Account">
             <ul className="divide-border divide-y">
-              {/* The day check-in lives on /reflections, which no tab reaches. */}
+              {/* The check-in is sidebar-only, so this row is how phones reach it. */}
               <ListRowLink
-                href="/reflections#day-check-in"
+                href="/check-in?from=me"
                 icon={<ClipboardCheck className={ICON_CLASS} />}
                 label="Daily check-in"
               />
               {/* Goals is sidebar-only, so this row is how phones reach it. */}
               <ListRowLink href="/goals" icon={<Goal className={ICON_CLASS} />} label="Goals" />
+              {/* Templates is sidebar-only too (#828). */}
+              <ListRowLink
+                href="/templates"
+                icon={<LayoutTemplate className={ICON_CLASS} />}
+                label="Templates"
+              />
               <ListRowLink
                 href="/settings"
                 icon={<Settings className={ICON_CLASS} />}
