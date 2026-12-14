@@ -17,6 +17,7 @@ import {
   unique,
   doublePrecision,
   foreignKey,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
 import { MAX_TEMPLATE_NAME_LENGTH, MAX_TEMPLATE_TITLE_LENGTH } from '@/lib/event-templates'
 import { GEAR_GROUPS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
@@ -29,6 +30,7 @@ import {
 } from '@/lib/google-import'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import type { McpScope } from '@/server/mcp/actor'
 
@@ -267,68 +269,84 @@ export const promotionGrants = pgTable(
 // A habit is a series with `tracked = true` (never a standalone event); the old
 // `activities` template table was dropped in migration 0028 (habits slice 2).
 
-export const eventSeries = pgTable('event_series', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  userId: text('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  title: text('title').notNull(),
-  description: text('description'),
-  location: text('location'),
-  color: text('color'),
-  visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
-    .notNull()
-    .default('private'),
-  // Per-detail visibility (cybond-specs#8) — FILL fields like visibility.
-  locationVisible: boolean('location_visible').notNull().default(false),
-  descriptionVisible: boolean('description_visible').notNull().default(false),
-  // Tracking (habits slice 1) — FILL fields like visibility: stamped onto each
-  // generated occurrence, never retro-edited onto existing rows.
-  tracked: boolean('tracked').notNull().default(false),
-  weeklyTarget: integer('weekly_target'),
-  // Typed detail blocks (detail-blocks.ts). On a series, a fill field like the
-  // others: stamped onto each generated occurrence, never retro-edited.
-  details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
-  // Fixed (cybond-specs#9) — a FILL field: stamped onto each generated
-  // occurrence, never retro-edited, not generation-affecting.
-  fixed: boolean('fixed').notNull().default(false),
-  // Reminder lead time in minutes (cybond-specs#5; 0 = at start, null = none).
-  // A FILL field like `tracked`: stamped onto each generated occurrence.
-  remindMinutesBefore: integer('remind_minutes_before'),
-  // My gear (#758): the person marks this series as one their gear serves, and
-  // /me shows a gear section for it. Series-only: never stamped onto events.
-  usesGear: boolean('uses_gear').notNull().default(false),
-  freq: text('freq', { enum: ['daily', 'weekly', 'monthly', 'yearly'] }).notNull(),
-  // Weekly: selected weekdays 0–6 Sun-first.
-  weekdays: jsonb('weekdays').$type<readonly number[]>(),
-  // Monthly day-of-month mode (1–31, clamped to short months); yearly day-within-month.
-  dayOfMonth: integer('day_of_month'),
-  // Monthly nth-weekday mode: 1–4, -1 = last.
-  nthOrdinal: integer('nth_ordinal'),
-  nthWeekday: integer('nth_weekday'),
-  // Yearly: 1–12.
-  month: integer('month'),
-  startMinutes: integer('start_minutes').notNull(),
-  durationMin: integer('duration_min').notNull(),
-  timeZone: text('time_zone'),
-  until: timestamp('until', { withTimezone: true, mode: 'date' }),
-  // The anchored first start (createDaySeries, or createSeries given an anchor);
-  // a rule edit never regenerates before its local day (#202). Null = no anchor:
-  // a rule edit regenerates from now.
-  startsAt: timestamp('starts_at', { withTimezone: true, mode: 'date' }),
-  generatedThrough: timestamp('generated_through', { withTimezone: true, mode: 'date' }),
-  // Minutes an "All in series" move shifted an imported series since its last
-  // Google sync (#474); Google's skipped slots are shifted by it. A sync resets it to 0.
-  importOffsetMin: integer('import_offset_min').notNull().default(0),
-  // Naive columns holding UTC: the insert default says so (#545), as
-  // SERIES_STAMP does for every update (#473), whatever the session TimeZone.
-  createdAt: timestamp('created_at')
-    .notNull()
-    .default(sql`(now() at time zone 'utc')`),
-  updatedAt: timestamp('updated_at')
-    .notNull()
-    .default(sql`(now() at time zone 'utc')`),
-})
+export const eventSeries = pgTable(
+  'event_series',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    description: text('description'),
+    location: text('location'),
+    color: text('color'),
+    visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
+      .notNull()
+      .default('private'),
+    // Per-detail visibility (cybond-specs#8) — FILL fields like visibility.
+    locationVisible: boolean('location_visible').notNull().default(false),
+    descriptionVisible: boolean('description_visible').notNull().default(false),
+    // Tracking (habits slice 1) — FILL fields like visibility: stamped onto each
+    // generated occurrence, never retro-edited onto existing rows.
+    tracked: boolean('tracked').notNull().default(false),
+    weeklyTarget: integer('weekly_target'),
+    // Typed detail blocks (detail-blocks.ts). On a series, a fill field like the
+    // others: stamped onto each generated occurrence, never retro-edited.
+    details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
+    // Fixed (cybond-specs#9) — a FILL field: stamped onto each generated
+    // occurrence, never retro-edited, not generation-affecting.
+    fixed: boolean('fixed').notNull().default(false),
+    // Reminder lead time in minutes (cybond-specs#5; 0 = at start, null = none).
+    // A FILL field like `tracked`: stamped onto each generated occurrence.
+    remindMinutesBefore: integer('remind_minutes_before'),
+    // My gear (#758): the person marks this series as one their gear serves, and
+    // /me shows a gear section for it. Series-only: never stamped onto events.
+    usesGear: boolean('uses_gear').notNull().default(false),
+    freq: text('freq', { enum: ['daily', 'weekly', 'monthly', 'yearly'] }).notNull(),
+    // Weekly: selected weekdays 0–6 Sun-first.
+    weekdays: jsonb('weekdays').$type<readonly number[]>(),
+    // Monthly day-of-month mode (1–31, clamped to short months); yearly day-within-month.
+    dayOfMonth: integer('day_of_month'),
+    // Monthly nth-weekday mode: 1–4, -1 = last.
+    nthOrdinal: integer('nth_ordinal'),
+    nthWeekday: integer('nth_weekday'),
+    // Yearly: 1–12.
+    month: integer('month'),
+    startMinutes: integer('start_minutes').notNull(),
+    durationMin: integer('duration_min').notNull(),
+    timeZone: text('time_zone'),
+    until: timestamp('until', { withTimezone: true, mode: 'date' }),
+    // The anchored first start (createDaySeries, or createSeries given an anchor);
+    // a rule edit never regenerates before its local day (#202). Null = no anchor:
+    // a rule edit regenerates from now.
+    startsAt: timestamp('starts_at', { withTimezone: true, mode: 'date' }),
+    generatedThrough: timestamp('generated_through', { withTimezone: true, mode: 'date' }),
+    // Minutes an "All in series" move shifted an imported series since its last
+    // Google sync (#474); Google's skipped slots are shifted by it. A sync resets it to 0.
+    importOffsetMin: integer('import_offset_min').notNull().default(0),
+    // Naive columns holding UTC: the insert default says so (#545), as
+    // SERIES_STAMP does for every update (#473), whatever the session TimeZone.
+    createdAt: timestamp('created_at')
+      .notNull()
+      .default(sql`(now() at time zone 'utc')`),
+    updatedAt: timestamp('updated_at')
+      .notNull()
+      .default(sql`(now() at time zone 'utc')`),
+    // Per-weekday overrides (cybond-specs#46, series-variants.ts): at most one
+    // entry per weekday, Sunday first; an absent key uses the series' own value.
+    // Part of the row, so a change stamps `updated_at` like any rule edit.
+    dayVariants: jsonb('day_variants').$type<readonly DayVariant[]>().notNull().default([]),
+    // The series this one was merged into (cybond-specs#46); null = not merged.
+    // SET NULL: deleting the target leaves its former sources standing.
+    mergedIntoId: uuid('merged_into_id').references((): AnyPgColumn => eventSeries.id, {
+      onDelete: 'set null',
+    }),
+  },
+  (t) => [
+    check('event_series_day_variants_array', sql`jsonb_typeof(${t.dayVariants}) = 'array'`),
+    index('event_series_merged_into_id_idx').on(t.mergedIntoId),
+  ],
+)
 
 export const events = pgTable(
   'events',
@@ -662,6 +680,67 @@ export const goalSeriesLinks = pgTable(
       foreignColumns: [goals.id, goals.userId],
     }).onDelete('cascade'),
     index('goal_series_links_series_idx').on(t.userId, t.seriesId),
+  ],
+)
+
+// ── Series merges (cybond-specs#46) ─────────────────────────────────────────
+// One row per merge of several series into one, kept for undo. `sources` holds
+// each source's state before the merge; `target_before` the target's own
+// (null when the merge created it). `target_stamp_after` is naive like the
+// `event_series.updated_at` it records: undo refuses once the target moved on.
+
+/** One merged source as it stood before the merge, instants as ISO strings. */
+export interface SeriesMergeSource {
+  readonly seriesId: string
+  readonly untilBefore: string | null
+  readonly updatedAtBefore: string
+}
+
+const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const
+
+export const seriesMerges = pgTable(
+  'series_merges',
+  {
+    id: uuid('id').primaryKey(), // chosen in code, before the batch
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    targetSeriesId: uuid('target_series_id')
+      .notNull()
+      .references(() => eventSeries.id, { onDelete: 'cascade' }),
+    targetCreated: boolean('target_created').notNull(),
+    targetBefore: jsonb('target_before'),
+    sources: jsonb('sources').$type<readonly SeriesMergeSource[]>().notNull(),
+    mergedAt: timestamp('merged_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    targetStampAfter: timestamp('target_stamp_after'),
+    undoneAt: timestamp('undone_at', { withTimezone: true, mode: 'date' }),
+  },
+  (t) => [
+    index('series_merges_user_idx').on(t.userId, t.mergedAt),
+    // The target's delete cascades here, so the FK side is indexed.
+    index('series_merges_target_series_id_idx').on(t.targetSeriesId),
+  ],
+)
+
+// The events a merge touched: moved from a source (`reparented`, the source in
+// `from_series_id`, null = was a one-off) or written new (`inserted`). No FK on
+// `event_id` or `from_series_id`: either row may be deleted after the merge.
+export const seriesMergeEvents = pgTable(
+  'series_merge_events',
+  {
+    mergeId: uuid('merge_id')
+      .notNull()
+      .references(() => seriesMerges.id, { onDelete: 'cascade' }),
+    eventId: uuid('event_id').notNull(),
+    fromSeriesId: uuid('from_series_id'),
+    kind: text('kind', { enum: SERIES_MERGE_EVENT_KINDS }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.mergeId, t.eventId] }),
+    check(
+      'series_merge_events_kind_valid',
+      sql`${t.kind} IN (${sqlLiterals(SERIES_MERGE_EVENT_KINDS)})`,
+    ),
   ],
 )
 
