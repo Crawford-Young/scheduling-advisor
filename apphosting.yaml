@@ -1,12 +1,19 @@
-# Firebase App Hosting (Cloud Run underneath). Prep for the GCP move: Vercel
-# keeps deploying until the cutover, and nothing here affects it.
-# Schema: https://firebase.google.com/docs/app-hosting/configure
+# Firebase App Hosting (Cloud Run underneath): production hosting (#833).
+# Field names checked against firebase-tools 15.39.0 (its apphosting.yaml init
+# template and lib/apphosting/yaml.js): runConfig, and env[] entries of
+# variable with value or secret, plus availability.
+# Setup and cutover: the owner runbook in the #833 PR.
 #
-# src/env.ts (t3-env) validates every required var at build AND at runtime, so
-# each one is available in both phases. Create each secret with
-# `firebase apphosting:secrets:set <name>`. The ids and public keys live in
-# Secret Manager too, so this file never carries a placeholder that would pass
-# validation and ship.
+# src/env.ts (t3-env) validates every required variable at build AND at
+# runtime, so each one is available in both phases. `secret:` names a Cloud
+# Secret Manager secret; create each with
+# `firebase apphosting:secrets:set <name>` and grant the backend access. A
+# secret listed here that does not exist fails the build, so the optional
+# variables at the bottom stay commented out until their secret exists.
+#
+# Some secrets below are not sensitive (price ids, the public VAPID key), but
+# their values live outside this public repo; a secret keeps them out of the
+# file without a placeholder that would pass validation and ship.
 
 runConfig:
   # Scale to zero between visits; chat streams hold a request, so keep the
@@ -52,12 +59,15 @@ env:
   - variable: STRIPE_WEBHOOK_SECRET
     secret: stripe-webhook-secret
     availability: [BUILD, RUNTIME]
-  # Auth.js trusts the Host header only on Vercel unless told to. Without this,
-  # every sign-in on Cloud Run fails with UntrustedHost.
-  - variable: AUTH_TRUST_HOST
-    value: 'true'
+  # The bearer the cron workflow (.github/workflows/cron.yml) sends. Read per
+  # request by src/server/cron/handler.ts, never at build; unset, every cron
+  # call answers 503. Same value as the CRON_SECRET repository secret.
+  - variable: CRON_SECRET
+    secret: cron-secret
     availability: [RUNTIME]
-  # Ids and public keys (not secret, but environment-specific).
+
+  # Environment-specific values kept out of the repo (see the header).
+  # VAPID_EMAIL is a bare address (no `mailto:`).
   - variable: VAPID_EMAIL
     secret: vapid-email
     availability: [BUILD, RUNTIME]
@@ -79,12 +89,72 @@ env:
   - variable: STRIPE_PACK_PRICE_ID_LARGE
     secret: stripe-pack-price-id-large
     availability: [BUILD, RUNTIME]
+  # Inlined into the client bundle at build, so BUILD is the phase that counts.
   - variable: NEXT_PUBLIC_VAPID_PUBLIC_KEY
     secret: next-public-vapid-public-key
     availability: [BUILD, RUNTIME]
 
-# NEXT_PUBLIC_APP_URL builds the Stripe success/cancel/return URLs, so it must be
-# the public origin. It goes in apphosting.production.yaml or the backend
-# settings; leaving it out of this file makes a backend without it fail env
-# validation at build instead of sending checkouts to localhost.
-# Optional: COMPED_EMAILS.
+  # Plain configuration.
+  # The public origin, the same host as SITE_URL (src/lib/site-routes.ts). It
+  # builds the Stripe success, cancel and portal return URLs; a localhost value
+  # here would send every completed checkout to localhost.
+  - variable: NEXT_PUBLIC_APP_URL
+    value: https://cybond.crawfordyoung.dev
+    availability: [BUILD, RUNTIME]
+  # Auth.js trusts the request's Host header only when told to. Without this,
+  # every sign-in on Cloud Run fails with UntrustedHost.
+  - variable: AUTH_TRUST_HOST
+    value: 'true'
+    availability: [RUNTIME]
+  # Google's front end appends its own address after the client's in
+  # x-forwarded-for, so the per-IP rate-limit key skips one entry from the
+  # right (src/lib/client-ip.ts). Whole number 0-5; src/env.ts refuses others.
+  - variable: TRUSTED_PROXY_HOPS
+    value: '1'
+    availability: [BUILD, RUNTIME]
+
+  # Optional. Each one below is off while commented out; to turn one on,
+  # create its secret (if it has one), grant the backend access, uncomment it
+  # and fill in any value. CALENDAR_SERVICE_IMPL and NOTIFICATION_SERVICE_IMPL
+  # have defaults in src/env.ts and are not listed.
+  #
+  # Comma-separated emails that get a paid plan without paying.
+  # - variable: COMPED_EMAILS
+  #   secret: comped-emails
+  #   availability: [BUILD, RUNTIME]
+  #
+  # Admin feedback widget (cybond-specs#16): rendered only when all five are
+  # set, so enable them together. The private key is a secret; the admin list
+  # holds email addresses, so it is one too.
+  # - variable: FEEDBACK_GITHUB_APP_PRIVATE_KEY
+  #   secret: feedback-github-app-private-key
+  #   availability: [BUILD, RUNTIME]
+  # - variable: FEEDBACK_ADMIN_EMAILS
+  #   secret: feedback-admin-emails
+  #   availability: [BUILD, RUNTIME]
+  # - variable: FEEDBACK_GITHUB_APP_ID
+  #   value: '<GitHub App id>'
+  #   availability: [BUILD, RUNTIME]
+  # - variable: FEEDBACK_GITHUB_INSTALLATION_ID
+  #   value: '<installation id>'
+  #   availability: [BUILD, RUNTIME]
+  # - variable: FEEDBACK_REPO
+  #   value: '<owner>/<repo>'
+  #   availability: [BUILD, RUNTIME]
+  #
+  # The build SHA attached to feedback reports. App Hosting supplies no commit
+  # variable and this file cannot compute one, so it stays unset unless a
+  # deploy sets it; reports then carry no SHA.
+  # - variable: APP_COMMIT_SHA
+  #   value: '<commit sha>'
+  #   availability: [RUNTIME]
+  #
+  # Ads (#129), inlined at build. Unset shows the Cybond unit to free members.
+  # NEXT_PUBLIC_ADSENSE_SLOT_CYBOND is digits only; NEXT_PUBLIC_ADSENSE_DISABLED
+  # `1` loads no ad script anywhere.
+  # - variable: NEXT_PUBLIC_ADSENSE_SLOT_CYBOND
+  #   value: '<slot id>'
+  #   availability: [BUILD]
+  # - variable: NEXT_PUBLIC_ADSENSE_DISABLED
+  #   value: '1'
+  #   availability: [BUILD]
