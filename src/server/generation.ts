@@ -13,6 +13,7 @@ import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import { hasCheckIn } from '@/server/check-in-kept'
 import { importedSkipSlots } from '@/server/google-import/skip-slots'
 import { writeGuardedGeneration } from '@/server/guarded-generation'
 import {
@@ -62,7 +63,11 @@ export interface GenerationOptions {
    * A rule edit planned before its one write (#295): the rows are read as that
    * write's DELETE will leave them. A pending row starting after `after` is
    * removed, unless it is fixed and `keepFixed` (the series row is not fixed
-   * itself), so it neither dedupes its slot nor holds its day.
+   * itself), so it neither dedupes its slot nor holds its day. A row a
+   * check-in names is never removed (#771, `noCheckIn` in
+   * src/server/check-in-kept.ts, in both rebuilds' DELETE): it takes its own
+   * instant, so no second occurrence lands on it, and, unless it is kept as
+   * fixed, holds no day, as a kept linked row does.
    *
    * `keptStartAtMs` (#416): the instants, as epoch milliseconds, of the rows
    * that DELETE keeps for a reason the read here cannot see. A rule edit keeps
@@ -127,6 +132,7 @@ export async function planSeriesGeneration(
       endAt: events.endAt,
       allDay: events.allDay,
       fixed: events.fixed,
+      checkedIn: hasCheckIn(),
     })
     .from(events)
     .where(
@@ -150,6 +156,11 @@ export async function planSeriesGeneration(
       row.startAt > replacing.after &&
       !(replacing.keepFixed && row.fixed)
     ) {
+      // Kept for its check-in alone (#771): its instant, never its day. Read
+      // before the caller's batch: a check-in saved in between is kept by the
+      // DELETE but not deduplicated here, and one removed in between leaves the
+      // slot empty, as a row fixed or un-fixed in that window does.
+      if (row.checkedIn === true) existingStartAtMs.add(row.startAt.getTime())
       continue
     }
     existingStartAtMs.add(row.startAt.getTime())

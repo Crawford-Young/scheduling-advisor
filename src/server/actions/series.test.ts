@@ -107,6 +107,12 @@ vi.mock('@/server/google-import/skip-slots', () => ({
   notLinked: () => ({ op: 'notLinked' }),
   linked: () => ({ op: 'linked' }),
 }))
+// The check-in conditions (#771): pinned in src/server/check-in-kept.test.ts and
+// placed in their statements by the core's own test (src/server/core/series.test.ts).
+vi.mock('@/server/check-in-kept', () => ({
+  noCheckIn: () => ({ op: 'noCheckIn' }),
+  hasCheckIn: () => ({ op: 'hasCheckIn' }),
+}))
 
 import {
   countKeptFixedOccurrences,

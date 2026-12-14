@@ -50,6 +50,16 @@ function pushServiceError(statusCode: number): Error & { statusCode: number; end
 describe('webPushService', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it('prefixes the bare VAPID_EMAIL with mailto: exactly once', async () => {
+    vi.resetModules()
+    await import('@/server/services/impl/web-push')
+    expect(mockSetVapidDetails).toHaveBeenLastCalledWith(
+      'mailto:test@example.com',
+      'public-key',
+      'private-key',
+    )
+  })
+
   it('sends notification with correct subscription and payload', async () => {
     await webPushService.sendPush(sub, { title: 'Check-in time', body: 'How did today go?' })
 
