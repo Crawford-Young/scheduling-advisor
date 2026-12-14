@@ -114,6 +114,7 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
     freq: 'daily',
     startMinutes: 540,
     durationMin: 30,
+    dayVariants: [],
     createdAt: STAMP,
     updatedAt: STAMP,
     ...overrides,
@@ -715,7 +716,10 @@ describe('a create is one batch: the series row, then its occurrences (#375)', (
     await createSeriesFor(USER, { title: 'Gym', freq: 'daily', startMinutes: 540, durationMin: 30 })
 
     const insert = shape(proxy.calls[1]!.sql)
-    expect(insert).toContain('"created_at", "updated_at") values (')
-    expect(insert).toMatch(/default, default\) returning /)
+    // 0055's day_variants and merged_into_id follow the stamps (cybond-specs#46).
+    expect(insert).toContain(
+      '"created_at", "updated_at", "day_variants", "merged_into_id") values (',
+    )
+    expect(insert).toMatch(/default, default, \?, \?\) returning /)
   })
 })
