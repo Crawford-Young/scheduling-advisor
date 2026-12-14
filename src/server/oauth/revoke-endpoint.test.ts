@@ -47,7 +47,7 @@ function revoke(
     new Request(url, {
       method: 'POST',
       body,
-      headers: { 'x-forwarded-for': '198.51.100.7', ...headers },
+      headers: { 'x-forwarded-for': '198.51.100.7, 35.191.0.1', ...headers },
     }),
   )
 }

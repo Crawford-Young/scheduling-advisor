@@ -26,7 +26,6 @@ const CALENDAR = '/calendar?view=week'
 // A cold dev compile of /api/feedback can take a while on first use.
 const SUBMIT_TIMEOUT_MS = 60_000
 const SETTLE_TIMEOUT_MS = 10_000
-const VERCEL_SCRIPTS_HOST = 'va.vercel-scripts.com'
 const THEMES = ['light', 'dark'] as const
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const MIN_TAP_TARGET_PX = 44
@@ -64,8 +63,7 @@ for (const theme of THEMES) {
       const cspErrors: string[] = []
       page.on('console', (message) => {
         const text = message.text()
-        // Vercel analytics scripts are not served in e2e and are unrelated to the widget.
-        if (text.includes('Content Security Policy') && !text.includes(VERCEL_SCRIPTS_HOST)) {
+        if (text.includes('Content Security Policy')) {
           cspErrors.push(text)
         }
       })
@@ -139,7 +137,7 @@ plain(
     const cspErrors: string[] = []
     page.on('console', (message) => {
       const text = message.text()
-      if (text.includes('Content Security Policy') && !text.includes(VERCEL_SCRIPTS_HOST)) {
+      if (text.includes('Content Security Policy')) {
         cspErrors.push(text)
       }
     })

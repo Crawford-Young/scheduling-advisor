@@ -32,7 +32,7 @@ describe('FeedbackSlot', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockConfigured.mockReturnValue(true)
-    envMock.VERCEL_GIT_COMMIT_SHA = 'abc123'
+    envMock.APP_COMMIT_SHA = 'abc123'
   })
 
   it('renders the Report button with the build sha for an admin', async () => {

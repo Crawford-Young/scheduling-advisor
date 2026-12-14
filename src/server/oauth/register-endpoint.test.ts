@@ -37,7 +37,7 @@ function register(body: unknown, headers: Record<string, string> = {}): Promise<
       body: typeof body === 'string' ? body : JSON.stringify(body),
       headers: {
         'content-type': 'application/json',
-        'x-forwarded-for': '198.51.100.7',
+        'x-forwarded-for': '198.51.100.7, 35.191.0.1',
         ...headers,
       },
     }),

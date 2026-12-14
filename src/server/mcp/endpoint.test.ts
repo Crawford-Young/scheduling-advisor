@@ -419,7 +419,9 @@ describe('limiter order: user, then token, then the shared client bucket', () =>
 describe('pre-auth IP limit: random bearers cannot buy unlimited token lookups', () => {
   const IP = '203.0.113.7'
   const fromIp = (headers: Readonly<Record<string, string>> = {}): Request =>
-    mcpRequest(toolCall('get_habits', {}), { headers: { 'x-forwarded-for': IP, ...headers } })
+    mcpRequest(toolCall('get_habits', {}), {
+      headers: { 'x-forwarded-for': `${IP}, 35.191.0.1`, ...headers },
+    })
 
   it('answers 429 with Retry-After 60 before any token lookup once the IP is spent', async () => {
     limiters.mcpIpRatelimit.getRemaining.mockResolvedValueOnce({ ...IP_BUDGET_LEFT, remaining: 0 })
@@ -525,7 +527,7 @@ describe('pre-lookup bearer limit: a refused valid token cannot buy unbounded lo
   const OTHER_TOKEN = `cyb_at_${'c'.repeat(43)}`
   const fromIp = (token = TOKEN): Request =>
     mcpRequest(toolCall('get_habits', {}), {
-      headers: { 'x-forwarded-for': IP, authorization: `Bearer ${token}` },
+      headers: { 'x-forwarded-for': `${IP}, 35.191.0.1`, authorization: `Bearer ${token}` },
     })
   const drained = (key: string): typeof BEARER_BUDGET_LEFT =>
     key === BEARER_KEY ? { ...BEARER_BUDGET_LEFT, remaining: 0 } : BEARER_BUDGET_LEFT

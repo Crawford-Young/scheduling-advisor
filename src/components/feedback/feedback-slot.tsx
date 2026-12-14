@@ -14,5 +14,5 @@ export async function FeedbackSlot(): Promise<React.JSX.Element | null> {
   if (!isFeedbackConfigured()) return null
   const session = await auth()
   if (!isFeedbackAdmin(session?.user?.email)) return null
-  return <FeedbackReportButton buildSha={env.VERCEL_GIT_COMMIT_SHA} />
+  return <FeedbackReportButton buildSha={env.APP_COMMIT_SHA} />
 }

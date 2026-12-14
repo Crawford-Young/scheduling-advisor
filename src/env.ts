@@ -1,6 +1,7 @@
 import { createEnv } from '@t3-oss/env-nextjs'
 import { z } from 'zod'
 import { tokenEncKeySchema } from '@/lib/token-key'
+import { trustedProxyHopsSchema } from '@/lib/client-ip'
 
 export const env = createEnv({
   server: {
@@ -33,8 +34,12 @@ export const env = createEnv({
     FEEDBACK_GITHUB_INSTALLATION_ID: z.string().optional(),
     FEEDBACK_REPO: z.string().optional(),
     FEEDBACK_ADMIN_EMAILS: z.string().optional(),
-    // Set by Vercel; attached to feedback reports as the build SHA.
-    VERCEL_GIT_COMMIT_SHA: z.string().optional(),
+    // Optional; attached to feedback reports as the build SHA. App Hosting sets
+    // no commit variable, so it is empty unless a deploy supplies one.
+    APP_COMMIT_SHA: z.string().optional(),
+    // x-forwarded-for entries our proxies append after the client's (0-5,
+    // default 1 for Google's front end on App Hosting; src/lib/client-ip.ts).
+    TRUSTED_PROXY_HOPS: trustedProxyHopsSchema,
   },
   client: {
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().min(1),
@@ -72,7 +77,8 @@ export const env = createEnv({
     FEEDBACK_GITHUB_INSTALLATION_ID: process.env.FEEDBACK_GITHUB_INSTALLATION_ID,
     FEEDBACK_REPO: process.env.FEEDBACK_REPO,
     FEEDBACK_ADMIN_EMAILS: process.env.FEEDBACK_ADMIN_EMAILS,
-    VERCEL_GIT_COMMIT_SHA: process.env.VERCEL_GIT_COMMIT_SHA,
+    APP_COMMIT_SHA: process.env.APP_COMMIT_SHA,
+    TRUSTED_PROXY_HOPS: process.env.TRUSTED_PROXY_HOPS,
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
     NEXT_PUBLIC_ADSENSE_SLOT_CYBOND: process.env.NEXT_PUBLIC_ADSENSE_SLOT_CYBOND,
