@@ -1190,6 +1190,8 @@ export function planSync(input: SyncState): SyncPlan {
       remindMinutesBefore: null,
       usesGear: false,
       generatedThrough: null,
+      dayVariants: [],
+      mergedIntoId: null,
       ...seriesFields(item, mapped),
     }
     if (fallback) adoptRows(item, mapped, row, fallback.etag !== item.etag)

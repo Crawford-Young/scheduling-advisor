@@ -240,6 +240,9 @@ async function newSeriesRow(
     startsAt: anchor,
     generatedThrough,
     importOffsetMin: 0,
+    // Validated by the schema, but stored only once generation reads them (cybond-specs#46).
+    dayVariants: [],
+    mergedIntoId: null,
   }
 }
 
@@ -607,6 +610,9 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: fields.durationMin !== undefined ? fields.durationMin : current.durationMin,
     timeZone: fields.timeZone !== undefined ? fields.timeZone : (current.timeZone ?? undefined),
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
+    // Validation only (cybond-specs#46): the merged rule is checked against the
+    // sent or stored variants, which `updateValues` does not write yet.
+    dayVariants: fields.dayVariants ?? current.dayVariants,
   }
 
   // A stored zone from before #299 (a raw offset) may no longer parse; it must

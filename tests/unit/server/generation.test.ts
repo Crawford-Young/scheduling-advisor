@@ -60,6 +60,7 @@ import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt, or } from 'drizzle-orm'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 
 interface SeriesRow {
   id: string
@@ -90,6 +91,8 @@ interface SeriesRow {
   startsAt: Date | null
   generatedThrough: Date | null
   importOffsetMin: number
+  dayVariants: readonly DayVariant[]
+  mergedIntoId: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -124,6 +127,8 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     startsAt: null,
     generatedThrough: null,
     importOffsetMin: 0,
+    dayVariants: [],
+    mergedIntoId: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
