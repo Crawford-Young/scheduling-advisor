@@ -668,6 +668,58 @@ describe('updateSeriesFor', () => {
   })
 })
 
+// cybond-specs#46: day variants are validated against the merged rule, but not
+// stored yet; generation reads them first (the follow-up), so a create plans a
+// row with none and an edit never writes them.
+describe('series day variants: validated, not yet stored', () => {
+  it('plans and stores a new series with no variants and no merge target', async () => {
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+    mockPlanSeriesGeneration.mockResolvedValueOnce(CREATE_PLAN)
+
+    await createSeriesFor(USER_B, { ...WEEKLY, dayVariants: [{ weekday: 1, title: 'Legs' }] })
+
+    expect(plannedSeries()).toEqual(
+      expect.objectContaining({ dayVariants: [], mergedIntoId: null }),
+    )
+    expect(insertedSeries()).toEqual(
+      expect.objectContaining({ dayVariants: [], mergedIntoId: null }),
+    )
+  })
+
+  it('refuses sent variants on a day the merged weekly rule does not run, writing nothing', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [{ weekday: 2 }] })
+
+    expect(result).toHaveProperty('error')
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('checks the stored variants against a weekday edit that drops their day', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ dayVariants: [{ weekday: 3 }] })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, weekdays: [1, 5] })
+
+    expect(result).toHaveProperty('error')
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('accepts valid sent variants but leaves them out of the write', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ title: 'Lift' })])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      title: 'Lift',
+      dayVariants: [{ weekday: 1, startMinutes: 420 }],
+    })
+
+    expect(result).not.toHaveProperty('error')
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('dayVariants')
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+  })
+})
+
 describe('updateSeriesFor: the "Uses gear" switch (#758)', () => {
   it.each([true, false])(
     'writes usesGear %s to the given user’s series row alone, as a plain update',
