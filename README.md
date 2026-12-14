@@ -58,7 +58,7 @@ Admin bug reports (the Report button in the top bar) need five optional server v
 
 ## Hosting
 
-Production runs on Firebase App Hosting (Cloud Run underneath) at `https://cybond.crawfordyoung.dev`, built from `main`. `apphosting.yaml` lists every variable the app reads: secrets come from Cloud Secret Manager (`firebase apphosting:secrets:set <name>`), plain values sit in the file. `TRUSTED_PROXY_HOPS` (default `1`) tells the per-IP rate limits how many `x-forwarded-for` entries Google's front end appended after the client's address.
+Production runs on Firebase App Hosting (Cloud Run underneath) at `https://cybond.crawfordyoung.dev`, built from `main`. `apphosting.yaml` lists every variable the app reads: the secrets travel as one JSON bundle in the Cloud Secret Manager secret `app-secrets` (env `APP_SECRETS`, unpacked at boot by `src/lib/secret-bundle.ts`), and plain values sit in the file. `TRUSTED_PROXY_HOPS` (default `1`) tells the per-IP rate limits how many `x-forwarded-for` entries Google's front end appended after the client's address.
 
 The two scheduled jobs (`/api/cron/oauth-sweep` daily at 03:30 UTC, `/api/cron/cleanup-conversations` Sundays at 03:00 UTC) run from the **Cron** GitHub Actions workflow (`.github/workflows/cron.yml`), which sends the `CRON_SECRET` repository secret as a Bearer header; the app's own `CRON_SECRET` must hold the same value. Actions → Cron → Run workflow runs them by hand. GitHub may start a scheduled run late, and turns schedules off in a public repo after 60 days without activity.
 
