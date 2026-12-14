@@ -3,6 +3,7 @@ import {
   APP_NAV,
   CHECK_IN_NAV,
   SETTINGS_NAV,
+  TEMPLATES_NAV,
   isNavPathActive,
   navItemsFor,
   sidebarNavFor,
@@ -41,18 +42,26 @@ describe('navItemsFor', () => {
 
   // #804: phones reach Settings and the check-in through Me, so the tab bar's
   // Me reads as current on both.
-  it('keeps Me active on Tokens, Settings, the check-in and the member’s own profile', () => {
+  // #828: Templates too, which phones reach through a row on Me.
+  it('keeps Me active on Tokens, Settings, the check-in, Templates and the member’s own profile', () => {
     const me = navItemsFor('ada').find((item) => item.label === 'Me')
-    expect(me?.activePrefixes).toEqual(['/me', '/tokens', '/settings', '/check-in', '/u/ada'])
+    expect(me?.activePrefixes).toEqual([
+      '/me',
+      '/tokens',
+      '/settings',
+      '/check-in',
+      '/templates',
+      '/u/ada',
+    ])
   })
 
   it('adds no profile prefix for a member with no username', () => {
     const me = navItemsFor(null).find((item) => item.label === 'Me')
-    expect(me?.activePrefixes).toEqual(['/me', '/tokens', '/settings', '/check-in'])
+    expect(me?.activePrefixes).toEqual(['/me', '/tokens', '/settings', '/check-in', '/templates'])
   })
 
-  it('lights exactly one tab, Me, on Settings and the check-in', () => {
-    for (const pathname of ['/settings', '/check-in']) {
+  it('lights exactly one tab, Me, on Settings, the check-in and Templates', () => {
+    for (const pathname of ['/settings', '/check-in', '/templates']) {
       const lit = navItemsFor('ada').filter((item) =>
         isNavPathActive(pathname, item.activePrefixes),
       )
@@ -66,11 +75,12 @@ describe('navItemsFor', () => {
   })
 })
 
-describe('sidebarNavFor (cybond-specs#39, #804)', () => {
-  it('adds Goals and the Daily check-in after Events, and Settings last, in the sidebar only', () => {
+describe('sidebarNavFor (cybond-specs#39, #804, #828)', () => {
+  it('adds Templates, Goals and the Daily check-in after Events, and Settings last, in the sidebar only', () => {
     expect(sidebarNavFor('ada').map((item) => [item.label, item.href])).toEqual([
       ['Calendar', '/calendar'],
       ['Events', '/events'],
+      ['Templates', '/templates'],
       ['Goals', '/goals'],
       ['Daily check-in', '/check-in'],
       ['Cy', '/reflections'],
@@ -78,13 +88,13 @@ describe('sidebarNavFor (cybond-specs#39, #804)', () => {
       ['Me', '/me'],
       ['Settings', '/settings'],
     ])
-    for (const href of ['/goals', '/check-in', '/settings']) {
+    for (const href of ['/templates', '/goals', '/check-in', '/settings']) {
       expect(APP_NAV.map((item) => item.href)).not.toContain(href)
     }
   })
 
   it('gives the sidebar-only entries an icon and search words', () => {
-    for (const item of [CHECK_IN_NAV, SETTINGS_NAV]) {
+    for (const item of [TEMPLATES_NAV, CHECK_IN_NAV, SETTINGS_NAV]) {
       expect(item.icon).toBeTruthy()
       expect(item.keywords.length).toBeGreaterThan(0)
     }
@@ -92,6 +102,7 @@ describe('sidebarNavFor (cybond-specs#39, #804)', () => {
 
   it('lights the sidebar-only entries on their own pages', () => {
     const items = sidebarNavFor('ada')
+    expect(items.find((item) => item.label === 'Templates')?.activePrefixes).toEqual(['/templates'])
     expect(items.find((item) => item.label === 'Goals')?.activePrefixes).toEqual(['/goals'])
     expect(items.find((item) => item.label === 'Daily check-in')?.activePrefixes).toEqual([
       '/check-in',
@@ -99,16 +110,16 @@ describe('sidebarNavFor (cybond-specs#39, #804)', () => {
     expect(items.find((item) => item.label === 'Settings')?.activePrefixes).toEqual(['/settings'])
   })
 
-  // Settings and the check-in have their own sidebar entries, so the sidebar's
-  // Me gives those paths up; every other entry is as the tab bar has it.
-  it('keeps Me off Settings and the check-in, and the other tab entries as navItemsFor has them', () => {
+  // Settings, the check-in and Templates have their own sidebar entries, so the
+  // sidebar's Me gives those paths up; every other entry is as the tab bar has it.
+  it('keeps Me off Settings, the check-in and Templates, and the other tab entries as navItemsFor has them', () => {
     const items = sidebarNavFor('ada')
     expect(items.find((item) => item.label === 'Me')?.activePrefixes).toEqual([
       '/me',
       '/tokens',
       '/u/ada',
     ])
-    const sidebarOnly = ['Goals', 'Daily check-in', 'Settings', 'Me']
+    const sidebarOnly = ['Templates', 'Goals', 'Daily check-in', 'Settings', 'Me']
     expect(items.filter((item) => !sidebarOnly.includes(item.label))).toEqual(
       navItemsFor('ada').filter((item) => item.label !== 'Me'),
     )
@@ -118,6 +129,7 @@ describe('sidebarNavFor (cybond-specs#39, #804)', () => {
     const cases: readonly (readonly [string, string])[] = [
       ['/settings', 'Settings'],
       ['/check-in', 'Daily check-in'],
+      ['/templates', 'Templates'],
       ['/tokens', 'Me'],
       ['/me', 'Me'],
       ['/u/ada', 'Me'],

@@ -1,4 +1,11 @@
-import { APP_NAV, CHECK_IN_NAV, GOALS_NAV, SETTINGS_NAV, type AppNavItem } from '@/lib/app-nav'
+import {
+  APP_NAV,
+  CHECK_IN_NAV,
+  GOALS_NAV,
+  SETTINGS_NAV,
+  TEMPLATES_NAV,
+  type AppNavItem,
+} from '@/lib/app-nav'
 
 export interface PageSearchEntry {
   readonly label: string
@@ -11,9 +18,10 @@ function pageEntry({ label, href, keywords }: AppNavItem): PageSearchEntry {
 }
 
 // The five nav destinations first, from the one nav list, then the
-// sidebar-only Goals and Daily check-in, Tokens (under Me) and Settings.
+// sidebar-only Templates, Goals and Daily check-in, Tokens (under Me) and Settings.
 export const PAGE_INDEX: readonly PageSearchEntry[] = [
   ...APP_NAV.map(pageEntry),
+  pageEntry(TEMPLATES_NAV),
   pageEntry(GOALS_NAV),
   pageEntry(CHECK_IN_NAV),
   { label: 'Tokens', route: '/tokens', keywords: ['balance', 'billing', 'plan'] },

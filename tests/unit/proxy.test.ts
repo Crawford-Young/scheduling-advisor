@@ -87,6 +87,8 @@ const PROTECTED_PATHS = [
   '/reflections',
   '/sessions/7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
   '/settings',
+  // The templates page (#828).
+  '/templates',
   '/tokens',
   '/u/someone',
   '/upgrade',
