@@ -8,7 +8,8 @@ export default function TemplatesLoading() {
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-2xl">
         <div data-testid="templates-skeleton" className="space-y-4">
-          <Skeleton className="h-9 w-16" />
+          {/* The back link to Me, at BackLink's size. */}
+          <Skeleton className="h-8 w-16 max-md:h-11" />
           <Skeleton className="h-8 w-40" />
           <div className="flex justify-end">
             <Skeleton className="h-10 w-36" />

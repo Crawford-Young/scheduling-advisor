@@ -54,7 +54,6 @@ const INVALID_DETAILS: TemplateFailure = {
   error: "This event's details can't be kept in a template",
   code: 'invalid',
 }
-const SETTINGS_PATH = '/settings'
 const CALENDAR_PATH = '/calendar'
 const TEMPLATES_PATH = '/templates'
 const SAVE_FAILED: TemplateFailure = { error: 'Failed to save template', code: 'failed' }
@@ -82,8 +81,8 @@ function invalid(error: z.ZodError): TemplateFailure {
   return { error: error.issues.map((issue) => issue.message).join('; '), code: 'invalid' }
 }
 
+// The pages that read templates (/settings only links to /templates).
 function revalidateTemplates(): void {
-  revalidatePath(SETTINGS_PATH)
   revalidatePath(CALENDAR_PATH)
   revalidatePath(TEMPLATES_PATH)
 }

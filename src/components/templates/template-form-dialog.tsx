@@ -19,6 +19,7 @@ import {
   type EventTemplate,
   type SaveTemplateResult,
 } from '@/lib/event-templates'
+import { DEFAULT_COLOR, knownColor } from './template-color'
 
 // The one dialog behind New template and each row's Edit on /templates (#828):
 // name, title, length, colour and detail blocks. It checks the fields with the
@@ -26,10 +27,10 @@ import {
 // save itself is handed in (the page passes the action down as a prop).
 // Templates are OWNER-ONLY (docs/agents/event-templates.md).
 
-const DEFAULT_COLOR: CalendarEventColor = 'default'
 const MIN_DURATION_MINUTES = 1
 const SAVE_FAILURE = 'Could not save. Try again.'
-// A refusal with no field to show it at (a stored colour the rules no longer allow).
+// A refusal with no field to show it at (the colour and details are checked before the
+// schema, so this is a backstop).
 const INVALID_TEMPLATE = "This template can't be saved as it is."
 // Codes whose own message is meant for the person.
 const SHOWN_CODES: ReadonlySet<string> = new Set(['invalid', 'not_found', 'cap'])
@@ -82,9 +83,7 @@ export function TemplateFormDialog({
   const [durationMinutes, setDurationMinutes] = React.useState<number | undefined>(
     template?.durationMinutes ?? DEFAULT_TEMPLATE_DURATION_MINUTES,
   )
-  const [color, setColor] = React.useState<CalendarEventColor>(
-    (template?.color as CalendarEventColor | null | undefined) ?? DEFAULT_COLOR,
-  )
+  const [color, setColor] = React.useState<CalendarEventColor>(knownColor(template?.color ?? null))
   const [details, setDetails] = React.useState<readonly DetailBlock[]>(template?.details ?? [])
   const [fieldErrors, setFieldErrors] = React.useState<FieldErrors>({})
   const [detailsError, setDetailsError] = React.useState<DetailsEditorError | null>(null)
@@ -92,9 +91,16 @@ export function TemplateFormDialog({
   const [pending, setPending] = React.useState(false)
   const pendingRef = React.useRef(false)
   const errorCount = React.useRef(0)
+  // Bumped each time the dialog opens or closes: a save answered after the person
+  // closed the dialog (Escape while it was pending) never writes into it.
+  const session = React.useRef(0)
 
-  function refuse(text: string): void {
-    setFormError(text)
+  React.useEffect(() => {
+    session.current += 1
+  }, [open])
+
+  function refuse(text: string, started: number): void {
+    if (session.current === started) setFormError(text)
     pendingRef.current = false
     setPending(false)
   }
@@ -134,15 +140,17 @@ export function TemplateFormDialog({
     setFieldErrors({})
     pendingRef.current = true
     setPending(true)
+    const started = session.current
     try {
       const result = await onSave(parsed.data)
       if ('data' in result) {
+        // Handed on even when late: the template exists, and the list decides.
         onSaved(result.data)
         return
       }
-      refuse(SHOWN_CODES.has(result.code) ? result.error : SAVE_FAILURE)
+      refuse(SHOWN_CODES.has(result.code) ? result.error : SAVE_FAILURE, started)
     } catch {
-      refuse(SAVE_FAILURE)
+      refuse(SAVE_FAILURE, started)
     }
   }
 

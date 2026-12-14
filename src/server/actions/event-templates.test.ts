@@ -102,6 +102,13 @@ const STORED_EVENT = {
   color: 'green',
   details: [NOTE, EXERCISE],
 }
+// The pages that read templates; /settings only links to /templates (#828).
+const TEMPLATE_READERS = [['/calendar'], ['/templates']]
+
+function expectTemplatesRevalidated(): void {
+  expect(vi.mocked(revalidatePath).mock.calls).toEqual(TEMPLATE_READERS)
+}
+
 const SAVED = {
   id: TEMPLATE_ID,
   name: 'Leg day',
@@ -284,9 +291,7 @@ describe('saveEventAsTemplate', () => {
     expect(built.fields.color?.values).toEqual(['green'])
     // The exercise block is dropped; only the note is kept.
     expect(built.fields.details?.values).toEqual([JSON.stringify([NOTE])])
-    expect(revalidatePath).toHaveBeenCalledWith('/settings')
-    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/templates')
+    expectTemplatesRevalidated()
   })
 
   it('uses the template name when the event title is blank', async () => {
@@ -364,7 +369,7 @@ describe('renameTemplate', () => {
         { op: 'eq', col: eventTemplates.userId, val: USER_ID },
       ],
     })
-    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+    expectTemplatesRevalidated()
   })
 
   it('says not found when no row of the caller matches', async () => {
@@ -403,8 +408,7 @@ describe('deleteTemplate', () => {
         { op: 'eq', col: eventTemplates.userId, val: USER_ID },
       ],
     })
-    expect(revalidatePath).toHaveBeenCalledWith('/settings')
-    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expectTemplatesRevalidated()
   })
 
   it('refuses an id that is not a uuid', async () => {
@@ -454,9 +458,7 @@ describe('createTemplate', () => {
     expect(built.fields.durationMinutes?.values).toEqual([90])
     expect(built.fields.color?.values).toEqual(['green'])
     expect(built.fields.details?.values).toEqual([JSON.stringify([NOTE])])
-    for (const path of ['/settings', '/calendar', '/templates']) {
-      expect(revalidatePath).toHaveBeenCalledWith(path)
-    }
+    expectTemplatesRevalidated()
   })
 
   it('keeps a null colour', async () => {
@@ -540,9 +542,7 @@ describe('updateTemplate', () => {
       color: eventTemplates.color,
       details: eventTemplates.details,
     })
-    for (const path of ['/settings', '/calendar', '/templates']) {
-      expect(revalidatePath).toHaveBeenCalledWith(path)
-    }
+    expectTemplatesRevalidated()
   })
 
   it('says not found when no row of the caller matches', async () => {

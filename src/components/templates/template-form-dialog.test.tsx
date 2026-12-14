@@ -1,8 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import * as React from 'react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
-import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import {
+  createTemplateSchema,
+  type EventTemplate,
+  type SaveTemplateResult,
+} from '@/lib/event-templates'
 import { TemplateFormDialog } from './template-form-dialog'
 
 const LEG_ID = '0b000000-0000-4000-8000-00000000000b'
@@ -19,16 +24,20 @@ const saveMock = vi.fn<(fields: unknown) => Promise<SaveTemplateResult>>()
 const savedMock = vi.fn()
 const openChangeMock = vi.fn()
 
-function renderDialog(template: EventTemplate | null = null): void {
-  render(
+function dialogElement(template: EventTemplate | null, open = true): React.JSX.Element {
+  return (
     <TemplateFormDialog
-      open
+      open={open}
       onOpenChange={openChangeMock}
       template={template}
       onSave={saveMock}
       onSaved={savedMock}
-    />,
+    />
   )
+}
+
+function renderDialog(template: EventTemplate | null = null): void {
+  render(dialogElement(template))
 }
 
 function dialog(): HTMLElement {
@@ -218,17 +227,72 @@ describe('TemplateFormDialog (#828)', () => {
     },
   )
 
-  it('refuses a stored colour the rules no longer allow with a line, and sends nothing', async () => {
+  it('opens a stored colour the rules no longer know as the default, and saves it as none', async () => {
+    saveMock.mockResolvedValue({ data: LEG_DAY })
     const user = userEvent.setup()
     renderDialog({ ...LEG_DAY, color: 'x'.repeat(40) })
 
+    expect(within(dialog()).getByRole('button', { name: 'Color: default' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
     await save(user)
 
+    expect(saveMock.mock.calls[0]![0]).toMatchObject({ name: 'Leg day', color: null })
+  })
+
+  it('refuses fields turned down with no field to show it at with a line, and sends nothing', async () => {
+    const refused = createTemplateSchema.safeParse({
+      name: 'Leg day',
+      title: 'Legs',
+      durationMinutes: 90,
+      color: null,
+      details: 'x',
+    })
+    const parse = vi.spyOn(createTemplateSchema, 'safeParse').mockReturnValueOnce(refused)
+    const user = userEvent.setup()
+    renderDialog(LEG_DAY)
+
+    await save(user)
+
+    parse.mockRestore()
+    expect(refused.success).toBe(false)
     expect(saveMock).not.toHaveBeenCalled()
     expect(within(dialog()).getByText("This template can't be saved as it is.")).toHaveAttribute(
       'role',
       'alert',
     )
+  })
+
+  it('drops a refusal that lands after the dialog closed', async () => {
+    let answer: (value: SaveTemplateResult) => void = () => {}
+    saveMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const user = userEvent.setup()
+    const { rerender } = render(dialogElement(null))
+
+    await fillNew(user)
+    await save(user)
+    rerender(dialogElement(null, false))
+    await act(async () => answer({ error: 'You can keep up to 50 templates', code: 'cap' }))
+    rerender(dialogElement(null))
+
+    expect(within(dialog()).queryByText(/up to 50/)).toBeNull()
+    expect(within(dialog()).getByRole('button', { name: 'Save template' })).toBeEnabled()
+  })
+
+  it('still hands on a save that lands after the dialog closed', async () => {
+    let answer: (value: SaveTemplateResult) => void = () => {}
+    saveMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const user = userEvent.setup()
+    const { rerender } = render(dialogElement(null))
+
+    await fillNew(user)
+    await save(user)
+    rerender(dialogElement(null, false))
+    await act(async () => answer({ data: LEG_DAY }))
+
+    // The template exists now; the list decides what a late save changes.
+    expect(savedMock).toHaveBeenCalledWith(LEG_DAY)
   })
 
   it('a save that throws shows the generic line', async () => {

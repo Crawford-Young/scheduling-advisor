@@ -12,7 +12,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
   Button,
-  EVENT_COLORS,
   Input,
   eventColorVariants,
   type CalendarEventColor,
@@ -28,6 +27,7 @@ import {
   type TemplateFailure,
 } from '@/lib/event-templates'
 import { TemplateFormDialog, type TemplateFields } from './template-form-dialog'
+import { knownColor } from './template-color'
 
 // The Templates page's list (#828, moved from Settings → My templates): the
 // person's own event templates, with New template, and per row Edit (the form
@@ -35,6 +35,7 @@ import { TemplateFormDialog, type TemplateFields } from './template-form-dialog'
 // from the page, so this client module never imports a server one. Templates
 // are OWNER-ONLY (docs/agents/event-templates.md).
 
+const EMPTY_KEY = 'empty'
 const RENAME_FAILURE = 'Could not save. Try again.'
 const DELETE_FAILURE = 'Could not delete. Try again.'
 // Rename codes whose own message is meant for the person.
@@ -127,7 +128,12 @@ export function TemplateList({
     return editing === null ? createTemplate(fields) : updateTemplate({ id: editing.id, ...fields })
   }
 
-  function saved(template: EventTemplate): void {
+  /**
+   * A save of the dialog opened as `session` (its key). The template is listed
+   * even when the save lands late, but only its own dialog closes: one closed
+   * while the save was pending may since have given way to a new one.
+   */
+  function saved(template: EventTemplate, session: number): void {
     if (dialog.template === null) {
       setList((current) => [...current, template])
       setStatus(`Created ${template.name}`)
@@ -135,7 +141,7 @@ export function TemplateList({
       setList((current) => current.map((t) => (t.id === template.id ? template : t)))
       setStatus(`Saved ${template.name}`)
     }
-    setDialog((current) => ({ ...current, open: false }))
+    setDialog((current) => (current.key === session ? { ...current, open: false } : current))
   }
 
   async function remove(template: EventTemplate): Promise<void> {
@@ -215,18 +221,10 @@ export function TemplateList({
         onOpenChange={(open) => setDialog((current) => ({ ...current, open }))}
         template={dialog.template}
         onSave={saveFields}
-        onSaved={saved}
+        onSaved={(template) => saved(template, dialog.key)}
       />
     </div>
   )
-}
-
-const EMPTY_KEY = 'empty'
-const DEFAULT_COLOR: CalendarEventColor = 'default'
-
-/** The stored colour as a known event colour; null or an unknown value is the default. */
-function knownColor(color: string | null): CalendarEventColor {
-  return EVENT_COLORS.find((c) => c === color) ?? DEFAULT_COLOR
 }
 
 function colorName(color: CalendarEventColor): string {

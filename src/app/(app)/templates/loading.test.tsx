@@ -29,4 +29,12 @@ describe('TemplatesLoading', () => {
       'max-w-2xl',
     )
   })
+
+  it("leads with a back link skeleton at BackLink's own size: 32px, 44px on phones", () => {
+    render(<TemplatesLoading />)
+    expect(screen.getByTestId('templates-skeleton').firstElementChild).toHaveClass(
+      'h-8',
+      'max-md:h-11',
+    )
+  })
 })

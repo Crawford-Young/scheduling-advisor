@@ -1,9 +1,9 @@
 import * as React from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
-import type { EventTemplate } from '@/lib/event-templates'
+import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { TemplateList } from './template-list'
 
 // The actions arrive as props from the page (#828), so plain mocks stand in for them.
@@ -92,7 +92,7 @@ describe('TemplateList', () => {
     expect(items[2]).toHaveTextContent('· Default')
   })
 
-  it('renames on Enter without submitting the settings form', async () => {
+  it('renames on Enter without submitting an enclosing form', async () => {
     renameMock.mockResolvedValue({ data: { id: LEG_ID, name: 'Legs and core' } })
     const user = userEvent.setup()
     renderList()
@@ -376,6 +376,30 @@ describe('TemplateList', () => {
     expect(items).toHaveLength(2)
     expect(items[1]).toHaveTextContent('Read a chapter · 30 min')
     expect(screen.getByRole('status')).toHaveTextContent('Saved Reading')
+  })
+
+  it('a save that lands after its dialog closed lists the template and leaves the next dialog open', async () => {
+    const created: EventTemplate = { ...TEMPLATES[1]!, id: 'late', name: 'Yoga', title: 'Yoga' }
+    let answer: (value: SaveTemplateResult) => void = () => {}
+    createMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const user = userEvent.setup()
+    renderList()
+
+    await user.click(screen.getByRole('button', { name: 'New template' }))
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Name' }), 'Yoga')
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Title' }), 'Yoga')
+    await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'Edit Leg day' }))
+    await act(async () => answer({ data: created }))
+
+    // The open dialog hides the page behind it from the accessibility tree.
+    const page = screen.getByRole('main', { hidden: true })
+    expect(within(page).getAllByRole('listitem', { hidden: true })).toHaveLength(3)
+    expect(within(page).getByRole('status', { hidden: true })).toHaveTextContent('Created Yoga')
+    expect(formDialog()).toHaveAccessibleName('Edit template')
+    expect(within(formDialog()).getByRole('textbox', { name: 'Name' })).toHaveValue('Leg day')
   })
 
   it('opens each dialog fresh: a closed edit leaves nothing in the next one', async () => {
