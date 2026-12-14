@@ -85,9 +85,26 @@ describe('EventCard — a series', () => {
   it('heads the card with the title and stacks its type, pattern and next start', () => {
     renderCard(seriesTableRow())
     expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
-    expect(card()).toHaveTextContent('Repeating')
-    expect(card()).toHaveTextContent(/Mon\/Wed\/Fri/)
+    expect(card()).toHaveTextContent('Repeating · Mon, Wed, Fri')
     expect(card()).toHaveTextContent(/Next Dec 9/)
+  })
+
+  // cybond-specs#46: the pattern in words, linked to the series.
+  it('links the pattern words to the series, named with its title', () => {
+    renderCard(seriesTableRow())
+    const link = within(card()).getByRole('link', { name: 'Mon, Wed, Fri: Morning run' })
+    expect(link).toHaveAttribute('href', '/events?edit=ser-1')
+    expect(link).toHaveTextContent('Mon, Wed, Fri')
+  })
+
+  it('says "Every weekday" for a Monday-to-Friday series', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ weekdays: [1, 2, 3, 4, 5] }) }))
+    expect(card()).toHaveTextContent('Repeating · Every weekday')
+  })
+
+  it('says "Every day" for a daily series', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ freq: 'daily', weekdays: null }) }))
+    expect(card()).toHaveTextContent('Repeating · Every day')
   })
 
   it('names the goal the series works toward in its meta lines, linked to the goal', () => {

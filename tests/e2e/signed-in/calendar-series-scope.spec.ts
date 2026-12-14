@@ -339,9 +339,16 @@ test.describe('at 1280px', () => {
     // The popover's Edit turns it into the library's short form; its Save opens
     // the app's full edit dialog, seeded from it.
     const popover = page.getByRole('dialog', { name: prefix, exact: true })
+    // cybond-specs#46: the popover and the edit dialog say how it repeats, linked to the series.
+    await expect(popover.getByTestId('series-pattern')).toHaveText(/Repeats · Every Tuesday/)
+    await expect(popover.getByRole('link', { name: 'View series' })).toHaveAttribute(
+      'href',
+      `/events?edit=${seeded.seriesId}`,
+    )
     await popover.getByRole('button', { name: 'Edit', exact: true }).click()
     await popover.getByRole('button', { name: 'Save', exact: true }).click()
     const edit = page.getByRole('dialog', { name: 'Edit event' })
+    await expect(edit.getByTestId('series-pattern')).toHaveText(/Repeats · Every Tuesday/)
     await edit.getByLabel('Title').fill(renamed)
     await edit.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(question(page)).toContainText(`Save the changes to only this "${prefix}"`)

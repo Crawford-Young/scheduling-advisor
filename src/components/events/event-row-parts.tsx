@@ -4,6 +4,7 @@
 // `useOneOffEntry`), and every label, line and control is one component here,
 // so the card only decides where each one sits.
 import * as React from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Check, Pencil, Trash2 } from 'lucide-react'
 import { Badge, Button, Progress, Switch, toast } from '@/lib/ui'
@@ -13,7 +14,7 @@ import {
   type SeriesActionsRow,
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
-import { formatSeriesLabel } from '@/lib/pattern-label'
+import { describeSeriesPattern, seriesHref } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
@@ -24,7 +25,7 @@ const NO_TIME_SET = 'No time set'
 const NOT_TRACKED = 'Not tracked'
 const SINGLE_WEEK = 1
 
-export const SERIES_TYPE_LABEL = 'Repeating'
+const SERIES_TYPE_LABEL = 'Repeating'
 export const ONE_OFF_TYPE_LABEL = 'One-off'
 
 // A 44px icon target on every row action: the library's icon Button is
@@ -102,8 +103,10 @@ interface EntryActions {
 export interface SeriesEntry extends EntryActions {
   readonly tracked: boolean
   readonly toggleTracked: (next: boolean) => void
-  /** The repeat pattern (`formatSeriesLabel`). */
+  /** The repeat pattern in words (`describeSeriesPattern`, cybond-specs#46). */
   readonly pattern: string
+  /** Where the pattern links: the series (`seriesHref`). */
+  readonly href: string
 }
 
 /** A series entry's tracking, pattern and edit/delete wiring. */
@@ -122,11 +125,15 @@ export function useSeriesEntry(
     use24h,
     shareDetailsByDefault,
   })
-  const pattern = formatSeriesLabel(
-    { ...series, until: series.until === null ? null : new Date(series.until) },
-    use24h,
-  )
-  return { tracked, toggleTracked, pattern, openEdit, openDelete, dialogs }
+  return {
+    tracked,
+    toggleTracked,
+    pattern: describeSeriesPattern(series),
+    href: seriesHref(series.id),
+    openEdit,
+    openDelete,
+    dialogs,
+  }
 }
 
 export interface OneOffEntry extends EntryActions {
@@ -168,6 +175,36 @@ export function useOneOffEntry(
 /** "Next <date>" for a series' next start, or null when none is scheduled. */
 export function nextStartLabel(nextStartIso: string | null, use24h: boolean): string | null {
   return nextStartIso === null ? null : `Next ${formatDateTime(nextStartIso, use24h)}`
+}
+
+interface SeriesPatternLineProps {
+  readonly title: string
+  readonly entry: SeriesEntry
+  readonly className?: string
+}
+
+/**
+ * "Repeating · Every weekday", the words linked to the series. The link's name
+ * adds the title, so two rows that repeat alike still name different links.
+ */
+export function SeriesPatternLine({
+  title,
+  entry,
+  className,
+}: SeriesPatternLineProps): React.JSX.Element {
+  return (
+    <p className={className}>
+      {`${SERIES_TYPE_LABEL} · `}
+      {/* The name starts with the visible words (label in name). */}
+      <Link
+        href={entry.href}
+        aria-label={`${entry.pattern}: ${title}`}
+        className="underline underline-offset-4"
+      >
+        {entry.pattern}
+      </Link>
+    </p>
+  )
 }
 
 interface TrackSwitchProps {
