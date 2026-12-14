@@ -7,19 +7,22 @@
 # src/env.ts (t3-env) validates every required variable at build AND at
 # runtime, so each one is available in both phases.
 #
-# Secrets: ONE Secret Manager secret, `app-secrets`, exposed as APP_SECRETS.
-# It holds a JSON object of the secrets, `{ "<NAME>": "<value>", ... }`, whose
-# allowed keys are SECRET_BUNDLE_KEYS in src/lib/secret-bundle.ts; the app
-# unpacks it into the environment at boot (src/env.ts, src/instrumentation.ts)
-# and refuses an unknown key or a key also set on its own. Optional secrets go
-# into the same JSON, so none of them needs a secret of its own. Set it with
-# `firebase apphosting:secrets:set app-secrets` and grant the backend access.
-# Rotating any secret adds a new version of the whole JSON; destroy the old one
-# so the active versions stay at 6 or fewer.
-#
-# Some plain values below are not sensitive but environment-specific (the
-# Google client id, the Upstash URL, price ids, the public VAPID key); they are
-# empty here, which fails the build, until the owner fills them in.
+# Secrets: two Secret Manager secrets, so the active versions stay inside the
+# free tier (6).
+# - `app-secrets`, exposed as APP_SECRETS: a JSON object `{ "<NAME>": "<value>" }`
+#   whose allowed keys are SECRET_BUNDLE_KEYS in src/lib/secret-bundle.ts. It
+#   holds the secrets AND the environment-specific server values that stay out
+#   of this public repo (the Google client id, the Upstash URL, the VAPID
+#   contact email, the Stripe price ids). The app unpacks it into the
+#   environment at boot (src/env.ts, src/instrumentation.ts) and refuses an
+#   unknown key or a key also set on its own. Optional keys go into the same
+#   JSON, so none of them needs a secret of its own.
+# - `vapid-public-key`, exposed as NEXT_PUBLIC_VAPID_PUBLIC_KEY: Next inlines
+#   NEXT_PUBLIC_* into the client bundle at build, before anything could unpack
+#   a bundle, so it is a secret of its own.
+# Set each with `firebase apphosting:secrets:set <name>` and grant the backend
+# access. Rotating adds a new version; destroy the old one so the active
+# versions stay at 6 or fewer.
 
 runConfig:
   # Scale to zero between visits; chat streams hold a request, so keep the
@@ -31,46 +34,17 @@ runConfig:
   memoryMiB: 1024
 
 env:
-  # The secret bundle (see the header). CRON_SECRET in it is the bearer the
-  # cron workflow (.github/workflows/cron.yml) sends, the same value as the
-  # CRON_SECRET repository secret; unset, every cron call answers 503.
+  # The secret bundle (see the header). Available at BUILD too, because
+  # src/env.ts validates the required variables in both phases. CRON_SECRET in
+  # it is the bearer the cron workflow (.github/workflows/cron.yml) sends, the
+  # same value as the CRON_SECRET repository secret; unset, every cron call
+  # answers 503.
   - variable: APP_SECRETS
     secret: app-secrets
     availability: [BUILD, RUNTIME]
-
-  # Environment-specific values, empty until the owner fills each one in from
-  # the Vercel project before the first rollout (see the header).
-  - variable: AUTH_GOOGLE_ID
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
-  - variable: UPSTASH_REDIS_REST_URL
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
-  # A bare address (no `mailto:`).
-  - variable: VAPID_EMAIL
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PRICE_ID_STARTER
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PRICE_ID_GROWTH
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PRICE_ID_PRO
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PACK_PRICE_ID_SMALL
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PACK_PRICE_ID_MEDIUM
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PACK_PRICE_ID_LARGE
-    value: '' # Owner: fill from the Vercel project before the first rollout.
-    availability: [BUILD, RUNTIME]
   # Inlined into the client bundle at build, so BUILD is the phase that counts.
   - variable: NEXT_PUBLIC_VAPID_PUBLIC_KEY
-    value: '' # Owner: fill from the Vercel project before the first rollout.
+    secret: vapid-public-key
     availability: [BUILD, RUNTIME]
 
   # Plain configuration.

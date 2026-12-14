@@ -45,13 +45,22 @@ describe('apphosting.yaml origins', () => {
 })
 
 describe('apphosting.yaml secrets', () => {
-  it('references exactly one secret, the APP_SECRETS bundle, at build and runtime', () => {
+  it('references two secrets: the APP_SECRETS bundle and the public VAPID key', () => {
     expect([...CONFIG.matchAll(/^\s*#?\s*secret: (\S+)$/gm)].map((match) => match[1])).toEqual([
       'app-secrets',
+      'vapid-public-key',
     ])
     expect(CONFIG).toMatch(
       /^ {2}- variable: APP_SECRETS\n {4}secret: app-secrets\n {4}availability: \[BUILD, RUNTIME\]$/m,
     )
+    // Inlined into the client bundle, so it must be there at build.
+    expect(CONFIG).toMatch(
+      /^ {2}- variable: NEXT_PUBLIC_VAPID_PUBLIC_KEY\n {4}secret: vapid-public-key\n {4}availability: \[BUILD, RUNTIME\]$/m,
+    )
+  })
+
+  it('leaves no value for the owner to fill in: environment-specific values live in a secret', () => {
+    expect(CONFIG).not.toMatch(/^\s+value: ''/m)
   })
 
   it('lists no bundle key as its own variable, commented out or not', () => {

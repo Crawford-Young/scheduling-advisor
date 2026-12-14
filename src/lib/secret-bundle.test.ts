@@ -27,7 +27,7 @@ function thrown(target: NodeJS.ProcessEnv): Error {
 }
 
 describe('SECRET_BUNDLE_KEYS', () => {
-  it('allows exactly the ten required and three optional secrets', () => {
+  it('allows the ten required secrets, nine server values and three optional secrets', () => {
     expect([...SECRET_BUNDLE_KEYS].sort()).toEqual(
       [
         'DATABASE_URL',
@@ -40,6 +40,15 @@ describe('SECRET_BUNDLE_KEYS', () => {
         'STRIPE_SECRET_KEY',
         'STRIPE_WEBHOOK_SECRET',
         'CRON_SECRET',
+        'AUTH_GOOGLE_ID',
+        'UPSTASH_REDIS_REST_URL',
+        'VAPID_EMAIL',
+        'STRIPE_PRICE_ID_STARTER',
+        'STRIPE_PRICE_ID_GROWTH',
+        'STRIPE_PRICE_ID_PRO',
+        'STRIPE_PACK_PRICE_ID_SMALL',
+        'STRIPE_PACK_PRICE_ID_MEDIUM',
+        'STRIPE_PACK_PRICE_ID_LARGE',
         'COMPED_EMAILS',
         'FEEDBACK_GITHUB_APP_PRIVATE_KEY',
         'FEEDBACK_ADMIN_EMAILS',
@@ -101,7 +110,7 @@ describe('unpackSecretBundle: a valid bundle', () => {
     expect(target).toEqual({ DATABASE_URL: 'postgresql://h/db' })
   })
 
-  it('accepts all thirteen keys at once', () => {
+  it('accepts every allowed key at once', () => {
     const entries = Object.fromEntries(SECRET_BUNDLE_KEYS.map((key) => [key, `v-${key}`]))
     const target = envOf({ APP_SECRETS: bundle(entries) })
     unpackSecretBundle(target)
