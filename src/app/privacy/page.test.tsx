@@ -318,6 +318,16 @@ describe('PrivacyPage', () => {
     )
   })
 
+  it('names Google Cloud (Firebase App Hosting) as the host and no analytics service', () => {
+    render(<PrivacyPage />)
+    const collected = screen.getByRole('heading', { name: 'Information collected' }).parentElement!
+    expect(within(collected).getByText('Server logs.').closest('li')!.textContent).toMatch(
+      /hosting provider \(Google Cloud, through Firebase App Hosting\)/,
+    )
+    expect(within(collected).queryByText('Analytics.')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/vercel/i)
+  })
+
   it('passes axe accessibility check', async () => {
     const { container } = render(<PrivacyPage />)
     expect(await axe(container)).toHaveNoViolations()

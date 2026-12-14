@@ -1,7 +1,7 @@
 // Pure weekly-fit derivation (habits) — no server imports.
 // "This week" is the Sunday–Saturday week on the VIEWER's own clock, in a
 // named IANA zone (#85): these maths run on the server, whose own zone (UTC on
-// Vercel) is nobody's wall clock, so the zone is always passed in, never read
+// Cloud Run) is nobody's wall clock, so the zone is always passed in, never read
 // from the host. Built on series-generation's zoned wall-clock helpers, so a
 // week with a 23 h or 25 h DST day is exactly that long.
 import {

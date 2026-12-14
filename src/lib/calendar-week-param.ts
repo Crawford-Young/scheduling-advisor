@@ -38,7 +38,7 @@ function sundayOf(day: CalendarDay): string {
 /**
  * The week start (a Sunday, `YYYY-MM-DD`) a server must know to fetch a week,
  * in the VIEWER's `timeZone` (the `tz` cookie, #85; the server's own zone is
- * UTC on Vercel and nobody's wall clock). A valid `?week=` date is normalised
+ * UTC on the host and nobody's wall clock). A valid `?week=` date is normalised
  * to its week's Sunday; anything missing or malformed falls back to the week
  * holding `now` in that zone. Used by the profile week view.
  */
