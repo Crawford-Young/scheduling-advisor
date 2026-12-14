@@ -11,11 +11,13 @@ import {
   MAX_TEMPLATES,
   MAX_TEMPLATE_TITLE_LENGTH,
   TEMPLATE_CAP_ERROR,
+  createTemplateSchema,
   deleteTemplateSchema,
   renameTemplateSchema,
   saveEventAsTemplateSchema,
   templateDetails,
   templateDurationMinutes,
+  updateTemplateSchema,
   type EventTemplate,
   type SaveTemplateResult,
   type TemplateFailure,
@@ -23,11 +25,12 @@ import {
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside each function; the client supplies an event id
-// and a name (save), a template id and a name (rename) or a template id
-// (delete), each parsed by a strict schema, so an extra key such as a user id
-// is refused. Every read and write binds the session user in SQL: the save
-// re-reads the event by id AND owner and takes its owner from the caller's own
-// users row; rename and delete match the id AND the caller. No export takes a
+// and a name (save), a template's fields (create), a template id with a name
+// (rename) or with its fields (update), or a template id (delete), each parsed
+// by a strict schema, so an extra key such as a user id is refused. Every read
+// and write binds the session user in SQL: save and create take the owner from
+// the caller's own users row (save re-reads the event by id AND owner);
+// rename, update and delete match the id AND the caller. No export takes a
 // userId. Templates are OWNER-ONLY (tests/unit/event-templates-privacy.test.ts).
 // No log line carries a name or title.
 
@@ -51,8 +54,18 @@ const INVALID_DETAILS: TemplateFailure = {
   error: "This event's details can't be kept in a template",
   code: 'invalid',
 }
-const SETTINGS_PATH = '/settings'
 const CALENDAR_PATH = '/calendar'
+const TEMPLATES_PATH = '/templates'
+const SAVE_FAILED: TemplateFailure = { error: 'Failed to save template', code: 'failed' }
+// What a template write answers with: the row as the owner's reads see it.
+const TEMPLATE_FIELDS = {
+  id: eventTemplates.id,
+  name: eventTemplates.name,
+  title: eventTemplates.title,
+  durationMinutes: eventTemplates.durationMinutes,
+  color: eventTemplates.color,
+  details: eventTemplates.details,
+}
 
 /** The session user's id when signed in and under the limit, else the refusal. */
 async function signedInUser(): Promise<SignedIn | TemplateFailure> {
@@ -68,9 +81,10 @@ function invalid(error: z.ZodError): TemplateFailure {
   return { error: error.issues.map((issue) => issue.message).join('; '), code: 'invalid' }
 }
 
+// The pages that read templates (/settings only links to /templates).
 function revalidateTemplates(): void {
-  revalidatePath(SETTINGS_PATH)
   revalidatePath(CALENDAR_PATH)
+  revalidatePath(TEMPLATES_PATH)
 }
 
 function templateCount(userId: string) {
@@ -84,12 +98,48 @@ function keptTitle(title: string, name: string): string {
 }
 
 /**
+ * Inserts one template owned by `userId` (the session user: callers pass only
+ * `auth()`'s id). ONE statement carries the write and the cap (neon-http has no
+ * transactions): INSERT ... SELECT from the caller's own users row WHERE their
+ * template count is under the cap. Like `addGear`, concurrent saves can
+ * overshoot the cap by the number in flight. Throws as the query throws.
+ */
+async function insertUnderCap(
+  userId: string,
+  template: Omit<EventTemplate, 'id'>,
+): Promise<SaveTemplateResult> {
+  const [row] = await db
+    .insert(eventTemplates)
+    .select((qb) =>
+      qb
+        .select({
+          id: sql<string>`gen_random_uuid()`.as('id'),
+          userId: users.id,
+          name: sql<string>`${template.name}::text`.as('name'),
+          title: sql<string>`${template.title}::text`.as('title'),
+          durationMinutes: sql<number>`${template.durationMinutes}::integer`.as('duration_minutes'),
+          color: sql<string | null>`${template.color}::text`.as('color'),
+          details: sql<EventTemplate['details']>`${JSON.stringify(template.details)}::jsonb`.as(
+            'details',
+          ),
+          // drizzle's insert ... select takes every column, in the table's order.
+          createdAt: sql<Date>`now()`.as('created_at'),
+          updatedAt: sql<Date>`now()`.as('updated_at'),
+        })
+        .from(users)
+        .where(and(eq(users.id, userId), sql`(${templateCount(userId)}) < ${MAX_TEMPLATES}`)),
+    )
+    .returning(TEMPLATE_FIELDS)
+  if (!row) return { error: TEMPLATE_CAP_ERROR, code: 'cap' }
+  revalidateTemplates()
+  return { data: row }
+}
+
+/**
  * Saves one of the caller's events as a template. The event is re-read by id
  * AND owner, and only its title, duration, color and details are copied (no
- * exercise block; links re-validated https-only). ONE statement carries the
- * write and the cap (neon-http has no transactions): INSERT ... SELECT from the
- * caller's own users row WHERE their template count is under the cap. Like
- * `addGear`, concurrent saves can overshoot the cap by the number in flight.
+ * exercise block; links re-validated https-only), then inserted under the cap
+ * by `insertUnderCap`.
  */
 export async function saveEventAsTemplate(input: unknown): Promise<SaveTemplateResult> {
   const caller = await signedInUser()
@@ -116,39 +166,16 @@ export async function saveEventAsTemplate(input: unknown): Promise<SaveTemplateR
     const title = keptTitle(event.title, name)
     const durationMinutes = templateDurationMinutes(event.startAt, event.endAt)
 
-    const [row] = await db
-      .insert(eventTemplates)
-      .select((qb) =>
-        qb
-          .select({
-            id: sql<string>`gen_random_uuid()`.as('id'),
-            userId: users.id,
-            name: sql<string>`${name}::text`.as('name'),
-            title: sql<string>`${title}::text`.as('title'),
-            durationMinutes: sql<number>`${durationMinutes}::integer`.as('duration_minutes'),
-            color: sql<string | null>`${event.color}::text`.as('color'),
-            details: sql<EventTemplate['details']>`${JSON.stringify(details)}::jsonb`.as('details'),
-            // drizzle's insert ... select takes every column, in the table's order.
-            createdAt: sql<Date>`now()`.as('created_at'),
-            updatedAt: sql<Date>`now()`.as('updated_at'),
-          })
-          .from(users)
-          .where(and(eq(users.id, userId), sql`(${templateCount(userId)}) < ${MAX_TEMPLATES}`)),
-      )
-      .returning({
-        id: eventTemplates.id,
-        name: eventTemplates.name,
-        title: eventTemplates.title,
-        durationMinutes: eventTemplates.durationMinutes,
-        color: eventTemplates.color,
-        details: eventTemplates.details,
-      })
-    if (!row) return { error: TEMPLATE_CAP_ERROR, code: 'cap' }
-    revalidateTemplates()
-    return { data: row }
+    return await insertUnderCap(userId, {
+      name,
+      title,
+      durationMinutes,
+      color: event.color,
+      details,
+    })
   } catch (error) {
     logger.error({ error }, 'saveEventAsTemplate failed')
-    return { error: 'Failed to save template', code: 'failed' }
+    return SAVE_FAILED
   }
 }
 
@@ -193,4 +220,42 @@ export async function deleteTemplate(input: unknown): Promise<DeleteTemplateResu
   }
   revalidateTemplates()
   return { data: { id } }
+}
+
+/** Creates a template from the caller's own fields, under the cap as a save is. */
+export async function createTemplate(input: unknown): Promise<SaveTemplateResult> {
+  const caller = await signedInUser()
+  if ('error' in caller) return caller
+  const parsed = createTemplateSchema.safeParse(input)
+  if (!parsed.success) return invalid(parsed.error)
+
+  try {
+    return await insertUnderCap(caller.userId, parsed.data)
+  } catch (error) {
+    logger.error({ error }, 'createTemplate failed')
+    return SAVE_FAILED
+  }
+}
+
+/** Replaces every field of one of the caller's own templates. A miss is `not_found`. */
+export async function updateTemplate(input: unknown): Promise<SaveTemplateResult> {
+  const caller = await signedInUser()
+  if ('error' in caller) return caller
+  const parsed = updateTemplateSchema.safeParse(input)
+  if (!parsed.success) return invalid(parsed.error)
+  const { id, name, title, durationMinutes, color, details } = parsed.data
+
+  try {
+    const [row] = await db
+      .update(eventTemplates)
+      .set({ name, title, durationMinutes, color, details, updatedAt: sql`now()` })
+      .where(and(eq(eventTemplates.id, id), eq(eventTemplates.userId, caller.userId)))
+      .returning(TEMPLATE_FIELDS)
+    if (!row) return NOT_FOUND_TEMPLATE
+    revalidateTemplates()
+    return { data: row }
+  } catch (error) {
+    logger.error({ error }, 'updateTemplate failed')
+    return SAVE_FAILED
+  }
 }

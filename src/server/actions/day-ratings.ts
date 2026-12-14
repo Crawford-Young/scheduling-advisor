@@ -68,6 +68,7 @@ async function viewerToday(): Promise<string> {
 }
 
 function revalidateRatingViews(): void {
+  revalidatePath('/check-in')
   revalidatePath('/reflections')
   revalidatePath('/calendar')
 }

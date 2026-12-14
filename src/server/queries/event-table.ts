@@ -1,65 +1,68 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, ilike, inArray, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, eq, ilike, inArray, isNotNull, isNull, not, sql, type SQL } from 'drizzle-orm'
 import { unionAll } from 'drizzle-orm/pg-core'
-import {
-  EVENTS_PAGE_SIZE,
-  pageCountFor,
-  type EventsView,
-  type TrackingFilter,
-} from '@/lib/events-view'
+import { EVENTS_GROUP_LIMIT, type EventsView, type TrackingFilter } from '@/lib/events-view'
 import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
 
-/** One row of the Events table: a series (habit or repeating event) or a one-off event. */
-export type EventTableEntry = SeriesTableEntry | EventTableEvent
-
-interface SeriesTableEntry {
+/** A series (habit or repeating event) with its next occurrence, if any is ahead. */
+export interface SeriesTableEntry {
   readonly kind: 'series'
   readonly series: SeriesRowDb
+  readonly nextStart: Date | null
 }
 
-interface EventTableEvent {
+/** A one-off: an event with no series. */
+export interface EventTableEvent {
   readonly kind: 'event'
   readonly event: EventRowDb
 }
 
-/** What a page's series rows need from their occurrences: next start, fit and streak. */
-export interface SeriesOccurrence {
-  readonly id: string
-  readonly seriesId: string | null
-  readonly startAt: Date | null
-  readonly status: string
+/** One entry of the Events list: a series or a one-off event. */
+export type EventTableEntry = SeriesTableEntry | EventTableEvent
+
+/** A group's rows (at most `EVENTS_GROUP_LIMIT`, in display order) and how many match. */
+export interface EventGroup<Entry extends EventTableEntry = EventTableEntry> {
+  readonly entries: readonly Entry[]
+  readonly count: number
+}
+
+/** Completed sessions of one series in one week (keyed as `zonedWeekKey` keys it). */
+export interface SeriesWeekCount {
+  readonly seriesId: string
+  /** The week's Sunday in `weekZone`, `YYYY-MM-DD`. */
+  readonly week: string
+  /** Every completed session, tracked or not: the week's fit. */
+  readonly count: number
+  /** Those done while tracked: only they count toward the streak (#798). */
+  readonly trackedCount: number
 }
 
 export interface EventTableData {
-  /** The page's rows, in display order. */
-  readonly entries: readonly EventTableEntry[]
-  /** Every occurrence of the page's series. */
-  readonly occurrences: readonly SeriesOccurrence[]
-  readonly total: number
-  /** The page shown: the one asked for, clamped to the last. */
-  readonly page: number
-  readonly pageCount: number
-}
-
-const EMPTY_TABLE: EventTableData = {
-  entries: [],
-  occurrences: [],
-  total: 0,
-  page: 1,
-  pageCount: 1,
+  /** One-offs still ahead: not completed and not over yet (ending after now), or with no time. */
+  readonly upcoming: EventGroup<EventTableEvent>
+  /** Series still running: no end, an end ahead, or an occurrence after now. */
+  readonly recurring: EventGroup<SeriesTableEntry>
+  /** Everything else. Its rows are read only while the view has Past open. */
+  readonly past: EventGroup
+  /** Per-week completions of every series shown, for this week's fit and the streak. */
+  readonly weekCounts: readonly SeriesWeekCount[]
+  /** The zone `weekCounts` are keyed in: the viewer's, or UTC when Postgres refuses it. */
+  readonly weekZone: string
 }
 
 const LIKE_SPECIAL = /[\\%_]/g
 // Postgres's default LIKE escape character.
 const LIKE_ESCAPE = '\\'
-// "Type" sorts habits first, then repeating events, then one-offs.
-const HABIT_RANK = 0
-const REPEATING_RANK = 1
-const ONE_OFF_RANK = 2
 const COMPLETED: EventRowDb['status'] = 'completed'
+const FALLBACK_ZONE = 'UTC'
+// SQLSTATE invalid_parameter_value, which Postgres raises for a zone it does
+// not know, together with its words for that case (the code alone is broader).
+const INVALID_PARAMETER_VALUE = '22023'
+const UNKNOWN_ZONE_MESSAGE = /time zone .* not recognized/
+const WEEK_KEY_FORMAT = 'YYYY-MM-DD'
 
 /** `%q%` with the user's own `%`, `_` and `\` matched literally. */
 function containsPattern(q: string): string {
@@ -73,37 +76,87 @@ function trackingCondition(
   return tracking === 'all' ? undefined : eq(column, tracking === 'tracked')
 }
 
-/**
- * The ORDER BY of the page query, over the union's output columns (a union's
- * ORDER BY takes output columns only, never expressions); `id` keeps pages
- * stable. "When" puts every upcoming item first, by its next start in the
- * view's direction; then the past and completed ones, most recent first;
- * then those with no time at all. Ties go by title.
- */
-function orderBy(view: EventsView): SQL[] {
-  // Mapped, never spliced: no text from the view reaches the SQL.
-  const dir = view.dir === 'desc' ? sql`desc` : sql`asc`
-  const byTitle = sql`"sort_title" asc`
-  const byId = sql`"id" asc`
-  if (view.sort === 'type') return [sql`"type_rank" ${dir}`, byTitle, byId]
-  if (view.sort === 'when') {
-    return [sql`"upcoming_at" ${dir} nulls last`, sql`"past_at" desc nulls last`, byTitle, byId]
+function emptyData(weekZone: string): EventTableData {
+  return {
+    upcoming: { entries: [], count: 0 },
+    recurring: { entries: [], count: 0 },
+    past: { entries: [], count: 0 },
+    weekCounts: [],
+    weekZone,
   }
-  return [sql`"sort_title" ${dir}`, byId]
+}
+
+interface DriverError {
+  readonly code?: unknown
+  readonly message?: unknown
+}
+
+/** Whether a failed query is Postgres refusing a zone: drizzle wraps the driver's error as `cause`. */
+function isUnknownZone(error: unknown): boolean {
+  const { code, message }: DriverError = Object(Object(error).cause)
+  return code === INVALID_PARAMETER_VALUE && UNKNOWN_ZONE_MESSAGE.test(String(message))
 }
 
 /**
- * One page of the signed-in user's Events table: every series they own and
- * every event of theirs with no series, searched by title, filtered by type
- * and tracking, sorted and paged in SQL (`EVENTS_PAGE_SIZE` rows, fixed).
- * Identity comes only from `auth()`, and every query carries the user's own
- * `user_id` predicate — including the next-start subquery and the
- * occurrence read — so no other user's row can reach the page.
+ * Completed sessions per series and week, the week named by its Sunday in
+ * `timeZone`, all of them and those done while tracked. The zone is the viewer's `tz` cookie: Intl accepted it, but
+ * Postgres keeps its own zone list, so a zone it refuses retries in UTC
+ * (`weekZone` says which) rather than failing the page; any other failure is
+ * thrown. Grouped by position:
+ * the zone param repeated in GROUP BY would be a different expression.
  */
-export async function getEventTable(view: EventsView, now: Date): Promise<EventTableData> {
+async function readWeekCounts(
+  userId: string,
+  seriesIds: readonly string[],
+  timeZone: string,
+): Promise<Pick<EventTableData, 'weekCounts' | 'weekZone'>> {
+  if (seriesIds.length === 0) return { weekCounts: [], weekZone: timeZone }
+  const countIn = (zone: string): Promise<SeriesWeekCount[]> => {
+    const local = sql`(${events.startAt} at time zone ${zone})`
+    return db
+      .select({
+        seriesId: sql<string>`${events.seriesId}`,
+        week: sql<string>`to_char(${local}::date - extract(dow from ${local})::int, ${WEEK_KEY_FORMAT})`,
+        count: sql<number>`count(*)`.mapWith(Number),
+        trackedCount: sql<number>`count(*) filter (where ${events.tracked})`.mapWith(Number),
+      })
+      .from(events)
+      .where(
+        and(
+          eq(events.userId, userId),
+          inArray(events.seriesId, [...seriesIds]),
+          eq(events.status, COMPLETED),
+          isNotNull(events.startAt),
+        ),
+      )
+      .groupBy(sql`1, 2`)
+  }
+  try {
+    return { weekCounts: await countIn(timeZone), weekZone: timeZone }
+  } catch (error) {
+    if (timeZone === FALLBACK_ZONE || !isUnknownZone(error)) throw error
+    return { weekCounts: await countIn(FALLBACK_ZONE), weekZone: FALLBACK_ZONE }
+  }
+}
+
+/**
+ * The signed-in user's Events list in three groups — Upcoming one-offs,
+ * Recurring series, and Past — each searched by title, filtered by type and
+ * tracking, ordered and capped (`EVENTS_GROUP_LIMIT`) in SQL, with every
+ * group's full count. Past's rows are read only when `view.past` is set.
+ * Identity comes only from `auth()`, and every query carries the user's own
+ * `user_id` predicate, each subquery over occurrences included, so no other
+ * user's row can reach the page. `timeZone` buckets the series' completed
+ * sessions into the viewer's weeks; nothing else depends on it.
+ */
+export async function getEventTable(
+  view: EventsView,
+  now: Date,
+  timeZone: string,
+): Promise<EventTableData> {
   const session = await auth()
   const userId = session?.user?.id
-  if (!userId) return EMPTY_TABLE
+  if (!userId) return emptyData(timeZone)
 
   const titleFilter = (column: typeof events.title | typeof eventSeries.title): SQL | undefined =>
     view.q === '' ? undefined : ilike(column, containsPattern(view.q))
@@ -121,106 +174,159 @@ export async function getEventTable(view: EventsView, now: Date): Promise<EventT
     trackingCondition(events.tracked, view.tracking),
   )
 
-  const [seriesCount, eventCount] = await Promise.all([
-    includeSeries ? db.$count(eventSeries, seriesWhere) : 0,
-    includeEvents ? db.$count(events, eventWhere) : 0,
-  ])
-  const total = seriesCount + eventCount
-  if (total === 0) return EMPTY_TABLE
-  const pageCount = pageCountFor(total)
-  const page = Math.min(view.page, pageCount)
-
-  // "When" splits every row in two (#757): `upcoming_at` is set only on what
-  // comes next, `past_at` only on the rest, so `orderBy` can rank them apart.
   const nowAt = sql`${now.toISOString()}::timestamptz`
   // Written with an explicit alias: drizzle renders a column inside a select
   // field unqualified, which would read `id` off `events`, not the series.
-  // A series comes next at its earliest occurrence after now (the "Next"
-  // date its row shows); with none, it is past as of its latest one.
-  const nextStart = sql<Date | null>`(select min("e"."start_at") from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = ${userId} and "e"."start_at" > ${nowAt})`
-  const lastStart = sql<Date | null>`(select max("e"."start_at") from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = ${userId} and "e"."start_at" <= ${nowAt})`
-  // A one-off comes next while it starts after now and is not done; a done,
-  // started or timeless one is past (no time sorts last).
-  const eventUpcoming = sql`(${events.startAt} > ${nowAt} and ${events.status} <> ${COMPLETED})`
-  // A branch the type filter leaves out stays in the union but matches nothing.
-  const excluded = (include: boolean): SQL | undefined => (include ? undefined : sql`false`)
-  const keys = await unionAll(
+  const occurrenceOf = sql`from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = ${userId}`
+  // A series is still running with no end, an end ahead, or an occurrence
+  // after now (a series whose `until` passed may still have one generated).
+  const recurring = sql`(${eventSeries.until} is null or ${eventSeries.until} > ${nowAt} or exists (select 1 ${occurrenceOf} and "e"."start_at" > ${nowAt}))`
+  // A one-off is ahead while it is not done and not over: until it ends (its
+  // start when it has no end), so a meeting under way, or an all-day to-do with
+  // its end stored (the dialog stores one), stays until it ends. A timeless
+  // to-do has no "past", so it stays here too.
+  const upcoming = sql`(${events.status} <> ${COMPLETED} and (${events.startAt} is null or coalesce(${events.endAt}, ${events.startAt}) > ${nowAt}))`
+  const nextStart = sql<Date | null>`(select min("e"."start_at") ${occurrenceOf} and "e"."start_at" > ${nowAt})`
+  // A past series has nothing ahead, so its latest occurrence is its last one.
+  const lastStart = sql<Date | null>`(select max("e"."start_at") ${occurrenceOf})`
+
+  const seriesCounts = (): Promise<{ recurring: number; past: number }[]> =>
+    db
+      .select({
+        recurring: sql<number>`count(*) filter (where ${recurring})`
+          .mapWith(Number)
+          .as('recurring'),
+        past: sql<number>`count(*) filter (where not ${recurring})`.mapWith(Number).as('past'),
+      })
+      .from(eventSeries)
+      .where(seriesWhere)
+  const eventCounts = (): Promise<{ upcoming: number; past: number }[]> =>
+    db
+      .select({
+        upcoming: sql<number>`count(*) filter (where ${upcoming})`.mapWith(Number).as('upcoming'),
+        past: sql<number>`count(*) filter (where not ${upcoming})`.mapWith(Number).as('past'),
+      })
+      .from(events)
+      .where(eventWhere)
+  const upcomingRows = (): Promise<EventRowDb[]> =>
+    db
+      .select()
+      .from(events)
+      .where(and(eventWhere, upcoming))
+      .orderBy(
+        sql`${events.startAt} asc nulls last`,
+        sql`lower(${events.title}) asc`,
+        sql`${events.id} asc`,
+      )
+      .limit(EVENTS_GROUP_LIMIT)
+  const recurringRows = (): Promise<{ series: SeriesRowDb; nextStart: Date | null }[]> =>
+    db
+      .select({
+        series: eventSeries,
+        nextStart: nextStart.mapWith(events.startAt).as('next_start'),
+      })
+      .from(eventSeries)
+      .where(and(seriesWhere, recurring))
+      .orderBy(
+        sql`"next_start" asc nulls last`,
+        sql`lower(${eventSeries.title}) asc`,
+        sql`${eventSeries.id} asc`,
+      )
+      .limit(EVENTS_GROUP_LIMIT)
+
+  const seriesKeys = () =>
     db
       .select({
         kind: sql<EventTableEntry['kind']>`'series'`.as('kind'),
         id: sql<string>`${eventSeries.id}`.as('id'),
         sortTitle: sql<string>`lower(${eventSeries.title})`.as('sort_title'),
-        typeRank:
-          sql<number>`case when ${eventSeries.tracked} then ${sql.raw(String(HABIT_RANK))} else ${sql.raw(String(REPEATING_RANK))} end`.as(
-            'type_rank',
-          ),
-        upcomingAt: nextStart.as('upcoming_at'),
-        pastAt: sql<Date | null>`case when ${nextStart} is null then ${lastStart} end`.as(
-          'past_at',
-        ),
+        pastAt: lastStart.as('past_at'),
       })
       .from(eventSeries)
-      .where(and(seriesWhere, excluded(includeSeries))),
+      .where(and(seriesWhere, not(recurring)))
+  const eventKeys = () =>
     db
       .select({
         kind: sql<EventTableEntry['kind']>`'event'`.as('kind'),
         id: sql<string>`${events.id}`.as('id'),
         sortTitle: sql<string>`lower(${events.title})`.as('sort_title'),
-        typeRank: sql<number>`${sql.raw(String(ONE_OFF_RANK))}`.as('type_rank'),
-        upcomingAt: sql<Date | null>`case when ${eventUpcoming} then ${events.startAt} end`.as(
-          'upcoming_at',
-        ),
-        pastAt:
-          sql<Date | null>`case when ${eventUpcoming} then null else ${events.startAt} end`.as(
-            'past_at',
-          ),
+        pastAt: sql<Date | null>`${events.startAt}`.as('past_at'),
       })
       .from(events)
-      .where(and(eventWhere, excluded(includeEvents))),
-  )
-    .orderBy(...orderBy(view))
-    .limit(EVENTS_PAGE_SIZE)
-    .offset((page - 1) * EVENTS_PAGE_SIZE)
+      .where(and(eventWhere, not(upcoming)))
+  // Most recent first, then those with no time; over output columns only,
+  // which is all a union's ORDER BY takes. `id` keeps the order total.
+  const pastOrder = [sql`"past_at" desc nulls last`, sql`"sort_title" asc`, sql`"id" asc`]
+  const pastKeys = (): Promise<{ kind: EventTableEntry['kind']; id: string }[]> => {
+    if (!includeEvents)
+      return seriesKeys()
+        .orderBy(...pastOrder)
+        .limit(EVENTS_GROUP_LIMIT)
+    if (!includeSeries)
+      return eventKeys()
+        .orderBy(...pastOrder)
+        .limit(EVENTS_GROUP_LIMIT)
+    return unionAll(seriesKeys(), eventKeys())
+      .orderBy(...pastOrder)
+      .limit(EVENTS_GROUP_LIMIT)
+  }
 
-  const seriesIds = keys.filter((key) => key.kind === 'series').map((key) => key.id)
-  const eventIds = keys.filter((key) => key.kind === 'event').map((key) => key.id)
-  const [seriesRows, eventRows, occurrences] = await Promise.all([
-    seriesIds.length === 0
+  const [seriesCount, eventCount, upcomingFound, recurringFound, pastFound] = await Promise.all([
+    includeSeries ? seriesCounts() : [],
+    includeEvents ? eventCounts() : [],
+    includeEvents ? upcomingRows() : [],
+    includeSeries ? recurringRows() : [],
+    view.past ? pastKeys() : [],
+  ])
+
+  const pastSeriesIds = pastFound.filter((key) => key.kind === 'series').map((key) => key.id)
+  const pastEventIds = pastFound.filter((key) => key.kind === 'event').map((key) => key.id)
+  const shownSeriesIds = [...recurringFound.map((row) => row.series.id), ...pastSeriesIds]
+  const [pastSeriesRows, pastEventRows, weeks] = await Promise.all([
+    pastSeriesIds.length === 0
       ? []
       : db
           .select()
           .from(eventSeries)
-          .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, seriesIds))),
-    eventIds.length === 0
+          .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, pastSeriesIds))),
+    pastEventIds.length === 0
       ? []
       : db
           .select()
           .from(events)
-          .where(and(eq(events.userId, userId), inArray(events.id, eventIds))),
-    seriesIds.length === 0
-      ? []
-      : db
-          .select({
-            id: events.id,
-            seriesId: events.seriesId,
-            startAt: events.startAt,
-            status: events.status,
-          })
-          .from(events)
-          .where(and(eq(events.userId, userId), inArray(events.seriesId, seriesIds))),
+          .where(and(eq(events.userId, userId), inArray(events.id, pastEventIds))),
+    readWeekCounts(userId, shownSeriesIds, timeZone),
   ])
 
-  const seriesById = new Map(seriesRows.map((row) => [row.id, row]))
-  const eventById = new Map(eventRows.map((row) => [row.id, row]))
-  // A row deleted between the page query and these reads is simply skipped.
-  const entries = keys.flatMap((key): EventTableEntry[] => {
+  const seriesById = new Map(pastSeriesRows.map((row) => [row.id, row]))
+  const eventById = new Map(pastEventRows.map((row) => [row.id, row]))
+  // A row deleted between the key query and these reads is simply skipped.
+  const pastEntries = pastFound.flatMap((key): EventTableEntry[] => {
     if (key.kind === 'series') {
       const series = seriesById.get(key.id)
-      return series ? [{ kind: 'series', series }] : []
+      return series ? [{ kind: 'series', series, nextStart: null }] : []
     }
     const event = eventById.get(key.id)
     return event ? [{ kind: 'event', event }] : []
   })
 
-  return { entries, occurrences, total, page, pageCount }
+  return {
+    upcoming: {
+      entries: upcomingFound.map((event) => ({ kind: 'event', event })),
+      count: eventCount[0]?.upcoming ?? 0,
+    },
+    recurring: {
+      entries: recurringFound.map(({ series, nextStart: next }) => ({
+        kind: 'series',
+        series,
+        nextStart: next,
+      })),
+      count: seriesCount[0]?.recurring ?? 0,
+    },
+    past: {
+      entries: pastEntries,
+      count: (seriesCount[0]?.past ?? 0) + (eventCount[0]?.past ?? 0),
+    },
+    ...weeks,
+  }
 }

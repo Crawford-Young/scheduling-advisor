@@ -401,7 +401,11 @@ export const A11Y_FIXTURE_IDS = {
   general: '00000000-0000-4000-8000-00000000a005',
   checkInMessage: '00000000-0000-4000-8000-00000000a006',
   generalMessage: '00000000-0000-4000-8000-00000000a007',
+  template: '00000000-0000-4000-8000-00000000a008',
 } as const
+/** The template the a11y sweep reads on /templates (#828). */
+export const A11Y_TEMPLATE_NAME = 'Morning mobility'
+const A11Y_TEMPLATE_MINUTES = 25
 const GRANT_CREDITS = 100
 const USAGE_CREDITS = -5
 
@@ -410,7 +414,8 @@ const USAGE_CREDITS = -5
  * debit in the token ledger, a completed one-off event (tomorrow, so the
  * seeded day the calendar specs read is untouched), and a check-in and a
  * general conversation for the reflections badges, each with one message
- * (Reflections lists no conversation without one). Idempotent.
+ * (Reflections lists no conversation without one), and a template for the
+ * Templates page (#828). Idempotent.
  */
 export async function seedAccessibilityFixtures(): Promise<void> {
   const noon = seededNoon()
@@ -470,6 +475,18 @@ export async function seedAccessibilityFixtures(): Promise<void> {
         content: 'Help me plan the week.',
       },
     ])
+    .onConflictDoNothing()
+  await db
+    .insert(schema.eventTemplates)
+    .values({
+      id: A11Y_FIXTURE_IDS.template,
+      userId: SEEDED_USER.id,
+      name: A11Y_TEMPLATE_NAME,
+      title: 'Mobility flow',
+      durationMinutes: A11Y_TEMPLATE_MINUTES,
+      color: 'teal',
+      details: [{ id: 'a11y-note', kind: 'note', text: 'Hips, then shoulders', shared: false }],
+    })
     .onConflictDoNothing()
 }
 
@@ -879,8 +896,20 @@ export function eventsTableOneOffTitle(index: number): string {
   return `One-off ${String(index).padStart(2, '0')}`
 }
 
-/** One-offs `seedEventsTableUser` adds: with the three series, one row past a 20-row page. */
+/** Upcoming one-offs `seedEventsTableUser` adds, a day apart from tomorrow. */
 export const EVENTS_TABLE_ONE_OFFS = 21
+
+/**
+ * What `seedEventsTableUser` puts in Past, latest first: a one-off already
+ * done though it is still ahead, two one-offs behind now (one done), and a
+ * series whose end has passed.
+ */
+export const EVENTS_TABLE_PAST_TITLES = {
+  early: 'Packed early',
+  checkup: 'Annual checkup',
+  swap: 'Book swap',
+  course: 'Spring course',
+} as const
 
 /** What `seedEventsTableUser` made: the user and the ids a spec drives. */
 export interface EventsTableUser {
@@ -906,16 +935,24 @@ const MON_WED_FRI = [1, 3, 5]
 const WEEKDAYS = [1, 2, 3, 4, 5]
 // Mobility met its target in each of the two weeks before this one: a 2-week streak.
 const STREAK_WEEKS = 2
+// Past: the done one-off still ahead, the two behind now, and the ended series' last two sessions.
+const EARLY_DAYS_AHEAD = 2
+const CHECKUP_DAYS_AGO = 3
+const SWAP_DAYS_AGO = 6
+const COURSE_LAST_DAYS_AGO = 14
+const COURSE_DURATION_MIN = 60
+const COURSE_START_MINUTES = 18 * 60
 
 /**
  * A fresh user (unique id, finished first run, answered sharing step) owning
- * a full Events table: two habits (tracked series), one untracked series and
- * `EVENTS_TABLE_ONE_OFFS` one-offs a day apart from tomorrow — 24 rows, two
- * pages. Mobility met its weekly target in each of the two weeks before this
- * one and has one session done this week. Every series has one pending
- * session next week and a `generatedThrough` past the 8-week window, so the
- * page's generation sweep adds nothing. Its own user, so a spec can toggle
- * tracking without touching rows another spec reads; delete it with `deleteUser`.
+ * a full Events list: Upcoming holds `EVENTS_TABLE_ONE_OFFS` one-offs a day
+ * apart from tomorrow; Recurring holds two habits (tracked series) and one
+ * untracked series; Past holds `EVENTS_TABLE_PAST_TITLES`. Mobility met its
+ * weekly target in each of the two weeks before this one and has one session
+ * done this week. Every running series has one pending session next week and
+ * a `generatedThrough` past the 8-week window, so the page's generation sweep
+ * adds nothing. Its own user, so a spec can toggle tracking without touching
+ * rows another spec reads; delete it with `deleteUser`.
  */
 export async function seedEventsTableUser(): Promise<EventsTableUser> {
   const id = `e2e-events-${randomUUID()}`
@@ -935,6 +972,12 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
     noon.getTime() + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
   )
   const seriesIds = { mobility: randomUUID(), reading: randomUUID(), standup: randomUUID() }
+  const courseId = randomUUID()
+  const courseLast = new Date(
+    noon.getTime() - COURSE_LAST_DAYS_AGO * DAY_MS - NOON_UTC_HOUR * MS_PER_HOUR,
+  )
+  const courseStart = (daysBefore: number): Date =>
+    new Date(courseLast.getTime() - daysBefore * DAY_MS + COURSE_START_MINUTES * MS_PER_MINUTE)
   const common = { userId: id, timeZone: 'UTC', generatedThrough } as const
   await db.insert(schema.eventSeries).values([
     {
@@ -968,6 +1011,17 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
       weekdays: WEEKDAYS,
       startMinutes: STANDUP_START_MINUTES,
       durationMin: STANDUP_DURATION_MIN,
+    },
+    {
+      ...common,
+      id: courseId,
+      title: EVENTS_TABLE_PAST_TITLES.course,
+      freq: 'weekly',
+      weekdays: [courseLast.getUTCDay()],
+      startMinutes: COURSE_START_MINUTES,
+      durationMin: COURSE_DURATION_MIN,
+      // Ended the day after its last session.
+      until: new Date(courseLast.getTime() + DAY_MS),
     },
   ])
 
@@ -1019,7 +1073,27 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
       endAt: new Date(startAt.getTime() + HALF_HOUR_MS),
     }
   })
+  const pastOneOff = (
+    title: string,
+    daysFromNoon: number,
+    status: 'pending' | 'completed',
+  ): typeof schema.events.$inferInsert => {
+    const startAt = new Date(noon.getTime() + daysFromNoon * DAY_MS)
+    return { userId: id, title, startAt, endAt: new Date(startAt.getTime() + HALF_HOUR_MS), status }
+  }
   await db.insert(schema.events).values([
+    pastOneOff(EVENTS_TABLE_PAST_TITLES.early, EARLY_DAYS_AHEAD, 'completed'),
+    pastOneOff(EVENTS_TABLE_PAST_TITLES.checkup, -CHECKUP_DAYS_AGO, 'pending'),
+    pastOneOff(EVENTS_TABLE_PAST_TITLES.swap, -SWAP_DAYS_AGO, 'completed'),
+    ...[DAYS_PER_WEEK, 0].map((daysBefore) =>
+      occurrence(
+        courseId,
+        EVENTS_TABLE_PAST_TITLES.course,
+        courseStart(daysBefore),
+        COURSE_DURATION_MIN,
+        false,
+      ),
+    ),
     ...streakSessions,
     // This week's one completed session, at the week's first instant: inside the
     // week and never after now on any weekday or hour, so it is never a next start.
@@ -1224,11 +1298,10 @@ export const REFLECTION_EVENT_TITLES = {
   gym: 'Reflection gym session',
 } as const
 
-/** A fresh reflection user and the ids of today's three events. */
+/** A fresh reflection user and the ids of today's two tracked events. */
 export interface ReflectionUser {
   readonly id: string
   readonly walkId: string
-  readonly readId: string
   readonly gymId: string
 }
 
@@ -1238,9 +1311,11 @@ export const REFLECTION_SESSION_RESULTS = [{ itemId: 'warm-up', status: 'done' }
 /**
  * A fresh user for the day check-in (cybond-specs#29): first run done and the
  * sharing step answered (so neither covers the page), no tokens, and three
- * events today (UTC): a walk, a reading block, and a gym session that already
- * has a detailed session check-in (a row WITH a route), which the day must
- * show read-only and never overwrite. Delete it with `deleteUser`.
+ * events today (UTC): a tracked walk, an untracked reading block (#798: the
+ * day check-in lists tracked events only, so it never shows there), and a
+ * tracked gym session that already has a detailed session check-in (a row
+ * WITH a route), which the day must show read-only and never overwrite.
+ * Delete it with `deleteUser`.
  */
 export async function seedReflectionUser(): Promise<ReflectionUser> {
   const { id } = await seedNewUser()
@@ -1248,7 +1323,7 @@ export async function seedReflectionUser(): Promise<ReflectionUser> {
   await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date() })
   const noon = seededNoon()
   const at = (offsetMs: number): Date => new Date(noon.getTime() + offsetMs)
-  const [walk, read, gym] = await db
+  const [walk, , gym] = await db
     .insert(schema.events)
     .values([
       {
@@ -1256,6 +1331,7 @@ export async function seedReflectionUser(): Promise<ReflectionUser> {
         title: REFLECTION_EVENT_TITLES.walk,
         startAt: at(-TWO_HOURS_MS),
         endAt: at(-TWO_HOURS_MS + HALF_HOUR_MS),
+        tracked: true,
       },
       { userId: id, title: REFLECTION_EVENT_TITLES.read, startAt: noon, endAt: at(HALF_HOUR_MS) },
       {
@@ -1264,10 +1340,11 @@ export async function seedReflectionUser(): Promise<ReflectionUser> {
         startAt: at(TWO_HOURS_MS),
         endAt: at(TWO_HOURS_MS + SESSION_LENGTH_MS),
         details: [{ id: 'plan', kind: 'exercise', plan: SEEDED_SESSION_PLAN, shared: false }],
+        tracked: true,
       },
     ])
     .returning({ id: schema.events.id })
-  if (!walk || !read || !gym) throw new Error('seedReflectionUser: events were not inserted')
+  if (!walk || !gym) throw new Error('seedReflectionUser: events were not inserted')
   await db.insert(schema.checkIns).values({
     userId: id,
     eventId: gym.id,
@@ -1275,7 +1352,7 @@ export async function seedReflectionUser(): Promise<ReflectionUser> {
     occurredAt: at(TWO_HOURS_MS),
     results: [...REFLECTION_SESSION_RESULTS],
   })
-  return { id, walkId: walk.id, readId: read.id, gymId: gym.id }
+  return { id, walkId: walk.id, gymId: gym.id }
 }
 
 /** A stored check-in row, as `checkInsOf` reads it back. */
@@ -1657,8 +1734,9 @@ const CHECK_IN_RUN_PLAN: SessionPlan = {
 /**
  * cybond-specs#39 slice 2: a weekly running-distance goal (no entries) and a
  * "Morning run" weekly series with one occurrence today at 00:00 UTC, so it has
- * started whenever the spec runs and its day is today. Without `session` it is
- * a plain event the /reflections day check-in answers; with it, a session.
+ * started whenever the spec runs and its day is today. Both are tracked (#798),
+ * as a series made in the app is. Without `session` it is a plain event the
+ * /check-in day check-in answers; with it, a session.
  */
 export async function seedCheckInGoal(
   userId: string,
@@ -1707,13 +1785,22 @@ export async function seedCheckInGoal(
       durationMin: CHECK_IN_RUN_MINUTES,
       timeZone: 'UTC',
       details,
+      tracked: true,
       generatedThrough: new Date(Date.now() + NEVER_GENERATE_DAYS * DAY_MS),
     })
     .returning({ id: schema.eventSeries.id })
   if (series === undefined) throw new Error('Could not seed the Morning run series')
   const [event] = await db
     .insert(schema.events)
-    .values({ userId, title: CHECK_IN_GOAL.habit, startAt, endAt, seriesId: series.id, details })
+    .values({
+      userId,
+      title: CHECK_IN_GOAL.habit,
+      startAt,
+      endAt,
+      seriesId: series.id,
+      details,
+      tracked: true,
+    })
     .returning({ id: schema.events.id })
   if (event === undefined) throw new Error('Could not seed the Morning run')
   if (seed.linked) {
@@ -1910,7 +1997,7 @@ export async function eventsWithDetailsOf(userId: string): Promise<StoredEventWi
     .orderBy(asc(schema.events.startAt))
 }
 
-/** A user's templates, oldest first (the order Settings and the menu list them in). */
+/** A user's templates, oldest first (the order the Templates page and the menu list them in). */
 export async function templatesOf(userId: string): Promise<StoredEventTemplate[]> {
   return db
     .select({

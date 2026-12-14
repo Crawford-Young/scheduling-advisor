@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { CalendarPlus, Lock, Plus } from 'lucide-react'
 import {
-  SleepToggle,
   Button,
   toast,
   AlertDialog,
@@ -43,7 +42,6 @@ import {
   anchorFromGridStart,
   gridStart,
   pickedCell,
-  SLEEP_TOGGLE_LABEL,
   VIEW_DAYS,
   type CalendarView,
 } from '@/lib/calendar-view'
@@ -61,6 +59,7 @@ import { createEvents } from '@/server/actions/chat-mutations'
 import { moveEvents, updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { createDaySeries, createSeries } from '@/server/actions/series'
 import { deriveDaySeries } from '@/lib/day-series'
+import { inlineCreateTimes } from '@/lib/inline-create-times'
 import { seriesScopeEdit } from '@/lib/series-scope-edit'
 import {
   SERIES_DAYS_ERROR,
@@ -650,9 +649,10 @@ export function CalendarClient({
   // fields, start and length on distinct days spanning under a week) persists
   // as ONE series via createDaySeries (cybond-specs#26); any other batch of
   // several via ONE createEvents call, a single payload via createEvent. No
-  // activity picker is wired, so every row is plain and untracked, carrying
-  // the account default visibility like the "New event" dialog's seeded
-  // Visibility select. resyncToken: refreshAndResync() once per batch, so the
+  // activity picker is wired, so every row is plain: a one-off is untracked,
+  // and the day series is tracked, as every new series is by default (#798).
+  // Each carries the account default visibility like the "New event" dialog's
+  // seeded Visibility select. resyncToken: refreshAndResync() once per batch, so the
   // library's N optimistic chips re-seed from the fresh rows (the series'
   // generated occurrences, or the one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
@@ -674,10 +674,11 @@ export function CalendarClient({
       })
       return
     }
+    // An all-day create is stored as its day's 00:00–23:59, not the grid's
+    // exclusive next-day midnight (inlineCreateTimes).
     const inputs = payloads.map((payload) => ({
       title: payload.title,
-      startAt: new Date(payload.start).toISOString(),
-      endAt: new Date(payload.end).toISOString(),
+      ...inlineCreateTimes(payload),
       allDay: payload.allDay ?? false,
       color: payload.color ?? null,
       location: payload.location ?? null,
@@ -882,6 +883,9 @@ export function CalendarClient({
             // Today's wider column in Week and 3 days (#762), the navigator's
             // transient state; the library ignores it at dayCount 1.
             expandedDate={nav.expandedDate}
+            // A day-header click's own hold (3fr) wins over it; the navigator
+            // hears of it here, so Today reads not pressed meanwhile (#791).
+            onExpandedDayChange={nav.onExpandedDayChange}
             sleepEnabled={sleepEnabled}
             sleepStart={sleepStart}
             sleepEnd={sleepEnd}
@@ -908,7 +912,7 @@ export function CalendarClient({
     )
   }
 
-  // One Add menu (44px): the toolbar's on desktop, the navigator's phone header's below md.
+  // One Add menu (44px), which ends the navigator's one-row header at every width (#803).
   // Non-modal, so its siblings never sit aria-hidden around focusable controls
   // (axe aria-hidden-focus).
   const addMenu = (
@@ -948,31 +952,21 @@ export function CalendarClient({
 
   return (
     <>
-      {/* Toolbar, one row 16px over the grid (data-surface rhythm). The
-          first-run cue takes the row's otherwise empty left side, so the grid
-          stays where a populated week has it; on phones it takes a full row
-          above the actions. It reads the persisted `events` prop, so an
-          optimistic drag-create keeps it until the refresh lands. */}
-      {/* Below md the navigator's one-row header holds Add and the sleep
-          switch (cybond-specs#18), so this row shows there only for the cue.
-          CSS, not the width hook, so the server render already has the shape. */}
-      <div
-        className={cn(
-          'mb-4 flex flex-wrap items-center gap-x-4 gap-y-3',
-          events.length > 0 && 'max-md:hidden',
-        )}
-      >
-        {events.length === 0 && (
+      {/* The first-run cue: a row of its own, 16px over the header (which
+          holds every control, #803), only while the calendar is empty. It
+          reads the persisted `events` prop, so an optimistic drag-create
+          keeps it until the refresh lands. */}
+      {events.length === 0 && (
+        <div className="mb-4 flex">
           <p
             data-testid="calendar-empty-cue"
-            className="text-muted-foreground flex basis-full items-start gap-2 text-sm sm:flex-1 sm:basis-0"
+            className="text-muted-foreground flex items-start gap-2 text-sm"
           >
             <CalendarPlus className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
-              {/* Short enough for one desktop line beside the actions. */}
               Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
               <Link
-                href="/settings#integrations"
+                href="/settings?from=calendar#integrations"
                 className="text-foreground font-medium underline underline-offset-4"
               >
                 Settings
@@ -980,13 +974,8 @@ export function CalendarClient({
               .
             </span>
           </p>
-        )}
-        {/* Actions, right-aligned: the sleep toggle and one Add menu (44px). */}
-        <div className="ml-auto flex items-center gap-4 max-md:hidden">
-          <SleepToggle label={SLEEP_TOGGLE_LABEL} enabled={showFullDay} onToggle={setShowFullDay} />
-          {addMenu}
         </div>
-      </div>
+      )}
 
       {isClient ? (
         <CalendarNavigator

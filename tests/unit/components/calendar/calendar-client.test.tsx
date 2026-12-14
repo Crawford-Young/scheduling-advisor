@@ -400,8 +400,9 @@ describe('CalendarClient (unit tree)', () => {
     expect(mockCreateSeries).toHaveBeenCalledWith(
       expect.objectContaining({
         title: 'Standup',
-        tracked: false,
-        weeklyTarget: null,
+        // #798: a new series is tracked, its target its sessions per week.
+        tracked: true,
+        weeklyTarget: 7,
         freq: 'daily',
         startMinutes: 600,
         durationMin: 60,

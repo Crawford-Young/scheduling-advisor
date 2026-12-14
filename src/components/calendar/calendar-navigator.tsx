@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
+import { CalendarDays, ChevronLeft, ChevronRight, Moon } from 'lucide-react'
 import {
   Button,
   CalendarViewSwitcher,
@@ -12,10 +12,12 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  Label,
   MiniMonth,
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Switch,
 } from '@/lib/ui'
 import {
   anchorFromUrlDate,
@@ -41,7 +43,6 @@ import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
-import { watchDayHeaderExpansion } from '@/components/calendar/day-header-expansion'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
@@ -66,6 +67,11 @@ export interface CalendarNav {
   readonly goTo: (date: Date) => void
   /** Opens `date` in Day view (a Month day or pill). */
   readonly openDay: (date: Date) => void
+  /**
+   * The library's report of a day-header click holding a column (its day) or
+   * letting go (null): `WeekCalendarView`'s `onExpandedDayChange` (#791).
+   */
+  readonly onExpandedDayChange: (day: Date | null) => void
 }
 
 interface CalendarNavigatorProps {
@@ -82,10 +88,13 @@ interface CalendarNavigatorProps {
   readonly eventStarts: readonly string[]
   /** The `c` shortcut: open the new event dialog. */
   readonly onCreate: () => void
-  /** Whether the grid shows the sleeping hours; a phone switches it from the view menu. */
+  /**
+   * Whether the grid shows the sleeping hours: a switch in the header from md,
+   * the view menu's item on a phone or under a 43rem header.
+   */
   readonly showSleep: boolean
   readonly onShowSleepChange: (show: boolean) => void
-  /** The page's Add menu, which a phone's one-row header ends with (desktop keeps it above). */
+  /** The page's Add menu, which the one-row header ends with at every width (#803). */
   readonly addMenu: React.ReactNode
   readonly children: (nav: CalendarNav) => React.ReactNode
 }
@@ -118,6 +127,22 @@ const TODAY_WIDENS: ReadonlySet<CalendarView> = new Set<CalendarView>(['3day', '
  * two lines of the longest range ("Dec 31, 2026 – Jan 2, 2027") at 375px.
  */
 const STEP_PHONE_WIDTH = 'w-9'
+
+/*
+ * From md the header is ONE row at every width of its own (#803), chosen by
+ * container queries on its column, not the viewport: the expanded app sidebar
+ * and the xl mini-month take a varying share of the window. From 53rem
+ * (1440px) it holds the switcher and the labelled sleeping-hours switch; from
+ * 43rem (1024 and 1280px) the switch's label folds to a moon and the switcher's
+ * options pad tighter; under 43rem (768 to ~1000px beside the sidebar) both
+ * fold into the phone's view menu. Each tier leaves the title room for two
+ * lines of the longest range. Literal strings, so Tailwind finds the classes.
+ */
+const WIDE_ONLY = '@max-[43rem]:hidden'
+const NARROW_ONLY = '@min-[43rem]:hidden'
+const SWITCHER_PADDING = '[&>button]:px-2 @min-[53rem]:[&>button]:px-3'
+const LABEL_WIDEST_ONLY = '@max-[53rem]:sr-only'
+const MOON_UNDER_WIDEST = '@min-[53rem]:hidden'
 
 // The switcher option that is showing now.
 const CHECKED_OPTION_SELECTOR = '[role="radio"][aria-checked="true"]'
@@ -212,11 +237,17 @@ export function CalendarNavigator({
   const [picked, setPicked] = React.useState<Date | null>(null)
   const [expandedDate, setExpandedDate] = React.useState<string | undefined>(undefined)
   // A library day-header click holds a column (#784): its 3fr wins over
-  // expandedDate, so Today reads not pressed while it holds.
+  // expandedDate, so Today reads not pressed while it holds. The library
+  // reports the hold and its end (#791), but not its own unmount: Month
+  // unmounts the grid, so navigate drops the hold there.
   const [headerHeld, setHeaderHeld] = React.useState(false)
-  const watchHeaders = React.useMemo(() => watchDayHeaderExpansion(setHeaderHeld), [])
+  const onExpandedDayChange = React.useCallback(
+    (day: Date | null) => setHeaderHeld(day !== null),
+    [],
+  )
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  const sleepSwitchId = React.useId()
   const titleRef = React.useRef<HTMLButtonElement>(null)
   // Bumped by openDay: a Month day or pill opens Day view and unmounts with
   // Month, so focus would fall to <body>; the title, naming the day, takes it.
@@ -255,6 +286,7 @@ export function CalendarNavigator({
     setAnchor(nextAnchor)
     setPicked(nextPicked)
     setExpandedDate(nextExpandedDate)
+    if (nextView === 'month') setHeaderHeld(false)
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)
@@ -345,12 +377,11 @@ export function CalendarNavigator({
         />
       </aside>
       {/* The header lays out by its own width (a container query), not the
-          viewport's: beside the expanded app sidebar a tablet has a phone's room.
-          watchHeaders reads the grid's day headers below it (#784). */}
-      <div ref={watchHeaders} className="@container flex min-w-0 grow flex-col">
-        <div
-          className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'flex-wrap gap-x-2 gap-y-3')}
-        >
+          viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
+      <div className="@container flex min-w-0 grow flex-col">
+        {/* One row at every width (#803): the steps, the title, the view
+            controls and Add. */}
+        <div className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'gap-2')}>
           <div className={cn('flex shrink-0 items-center', !phone && 'gap-1')}>
             <Button
               type="button"
@@ -388,13 +419,13 @@ export function CalendarNavigator({
             </Button>
           </div>
           {/* A zero-basis slot: a long title wraps inside its 44px button
-              instead of taking a row of its own. Under a 600px header the
-              switcher takes the second row, so the title keeps ~150px (two
-              lines) or more and the header CalendarHeaderSkeleton's height;
-              a phone's one row sets it a step smaller to fit two lines, in a
-              flex slot: as an inline box on a text line the button would sit
-              on the baseline and the strut's descender would make the row 45px. */}
-          <div className={cn('min-w-0 flex-1', phone && 'flex')}>
+              instead of taking a row of its own. Each width tier (WIDE_ONLY)
+              leaves it ~140px or more, two tight lines of the longest range,
+              so the header keeps CalendarHeaderSkeleton's height (a phone's
+              row sets it a step smaller). A flex slot: as an inline box on a
+              text line the button would sit on the baseline and the strut's
+              descender would make the row 45-46px. */}
+          <div className="flex min-w-0 flex-1">
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
               <PopoverTrigger asChild>
                 <Button
@@ -402,8 +433,11 @@ export function CalendarNavigator({
                   type="button"
                   variant="ghost"
                   className={cn(
-                    'h-11 max-w-full justify-start text-left leading-tight font-semibold whitespace-normal',
+                    'h-11 max-w-full justify-start text-left font-semibold whitespace-normal',
                     phone ? 'px-1 text-sm' : 'px-2 text-base',
+                    // After the size: tailwind-merge drops a leading-* that a
+                    // text-* follows, and text-base's 24px lines overflow 44px.
+                    'leading-tight',
                   )}
                   aria-label={`Choose date, ${title}`}
                 >
@@ -425,55 +459,72 @@ export function CalendarNavigator({
           <span className="sr-only" aria-live="polite">
             {title}
           </span>
-          {phone ? (
-            <>
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-11 w-11 shrink-0"
-                    aria-label={`Calendar view, ${VIEW_LABELS[view]}`}
-                  >
-                    <CalendarDays className="size-5" aria-hidden="true" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuRadioGroup value={view}>
-                    {VIEW_ORDER.map((item) => (
-                      <DropdownMenuRadioItem
-                        key={item}
-                        value={item}
-                        className="min-h-11"
-                        onSelect={() => switchView(item)}
-                      >
-                        {VIEW_LABELS[item]}
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuCheckboxItem
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className={cn('h-11 w-11 shrink-0', !phone && NARROW_ONLY)}
+                aria-label={`Calendar view, ${VIEW_LABELS[view]}`}
+              >
+                <CalendarDays className="size-5" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup value={view}>
+                {VIEW_ORDER.map((item) => (
+                  <DropdownMenuRadioItem
+                    key={item}
+                    value={item}
                     className="min-h-11"
-                    checked={showSleep}
-                    onCheckedChange={onShowSleepChange}
+                    onSelect={() => switchView(item)}
                   >
-                    {SLEEP_TOGGLE_LABEL}
-                  </DropdownMenuCheckboxItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {addMenu}
+                    {VIEW_LABELS[item]}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                className="min-h-11"
+                checked={showSleep}
+                onCheckedChange={onShowSleepChange}
+              >
+                {SLEEP_TOGGLE_LABEL}
+              </DropdownMenuCheckboxItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {!phone && (
+            <>
+              <CalendarViewSwitcher
+                value={toSwitcherValue(view)}
+                onValueChange={(next) => switchView(fromSwitcherValue(next))}
+                onClick={rememberRepick}
+                labels={SWITCHER_LABELS}
+                size="lg"
+                className={cn('shrink-0', WIDE_ONLY, SWITCHER_PADDING)}
+              />
+              {/* The switch is named by its aria-label at every width; the
+                  visible label is the text from 53rem and a moon under it. */}
+              <div className={cn('mx-2 flex shrink-0 items-center gap-2', WIDE_ONLY)}>
+                <Switch
+                  id={sleepSwitchId}
+                  checked={showSleep}
+                  onCheckedChange={onShowSleepChange}
+                  aria-label={SLEEP_TOGGLE_LABEL}
+                />
+                <Label
+                  htmlFor={sleepSwitchId}
+                  title={SLEEP_TOGGLE_LABEL}
+                  className="cursor-pointer text-xs"
+                >
+                  <Moon className={cn('size-4', MOON_UNDER_WIDEST)} aria-hidden="true" />
+                  <span className={LABEL_WIDEST_ONLY}>{SLEEP_TOGGLE_LABEL}</span>
+                </Label>
+              </div>
             </>
-          ) : (
-            <CalendarViewSwitcher
-              value={toSwitcherValue(view)}
-              onValueChange={(next) => switchView(fromSwitcherValue(next))}
-              onClick={rememberRepick}
-              labels={SWITCHER_LABELS}
-              size="lg"
-              className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"
-            />
           )}
+          {addMenu}
         </div>
         {children({
           view,
@@ -482,6 +533,7 @@ export function CalendarNavigator({
           expandedDate,
           goTo: (date) => navigate(view, date),
           openDay,
+          onExpandedDayChange,
         })}
       </div>
       <CalendarShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} />

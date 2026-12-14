@@ -1052,7 +1052,8 @@ export function planSync(input: SyncState): SyncPlan {
       visibility: 'private',
       locationVisible: false,
       descriptionVisible: false,
-      tracked: false,
+      // A new override or RDATE row joins the check-in of a series the person tracks (#798).
+      tracked: seriesId !== null && (state.series.get(seriesId)?.tracked ?? false),
       weeklyTarget: null,
       createdAt: now,
       updatedAt: now,

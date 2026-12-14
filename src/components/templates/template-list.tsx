@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { Plus } from 'lucide-react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -12,28 +13,55 @@ import {
   AlertDialogTrigger,
   Button,
   Input,
+  eventColorVariants,
+  type CalendarEventColor,
 } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/units'
-import { templateNameSchema, type EventTemplate } from '@/lib/event-templates'
-import { deleteTemplate, renameTemplate } from '@/server/actions/event-templates'
-import { SettingsSection } from './settings-section'
+import {
+  templateNameSchema,
+  type EventTemplate,
+  type SaveTemplateResult,
+  type TemplateFailure,
+} from '@/lib/event-templates'
+import { TemplateFormDialog, type TemplateFields } from './template-form-dialog'
+import { knownColor } from './template-color'
 
-// Settings → My templates (cybond-specs#31 slice 1): the person's own event
-// templates, with rename and delete. Each saves on its own, outside the sticky
-// Save. The section renders inside the settings page, so Enter in the rename
-// field is caught here and never submits an enclosing form. Templates are
-// OWNER-ONLY (docs/agents/event-templates.md).
+// The Templates page's list (#828, moved from Settings → My templates): the
+// person's own event templates, with New template, and per row Edit (the form
+// dialog), Rename and Delete. Each saves on its own. The actions arrive as props
+// from the page, so this client module never imports a server one. Templates
+// are OWNER-ONLY (docs/agents/event-templates.md).
 
+const EMPTY_KEY = 'empty'
 const RENAME_FAILURE = 'Could not save. Try again.'
 const DELETE_FAILURE = 'Could not delete. Try again.'
 // Rename codes whose own message is meant for the person.
 const SHOWN_CODES: ReadonlySet<string> = new Set(['invalid', 'not_found'])
 
-interface TemplatesSectionProps {
+interface Renamed {
+  readonly data: { readonly name: string }
+}
+interface Deleted {
+  readonly data: unknown
+}
+type RenameResult = Renamed | TemplateFailure
+type DeleteResult = Deleted | TemplateFailure
+
+interface TemplateListProps {
   /** The session user's own templates (`getMyTemplates`), oldest first. */
   readonly templates: readonly EventTemplate[]
+  readonly createTemplate: (input: TemplateFields) => Promise<SaveTemplateResult>
+  readonly updateTemplate: (
+    input: TemplateFields & { readonly id: string },
+  ) => Promise<SaveTemplateResult>
+  readonly renameTemplate: (input: {
+    readonly id: string
+    readonly name: string
+  }) => Promise<RenameResult>
+  readonly deleteTemplate: (input: { readonly id: string }) => Promise<DeleteResult>
 }
 
 interface Alert {
@@ -41,9 +69,23 @@ interface Alert {
   readonly id: number
 }
 
-export function TemplatesSection({ templates }: TemplatesSectionProps): React.JSX.Element {
+/** The form dialog's state; `key` changes per open so each one starts fresh. */
+interface DialogState {
+  readonly open: boolean
+  readonly template: EventTemplate | null
+  readonly key: number
+}
+
+export function TemplateList({
+  templates,
+  createTemplate,
+  updateTemplate,
+  renameTemplate,
+  deleteTemplate,
+}: TemplateListProps): React.JSX.Element {
   const [list, setList] = React.useState(templates)
   const [editingId, setEditingId] = React.useState<string | null>(null)
+  const [dialog, setDialog] = React.useState<DialogState>({ open: false, template: null, key: 0 })
   const [status, setStatus] = React.useState('')
   const [alert, setAlert] = React.useState<Alert | null>(null)
   const attempt = React.useRef(0)
@@ -81,6 +123,33 @@ export function TemplatesSection({ templates }: TemplatesSectionProps): React.JS
     finishEdit(id)
   }
 
+  function openDialog(template: EventTemplate | null): void {
+    startAction()
+    setEditingId(null)
+    setDialog((current) => ({ open: true, template, key: current.key + 1 }))
+  }
+
+  function saveFields(fields: TemplateFields): Promise<SaveTemplateResult> {
+    const editing = dialog.template
+    return editing === null ? createTemplate(fields) : updateTemplate({ id: editing.id, ...fields })
+  }
+
+  /**
+   * A save of the dialog opened as `session` (its key). The template is listed
+   * even when the save lands late, but only its own dialog closes: one closed
+   * while the save was pending may since have given way to a new one.
+   */
+  function saved(template: EventTemplate, session: number): void {
+    if (dialog.template === null) {
+      setList((current) => [...current, template])
+      setStatus(`Created ${template.name}`)
+    } else {
+      setList((current) => current.map((t) => (t.id === template.id ? template : t)))
+      setStatus(`Saved ${template.name}`)
+    }
+    setDialog((current) => (current.key === session ? { ...current, open: false } : current))
+  }
+
   async function remove(template: EventTemplate): Promise<void> {
     startAction()
     try {
@@ -101,11 +170,13 @@ export function TemplatesSection({ templates }: TemplatesSectionProps): React.JS
   }
 
   return (
-    <SettingsSection
-      id="templates"
-      title="My templates"
-      description="Private. Pick one under Add from template in an event."
-    >
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <Button type="button" onClick={() => openDialog(null)}>
+          <Plus aria-hidden="true" />
+          New template
+        </Button>
+      </div>
       <div ref={rootRef}>
         {list.length === 0 ? (
           <p
@@ -113,7 +184,7 @@ export function TemplatesSection({ templates }: TemplatesSectionProps): React.JS
             tabIndex={-1}
             className="text-muted-foreground py-2 text-sm outline-none"
           >
-            No templates yet. Open an event on the calendar and choose Save as template.
+            No templates yet. Choose New template, or Save as template on an event.
           </p>
         ) : (
           <ul className="divide-border divide-y">
@@ -122,6 +193,7 @@ export function TemplatesSection({ templates }: TemplatesSectionProps): React.JS
                 {editingId === template.id ? (
                   <RenameRow
                     template={template}
+                    renameTemplate={renameTemplate}
                     onStart={startAction}
                     onRenamed={(name) => renamed(template.id, name)}
                     onRefused={raise}
@@ -130,6 +202,7 @@ export function TemplatesSection({ templates }: TemplatesSectionProps): React.JS
                 ) : (
                   <TemplateRow
                     template={template}
+                    onEdit={() => openDialog(template)}
                     onRename={() => {
                       startAction()
                       setEditingId(template.id)
@@ -148,25 +221,59 @@ export function TemplatesSection({ templates }: TemplatesSectionProps): React.JS
       <p role="alert" className="text-destructive-text text-sm empty:hidden">
         {alert !== null && <span key={alert.id}>{alert.text}</span>}
       </p>
-    </SettingsSection>
+      <TemplateFormDialog
+        key={dialog.key}
+        open={dialog.open}
+        onOpenChange={(open) => setDialog((current) => ({ ...current, open }))}
+        template={dialog.template}
+        onSave={saveFields}
+        onSaved={(template) => saved(template, dialog.key)}
+      />
+    </div>
   )
 }
 
-const EMPTY_KEY = 'empty'
+function colorName(color: CalendarEventColor): string {
+  return color.charAt(0).toUpperCase() + color.slice(1)
+}
 
 interface TemplateRowProps {
   readonly template: EventTemplate
+  readonly onEdit: () => void
   readonly onRename: () => void
   readonly onDelete: () => void
 }
 
-function TemplateRow({ template, onRename, onDelete }: TemplateRowProps): React.JSX.Element {
+function TemplateRow({
+  template,
+  onEdit,
+  onRename,
+  onDelete,
+}: TemplateRowProps): React.JSX.Element {
+  const color = knownColor(template.color)
   return (
     <Row
+      leading={
+        <span
+          aria-hidden="true"
+          data-template-swatch=""
+          className={cn(eventColorVariants({ color }), 'size-3 shrink-0 rounded-full p-0')}
+        />
+      }
       label={<span className="break-words">{template.name}</span>}
-      description={`${template.title} · ${formatDuration(template.durationMinutes)}`}
+      description={`${template.title} · ${formatDuration(template.durationMinutes)} · ${colorName(color)}`}
+      stackTrailing
       trailing={
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11"
+            aria-label={`Edit ${template.name}`}
+            onClick={onEdit}
+          >
+            Edit
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -209,6 +316,7 @@ function TemplateRow({ template, onRename, onDelete }: TemplateRowProps): React.
 
 interface RenameRowProps {
   readonly template: EventTemplate
+  readonly renameTemplate: TemplateListProps['renameTemplate']
   readonly onStart: () => void
   readonly onRenamed: (name: string) => void
   readonly onRefused: (text: string) => void
@@ -217,6 +325,7 @@ interface RenameRowProps {
 
 function RenameRow({
   template,
+  renameTemplate,
   onStart,
   onRenamed,
   onRefused,
@@ -271,7 +380,7 @@ function RenameRow({
               e.preventDefault()
               onCancel()
             } else if (e.key === 'Enter') {
-              // Inside the settings page: Enter renames only, never submits a form.
+              // Enter renames only, never submits an enclosing form.
               e.preventDefault()
               void save()
             }

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { APP_NAV, isNavPathActive, navItemsFor, sidebarNavFor } from '@/lib/app-nav'
+import {
+  APP_NAV,
+  CHECK_IN_NAV,
+  SETTINGS_NAV,
+  TEMPLATES_NAV,
+  isNavPathActive,
+  navItemsFor,
+  sidebarNavFor,
+} from '@/lib/app-nav'
 
 describe('APP_NAV', () => {
   it('is the five primary destinations, in tab order', () => {
@@ -32,14 +40,33 @@ describe('navItemsFor', () => {
     }
   })
 
-  it('keeps Me active on Tokens, Settings and the member’s own profile', () => {
+  // #804: phones reach Settings and the check-in through Me, so the tab bar's
+  // Me reads as current on both.
+  // #828: Templates too, which phones reach through a row on Me.
+  it('keeps Me active on Tokens, Settings, the check-in, Templates and the member’s own profile', () => {
     const me = navItemsFor('ada').find((item) => item.label === 'Me')
-    expect(me?.activePrefixes).toEqual(['/me', '/tokens', '/settings', '/u/ada'])
+    expect(me?.activePrefixes).toEqual([
+      '/me',
+      '/tokens',
+      '/settings',
+      '/check-in',
+      '/templates',
+      '/u/ada',
+    ])
   })
 
   it('adds no profile prefix for a member with no username', () => {
     const me = navItemsFor(null).find((item) => item.label === 'Me')
-    expect(me?.activePrefixes).toEqual(['/me', '/tokens', '/settings'])
+    expect(me?.activePrefixes).toEqual(['/me', '/tokens', '/settings', '/check-in', '/templates'])
+  })
+
+  it('lights exactly one tab, Me, on Settings, the check-in and Templates', () => {
+    for (const pathname of ['/settings', '/check-in', '/templates']) {
+      const lit = navItemsFor('ada').filter((item) =>
+        isNavPathActive(pathname, item.activePrefixes),
+      )
+      expect(lit.map((item) => item.label)).toEqual(['Me'])
+    }
   })
 
   it('matches every other entry on its own route only', () => {
@@ -48,23 +75,72 @@ describe('navItemsFor', () => {
   })
 })
 
-describe('sidebarNavFor (cybond-specs#39)', () => {
-  it('adds Goals after Events, in the sidebar only', () => {
+describe('sidebarNavFor (cybond-specs#39, #804, #828)', () => {
+  it('adds Templates, Goals and the Daily check-in after Events, and Settings last, in the sidebar only', () => {
     expect(sidebarNavFor('ada').map((item) => [item.label, item.href])).toEqual([
       ['Calendar', '/calendar'],
       ['Events', '/events'],
+      ['Templates', '/templates'],
       ['Goals', '/goals'],
+      ['Daily check-in', '/check-in'],
       ['Cy', '/reflections'],
       ['Friends', '/friends'],
       ['Me', '/me'],
+      ['Settings', '/settings'],
     ])
-    expect(APP_NAV.map((item) => item.href)).not.toContain('/goals')
+    for (const href of ['/templates', '/goals', '/check-in', '/settings']) {
+      expect(APP_NAV.map((item) => item.href)).not.toContain(href)
+    }
   })
 
-  it('lights Goals on every goal page and keeps the tab entries as navItemsFor has them', () => {
+  it('gives the sidebar-only entries an icon and search words', () => {
+    for (const item of [TEMPLATES_NAV, CHECK_IN_NAV, SETTINGS_NAV]) {
+      expect(item.icon).toBeTruthy()
+      expect(item.keywords.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('lights the sidebar-only entries on their own pages', () => {
     const items = sidebarNavFor('ada')
+    expect(items.find((item) => item.label === 'Templates')?.activePrefixes).toEqual(['/templates'])
     expect(items.find((item) => item.label === 'Goals')?.activePrefixes).toEqual(['/goals'])
-    expect(items.filter((item) => item.label !== 'Goals')).toEqual(navItemsFor('ada'))
+    expect(items.find((item) => item.label === 'Daily check-in')?.activePrefixes).toEqual([
+      '/check-in',
+    ])
+    expect(items.find((item) => item.label === 'Settings')?.activePrefixes).toEqual(['/settings'])
+  })
+
+  // Settings, the check-in and Templates have their own sidebar entries, so the
+  // sidebar's Me gives those paths up; every other entry is as the tab bar has it.
+  it('keeps Me off Settings, the check-in and Templates, and the other tab entries as navItemsFor has them', () => {
+    const items = sidebarNavFor('ada')
+    expect(items.find((item) => item.label === 'Me')?.activePrefixes).toEqual([
+      '/me',
+      '/tokens',
+      '/u/ada',
+    ])
+    const sidebarOnly = ['Templates', 'Goals', 'Daily check-in', 'Settings', 'Me']
+    expect(items.filter((item) => !sidebarOnly.includes(item.label))).toEqual(
+      navItemsFor('ada').filter((item) => item.label !== 'Me'),
+    )
+  })
+
+  it('lights exactly one sidebar entry on every page it names', () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ['/settings', 'Settings'],
+      ['/check-in', 'Daily check-in'],
+      ['/templates', 'Templates'],
+      ['/tokens', 'Me'],
+      ['/me', 'Me'],
+      ['/u/ada', 'Me'],
+      ['/goals/abc', 'Goals'],
+    ]
+    for (const [pathname, label] of cases) {
+      const lit = sidebarNavFor('ada').filter((item) =>
+        isNavPathActive(pathname, item.activePrefixes),
+      )
+      expect(lit.map((item) => item.label)).toEqual([label])
+    }
   })
 })
 

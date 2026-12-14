@@ -1,18 +1,16 @@
 import * as React from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
-import type { EventTemplate } from '@/lib/event-templates'
-import { TemplatesSection } from './templates-section'
+import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import { TemplateList } from './template-list'
 
-const renameMock = vi.hoisted(() => vi.fn())
-const deleteMock = vi.hoisted(() => vi.fn())
-
-vi.mock('@/server/actions/event-templates', () => ({
-  renameTemplate: (input: unknown) => renameMock(input),
-  deleteTemplate: (input: unknown) => deleteMock(input),
-}))
+// The actions arrive as props from the page (#828), so plain mocks stand in for them.
+const renameMock = vi.fn()
+const deleteMock = vi.fn()
+const createMock = vi.fn()
+const updateMock = vi.fn()
 
 const LEG_ID = '0b000000-0000-4000-8000-00000000000b'
 const READ_ID = '0c000000-0000-4000-8000-00000000000c'
@@ -22,26 +20,38 @@ const TEMPLATES: readonly EventTemplate[] = [
   { id: READ_ID, name: 'Reading', title: 'Read', durationMinutes: 30, color: null, details: [] },
 ]
 
-/** The section sits inside the settings page; an outer form proves Enter never submits one. */
+/** An outer form proves Enter in the rename field never submits one. */
 const outerSubmit = vi.fn((e: React.FormEvent) => e.preventDefault())
 
-function renderSection(templates: readonly EventTemplate[] = TEMPLATES): void {
+function renderList(templates: readonly EventTemplate[] = TEMPLATES): void {
   render(
     <main>
-      <form aria-label="settings" onSubmit={outerSubmit}>
-        <TemplatesSection templates={templates} />
+      <form aria-label="outer" onSubmit={outerSubmit}>
+        <TemplateList
+          templates={templates}
+          createTemplate={createMock}
+          updateTemplate={updateMock}
+          renameTemplate={renameMock}
+          deleteTemplate={deleteMock}
+        />
       </form>
     </main>,
   )
 }
 
-function section(): HTMLElement {
-  return screen.getByRole('region', { name: 'My templates' })
+function list(): HTMLElement {
+  return screen.getByRole('main')
+}
+
+function formDialog(): HTMLElement {
+  return screen.getByRole('dialog')
 }
 
 beforeEach(() => {
   renameMock.mockReset()
   deleteMock.mockReset()
+  createMock.mockReset()
+  updateMock.mockReset()
   outerSubmit.mockClear()
 })
 
@@ -49,29 +59,49 @@ afterEach(() => {
   document.documentElement.className = ''
 })
 
-describe('TemplatesSection', () => {
+describe('TemplateList', () => {
   it('says how to make one when there are no templates', () => {
-    renderSection([])
-    expect(section()).toHaveAttribute('id', 'templates')
-    expect(within(section()).getByText(/No templates yet/)).toBeInTheDocument()
-    expect(within(section()).queryByRole('list')).toBeNull()
+    renderList([])
+    expect(within(list()).getByText(/No templates yet/)).toHaveTextContent(
+      'No templates yet. Choose New template, or Save as template on an event.',
+    )
+    expect(within(list()).queryByRole('list')).toBeNull()
   })
 
   it('lists each template by name with the title and length it fills in', () => {
-    renderSection()
-    const items = within(section()).getAllByRole('listitem')
+    renderList()
+    const items = within(list()).getAllByRole('listitem')
     expect(items).toHaveLength(2)
     expect(items[0]).toHaveTextContent('Leg day')
     expect(items[0]).toHaveTextContent('Legs · 1 h 30 min')
     expect(items[1]).toHaveTextContent('Reading')
     expect(items[1]).toHaveTextContent('Read · 30 min')
-    expect(within(section()).queryByText(/No templates yet/)).toBeNull()
+    expect(within(list()).queryByText(/No templates yet/)).toBeNull()
   })
 
-  it('renames on Enter without submitting the settings form', async () => {
+  it("shows each template's colour as a decorative swatch and says its name", () => {
+    renderList([...TEMPLATES, { ...TEMPLATES[0]!, id: 'x', name: 'Odd', color: 'not-a-colour' }])
+    const items = within(list()).getAllByRole('listitem')
+    const swatch = (i: number): Element => items[i]!.querySelector('[data-template-swatch]')!
+    expect(swatch(0)).toHaveAttribute('aria-hidden', 'true')
+    expect(swatch(0)).toHaveClass('bg-blue-600')
+    expect(items[0]).toHaveTextContent('Legs · 1 h 30 min · Blue')
+    expect(swatch(1)).toHaveClass('bg-emerald-700')
+    expect(items[1]).toHaveTextContent('Read · 30 min · Default')
+    expect(swatch(2)).toHaveClass('bg-emerald-700')
+    expect(items[2]).toHaveTextContent('· Default')
+  })
+
+  it('puts the row actions on their own full-width line on phones', () => {
+    renderList()
+    const edit = within(list()).getAllByRole('button', { name: /^Edit / })[0]!
+    expect(edit.parentElement?.parentElement?.className).toContain('max-md:w-full')
+  })
+
+  it('renames on Enter without submitting an enclosing form', async () => {
     renameMock.mockResolvedValue({ data: { id: LEG_ID, name: 'Legs and core' } })
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     const field = screen.getByRole('textbox', { name: 'Template name' })
@@ -83,7 +113,7 @@ describe('TemplatesSection', () => {
     expect(outerSubmit).not.toHaveBeenCalled()
     expect(renameMock).toHaveBeenCalledWith({ id: LEG_ID, name: 'Legs and core' })
     await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
-    expect(within(section()).getAllByRole('listitem')[0]).toHaveTextContent('Legs and core')
+    expect(within(list()).getAllByRole('listitem')[0]).toHaveTextContent('Legs and core')
     expect(screen.getByRole('status')).toHaveTextContent('Renamed to Legs and core')
     expect(screen.getByRole('button', { name: 'Rename Legs and core' })).toHaveFocus()
   })
@@ -91,7 +121,7 @@ describe('TemplatesSection', () => {
   it('renames with the Save button', async () => {
     renameMock.mockResolvedValue({ data: { id: READ_ID, name: 'Books' } })
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Reading' }))
     const field = screen.getByRole('textbox', { name: 'Template name' })
@@ -101,13 +131,13 @@ describe('TemplatesSection', () => {
 
     expect(renameMock).toHaveBeenCalledWith({ id: READ_ID, name: 'Books' })
     await waitFor(() =>
-      expect(within(section()).getAllByRole('listitem')[1]).toHaveTextContent('Books'),
+      expect(within(list()).getAllByRole('listitem')[1]).toHaveTextContent('Books'),
     )
   })
 
   it('refuses an empty name at the field and sends nothing', async () => {
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     const field = screen.getByRole('textbox', { name: 'Template name' })
@@ -122,7 +152,7 @@ describe('TemplatesSection', () => {
 
   it('moves focus back to the field when Save name finds it empty', async () => {
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     const field = screen.getByRole('textbox', { name: 'Template name' })
@@ -137,7 +167,7 @@ describe('TemplatesSection', () => {
 
   it('ignores keys other than Enter and Escape in the field', async () => {
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     await user.type(screen.getByRole('textbox', { name: 'Template name' }), '{Tab}')
@@ -150,7 +180,7 @@ describe('TemplatesSection', () => {
     ['Cancel', null],
   ])('%s leaves the name as it was', async (_how, keys) => {
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     const field = screen.getByRole('textbox', { name: 'Template name' })
@@ -160,7 +190,7 @@ describe('TemplatesSection', () => {
 
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(renameMock).not.toHaveBeenCalled()
-    expect(within(section()).getAllByRole('listitem')[0]).toHaveTextContent('Leg day')
+    expect(within(list()).getAllByRole('listitem')[0]).toHaveTextContent('Leg day')
     expect(screen.getByRole('button', { name: 'Rename Leg day' })).toHaveFocus()
   })
 
@@ -179,7 +209,7 @@ describe('TemplatesSection', () => {
   ])('a refused rename shows %s and keeps the field open', async (_name, result, text) => {
     renameMock.mockResolvedValue(result)
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     await user.type(screen.getByRole('textbox', { name: 'Template name' }), '!{Enter}')
@@ -194,7 +224,7 @@ describe('TemplatesSection', () => {
   it('a rename that throws shows the generic line', async () => {
     renameMock.mockRejectedValue(new Error('network'))
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     await user.type(screen.getByRole('textbox', { name: 'Template name' }), '{Enter}')
@@ -206,7 +236,7 @@ describe('TemplatesSection', () => {
     let answer: (value: unknown) => void = () => {}
     renameMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     await user.type(screen.getByRole('textbox', { name: 'Template name' }), '{Enter}{Enter}')
@@ -219,14 +249,14 @@ describe('TemplatesSection', () => {
   it('deletes after a confirm and moves focus to the next template', async () => {
     deleteMock.mockResolvedValue({ data: { id: LEG_ID } })
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Delete Leg day' }))
     const confirm = screen.getByRole('alertdialog', { name: 'Delete "Leg day"?' })
     await user.click(within(confirm).getByRole('button', { name: 'Delete' }))
 
     expect(deleteMock).toHaveBeenCalledWith({ id: LEG_ID })
-    await waitFor(() => expect(within(section()).getAllByRole('listitem')).toHaveLength(1))
+    await waitFor(() => expect(within(list()).getAllByRole('listitem')).toHaveLength(1))
     expect(screen.getByRole('status')).toHaveTextContent('Deleted Leg day')
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Rename Reading' })).toHaveFocus(),
@@ -236,7 +266,7 @@ describe('TemplatesSection', () => {
   it('moves focus to the template before when the last one goes', async () => {
     deleteMock.mockResolvedValue({ data: { id: READ_ID } })
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Delete Reading' }))
     await user.click(
@@ -251,7 +281,7 @@ describe('TemplatesSection', () => {
   it('shows the empty state, focused, once the only template goes', async () => {
     deleteMock.mockResolvedValue({ data: { id: LEG_ID } })
     const user = userEvent.setup()
-    renderSection([TEMPLATES[0]!])
+    renderList([TEMPLATES[0]!])
 
     await user.click(screen.getByRole('button', { name: 'Delete Leg day' }))
     await user.click(
@@ -267,7 +297,7 @@ describe('TemplatesSection', () => {
   ])('a %s delete keeps the template and says so', async (_name, arrange) => {
     arrange()
     const user = userEvent.setup()
-    renderSection()
+    renderList()
 
     await user.click(screen.getByRole('button', { name: 'Delete Leg day' }))
     await user.click(
@@ -275,12 +305,126 @@ describe('TemplatesSection', () => {
     )
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not delete. Try again.')
-    expect(within(section()).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(list()).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('New template opens an empty dialog, creates on save and lists it last', async () => {
+    const created: EventTemplate = {
+      id: '0d000000-0000-4000-8000-00000000000d',
+      name: 'Yoga',
+      title: 'Yoga flow',
+      durationMinutes: 60,
+      color: null,
+      details: [],
+    }
+    createMock.mockResolvedValue({ data: created })
+    const user = userEvent.setup()
+    renderList()
+
+    await user.click(screen.getByRole('button', { name: 'New template' }))
+    expect(formDialog()).toHaveAccessibleName('New template')
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Name' }), 'Yoga')
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Title' }), 'Yoga flow')
+    await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+
+    expect(createMock).toHaveBeenCalledWith({
+      name: 'Yoga',
+      title: 'Yoga flow',
+      durationMinutes: 60,
+      color: null,
+      details: [],
+    })
+    expect(updateMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const items = within(list()).getAllByRole('listitem')
+    expect(items).toHaveLength(3)
+    expect(items[2]).toHaveTextContent('Yoga flow · 1 h')
+    expect(screen.getByRole('status')).toHaveTextContent('Created Yoga')
+  })
+
+  it('creates the first template from the empty state', async () => {
+    createMock.mockResolvedValue({ data: TEMPLATES[0] })
+    const user = userEvent.setup()
+    renderList([])
+
+    await user.click(screen.getByRole('button', { name: 'New template' }))
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Name' }), 'Leg day')
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Title' }), 'Legs')
+    await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+
+    await waitFor(() => expect(within(list()).getAllByRole('listitem')).toHaveLength(1))
+    expect(within(list()).queryByText(/No templates yet/)).toBeNull()
+  })
+
+  it('Edit opens the dialog filled in, updates that template on save and shows it', async () => {
+    updateMock.mockResolvedValue({ data: { ...TEMPLATES[1]!, title: 'Read a chapter' } })
+    const user = userEvent.setup()
+    renderList()
+
+    await user.click(screen.getByRole('button', { name: 'Edit Reading' }))
+    expect(formDialog()).toHaveAccessibleName('Edit template')
+    const title = within(formDialog()).getByRole('textbox', { name: 'Title' })
+    expect(title).toHaveValue('Read')
+    await user.type(title, ' a chapter')
+    await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+
+    expect(updateMock).toHaveBeenCalledWith({
+      id: READ_ID,
+      name: 'Reading',
+      title: 'Read a chapter',
+      durationMinutes: 30,
+      color: null,
+      details: [],
+    })
+    expect(createMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const items = within(list()).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[1]).toHaveTextContent('Read a chapter · 30 min')
+    expect(screen.getByRole('status')).toHaveTextContent('Saved Reading')
+  })
+
+  it('a save that lands after its dialog closed lists the template and leaves the next dialog open', async () => {
+    const created: EventTemplate = { ...TEMPLATES[1]!, id: 'late', name: 'Yoga', title: 'Yoga' }
+    let answer: (value: SaveTemplateResult) => void = () => {}
+    createMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const user = userEvent.setup()
+    renderList()
+
+    await user.click(screen.getByRole('button', { name: 'New template' }))
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Name' }), 'Yoga')
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Title' }), 'Yoga')
+    await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'Edit Leg day' }))
+    await act(async () => answer({ data: created }))
+
+    // The open dialog hides the page behind it from the accessibility tree.
+    const page = screen.getByRole('main', { hidden: true })
+    expect(within(page).getAllByRole('listitem', { hidden: true })).toHaveLength(3)
+    expect(within(page).getByRole('status', { hidden: true })).toHaveTextContent('Created Yoga')
+    expect(formDialog()).toHaveAccessibleName('Edit template')
+    expect(within(formDialog()).getByRole('textbox', { name: 'Name' })).toHaveValue('Leg day')
+  })
+
+  it('opens each dialog fresh: a closed edit leaves nothing in the next one', async () => {
+    const user = userEvent.setup()
+    renderList()
+
+    await user.click(screen.getByRole('button', { name: 'Edit Leg day' }))
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Name' }), ' extra')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updateMock).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Edit Leg day' }))
+    expect(within(formDialog()).getByRole('textbox', { name: 'Name' })).toHaveValue('Leg day')
   })
 
   it('has no axe violations in dark and light themes, listed and empty', async () => {
     const user = userEvent.setup()
-    renderSection()
+    renderList()
     await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
     for (const theme of ['dark', 'light']) {
       document.documentElement.className = theme
@@ -289,7 +433,14 @@ describe('TemplatesSection', () => {
   })
 
   it('has no axe violations when empty', async () => {
-    renderSection([])
+    renderList([])
     expect(await axe(document.body)).toHaveNoViolations()
+  })
+
+  it('has no axe violations with the dialog open', async () => {
+    const user = userEvent.setup()
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'New template' }))
+    expect(await axe(formDialog())).toHaveNoViolations()
   })
 })
