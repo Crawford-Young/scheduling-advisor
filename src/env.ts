@@ -1,6 +1,7 @@
 import { createEnv } from '@t3-oss/env-nextjs'
 import { z } from 'zod'
 import { tokenEncKeySchema } from '@/lib/token-key'
+import { vapidEmailSchema } from '@/lib/vapid-email'
 
 export const env = createEnv({
   server: {
@@ -13,7 +14,7 @@ export const env = createEnv({
     UPSTASH_REDIS_REST_URL: z.url(),
     UPSTASH_REDIS_REST_TOKEN: z.string().min(1),
     VAPID_PRIVATE_KEY: z.string().min(1),
-    VAPID_EMAIL: z.email(),
+    VAPID_EMAIL: vapidEmailSchema,
     CALENDAR_SERVICE_IMPL: z.enum(['google-calendar']).default('google-calendar'),
     NOTIFICATION_SERVICE_IMPL: z.enum(['web-push']).default('web-push'),
     ANTHROPIC_API_KEY: z.string().min(1),
