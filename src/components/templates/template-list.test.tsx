@@ -79,6 +79,19 @@ describe('TemplateList', () => {
     expect(within(list()).queryByText(/No templates yet/)).toBeNull()
   })
 
+  it("shows each template's colour as a decorative swatch and says its name", () => {
+    renderList([...TEMPLATES, { ...TEMPLATES[0]!, id: 'x', name: 'Odd', color: 'not-a-colour' }])
+    const items = within(list()).getAllByRole('listitem')
+    const swatch = (i: number): Element => items[i]!.querySelector('[data-template-swatch]')!
+    expect(swatch(0)).toHaveAttribute('aria-hidden', 'true')
+    expect(swatch(0)).toHaveClass('bg-blue-600')
+    expect(items[0]).toHaveTextContent('Legs · 1 h 30 min · Blue')
+    expect(swatch(1)).toHaveClass('bg-emerald-700')
+    expect(items[1]).toHaveTextContent('Read · 30 min · Default')
+    expect(swatch(2)).toHaveClass('bg-emerald-700')
+    expect(items[2]).toHaveTextContent('· Default')
+  })
+
   it('renames on Enter without submitting the settings form', async () => {
     renameMock.mockResolvedValue({ data: { id: LEG_ID, name: 'Legs and core' } })
     const user = userEvent.setup()

@@ -12,10 +12,14 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
   Button,
+  EVENT_COLORS,
   Input,
+  eventColorVariants,
+  type CalendarEventColor,
 } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/units'
 import {
   templateNameSchema,
@@ -218,6 +222,16 @@ export function TemplateList({
 }
 
 const EMPTY_KEY = 'empty'
+const DEFAULT_COLOR: CalendarEventColor = 'default'
+
+/** The stored colour as a known event colour; null or an unknown value is the default. */
+function knownColor(color: string | null): CalendarEventColor {
+  return EVENT_COLORS.find((c) => c === color) ?? DEFAULT_COLOR
+}
+
+function colorName(color: CalendarEventColor): string {
+  return color.charAt(0).toUpperCase() + color.slice(1)
+}
 
 interface TemplateRowProps {
   readonly template: EventTemplate
@@ -232,10 +246,18 @@ function TemplateRow({
   onRename,
   onDelete,
 }: TemplateRowProps): React.JSX.Element {
+  const color = knownColor(template.color)
   return (
     <Row
+      leading={
+        <span
+          aria-hidden="true"
+          data-template-swatch=""
+          className={cn(eventColorVariants({ color }), 'size-3 shrink-0 rounded-full p-0')}
+        />
+      }
       label={<span className="break-words">{template.name}</span>}
-      description={`${template.title} · ${formatDuration(template.durationMinutes)}`}
+      description={`${template.title} · ${formatDuration(template.durationMinutes)} · ${colorName(color)}`}
       trailing={
         <div className="flex flex-wrap gap-2">
           <Button
