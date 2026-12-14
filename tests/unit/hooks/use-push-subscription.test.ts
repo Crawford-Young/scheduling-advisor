@@ -139,8 +139,10 @@ describe('usePushSubscription', () => {
     expect(mockSubscribeToPush).not.toHaveBeenCalled()
   })
 
-  it('reports failed when the server does not save the subscription', async () => {
-    setupPushManager({ permission: 'granted' })
+  it('reports failed and drops the unsaved browser subscription when the server refuses it', async () => {
+    const mocks = setupPushManager({ permission: 'granted' })!
+    const fresh = makePushSubscription()
+    mocks.mockSubscribe.mockResolvedValueOnce(fresh)
     mockSubscribeToPush.mockResolvedValueOnce({ error: 'Unauthorized' })
     const { result } = renderHook(() => usePushSubscription())
 
@@ -150,6 +152,20 @@ describe('usePushSubscription', () => {
     })
 
     expect(outcome).toBe('failed')
+    expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports failed, not a rejection, when the configured key is malformed', async () => {
+    const mocks = setupPushManager({ permission: 'granted' })!
+    const { result } = renderHook(() => usePushSubscription())
+
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.subscribe('not*base64')
+    })
+
+    expect(outcome).toBe('failed')
+    expect(mocks.mockSubscribe).not.toHaveBeenCalled()
   })
 
   it('returns isSupported=false when the Notification API is missing', () => {
@@ -348,6 +364,16 @@ describe('usePushSubscription', () => {
       expect(mockSubscribeToPush).not.toHaveBeenCalled()
     })
 
+    it('drops the browser subscription before subscribing under the new key', async () => {
+      const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+      const mocks = setupPushManager({ permission: 'granted', subscription: old })!
+
+      await readState()
+      const [unsubscribedAt] = vi.mocked(old.unsubscribe).mock.invocationCallOrder
+      const [subscribedAt] = mocks.mockSubscribe.mock.invocationCallOrder
+      expect(unsubscribedAt).toBeLessThan(subscribedAt!)
+    })
+
     it('reports inactive when the server does not save the new subscription', async () => {
       setupPushManager({
         permission: 'granted',
@@ -356,6 +382,46 @@ describe('usePushSubscription', () => {
       mockSubscribeToPush.mockResolvedValueOnce({ error: 'Too many requests' })
 
       expect(await readState()).toBe('inactive')
+    })
+
+    it('drops an unsaved new subscription, so the next load does not report it active', async () => {
+      // A browser that keeps what it is given, so two loads can be compared.
+      let held: PushSubscription | null = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+      const fresh = makePushSubscription('https://push.example.com/new')
+      vi.mocked(held.unsubscribe).mockImplementation(async () => {
+        held = null
+        return true
+      })
+      vi.mocked(fresh.unsubscribe).mockImplementation(async () => {
+        held = null
+        return true
+      })
+      const mocks = setupPushManager({ permission: 'granted' })!
+      mocks.mockGetSubscription.mockImplementation(async () => held)
+      mocks.mockSubscribe.mockImplementation(async () => {
+        held = fresh
+        return fresh
+      })
+      mockSubscribeToPush.mockResolvedValueOnce({ error: 'Too many requests' })
+
+      expect(await readState()).toBe('inactive')
+      expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(await readState()).toBe('inactive')
+    })
+
+    it('reports a state, not a rejection, when the configured key is malformed', async () => {
+      const current = makePushSubscription()
+      const mocks = setupPushManager({ permission: 'granted', subscription: current })!
+      const { result } = renderHook(() => usePushSubscription())
+
+      let state: string | undefined
+      await act(async () => {
+        state = await result.current.deviceState('not*base64')
+      })
+
+      expect(state).toBe('inactive')
+      expect(current.unsubscribe).not.toHaveBeenCalled()
+      expect(mocks.mockSubscribe).not.toHaveBeenCalled()
     })
   })
 

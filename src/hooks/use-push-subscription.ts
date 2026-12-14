@@ -68,7 +68,11 @@ async function readyRegistration(): Promise<ServiceWorkerRegistration | null> {
   }
 }
 
-/** Subscribes this device under `vapidPublicKey`; true once the server saved it. */
+/**
+ * Subscribes this device under `vapidPublicKey`; true once the server saved it.
+ * An unsaved browser subscription is dropped: kept, the next load would match
+ * its key and report the device active with no row to send to.
+ */
 async function subscribeAndSave(
   registration: ServiceWorkerRegistration,
   vapidPublicKey: string,
@@ -84,7 +88,9 @@ async function subscribeAndSave(
     p256dh: json.keys?.p256dh ?? '',
     auth: json.keys?.auth ?? '',
   })
-  return 'data' in saved
+  if ('data' in saved) return true
+  await subscription.unsubscribe()
+  return false
 }
 
 export function usePushSubscription(): PushSubscriptionControls {
@@ -122,10 +128,10 @@ export function usePushSubscription(): PushSubscriptionControls {
     if (!registration) return 'unavailable'
     const subscription = await registration.pushManager.getSubscription()
     if (!subscription) return 'inactive'
-    if (sameKey(subscription.options.applicationServerKey, vapidPublicKey)) return 'active'
 
-    // Made under a previous key: the push service now refuses sends to it.
     try {
+      if (sameKey(subscription.options.applicationServerKey, vapidPublicKey)) return 'active'
+      // Made under a previous key: the push service now refuses sends to it.
       await subscription.unsubscribe()
       // Removed before the save, so a reused endpoint keeps its new row. A
       // refused removal is left to the server, which prunes it on its next send.

@@ -41,6 +41,8 @@ const sub = { endpoint: 'https://fcm.example.com/send/abc', p256dh: 'p256', auth
 function pushServiceError(statusCode: number): Error & { statusCode: number; endpoint: string } {
   return Object.assign(new Error('Received unexpected response code'), {
     statusCode,
+    headers: { location: sub.endpoint },
+    body: `subscription ${sub.endpoint} rejected`,
     endpoint: sub.endpoint,
   })
 }
@@ -69,6 +71,19 @@ describe('webPushService', () => {
     const payload = JSON.parse(call[1] as string) as { url: string }
     expect(payload.url).toBe('/dashboard')
   })
+})
+
+/** Everything a log line must never carry: the capability URL and the keys. */
+function expectNothingSecret(calls: readonly unknown[]): void {
+  const logged = JSON.stringify(calls)
+  expect(logged).not.toContain(sub.endpoint)
+  expect(logged).not.toContain('fcm.example.com')
+  expect(logged).not.toContain(`"${sub.p256dh}"`)
+  expect(logged).not.toContain(`"${sub.auth}"`)
+}
+
+describe('webPushService on a failed send', () => {
+  beforeEach(() => vi.clearAllMocks())
 
   it('throws, keeps the subscription, and logs when sendNotification rejects', async () => {
     mockSendNotification.mockRejectedValueOnce(new Error('Network error'))
@@ -76,19 +91,31 @@ describe('webPushService', () => {
       'Network error',
     )
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(logger.error).toHaveBeenCalledTimes(1)
-  })
-
-  it('throws, keeps the subscription, and logs on a 500 from the push service', async () => {
-    const failure = pushServiceError(500)
-    mockSendNotification.mockRejectedValueOnce(failure)
-
-    await expect(webPushService.sendPush(sub, { title: 'Fail', body: 'Fail' })).rejects.toBe(
-      failure,
+    expect(logger.error).toHaveBeenCalledWith(
+      { err: { name: 'Error', message: 'Network error' } },
+      'Push notification failed',
     )
-    expect(mockDelete).not.toHaveBeenCalled()
-    expect(logger.error).toHaveBeenCalledTimes(1)
   })
+
+  // 403 is not "gone": a misconfigured VAPID key or JWT answers 403 for every
+  // subscription, and pruning on it would delete them all.
+  it.each([500, 403])(
+    'throws, keeps the subscription, and logs a %i without the endpoint',
+    async (statusCode) => {
+      const failure = pushServiceError(statusCode)
+      mockSendNotification.mockRejectedValueOnce(failure)
+
+      await expect(webPushService.sendPush(sub, { title: 'Fail', body: 'Fail' })).rejects.toBe(
+        failure,
+      )
+      expect(mockDelete).not.toHaveBeenCalled()
+      expect(logger.error).toHaveBeenCalledWith(
+        { err: { name: 'Error', message: 'Received unexpected response code', statusCode } },
+        'Push notification failed',
+      )
+      expectNothingSecret(logger.error.mock.calls)
+    },
+  )
 
   it('keeps the subscription when the status code is not a number', async () => {
     const failure = Object.assign(new Error('Odd'), { statusCode: '410' })
@@ -100,9 +127,20 @@ describe('webPushService', () => {
     expect(mockDelete).not.toHaveBeenCalled()
   })
 
-  // 404 and 410: the subscription expired or was removed; 403: it is bound to
-  // another VAPID key (a rotated key pair).
-  it.each([404, 410, 403])(
+  it('logs only the kind of a thrown non-error', async () => {
+    mockSendNotification.mockRejectedValueOnce(sub.endpoint)
+
+    await expect(webPushService.sendPush(sub, { title: 'Fail', body: 'Fail' })).rejects.toBe(
+      sub.endpoint,
+    )
+    expect(logger.error).toHaveBeenCalledWith(
+      { err: { name: 'unknown' } },
+      'Push notification failed',
+    )
+  })
+
+  // 404 and 410: the push service says the subscription expired or was removed.
+  it.each([404, 410])(
     'deletes exactly the stored subscription on a %i and does not throw',
     async (statusCode) => {
       mockSendNotification.mockRejectedValueOnce(pushServiceError(statusCode))
@@ -123,21 +161,32 @@ describe('webPushService', () => {
     },
   )
 
-  it.each([404, 410, 403])(
-    'logs a %i removal without the endpoint URL or keys',
-    async (statusCode) => {
-      mockSendNotification.mockRejectedValueOnce(pushServiceError(statusCode))
+  it.each([404, 410])('logs a %i removal without the endpoint URL or keys', async (statusCode) => {
+    mockSendNotification.mockRejectedValueOnce(pushServiceError(statusCode))
 
-      await webPushService.sendPush(sub, { title: 'Gone', body: 'Gone' })
+    await webPushService.sendPush(sub, { title: 'Gone', body: 'Gone' })
 
-      const lines = [...logger.info.mock.calls, ...logger.warn.mock.calls]
-      expect(lines).toHaveLength(1)
-      expect(lines[0]![0]).toEqual({ statusCode })
-      const logged = JSON.stringify(lines)
-      expect(logged).not.toContain(sub.endpoint)
-      expect(logged).not.toContain('fcm.example.com')
-      expect(logged).not.toContain(`"${sub.p256dh}"`)
-      expect(logged).not.toContain(`"${sub.auth}"`)
-    },
-  )
+    const lines = [...logger.info.mock.calls, ...logger.warn.mock.calls]
+    expect(lines).toHaveLength(1)
+    expect(lines[0]![0]).toEqual({ statusCode })
+    expectNothingSecret(lines)
+  })
+
+  it('rethrows the push error, not the delete error, when the prune fails', async () => {
+    const gone = pushServiceError(410)
+    mockSendNotification.mockRejectedValueOnce(gone)
+    // A failed query names its statement and bound values: here, the endpoint.
+    const pruneFailure = Object.assign(new Error(`Failed query: delete ${sub.endpoint}`), {
+      name: 'DrizzleQueryError',
+      params: [sub.endpoint, sub.p256dh, sub.auth],
+    })
+    mockWhereDelete.mockRejectedValueOnce(pruneFailure)
+
+    await expect(webPushService.sendPush(sub, { title: 'Gone', body: 'Gone' })).rejects.toBe(gone)
+    expect(logger.error).toHaveBeenCalledWith(
+      { statusCode: 410, err: { name: 'DrizzleQueryError' } },
+      'Pruning a gone push subscription failed',
+    )
+    expectNothingSecret(logger.error.mock.calls)
+  })
 })
