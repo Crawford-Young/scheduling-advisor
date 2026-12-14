@@ -313,6 +313,21 @@ function seriesFillChanged(current: SeriesRow, merged: SeriesFill): boolean {
 }
 
 /**
+ * Whether a save changes any variant other than `weekday`'s (cybond-specs#46):
+ * a weekday-scoped rebuild plans and fills that weekday alone, so another
+ * weekday's new title, description or details would never reach its rows.
+ */
+function otherVariantsChanged(
+  before: readonly DayVariant[],
+  after: readonly DayVariant[],
+  weekday: number,
+): boolean {
+  const others = (variants: readonly DayVariant[]): DayVariant[] =>
+    variants.filter((variant) => variant.weekday !== weekday)
+  return !isDeepStrictEqual(others(before), others(after))
+}
+
+/**
  * What a weekday-scoped rebuild gives that weekday's kept rows (cybond-specs#46):
  * each title or description the edited variant names with a value other than
  * the stored variant's.
@@ -974,19 +989,20 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   }
   // One weekday's new slot and nothing else carried or filled: that weekday
   // alone is rebuilt. Anything more takes the whole rule's rebuild.
+  const [weekday] = newSlotDays
   const scoped =
+    weekday !== undefined &&
     newSlotDays.length === 1 &&
     !fixedChanged &&
     !reminderChanged &&
     !trackedChanged &&
-    !seriesFillChanged(current, merged)
+    !seriesFillChanged(current, merged) &&
+    !otherVariantsChanged(current.dayVariants, merged.dayVariants, weekday)
   let updated: SeriesRow
   if (rebuild) {
-    const [weekday] = newSlotDays
-    const day =
-      scoped && weekday !== undefined
-        ? { weekday, fill: variantFill(current.dayVariants, merged.dayVariants, weekday) }
-        : undefined
+    const day = scoped
+      ? { weekday, fill: variantFill(current.dayVariants, merged.dayVariants, weekday) }
+      : undefined
     const edited = await editRule(userId, current, updateValues, editWindow, now, day)
     if ('error' in edited) return edited
     updated = edited.data

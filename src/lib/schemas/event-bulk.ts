@@ -176,7 +176,7 @@ export const updateSeriesDaySchema = z
 
 /** "Every <Weekday>" refused: a monthly or yearly series has no weekday of its own. */
 export const SERIES_DAY_FREQ_ERROR = 'Only a weekly or daily series can change one weekday'
-/** "Every <Weekday>" refused: a new time on another day of the week. */
+/** "Every <Weekday>" refused: a new time on another local date than the edited event's. */
 export const SERIES_DAY_CROSSING_ERROR =
   "A weekday's events stay on that day. Move this one on its own, or change the repeat days on the Events page."
 /** "Every <Weekday>" refused: the event was moved on its own to a day the series skips. */

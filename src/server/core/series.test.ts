@@ -903,6 +903,15 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       { dayVariants: [{ weekday: 1, startMinutes: 420 }], title: 'Training' },
     ],
     [
+      'a variant time and another weekday’s new title',
+      {
+        dayVariants: [
+          { weekday: 1, title: 'Legs', startMinutes: 420 },
+          { weekday: 3, title: 'Arms' },
+        ],
+      },
+    ],
+    [
       'a variant time and a new colour',
       { dayVariants: [{ weekday: 1, startMinutes: 420 }], color: '#336699' },
     ],
