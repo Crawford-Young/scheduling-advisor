@@ -687,7 +687,8 @@ export const goalSeriesLinks = pgTable(
 // One row per merge of several series into one, kept for undo. `sources` holds
 // each source's state before the merge; `target_before` the target's own
 // (null when the merge created it). `target_stamp_after` is naive like the
-// `event_series.updated_at` it records: undo refuses once the target moved on.
+// `event_series.updated_at` it records, kept for diagnosis only: the sweep
+// stamps the target, so undo compares the target's own fields, never this.
 
 /** One merged source as it stood before the merge, instants as ISO strings. */
 export interface SeriesMergeSource {

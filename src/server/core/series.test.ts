@@ -193,6 +193,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     ...WEEKLY,
     description: null,
     location: null,
+    dayVariants: [],
     color: null,
     visibility: 'private',
     locationVisible: false,
