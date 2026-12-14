@@ -14,6 +14,7 @@ import {
   type SeriesActionsRow,
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
+import { formatSeriesTiming } from '@/lib/pattern-label'
 import { describeSeriesPattern, seriesHref } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
 import { updateEvent } from '@/server/actions/events'
@@ -107,6 +108,8 @@ export interface SeriesEntry extends EntryActions {
   readonly pattern: string
   /** Where the pattern links: the series (`seriesHref`). */
   readonly href: string
+  /** Time, length and end after the words (`formatSeriesTiming`). */
+  readonly timing: string
 }
 
 /** A series entry's tracking, pattern and edit/delete wiring. */
@@ -130,6 +133,10 @@ export function useSeriesEntry(
     toggleTracked,
     pattern: describeSeriesPattern(series),
     href: seriesHref(series.id),
+    timing: formatSeriesTiming(
+      { ...series, until: series.until === null ? null : new Date(series.until) },
+      use24h,
+    ),
     openEdit,
     openDelete,
     dialogs,
@@ -184,7 +191,7 @@ interface SeriesPatternLineProps {
 }
 
 /**
- * "Repeating · Every weekday", the words linked to the series. The link's name
+ * "Repeating · Every weekday · 9:00 AM · 30m", the words linked to the series. The link's name
  * adds the title, so two rows that repeat alike still name different links.
  */
 export function SeriesPatternLine({
@@ -203,6 +210,7 @@ export function SeriesPatternLine({
       >
         {entry.pattern}
       </Link>
+      {` · ${entry.timing}`}
     </p>
   )
 }

@@ -85,7 +85,7 @@ describe('EventCard — a series', () => {
   it('heads the card with the title and stacks its type, pattern and next start', () => {
     renderCard(seriesTableRow())
     expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
-    expect(card()).toHaveTextContent('Repeating · Mon, Wed, Fri')
+    expect(card()).toHaveTextContent('Repeating · Mon, Wed, Fri · 7:00 AM · 30m')
     expect(card()).toHaveTextContent(/Next Dec 9/)
   })
 
@@ -95,6 +95,11 @@ describe('EventCard — a series', () => {
     const link = within(card()).getByRole('link', { name: 'Mon, Wed, Fri: Morning run' })
     expect(link).toHaveAttribute('href', '/events?edit=ser-1')
     expect(link).toHaveTextContent('Mon, Wed, Fri')
+  })
+
+  it('ends the pattern line with the end date when the series has one', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ until: '2026-08-01T12:00:00.000Z' }) }))
+    expect(card()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · ends 8/1/2026')
   })
 
   it('says "Every weekday" for a Monday-to-Friday series', () => {
