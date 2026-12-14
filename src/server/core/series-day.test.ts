@@ -1,0 +1,558 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// "Every <Weekday>" (cybond-specs#46): one occurrence's edit applied to its
+// weekday alone, written as that weekday's variant. The core runs over a real
+// drizzle query builder on the pg-proxy driver, as in
+// src/server/core/series.sql.test.ts; `respond` plays the database, so each
+// case reads back the exact SQL and bindings that would reach Postgres.
+
+interface Call {
+  readonly sql: string
+  readonly params: readonly unknown[]
+}
+
+/** Where a batch begins in the recorded calls. */
+const BATCH = vi.hoisted(() => '-- batch')
+
+const proxy = vi.hoisted(() => ({
+  calls: [] as Call[],
+  respond: (() => []) as (call: Call) => unknown[][],
+  failBatch: false,
+}))
+
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
+vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
+vi.mock('@/server/google-import/skip-slots', async () => {
+  const { sql } = await import('drizzle-orm')
+  return {
+    importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
+    linkedStartsAfter: vi.fn().mockResolvedValue(new Set()),
+    notLinked: () => sql.raw('not linked'),
+    linked: () => sql.raw('linked'),
+  }
+})
+vi.mock('@/db', async () => {
+  const { drizzle } = await import('drizzle-orm/pg-proxy')
+  const db = drizzle(async (sql: string, params: unknown[]) => {
+    const call = { sql, params }
+    proxy.calls.push(call)
+    return { rows: proxy.respond(call) }
+  })
+  const batch = async (queries: readonly PromiseLike<unknown>[]): Promise<unknown[]> => {
+    proxy.calls.push({ sql: BATCH, params: [] })
+    if (proxy.failBatch) throw new TypeError('the batch failed')
+    const results: unknown[] = []
+    for (const query of queries) results.push(await query)
+    return results
+  }
+  return { db: Object.assign(db, { batch }) }
+})
+
+import { getTableColumns } from 'drizzle-orm'
+import { revalidatePath } from 'next/cache'
+import { eventSeries } from '@/db/schema'
+import { logger } from '@/lib/logger'
+import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
+import { SERIES_FIXED } from '@/server/core/series'
+import {
+  FIXED_EVENT_ERROR,
+  NOT_FOUND,
+  NOT_IN_SERIES,
+  NOT_ON_SERIES_DAY,
+  NO_TIME,
+  SERIES_DAY_CROSSING_ERROR,
+  SERIES_DAY_FREQ_ERROR,
+  updateSeriesDayFor,
+} from '@/server/core/series-edit'
+import { planSeriesGeneration } from '@/server/generation'
+
+const USER = 'user-a'
+const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
+const EVENT = '22222222-2222-4222-8222-bbbbbbbbbbbb'
+const NOW = new Date('2026-01-05T09:30:00.000Z')
+const STAMP = '2026-01-01 00:00:00+00'
+const ZONE = 'Europe/Berlin'
+const MONDAY = 1
+/** Monday 12 January 2026, 09:00 to 09:30 in Berlin (UTC+1). */
+const MONDAY_START = '2026-01-12T08:00:00.000Z'
+const MONDAY_END = '2026-01-12T08:30:00.000Z'
+const PLANNED_MARK = new Date('2026-03-02T00:00:00.000Z')
+
+const MONOTONIC_STAMP =
+  '"updated_at" = greatest(now() at time zone \'utc\', "event_series"."updated_at" + interval \'1 millisecond\')'
+const OWN_SERIES_ROW = '("event_series"."id" = ? and "event_series"."user_id" = ?)'
+const ON_WEEKDAY = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
+/** The edited row, or a future pending row on its weekday in the series' zone. */
+const DAY_TARGETS = [
+  '("events"."user_id" = ? and "events"."series_id" = ? and ("events"."id" = ?',
+  ` or ("events"."status" = ? and "events"."start_at" > ? and ${ON_WEEKDAY})))`,
+].join('')
+const DAY_TARGET_PARAMS = [USER, SERIES, EVENT, 'pending', NOW.toISOString(), ZONE, MONDAY]
+
+function shape(sql: string): string {
+  return sql.replaceAll(/\$\d+/g, '?')
+}
+
+/** One `event_series` row as the driver answers it: a value per column, in column order. */
+function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
+  const row: Record<string, unknown> = {
+    id: SERIES,
+    userId: USER,
+    title: 'Gym',
+    description: 'Warm up first',
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+    tracked: false,
+    fixed: false,
+    details: [],
+    freq: 'weekly',
+    weekdays: [1, 3],
+    startMinutes: 540,
+    durationMin: 30,
+    timeZone: ZONE,
+    dayVariants: [],
+    generatedThrough: '2026-02-28 00:00:00+00',
+    createdAt: STAMP,
+    updatedAt: STAMP,
+    ...overrides,
+  }
+  return [Object.keys(getTableColumns(eventSeries)).map((column) => row[column] ?? null)]
+}
+
+interface Stored {
+  readonly event?: Record<string, unknown> | null
+  readonly series?: Record<string, unknown> | null
+  readonly seriesWritten?: boolean
+}
+
+/** Plays the edited event, its series and their writes. */
+function storedAs({ event = {}, series = {}, seriesWritten = true }: Stored = {}) {
+  return ({ sql }: Call): unknown[][] => {
+    if (sql.startsWith('select') && sql.includes('from "events"')) {
+      if (event === null) return []
+      const row = { seriesId: SERIES, startAt: MONDAY_START, endAt: MONDAY_END, fixed: false }
+      const merged = { ...row, ...event }
+      return [[merged.seriesId, merged.startAt, merged.endAt, merged.fixed]]
+    }
+    if (sql.startsWith('select') && sql.includes('from "event_series"')) {
+      return series === null ? [] : seriesAnswer(series)
+    }
+    if (sql.startsWith('update "event_series"')) {
+      if (!seriesWritten) return []
+      return sql.includes('returning "id"') ? [[SERIES]] : seriesAnswer(series ?? {})
+    }
+    if (sql.startsWith('update "events"')) return [[EVENT]]
+    return []
+  }
+}
+
+function sent(): string[] {
+  return proxy.calls.map((call) => shape(call.sql))
+}
+
+function seriesWrite(): Call {
+  const write = proxy.calls.find((call) => call.sql.startsWith('update "event_series"'))
+  if (!write) throw new Error('no series write')
+  return write
+}
+
+/** The variants the series write stores, parsed from its jsonb binding. */
+function writtenVariants(): unknown {
+  const json = seriesWrite().params.find(
+    (param) => typeof param === 'string' && param.startsWith('['),
+  )
+  return JSON.parse(json as string)
+}
+
+function writes(): Call[] {
+  return proxy.calls.filter((call) => /^(update|delete|insert)/.test(call.sql))
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW })
+  vi.clearAllMocks()
+  proxy.calls.length = 0
+  proxy.failBatch = false
+  proxy.respond = storedAs()
+  vi.mocked(planSeriesGeneration).mockResolvedValue({ rows: [], generatedThrough: PLANNED_MARK })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('updateSeriesDayFor: a fill-only change', () => {
+  it('is one batch: the series row first, then the weekday’s future pending rows and the edited one', async () => {
+    const result = await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    const statements = sent()
+    expect(statements).toHaveLength(5)
+    expect(statements[0]).toMatch(
+      /^select .* from "events" where \("events"\."id" = \? and "events"\."user_id" = \?\)/,
+    )
+    expect(proxy.calls[0]!.params).toEqual([EVENT, USER, 1])
+    expect(statements[1]).toMatch(new RegExp(`^select .* from "event_series" where `))
+    expect(statements[2]).toBe(BATCH)
+    expect(statements[3]).toBe(
+      `update "event_series" set ${MONOTONIC_STAMP}, "day_variants" = ? where ${OWN_SERIES_ROW} returning "id"`,
+    )
+    expect(proxy.calls[3]!.params.slice(1)).toEqual([SERIES, USER])
+    expect(statements[4]).toBe(
+      `update "events" set "title" = ?, "updated_at" = ? where ${DAY_TARGETS} returning "id"`,
+    )
+    expect(proxy.calls[4]!.params).toEqual(['Legs', NOW.toISOString(), ...DAY_TARGET_PARAMS])
+    expect(writtenVariants()).toEqual([{ weekday: MONDAY, title: 'Legs' }])
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
+    expect(planSeriesGeneration).not.toHaveBeenCalled()
+  })
+
+  it('sets the description, null included, and leaves the title alone', async () => {
+    await updateSeriesDayFor(USER, { eventId: EVENT, description: null })
+
+    const occurrences = writes()[1]!
+    expect(shape(occurrences.sql)).toMatch(
+      /^update "events" set "description" = \?, "updated_at" = \? where /,
+    )
+    expect(occurrences.params[0]).toBeNull()
+    expect(writtenVariants()).toEqual([{ weekday: MONDAY, description: null }])
+  })
+
+  it('merges into the weekday’s stored variant and keeps the other weekdays’ in order', async () => {
+    proxy.respond = storedAs({
+      series: {
+        weekdays: [0, 1, 3],
+        dayVariants: [
+          { weekday: 0, title: 'Long walk' },
+          { weekday: 1, startMinutes: 420 },
+          { weekday: 3, title: 'Swim' },
+        ],
+      },
+    })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs', description: 'Squats' })
+
+    expect(writtenVariants()).toEqual([
+      { weekday: 0, title: 'Long walk' },
+      { weekday: 1, startMinutes: 420, title: 'Legs', description: 'Squats' },
+      { weekday: 3, title: 'Swim' },
+    ])
+  })
+
+  it('adds a new weekday’s variant in weekday order, Sunday first', async () => {
+    proxy.respond = storedAs({
+      series: {
+        weekdays: [0, 1, 3],
+        dayVariants: [
+          { weekday: 0, title: 'A' },
+          { weekday: 3, title: 'B' },
+        ],
+      },
+    })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
+
+    expect(writtenVariants()).toEqual([
+      { weekday: 0, title: 'A' },
+      { weekday: MONDAY, title: 'Legs' },
+      { weekday: 3, title: 'B' },
+    ])
+  })
+
+  it('a value the series already has is not a variant: the weekday follows the series again', async () => {
+    proxy.respond = storedAs({
+      series: {
+        dayVariants: [
+          { weekday: 1, title: 'Legs', description: 'Squats' },
+          { weekday: 3, title: 'Swim' },
+        ],
+      },
+    })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Gym', description: 'Warm up first' })
+
+    expect(writtenVariants()).toEqual([{ weekday: 3, title: 'Swim' }])
+    expect(writes()[1]!.params.slice(0, 2)).toEqual(['Gym', 'Warm up first'])
+  })
+
+  it('a null description on a series with none is no variant either', async () => {
+    proxy.respond = storedAs({ series: { description: null } })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, description: null })
+
+    expect(writtenVariants()).toEqual([])
+  })
+
+  it('reads the weekday on the series’ wall clock: Monday evening in Los Angeles is Tuesday in UTC', async () => {
+    proxy.respond = storedAs({
+      event: { startAt: '2026-01-13T03:00:00.000Z', endAt: '2026-01-13T03:30:00.000Z' },
+      series: { timeZone: 'America/Los_Angeles' },
+    })
+
+    const result = await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    expect(writes()[1]!.params.slice(-2)).toEqual(['America/Los_Angeles', MONDAY])
+  })
+
+  it('a series with no zone is read in UTC', async () => {
+    proxy.respond = storedAs({ series: { timeZone: null } })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
+
+    expect(writes()[1]!.params.slice(-2)).toEqual(['UTC', MONDAY])
+  })
+
+  it('a daily series takes a variant for any weekday', async () => {
+    proxy.respond = storedAs({ series: { freq: 'daily', weekdays: null } })
+
+    const result = await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+  })
+
+  it('a fixed event and a fixed series still take a new title: a fill moves nothing', async () => {
+    proxy.respond = storedAs({ event: { fixed: true }, series: { fixed: true } })
+
+    const result = await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+  })
+
+  it('the same times as stored are no time change', async () => {
+    await updateSeriesDayFor(USER, {
+      eventId: EVENT,
+      title: 'Legs',
+      startAt: MONDAY_START,
+      endAt: MONDAY_END,
+    })
+
+    expect(planSeriesGeneration).not.toHaveBeenCalled()
+    expect(writes()).toHaveLength(2)
+  })
+
+  it('a series gone since the read is Not found', async () => {
+    proxy.respond = storedAs({ seriesWritten: false })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
+      error: NOT_FOUND,
+    })
+  })
+
+  it('a batch that throws changed nothing: logged by the error’s class name', async () => {
+    proxy.failBatch = true
+
+    const result = await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })
+
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, seriesId: SERIES, errorName: 'TypeError' },
+      'Series day update failed',
+    )
+  })
+})
+
+describe('updateSeriesDayFor: refusals', () => {
+  it('validates the input itself: a malformed payload reads nothing', async () => {
+    const result = await updateSeriesDayFor(USER, { eventId: 'nope', title: 'Legs' })
+
+    expect(result).toHaveProperty('error')
+    expect(proxy.calls).toEqual([])
+  })
+
+  it.each([
+    ['nothing to change', { eventId: EVENT }],
+    ['a start without an end', { eventId: EVENT, startAt: MONDAY_START }],
+    ['an end before the start', { eventId: EVENT, startAt: MONDAY_END, endAt: MONDAY_START }],
+    ['an unknown key', { eventId: EVENT, title: 'Legs', userId: 'user-b' }],
+  ])('refuses %s', async (_case, input) => {
+    expect(await updateSeriesDayFor(USER, input)).toHaveProperty('error')
+    expect(proxy.calls).toEqual([])
+  })
+
+  it('an event the user does not own is Not found', async () => {
+    proxy.respond = storedAs({ event: null })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
+      error: NOT_FOUND,
+    })
+    expect(writes()).toEqual([])
+  })
+
+  it('an event in no series', async () => {
+    proxy.respond = storedAs({ event: { seriesId: null } })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
+      error: NOT_IN_SERIES,
+    })
+  })
+
+  it('a series the user does not own is Not found', async () => {
+    proxy.respond = storedAs({ series: null })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
+      error: NOT_FOUND,
+    })
+    expect(proxy.calls[1]!.params).toEqual([SERIES, USER, 1])
+  })
+
+  it.each(['monthly', 'yearly'])('a %s series, which has no weekdays', async (freq) => {
+    proxy.respond = storedAs({ series: { freq, weekdays: null } })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
+      error: SERIES_DAY_FREQ_ERROR,
+    })
+    expect(writes()).toEqual([])
+  })
+
+  it('an event with no time has no weekday', async () => {
+    proxy.respond = storedAs({ event: { startAt: null, endAt: null } })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
+      error: NO_TIME,
+    })
+  })
+
+  it('an event moved on its own to a day the series does not repeat on', async () => {
+    proxy.respond = storedAs({ series: { weekdays: [3, 5] } })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs' })).toEqual({
+      error: NOT_ON_SERIES_DAY,
+    })
+    expect(writes()).toEqual([])
+  })
+})
+
+describe('updateSeriesDayFor: a time change', () => {
+  /** Monday 10:00 to 10:30 in Berlin. */
+  const MOVED = { startAt: '2026-01-12T09:00:00.000Z', endAt: '2026-01-12T09:30:00.000Z' }
+
+  it('stores the weekday’s new start and rebuilds that weekday alone', async () => {
+    const result = await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    expect(writtenVariants()).toEqual([{ weekday: MONDAY, startMinutes: 600 }])
+    expect(planSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ dayVariants: [{ weekday: MONDAY, startMinutes: 600 }] }),
+      NOW,
+      expect.anything(),
+      expect.objectContaining({ onlyWeekday: MONDAY }),
+    )
+    const deleted = writes().find((call) => call.sql.startsWith('delete'))!
+    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY})`)
+    expect(deleted.params.slice(-2)).toEqual([ZONE, MONDAY])
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+  })
+
+  it('a new length is the wall-clock minutes from the new start', async () => {
+    await updateSeriesDayFor(USER, {
+      eventId: EVENT,
+      startAt: MONDAY_START,
+      endAt: '2026-01-12T09:15:00.000Z',
+    })
+
+    expect(writtenVariants()).toEqual([{ weekday: MONDAY, durationMin: 75 }])
+    expect(planSeriesGeneration).toHaveBeenCalled()
+  })
+
+  it('moving back to the series’ own time drops the weekday’s time from its variant', async () => {
+    proxy.respond = storedAs({
+      series: { dayVariants: [{ weekday: 1, title: 'Legs', startMinutes: 600, durationMin: 45 }] },
+      event: { startAt: MOVED.startAt, endAt: '2026-01-12T09:45:00.000Z' },
+    })
+
+    await updateSeriesDayFor(USER, { eventId: EVENT, startAt: MONDAY_START, endAt: MONDAY_END })
+
+    expect(writtenVariants()).toEqual([{ weekday: MONDAY, title: 'Legs' }])
+  })
+
+  it('with a title too, the batch ends by giving the weekday’s kept rows the title', async () => {
+    await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs', ...MOVED })
+
+    expect(writtenVariants()).toEqual([{ weekday: MONDAY, title: 'Legs', startMinutes: 600 }])
+    const last = writes().at(-1)!
+    expect(shape(last.sql)).toBe(
+      [
+        'update "events" set "title" = ?, "updated_at" = ? where (("events"."series_id" = ?',
+        ' and "events"."user_id" = ? and "events"."status" = ? and "events"."start_at" > ?)',
+        ` and ${ON_WEEKDAY})`,
+      ].join(''),
+    )
+    expect(last.params).toEqual([
+      'Legs',
+      NOW.toISOString(),
+      SERIES,
+      USER,
+      'pending',
+      NOW.toISOString(),
+      ZONE,
+      MONDAY,
+    ])
+  })
+
+  it('refuses a move to another weekday, and writes nothing', async () => {
+    const result = await updateSeriesDayFor(USER, {
+      eventId: EVENT,
+      startAt: '2026-01-13T08:00:00.000Z',
+      endAt: '2026-01-13T08:30:00.000Z',
+    })
+
+    expect(result).toEqual({ error: SERIES_DAY_CROSSING_ERROR })
+    expect(writes()).toEqual([])
+  })
+
+  it('refuses a move to another weekday on the series’ wall clock, though UTC keeps the day', async () => {
+    // Monday 23:30 UTC is Tuesday 00:30 in Berlin.
+    const result = await updateSeriesDayFor(USER, {
+      eventId: EVENT,
+      startAt: '2026-01-12T23:30:00.000Z',
+      endAt: '2026-01-12T23:45:00.000Z',
+    })
+
+    expect(result).toEqual({ error: SERIES_DAY_CROSSING_ERROR })
+  })
+
+  it('refuses to move a fixed event without allowFixed', async () => {
+    proxy.respond = storedAs({ event: { fixed: true } })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })).toEqual({
+      error: FIXED_EVENT_ERROR,
+    })
+    expect(writes()).toEqual([])
+  })
+
+  it('refuses a fixed series without allowFixed', async () => {
+    proxy.respond = storedAs({ series: { fixed: true } })
+
+    expect(await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })).toEqual({
+      error: SERIES_FIXED,
+    })
+    expect(writes()).toEqual([])
+  })
+
+  it('with allowFixed, a fixed series’ weekday is rebuilt, its fixed rows with it', async () => {
+    proxy.respond = storedAs({ event: { fixed: true }, series: { fixed: true } })
+
+    const result = await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED, allowFixed: true })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    const deleted = writes().find((call) => call.sql.startsWith('delete'))!
+    expect(shape(deleted.sql)).not.toContain('"events"."fixed" = ?')
+  })
+
+  it('a rebuild that fails answers the rule edit’s own error', async () => {
+    proxy.failBatch = true
+
+    const result = await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+    expect(result).toEqual({
+      error: "Couldn't update this series' upcoming events. Save again to retry.",
+    })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})

@@ -13,9 +13,19 @@ import {
   SERIES_UPDATE_ERROR,
   updateSeriesOccurrencesSchema,
 } from '@/lib/schemas/event-bulk'
+import { MAX_DESCRIPTION_LENGTH } from '@/lib/schemas/event'
+import { dayVariantSchema, type DayVariant } from '@/lib/schemas/series-variants'
+import { localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { shiftSeriesRule } from '@/lib/series-rule-shift'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
+import {
+  SERIES_FIXED,
+  onWeekday,
+  rebuildSeriesWeekdayFor,
+  type DayFill,
+  type SeriesRow,
+} from '@/server/core/series'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -403,4 +413,222 @@ export async function updateSeriesOccurrencesFor(
   revalidateCalendar()
   logger.info({ userId, seriesId, count: updated.length }, 'Series occurrences updated')
   return { data: { count: updated.length } }
+}
+
+/** "Every <Weekday>" refused: a monthly or yearly series has no weekday of its own. */
+export const SERIES_DAY_FREQ_ERROR = 'Only a weekly or daily series can change one weekday'
+/** "Every <Weekday>" refused: a new time on another day of the week. */
+export const SERIES_DAY_CROSSING_ERROR =
+  "A weekday's events stay on that day. Move this one on its own, or change the repeat days on the Events page."
+/** "Every <Weekday>" refused: the event was moved on its own to a day the series skips. */
+export const NOT_ON_SERIES_DAY = "This event isn't on one of its series' days"
+
+const MINUTES_PER_HOUR = 60
+
+const updateSeriesDaySchema = z
+  .strictObject({
+    eventId: z.uuid(),
+    title: dayVariantSchema.shape.title,
+    description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
+    startAt: z.iso.datetime().optional(),
+    endAt: z.iso.datetime().optional(),
+    allowFixed: z.boolean().optional(),
+  })
+  .refine((u) => (u.startAt === undefined) === (u.endAt === undefined), {
+    message: 'startAt and endAt go together',
+    path: ['endAt'],
+  })
+  .refine(
+    (u) =>
+      u.startAt === undefined ||
+      u.endAt === undefined ||
+      new Date(u.endAt).getTime() > new Date(u.startAt).getTime(),
+    { message: 'endAt must be after startAt', path: ['endAt'] },
+  )
+  .refine((u) => u.title !== undefined || u.description !== undefined || u.startAt !== undefined, {
+    message: 'Nothing to change',
+  })
+
+interface SeriesDayEdited {
+  readonly data: { readonly weekday: number }
+}
+export type SeriesDayResult = SeriesDayEdited | Failure
+
+/** What an "Every <Weekday>" edit asks of that weekday's variant. */
+interface VariantChange extends DayFill {
+  readonly startMinutes?: number
+  readonly durationMin?: number
+}
+
+/**
+ * The weekday's variant with `change` written over the stored one. A value
+ * the series itself has is no variant: the key goes, so the weekday follows
+ * the series again (a later rename reaches it).
+ */
+function editedVariant(
+  series: SeriesRow,
+  weekday: number,
+  change: VariantChange,
+): Record<string, unknown> {
+  const base: Record<keyof VariantChange, unknown> = {
+    title: series.title,
+    description: series.description ?? null,
+    startMinutes: series.startMinutes,
+    durationMin: series.durationMin,
+  }
+  const stored = series.dayVariants.find((variant) => variant.weekday === weekday)
+  const variant: Record<string, unknown> = { ...stored, weekday }
+  for (const key of Object.keys(change) as (keyof VariantChange)[]) {
+    if (change[key] === base[key]) delete variant[key]
+    else variant[key] = change[key]
+  }
+  return variant
+}
+
+/** The stored list with `variant` in its weekday's place, Sunday first; one with only its weekday goes. */
+function withVariant(
+  variants: readonly DayVariant[],
+  variant: Record<string, unknown>,
+): DayVariant[] {
+  const others = variants.filter((stored) => stored.weekday !== variant.weekday)
+  const kept = Object.keys(variant).length > 1 ? [variant as unknown as DayVariant] : []
+  return [...others, ...kept].sort((a, b) => a.weekday - b.weekday)
+}
+
+interface WallClockDay {
+  readonly weekday: number
+  readonly minutes: number
+}
+
+/** The weekday (0 = Sunday) and minutes after midnight of `instant` on the wall clock of `zone`. */
+function wallClockDay(zone: string, instant: Date): WallClockDay {
+  const wc = zonedWallClock(zone, instant)
+  return {
+    weekday: localWeekday(wc.year, wc.month, wc.day),
+    minutes: wc.hour * MINUTES_PER_HOUR + wc.minute,
+  }
+}
+
+/**
+ * "Every <Weekday>" (cybond-specs#46): one occurrence's edit applied to the
+ * occurrences of its weekday alone, read on the wall clock of the series' zone
+ * (UTC when it has none), and stored as that weekday's variant so occurrences
+ * generated later match. Only a weekly or daily series has a weekday of its
+ * own (`SERIES_DAY_FREQ_ERROR`), and the event must stand on one of its days
+ * (`NOT_ON_SERIES_DAY`).
+ *
+ * A title or description alone is a fill: ONE `db.batch`, the series row first
+ * with `SERIES_STAMP` (#446), then the edited row and the weekday's future
+ * pending rows, as "All in series" writes fields: a fixed or linked row takes
+ * a new title too, since a fill moves nothing. Past and completed rows other
+ * than the edited one are untouched.
+ *
+ * A new start or end is a time change: it stays on the weekday
+ * (`SERIES_DAY_CROSSING_ERROR`), it needs `allowFixed` on a fixed series
+ * (`SERIES_FIXED`) or a fixed event (`FIXED_EVENT_ERROR`), and it rebuilds that
+ * weekday alone (`rebuildSeriesWeekdayFor`, the weekday-scoped rule edit), a
+ * title or description in the same batch. The rebuild keeps what any rule edit
+ * keeps: rows fixed on their own, linked or checked in stay at their time.
+ */
+export async function updateSeriesDayFor(userId: string, input: unknown): Promise<SeriesDayResult> {
+  const parsed = updateSeriesDaySchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { eventId, title, description, startAt, endAt, allowFixed } = parsed.data
+
+  const [edited] = await db
+    .select({
+      seriesId: events.seriesId,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      fixed: events.fixed,
+    })
+    .from(events)
+    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
+    .limit(1)
+  if (!edited) return { error: NOT_FOUND }
+  if (edited.seriesId === null) return { error: NOT_IN_SERIES }
+  const seriesId = edited.seriesId
+
+  const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
+  const [series] = await db.select().from(eventSeries).where(seriesWhere).limit(1)
+  if (!series) return { error: NOT_FOUND }
+  if (series.freq !== 'weekly' && series.freq !== 'daily') return { error: SERIES_DAY_FREQ_ERROR }
+  if (edited.startAt === null) return { error: NO_TIME }
+
+  const zone = series.timeZone ?? 'UTC'
+  const { weekday } = wallClockDay(zone, edited.startAt)
+  if (series.freq === 'weekly' && !(series.weekdays ?? []).includes(weekday)) {
+    return { error: NOT_ON_SERIES_DAY }
+  }
+
+  const fill: DayFill = {
+    ...(title !== undefined ? { title } : {}),
+    ...(description !== undefined ? { description } : {}),
+  }
+  const start = startAt === undefined ? null : new Date(startAt)
+  const end = endAt === undefined ? null : new Date(endAt)
+  const timeChanged =
+    start !== null &&
+    end !== null &&
+    (start.getTime() !== edited.startAt.getTime() || end.getTime() !== edited.endAt?.getTime())
+
+  if (start !== null && end !== null && timeChanged) {
+    const moved = wallClockDay(zone, start)
+    if (moved.weekday !== weekday) return { error: SERIES_DAY_CROSSING_ERROR }
+    if (allowFixed !== true && series.fixed) return { error: SERIES_FIXED }
+    if (allowFixed !== true && edited.fixed) return { error: FIXED_EVENT_ERROR }
+    // The new length as shown in the series' zone (#393); an end in a
+    // repeated hour can read at or before its start, which keeps real time.
+    const wallLength = wallClockShiftSeconds(zone, start, end)
+    const length = wallLength > 0 ? wallLength : (end.getTime() - start.getTime()) / MS_PER_SECOND
+    const variant = editedVariant(series, weekday, {
+      ...fill,
+      startMinutes: moved.minutes,
+      durationMin: Math.ceil(length / SECONDS_PER_MINUTE),
+    })
+    const dayVariants = withVariant(series.dayVariants, variant)
+    const rebuilt = await rebuildSeriesWeekdayFor(userId, series, { weekday, dayVariants, fill })
+    if ('error' in rebuilt) return rebuilt
+  } else {
+    const dayVariants = withVariant(series.dayVariants, editedVariant(series, weekday, fill))
+    const now = new Date()
+    const targets = and(
+      eq(events.userId, userId),
+      eq(events.seriesId, seriesId),
+      or(
+        eq(events.id, eventId),
+        and(eq(events.status, 'pending'), gt(events.startAt, now), onWeekday(zone, weekday)),
+      ),
+    )
+    try {
+      // ONE batch, the series row FIRST (#446): a sweep that read the old row
+      // fails its guarded claim, and one that claimed it first has committed
+      // its rows before the occurrences' UPDATE reads, so they take the fill.
+      const [written] = await db.batch([
+        db
+          .update(eventSeries)
+          .set({ dayVariants, updatedAt: SERIES_STAMP })
+          .where(seriesWhere)
+          .returning({ id: eventSeries.id }),
+        db
+          .update(events)
+          .set({ ...fill, updatedAt: now })
+          .where(targets)
+          .returning({ id: events.id }),
+      ])
+      // Gone since the read: its delete took or unlinked its rows, so nothing changed.
+      if (written.length === 0) return { error: NOT_FOUND }
+    } catch (err) {
+      // The name only: a driver error holds the statement and its bound values, the title included.
+      logger.error(
+        { userId, seriesId, errorName: errorName(unwrapQueryError(err)) },
+        'Series day update failed',
+      )
+      return { error: SERIES_EDIT_FAILED }
+    }
+  }
+
+  revalidateCalendar()
+  logger.info({ userId, seriesId, weekday, timeChanged }, 'Series day updated')
+  return { data: { weekday } }
 }
