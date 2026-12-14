@@ -8,6 +8,8 @@ import {
   eventSeries,
   calendarPrefs,
   friendships,
+  seriesMergeEvents,
+  seriesMerges,
   userGear,
   users,
 } from '@/db/schema'
@@ -208,4 +210,87 @@ it('userGear links to a series that nulls out on the series delete, indexed for 
     index.config.where === undefined,
   ])
   expect(indexes).toEqual([['user_gear_series_id_idx', ['series_id'], false, true]])
+})
+
+// cybond-specs#46 (migration 0055): per-weekday variants and the merge record.
+describe('series day variants and merges', () => {
+  const foreignKeyOf = (table: Parameters<typeof getTableConfig>[0], column: string) => {
+    const key = getTableConfig(table).foreignKeys.find(
+      (fk) => fk.reference().columns[0]?.name === column,
+    )
+    return key && { to: getTableName(key.reference().foreignTable), onDelete: key.onDelete }
+  }
+
+  it('eventSeries carries a non-null dayVariants list defaulting to empty, checked as an array', () => {
+    expect(eventSeries.dayVariants.name).toBe('day_variants')
+    expect(eventSeries.dayVariants.notNull).toBe(true)
+    expect(eventSeries.dayVariants.default).toEqual([])
+    const checks = getTableConfig(eventSeries).checks.map((c) => c.name)
+    expect(checks).toContain('event_series_day_variants_array')
+  })
+
+  it('eventSeries points mergedIntoId at another series, unlinked when that one goes', () => {
+    expect(eventSeries.mergedIntoId.name).toBe('merged_into_id')
+    expect(eventSeries.mergedIntoId.notNull).toBe(false)
+    expect(foreignKeyOf(eventSeries, 'merged_into_id')).toEqual({
+      to: 'event_series',
+      onDelete: 'set null',
+    })
+    const indexes = getTableConfig(eventSeries).indexes.map((i) => i.config.name)
+    expect(indexes).toContain('event_series_merged_into_id_idx')
+  })
+
+  it('seriesMerges is owned by a user and a target series, both cascading', () => {
+    const config = getTableConfig(seriesMerges)
+    expect(config.name).toBe('series_merges')
+    expect(seriesMerges.id.primary).toBe(true)
+    expect(seriesMerges.id.hasDefault).toBe(false)
+    expect(foreignKeyOf(seriesMerges, 'user_id')).toEqual({ to: 'users', onDelete: 'cascade' })
+    expect(foreignKeyOf(seriesMerges, 'target_series_id')).toEqual({
+      to: 'event_series',
+      onDelete: 'cascade',
+    })
+    expect(config.indexes.map((i) => i.config.name).sort()).toEqual([
+      'series_merges_target_series_id_idx',
+      'series_merges_user_idx',
+    ])
+  })
+
+  it('seriesMerges keeps the undo state: required flags and sources, optional before and undo', () => {
+    for (const column of [
+      seriesMerges.userId,
+      seriesMerges.targetSeriesId,
+      seriesMerges.targetCreated,
+      seriesMerges.sources,
+      seriesMerges.mergedAt,
+    ]) {
+      expect(column.notNull).toBe(true)
+    }
+    for (const column of [
+      seriesMerges.targetBefore,
+      seriesMerges.targetStampAfter,
+      seriesMerges.undoneAt,
+    ]) {
+      expect(column.notNull).toBe(false)
+    }
+    expect(seriesMerges.mergedAt.getSQLType()).toBe('timestamp with time zone')
+    expect(seriesMerges.undoneAt.getSQLType()).toBe('timestamp with time zone')
+    // Naive like event_series.updated_at, which it records.
+    expect(seriesMerges.targetStampAfter.getSQLType()).toBe('timestamp')
+  })
+
+  it('seriesMergeEvents keys one row per merge and event, cascading from the merge only', () => {
+    const config = getTableConfig(seriesMergeEvents)
+    expect(config.name).toBe('series_merge_events')
+    expect(config.primaryKeys[0]?.columns.map((c) => c.name)).toEqual(['merge_id', 'event_id'])
+    expect(config.foreignKeys).toHaveLength(1)
+    expect(foreignKeyOf(seriesMergeEvents, 'merge_id')).toEqual({
+      to: 'series_merges',
+      onDelete: 'cascade',
+    })
+    expect(seriesMergeEvents.fromSeriesId.notNull).toBe(false)
+    expect(seriesMergeEvents.kind.notNull).toBe(true)
+    expect(seriesMergeEvents.kind.enumValues).toEqual(['reparented', 'inserted'])
+    expect(config.checks.map((c) => c.name)).toEqual(['series_merge_events_kind_valid'])
+  })
 })
