@@ -4,7 +4,6 @@
 // `useOneOffEntry`), and every label, line and control is one component here,
 // so the card only decides where each one sits.
 import * as React from 'react'
-import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Check, Pencil, Trash2 } from 'lucide-react'
 import { Badge, Button, Progress, Switch, toast } from '@/lib/ui'
@@ -15,7 +14,7 @@ import {
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
 import { formatSeriesTiming } from '@/lib/pattern-label'
-import { describeSeriesPattern, seriesHref } from '@/lib/series-pattern-words'
+import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
@@ -106,8 +105,6 @@ export interface SeriesEntry extends EntryActions {
   readonly toggleTracked: (next: boolean) => void
   /** The repeat pattern in words (`describeSeriesPattern`, cybond-specs#46). */
   readonly pattern: string
-  /** Where the pattern links: the series (`seriesHref`). */
-  readonly href: string
   /** Time, length and end after the words (`formatSeriesTiming`). */
   readonly timing: string
 }
@@ -132,7 +129,6 @@ export function useSeriesEntry(
     tracked,
     toggleTracked,
     pattern: describeSeriesPattern(series),
-    href: seriesHref(series.id),
     timing: formatSeriesTiming(
       { ...series, until: series.until === null ? null : new Date(series.until) },
       use24h,
@@ -191,8 +187,9 @@ interface SeriesPatternLineProps {
 }
 
 /**
- * "Repeating · Every weekday · 9:00 AM · 30m", the words linked to the series. The link's name
- * adds the title, so two rows that repeat alike still name different links.
+ * "Repeating · Every weekday · 9:00 AM · 30m". The words open the series in place, as the
+ * row's Edit does (a link to `/events?edit=` would drop the list's search, filters and
+ * scroll). The name adds the title, so two rows that repeat alike name different buttons.
  */
 export function SeriesPatternLine({
   title,
@@ -203,13 +200,14 @@ export function SeriesPatternLine({
     <p className={className}>
       {`${SERIES_TYPE_LABEL} · `}
       {/* The name starts with the visible words (label in name). */}
-      <Link
-        href={entry.href}
+      <button
+        type="button"
+        onClick={entry.openEdit}
         aria-label={`${entry.pattern}: ${title}`}
-        className="underline underline-offset-4"
+        className="cursor-pointer underline underline-offset-4"
       >
         {entry.pattern}
-      </Link>
+      </button>
       {` · ${entry.timing}`}
     </p>
   )

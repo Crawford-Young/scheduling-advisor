@@ -90,11 +90,14 @@ describe('EventCard — a series', () => {
   })
 
   // cybond-specs#46: the pattern in words, linked to the series.
-  it('links the pattern words to the series, named with its title', () => {
+  // In place, like the row's Edit: a link to /events?edit= would drop the list's view.
+  it('opens the series from its pattern words, named with its title', async () => {
     renderCard(seriesTableRow())
-    const link = within(card()).getByRole('link', { name: 'Mon, Wed, Fri: Morning run' })
-    expect(link).toHaveAttribute('href', '/events?edit=ser-1')
-    expect(link).toHaveTextContent('Mon, Wed, Fri')
+    const words = within(card()).getByRole('button', { name: 'Mon, Wed, Fri: Morning run' })
+    expect(words).toHaveTextContent('Mon, Wed, Fri')
+    expect(within(card()).queryByRole('link', { name: /Mon, Wed, Fri/ })).toBeNull()
+    await userEvent.click(words)
+    expect(seriesActions.openEdit).toHaveBeenCalled()
   })
 
   it('ends the pattern line with the end date when the series has one', () => {

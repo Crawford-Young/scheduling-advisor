@@ -54,6 +54,7 @@ const WEEKS = {
   edit: 3,
   oneOff: 4,
   axe: 5,
+  popoverAxe: 7,
 } as const
 
 /** The Sunday (00:00 UTC) of the current week. */
@@ -385,6 +386,25 @@ test.describe('at 1280px', () => {
       .toEqual(shifted(before, Object.keys(before), SHIFT_MS))
     await expect(question(page)).toHaveCount(0)
   })
+
+  // cybond-specs#46: the popover's "Repeats" line and its link, in both themes.
+  for (const [themeIndex, theme] of THEMES.entries()) {
+    test(`the popover's series line has no axe violations in the ${theme} theme`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const prefix = await freshPrefix(TITLE_SCOPE, `popover axe ${theme}`)
+      const sunday = await sundayOf(WEEKS.popoverAxe + themeIndex)
+      await seedTuesdaySeries(prefix, sunday)
+      const region = await openWeek(page, sunday, theme)
+
+      const grip = await gripOf(chip(region, prefix), prefix)
+      await page.mouse.click(grip.x, grip.y)
+      const popover = page.getByRole('dialog', { name: prefix, exact: true })
+      await expect(popover.getByTestId('series-pattern')).toBeVisible()
+      await expectNoAxeViolations(page)
+    })
+  }
 
   for (const [themeIndex, theme] of THEMES.entries()) {
     test(`the question has no axe violations in the ${theme} theme`, async ({ page }) => {
