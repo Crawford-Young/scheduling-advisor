@@ -3,7 +3,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, count, eq, exists, gt, notExists, or, sql } from 'drizzle-orm'
+import { and, count, eq, exists, gt, ne, notExists, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
@@ -19,9 +19,15 @@ import {
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
+  MINUTES_PER_HOUR,
+  localDayKeys,
+  localWeekday,
   resolveGenerationWindow,
   ruleEditWindow,
   skippedDays,
+  slotEnd,
+  wallClockToUtc,
+  zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
@@ -72,6 +78,9 @@ export type KeptFixedCountResult = KeptFixedCounted | Failure
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 const RULE_FLOOR_OFFSET_MS = 1
+// A generation window's end is exclusive and a mark inclusive: a window capped
+// at a mark ends 1 ms past it, so a slot on the mark is still planned.
+const MARK_INCLUSIVE_OFFSET_MS = 1
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
 const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 /** The zone a series with none is read in. */
@@ -219,6 +228,35 @@ export interface DayFill {
   readonly description?: string | null
 }
 
+/** The row an "Every <Weekday>" time change edits (cybond-specs#46), with its new times. */
+export interface EditedOccurrence {
+  readonly id: string
+  readonly startAt: Date
+  readonly endAt: Date
+}
+
+/**
+ * A weekday-scoped rule edit (cybond-specs#46): the weekday whose slot moved,
+ * the fill its kept rows take, and the row the person edited, if any.
+ */
+export interface DayEdit {
+  readonly weekday: number
+  readonly fill: DayFill
+  readonly edited?: EditedOccurrence
+}
+
+/** "Every <Weekday>"'s time change as `rebuildSeriesWeekdayFor` takes it: the variants to store too. */
+export interface WeekdayRebuild extends DayEdit {
+  readonly dayVariants: readonly DayVariant[]
+}
+
+/** Where an upcoming row stands, as the weekday-scoped rebuild reads it first. */
+interface StoredSlot {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+}
+
 interface SeriesSlot {
   readonly startMinutes: number
   readonly durationMin: number
@@ -260,6 +298,45 @@ function variantFill(
       ? { description: edited.description }
       : {}),
   }
+}
+
+/**
+ * Whether `row` stands where the stored rule generates it (cybond-specs#46): a
+ * timed row on one of the rule's days, at that weekday's slot (its variant's
+ * start and length, else the series'), resolved as generation resolves it
+ * (`wallClockToUtc`, `slotEnd`). A row moved on its own does not.
+ */
+function onStoredSlot(series: SeriesRow, row: StoredSlot): boolean {
+  if (row.startAt === null || row.endAt === null || row.allDay) return false
+  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const day = zonedWallClock(zone, row.startAt)
+  const weekday = localWeekday(day.year, day.month, day.day)
+  if (series.freq === 'weekly' && series.weekdays?.includes(weekday) !== true) return false
+  const variant = series.dayVariants.find((v) => v.weekday === weekday)
+  const startMinutes = variant?.startMinutes ?? series.startMinutes
+  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
+  const minute = startMinutes % MINUTES_PER_HOUR
+  const start = wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
+  const end = slotEnd(zone, day, hour, minute, variant?.durationMin ?? series.durationMin, start)
+  return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
+}
+
+/**
+ * Whether every upcoming row of the series but the edited one stands on its
+ * stored slot (`onStoredSlot`). One that does not was moved on its own: to
+ * another weekday a weekday-scoped DELETE would miss it, onto the edited
+ * weekday it would remove it, so only the whole rebuild is safe.
+ */
+async function upcomingOnPattern(
+  current: SeriesRow,
+  upcoming: SQL,
+  edited: EditedOccurrence | undefined,
+): Promise<boolean> {
+  const rows = await db
+    .select({ startAt: events.startAt, endAt: events.endAt, allDay: events.allDay })
+    .from(events)
+    .where(edited === undefined ? upcoming : allOf(upcoming, ne(events.id, edited.id)))
+  return rows.every((row) => onStoredSlot(current, row))
 }
 
 /** The row's start falls on `weekday` (0 = Sunday) on the wall clock of `zone`. */
@@ -490,8 +567,7 @@ async function editRule(
   values: Partial<SeriesInsert>,
   editWindow: GenerationWindow,
   now: Date,
-  weekday?: number,
-  fill: DayFill = {},
+  day?: DayEdit,
 ): Promise<SeriesResult> {
   const seriesId = current.id
   // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
@@ -502,13 +578,20 @@ async function editRule(
     : editWindow.from
   try {
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
+    const edited = day?.edited
     // A weekday-scoped rebuild removes that weekday's rows alone, read on the
-    // wall clock of the series' zone (unchanged by such an edit).
-    const scope =
+    // wall clock of the series' zone (unchanged by such an edit), unless a row
+    // was moved on its own: then the whole rule is rebuilt.
+    const weekday = day?.weekday
+    const dayScope =
       weekday === undefined ? [] : [onWeekday(current.timeZone ?? DEFAULT_TIME_ZONE, weekday)]
+    const scoped = weekday !== undefined && (await upcomingOnPattern(current, upcoming, edited))
+    const scope = scoped ? dayScope : []
+    // The edited row is moved by its own statement below, never removed.
+    const spared = edited === undefined ? [] : [ne(events.id, edited.id)]
     const removed = current.fixed
-      ? allOf(upcoming, notLinked(), noCheckIn(), ...scope)
-      : allOf(upcoming, eq(events.fixed, false), notLinked(), noCheckIn(), ...scope)
+      ? allOf(upcoming, notLinked(), noCheckIn(), ...scope, ...spared)
+      : allOf(upcoming, eq(events.fixed, false), notLinked(), noCheckIn(), ...scope, ...spared)
     const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -521,21 +604,39 @@ async function editRule(
       importedSkipSlots(userId),
       linkedStartsAfter(userId, seriesId, now),
     ])
-    const plan = await planSeriesGeneration(next, now, editWindow, {
+    // The other weekdays keep their rows, so a scoped rebuild plans no further
+    // than the stored mark and never moves it past: the sweep still owes every
+    // weekday what lies beyond it, and plans this one there with the rest.
+    const stored = scoped ? current.generatedThrough : null
+    const window =
+      stored === null
+        ? editWindow
+        : {
+            from: editWindow.from,
+            to: new Date(
+              Math.min(editWindow.to.getTime(), stored.getTime() + MARK_INCLUSIVE_OFFSET_MS),
+            ),
+          }
+    const plan = await planSeriesGeneration(next, now, window, {
       skipFixedDays: true,
       skipStartedDay: true,
       replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
       skipStartAtMs: skipSlots.get(seriesId),
       skipLocalDays: skippedDays(current.timeZone, skipSlots.get(seriesId)),
-      onlyWeekday: weekday,
+      onlyWeekday: scoped ? weekday : undefined,
     })
-    // The other weekdays keep their rows, so a scoped rebuild never moves the
-    // mark past the stored one: the sweep still owes them what lies beyond it.
-    const stored = current.generatedThrough
-    const mark =
-      weekday === undefined || stored === null || plan.generatedThrough < stored
-        ? plan.generatedThrough
-        : stored
+    const mark = stored === null || plan.generatedThrough < stored ? plan.generatedThrough : stored
+    // The edited row stands on its day at its new time: no planned row beside it.
+    const rows =
+      edited === undefined
+        ? plan.rows
+        : plan.rows.filter(
+            (row) =>
+              !row.startAt ||
+              localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
+                .size > 1,
+          )
+    const fill = day?.fill ?? {}
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -555,15 +656,38 @@ async function editRule(
       ...(next.tracked === current.tracked
         ? []
         : [trackedCarry(seriesId, userId, next.tracked, now)]),
-      ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
+      ...(rows.length > 0 ? [db.insert(events).values(rows)] : []),
+      // The edited row moves whatever kept it from the DELETE: fixed (the
+      // caller's allowFixed), linked, checked in or past (cybond-specs#46).
+      ...(edited === undefined
+        ? []
+        : [
+            db
+              .update(events)
+              .set({
+                ...fill,
+                startAt: edited.startAt,
+                endAt: edited.endAt,
+                reminderSentAt: null,
+                updatedAt: now,
+              })
+              .where(
+                allOf(
+                  eq(events.id, edited.id),
+                  eq(events.userId, userId),
+                  eq(events.seriesId, seriesId),
+                ),
+              ),
+          ]),
       // Last, so the rows the DELETE kept on the weekday take a new title or
-      // description as the rebuilt ones did from the plan (cybond-specs#46).
+      // description as the rebuilt ones did from the plan (cybond-specs#46),
+      // on the weekday alone even when the whole rule was rebuilt.
       ...(Object.keys(fill).length > 0
         ? [
             db
               .update(events)
               .set({ ...fill, updatedAt: now })
-              .where(allOf(upcoming, ...scope)),
+              .where(allOf(upcoming, ...dayScope)),
           ]
         : []),
     ])
@@ -804,10 +928,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const scoped = newSlotDays.length === 1 && !fixedChanged && !reminderChanged && !trackedChanged
   let updated: SeriesRow
   if (rebuild) {
-    const weekday = scoped ? newSlotDays[0] : undefined
-    const fill =
-      weekday === undefined ? {} : variantFill(current.dayVariants, merged.dayVariants, weekday)
-    const edited = await editRule(userId, current, updateValues, editWindow, now, weekday, fill)
+    const [weekday] = newSlotDays
+    const day =
+      scoped && weekday !== undefined
+        ? { weekday, fill: variantFill(current.dayVariants, merged.dayVariants, weekday) }
+        : undefined
+    const edited = await editRule(userId, current, updateValues, editWindow, now, day)
     if ('error' in edited) return edited
     updated = edited.data
   } else if (fixedChanged || reminderChanged || trackedChanged) {
@@ -850,11 +976,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
 export async function rebuildSeriesWeekdayFor(
   userId: string,
   current: SeriesRow,
-  change: {
-    readonly weekday: number
-    readonly dayVariants: readonly DayVariant[]
-    readonly fill: DayFill
-  },
+  change: WeekdayRebuild,
 ): Promise<SeriesResult> {
   const now = new Date()
   const editWindow = ruleEditWindow(now, {
@@ -862,7 +984,7 @@ export async function rebuildSeriesWeekdayFor(
     timeZone: current.timeZone,
   })
   const values = { dayVariants: [...change.dayVariants] }
-  return editRule(userId, current, values, editWindow, now, change.weekday, change.fill)
+  return editRule(userId, current, values, editWindow, now, change)
 }
 
 /**

@@ -581,7 +581,12 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       durationMin: typedSlot?.durationMin ?? Math.ceil(length / SECONDS_PER_MINUTE),
     })
     const dayVariants = withVariant(series.dayVariants, variant)
-    const rebuilt = await rebuildSeriesWeekdayFor(userId, series, { weekday, dayVariants, fill })
+    const rebuilt = await rebuildSeriesWeekdayFor(userId, series, {
+      weekday,
+      dayVariants,
+      fill,
+      edited: { id: eventId, startAt: start, endAt: end },
+    })
     if ('error' in rebuilt) return rebuilt
   } else {
     const dayVariants = withVariant(series.dayVariants, editedVariant(series, weekday, fill))

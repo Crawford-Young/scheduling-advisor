@@ -10,15 +10,24 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, users } from '@/db/schema'
+import {
+  checkIns,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
 import { localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
+import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '46000000-0000-4000-8000-000000000046'
+const CAL = 'person@example.com'
 const ZONE = 'Europe/Berlin'
 const MONDAY = 1
 const WEDNESDAY = 3
@@ -28,7 +37,8 @@ const MOVED_HOUR = 10
 const NEW_BASE_HOUR = 8
 const DURATION_MIN = 30
 const MS_PER_MINUTE = 60_000
-const MS_PER_DAY = 24 * MINUTES_PER_HOUR * MS_PER_MINUTE
+const MS_PER_HOUR = MINUTES_PER_HOUR * MS_PER_MINUTE
+const MS_PER_DAY = 24 * MS_PER_HOUR
 const DAYS_PER_WEEK = 7
 const MOVE_MS = (MOVED_HOUR - START_HOUR) * MINUTES_PER_HOUR * MS_PER_MINUTE
 
@@ -45,9 +55,18 @@ beforeAll(async () => {
   await db
     .insert(users)
     .values({ id: OWNER, email: 'pg-46@example.test', name: 'Owner', username: 'pg_46' })
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId: CAL,
+    summary: 'Person',
+    timeZone: 'UTC',
+    accessRole: 'owner',
+    selected: true,
+  })
 })
 
 beforeEach(async () => {
+  await db.delete(googleEventLinks).where(eq(googleEventLinks.userId, OWNER))
   await db.delete(checkIns).where(eq(checkIns.userId, OWNER))
   await db.delete(events).where(eq(events.userId, OWNER))
   await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
@@ -270,5 +289,187 @@ describe('updateSeriesDayFor on Postgres (cybond-specs#46)', () => {
     expect(mondays.every((row) => row.title === 'Legs')).toBe(true)
     expect(wednesdays.length).toBeGreaterThan(0)
     expect(wednesdays.every((row) => row.title === 'Training')).toBe(true)
+  })
+})
+
+/** `row`'s time moved an hour on, as the edit sends it. */
+function movedTimes(row: Row): { startAt: string; endAt: string } {
+  const start = row.startAt.getTime() + MOVE_MS
+  return {
+    startAt: new Date(start).toISOString(),
+    endAt: new Date(start + DURATION_MIN * MS_PER_MINUTE).toISOString(),
+  }
+}
+
+/** The series' rows on the local day of `instant`, in the series' zone. */
+async function rowsOnDayOf(seriesId: string, instant: Date): Promise<Row[]> {
+  const day = zonedWallClock(ZONE, instant)
+  return (await rowsOf(seriesId)).filter((row) => {
+    const other = zonedWallClock(ZONE, row.startAt)
+    return other.year === day.year && other.month === day.month && other.day === day.day
+  })
+}
+
+describe('updateSeriesDayFor: a row moved on its own rebuilds the whole rule (cybond-specs#46)', () => {
+  it('a Monday moved to Tuesday, then a Monday time edit: that week has one row, on Monday', async () => {
+    const seriesId = await seedSeries()
+    const [edited, second] = await upcomingOn(seriesId, MONDAY)
+    const tuesday = new Date(second!.startAt.getTime() + MS_PER_DAY)
+    await db
+      .update(events)
+      .set({ startAt: tuesday, endAt: new Date(tuesday.getTime() + DURATION_MIN * MS_PER_MINUTE) })
+      .where(eq(events.id, second!.id))
+
+    const result = await updateSeriesDayFor(OWNER, { eventId: edited!.id, ...movedTimes(edited!) })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    const mondayAndTuesday = [
+      ...(await rowsOnDayOf(seriesId, second!.startAt)),
+      ...(await rowsOnDayOf(seriesId, tuesday)),
+    ]
+    expect(mondayAndTuesday).toHaveLength(1)
+    expect(weekdayOf(mondayAndTuesday[0]!.startAt)).toBe(MONDAY)
+    expect(hourOf(mondayAndTuesday[0]!.startAt)).toBe(MOVED_HOUR)
+  })
+
+  it('a Wednesday moved onto a Monday, then a Monday edit: that Wednesday is generated again', async () => {
+    const seriesId = await seedSeries()
+    const [edited, second] = await upcomingOn(seriesId, MONDAY)
+    const wednesdayStart = second!.startAt.getTime() + 2 * MS_PER_DAY
+    const wednesday = (await upcomingOn(seriesId, WEDNESDAY)).find(
+      (row) => row.startAt.getTime() === wednesdayStart,
+    )
+    const onMonday = new Date(second!.startAt.getTime() + 3 * MINUTES_PER_HOUR * MS_PER_MINUTE)
+    await db
+      .update(events)
+      .set({
+        startAt: onMonday,
+        endAt: new Date(onMonday.getTime() + DURATION_MIN * MS_PER_MINUTE),
+      })
+      .where(eq(events.id, wednesday!.id))
+
+    await updateSeriesDayFor(OWNER, { eventId: edited!.id, ...movedTimes(edited!) })
+
+    const wednesdays = await rowsOnDayOf(seriesId, new Date(wednesdayStart))
+    expect(wednesdays.map((row) => row.startAt.getTime())).toEqual([wednesdayStart])
+    const mondays = await rowsOnDayOf(seriesId, second!.startAt)
+    expect(mondays.map((row) => hourOf(row.startAt))).toEqual([MOVED_HOUR])
+  })
+})
+
+describe('updateSeriesDayFor: the edited row always moves (cybond-specs#46)', () => {
+  type Keep = (seriesId: string, row: Row) => Promise<void>
+
+  const keeps: [string, Keep, boolean][] = [
+    [
+      'fixed on its own, moved with allowFixed',
+      async (_, row) => {
+        await db.update(events).set({ fixed: true }).where(eq(events.id, row.id))
+      },
+      true,
+    ],
+    [
+      'linked to Google',
+      async (_, row) => {
+        await db.insert(googleEventLinks).values({
+          userId: OWNER,
+          calendarId: CAL,
+          googleEventId: 'g-46-edited',
+          kind: 'event',
+          eventId: row.id,
+          etag: '"e1"',
+        })
+      },
+      false,
+    ],
+    [
+      'checked in',
+      async (seriesId, row) => {
+        await db.insert(checkIns).values({
+          userId: OWNER,
+          eventId: row.id,
+          seriesId,
+          occurredAt: row.startAt,
+          results: [],
+        })
+      },
+      false,
+    ],
+  ]
+
+  it.each(keeps)(
+    '%s: it keeps its id, moves, and stands alone on its day',
+    async (_, keep, allowFixed) => {
+      const seriesId = await seedSeries()
+      const [edited] = await upcomingOn(seriesId, MONDAY)
+      await keep(seriesId, edited!)
+
+      const result = await updateSeriesDayFor(OWNER, {
+        eventId: edited!.id,
+        ...movedTimes(edited!),
+        ...(allowFixed ? { allowFixed } : {}),
+      })
+
+      expect(result).toEqual({ data: { weekday: MONDAY } })
+      const moved = await rowById(edited!.id)
+      expect(moved?.startAt.getTime()).toBe(edited!.startAt.getTime() + MOVE_MS)
+      const sameDay = await rowsOnDayOf(seriesId, edited!.startAt)
+      expect(sameDay.map((row) => row.id)).toEqual([edited!.id])
+    },
+  )
+
+  it('a past row moves and takes the title, and the upcoming Mondays follow', async () => {
+    const seriesId = await seedSeries()
+    const { past } = await seedPastAndCompleted(seriesId)
+    const before = (await rowById(past))!
+
+    const result = await updateSeriesDayFor(OWNER, {
+      eventId: past,
+      title: 'Legs',
+      ...movedTimes(before),
+    })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    const moved = await rowById(past)
+    expect(moved?.startAt.getTime()).toBe(before.startAt.getTime() + MOVE_MS)
+    expect(moved?.title).toBe('Legs')
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    expect(mondays.length).toBeGreaterThan(0)
+    expect(mondays.every((row) => hourOf(row.startAt) === MOVED_HOUR)).toBe(true)
+  })
+})
+
+describe('updateSeriesDayFor: a scoped rebuild stops at the stored mark (cybond-specs#46)', () => {
+  it('plans no Monday past the mark; the sweep then gives one Monday a week at the new time', async () => {
+    const seriesId = await seedSeries()
+    const [edited, , third] = await upcomingOn(seriesId, MONDAY)
+    // Generated only through the Tuesday after the third Monday.
+    const mark = new Date(third!.startAt.getTime() + MS_PER_DAY)
+    await db.delete(events).where(and(eq(events.seriesId, seriesId), gt(events.startAt, mark)))
+    await db.update(eventSeries).set({ generatedThrough: mark }).where(eq(eventSeries.id, seriesId))
+
+    await updateSeriesDayFor(OWNER, { eventId: edited!.id, ...movedTimes(edited!) })
+
+    const pastTheMark = (await rowsOf(seriesId)).filter((row) => row.startAt > mark)
+    expect(pastTheMark).toEqual([])
+
+    await generateEvents(OWNER)
+
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    expect(mondays.length).toBeGreaterThan(3)
+    expect(mondays.every((row) => hourOf(row.startAt) === MOVED_HOUR)).toBe(true)
+    const days = new Set(
+      mondays.map((row) => {
+        const wc = zonedWallClock(ZONE, row.startAt)
+        return `${wc.year}-${wc.month}-${wc.day}`
+      }),
+    )
+    expect(days.size).toBe(mondays.length)
+    const gaps = mondays
+      .slice(1)
+      .map((row, i) => row.startAt.getTime() - mondays[i]!.startAt.getTime())
+    expect(gaps.every((gap) => Math.abs(gap - DAYS_PER_WEEK * MS_PER_DAY) <= MS_PER_HOUR)).toBe(
+      true,
+    )
   })
 })

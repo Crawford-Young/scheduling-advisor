@@ -69,6 +69,7 @@ import {
   NO_TIME,
   updateSeriesDayFor,
 } from '@/server/core/series-edit'
+import { resolveGenerationWindow } from '@/lib/series-generation'
 import { planSeriesGeneration } from '@/server/generation'
 
 const USER = 'user-a'
@@ -129,11 +130,14 @@ interface Stored {
   readonly event?: Record<string, unknown> | null
   readonly series?: Record<string, unknown> | null
   readonly seriesWritten?: boolean
+  /** The upcoming rows a rebuild reads first, as [startAt, endAt, allDay]. */
+  readonly upcoming?: unknown[][]
 }
 
-/** Plays the edited event, its series and their writes. */
-function storedAs({ event = {}, series = {}, seriesWritten = true }: Stored = {}) {
+/** Plays the edited event, its series, the upcoming rows and their writes. */
+function storedAs({ event = {}, series = {}, seriesWritten = true, upcoming = [] }: Stored = {}) {
   return ({ sql }: Call): unknown[][] => {
+    if (sql.startsWith('select') && sql.includes('"all_day"')) return upcoming
     if (sql.startsWith('select') && sql.includes('from "events"')) {
       if (event === null) return []
       const row = { seriesId: SERIES, startAt: MONDAY_START, endAt: MONDAY_END, fixed: false }
@@ -462,8 +466,8 @@ describe('updateSeriesDayFor: a time change', () => {
       expect.objectContaining({ onlyWeekday: MONDAY }),
     )
     const deleted = writes().find((call) => call.sql.startsWith('delete'))!
-    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY})`)
-    expect(deleted.params.slice(-2)).toEqual([ZONE, MONDAY])
+    expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY}`)
+    expect(deleted.params.slice(-3, -1)).toEqual([ZONE, MONDAY])
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
@@ -611,6 +615,118 @@ describe('updateSeriesDayFor: a time change', () => {
     expect(result).toEqual({ data: { weekday: MONDAY } })
     const deleted = writes().find((call) => call.sql.startsWith('delete'))!
     expect(shape(deleted.sql)).not.toContain('"events"."fixed" = ?')
+  })
+
+  describe('the edited row always moves (cybond-specs#46)', () => {
+    /** The rows the plan answers: the edited row's Monday and the next, at 10:00 Berlin. */
+    const PLANNED_ROWS = ['2026-01-12T09:00:00.000Z', '2026-01-19T09:00:00.000Z'].map((at) => ({
+      userId: USER,
+      seriesId: SERIES,
+      title: 'Gym',
+      startAt: new Date(at),
+      endAt: new Date(Date.parse(at) + 30 * 60_000),
+    }))
+    /** The edited row's own UPDATE: its new times, the reminder re-armed, then the fill. */
+    const EDITED_UPDATE = [
+      'update "events" set "title" = ?, "start_at" = ?, "end_at" = ?, "reminder_sent_at" = ?,',
+      ' "updated_at" = ? where ("events"."id" = ? and "events"."user_id" = ?',
+      ' and "events"."series_id" = ?)',
+    ].join('')
+
+    beforeEach(() => {
+      vi.mocked(planSeriesGeneration).mockResolvedValue({
+        rows: PLANNED_ROWS,
+        generatedThrough: PLANNED_MARK,
+      })
+    })
+
+    it('reads the upcoming rows but the edited one, and the DELETE spares it', async () => {
+      await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+      const read = proxy.calls.find(
+        (call) => call.sql.startsWith('select') && call.sql.includes('"all_day"'),
+      )!
+      expect(shape(read.sql)).toContain('and "events"."id" <> ?)')
+      expect(read.params.at(-1)).toBe(EVENT)
+      const deleted = writes().find((call) => call.sql.startsWith('delete'))!
+      expect(shape(deleted.sql)).toContain(`and ${ON_WEEKDAY} and "events"."id" <> ?)`)
+      expect(deleted.params.slice(-3)).toEqual([ZONE, MONDAY, EVENT])
+    })
+
+    it('inserts no planned row on the edited row’s day, then moves it, then fills the weekday', async () => {
+      await updateSeriesDayFor(USER, { eventId: EVENT, title: 'Legs', ...MOVED })
+
+      const statements = writes()
+      const inserted = statements.findIndex((call) => call.sql.startsWith('insert'))
+      expect(statements[inserted]!.params).toContain('2026-01-19T09:00:00.000Z')
+      expect(statements[inserted]!.params).not.toContain(MOVED.startAt)
+      const moved = statements[inserted + 1]!
+      expect(shape(moved.sql)).toBe(EDITED_UPDATE)
+      expect(moved.params).toEqual([
+        'Legs',
+        MOVED.startAt,
+        MOVED.endAt,
+        null,
+        NOW.toISOString(),
+        EVENT,
+        USER,
+        SERIES,
+      ])
+      expect(statements.at(-1)!.sql).toContain(' set "title" = $1, "updated_at" = $2 where')
+      expect(statements).toHaveLength(inserted + 3)
+    })
+
+    it('with no planned row on its day, nothing is dropped and it still moves', async () => {
+      vi.mocked(planSeriesGeneration).mockResolvedValue({
+        rows: PLANNED_ROWS.slice(1),
+        generatedThrough: PLANNED_MARK,
+      })
+
+      await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+      const statements = writes()
+      expect(statements.at(-2)!.sql.startsWith('insert')).toBe(true)
+      expect(statements.at(-2)!.params).toContain('2026-01-19T09:00:00.000Z')
+      expect(statements.at(-1)!.params.slice(0, 2)).toEqual([MOVED.startAt, MOVED.endAt])
+    })
+
+    it('a fixed edited row moves with allowFixed', async () => {
+      proxy.respond = storedAs({ event: { fixed: true } })
+
+      expect(
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED, allowFixed: true }),
+      ).toEqual({ data: { weekday: MONDAY } })
+      expect(writes().at(-1)!.params.slice(0, 2)).toEqual([MOVED.startAt, MOVED.endAt])
+    })
+
+    it('another row moved on its own: the whole rule is rebuilt, the edited row still spared and moved', async () => {
+      // Tuesday 13 January, 09:00 Berlin: a Monday moved by hand off the rule's days.
+      proxy.respond = storedAs({
+        upcoming: [['2026-01-13T08:00:00.000Z', '2026-01-13T08:30:00.000Z', false]],
+      })
+
+      await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+      const deleted = writes().find((call) => call.sql.startsWith('delete'))!
+      expect(shape(deleted.sql)).not.toContain(ON_WEEKDAY)
+      expect(shape(deleted.sql)).toContain('and "events"."id" <> ?)')
+      const [, , window, options] = vi.mocked(planSeriesGeneration).mock.calls[0]!
+      expect(options?.onlyWeekday).toBeUndefined()
+      expect(window).toEqual(resolveGenerationWindow(NOW))
+      expect(writes().at(-1)!.params.slice(0, 2)).toEqual([MOVED.startAt, MOVED.endAt])
+    })
+
+    it('every other row on its slot: the plan stops at the stored mark', async () => {
+      proxy.respond = storedAs({
+        upcoming: [['2026-01-14T08:00:00.000Z', '2026-01-14T08:30:00.000Z', false]],
+      })
+
+      await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+      const [, , window, options] = vi.mocked(planSeriesGeneration).mock.calls[0]!
+      expect(options?.onlyWeekday).toBe(MONDAY)
+      expect(window).toEqual({ from: NOW, to: new Date('2026-02-28T00:00:00.001Z') })
+    })
   })
 
   it('a rebuild that fails answers the rule edit’s own error', async () => {

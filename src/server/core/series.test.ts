@@ -15,9 +15,15 @@ const mockSelectLimit = vi.hoisted(() => vi.fn())
 /** What a `select … for update` stands for in a batch: the row lock, as a value a case can find. */
 const SERIES_ROW_LOCK = vi.hoisted(() => ({ op: 'for update' }))
 const mockSelectFor = vi.hoisted(() => vi.fn().mockReturnValue(SERIES_ROW_LOCK))
-const mockSelectWhere = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ limit: mockSelectLimit, for: mockSelectFor }),
-)
+/** The rows a select awaited without `limit` answers (a rule edit's upcoming rows, cybond-specs#46). */
+const mockSelectRows = vi.hoisted(() => vi.fn().mockReturnValue([]))
+/** A select's WHERE: limited, locked, or awaited as it stands. */
+const selectWhereResult = vi.hoisted(() => () => ({
+  limit: mockSelectLimit,
+  for: mockSelectFor,
+  then: (resolve: (rows: unknown) => unknown) => resolve(mockSelectRows()),
+}))
+const mockSelectWhere = vi.hoisted(() => vi.fn().mockImplementation(selectWhereResult))
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
 
@@ -97,6 +103,8 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     status: 'events.status',
     startAt: 'events.startAt',
+    endAt: 'events.endAt',
+    allDay: 'events.allDay',
     fixed: 'events.fixed',
     remindMinutesBefore: 'events.remindMinutesBefore',
     tracked: 'events.tracked',
@@ -108,6 +116,7 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
@@ -227,7 +236,8 @@ beforeEach(() => {
   ]) {
     queued.mockReset()
   }
-  mockSelectWhere.mockReset().mockReturnValue({ limit: mockSelectLimit, for: mockSelectFor })
+  mockSelectWhere.mockReset().mockImplementation(selectWhereResult)
+  mockSelectRows.mockReset().mockReturnValue([])
   mockPlanSeriesGeneration
     .mockReset()
     .mockResolvedValue({ rows: [], generatedThrough: PLANNED_MARK })
@@ -914,6 +924,143 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
     expect(result).toEqual({ error: SERIES_FIXED })
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+  describe('a weekday-scoped rebuild reads where the upcoming rows stand first', () => {
+    const NOW = new Date('2026-01-05T09:30:00.000Z')
+    /** The sliding window from NOW: eight weeks on. */
+    const FULL_WINDOW = { from: NOW, to: new Date('2026-03-02T09:30:00.000Z') }
+    const STORED_MARK = new Date('2026-02-01T00:00:00.000Z')
+    /** Wednesday has its own slot, 10:00 for 45 minutes; Monday only a title. */
+    const STORED_VARIANTS = [
+      { weekday: 1, title: 'Legs' },
+      { weekday: 3, startMinutes: 600, durationMin: 45 },
+    ]
+    /** Monday's new time, and a new title for its kept rows. */
+    const EDIT = {
+      id: SERIES_ID,
+      dayVariants: [
+        { weekday: 1, title: 'Arms', startMinutes: 420 },
+        { weekday: 3, startMinutes: 600, durationMin: 45 },
+      ],
+    }
+    const SLOT = (startAt: string, endAt: string | null, allDay = false) => ({
+      startAt: new Date(startAt),
+      endAt: endAt === null ? null : new Date(endAt),
+      allDay,
+    })
+    /** Rows where the stored rule puts them, read in Berlin (UTC+1, UTC+2 from 29 March). */
+    const ON_PATTERN = [
+      SLOT('2026-01-12T08:00:00.000Z', '2026-01-12T08:30:00.000Z'),
+      SLOT('2026-01-14T09:00:00.000Z', '2026-01-14T09:45:00.000Z'),
+      SLOT('2026-01-16T08:00:00.000Z', '2026-01-16T08:30:00.000Z'),
+      SLOT('2026-03-30T07:00:00.000Z', '2026-03-30T07:30:00.000Z'),
+    ]
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(NOW)
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({
+          timeZone: 'Europe/Berlin',
+          dayVariants: STORED_VARIANTS,
+          generatedThrough: STORED_MARK,
+        }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    function planned(): { window: unknown; options: Record<string, unknown> } {
+      const call = mockPlanSeriesGeneration.mock.calls[0]!
+      return { window: call[2], options: call[3] as Record<string, unknown> }
+    }
+
+    it('every row on its slot: that weekday alone, planned no further than the stored mark', async () => {
+      mockSelectRows.mockReturnValueOnce(ON_PATTERN)
+
+      const result = await updateSeriesFor(USER_B, EDIT)
+
+      expect(result).toHaveProperty('data')
+      expect(mockSelectWhere).toHaveBeenCalledWith(FUTURE_PENDING_OF_B)
+      expect(mockDeleteWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          FUTURE_PENDING_OF_B,
+          NOT_FIXED_ITSELF,
+          NOT_LINKED,
+          NO_CHECK_IN,
+          onWeekday('Europe/Berlin', 1),
+        ],
+      })
+      expect(planned().options).toHaveProperty('onlyWeekday', 1)
+      // The window's end is exclusive and the mark inclusive: a slot on the mark is planned.
+      expect(planned().window).toEqual({
+        from: NOW,
+        to: new Date(STORED_MARK.getTime() + 1),
+      })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ generatedThrough: STORED_MARK }),
+      )
+    })
+
+    it('a stored mark past the window plans the whole window', async () => {
+      mockSelectLimit.mockReset().mockResolvedValueOnce([
+        seriesRow({
+          timeZone: 'Europe/Berlin',
+          dayVariants: STORED_VARIANTS,
+          generatedThrough: new Date('2027-01-01T00:00:00.000Z'),
+        }),
+      ])
+
+      await updateSeriesFor(USER_B, EDIT)
+
+      expect(planned().window).toEqual(FULL_WINDOW)
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ generatedThrough: PLANNED_MARK }),
+      )
+    })
+
+    it.each([
+      ['an all-day row', SLOT('2026-01-12T08:00:00.000Z', '2026-01-12T08:30:00.000Z', true)],
+      ['a row with no end', SLOT('2026-01-12T08:00:00.000Z', null)],
+      ['a row with no start', { startAt: null, endAt: null, allDay: false }],
+      [
+        'a row moved to a day the rule skips',
+        SLOT('2026-01-13T08:00:00.000Z', '2026-01-13T08:30:00.000Z'),
+      ],
+      ['a row moved within its day', SLOT('2026-01-12T09:00:00.000Z', '2026-01-12T09:30:00.000Z')],
+      ['a row with its own length', SLOT('2026-01-12T08:00:00.000Z', '2026-01-12T08:45:00.000Z')],
+      [
+        'a row at the series’ time on a day with its own',
+        SLOT('2026-01-14T08:00:00.000Z', '2026-01-14T08:30:00.000Z'),
+      ],
+    ])(
+      '%s: the whole rule is rebuilt, and the fill still reaches the weekday alone',
+      async (_, row) => {
+        mockSelectRows.mockReturnValueOnce([...ON_PATTERN, row])
+
+        const result = await updateSeriesFor(USER_B, EDIT)
+
+        expect(result).toHaveProperty('data')
+        expect(mockDeleteWhere).toHaveBeenCalledWith({
+          op: 'and',
+          args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
+        })
+        expect(planned().options.onlyWeekday).toBeUndefined()
+        expect(planned().window).toEqual(FULL_WINDOW)
+        expect(mockUpdateSet).toHaveBeenCalledWith(
+          expect.objectContaining({ generatedThrough: PLANNED_MARK }),
+        )
+        expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Arms', updatedAt: NOW })
+        expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+          op: 'and',
+          args: [FUTURE_PENDING_OF_B, onWeekday('Europe/Berlin', 1)],
+        })
+      },
+    )
   })
 })
 
