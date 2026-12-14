@@ -19,6 +19,7 @@ vi.mock('@/db/schema', () => ({
     title: 'events.title',
     startAt: 'events.startAt',
     allDay: 'events.allDay',
+    tracked: 'events.tracked',
   },
   checkIns: {
     userId: 'checkIns.userId',
@@ -102,10 +103,16 @@ describe('getDayReflection', () => {
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it('reads only the session user’s events starting in the viewer’s day, in order, capped', async () => {
+  it('reads only the session user’s tracked events starting in the viewer’s day, in order, capped', async () => {
     await getDayReflection()
+    // #798: only a tracked event asks "did you do it?".
     expect(mockEventWhere).toHaveBeenCalledWith(
-      and(eq(events.userId, USER_ID), gte(events.startAt, DAY_START), lt(events.startAt, DAY_END)),
+      and(
+        eq(events.userId, USER_ID),
+        eq(events.tracked, true),
+        gte(events.startAt, DAY_START),
+        lt(events.startAt, DAY_END),
+      ),
     )
     expect(mockOrderBy).toHaveBeenCalledWith(asc(events.startAt), asc(events.id))
     expect(mockEventLimit).toHaveBeenCalledWith(MAX_DAY_EVENTS)

@@ -1459,40 +1459,78 @@ describe('habit tracking', () => {
     return onSubmit.mock.calls[call]![0] as EventFormValues
   }
 
-  // A habit is a tracked SERIES: tracking is offered only once Repeat is on.
-  it('offers no "Track as a habit" switch while Repeat is "Does not repeat"', () => {
+  // #798: a series is tracked by default; a one-off is tracked only on request.
+  it('offers a one-off an off "Track this event" switch, with no weekly target', () => {
     render(<EventFormDialog {...createProps()} />)
+    expect(screen.getByRole('switch', { name: 'Track this event' })).not.toBeChecked()
     expect(screen.queryByRole('switch', { name: 'Track as a habit' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Weekly target')).not.toBeInTheDocument()
   })
 
-  it('shows an off switch, with no target field yet, once Repeat is on', async () => {
+  it('turns tracking on with Repeat, as "Track as a habit" with its weekly target', async () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps()} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
-    expect(screen.getByRole('switch', { name: 'Track as a habit' })).not.toBeChecked()
-    expect(screen.queryByLabelText('Weekly target')).not.toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    expect(screen.getByLabelText('Weekly target')).toHaveValue(7)
   })
 
-  it('turning Repeat off hides tracking, so a one-off is never submitted tracked', async () => {
+  it('follows Repeat until the switch is flipped: Repeat off again leaves a plain one-off', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...createProps({ onSubmit })} />)
+    await selectComboboxOption(user, 'Repeat', 'Daily')
+    await selectComboboxOption(user, 'Repeat', 'Does not repeat')
+    expect(screen.getByRole('switch', { name: 'Track this event' })).not.toBeChecked()
+
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
+    expect('recurrence' in payload).toBe(false)
+  })
+
+  it('keeps a flipped switch through a Repeat round trip, so an edit never silently retracks', async () => {
     const onSubmit = vi.fn()
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps({ onSubmit })} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
     await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
     await selectComboboxOption(user, 'Repeat', 'Does not repeat')
-    expect(screen.queryByRole('switch', { name: 'Track as a habit' })).not.toBeInTheDocument()
+    await selectComboboxOption(user, 'Repeat', 'Weekly')
+    expect(screen.getByRole('switch', { name: 'Track as a habit' })).not.toBeChecked()
 
     const payload = await save(onSubmit)
     expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
+  })
+
+  it('submits a one-off tracked when its switch is turned on, with no weekly target', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...createProps({ onSubmit })} />)
+    await user.click(screen.getByRole('switch', { name: 'Track this event' }))
+    expect(screen.queryByLabelText('Weekly target')).not.toBeInTheDocument()
+
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ tracked: true, weeklyTarget: null })
     expect('recurrence' in payload).toBe(false)
 
-    // Repeat back on: the switch keeps its state, so a Repeat round trip in the /events edit
-    // dialog never silently untracks a habit.
+    // Repeat on: the switch stays on, now as a habit with its target.
     await selectComboboxOption(user, 'Repeat', 'Weekly')
     expect(screen.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
-    const again = await save(onSubmit, 1)
-    expect(again).toMatchObject({ tracked: true })
+    expect(screen.getByLabelText('Weekly target')).toHaveValue(1)
+  })
+
+  it('a weekly target left invalid while repeating does not block a tracked one-off', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...createProps({ onSubmit })} />)
+    await user.click(screen.getByRole('switch', { name: 'Track this event' }))
+    await selectComboboxOption(user, 'Repeat', 'Daily')
+    fireEvent.change(screen.getByLabelText('Weekly target'), { target: { value: '0' } })
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
+    await selectComboboxOption(user, 'Repeat', 'Does not repeat')
+
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ tracked: true, weeklyTarget: null })
   })
 
   it('describes a new habit as a repeating event with a weekly target', () => {
@@ -1504,7 +1542,7 @@ describe('habit tracking', () => {
     expect(screen.getByText('A repeating event with a weekly target.')).toBeInTheDocument()
   })
 
-  it('never submits tracked for a one-off even when seeded tracked', async () => {
+  it('submits a one-off seeded tracked as tracked, with no weekly target', async () => {
     const onSubmit = vi.fn()
     render(
       <EventFormDialog
@@ -1514,8 +1552,33 @@ describe('habit tracking', () => {
         })}
       />,
     )
+    expect(screen.getByRole('switch', { name: 'Track this event' })).toBeChecked()
     const payload = await save(onSubmit)
-    expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
+    expect(payload).toMatchObject({ tracked: true, weeklyTarget: null })
+  })
+
+  it('keeps a series seeded untracked off when Repeat changes', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...createProps({
+          onSubmit,
+          mode: 'edit',
+          showTracking: true,
+          initialValues: {
+            title: 'Run',
+            startAt: START_AT,
+            endAt: END_AT,
+            tracked: false,
+            recurrence: { freq: 'daily' },
+          },
+        })}
+      />,
+    )
+    await selectComboboxOption(user, 'Repeat', 'Weekly')
+    expect(screen.getByRole('switch', { name: 'Track as a habit' })).not.toBeChecked()
+    expect(await save(onSubmit)).toMatchObject({ tracked: false, weeklyTarget: null })
   })
 
   it('emits tracked false and a null target when tracking stays off', async () => {
@@ -1525,12 +1588,11 @@ describe('habit tracking', () => {
     expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
   })
 
-  it('switching tracking on shows the target, derived from the schedule until edited', async () => {
+  it('tracking a series shows the target, derived from the schedule until edited', async () => {
     const onSubmit = vi.fn()
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps({ onSubmit })} />)
     await selectComboboxOption(user, 'Repeat', 'Monthly')
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
     // Monthly → one session a week.
     expect(screen.getByLabelText('Weekly target')).toHaveValue(1)
     await selectComboboxOption(user, 'Repeat', 'Daily')
@@ -1548,7 +1610,6 @@ describe('habit tracking', () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps({ onSubmit })} />)
     await selectComboboxOption(user, 'Repeat', 'Weekly')
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
     fireEvent.change(screen.getByLabelText('Weekly target'), { target: { value: '4' } })
     await selectComboboxOption(user, 'Repeat', 'Daily')
     expect(screen.getByLabelText('Weekly target')).toHaveValue(4)
@@ -1561,7 +1622,6 @@ describe('habit tracking', () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps()} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
     fireEvent.change(screen.getByLabelText('Weekly target'), { target: { value } })
     expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
   })
@@ -1633,7 +1693,6 @@ describe('habit tracking', () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps({ onSubmit })} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
     fireEvent.change(screen.getByLabelText('Weekly target'), { target: { value: '' } })
     fireEvent.submit(screen.getByLabelText('Weekly target').closest('form')!)
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
@@ -2855,6 +2914,12 @@ describe('fixed switch', () => {
       expect(labelledText(tracked)).toBe('Track as a habit')
     })
 
+    it('names the one-off Track this event switch by its visible label', () => {
+      render(<EventFormDialog {...makeProps({ mode: 'create', initialValues: { title: 'W' } })} />)
+      const tracked = screen.getByRole('switch', { name: 'Track this event' })
+      expect(labelledText(tracked)).toBe('Track this event')
+    })
+
     it('wires the read-only Date label to the date button, keeping the date in its name', () => {
       render(<EventFormDialog {...editProps()} />)
       const dateButton = screen.getByRole('button', { name: 'Date June 18, 2025' })
@@ -3153,15 +3218,22 @@ describe('remind me', () => {
     expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
   })
 
-  it('is offered, Off by default, once the event repeats and is tracked', async () => {
+  it('is offered, Off by default, once the event repeats (a series is tracked)', async () => {
     const onSubmit = vi.fn()
     const user = userEvent.setup()
     render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
-    expect(remindSelect()).not.toBeInTheDocument()
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
     expect(remindSelect()).toHaveTextContent(/^off$/i)
     expect((await save(onSubmit)).remindMinutesBefore).toBeNull()
+  })
+
+  it('is offered for a one-off once it is tracked (#798)', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
+    await user.click(screen.getByRole('switch', { name: 'Track this event' }))
+    await selectComboboxOption(user, 'Remind me', '10 min before')
+    expect(await save(onSubmit)).toMatchObject({ tracked: true, remindMinutesBefore: 10 })
   })
 
   it('emits the chosen lead time for a new habit', async () => {
@@ -3280,7 +3352,6 @@ describe('remind me', () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
     await selectComboboxOption(user, 'Remind me', '30 min before')
     await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
     expect(remindSelect()).not.toBeInTheDocument()
@@ -3305,7 +3376,7 @@ describe('remind me', () => {
     expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
   })
 
-  it('a new habit hides it and drops the lead time once Repeat is "Does not repeat"', async () => {
+  it('a new habit keeps it once Repeat is "Does not repeat": it stays a tracked one-off', async () => {
     const onSubmit = vi.fn()
     const user = userEvent.setup()
     render(
@@ -3319,8 +3390,9 @@ describe('remind me', () => {
     )
     await selectComboboxOption(user, 'Remind me', '30 min before')
     await selectComboboxOption(user, 'Repeat', 'Does not repeat')
-    expect(remindSelect()).not.toBeInTheDocument()
-    expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
+    expect(screen.getByRole('switch', { name: 'Track this event' })).toBeChecked()
+    expect(remindSelect()).toHaveTextContent('30 min before')
+    expect(await save(onSubmit)).toMatchObject({ tracked: true, remindMinutesBefore: 30 })
   })
 
   it('wires its visible label to the select', () => {

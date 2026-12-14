@@ -99,6 +99,7 @@ vi.mock('@/db/schema', () => ({
     startAt: 'events.startAt',
     fixed: 'events.fixed',
     remindMinutesBefore: 'events.remindMinutesBefore',
+    tracked: 'events.tracked',
   },
   eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', fixed: 'eventSeries.fixed' },
 }))
@@ -268,6 +269,16 @@ describe('createSeriesFor', () => {
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
   })
 
+  it('tracks a new series unless the input says otherwise (#798)', async () => {
+    mockInsertReturning.mockResolvedValue([seriesRow()])
+
+    await createSeriesFor(USER_B, WEEKLY)
+    await createSeriesFor(USER_B, { ...WEEKLY, tracked: false })
+
+    expect(mockInsertValues.mock.calls[0]![0]).toMatchObject({ tracked: true })
+    expect(mockInsertValues.mock.calls[1]![0]).toMatchObject({ tracked: false })
+  })
+
   it('validates the input itself: an invalid rule writes nothing', async () => {
     const result = await createSeriesFor(USER_B, { ...WEEKLY, weekdays: [] })
 
@@ -296,6 +307,14 @@ describe('createDaySeriesFor', () => {
     expect(result).toEqual({ data: row })
     expect(insertedSeries()).toMatchObject({ userId: USER_B, freq: 'weekly' })
     expect(mockAuth).not.toHaveBeenCalled()
+  })
+
+  it('tracks the series, as any new series (#798)', async () => {
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+
+    await createDaySeriesFor(USER_B, DAY_SERIES)
+
+    expect(insertedSeries()).toMatchObject({ tracked: true })
   })
 
   it('plans the dragged span from the anchor mark and stores the mark the plan ends at', async () => {
@@ -1062,6 +1081,117 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
 // row and the carry to its upcoming occurrences go in ONE batch (one
 // transaction), so a failure anywhere leaves both as they were: nothing is
 // put back, because nothing was written.
+// #798: a series is tracked by default, and a tracked change reaches every
+// pending occurrence, past ones too, so today's earlier rows join (or leave)
+// tonight's check-in. Completed rows keep the flag they had.
+describe('updateSeriesFor: a tracked change carries to every pending occurrence (#798)', () => {
+  /** Every pending occurrence of this series for this user, whatever its time. */
+  const PENDING_OF_B = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'events.seriesId', val: SERIES_ID },
+      { op: 'eq', col: 'events.userId', val: USER_B },
+      { op: 'eq', col: 'events.status', val: 'pending' },
+    ],
+  }
+  const STILL_ON = (flag: boolean): Record<string, unknown> => ({
+    op: 'and',
+    args: [PENDING_OF_B, { op: 'eq', col: 'events.tracked', val: flag }],
+  })
+
+  it('tracking a series sets tracked = true on its pending occurrences still untracked', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: false })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ tracked: true })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true })
+
+    expect(result).toEqual({ data: seriesRow({ tracked: true }) })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({ tracked: true, updatedAt: SERIES_STAMP }),
+    )
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { tracked: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
+    // No time bound: a pending row earlier today joins tonight's check-in.
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(false))
+  })
+
+  it('untracking a series sets tracked = false on its pending occurrences still tracked', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ tracked: false })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: false })
+
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      tracked: false,
+      updatedAt: expect.any(Date),
+    })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(true))
+  })
+
+  it('writes the fixed carry and the tracked carry as statements of their own when both change', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true, tracked: true })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true, tracked: true })
+
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, FUTURE_PENDING_OF_B)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(3, { tracked: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, STILL_ON(false))
+  })
+
+  it('writes no occurrence when the call sends the stored tracked value again', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ tracked: true })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true, title: 'Renamed' })
+
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('carries it in a rule change too: after the DELETE and before the rebuilt rows', async () => {
+    const rows = [{ seriesId: SERIES_ID, userId: USER_B, startAt: new Date('2026-03-03') }]
+    mockPlanSeriesGeneration.mockResolvedValueOnce({ rows, generatedThrough: PLANNED_MARK })
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: false })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, tracked: true })])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      startMinutes: 600,
+      tracked: true,
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { tracked: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(false))
+    // The rebuilt rows take the series' new value from the plan's row.
+    expect(plannedSeries()).toMatchObject({ tracked: true })
+    const order = [
+      mockDeleteWhere.mock.invocationCallOrder[0]!,
+      mockUpdateWhere.mock.invocationCallOrder[1]!,
+      mockInsertValues.mock.invocationCallOrder[0]!,
+    ]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('a rule change that leaves tracked alone writes no tracked carry', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, tracked: true })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, tracked: true })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
   const failure = (text: string): Error =>
     Object.assign(new Error(`Failed query: update ... params: ${text}`), {

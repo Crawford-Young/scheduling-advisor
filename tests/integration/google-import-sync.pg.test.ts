@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // The Google import sync against a real Postgres (cybond-specs#44,
 // docs/agents/google-import.md "Sync engine (slice 2)"). Only the Google read
@@ -25,7 +25,9 @@ import {
   setImportCalendarSelected,
 } from '@/server/google-import/manage'
 import { collapseDuplicates } from '@/server/google-import/collapse'
-import { syncIfStale } from '@/server/google-import/runs'
+import { syncIfStale, syncUserCalendars } from '@/server/google-import/runs'
+import { logger } from '@/lib/logger'
+import { updateSeriesFor } from '@/server/core/series'
 import {
   MAX_ADOPTIONS_PER_RUN,
   SYNC_LEASE_MS,
@@ -676,6 +678,132 @@ describe('the 410 resync', () => {
       lastErrorAt: LATER,
       syncLockedUntil: null,
     })
+  })
+})
+
+// #798: the person turns tracking on for an imported series. The save reaches
+// the series' pending rows and rewrites no rule, and the next sync keeps it:
+// the import never writes `tracked` on a series or a row it already holds, a
+// new override or RDATE row takes the series' value, and a Google rule change
+// rebuilds from the stored series, flag included. No row is duplicated.
+describe('tracking an imported series (#798)', () => {
+  async function trackGym(): Promise<string> {
+    await firstSync()
+    const seriesId = (await linkOf('gym0001'))!.seriesId!
+    const saved = await updateSeriesFor(OWNER, { id: seriesId, tracked: true })
+    expect(saved).toHaveProperty('data')
+    return seriesId
+  }
+
+  async function rowsOf(seriesId: string) {
+    return (await eventsOf()).filter((row) => row.seriesId === seriesId)
+  }
+
+  function expectTrackedAndUnique(rows: Awaited<ReturnType<typeof rowsOf>>): void {
+    const pending = rows.filter((row) => row.status === 'pending')
+    expect(pending.length).toBeGreaterThan(0)
+    expect(pending.every((row) => row.tracked)).toBe(true)
+    const starts = rows.map((row) => row.startAt!.getTime())
+    expect(new Set(starts).size).toBe(starts.length)
+  }
+
+  it('the save tracks every pending row of it and rebuilds none', async () => {
+    await firstSync()
+    const seriesId = (await linkOf('gym0001'))!.seriesId!
+    const before = (await rowsOf(seriesId)).map((row) => row.id).sort()
+
+    await updateSeriesFor(OWNER, { id: seriesId, tracked: true })
+
+    const rows = await rowsOf(seriesId)
+    expect(rows.map((row) => row.id).sort()).toEqual(before)
+    expectTrackedAndUnique(rows)
+  })
+
+  it('stays tracked through a 410 full re-list, on the same rows, with no duplicate', async () => {
+    const seriesId = await trackGym()
+    const before = (await rowsOf(seriesId)).map((row) => row.id).sort()
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(await eventSeriesById(seriesId)).toMatchObject({ tracked: true })
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'active', seriesId })
+    const rows = await rowsOf(seriesId)
+    expect(rows.map((row) => row.id).sort()).toEqual(before)
+    expectTrackedAndUnique(rows)
+  })
+
+  it('stays tracked through an incremental sync: its rebuilt rows and new override too', async () => {
+    const seriesId = await trackGym()
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(await eventSeriesById(seriesId)).toMatchObject({ tracked: true })
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'active', seriesId })
+    const moved = await linkOf('gym0001_20270115T120000Z')
+    expect(await eventById(moved!.eventId)).toMatchObject({ seriesId, tracked: true })
+    expectTrackedAndUnique(await rowsOf(seriesId))
+  })
+
+  it('an untracked imported series gives its new override no tracking', async () => {
+    await firstSync()
+    const seriesId = (await linkOf('gym0001'))!.seriesId!
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    const moved = await linkOf('gym0001_20270115T120000Z')
+    expect(await eventById(moved!.eventId)).toMatchObject({ seriesId, tracked: false })
+  })
+
+  // The real round, "Sync now" (`syncUserCalendars`): it syncs each selected
+  // calendar, then plans the collapse of the person's stored duplicates
+  // (`collapseDuplicates`, log mode), which a lone `syncGoogleCalendar` never
+  // runs. The same master was imported into two calendars before "import once":
+  // the person tracks the later copy, and the round's own uid fill makes the
+  // pair a duplicate. `fillEdited` reads `tracked`, so the plan keeps that copy
+  // and retires the untouched one; read as untouched, the tracked copy would be
+  // the one retired (the first imported is the default keeper).
+  it('the next round’s collapse keeps a tracked copy of a series held in two calendars', async () => {
+    await addCalendar(OTHER_CAL)
+    const copy: GoogleEvent = { ...FIRST.find((item) => item.id === 'gym0001')!, id: 'gym-b' }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([copy], TOKEN_1))
+    await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+    // Stored before #377: no iCalUID yet, so this calendar imports its own copy.
+    await db
+      .update(googleEventLinks)
+      .set({ icalUid: null })
+      .where(eq(googleEventLinks.calendarId, OTHER_CAL))
+    const seriesId = await trackGym()
+    const untracked = (await linkOf('gym-b', OTHER_CAL))!
+    expect(untracked.seriesId).not.toBe(seriesId)
+
+    const info = vi.spyOn(logger, 'info')
+    onTestFinished(() => info.mockRestore())
+    // Primary first, then by id: this calendar's delta is empty; the other lists its copy.
+    read.listGoogleEvents
+      .mockResolvedValueOnce(listed([], TOKEN_2))
+      .mockResolvedValueOnce(listed([copy], TOKEN_2))
+    expect(await syncUserCalendars(OWNER, () => LATER)).toMatchObject({ synced: 2, failed: 0 })
+
+    expect(await linkOf('gym-b', OTHER_CAL)).toMatchObject({ icalUid: copy.iCalUID })
+    const planned = info.mock.calls.find(
+      ([, message]) => message === 'Google import duplicates planned (log only)',
+    )
+    expect(planned?.[0]).toMatchObject({
+      groups: 1,
+      keep: 1,
+      retire: 1,
+      detach: 0,
+      retireIds: [{ linkId: untracked.id, eventId: null, seriesId: untracked.seriesId }],
+      detachIds: [],
+    })
+    expect(await eventSeriesById(seriesId)).toMatchObject({ tracked: true })
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'active', seriesId })
+    expectTrackedAndUnique(await rowsOf(seriesId))
   })
 })
 

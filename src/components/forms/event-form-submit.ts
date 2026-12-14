@@ -254,7 +254,8 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     visibility: values.visibility,
     locationVisible: values.locationVisible,
     descriptionVisible: values.descriptionVisible,
-    tracked: values.tracked ?? false,
+    // A series is a habit unless the dialog says otherwise (#798).
+    tracked: values.tracked ?? true,
     fixed: values.fixed ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
     details: values.details,

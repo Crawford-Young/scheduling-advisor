@@ -891,6 +891,24 @@ describe('planSync: Google changes', () => {
       expect(p.eventDeletes).toEqual(['wed', 'fri'])
     })
 
+    // #798: an override Google moved stays in the check-in of a series the person tracks.
+    it.each([true, false])('gives the new override its series’ tracked value (%s)', (tracked) => {
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: [overrideOnFriday],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+          ]),
+          series: map([['s1', seriesRow('s1', { tracked })]]),
+          events: map([
+            ['wed', event('wed', { seriesId: 's1', startAt: new Date('2027-01-13T12:00:00Z') })],
+          ]),
+        }),
+      )
+      expect(p.eventInserts).toEqual([expect.objectContaining({ seriesId: 's1', tracked })])
+    })
+
     it('removes every loose row there, a duplicate included (#525)', () => {
       const p = syncWith([
         ['fri', event('fri', { seriesId: 's1', startAt: friday })],
@@ -3343,6 +3361,25 @@ describe('planSync: RDATE occurrences (#756)', () => {
     const own = linkOf(p, fields.id ?? instanceId(nov(3, 14)))!
     expect(own).toMatchObject({ kind: 'override', etag: '"c1"', originalStartAt: nov(3, 14) })
     expect(p.links.filter((l) => l.kind === 'override')).toHaveLength(MORNINGS.length)
+  })
+
+  it('gives an RDATE new to a stored series that series’ tracked value (#798)', () => {
+    const stored = imported()
+    const sw = stored.series.get('sw')!
+    const added = instanceId(nov(4, 14))
+    const p = planSync(
+      state({
+        now: RDATE_NOW,
+        firstSync: false,
+        items: [WEEKEND],
+        links: new Map([...stored.links].filter(([id]) => id !== added)),
+        events: new Map([...stored.events].filter(([id]) => id !== 'm4')),
+        series: map([['sw', { ...sw, tracked: true }]]),
+      }),
+    )
+    expect(p.eventInserts).toEqual([
+      expect.objectContaining({ seriesId: 'sw', startAt: nov(4, 14), tracked: true }),
+    ])
   })
 
   it('leaves out an RDATE Google cancelled in the same run', () => {
