@@ -256,6 +256,7 @@ function TemplateRow({
       }
       label={<span className="break-words">{template.name}</span>}
       description={`${template.title} · ${formatDuration(template.durationMinutes)} · ${colorName(color)}`}
+      stackTrailing
       trailing={
         <div className="flex flex-wrap gap-2">
           <Button

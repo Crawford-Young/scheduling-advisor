@@ -92,6 +92,12 @@ describe('TemplateList', () => {
     expect(items[2]).toHaveTextContent('· Default')
   })
 
+  it('puts the row actions on their own full-width line on phones', () => {
+    renderList()
+    const edit = within(list()).getAllByRole('button', { name: /^Edit / })[0]!
+    expect(edit.parentElement?.parentElement?.className).toContain('max-md:w-full')
+  })
+
   it('renames on Enter without submitting an enclosing form', async () => {
     renameMock.mockResolvedValue({ data: { id: LEG_ID, name: 'Legs and core' } })
     const user = userEvent.setup()
