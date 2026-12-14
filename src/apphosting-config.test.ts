@@ -6,7 +6,8 @@ import { SECRET_BUNDLE_KEYS } from '@/lib/secret-bundle'
 import { SITE_URL } from '@/lib/site-routes'
 
 // apphosting.yaml (#833) read as text: the origin-bearing plain values must be the canonical origin,
-// and the secrets travel as ONE Secret Manager secret (APP_SECRETS) to stay inside its free tier.
+// and the secrets travel as TWO Secret Manager secrets (APP_SECRETS, the VAPID public key) to stay
+// inside its free tier.
 
 const CONFIG = readFileSync(resolve(process.cwd(), 'apphosting.yaml'), 'utf8')
 const ENV_SOURCE = readFileSync(resolve(process.cwd(), 'src/env.ts'), 'utf8')
@@ -60,7 +61,7 @@ describe('apphosting.yaml secrets', () => {
   })
 
   it('leaves no value for the owner to fill in: environment-specific values live in a secret', () => {
-    expect(CONFIG).not.toMatch(/^\s+value: ''/m)
+    expect(CONFIG).not.toMatch(/^\s+value:\s*(''|""|'<[^>]*>')?\s*(#.*)?$/m)
   })
 
   it('lists no bundle key as its own variable, commented out or not', () => {
