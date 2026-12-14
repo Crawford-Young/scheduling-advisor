@@ -76,8 +76,19 @@ import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { eventTemplates, events, users } from '@/db/schema'
-import { MAX_TEMPLATES, MAX_TEMPLATE_TITLE_LENGTH, TEMPLATE_CAP_ERROR } from '@/lib/event-templates'
-import { deleteTemplate, renameTemplate, saveEventAsTemplate } from './event-templates'
+import {
+  MAX_TEMPLATES,
+  MAX_TEMPLATE_TITLE_LENGTH,
+  TEMPLATE_CAP_ERROR,
+  TEMPLATE_DETAILS_ERROR,
+} from '@/lib/event-templates'
+import {
+  createTemplate,
+  deleteTemplate,
+  renameTemplate,
+  saveEventAsTemplate,
+  updateTemplate,
+} from './event-templates'
 
 const USER_ID = 'user-1'
 const EVENT_ID = '5b0c1f0e-7a55-4b57-9d63-0d3c2a6f1e11'
@@ -99,6 +110,21 @@ const SAVED = {
   color: 'green',
   details: [NOTE],
 }
+
+const TEMPLATE_INPUT = {
+  name: ' Leg day ',
+  title: ' Gym ',
+  durationMinutes: 90,
+  color: 'green',
+  details: [NOTE, EXERCISE],
+}
+const ACTIONS = [
+  'saveEventAsTemplate',
+  'renameTemplate',
+  'deleteTemplate',
+  'createTemplate',
+  'updateTemplate',
+]
 
 function signIn(id: string | null = USER_ID): void {
   vi.mocked(auth).mockResolvedValue((id === null ? null : { user: { id } }) as never)
@@ -150,17 +176,19 @@ describe('the module', () => {
   it("is a 'use server' file whose only exports are async functions", () => {
     expect(source.startsWith("'use server'")).toBe(true)
     const exported = source.match(/^export\s+.*$/gm) ?? []
-    expect(exported.length).toBe(3)
+    expect(exported.length).toBe(ACTIONS.length)
     for (const line of exported) expect(line).toMatch(/^export async function /)
   })
 
   it('no export takes a user id: each takes one unknown input', () => {
-    for (const name of ['saveEventAsTemplate', 'renameTemplate', 'deleteTemplate']) {
+    for (const name of ACTIONS) {
       expect(source).toMatch(new RegExp(`export async function ${name}\\(input: unknown\\)`))
     }
     expect(saveEventAsTemplate).toHaveLength(1)
     expect(renameTemplate).toHaveLength(1)
     expect(deleteTemplate).toHaveLength(1)
+    expect(createTemplate).toHaveLength(1)
+    expect(updateTemplate).toHaveLength(1)
   })
 })
 
@@ -168,6 +196,8 @@ describe.each([
   ['saveEventAsTemplate', () => saveEventAsTemplate({ eventId: EVENT_ID, name: 'Leg day' })],
   ['renameTemplate', () => renameTemplate({ id: TEMPLATE_ID, name: 'Push day' })],
   ['deleteTemplate', () => deleteTemplate({ id: TEMPLATE_ID })],
+  ['createTemplate', () => createTemplate(TEMPLATE_INPUT)],
+  ['updateTemplate', () => updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID })],
 ])('%s refusals', (_name, call) => {
   it('refuses a signed-out caller before the limiter or any query', async () => {
     signIn(null)
@@ -183,6 +213,8 @@ describe.each([
     vi.mocked(checkRateLimit).mockResolvedValue('limited')
     expect(await call()).toEqual({ error: 'Too many requests', code: 'rate_limited' })
     expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockDelete).not.toHaveBeenCalled()
   })
 
@@ -254,6 +286,7 @@ describe('saveEventAsTemplate', () => {
     expect(built.fields.details?.values).toEqual([JSON.stringify([NOTE])])
     expect(revalidatePath).toHaveBeenCalledWith('/settings')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expect(revalidatePath).toHaveBeenCalledWith('/templates')
   })
 
   it('uses the template name when the event title is blank', async () => {
@@ -385,5 +418,163 @@ describe('deleteTemplate', () => {
       error: 'Failed to delete template',
       code: 'failed',
     })
+  })
+})
+
+describe('createTemplate', () => {
+  it('inserts one row from the caller users row under the cap, with the parsed fields', async () => {
+    expect(await createTemplate(TEMPLATE_INPUT)).toEqual({ data: SAVED })
+    expect(mockInsert).toHaveBeenCalledWith(eventTemplates)
+    const built = insertedSelect()
+    // No event is read: the only select is the cap's count of the caller's own templates.
+    expect(mockSelectFrom).toHaveBeenCalledTimes(1)
+    expect(mockSelectFrom).toHaveBeenCalledWith(eventTemplates)
+    expect(mockSelectWhere).toHaveBeenCalledWith({
+      op: 'eq',
+      col: eventTemplates.userId,
+      val: USER_ID,
+    })
+    expect(built.from).toBe(users)
+    expect(built.where.args[0]).toEqual({ op: 'eq', col: users.id, val: USER_ID })
+    expect(built.where.args[1]).toMatchObject({ text: '(?) < ?', values: [{}, MAX_TEMPLATES] })
+    expect(Object.keys(built.fields)).toEqual([
+      'id',
+      'userId',
+      'name',
+      'title',
+      'durationMinutes',
+      'color',
+      'details',
+      'createdAt',
+      'updatedAt',
+    ])
+    expect(built.fields.userId).toBe(users.id)
+    expect(built.fields.name?.values).toEqual(['Leg day'])
+    expect(built.fields.title?.values).toEqual(['Gym'])
+    expect(built.fields.durationMinutes?.values).toEqual([90])
+    expect(built.fields.color?.values).toEqual(['green'])
+    expect(built.fields.details?.values).toEqual([JSON.stringify([NOTE])])
+    for (const path of ['/settings', '/calendar', '/templates']) {
+      expect(revalidatePath).toHaveBeenCalledWith(path)
+    }
+  })
+
+  it('keeps a null colour', async () => {
+    await createTemplate({ ...TEMPLATE_INPUT, color: null })
+    expect(insertedSelect().fields.color?.values).toEqual([null])
+  })
+
+  it('reports the cap when the insert returns no row', async () => {
+    mockInsertReturning.mockResolvedValue([])
+    expect(await createTemplate(TEMPLATE_INPUT)).toEqual({ error: TEMPLATE_CAP_ERROR, code: 'cap' })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses an input with an extra key such as a user id', async () => {
+    const result = await createTemplate({ ...TEMPLATE_INPUT, userId: 'other' })
+    expect(result).toMatchObject({ code: 'invalid' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('refuses details that are not a valid list, without a write', async () => {
+    const http = { id: 'l', kind: 'link', label: 'x', url: 'http://x.test', shared: false }
+    expect(await createTemplate({ ...TEMPLATE_INPUT, details: [http] })).toEqual({
+      error: TEMPLATE_DETAILS_ERROR,
+      code: 'invalid',
+    })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('logs a thrown query without the name or title and says it failed', async () => {
+    mockInsertReturning.mockRejectedValue(new Error('boom'))
+    const input = { ...TEMPLATE_INPUT, name: 'Secret name', title: 'Secret title' }
+    expect(await createTemplate(input)).toEqual({
+      error: 'Failed to save template',
+      code: 'failed',
+    })
+    expect(logger.error).toHaveBeenCalledWith({ error: expect.any(Error) }, 'createTemplate failed')
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toMatch(/Secret/)
+  })
+})
+
+describe('updateTemplate', () => {
+  const UPDATED = { ...SAVED, title: 'Gym', color: null }
+
+  beforeEach(() => {
+    mockUpdateReturning.mockResolvedValue([UPDATED])
+  })
+
+  it('replaces every field and updated_at of the caller own row only', async () => {
+    const input = { ...TEMPLATE_INPUT, id: TEMPLATE_ID, color: null }
+    expect(await updateTemplate(input)).toEqual({ data: UPDATED })
+    expect(mockUpdate).toHaveBeenCalledWith(eventTemplates)
+    const set = mockUpdateSet.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(Object.keys(set)).toEqual([
+      'name',
+      'title',
+      'durationMinutes',
+      'color',
+      'details',
+      'updatedAt',
+    ])
+    expect(set).toMatchObject({
+      name: 'Leg day',
+      title: 'Gym',
+      durationMinutes: 90,
+      color: null,
+      details: [NOTE],
+    })
+    expect(set.updatedAt).toMatchObject({ op: 'sql', text: 'now()' })
+    expect(mockUpdateWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: eventTemplates.id, val: TEMPLATE_ID },
+        { op: 'eq', col: eventTemplates.userId, val: USER_ID },
+      ],
+    })
+    expect(mockUpdateReturning).toHaveBeenCalledWith({
+      id: eventTemplates.id,
+      name: eventTemplates.name,
+      title: eventTemplates.title,
+      durationMinutes: eventTemplates.durationMinutes,
+      color: eventTemplates.color,
+      details: eventTemplates.details,
+    })
+    for (const path of ['/settings', '/calendar', '/templates']) {
+      expect(revalidatePath).toHaveBeenCalledWith(path)
+    }
+  })
+
+  it('says not found when no row of the caller matches', async () => {
+    mockUpdateReturning.mockResolvedValue([])
+    expect(await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID })).toEqual({
+      error: 'Template not found',
+      code: 'not_found',
+    })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses an input with an extra key such as a user id, or no id', async () => {
+    const extra = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, userId: 'other' })
+    expect(extra).toMatchObject({ code: 'invalid' })
+    expect(await updateTemplate(TEMPLATE_INPUT)).toMatchObject({ code: 'invalid' })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses details that are not a valid list, without a write', async () => {
+    const result = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, details: 'x' })
+    expect(result).toEqual({ error: TEMPLATE_DETAILS_ERROR, code: 'invalid' })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('logs a thrown query without the name or title and says it failed', async () => {
+    mockUpdateReturning.mockRejectedValue(new Error('boom'))
+    const input = { ...TEMPLATE_INPUT, id: TEMPLATE_ID, name: 'Secret name', title: 'Secret title' }
+    expect(await updateTemplate(input)).toEqual({
+      error: 'Failed to save template',
+      code: 'failed',
+    })
+    expect(logger.error).toHaveBeenCalledWith({ error: expect.any(Error) }, 'updateTemplate failed')
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toMatch(/Secret/)
   })
 })

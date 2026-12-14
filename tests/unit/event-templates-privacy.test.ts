@@ -389,7 +389,13 @@ describe('event templates privacy: no template server module takes a user id', (
         .map((statement) => statement.name?.text),
     )
     expect(exported).toEqual([
-      ['saveEventAsTemplate', 'renameTemplate', 'deleteTemplate'],
+      [
+        'saveEventAsTemplate',
+        'renameTemplate',
+        'deleteTemplate',
+        'createTemplate',
+        'updateTemplate',
+      ],
       ['getMyTemplates'],
     ])
     expect(SERVER_MODULES.flatMap((file) => signatureViolations(file, read(file)))).toEqual([])
