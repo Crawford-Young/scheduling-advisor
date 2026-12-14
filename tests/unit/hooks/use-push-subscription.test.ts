@@ -19,9 +19,13 @@ vi.mock('@/server/actions/push-subscriptions', () => ({
 const VAPID_KEY = 'BAEC_v8'
 const VAPID_KEY_BYTES = new Uint8Array([0x04, 0x01, 0x02, 0xfe, 0xff])
 
-function makePushSubscription(endpoint = 'https://push.example.com') {
+function makePushSubscription(
+  endpoint = 'https://push.example.com',
+  applicationServerKey: ArrayBuffer | null = VAPID_KEY_BYTES.slice().buffer,
+) {
   return {
     endpoint,
+    options: { userVisibleOnly: true, applicationServerKey },
     toJSON: () => ({
       endpoint,
       keys: { p256dh: 'key123', auth: 'auth456' },
@@ -246,10 +250,113 @@ describe('usePushSubscription', () => {
 
     let state: string | undefined
     await act(async () => {
-      state = await result.current.deviceState()
+      state = await result.current.deviceState(VAPID_KEY)
     })
 
     expect(state).toBe(expected)
+  })
+
+  describe('deviceState when the VAPID key was rotated', () => {
+    // The browser still holds a subscription made under the previous key.
+    const OLD_ENDPOINT = 'https://push.example.com/old'
+    const OLD_KEY_BYTES = new Uint8Array([0x04, 0x09, 0x08, 0x07, 0x06])
+
+    async function readState(): Promise<string | undefined> {
+      const { result } = renderHook(() => usePushSubscription())
+      let state: string | undefined
+      await act(async () => {
+        state = await result.current.deviceState(VAPID_KEY)
+      })
+      return state
+    }
+
+    it('re-subscribes under the current key, saves it, and removes the old row', async () => {
+      const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+      const mocks = setupPushManager({ permission: 'granted', subscription: old })!
+
+      expect(await readState()).toBe('active')
+      expect(old.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(mocks.mockSubscribe).toHaveBeenCalledWith({
+        userVisibleOnly: true,
+        applicationServerKey: VAPID_KEY_BYTES,
+      })
+      expect(mockSubscribeToPush).toHaveBeenCalledWith({
+        endpoint: 'https://push.example.com',
+        p256dh: 'key123',
+        auth: 'auth456',
+      })
+      expect(mockUnsubscribeFromPush).toHaveBeenCalledWith(OLD_ENDPOINT)
+    })
+
+    it('removes the old row before saving the new one, so a reused endpoint survives', async () => {
+      // Same endpoint, new key: deleting after the save would drop the new row.
+      const old = makePushSubscription('https://push.example.com', OLD_KEY_BYTES.buffer)
+      setupPushManager({ permission: 'granted', subscription: old })
+
+      expect(await readState()).toBe('active')
+      const [removedAt] = mockUnsubscribeFromPush.mock.invocationCallOrder
+      const [savedAt] = mockSubscribeToPush.mock.invocationCallOrder
+      expect(removedAt).toBeLessThan(savedAt!)
+    })
+
+    it.each([
+      ['a shorter key sharing its first bytes', VAPID_KEY_BYTES.slice(0, 4).buffer],
+      ['a longer key starting with the same bytes', new Uint8Array([...VAPID_KEY_BYTES, 1]).buffer],
+      ['no key at all', null],
+    ])('treats %s as a different key', async (_label, key) => {
+      const old = makePushSubscription(OLD_ENDPOINT, key)
+      const mocks = setupPushManager({ permission: 'granted', subscription: old })!
+
+      expect(await readState()).toBe('active')
+      expect(old.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(mocks.mockSubscribe).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a subscription under the current key untouched', async () => {
+      const current = makePushSubscription()
+      const mocks = setupPushManager({ permission: 'granted', subscription: current })!
+
+      expect(await readState()).toBe('active')
+      expect(current.unsubscribe).not.toHaveBeenCalled()
+      expect(mocks.mockSubscribe).not.toHaveBeenCalled()
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+      expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['inactive', 'default' as const],
+      ['denied', 'denied' as const],
+    ])(
+      'reports %s and does not re-subscribe once permission is %s',
+      async (expected, permission) => {
+        const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+        const mocks = setupPushManager({ permission, subscription: old })!
+
+        expect(await readState()).toBe(expected)
+        expect(old.unsubscribe).not.toHaveBeenCalled()
+        expect(mocks.mockSubscribe).not.toHaveBeenCalled()
+        expect(mockSubscribeToPush).not.toHaveBeenCalled()
+      },
+    )
+
+    it('reports inactive when the browser refuses the new subscription', async () => {
+      const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+      const mocks = setupPushManager({ permission: 'granted', subscription: old })!
+      mocks.mockSubscribe.mockRejectedValueOnce(new Error('NotAllowedError'))
+
+      expect(await readState()).toBe('inactive')
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+    })
+
+    it('reports inactive when the server does not save the new subscription', async () => {
+      setupPushManager({
+        permission: 'granted',
+        subscription: makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer),
+      })
+      mockSubscribeToPush.mockResolvedValueOnce({ error: 'Too many requests' })
+
+      expect(await readState()).toBe('inactive')
+    })
   })
 
   it('subscribe uses empty string fallback when subscription keys absent', async () => {
@@ -290,7 +397,7 @@ describe('usePushSubscription', () => {
       setupPushManager({ permission: 'granted', neverReady: true })
       const { result } = renderHook(() => usePushSubscription())
       let state: string | undefined
-      void result.current.deviceState().then((value) => {
+      void result.current.deviceState(VAPID_KEY).then((value) => {
         state = value
       })
 
@@ -332,7 +439,7 @@ describe('usePushSubscription', () => {
     setupPushManager({ permission: 'granted', subscription: makePushSubscription() })
     const { result } = renderHook(() => usePushSubscription())
 
-    expect(await result.current.deviceState()).toBe('active')
+    expect(await result.current.deviceState(VAPID_KEY)).toBe('active')
     expect(vi.getTimerCount()).toBe(0)
     vi.useRealTimers()
   })

@@ -22,8 +22,11 @@ export interface PushSubscriptionControls {
   readonly subscribe: (vapidPublicKey: string) => Promise<PushSubscribeOutcome>
   /** Removes this device's subscription, if it has one; rejects when the server removal fails. */
   readonly unsubscribe: () => Promise<void>
-  /** Read-only: never prompts, so it is safe to call on mount. */
-  readonly deviceState: () => Promise<PushDeviceState>
+  /**
+   * Never prompts, so it is safe to call on mount. A subscription made under
+   * another VAPID key (a rotated key pair) is renewed under `vapidPublicKey`.
+   */
+  readonly deviceState: (vapidPublicKey: string) => Promise<PushDeviceState>
 }
 
 /**
@@ -44,6 +47,14 @@ function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0))
 }
 
+/** Byte-wise: the subscription's key is an ArrayBuffer, the configured one base64url. */
+function sameKey(subscriptionKey: ArrayBuffer | null, vapidPublicKey: string): boolean {
+  if (!subscriptionKey) return false
+  const held = new Uint8Array(subscriptionKey)
+  const current = base64UrlToBytes(vapidPublicKey)
+  return held.length === current.length && held.every((byte, index) => byte === current[index])
+}
+
 /** The ready registration, or null once SERVICE_WORKER_READY_TIMEOUT_MS runs out. */
 async function readyRegistration(): Promise<ServiceWorkerRegistration | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -55,6 +66,25 @@ async function readyRegistration(): Promise<ServiceWorkerRegistration | null> {
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** Subscribes this device under `vapidPublicKey`; true once the server saved it. */
+async function subscribeAndSave(
+  registration: ServiceWorkerRegistration,
+  vapidPublicKey: string,
+): Promise<boolean> {
+  const subscription = await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: base64UrlToBytes(vapidPublicKey),
+  })
+
+  const json = subscription.toJSON()
+  const saved = await subscribeToPush({
+    endpoint: subscription.endpoint,
+    p256dh: json.keys?.p256dh ?? '',
+    auth: json.keys?.auth ?? '',
+  })
+  return 'data' in saved
 }
 
 export function usePushSubscription(): PushSubscriptionControls {
@@ -77,31 +107,33 @@ export function usePushSubscription(): PushSubscriptionControls {
     try {
       const registration = await readyRegistration()
       if (!registration) return 'unavailable'
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: base64UrlToBytes(vapidPublicKey),
-      })
-
-      const json = subscription.toJSON()
-      const saved = await subscribeToPush({
-        endpoint: subscription.endpoint,
-        p256dh: json.keys?.p256dh ?? '',
-        auth: json.keys?.auth ?? '',
-      })
-      return 'data' in saved ? 'subscribed' : 'failed'
+      return (await subscribeAndSave(registration, vapidPublicKey)) ? 'subscribed' : 'failed'
     } catch {
       return 'failed'
     }
   }
 
-  async function deviceState(): Promise<PushDeviceState> {
+  async function deviceState(vapidPublicKey: string): Promise<PushDeviceState> {
     if (!isSupported) return 'unsupported'
     if (Notification.permission === 'denied') return 'denied'
     if (Notification.permission !== 'granted') return 'inactive'
 
     const registration = await readyRegistration()
     if (!registration) return 'unavailable'
-    return (await registration.pushManager.getSubscription()) ? 'active' : 'inactive'
+    const subscription = await registration.pushManager.getSubscription()
+    if (!subscription) return 'inactive'
+    if (sameKey(subscription.options.applicationServerKey, vapidPublicKey)) return 'active'
+
+    // Made under a previous key: the push service now refuses sends to it.
+    try {
+      await subscription.unsubscribe()
+      // Removed before the save, so a reused endpoint keeps its new row. A
+      // refused removal is left to the server, which prunes it on its next send.
+      await unsubscribeFromPush(subscription.endpoint)
+      return (await subscribeAndSave(registration, vapidPublicKey)) ? 'active' : 'inactive'
+    } catch {
+      return 'inactive'
+    }
   }
 
   async function unsubscribe(): Promise<void> {

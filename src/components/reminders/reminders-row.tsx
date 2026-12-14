@@ -66,7 +66,7 @@ export function RemindersRow({
   useEffect(() => {
     if (!initialEnabled) return
     let cancelled = false
-    deviceState().then(
+    deviceState(vapidPublicKey).then(
       (state) => {
         if (!cancelled) setDevice(state)
       },
