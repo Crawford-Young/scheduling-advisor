@@ -49,6 +49,8 @@ vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
 vi.mock('@/server/google-import/skip-slots', () => ({ importedSkipSlots: mockImportedSkipSlots }))
+// The check-in condition is pinned as text in its own test (src/server/check-in-kept.test.ts).
+vi.mock('@/server/check-in-kept', () => ({ hasCheckIn: () => 'hasCheckIn' }))
 
 import { generateEvents, planSeriesGeneration } from '@/server/generation'
 import { localDayKeys, resolveGenerationWindow } from '@/lib/series-generation'
@@ -330,6 +332,7 @@ describe('planSeriesGeneration — rows and mark', () => {
       endAt: events.endAt,
       allDay: events.allDay,
       fixed: events.fixed,
+      checkedIn: 'hasCheckIn',
     })
   })
 
@@ -685,6 +688,53 @@ describe('planSeriesGeneration', () => {
 
     // The rule's own slot that day (10:00) is another instant, so it is generated.
     expect(startsOf(plan.rows)).toContain('2026-01-12T10:00:00.000Z')
+  })
+
+  // #771: the rebuild's DELETE keeps every row a check-in names, so the read
+  // here sees which ones and reads them as staying.
+  it('reads whether each row carries a check-in', async () => {
+    await planSeriesGeneration(makeSeriesRow(), now)
+
+    expect(mockSelect).toHaveBeenCalledWith(expect.objectContaining({ checkedIn: 'hasCheckIn' }))
+  })
+
+  it('with replacing, a checked-in row stays and takes its instant, but holds no day', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      // Checked in early: the DELETE keeps it, so its slot gets no second row.
+      { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: false, checkedIn: true },
+      // Checked in, at another time of day: the rule's own slot that day is still generated.
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: false, checkedIn: true },
+      // Removed by the edit: its slot is generated again.
+      { startAt: new Date('2026-01-26T10:00:00.000Z'), fixed: false, checkedIn: false },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: true },
+    })
+
+    const starts = startsOf(plan.rows)
+    expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).toContain('2026-01-19T10:00:00.000Z')
+    expect(starts).toContain('2026-01-26T10:00:00.000Z')
+  })
+
+  it('a checked-in row the edit frees holds its instant only, as a kept linked row does', async () => {
+    // A fixed series un-fixed by the edit (keepFixed false): the row is still
+    // stored fixed, and the same batch frees it.
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: true, checkedIn: true },
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: true, checkedIn: true },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: false },
+    })
+
+    const starts = startsOf(plan.rows)
+    expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).toContain('2026-01-19T10:00:00.000Z')
   })
 
   it('takes a kept instant alongside the skipped slots, each from its own set', async () => {

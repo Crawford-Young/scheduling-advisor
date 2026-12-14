@@ -100,3 +100,57 @@ describe('env host-neutral variables (#833)', () => {
     })
   })
 })
+
+describe('env VAPID_EMAIL normalising', () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis.console, 'error').mockImplementation(() => undefined)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  async function parsed(value: string): Promise<unknown> {
+    return ((await loadEnv({ VAPID_EMAIL: value })) as { VAPID_EMAIL: string }).VAPID_EMAIL
+  }
+
+  it.each([
+    ['a bare address', 'ops@example.test'],
+    ['a padded address', '  ops@example.test \n'],
+    ['a mailto: address', 'mailto:ops@example.test'],
+    ['an upper-case MAILTO: address', 'MAILTO:ops@example.test'],
+    ['a padded mailto: address', ' mailto:ops@example.test '],
+  ])('parses %s to the bare address', async (_label, value) => {
+    await expect(parsed(value)).resolves.toBe('ops@example.test')
+  })
+
+  it('strips only one leading mailto:', async () => {
+    await expect(loadEnv({ VAPID_EMAIL: 'mailto:mailto:ops@example.test' })).rejects.toThrow(
+      'Invalid environment variables',
+    )
+  })
+
+  it('still refuses a value that is not an address after normalising', async () => {
+    await expect(loadEnv({ VAPID_EMAIL: ' mailto: not-an-email ' })).rejects.toThrow(
+      'Invalid environment variables',
+    )
+  })
+
+  it.each(['a@example.test,b@example.test', 'mailto:a@example.test,b@example.test'])(
+    'refuses a comma in %s with a single-address message',
+    async (value) => {
+      const consoleError = vi.spyOn(globalThis.console, 'error')
+      await expect(loadEnv({ VAPID_EMAIL: value })).rejects.toThrow('Invalid environment variables')
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('Invalid environment variables'),
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ['VAPID_EMAIL'],
+            message: 'VAPID_EMAIL must be a single email address',
+          }),
+        ]),
+      )
+    },
+  )
+})
