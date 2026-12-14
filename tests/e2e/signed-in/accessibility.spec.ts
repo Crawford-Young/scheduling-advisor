@@ -1,6 +1,10 @@
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
-import { A11Y_FIXTURE_IDS, seedAccessibilityFixtures } from '../support/database'
+import {
+  A11Y_FIXTURE_IDS,
+  A11Y_TEMPLATE_NAME,
+  seedAccessibilityFixtures,
+} from '../support/database'
 import { SIGNED_IN_ENABLED } from '../support/e2e-config'
 
 // cybond-specs#11 WP4: the status tones moved from raw palette classes to the
@@ -17,6 +21,8 @@ const ROUTES = [
   { path: '/me', ready: 'Sign out' },
   // The daily check-in's own page (#804).
   { path: '/check-in', ready: 'Save check-in' },
+  // Templates (#828): the seeded user's one template.
+  { path: '/templates', ready: A11Y_TEMPLATE_NAME },
 ] as const
 const THEMES = ['light', 'dark'] as const
 // A first visit to a route the setup does not warm compiles it on the dev server.
@@ -28,6 +34,8 @@ const PILL_PX = 32
 // The phone shell (tab bar, no sidebar) is its own layout: one sweep per
 // reshaped route at 375 px, in both themes.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
+// The widest layout the Templates page is checked at (#828).
+const WIDE_VIEWPORT = { width: 1440, height: 900 }
 const PHONE_ROUTES = [
   // Below md the sleep switch lives in the header's view menu (cybond-specs#18).
   { path: '/calendar', ready: 'Today' },
@@ -39,6 +47,7 @@ const PHONE_ROUTES = [
   // #804: both pages now lead with a back link.
   { path: '/check-in', ready: 'Save check-in' },
   { path: '/settings', ready: 'Show intro animation' },
+  { path: '/templates', ready: A11Y_TEMPLATE_NAME },
 ] as const
 
 // Signed out (no E2E_PG_URL) the fixture skips every test; there is no database to seed.
@@ -105,6 +114,37 @@ for (const theme of THEMES) {
     })
     await save.click()
     await expect(page.getByText('Settings saved.')).toBeVisible()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+  })
+}
+
+// #828: the Templates page at 1440 px, then its create dialog (fields, colour
+// swatches and the details editor) open over it, in both themes.
+for (const theme of THEMES) {
+  test(`/templates at 1440px and its open New template dialog have no WCAG AA axe violations in the ${theme} theme`, async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize(WIDE_VIEWPORT)
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await page.goto('/templates')
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    await expect(page.getByText(A11Y_TEMPLATE_NAME, { exact: true })).toBeVisible()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    const dialog = page.getByRole('dialog', { name: 'New template' })
+    // Retried: a press before hydration opens nothing.
+    await expect(async () => {
+      if (!(await dialog.isVisible())) {
+        await page.getByRole('button', { name: 'New template' }).click({ timeout: 2_000 })
+      }
+      await expect(dialog).toBeVisible({ timeout: 2_000 })
+    }).toPass()
+    await dialog.getByRole('button', { name: 'Add checklist' }).click()
+    await expect(dialog.getByRole('textbox', { name: 'Checklist 1 label' })).toBeVisible()
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,
     })

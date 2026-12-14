@@ -5,7 +5,7 @@ import { reminderShape } from '@/lib/schemas/reminders'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 
 export const MAX_TITLE_LENGTH = 200
-const MAX_COLOR_LENGTH = 32
+export const MAX_COLOR_LENGTH = 32
 export const MAX_LOCATION_LENGTH = 200
 export const MAX_DESCRIPTION_LENGTH = 2000
 

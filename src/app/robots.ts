@@ -31,6 +31,7 @@ export default function robots(): MetadataRoute.Robots {
           '/reflections',
           '/sessions',
           '/settings',
+          '/templates',
           '/tokens',
           '/u/',
           '/upgrade',

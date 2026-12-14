@@ -401,7 +401,11 @@ export const A11Y_FIXTURE_IDS = {
   general: '00000000-0000-4000-8000-00000000a005',
   checkInMessage: '00000000-0000-4000-8000-00000000a006',
   generalMessage: '00000000-0000-4000-8000-00000000a007',
+  template: '00000000-0000-4000-8000-00000000a008',
 } as const
+/** The template the a11y sweep reads on /templates (#828). */
+export const A11Y_TEMPLATE_NAME = 'Morning mobility'
+const A11Y_TEMPLATE_MINUTES = 25
 const GRANT_CREDITS = 100
 const USAGE_CREDITS = -5
 
@@ -410,7 +414,8 @@ const USAGE_CREDITS = -5
  * debit in the token ledger, a completed one-off event (tomorrow, so the
  * seeded day the calendar specs read is untouched), and a check-in and a
  * general conversation for the reflections badges, each with one message
- * (Reflections lists no conversation without one). Idempotent.
+ * (Reflections lists no conversation without one), and a template for the
+ * Templates page (#828). Idempotent.
  */
 export async function seedAccessibilityFixtures(): Promise<void> {
   const noon = seededNoon()
@@ -470,6 +475,18 @@ export async function seedAccessibilityFixtures(): Promise<void> {
         content: 'Help me plan the week.',
       },
     ])
+    .onConflictDoNothing()
+  await db
+    .insert(schema.eventTemplates)
+    .values({
+      id: A11Y_FIXTURE_IDS.template,
+      userId: SEEDED_USER.id,
+      name: A11Y_TEMPLATE_NAME,
+      title: 'Mobility flow',
+      durationMinutes: A11Y_TEMPLATE_MINUTES,
+      color: 'teal',
+      details: [{ id: 'a11y-note', kind: 'note', text: 'Hips, then shoulders', shared: false }],
+    })
     .onConflictDoNothing()
 }
 
@@ -1967,7 +1984,7 @@ export async function eventsWithDetailsOf(userId: string): Promise<StoredEventWi
     .orderBy(asc(schema.events.startAt))
 }
 
-/** A user's templates, oldest first (the order Settings and the menu list them in). */
+/** A user's templates, oldest first (the order the Templates page and the menu list them in). */
 export async function templatesOf(userId: string): Promise<StoredEventTemplate[]> {
   return db
     .select({

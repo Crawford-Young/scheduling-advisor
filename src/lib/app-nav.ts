@@ -2,6 +2,7 @@ import {
   Calendar,
   ClipboardCheck,
   Goal,
+  LayoutTemplate,
   ListChecks,
   MessageSquare,
   Settings,
@@ -13,8 +14,8 @@ import {
 /**
  * The app's five primary destinations, the one list behind the sidebar, the
  * phone tab bar and the first entries of global search (company-ops#31
- * track 1b). Profile and Tokens live under Me, and phones reach Settings and
- * the daily check-in there too; Cy lands on Reflections (the conversation
+ * track 1b). Profile and Tokens live under Me, and phones reach Settings,
+ * Templates and the daily check-in there too; Cy lands on Reflections (the conversation
  * list, owner ruling) and stays current in every chat; finding people under
  * Friends.
  */
@@ -80,6 +81,17 @@ export const CHECK_IN_NAV: AppNavItem = {
   keywords: ['check in', 'today', 'reflection', 'rating', 'did', 'day'],
 }
 
+/**
+ * Templates (#828), the person's own event templates: sidebar-only, right
+ * after Events; phones reach it through a row on Me.
+ */
+export const TEMPLATES_NAV: AppNavItem = {
+  label: 'Templates',
+  href: '/templates',
+  icon: LayoutTemplate,
+  keywords: ['event templates', 'presets', 'reuse', 'my templates'],
+}
+
 /** Settings (#804): sidebar-only, last; phones reach it through a row on Me. */
 export const SETTINGS_NAV: AppNavItem = {
   label: 'Settings',
@@ -90,11 +102,11 @@ export const SETTINGS_NAV: AppNavItem = {
 
 const EXTRA_PREFIXES: Readonly<Record<string, readonly string[]>> = {
   '/reflections': ['/chat'],
-  '/me': ['/tokens', SETTINGS_NAV.href, CHECK_IN_NAV.href],
+  '/me': ['/tokens', SETTINGS_NAV.href, CHECK_IN_NAV.href, TEMPLATES_NAV.href],
 }
 
 /** Sidebar-only pages: the sidebar lights their own entry, never Me's. */
-const SIDEBAR_OWN = [SETTINGS_NAV.href, CHECK_IN_NAV.href]
+const SIDEBAR_OWN = [SETTINGS_NAV.href, CHECK_IN_NAV.href, TEMPLATES_NAV.href]
 
 function ownEntry(item: AppNavItem): AppNavLink {
   return { ...item, activePrefixes: [item.href] }
@@ -115,8 +127,9 @@ export function isNavPathActive(pathname: string, prefixes: readonly string[]): 
 }
 
 /**
- * The sidebar's entries: navItemsFor plus the sidebar-only Goals and Daily
- * check-in after Events, and Settings last. Me gives up the paths those own.
+ * The sidebar's entries: navItemsFor plus the sidebar-only Templates, Goals
+ * and Daily check-in after Events, and Settings last. Me gives up the paths
+ * those own.
  */
 export function sidebarNavFor(username: string | null): readonly AppNavLink[] {
   const items = navItemsFor(username).map((item) => ({
@@ -126,6 +139,7 @@ export function sidebarNavFor(username: string | null): readonly AppNavLink[] {
   const at = items.findIndex((item) => item.href === '/events') + 1
   return [
     ...items.slice(0, at),
+    ownEntry(TEMPLATES_NAV),
     ownEntry(GOALS_NAV),
     ownEntry(CHECK_IN_NAV),
     ...items.slice(at),

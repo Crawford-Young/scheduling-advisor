@@ -2,7 +2,7 @@ import * as React from 'react'
 import { ViewTransition } from 'react'
 import { redirect } from 'next/navigation'
 import { eq } from 'drizzle-orm'
-import { ClipboardCheck, Coins, Goal, LogOut, Plug, Settings } from 'lucide-react'
+import { ClipboardCheck, Coins, Goal, LayoutTemplate, LogOut, Plug, Settings } from 'lucide-react'
 import { auth, signOut } from '@/auth'
 import { db } from '@/db'
 import { users } from '@/db/schema'
@@ -75,6 +75,12 @@ export default async function MePage(): Promise<React.JSX.Element> {
               />
               {/* Goals is sidebar-only, so this row is how phones reach it. */}
               <ListRowLink href="/goals" icon={<Goal className={ICON_CLASS} />} label="Goals" />
+              {/* Templates is sidebar-only too (#828). */}
+              <ListRowLink
+                href="/templates"
+                icon={<LayoutTemplate className={ICON_CLASS} />}
+                label="Templates"
+              />
               <ListRowLink
                 href="/settings"
                 icon={<Settings className={ICON_CLASS} />}

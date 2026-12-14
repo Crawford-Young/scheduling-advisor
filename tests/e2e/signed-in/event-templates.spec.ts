@@ -21,10 +21,11 @@ import {
 } from '../support/e2e-config'
 
 // My templates (cybond-specs#31 slice 1) on the real database: save a stored
-// event as a template from its edit dialog, create a new event from it in the
-// new-event dialog, then rename and delete it in Settings. The template is
-// re-read from the event row by the action, and the owner-bound rename and
-// delete run on Postgres, so only a spec here proves the round trip. Each test
+// event as a template from its edit dialog and create a new event from it in
+// the new-event dialog; then the Templates page (#828), reached from the
+// sidebar, makes, edits, renames and deletes one. The template is re-read from
+// the event row by the action, and the owner-bound writes (the details jsonb
+// among them) run on Postgres, so only a spec here proves the round trip. Each test
 // signs in as its own fresh user (first run and sharing setup done, 24-hour
 // clock), so no test reads another's rows; the user is deleted afterwards.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
@@ -47,6 +48,20 @@ const SOURCE_TITLE = 'Leg day session'
 const UNSAVED_TITLE = 'Not saved yet'
 const TEMPLATE_NAME = 'Leg day'
 const RENAMED = 'Leg day, short'
+const EMPTY_TEXT = 'No templates yet. Choose New template, or Save as template on an event.'
+const SIDEBAR = 'aside[aria-label="Main sidebar"]'
+// The template the Templates page test makes, then edits.
+const MADE_NAME = 'Evening stretch'
+const MADE_TITLE = 'Stretch and breathe'
+const MADE_LENGTH = 20
+const MADE_COLOR = 'blue'
+const MADE_CHECKLIST_LABEL = 'Mat work'
+const MADE_ITEMS = ['Hamstrings', 'Hips'] as const
+const EDITED_TITLE = 'Long stretch'
+const EDITED_LENGTH = 35
+const EDITED_COLOR = 'violet'
+const EDITED_ITEM = 'Shoulders'
+const EDITED_NOTE = 'Slow breaths between holds'
 const NOTE_TEXT = 'Warm up for ten minutes'
 const CHECKLIST_LABEL = 'Kit'
 const CHECKLIST_ITEMS = ['Water', 'Towel'] as const
@@ -173,16 +188,23 @@ async function openTemplateMenu(page: Page, dialog: Locator): Promise<Locator> {
   return menu
 }
 
-function templatesSection(page: Page): Locator {
-  return page.getByRole('region', { name: 'My templates' })
+/** The Templates page, settled; its main landmark holds the list and its controls. */
+async function openTemplatesPage(page: Page): Promise<Locator> {
+  await page.goto('/templates')
+  const main = page.getByRole('main')
+  await expect(main.getByRole('heading', { level: 1, name: 'Templates' })).toBeVisible()
+  await settle(page)
+  return main
 }
 
-async function openSettings(page: Page): Promise<Locator> {
-  await page.goto('/settings#templates')
-  const section = templatesSection(page)
-  await expect(section.getByRole('heading', { level: 2, name: 'My templates' })).toBeVisible()
-  await settle(page)
-  return section
+/** Opens a template dialog by pressing `trigger`, retried: a press before hydration is lost. */
+async function openTemplateDialog(page: Page, trigger: Locator, title: string): Promise<Locator> {
+  const dialog = page.getByRole('dialog', { name: title })
+  await expect(async () => {
+    if (!(await dialog.isVisible())) await trigger.click({ timeout: 2_000 })
+    await expect(dialog).toBeVisible({ timeout: 2_000 })
+  }).toPass()
+  return dialog
 }
 
 async function setTime(
@@ -225,7 +247,7 @@ async function expectNoAxeViolations(page: Page): Promise<void> {
 test.describe('at 1280px', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
 
-  test('saves an event as a template, makes a new event from it, then renames and deletes it in Settings', async ({
+  test('saves an event as a template, makes a new event from it, then renames and deletes it on the Templates page', async ({
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
@@ -304,8 +326,8 @@ test.describe('at 1280px', () => {
     const sourceIds = SOURCE_DETAILS.map((block) => block.id)
     for (const block of made.details) expect(sourceIds).not.toContain(block.id)
 
-    // Settings: rename, then delete.
-    const section = await openSettings(page)
+    // The Templates page: rename, then delete.
+    const section = await openTemplatesPage(page)
     await section.getByRole('button', { name: `Rename ${TEMPLATE_NAME}` }).click()
     const field = section.getByRole('textbox', { name: 'Template name' })
     await expect(field).toBeFocused()
@@ -316,8 +338,6 @@ test.describe('at 1280px', () => {
     await expect
       .poll(async () => (await templatesOf(me())).map((row) => row.name))
       .toEqual([RENAMED])
-    // Enter renamed only: the sticky Save bar never showed.
-    await expect(page.getByRole('button', { name: 'Discard' })).toHaveCount(0)
 
     await page.reload()
     await expect(section.getByRole('button', { name: `Rename ${RENAMED}` })).toBeVisible()
@@ -326,13 +346,145 @@ test.describe('at 1280px', () => {
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(confirm).toBeHidden()
     await expect(section.getByRole('status')).toHaveText(`Deleted ${RENAMED}`)
-    const empty = section.getByText(
-      'No templates yet. Open an event on the calendar and choose Save as template.',
-    )
+    const empty = section.getByText(EMPTY_TEXT)
     await expect(empty).toBeFocused()
     await expect.poll(() => templatesOf(me())).toEqual([])
     // The events made from it stay as they are.
     expect(await eventsWithDetailsOf(me())).toHaveLength(2)
+  })
+
+  test('the sidebar opens Templates, where a new template is made, then edited, and its edits survive a reload', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+    await page.goto('/calendar')
+    const sidebarLink = page.locator(SIDEBAR).getByRole('link', { name: 'Templates', exact: true })
+    await expect(async () => {
+      if (!page.url().endsWith('/templates')) await sidebarLink.click({ timeout: 2_000 })
+      await expect(page).toHaveURL(/\/templates$/, { timeout: 2_000 })
+    }).toPass()
+    const main = page.getByRole('main')
+    await expect(main.getByRole('heading', { level: 1, name: 'Templates' })).toBeVisible()
+    await expect(sidebarLink).toHaveAttribute('aria-current', 'page')
+    await expect(main.getByText(EMPTY_TEXT)).toBeVisible()
+    await settle(page)
+
+    // Create: name, title, length, colour and a checklist.
+    const create = await openTemplateDialog(
+      page,
+      main.getByRole('button', { name: 'New template' }),
+      'New template',
+    )
+    await create.getByRole('textbox', { name: 'Name' }).fill(MADE_NAME)
+    await create.getByRole('textbox', { name: 'Title', exact: true }).fill(MADE_TITLE)
+    await create.getByLabel('Length in minutes').fill(String(MADE_LENGTH))
+    await create.getByRole('button', { name: `Color: ${MADE_COLOR}` }).click()
+    await create.getByRole('button', { name: 'Add checklist' }).click()
+    await create.getByRole('textbox', { name: 'Checklist 1 label' }).fill(MADE_CHECKLIST_LABEL)
+    await create
+      .getByRole('textbox', { name: 'Checklist 1 item 1', exact: true })
+      .fill(MADE_ITEMS[0])
+    await create.getByRole('button', { name: 'Add item to Checklist 1' }).click()
+    await create
+      .getByRole('textbox', { name: 'Checklist 1 item 2', exact: true })
+      .fill(MADE_ITEMS[1])
+    await create.getByRole('button', { name: 'Save template' }).click()
+    await expect(create).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+    await expect(main.getByRole('status')).toHaveText(`Created ${MADE_NAME}`)
+    await expect(main.getByText(`${MADE_TITLE} · ${MADE_LENGTH} min`)).toBeVisible()
+    await expect
+      .poll(() => templatesOf(me()), { timeout: SETTLE_TIMEOUT_MS })
+      .toMatchObject([
+        {
+          name: MADE_NAME,
+          title: MADE_TITLE,
+          durationMinutes: MADE_LENGTH,
+          color: MADE_COLOR,
+          details: [
+            {
+              kind: 'checklist',
+              label: MADE_CHECKLIST_LABEL,
+              items: MADE_ITEMS.map((text) => ({ text, done: false })),
+            },
+          ],
+        },
+      ])
+
+    // Edit: title, length, colour and details (an item changed, a note added).
+    const edit = await openTemplateDialog(
+      page,
+      main.getByRole('button', { name: `Edit ${MADE_NAME}` }),
+      'Edit template',
+    )
+    await expect(edit.getByRole('textbox', { name: 'Name' })).toHaveValue(MADE_NAME)
+    await edit.getByRole('textbox', { name: 'Title', exact: true }).fill(EDITED_TITLE)
+    await edit.getByLabel('Length in minutes').fill(String(EDITED_LENGTH))
+    await edit.getByRole('button', { name: `Color: ${EDITED_COLOR}` }).click()
+    await edit.getByRole('textbox', { name: 'Checklist 1 item 2', exact: true }).fill(EDITED_ITEM)
+    await edit.getByRole('button', { name: 'Add note' }).click()
+    await edit.getByRole('textbox', { name: 'Note 1 text' }).fill(EDITED_NOTE)
+    await edit.getByRole('button', { name: 'Save template' }).click()
+    await expect(edit).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+    await expect(main.getByRole('status')).toHaveText(`Saved ${MADE_NAME}`)
+    const editedDetails = [
+      {
+        kind: 'checklist',
+        label: MADE_CHECKLIST_LABEL,
+        items: [MADE_ITEMS[0], EDITED_ITEM].map((text) => ({ text, done: false })),
+      },
+      { kind: 'note', text: EDITED_NOTE },
+    ]
+    await expect
+      .poll(() => templatesOf(me()), { timeout: SETTLE_TIMEOUT_MS })
+      .toMatchObject([
+        {
+          name: MADE_NAME,
+          title: EDITED_TITLE,
+          durationMinutes: EDITED_LENGTH,
+          color: EDITED_COLOR,
+          details: editedDetails,
+        },
+      ])
+    expect((await templatesOf(me()))[0]?.details).toHaveLength(editedDetails.length)
+
+    // A reload reads the stored row back into the list and the dialog.
+    await page.reload()
+    await expect(main.getByText(`${EDITED_TITLE} · ${EDITED_LENGTH} min`)).toBeVisible()
+    await settle(page)
+    const reopened = await openTemplateDialog(
+      page,
+      main.getByRole('button', { name: `Edit ${MADE_NAME}` }),
+      'Edit template',
+    )
+    await expect(reopened.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
+      EDITED_TITLE,
+    )
+    await expect(reopened.getByLabel('Length in minutes')).toHaveValue(String(EDITED_LENGTH))
+    await expect(reopened.getByRole('button', { name: `Color: ${EDITED_COLOR}` })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await expect(
+      reopened.getByRole('textbox', { name: 'Checklist 1 item 2', exact: true }),
+    ).toHaveValue(EDITED_ITEM)
+    await expect(reopened.getByRole('textbox', { name: 'Note 1 text' })).toHaveValue(EDITED_NOTE)
+    await page.keyboard.press('Escape')
+    await expect(reopened).toBeHidden()
+  })
+
+  test('Settings links to the Templates page in place of the old list', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.goto('/settings#templates')
+    const section = page.getByRole('region', { name: 'My templates' })
+    const link = section.getByRole('link', { name: 'Templates' })
+    await expect(link).toHaveAttribute('href', '/templates')
+    await expect(section.getByRole('button', { name: /^Rename / })).toHaveCount(0)
+    await settle(page)
+    await expect(async () => {
+      if (!page.url().endsWith('/templates')) await link.click({ timeout: 2_000 })
+      await expect(page).toHaveURL(/\/templates$/, { timeout: 2_000 })
+    }).toPass()
+    await expect(page.getByRole('heading', { level: 1, name: 'Templates' })).toBeVisible()
   })
 })
 
@@ -341,7 +493,7 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
     test.use({ viewport })
 
     for (const theme of THEMES) {
-      test(`the edit dialog with the template menu open, and the Settings section, have no WCAG AA axe violations in the ${theme} theme`, async ({
+      test(`the edit dialog with the template menu open, and the Templates page, have no WCAG AA axe violations in the ${theme} theme`, async ({
         page,
       }) => {
         test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
@@ -367,7 +519,7 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
         await expect(menu.getByRole('menuitem', { name: TEMPLATE_NAME })).toBeVisible()
         await expectNoAxeViolations(page)
 
-        const section = await openSettings(page)
+        const section = await openTemplatesPage(page)
         await expect(section.getByRole('button', { name: `Rename ${TEMPLATE_NAME}` })).toBeVisible()
         await expectNoAxeViolations(page)
         // The rename field too, since it replaces the row.
