@@ -223,6 +223,7 @@ describe('saveDayCheckInFor', () => {
 
   it('revalidates the pages that show check-ins after a save', async () => {
     await saveDayCheckInFor(USER_B, INPUT)
+    expect(revalidatePath).toHaveBeenCalledWith('/check-in')
     expect(revalidatePath).toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')

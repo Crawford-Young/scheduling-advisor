@@ -101,7 +101,7 @@ export default async function CalendarPage({
   await safeDeleteExpiredEvents()
   await safeGenerateEvents()
 
-  // Today's day check-in (the read /reflections makes) decides whether the
+  // Today's day check-in (the read /check-in makes) decides whether the
   // evening prompt can show at all; the browser decides when (CheckInPrompt).
   // My templates (cybond-specs#31) feed both calendar dialogs; slice 1 offers
   // them nowhere else, the first run included. The session user's import

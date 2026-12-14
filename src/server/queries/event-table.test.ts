@@ -2,13 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getTableColumns } from 'drizzle-orm'
 import type { PgTable } from 'drizzle-orm/pg-core'
 import { events, eventSeries } from '@/db/schema'
-import { DEFAULT_EVENTS_VIEW, type EventsView } from '@/lib/events-view'
+import { DEFAULT_EVENTS_VIEW, EVENTS_GROUP_LIMIT, type EventsView } from '@/lib/events-view'
 
 // The query runs through a real drizzle query builder over the pg-proxy
 // driver, so these tests read the SQL and the bound params that would reach
-// Postgres. Ordering, filtering and paging themselves are proven against a
-// real Postgres by the signed-in e2e (tests/e2e/signed-in/events-table.spec.ts),
-// and the "when" order case by case by tests/integration/event-table-order.pg.test.ts.
+// Postgres. Group membership, order, the cap and the SQL week keys are proven
+// against a real Postgres by tests/integration/event-table-order.pg.test.ts.
 
 interface Call {
   readonly sql: string
@@ -36,6 +35,8 @@ vi.mock('@/auth', () => ({ auth: vi.fn() }))
 
 const USER_ID = 'user-1'
 const NOW = new Date('2026-01-07T12:00:00.000Z')
+const NEXT = new Date('2026-01-08T09:00:00.000Z')
+const ZONE = 'America/New_York'
 
 /** A row as the driver returns it: values in the table's column order. */
 function driverRow(table: PgTable, values: Record<string, unknown>): unknown[] {
@@ -83,32 +84,74 @@ function eventRow(id: string, title: string): Record<string, unknown> {
 }
 
 interface FakeData {
-  readonly seriesCount?: number
-  readonly eventCount?: number
-  /** `[kind, id]` in the order the page query returns them. */
-  readonly keys?: readonly (readonly ['series' | 'event', string])[]
-  readonly series?: readonly Record<string, unknown>[]
-  readonly events?: readonly Record<string, unknown>[]
-  readonly occurrences?: readonly (readonly [string, string, Date | null, string, boolean])[]
+  readonly counts?: {
+    readonly recurring?: number
+    readonly seriesPast?: number
+    readonly upcoming?: number
+    readonly eventsPast?: number
+  }
+  readonly upcoming?: readonly Record<string, unknown>[]
+  /** `[series row, next start]` in the order the query returns them. */
+  readonly recurring?: readonly (readonly [Record<string, unknown>, Date | null])[]
+  /** `[kind, id]` in the order the Past key query returns them. */
+  readonly pastKeys?: readonly (readonly ['series' | 'event', string])[]
+  readonly pastSeries?: readonly Record<string, unknown>[]
+  readonly pastEvents?: readonly Record<string, unknown>[]
+  /** `[seriesId, week, count, trackedCount]` rows of the week-count query. */
+  readonly weeks?: readonly (readonly [string, string, number, number])[]
+  /** The zones the week-count query refuses, as Postgres does an unknown one. */
+  readonly badZones?: readonly string[]
+  /** Any other failure of the week-count query, whatever the zone. */
+  readonly weekFailure?: Error
+}
+
+/** A driver error as the Neon driver raises it: a message and a SQLSTATE `code`. */
+function dbError(message: string, code: string): Error {
+  return Object.assign(new Error(message), { code })
+}
+
+// Postgres's own words for a zone it does not know (SQLSTATE 22023).
+function unknownZone(zone: string): Error {
+  return dbError(`time zone "${zone}" not recognized`, '22023')
 }
 
 function serve(data: FakeData): void {
-  proxy.respond = ({ sql }) => {
-    if (sql.startsWith('select count(*) as count from "event_series"')) {
-      return [{ count: String(data.seriesCount ?? 0) }]
+  const counts = data.counts ?? {}
+  proxy.respond = ({ sql, params }) => {
+    if (sql.includes('as "recurring"')) {
+      return [[String(counts.recurring ?? 0), String(counts.seriesPast ?? 0)]]
     }
-    if (sql.startsWith('select count(*) as count from "events"')) {
-      return [{ count: String(data.eventCount ?? 0) }]
+    if (sql.includes('as "upcoming"')) {
+      return [[String(counts.upcoming ?? 0), String(counts.eventsPast ?? 0)]]
     }
-    if (sql.includes('"sort_title"')) {
-      return (data.keys ?? []).map(([kind, id]) => [kind, id, id, 0, null, null])
+    if (sql.includes('"past_at"')) {
+      return (data.pastKeys ?? []).map(([kind, id]) => [kind, id, id, null])
+    }
+    if (sql.includes('"next_start"')) {
+      return (data.recurring ?? []).map(([row, next]) => [
+        ...driverRow(eventSeries, row),
+        next?.toISOString() ?? null,
+      ])
+    }
+    if (sql.includes('to_char(')) {
+      if (data.weekFailure) throw data.weekFailure
+      const bad = params.find((param) => (data.badZones ?? []).includes(String(param)))
+      if (bad !== undefined) throw unknownZone(String(bad))
+      return (data.weeks ?? []).map(([id, week, count, tracked]) => [
+        id,
+        week,
+        String(count),
+        String(tracked),
+      ])
     }
     if (sql.includes('from "event_series"')) {
-      return (data.series ?? []).map((row) => driverRow(eventSeries, row))
+      return (data.pastSeries ?? []).map((row) => driverRow(eventSeries, row))
     }
-    if (sql.includes('"events"."series_id" in')) return [...(data.occurrences ?? [])]
+    if (isUpcomingRows({ sql, params, method: 'all' })) {
+      return (data.upcoming ?? []).map((row) => driverRow(events, row))
+    }
     if (sql.includes('from "events"')) {
-      return (data.events ?? []).map((row) => driverRow(events, row))
+      return (data.pastEvents ?? []).map((row) => driverRow(events, row))
     }
     throw new Error(`unexpected query: ${sql}`)
   }
@@ -118,15 +161,46 @@ function view(patch: Partial<EventsView> = {}): EventsView {
   return { ...DEFAULT_EVENTS_VIEW, ...patch }
 }
 
-function keysCall(): Call {
-  const call = proxy.calls.find((c) => c.sql.includes('"sort_title"'))
-  if (!call) throw new Error('no page query ran')
+function callWith(marker: string): Call {
+  const call = proxy.calls.find((c) => c.sql.includes(marker))
+  if (!call) throw new Error(`no query with ${marker} ran`)
   return call
+}
+
+/** Upcoming's row read: one-offs in start order (Recurring and Past have their own markers). */
+function isUpcomingRows(call: Call): boolean {
+  return (
+    call.sql.includes('from "events" where') &&
+    call.sql.includes('nulls last') &&
+    !call.sql.includes('"next_start"') &&
+    !call.sql.includes('"past_at"')
+  )
+}
+
+function upcomingCall(): Call {
+  const call = proxy.calls.find(isUpcomingRows)
+  if (!call) throw new Error('no Upcoming query ran')
+  return call
+}
+
+/** The bound value of the `limit $n` placeholder. */
+function limitOf(call: Call): unknown {
+  const match = /limit \$(\d+)/.exec(call.sql)
+  if (!match) throw new Error(`no limit in ${call.sql}`)
+  return call.params[Number(match[1]) - 1]
 }
 
 async function signIn(id: string | null = USER_ID): Promise<void> {
   const { auth } = await import('@/auth')
   vi.mocked(auth).mockResolvedValue((id === null ? null : { user: { id } }) as never)
+}
+
+const EMPTY = {
+  upcoming: { entries: [], count: 0 },
+  recurring: { entries: [], count: 0 },
+  past: { entries: [], count: 0 },
+  weekCounts: [],
+  weekZone: ZONE,
 }
 
 beforeEach(async () => {
@@ -136,45 +210,45 @@ beforeEach(async () => {
 })
 
 describe('getEventTable', () => {
-  it('signed out: an empty first page, and no query runs', async () => {
+  it('signed out: three empty groups, and no query runs', async () => {
     await signIn(null)
     const { getEventTable } = await import('./event-table')
 
-    const result = await getEventTable(view({ page: 3 }), NOW)
+    const result = await getEventTable(view({ past: true }), NOW, ZONE)
 
-    expect(result).toEqual({ entries: [], occurrences: [], total: 0, page: 1, pageCount: 1 })
+    expect(result).toEqual(EMPTY)
     expect(proxy.calls).toHaveLength(0)
   })
 
-  it('no matching rows: counts only, no page query', async () => {
+  it('no matching rows: the group reads only, nothing in the second round', async () => {
     const { getEventTable } = await import('./event-table')
 
-    const result = await getEventTable(view(), NOW)
+    const result = await getEventTable(view({ past: true }), NOW, ZONE)
 
-    expect(result).toEqual({ entries: [], occurrences: [], total: 0, page: 1, pageCount: 1 })
-    expect(proxy.calls.map((c) => c.sql.split(' where ')[0])).toEqual([
-      'select count(*) as count from "event_series"',
-      'select count(*) as count from "events"',
-    ])
+    expect(result).toEqual(EMPTY)
+    // Two counts, Upcoming, Recurring and Past's keys, all at once.
+    expect(proxy.calls).toHaveLength(5)
   })
 
   it("scopes every query to the session user's own rows", async () => {
     serve({
-      seriesCount: 1,
-      eventCount: 1,
-      keys: [
-        ['series', 's1'],
-        ['event', 'e1'],
+      counts: { recurring: 1, seriesPast: 1, upcoming: 1, eventsPast: 1 },
+      upcoming: [eventRow('e1', 'Dentist')],
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      pastKeys: [
+        ['series', 's2'],
+        ['event', 'e2'],
       ],
-      series: [seriesRow('s1', 'Run')],
-      events: [eventRow('e1', 'Dentist')],
+      pastSeries: [seriesRow('s2', 'Course')],
+      pastEvents: [eventRow('e2', 'Checkup')],
+      weeks: [['s1', '2026-01-04', 1, 1]],
     })
     const { getEventTable } = await import('./event-table')
 
-    await getEventTable(view(), NOW)
+    await getEventTable(view({ past: true }), NOW, ZONE)
 
-    // Two counts, the page, and the three row reads.
-    expect(proxy.calls).toHaveLength(6)
+    // Two counts, three group reads, then Past's two row reads and the week counts.
+    expect(proxy.calls).toHaveLength(8)
     for (const call of proxy.calls) {
       const userParams = [...call.sql.matchAll(/"user_id" = \$(\d+)/g)].map(
         (match) => call.params[Number(match[1]) - 1],
@@ -182,195 +256,293 @@ describe('getEventTable', () => {
       expect(userParams.length).toBeGreaterThan(0)
       expect(new Set(userParams)).toEqual(new Set([USER_ID]))
     }
-    // The page's series branch reads the next start from the user's own events too.
-    expect(keysCall().sql).toMatch(
-      /select min\("e"."start_at"\) from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+ and "e"."start_at" > \$\d+::timestamptz/,
-    )
-    // ...and its last start, kept only when nothing is scheduled after now.
-    expect(keysCall().sql).toMatch(
-      /case when \(select min\("e"."start_at"\) [^)]+\) is null then \(select max\("e"."start_at"\) from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+ and "e"."start_at" <= \$\d+::timestamptz\) end as "past_at"/,
-    )
-    expect(keysCall().params).toContain(NOW.toISOString())
-  })
-
-  it('a one-off is upcoming only when it starts after now and is not completed', async () => {
-    serve({ eventCount: 1, keys: [['event', 'e1']], events: [eventRow('e1', 'Dentist')] })
-    const { getEventTable } = await import('./event-table')
-
-    await getEventTable(view({ type: 'one-off' }), NOW)
-
-    const { sql, params } = keysCall()
-    const upcoming =
-      /case when \("events"."start_at" > \$(\d+)::timestamptz and "events"."status" <> \$(\d+)\) then (?:"events".)?"start_at" end as "upcoming_at"/
-    const past =
-      /case when \("events"."start_at" > \$(\d+)::timestamptz and "events"."status" <> \$(\d+)\) then null else (?:"events".)?"start_at" end as "past_at"/
-    for (const pattern of [upcoming, past]) {
-      const match = sql.match(pattern)
-      expect(match).not.toBeNull()
-      expect(params[Number(match![1]) - 1]).toBe(NOW.toISOString())
-      expect(params[Number(match![2]) - 1]).toBe('completed')
+    // Every subquery over occurrences reads the user's own events.
+    for (const call of proxy.calls) {
+      for (const match of call.sql.matchAll(/from "events" as "e" where ([^)]+)\)/g)) {
+        expect(match[1]).toMatch(/"e"."user_id" = \$\d+/)
+      }
     }
   })
 
-  it('lists one-off events as events with no series', async () => {
-    serve({ eventCount: 1, keys: [['event', 'e1']], events: [eventRow('e1', 'Dentist')] })
+  it('splits series into Recurring and Past: running on, or with an occurrence ahead', async () => {
     const { getEventTable } = await import('./event-table')
 
-    await getEventTable(view({ type: 'one-off' }), NOW)
+    await getEventTable(view(), NOW, ZONE)
 
-    const counts = proxy.calls.filter((c) => c.sql.startsWith('select count(*)'))
-    expect(counts.map((c) => c.sql)).toEqual([expect.stringContaining('from "events"')])
-    expect(counts[0]!.sql).toContain('"events"."series_id" is null')
-    expect(keysCall().sql).toContain('"events"."series_id" is null')
+    const counts = callWith('as "recurring"')
+    expect(counts.sql).toMatch(
+      /count\(\*\) filter \(where \("event_series"."until" is null or "event_series"."until" > \$\d+::timestamptz or exists \(select 1 from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+ and "e"."start_at" > \$\d+::timestamptz\)\)\) as "recurring"/,
+    )
+    expect(counts.sql).toMatch(/count\(\*\) filter \(where not \(.+\)\) as "past"/)
+    expect(counts.params).toContain(NOW.toISOString())
   })
 
-  it('a type filter leaves the other branch out of the count and the page', async () => {
-    serve({ seriesCount: 1, keys: [['series', 's1']], series: [seriesRow('s1', 'Run')] })
+  it('splits one-offs into Upcoming and Past: one not over yet, or a timeless to-do, is upcoming', async () => {
     const { getEventTable } = await import('./event-table')
 
-    const result = await getEventTable(view({ type: 'repeating' }), NOW)
+    await getEventTable(view(), NOW, ZONE)
 
-    expect(result.total).toBe(1)
-    const counts = proxy.calls.filter((c) => c.sql.startsWith('select count(*)'))
-    expect(counts.map((c) => c.sql)).toEqual([expect.stringContaining('from "event_series"')])
-    // The excluded branch is written off in SQL, never by a missing user predicate.
-    expect(keysCall().sql).toMatch(/"events"."series_id" is null\) and false\)/)
-    // No one-off on the page, so no one-off row read.
-    expect(proxy.calls.some((c) => /from "events" where .*"events"."id" in/.test(c.sql))).toBe(
-      false,
+    const counts = callWith('as "upcoming"')
+    // Until it ends (its start when it has no end), so an all-day to-do or a
+    // meeting under way today stays in Upcoming.
+    expect(counts.sql).toMatch(
+      /count\(\*\) filter \(where \("events"."status" <> \$\d+ and \("events"."start_at" is null or coalesce\("events"."end_at", "events"."start_at"\) > \$\d+::timestamptz\)\)\) as "upcoming"/,
+    )
+    expect(counts.sql).toMatch(/"events"."series_id" is null/)
+    expect(counts.params).toContain('completed')
+  })
+
+  it('reads each group in its own order, capped at EVENTS_GROUP_LIMIT rows', async () => {
+    serve({
+      counts: { recurring: 1, upcoming: 1, eventsPast: 1 },
+      upcoming: [eventRow('e1', 'Dentist')],
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      pastKeys: [['event', 'e2']],
+      pastEvents: [eventRow('e2', 'Checkup')],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    await getEventTable(view({ past: true }), NOW, ZONE)
+
+    expect(upcomingCall().sql).toMatch(
+      /order by "events"."start_at" asc nulls last, lower\("events"."title"\) asc, "events"."id" asc limit \$\d+/,
+    )
+    expect(callWith('"next_start"').sql).toMatch(
+      /order by "next_start" asc nulls last, lower\("event_series"."title"\) asc, "event_series"."id" asc limit \$\d+/,
+    )
+    expect(callWith('"past_at"').sql).toMatch(
+      /order by "past_at" desc nulls last, "sort_title" asc, "id" asc\s+limit \$\d+/,
+    )
+    for (const call of [upcomingCall(), callWith('"next_start"'), callWith('"past_at"')]) {
+      expect(limitOf(call)).toBe(EVENTS_GROUP_LIMIT)
+    }
+  })
+
+  it('a series comes next at its earliest occurrence after now', async () => {
+    serve({ counts: { recurring: 1 }, recurring: [[seriesRow('s1', 'Run'), NEXT]] })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view(), NOW, ZONE)
+
+    expect(callWith('"next_start"').sql).toMatch(
+      /\(select min\("e"."start_at"\) from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+ and "e"."start_at" > \$\d+::timestamptz\) as "next_start"/,
+    )
+    expect(result.recurring).toEqual({
+      entries: [{ kind: 'series', series: expect.objectContaining({ id: 's1' }), nextStart: NEXT }],
+      count: 1,
+    })
+  })
+
+  it('Past closed: its count only, never its rows', async () => {
+    serve({
+      counts: { seriesPast: 2, eventsPast: 3 },
+      pastKeys: [['event', 'e2']],
+      pastEvents: [eventRow('e2', 'Checkup')],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view(), NOW, ZONE)
+
+    expect(result.past).toEqual({ entries: [], count: 5 })
+    expect(proxy.calls.some((c) => c.sql.includes('"past_at"'))).toBe(false)
+  })
+
+  it('Past open: rows in key order, most recent first, a row deleted since skipped', async () => {
+    serve({
+      counts: { seriesPast: 1, eventsPast: 2 },
+      pastKeys: [
+        ['event', 'e2'],
+        ['series', 's2'],
+        ['event', 'gone'],
+        ['series', 'gone-too'],
+      ],
+      pastSeries: [seriesRow('s2', 'Course')],
+      pastEvents: [eventRow('e2', 'Checkup')],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view({ past: true }), NOW, ZONE)
+
+    expect(result.past.count).toBe(3)
+    expect(result.past.entries).toEqual([
+      { kind: 'event', event: expect.objectContaining({ id: 'e2' }) },
+      { kind: 'series', series: expect.objectContaining({ id: 's2' }), nextStart: null },
+    ])
+    // A past series has no start ahead; it is Past as of its latest occurrence.
+    expect(callWith('"past_at"').sql).toMatch(
+      /\(select max\("e"."start_at"\) from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+\) as "past_at"/,
     )
   })
 
-  it('searches titles case-insensitively, escaping LIKE wildcards', async () => {
-    serve({ eventCount: 1 })
+  it('Past open with only one-offs in it: no series row read by id', async () => {
+    serve({
+      counts: { eventsPast: 1 },
+      pastKeys: [['event', 'e2']],
+      pastEvents: [eventRow('e2', 'Checkup')],
+    })
     const { getEventTable } = await import('./event-table')
 
-    await getEventTable(view({ q: 'a%b_c\\' }), NOW)
+    const result = await getEventTable(view({ past: true }), NOW, ZONE)
+
+    expect(result.past.entries).toHaveLength(1)
+    const seriesById = proxy.calls.filter(
+      (c) =>
+        c.sql.includes('from "event_series"') &&
+        !['as "recurring"', '"next_start"', '"past_at"'].some((marker) => c.sql.includes(marker)),
+    )
+    expect(seriesById).toHaveLength(0)
+  })
+
+  it('counts completed sessions per week, in the zone, for the shown series only, and apart those done tracked (#798)', async () => {
+    serve({
+      counts: { recurring: 1, seriesPast: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      pastKeys: [['series', 's2']],
+      pastSeries: [seriesRow('s2', 'Course')],
+      weeks: [
+        ['s1', '2026-01-04', 2, 1],
+        ['s2', '2025-12-28', 1, 0],
+      ],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view({ past: true }), NOW, ZONE)
+
+    const weeks = callWith('to_char(')
+    expect(weeks.sql).toMatch(
+      /to_char\(\("events"."start_at" at time zone \$\d+\)::date - extract\(dow from \("events"."start_at" at time zone \$\d+\)\)::int, \$\d+\)/,
+    )
+    expect(weeks.sql).toMatch(/"events"."series_id" in \(\$\d+, \$\d+\)/)
+    expect(weeks.sql).toMatch(/"events"."status" = \$\d+/)
+    expect(weeks.sql).toMatch(/"events"."start_at" is not null/)
+    // Only a session done while tracked counts toward the streak; the week's fit takes them all.
+    expect(weeks.sql).toMatch(/count\(\*\), count\(\*\) filter \(where "tracked"\)/)
+    // Positional: the zone param repeated in GROUP BY would not match the select's.
+    expect(weeks.sql).toMatch(/group by 1, 2$/)
+    expect(weeks.params).toEqual(
+      expect.arrayContaining([ZONE, 's1', 's2', 'completed', 'YYYY-MM-DD']),
+    )
+    expect(result.weekCounts).toEqual([
+      { seriesId: 's1', week: '2026-01-04', count: 2, trackedCount: 1 },
+      { seriesId: 's2', week: '2025-12-28', count: 1, trackedCount: 0 },
+    ])
+    expect(result.weekZone).toBe(ZONE)
+  })
+
+  it('no series shown: no week counts read', async () => {
+    serve({ counts: { upcoming: 1 }, upcoming: [eventRow('e1', 'Dentist')] })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view(), NOW, ZONE)
+
+    expect(result.upcoming).toEqual({
+      entries: [{ kind: 'event', event: expect.objectContaining({ id: 'e1' }) }],
+      count: 1,
+    })
+    expect(proxy.calls.some((c) => c.sql.includes('to_char('))).toBe(false)
+  })
+
+  it('a zone Postgres refuses falls back to UTC weeks, never a failed page', async () => {
+    serve({
+      counts: { recurring: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      weeks: [['s1', '2026-01-04', 1, 1]],
+      badZones: ['Mars/Olympus'],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view(), NOW, 'Mars/Olympus')
+
+    expect(result.weekZone).toBe('UTC')
+    expect(result.weekCounts).toEqual([
+      { seriesId: 's1', week: '2026-01-04', count: 1, trackedCount: 1 },
+    ])
+    expect(callWith('to_char(').params).toContain('Mars/Olympus')
+    expect(proxy.calls.filter((c) => c.sql.includes('to_char('))[1]!.params).toContain('UTC')
+  })
+
+  it('a week-count failure in UTC itself is not swallowed', async () => {
+    serve({
+      counts: { recurring: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      badZones: ['UTC'],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    await expect(getEventTable(view(), NOW, 'UTC')).rejects.toThrow(
+      /Failed query: select "series_id", to_char/,
+    )
+  })
+
+  it('any other week-count failure is not retried in UTC, but thrown', async () => {
+    serve({
+      counts: { recurring: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      weekFailure: dbError('canceling statement due to statement timeout', '57014'),
+    })
+    const { getEventTable } = await import('./event-table')
+
+    await expect(getEventTable(view(), NOW, ZONE)).rejects.toThrow(
+      /Failed query: select "series_id", to_char/,
+    )
+    expect(proxy.calls.filter((c) => c.sql.includes('to_char('))).toHaveLength(1)
+  })
+
+  it('another invalid-parameter failure is not taken for an unknown zone', async () => {
+    serve({
+      counts: { recurring: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      weekFailure: dbError('invalid value for parameter', '22023'),
+    })
+    const { getEventTable } = await import('./event-table')
+
+    await expect(getEventTable(view(), NOW, ZONE)).rejects.toThrow(/Failed query/)
+    expect(proxy.calls.filter((c) => c.sql.includes('to_char('))).toHaveLength(1)
+  })
+
+  it('a one-off type filter reads no series at all', async () => {
+    serve({ counts: { upcoming: 1 }, upcoming: [eventRow('e1', 'Dentist')] })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view({ type: 'one-off', past: true }), NOW, ZONE)
+
+    expect(proxy.calls.some((c) => c.sql.includes('"event_series"'))).toBe(false)
+    expect(result.recurring).toEqual({ entries: [], count: 0 })
+  })
+
+  it('a repeating type filter reads no one-offs at all', async () => {
+    serve({ counts: { recurring: 1 }, recurring: [[seriesRow('s1', 'Run'), null]] })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view({ type: 'repeating', past: true }), NOW, ZONE)
+
+    expect(proxy.calls.some((c) => c.sql.includes('as "upcoming"'))).toBe(false)
+    expect(proxy.calls.some(isUpcomingRows)).toBe(false)
+    expect(result.upcoming).toEqual({ entries: [], count: 0 })
+    expect(result.recurring.entries[0]).toMatchObject({ kind: 'series', nextStart: null })
+  })
+
+  it('searches titles case-insensitively, escaping LIKE wildcards', async () => {
+    serve({ counts: { recurring: 1, upcoming: 1 } })
+    const { getEventTable } = await import('./event-table')
+
+    await getEventTable(view({ q: '50%_off\\' }), NOW, ZONE)
 
     for (const call of proxy.calls) {
       expect(call.sql).toMatch(/"title" ilike \$\d+/)
-      expect(call.params).toContain('%a\\%b\\_c\\\\%')
+      expect(call.params).toContain('%50\\%\\_off\\\\%')
     }
   })
 
   it('filters by tracking on both kinds of row', async () => {
-    serve({ seriesCount: 1, eventCount: 1 })
+    serve({ counts: { recurring: 1, upcoming: 1 } })
     const { getEventTable } = await import('./event-table')
 
-    await getEventTable(view({ tracking: 'untracked' }), NOW)
+    await getEventTable(view({ tracking: 'untracked' }), NOW, ZONE)
 
-    const [seriesCount, eventCount] = proxy.calls
-    expect(seriesCount!.sql).toMatch(/"event_series"."tracked" = \$\d+/)
-    expect(seriesCount!.params).toContain(false)
-    expect(eventCount!.sql).toMatch(/"events"."tracked" = \$\d+/)
-    expect(eventCount!.params).toContain(false)
-    expect(keysCall().params.filter((p) => p === false)).toHaveLength(2)
-  })
-
-  it.each([
-    [{ sort: 'title', dir: 'asc' }, 'order by "sort_title" asc, "id" asc'],
-    [{ sort: 'title', dir: 'desc' }, 'order by "sort_title" desc, "id" asc'],
-    [{ sort: 'type', dir: 'asc' }, 'order by "type_rank" asc, "sort_title" asc, "id" asc'],
-    // Upcoming first by next start, then the past and completed, most recent first.
-    [
-      { sort: 'when', dir: 'asc' },
-      'order by "upcoming_at" asc nulls last, "past_at" desc nulls last, "sort_title" asc, "id" asc',
-    ],
-    [
-      { sort: 'when', dir: 'desc' },
-      'order by "upcoming_at" desc nulls last, "past_at" desc nulls last, "sort_title" asc, "id" asc',
-    ],
-  ] as const)('sorts %o with a stable tiebreak', async (sort, orderBy) => {
-    serve({ seriesCount: 1 })
-    const { getEventTable } = await import('./event-table')
-
-    await getEventTable(view(sort), NOW)
-
-    // Drizzle leaves the offset out at zero, so the order is followed by the limit.
-    expect(keysCall().sql.replace(/\s+/g, ' ')).toContain(`${orderBy} limit $`)
-  })
-
-  it('opens on what comes next: the default view sorts by "when", soonest first', async () => {
-    serve({ seriesCount: 1 })
-    const { getEventTable } = await import('./event-table')
-
-    await getEventTable(view(), NOW)
-
-    expect(keysCall().sql.replace(/\s+/g, ' ')).toContain(
-      'order by "upcoming_at" asc nulls last, "past_at" desc nulls last, "sort_title" asc, "id" asc limit $',
-    )
-  })
-
-  it('never splices the direction into the SQL as raw text', async () => {
-    serve({ seriesCount: 1 })
-    const { getEventTable } = await import('./event-table')
-    // A value the schema can never produce, forced past the type to prove the mapping.
-    const injected = 'desc; drop table events' as EventsView['dir']
-
-    await getEventTable(view({ sort: 'title', dir: injected }), NOW)
-
-    const sql = keysCall().sql.replace(/\s+/g, ' ')
-    expect(sql).not.toContain('drop table')
-    expect(sql).toContain('order by "sort_title" asc, "id" asc limit $')
-  })
-
-  it('pages 20 rows at a time and clamps a page past the end to the last one', async () => {
-    serve({ seriesCount: 5, eventCount: 20 })
-    const { getEventTable } = await import('./event-table')
-
-    const result = await getEventTable(view({ page: 9 }), NOW)
-
-    expect(result).toMatchObject({ total: 25, page: 2, pageCount: 2 })
-    expect(keysCall().params.slice(-2)).toEqual([20, 20])
-  })
-
-  it('returns full rows in page order, dropping a row deleted since the page query', async () => {
-    const occurrence = ['o1', 's1', NOW, 'completed', false] as const
-    serve({
-      seriesCount: 2,
-      eventCount: 3,
-      keys: [
-        ['event', 'e2'],
-        ['series', 's1'],
-        ['event', 'gone'],
-        ['series', 'gone-series'],
-        ['event', 'e1'],
-      ],
-      series: [seriesRow('s1', 'Run')],
-      events: [eventRow('e1', 'Dentist'), eventRow('e2', 'Dinner')],
-      occurrences: [occurrence],
-    })
-    const { getEventTable } = await import('./event-table')
-
-    const result = await getEventTable(view(), NOW)
-
-    expect(result.entries.map((entry) => [entry.kind, entryTitle(entry)])).toEqual([
-      ['event', 'Dinner'],
-      ['series', 'Run'],
-      ['event', 'Dentist'],
-    ])
-    expect(result.occurrences).toEqual([
-      { id: 'o1', seriesId: 's1', startAt: NOW, status: 'completed', tracked: false },
-    ])
-    const rowReads = proxy.calls.filter((c) => / in \(/.test(c.sql))
-    expect(rowReads).toHaveLength(3)
-    expect(rowReads.find((c) => c.sql.includes('"events"."series_id" in'))!.params).toContain('s1')
-  })
-
-  it('with no series on the page, reads neither series rows nor occurrences', async () => {
-    serve({ eventCount: 1, keys: [['event', 'e1']], events: [eventRow('e1', 'Dentist')] })
-    const { getEventTable } = await import('./event-table')
-
-    const result = await getEventTable(view(), NOW)
-
-    expect(result.entries).toHaveLength(1)
-    expect(result.occurrences).toEqual([])
-    expect(proxy.calls.filter((c) => / in \(/.test(c.sql))).toHaveLength(1)
+    expect(callWith('as "recurring"').sql).toMatch(/"event_series"."tracked" = \$\d+/)
+    expect(callWith('as "upcoming"').sql).toMatch(/"events"."tracked" = \$\d+/)
+    expect(upcomingCall().sql).toMatch(/"events"."tracked" = \$\d+/)
+    expect(callWith('"next_start"').sql).toMatch(/"event_series"."tracked" = \$\d+/)
   })
 })
-
-function entryTitle(
-  entry: Awaited<ReturnType<typeof import('./event-table').getEventTable>>['entries'][number],
-): string {
-  return entry.kind === 'series' ? entry.series.title : entry.event.title
-}

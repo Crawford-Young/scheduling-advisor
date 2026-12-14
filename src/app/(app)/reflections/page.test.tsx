@@ -1,16 +1,11 @@
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ReflectionsPage from './page'
-import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 
 const authMock = vi.hoisted(() => vi.fn())
 const listConversationsMock = vi.hoisted(() => vi.fn())
-const getDayReflectionMock = vi.hoisted(() => vi.fn())
-const getTokenBalanceMock = vi.hoisted(() => vi.fn())
 const getYourDaysMock = vi.hoisted(() => vi.fn())
 const getAllDayRatingsMock = vi.hoisted(() => vi.fn())
-const getCheckInMeasuresMock = vi.hoisted(() => vi.fn())
-const loggerErrorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -29,20 +24,10 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/server/queries/conversations', () => ({
   listConversations: () => listConversationsMock(),
 }))
-vi.mock('@/server/queries/day-reflection', () => ({
-  getDayReflection: () => getDayReflectionMock(),
-}))
-vi.mock('@/server/queries/tokens', () => ({
-  getTokenBalance: (userId: string) => getTokenBalanceMock(userId),
-}))
 vi.mock('@/server/queries/day-ratings', () => ({
   getYourDays: () => getYourDaysMock(),
   getAllDayRatings: () => getAllDayRatingsMock(),
 }))
-vi.mock('@/server/queries/goals', () => ({
-  getCheckInMeasures: (ids: readonly string[]) => getCheckInMeasuresMock(ids),
-}))
-vi.mock('@/lib/logger', () => ({ logger: { error: loggerErrorMock } }))
 vi.mock('@/components/day-ratings/your-days', () => ({
   YourDays: ({
     today,
@@ -57,31 +42,6 @@ vi.mock('@/components/day-ratings/your-days', () => ({
   }) => (
     <section data-testid="your-days" data-notes={JSON.stringify(notes)}>
       {today}, born {String(birthYear)}: {ratings.map((r) => `${r.date}=${r.rating}`).join(' ')}
-    </section>
-  ),
-}))
-vi.mock('@/components/reflections/day-check-in', () => ({
-  DayCheckIn: ({
-    reflection,
-    canTalkToCy,
-    note,
-    measureFields = {},
-  }: {
-    readonly reflection: { readonly dayLabel: string; readonly events: readonly unknown[] }
-    readonly canTalkToCy: boolean
-    readonly note?: string | null
-    readonly measureFields?: Readonly<
-      Record<string, readonly { readonly name: string; readonly inputUnit: string | null }[]>
-    >
-  }) => (
-    <section data-testid="day-check-in" data-note={JSON.stringify(note)}>
-      {reflection.dayLabel}: {reflection.events.length} events, Cy: {String(canTalkToCy)}
-      {Object.entries(measureFields).map(([id, fields]) => (
-        <span key={id}>
-          {' '}
-          {id}={fields.map((f) => `${f.name}/${String(f.inputUnit)}`).join(',')}
-        </span>
-      ))}
     </section>
   ),
 }))
@@ -126,12 +86,6 @@ describe('ReflectionsPage', () => {
   beforeEach(() => {
     authMock.mockReset().mockResolvedValue({ user: { id: 'user-1' } })
     listConversationsMock.mockReset().mockResolvedValue([])
-    getDayReflectionMock
-      .mockReset()
-      .mockResolvedValue({ dayLabel: 'Monday, December 7', events: [{}, {}] })
-    getCheckInMeasuresMock.mockReset().mockResolvedValue({ prefs: DEFAULT_UNIT_PREFS, byEvent: {} })
-    loggerErrorMock.mockReset()
-    getTokenBalanceMock.mockReset().mockResolvedValue(3)
     getYourDaysMock.mockReset().mockResolvedValue({
       today: '2026-12-07',
       from: '2025-12-09',
@@ -175,80 +129,19 @@ describe('ReflectionsPage', () => {
     expect(stagger).toContainElement(list as HTMLElement)
   })
 
-  // cybond-specs#29: today's check-in leads the page, above the filters.
-  it('leads with the Today check-in, above the filters', async () => {
+  // #804: the daily check-in is its own page (/check-in); Reflections opens
+  // on the conversations, with "New conversation" in their control row.
+  it('leads with the conversations and embeds no day check-in', async () => {
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    const today = screen.getByTestId('day-check-in')
-    expect(today).toHaveTextContent('Monday, December 7: 2 events, Cy: true')
-    expect(screen.getByTestId('stagger-reveal').firstElementChild).toContainElement(today)
-    expect(getTokenBalanceMock).toHaveBeenCalledWith('user-1')
-  })
-
-  // Reflections is the one home for Cy: the check-in on top, then the
-  // conversations with "New conversation" in their control row.
-  it('lists the conversations, with New conversation, below the Today check-in', async () => {
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    const today = screen.getByTestId('day-check-in')
-    const newConversation = screen.getByText('New conversation')
+    expect(screen.queryByRole('heading', { name: /^Today · / })).toBeNull()
+    expect(document.getElementById('day-check-in')).toBeNull()
+    const stagger = screen.getByTestId('stagger-reveal')
+    expect(stagger.firstElementChild).toContainElement(screen.getByText('New conversation'))
     const list = screen.getByText(/conversations, filtered/)
     expect(
-      today.compareDocumentPosition(newConversation) & Node.DOCUMENT_POSITION_FOLLOWING,
+      screen.getByText('New conversation').compareDocumentPosition(list) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
-    expect(
-      newConversation.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
-  })
-
-  it('offers Cy only with at least one token', async () => {
-    getTokenBalanceMock.mockResolvedValueOnce(0)
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('day-check-in')).toHaveTextContent('Cy: false')
-  })
-
-  it('hides Cy when the balance cannot be read, and still renders the page', async () => {
-    getTokenBalanceMock.mockRejectedValueOnce(new Error('db down'))
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('day-check-in')).toHaveTextContent('Cy: false')
-    expect(screen.getByText('0 conversations, filtered: false')).toBeInTheDocument()
-  })
-
-  // cybond-specs#39: the day's answerable rows ask for their goals' values.
-  it('hands the Today check-in the goal fields of its answerable events', async () => {
-    getDayReflectionMock.mockResolvedValueOnce({
-      dayLabel: 'Monday, December 7',
-      events: [
-        { id: 'walk', sessionCheckIn: false },
-        { id: 'gym', sessionCheckIn: true },
-      ],
-    })
-    getCheckInMeasuresMock.mockResolvedValueOnce({
-      prefs: { ...DEFAULT_UNIT_PREFS, distanceUnit: 'mi' },
-      byEvent: {
-        walk: [
-          { id: 'm1', name: 'Run distance', dimension: 'distance', freeUnit: null, saved: null },
-        ],
-      },
-    })
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    // Session rows are answered on their session page, so only the walk is asked about.
-    expect(getCheckInMeasuresMock).toHaveBeenCalledWith(['walk'])
-    expect(screen.getByTestId('day-check-in')).toHaveTextContent('walk=Run distance/mi')
-  })
-
-  it('shows the Today check-in without goal fields when they cannot be read', async () => {
-    getCheckInMeasuresMock.mockRejectedValueOnce(new Error('db down'))
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('day-check-in')).toHaveTextContent(
-      'Monday, December 7: 2 events, Cy: true',
-    )
-    expect(loggerErrorMock).toHaveBeenCalled()
-  })
-
-  it('leaves the Today section out when the day cannot be read', async () => {
-    getDayReflectionMock.mockResolvedValueOnce(null)
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.queryByTestId('day-check-in')).toBeNull()
-    expect(screen.getByText('filters')).toBeInTheDocument()
   })
 
   // cybond-specs#34: "Your days" closes the page's stagger, under the table.
@@ -288,40 +181,6 @@ describe('ReflectionsPage', () => {
       'data-notes',
       JSON.stringify({ '2026-12-06': 'slept well' }),
     )
-  })
-
-  it('hands the Today card today’s own note, and no other day’s', async () => {
-    getDayReflectionMock.mockResolvedValueOnce({
-      dayLabel: 'Monday, December 7',
-      date: '2026-12-07',
-      events: [],
-    })
-    getYourDaysMock.mockResolvedValueOnce({
-      today: '2026-12-07',
-      from: '2025-12-09',
-      ratings: [{ date: '2026-12-07', rating: 4 }],
-      notes: { '2026-12-06': 'slept well', '2026-12-07': 'long walk' },
-      birthYear: null,
-    })
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('day-check-in')).toHaveAttribute(
-      'data-note',
-      JSON.stringify('long walk'),
-    )
-  })
-
-  it('hands the Today card no note when today has none or the ratings cannot be read', async () => {
-    getDayReflectionMock.mockResolvedValue({
-      dayLabel: 'Monday, December 7',
-      date: '2026-12-07',
-      events: [],
-    })
-    const first = render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('day-check-in')).toHaveAttribute('data-note', 'null')
-    first.unmount()
-    getYourDaysMock.mockResolvedValueOnce(null)
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('day-check-in')).toHaveAttribute('data-note', 'null')
   })
 
   it('falls back to the year of ratings when the full history reads as signed out', async () => {

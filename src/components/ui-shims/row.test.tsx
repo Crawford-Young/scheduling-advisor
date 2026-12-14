@@ -60,6 +60,17 @@ describe('Row', () => {
     expect(screen.getByText('Under').parentElement?.className).toContain('w-full')
   })
 
+  it('keeps trailing inline unless asked to stack it', () => {
+    render(<Row label="Name" trailing={<button>Go</button>} />)
+    expect(screen.getByText('Go').parentElement?.className ?? '').not.toContain('max-md:w-full')
+  })
+
+  it('drops stacked trailing content onto its own full-width line on phones', () => {
+    render(<Row label="Name" stackTrailing trailing={<button>Go</button>} />)
+    const wrapper = screen.getByText('Go').parentElement as HTMLElement
+    expect(wrapper.className).toContain('max-md:w-full')
+  })
+
   it('takes extra classes on its root', () => {
     const { container } = render(<Row label="Name" className="extra" />)
     expect(container.firstElementChild).toHaveClass('extra')

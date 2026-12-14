@@ -41,7 +41,7 @@ import { saveDayCheckIn, startReflectionChat } from '@/server/actions/day-reflec
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
 import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 
-// The "Today" check-in on /reflections (cybond-specs#29): did / didn't and an
+// The "Today" check-in on /check-in (cybond-specs#29): did / didn't and an
 // optional note per event, the day's 1-5 rating (cybond-specs#34), ONE save for
 // the day, and an optional hand-off to Cy. Session check-ins are shown
 // read-only; they are answered on the session page. A row whose habit is
@@ -542,8 +542,7 @@ export function DayCheckIn({
   const waiting = pending || noteSaving
 
   return (
-    // `#day-check-in` is the anchor the calendar's evening prompt and Me link to.
-    <section id="day-check-in" aria-labelledby={headingId} className="scroll-mt-4 space-y-4">
+    <section aria-labelledby={headingId} className="space-y-4">
       <h2 id={headingId} className="text-lg font-semibold">
         Today · {reflection.dayLabel}
       </h2>

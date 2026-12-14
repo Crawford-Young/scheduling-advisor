@@ -18,7 +18,7 @@ import type { MeasureDimension } from '@/lib/units'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint (the
-// session page's and /reflections' check-in). Identity comes ONLY from auth()
+// session page's check-in and /check-in). Identity comes ONLY from auth()
 // inside the function; the input is strict Zod, so a `userId`, a date or a
 // source is refused. The check-in is read by event id AND user, joined to the
 // event by id AND user; each measure must be a prompt measure of one of the

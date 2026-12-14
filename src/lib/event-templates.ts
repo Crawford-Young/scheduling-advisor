@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { DraftDetailBlock } from '@/lib/detail-templates'
 import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
-import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { MAX_COLOR_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 
 // My templates (cybond-specs#31 slice 1): a person's own event templates.
 // Client-safe: this module must never import `@/db` (the schema imports its
@@ -17,8 +17,8 @@ export const MAX_TEMPLATES = 50
 export const MAX_TEMPLATE_DURATION_MINUTES = 24 * 60
 /** Duration kept for an event with no usable start and end. */
 export const DEFAULT_TEMPLATE_DURATION_MINUTES = 60
-// A raw name this long is refused before it is counted.
-const MAX_RAW_TEMPLATE_NAME_LENGTH = 1000
+// A raw name or title this long is refused before it is counted.
+const MAX_RAW_TEMPLATE_TEXT_LENGTH = 1000
 const MS_PER_MINUTE = 60_000
 const MINUTES_PER_HOUR = 60
 const LAST_MINUTE_OF_DAY = 24 * 60 - 1
@@ -29,6 +29,10 @@ export const TEMPLATE_NAME_EMPTY_ERROR = 'Enter a name'
 export const TEMPLATE_NAME_TOO_LONG_ERROR = `Keep it to ${MAX_TEMPLATE_NAME_LENGTH} characters or fewer`
 export const TEMPLATE_NAME_CHARACTERS_ERROR = 'Remove line breaks and hidden characters'
 export const TEMPLATE_CAP_ERROR = `You can keep up to ${MAX_TEMPLATES} templates`
+export const TEMPLATE_TITLE_EMPTY_ERROR = 'Enter a title'
+export const TEMPLATE_TITLE_TOO_LONG_ERROR = `Keep the title to ${MAX_TEMPLATE_TITLE_LENGTH} characters or fewer`
+export const TEMPLATE_DURATION_ERROR = `Enter a length from 1 to ${MAX_TEMPLATE_DURATION_MINUTES} minutes`
+export const TEMPLATE_DETAILS_ERROR = "These details can't be kept in a template"
 
 /** A saved template as the owner's own reads and the dialog see it. */
 export interface EventTemplate {
@@ -52,13 +56,13 @@ interface TemplateSaved {
   readonly data: EventTemplate
 }
 
-/** What `saveEventAsTemplate` answers. */
+/** What `saveEventAsTemplate`, `createTemplate` and `updateTemplate` answer. */
 export type SaveTemplateResult = TemplateSaved | TemplateFailure
 
 /** Counted in code points, as Postgres `char_length` counts them. */
 export const templateNameSchema = z
   .string()
-  .max(MAX_RAW_TEMPLATE_NAME_LENGTH, TEMPLATE_NAME_TOO_LONG_ERROR)
+  .max(MAX_RAW_TEMPLATE_TEXT_LENGTH, TEMPLATE_NAME_TOO_LONG_ERROR)
   .trim()
   .min(1, TEMPLATE_NAME_EMPTY_ERROR)
   .refine((name) => Array.from(name).length <= MAX_TEMPLATE_NAME_LENGTH, {
@@ -75,6 +79,49 @@ export const saveEventAsTemplateSchema = z.strictObject({
 export const renameTemplateSchema = z.strictObject({ id: z.guid(), name: templateNameSchema })
 
 export const deleteTemplateSchema = z.strictObject({ id: z.guid() })
+
+/** Counted in code points, up to the event title cap, as the table's CHECK counts them. */
+const templateTitleSchema = z
+  .string()
+  .max(MAX_RAW_TEMPLATE_TEXT_LENGTH, { message: TEMPLATE_TITLE_TOO_LONG_ERROR, abort: true })
+  .trim()
+  .min(1, TEMPLATE_TITLE_EMPTY_ERROR)
+  .refine((title) => Array.from(title).length <= MAX_TEMPLATE_TITLE_LENGTH, {
+    message: TEMPLATE_TITLE_TOO_LONG_ERROR,
+    abort: true,
+  })
+
+const templateDurationSchema = z
+  .number(TEMPLATE_DURATION_ERROR)
+  .int(TEMPLATE_DURATION_ERROR)
+  .min(1, TEMPLATE_DURATION_ERROR)
+  .max(MAX_TEMPLATE_DURATION_MINUTES, TEMPLATE_DURATION_ERROR)
+
+/**
+ * Details as a template keeps them (`templateDetails`); a list it refuses is an
+ * issue. The key is required (null is no blocks), so a whole-row update never
+ * wipes the blocks by leaving the key out.
+ */
+const templateDetailsSchema = z.unknown().transform((stored, ctx): DetailBlock[] => {
+  const details = templateDetails(stored)
+  if (details === null) {
+    ctx.addIssue({ code: 'custom', message: TEMPLATE_DETAILS_ERROR })
+    return z.NEVER
+  }
+  return details
+})
+
+/** A template written whole from the Templates page. Colour: the event colour rule. */
+export const createTemplateSchema = z.strictObject({
+  name: templateNameSchema,
+  title: templateTitleSchema,
+  durationMinutes: templateDurationSchema,
+  color: z.string().max(MAX_COLOR_LENGTH).nullable(),
+  details: templateDetailsSchema,
+})
+
+/** Every field of one template, replaced whole. Strict, as `createTemplateSchema` is. */
+export const updateTemplateSchema = createTemplateSchema.extend({ id: z.guid() })
 
 /** Whole minutes from start to end, capped at a day; the default when either is missing or out of order. */
 export function templateDurationMinutes(startAt: Date | null, endAt: Date | null): number {

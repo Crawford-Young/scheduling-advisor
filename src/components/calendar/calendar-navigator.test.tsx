@@ -408,12 +408,92 @@ describe('CalendarNavigator — header', () => {
     expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-09', { scroll: false })
   })
 
-  it('renders neither the view menu nor the Add menu on desktop', () => {
+  // #803: the whole toolbar is one row from md (owner: save vertical space).
+  it('puts the steps, title, switcher, sleeping-hours switch and Add in one unwrapped row, in that order', () => {
     stubPhone(false)
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    expect(screen.getByRole('radiogroup', { name: 'Calendar view' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Calendar view/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'add-menu' })).not.toBeInTheDocument()
+    const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    const row = switcher.parentElement!
+    const order = [
+      screen.getByRole('button', { name: 'Previous week' }),
+      screen.getByRole('button', { name: /^Choose date/ }),
+      switcher,
+      screen.getByRole('switch', { name: 'Show sleeping hours' }),
+      screen.getByRole('button', { name: 'add-menu' }),
+    ]
+    for (const control of order) expect(row).toContainElement(control)
+    for (const [i, control] of order.slice(1).entries()) {
+      expect(order[i]!.compareDocumentPosition(control)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    }
+    expect(row).toHaveClass('flex', 'items-center')
+    expect(row).not.toHaveClass('flex-wrap')
+  })
+
+  // #803, browser-measured: beside the switcher a long range wraps to two
+  // lines, which fit the 44px title only at a tight line height (text-base's
+  // own is 24px), and only in a flex slot (an inline box adds the strut's
+  // descender, so the row grew to 46px).
+  it('sets a two-line title tight, in a flex slot, so the row stays 44px', () => {
+    stubPhone(false)
+    renderNavigator({ view: '3day', date: '2026-12-31' })
+    const title = screen.getByRole('button', { name: /^Choose date/ })
+    expect(title).toHaveClass('h-11', 'text-base', 'leading-tight')
+    expect(title.parentElement).toHaveClass('flex', 'min-w-0', 'flex-1')
+  })
+
+  it('shows the sleeping-hours switch on desktop, reflecting and reporting it', async () => {
+    stubPhone(false)
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const onShowSleepChange = vi.fn()
+    renderNavigator({ view: 'week', date: '2026-12-09', onShowSleepChange })
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep).toHaveAttribute('aria-checked', 'false')
+    await user.click(sleep)
+    expect(onShowSleepChange).toHaveBeenCalledWith(true)
+  })
+
+  // Under 53rem the label folds to a moon (the switch keeps its name) and the
+  // switcher's options pad tighter, so a 1280px window keeps them in the row.
+  it("folds the switch's label to a moon under a 53rem header, keeping its name", () => {
+    stubPhone(false)
+    renderNavigator({ view: 'week', date: '2026-12-09', showSleep: true })
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep).toHaveAttribute('aria-checked', 'true')
+    const label = document.querySelector(`label[for="${sleep.id}"]`)!
+    expect(within(label as HTMLElement).getByText('Show sleeping hours')).toHaveClass(
+      '@max-[53rem]:sr-only',
+    )
+    const moon = label.querySelector('svg')
+    expect(moon).toHaveAttribute('aria-hidden', 'true')
+    expect(moon).toHaveClass('@min-[53rem]:hidden')
+    const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    expect(switcher).toHaveClass('[&>button]:px-2', '@min-[53rem]:[&>button]:px-3')
+  })
+
+  // A header under 43rem (a tablet beside the expanded sidebar) has a phone's
+  // room: the switcher and the switch fold into the phone's view menu, so the
+  // header stays one row instead of giving the switcher a row of its own.
+  it('folds the switcher and the switch into the view menu under a 43rem header', async () => {
+    stubPhone(false)
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const onShowSleepChange = vi.fn()
+    renderNavigator({ view: 'week', date: '2026-12-09', onShowSleepChange })
+    const menuButton = screen.getByRole('button', { name: 'Calendar view, Week' })
+    expect(menuButton).toHaveClass('h-11', 'w-11', '@min-[43rem]:hidden')
+    expect(screen.getByRole('radiogroup', { name: 'Calendar view' })).toHaveClass(
+      '@max-[43rem]:hidden',
+    )
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep.parentElement).toHaveClass('@max-[43rem]:hidden')
+    // The menu trigger sits where the switcher does, before Add.
+    expect(
+      menuButton.compareDocumentPosition(screen.getByRole('button', { name: 'add-menu' })),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+
+    await user.click(menuButton)
+    const menu = await screen.findByRole('menu')
+    await user.click(within(menu).getByRole('menuitemcheckbox', { name: 'Show sleeping hours' }))
+    expect(onShowSleepChange).toHaveBeenCalledWith(true)
   })
 
   it('re-centres 3 days on today from Today and t', async () => {
@@ -495,6 +575,10 @@ describe('CalendarNavigator — phone header', () => {
     expect(row).toHaveClass('flex', 'items-center')
     expect(row).not.toHaveClass('flex-wrap')
     expect(screen.queryByRole('radiogroup', { name: 'Calendar view' })).not.toBeInTheDocument()
+    // The sleeping hours are the view menu's item only.
+    expect(screen.queryByRole('switch', { name: 'Show sleeping hours' })).not.toBeInTheDocument()
+    // Nothing in a phone's row hides by the header's width.
+    expect(viewMenuButton()).not.toHaveClass('@min-[43rem]:hidden')
   })
 
   it('keeps every header control 44px tall, and the view menu 44px square', () => {
@@ -1299,32 +1383,48 @@ describe('CalendarNavigator — Today widens today', () => {
     })
   })
 
-  // #784: a library day-header click (its own `expandedDayIndex`, 3fr) wins
-  // over `expandedDate` while it holds a column, so Today reads not pressed
-  // then. The stand-in mirrors the library's header markup: buttons in the
-  // region's first `.grid`, each a toggle with `aria-pressed`.
+  // #784, #791: a library day-header click (its own `expandedDayIndex`, 3fr)
+  // wins over `expandedDate` while it holds a column, so Today reads not
+  // pressed then. The library reports that hold through `onExpandedDayChange`
+  // (ui 0.50.0), the navigator's only channel: the stand-in draws no library
+  // header markup, so nothing but the callback can tell the navigator. Like
+  // the library it reports from an effect, only on a change, never on mount;
+  // a new view (dayCount), range or `expandedDate` drops the hold and reports
+  // null; and unmounting (a switch to Month) reports nothing.
   describe('under a library day-header click', () => {
+    const HEADER_DAYS: readonly Date[] = [new Date(2026, 11, 12), new Date(2026, 11, 13)]
+
     interface DayHeadersProps {
       readonly nav: CalendarNav
     }
 
     function DayHeaders({ nav }: DayHeadersProps): React.JSX.Element {
       const [held, setHeld] = React.useState<number | null>(null)
+      const propsKey = `${nav.view}|${localDayKey(nav.anchor)}|${nav.expandedDate ?? ''}`
+      const [seenKey, setSeenKey] = React.useState(propsKey)
+      if (seenKey !== propsKey) {
+        setSeenKey(propsKey)
+        setHeld(null)
+      }
+      const reported = React.useRef<number | null>(null)
+      const { onExpandedDayChange } = nav
+      React.useEffect(() => {
+        if (held === reported.current) return
+        reported.current = held
+        onExpandedDayChange(held === null ? null : HEADER_DAYS[held]!)
+      }, [held, onExpandedDayChange])
       return (
-        <div role="region" aria-label="Week calendar">
-          <div className="grid">
-            <div aria-hidden="true" />
-            {['Sat 12', 'Sun 13'].map((label, i) => (
-              <button
-                key={label}
-                type="button"
-                aria-pressed={held === i}
-                onClick={() => setHeld((prev) => (prev === i ? null : i))}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div>
+          {['Sat 12', 'Sun 13'].map((label, i) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={held === i}
+              onClick={() => setHeld((prev) => (prev === i ? null : i))}
+            >
+              {label}
+            </button>
+          ))}
           {renderGrid(nav)}
         </div>
       )
@@ -1349,12 +1449,16 @@ describe('CalendarNavigator — Today widens today', () => {
       await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'true'))
     })
 
+    // The one press that leaves the hold: today already widened, same range,
+    // so no prop of the grid changes and the library keeps the header held.
     it('keeps Today a widen, not a clear, while the header holds, so it shows once it lets go', async () => {
       const user = setup({ view: 'week', grid: withHeaders })
+      await widen(user)
       await user.click(header())
-      await waitFor(() => expect(header()).toHaveAttribute('aria-pressed', 'true'))
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
       await user.click(today())
       await user.click(today())
+      expect(header()).toHaveAttribute('aria-pressed', 'true')
       expect(today()).toHaveAttribute('aria-pressed', 'false')
       expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
       await user.click(header())
@@ -1366,11 +1470,24 @@ describe('CalendarNavigator — Today widens today', () => {
       await widen(user)
       await user.click(header())
       await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
-      // Month draws no day headers; Today there is no toggle. Back in Week the
-      // widening is gone (a view switch clears it) and nothing holds a column.
+      // Month draws no day headers; Today there is no toggle. The library's
+      // grid unmounts without reporting, so the navigator drops the hold
+      // itself. Back in Week the widening is gone (a view switch clears it)
+      // and nothing holds a column.
       press('m')
       press('w')
       await user.click(today())
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('reads pressed again once a change of view reports the hold gone', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await user.click(header())
+      await waitFor(() => expect(header()).toHaveAttribute('aria-pressed', 'true'))
+      press('x')
+      expect(header()).toHaveAttribute('aria-pressed', 'false')
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
       expect(today()).toHaveAttribute('aria-pressed', 'true')
     })
   })

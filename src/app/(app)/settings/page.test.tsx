@@ -79,12 +79,6 @@ vi.mock('@/server/oauth/store', () => ({
 }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
-const getMyTemplatesMock = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []))
-vi.mock('@/server/queries/event-templates', () => ({ getMyTemplates: () => getMyTemplatesMock() }))
-vi.mock('@/server/actions/event-templates', () => ({
-  renameTemplate: vi.fn(),
-  deleteTemplate: vi.fn(),
-}))
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -94,11 +88,14 @@ afterEach(() => {
   document.documentElement.className = ''
 })
 
-async function renderPage(user: Record<string, unknown> = {}): Promise<void> {
+async function renderPage(
+  user: Record<string, unknown> = {},
+  searchParams: { readonly from?: string } = {},
+): Promise<void> {
   authMock.mockResolvedValue({ user: { id: 'user-1' } })
   findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada', ...user })
   // AppShell's <main> is the scroll container the page renders into.
-  render(<main>{await SettingsPage()}</main>)
+  render(<main>{await SettingsPage({ searchParams: Promise.resolve(searchParams) })}</main>)
 }
 
 function headingLevels(): number[] {
@@ -237,6 +234,24 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
   })
 
+  // #804: Settings was hard to leave. A back link to Me, the account hub its
+  // rows live on, sits over the heading.
+  it('leads with a way back to Me, above the heading', async () => {
+    await renderPage()
+    const back = screen.getByRole('link', { name: 'Me' })
+    expect(back).toHaveAttribute('href', '/me')
+    expect(
+      back.compareDocumentPosition(screen.getByRole('heading', { level: 1 })) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
+  it('goes back to the Calendar when the calendar sent the person here', async () => {
+    await renderPage({}, { from: 'calendar' })
+    expect(screen.getByRole('link', { name: 'Calendar' })).toHaveAttribute('href', '/calendar')
+    expect(screen.queryByRole('link', { name: 'Me' })).toBeNull()
+  })
+
   // Short sections fit without a jump nav: the strip cost a row of
   // chrome on every scroll and duplicated the headings.
   it('has no section nav', async () => {
@@ -315,22 +330,16 @@ describe('SettingsPage', () => {
     expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
   })
 
-  // cybond-specs#31: rename and delete save on their own, outside the sticky Save.
-  it("lists the session user's own templates", async () => {
-    getMyTemplatesMock.mockResolvedValueOnce([
-      {
-        id: '0b000000-0000-4000-8000-00000000000b',
-        name: 'Leg day',
-        title: 'Legs',
-        durationMinutes: 60,
-        color: null,
-        details: [],
-      },
-    ])
+  // #828: templates are made and edited on their own page; Settings keeps the anchor as one link.
+  // That Settings reads no templates is held by tests/unit/event-templates-privacy.test.ts.
+  it('links My templates to the Templates page', async () => {
     await renderPage()
     const section = document.getElementById('templates') as HTMLElement
-    expect(within(section).getByRole('button', { name: 'Rename Leg day' })).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
+    expect(within(section).getByRole('link', { name: 'Templates' })).toHaveAttribute(
+      'href',
+      '/templates',
+    )
+    expect(within(section).queryByRole('button')).toBeNull()
   })
 
   it('never skips a heading level', async () => {
