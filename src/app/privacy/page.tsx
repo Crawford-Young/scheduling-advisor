@@ -95,8 +95,9 @@ export default function PrivacyPage(): React.JSX.Element {
             <li>
               <strong className="text-foreground">Server logs.</strong> The hosting provider (Google
               Cloud, through Firebase App Hosting) records standard request data — IP address, user
-              agent, requested path, timestamp — for security and reliability. These logs are
-              retained by Google under its own policy and are not used to build a profile of you.
+              agent, requested path, timestamp — for security and reliability. These logs are kept
+              in Cybond&apos;s own Google Cloud project for 30 days, where Google acts as a
+              processor on Cybond&apos;s behalf, and are not used to build a profile of you.
             </li>
           </ul>
         </section>

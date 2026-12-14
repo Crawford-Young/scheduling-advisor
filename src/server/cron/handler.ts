@@ -4,9 +4,9 @@ import { reportError } from '@/lib/report-error'
 
 // The gate in front of every cron route (#405, docs/agents/hosting-and-errors.md).
 // A plain server-only module, never 'use server'. The scheduled workflow
-// (.github/workflows/cron.yml) sends `Authorization: Bearer <CRON_SECRET>`; the route runs its job only on that
-// exact header. No secret configured fails CLOSED. Neither the secret nor the
-// header is ever logged or echoed back.
+// (.github/workflows/cron.yml) sends `Authorization: Bearer <CRON_SECRET>`;
+// the route runs its job only on that exact header. No secret configured fails
+// CLOSED. Neither the secret nor the header is ever logged or echoed back.
 
 const NO_STORE = { 'Cache-Control': 'no-store' } as const
 const HTTP_UNAUTHORIZED = 401

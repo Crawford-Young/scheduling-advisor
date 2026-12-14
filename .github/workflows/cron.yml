@@ -17,8 +17,8 @@ on:
         options: [all, oauth-sweep, cleanup-conversations]
         default: all
 
-permissions:
-  contents: read
+# The job only calls a URL: no checkout, so the token needs no scope at all.
+permissions: {}
 
 concurrency:
   group: cron-${{ github.event.schedule || inputs.job }}
@@ -63,7 +63,10 @@ jobs:
             status=$(printf 'Authorization: Bearer %s\n' "$CRON_SECRET" | curl --silent --show-error \
               --max-time 120 --header @- --output response.json --write-out '%{http_code}' \
               "$ORIGIN/api/cron/$route") || status=000
-            body=$(head -c 2000 response.json 2>/dev/null || true)
+            # The body on ONE line of printable characters: no newline or control
+            # character survives, so nothing in it can start a line the runner
+            # would read as a workflow command (`::...`).
+            body=$(head -c 2000 response.json 2>/dev/null | tr -cd '[:print:]' || true)
             echo "/api/cron/$route → HTTP $status $body" | tee -a "$GITHUB_STEP_SUMMARY"
             case "$status" in
               2??) ;;

@@ -106,6 +106,13 @@ env:
   - variable: AUTH_TRUST_HOST
     value: 'true'
     availability: [RUNTIME]
+  # Auth.js builds its callback and redirect URLs on this origin rather than
+  # on whichever host served the request (*.hosted.app, *.run.app). Must equal
+  # SITE_URL (src/lib/site-routes.ts); a bare origin keeps the /api/auth base
+  # path. Read by Auth.js at request time, not through src/env.ts.
+  - variable: AUTH_URL
+    value: https://cybond.crawfordyoung.dev
+    availability: [RUNTIME]
   # Google's front end appends its own address after the client's in
   # x-forwarded-for, so the per-IP rate-limit key skips one entry from the
   # right (src/lib/client-ip.ts). Whole number 0-5; src/env.ts refuses others.

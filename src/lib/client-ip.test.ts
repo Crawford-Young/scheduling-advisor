@@ -96,7 +96,21 @@ describe('trustedProxyHopsSchema', () => {
     expect(trustedProxyHopsSchema.parse(undefined)).toBe(DEFAULT_TRUSTED_PROXY_HOPS)
   })
 
-  it.each(['', '6', '-1', '1.5', 'one', ' 1x'])('refuses %j', (value) => {
-    expect(trustedProxyHopsSchema.safeParse(value).success).toBe(false)
+  it.each(['0', '1', '2', '3', '4', '5'])('reads %j as that many hops', (value) => {
+    expect(trustedProxyHopsSchema.parse(value)).toBe(Number(value))
+  })
+
+  it.each(['', '6', '10', '05', '-1', '+1', '1.5', '1e0', '0x1', 'one', ' 1', '1 ', ' 1x', '١'])(
+    'refuses %j',
+    (value) => {
+      expect(trustedProxyHopsSchema.safeParse(value).success).toBe(false)
+    },
+  )
+
+  it('names the allowed range in its error', () => {
+    const result = trustedProxyHopsSchema.safeParse('6')
+    expect(result.error?.issues[0]?.message).toBe(
+      `TRUSTED_PROXY_HOPS must be a whole number from 0 to ${MAX_TRUSTED_PROXY_HOPS}`,
+    )
   })
 })
