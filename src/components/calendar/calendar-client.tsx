@@ -649,9 +649,10 @@ export function CalendarClient({
   // fields, start and length on distinct days spanning under a week) persists
   // as ONE series via createDaySeries (cybond-specs#26); any other batch of
   // several via ONE createEvents call, a single payload via createEvent. No
-  // activity picker is wired, so every row is plain and untracked, carrying
-  // the account default visibility like the "New event" dialog's seeded
-  // Visibility select. resyncToken: refreshAndResync() once per batch, so the
+  // activity picker is wired, so every row is plain: a one-off is untracked,
+  // and the day series is tracked, as every new series is by default (#798).
+  // Each carries the account default visibility like the "New event" dialog's
+  // seeded Visibility select. resyncToken: refreshAndResync() once per batch, so the
   // library's N optimistic chips re-seed from the fresh rows (the series'
   // generated occurrences, or the one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {

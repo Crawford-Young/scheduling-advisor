@@ -66,6 +66,7 @@ const WEEKS = {
   monthLongPress: 14,
   // Four weeks: one per layout and theme (`axe + layout * themes + theme`).
   axe: 15,
+  trackingDefaults: 19,
 } as const
 
 /** The Sunday (00:00 UTC) of the test's own week. */
@@ -337,6 +338,26 @@ test.describe('at 1280px', () => {
     expect(calls).toHaveLength(1)
     const [payload] = calls[0] as [{ readonly weekdays?: readonly number[] }]
     expect(payload.weekdays).toEqual([1, 2, 3])
+  })
+
+  // #798: a one-off is tracked only on request; a repeating event is a habit by default.
+  test('a new one-off starts untracked and a new repeating event starts tracked', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openCalendar(page, 'week', await sundayOf(WEEKS.trackingDefaults))
+
+    await page.getByRole('button', { name: 'Add', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Event' }).click()
+    const dialog = page.getByRole('dialog', { name: 'New event' })
+    await expect(dialog.getByRole('combobox', { name: 'Repeat' })).toHaveText('Does not repeat')
+    await expect(dialog.getByRole('switch', { name: 'Track this event' })).not.toBeChecked()
+    await expect(dialog.getByLabel('Weekly target')).toHaveCount(0)
+
+    await dialog.getByRole('combobox', { name: 'Repeat' }).click()
+    await page.getByRole('option', { name: 'Weekly' }).click()
+    await expect(dialog.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    await expect(dialog.getByLabel('Weekly target')).toBeVisible()
   })
 
   // cybond-specs#26: the library turns a Shift press on a chip into a silent
