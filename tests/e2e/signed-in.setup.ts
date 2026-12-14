@@ -23,6 +23,8 @@ const WARM_ROUTES = [
   // Month renders MonthCalendarView, a client chunk the other views never load.
   '/calendar?view=month',
   '/events',
+  // Templates (#828): the owner's list, with the a11y fixture's template once seeded.
+  '/templates',
   '/friends',
   '/settings',
   '/tokens',
