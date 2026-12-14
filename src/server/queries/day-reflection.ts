@@ -33,8 +33,8 @@ async function readDayRating(userId: string, date: string): Promise<DayRating | 
 }
 
 /**
- * The session user's day in their own zone (the `tz` cookie): their events
- * starting in it, oldest first, capped at `MAX_DAY_EVENTS`, each with what its
+ * The session user's day in their own zone (the `tz` cookie): their tracked
+ * events starting in it (#798), oldest first, capped at `MAX_DAY_EVENTS`, each with what its
  * check-in says, plus the local date (`YYYY-MM-DD`) and its private rating.
  * Null when signed out.
  */
@@ -55,7 +55,15 @@ export async function getDayReflection(): Promise<DayReflection | null> {
       allDay: events.allDay,
     })
     .from(events)
-    .where(and(eq(events.userId, userId), gte(events.startAt, start), lt(events.startAt, end)))
+    // Only a tracked event asks "did you do it?" (#798).
+    .where(
+      and(
+        eq(events.userId, userId),
+        eq(events.tracked, true),
+        gte(events.startAt, start),
+        lt(events.startAt, end),
+      ),
+    )
     .orderBy(asc(events.startAt), asc(events.id))
     .limit(MAX_DAY_EVENTS)
 

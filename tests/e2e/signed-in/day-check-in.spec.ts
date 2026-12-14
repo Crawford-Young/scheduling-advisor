@@ -21,8 +21,9 @@ import {
 
 // cybond-specs#29, against the real database: the "Today" check-in on
 // /reflections. Every test signs in as its OWN fresh user (seedReflectionUser:
-// three events today, the last with a detailed session check-in), so the
-// seeded user other specs read is never touched; deleting the user cascades.
+// three events today, the last with a detailed session check-in, the reading
+// block untracked), so the seeded user other specs read is never touched;
+// deleting the user cascades.
 const THEMES = ['light', 'dark'] as const
 const COLD_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
@@ -53,6 +54,9 @@ async function openToday(page: Page): Promise<void> {
   await page.goto('/reflections')
   await expect(page.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
   await expect(page.getByText(WALK, { exact: true })).toBeVisible()
+  // #798: the day check-in lists tracked events only; the reading block is not.
+  await expect(page.getByText(READ, { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('radiogroup', { name: `Did you do it? ${READ}` })).toHaveCount(0)
 }
 
 function choice(page: Page, title: string, label: 'Did' | "Didn't") {
@@ -92,7 +96,6 @@ test.describe('day check-in', () => {
       await choice(page, WALK, 'Did').click()
       await page.getByRole('button', { name: `Add a note, ${WALK}` }).click()
       await page.getByLabel(`Note, ${WALK}`, { exact: true }).fill('Around the block')
-      await choice(page, READ, "Didn't").click()
       await save(page)
 
       const first = await checkInsOf(user.id)
@@ -102,12 +105,6 @@ test.describe('day check-in', () => {
           eventId: user.walkId,
           routeId: null,
           results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'done', note: 'Around the block' }],
-        },
-        {
-          id: expect.any(String),
-          eventId: user.readId,
-          routeId: null,
-          results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'skipped' }],
         },
         {
           id: expect.any(String),
@@ -128,12 +125,11 @@ test.describe('day check-in', () => {
       expect(second[0]!.results).toEqual([
         { itemId: WHOLE_EVENT_ITEM_ID, status: 'skipped', note: 'Rained, stayed in' },
       ])
-      expect(second[2]).toEqual(first[2])
+      expect(second[1]).toEqual(first[1])
 
       // Reloaded, the day reads back as saved, the note open with its text.
       await openToday(page)
       await expect(choice(page, WALK, "Didn't")).toHaveAttribute('aria-checked', 'true')
-      await expect(choice(page, READ, "Didn't")).toHaveAttribute('aria-checked', 'true')
       await expect(page.getByLabel(`Note, ${WALK}`, { exact: true })).toHaveValue(
         'Rained, stayed in',
       )
@@ -170,7 +166,7 @@ test.describe('day check-in', () => {
       const composer = page.getByRole('textbox', { name: 'Message Cy' })
       await expect(composer).toHaveValue(/^Here is how my day went \(/)
       await expect(composer).toHaveValue(new RegExp(`${WALK}: did it\\.`))
-      await expect(composer).toHaveValue(new RegExp(`${READ}: not checked in\\.`))
+      await expect(composer).not.toHaveValue(new RegExp(READ))
       const stored = await checkInsOf(user.id)
       expect(stored.find((row) => row.eventId === user.walkId)?.results).toEqual([
         { itemId: WHOLE_EVENT_ITEM_ID, status: 'done' },

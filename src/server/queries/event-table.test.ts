@@ -89,7 +89,7 @@ interface FakeData {
   readonly keys?: readonly (readonly ['series' | 'event', string])[]
   readonly series?: readonly Record<string, unknown>[]
   readonly events?: readonly Record<string, unknown>[]
-  readonly occurrences?: readonly (readonly [string, string, Date | null, string])[]
+  readonly occurrences?: readonly (readonly [string, string, Date | null, string, boolean])[]
 }
 
 function serve(data: FakeData): void {
@@ -325,7 +325,7 @@ describe('getEventTable', () => {
   })
 
   it('returns full rows in page order, dropping a row deleted since the page query', async () => {
-    const occurrence = ['o1', 's1', NOW, 'completed'] as const
+    const occurrence = ['o1', 's1', NOW, 'completed', false] as const
     serve({
       seriesCount: 2,
       eventCount: 3,
@@ -350,7 +350,7 @@ describe('getEventTable', () => {
       ['event', 'Dentist'],
     ])
     expect(result.occurrences).toEqual([
-      { id: 'o1', seriesId: 's1', startAt: NOW, status: 'completed' },
+      { id: 'o1', seriesId: 's1', startAt: NOW, status: 'completed', tracked: false },
     ])
     const rowReads = proxy.calls.filter((c) => / in \(/.test(c.sql))
     expect(rowReads).toHaveLength(3)

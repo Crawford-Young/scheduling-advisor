@@ -6,6 +6,7 @@ import {
   createSession,
   deleteSession,
   deleteUser,
+  REFLECTION_EVENT_TITLES,
   seedReflectionUser,
   type ReflectionUser,
 } from '../support/database'
@@ -20,7 +21,8 @@ import { settle } from '../support/settle'
 // cybond-specs#29 follow-up: the calendar's evening "Check in on today" card
 // and the Me page's "Daily check-in" row, both pointing at the day check-in on
 // /reflections. Each test signs in as its OWN fresh user (seedReflectionUser:
-// three events today, UTC, none checked in by the day check-in), because the
+// three events today, UTC, none checked in by the day check-in, the reading
+// block untracked so the check-in leaves it out), because the
 // shared fixture pre-dismisses today's card for the seeded user. The browser
 // clock is pinned to 19:00 today in the pinned zone, past the card's 18:00.
 const test = base.extend<{ readonly checkInUser: ReflectionUser }>({
@@ -172,6 +174,9 @@ test.describe('at 1280px', () => {
     const checkIn = page.locator('#day-check-in')
     await expect(checkIn.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
     await expect(checkIn.getByRole('button', { name: 'Save check-in' })).toBeVisible()
+    // #798: the check-in lists tracked events only.
+    await expect(checkIn.getByText(REFLECTION_EVENT_TITLES.walk, { exact: true })).toBeVisible()
+    await expect(checkIn.getByText(REFLECTION_EVENT_TITLES.read, { exact: true })).toHaveCount(0)
   })
 
   test('the card does not sit under the Cy fab', async ({ page }) => {

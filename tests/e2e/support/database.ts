@@ -1224,11 +1224,10 @@ export const REFLECTION_EVENT_TITLES = {
   gym: 'Reflection gym session',
 } as const
 
-/** A fresh reflection user and the ids of today's three events. */
+/** A fresh reflection user and the ids of today's two tracked events. */
 export interface ReflectionUser {
   readonly id: string
   readonly walkId: string
-  readonly readId: string
   readonly gymId: string
 }
 
@@ -1238,9 +1237,11 @@ export const REFLECTION_SESSION_RESULTS = [{ itemId: 'warm-up', status: 'done' }
 /**
  * A fresh user for the day check-in (cybond-specs#29): first run done and the
  * sharing step answered (so neither covers the page), no tokens, and three
- * events today (UTC): a walk, a reading block, and a gym session that already
- * has a detailed session check-in (a row WITH a route), which the day must
- * show read-only and never overwrite. Delete it with `deleteUser`.
+ * events today (UTC): a tracked walk, an untracked reading block (#798: the
+ * day check-in lists tracked events only, so it never shows there), and a
+ * tracked gym session that already has a detailed session check-in (a row
+ * WITH a route), which the day must show read-only and never overwrite.
+ * Delete it with `deleteUser`.
  */
 export async function seedReflectionUser(): Promise<ReflectionUser> {
   const { id } = await seedNewUser()
@@ -1248,7 +1249,7 @@ export async function seedReflectionUser(): Promise<ReflectionUser> {
   await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date() })
   const noon = seededNoon()
   const at = (offsetMs: number): Date => new Date(noon.getTime() + offsetMs)
-  const [walk, read, gym] = await db
+  const [walk, , gym] = await db
     .insert(schema.events)
     .values([
       {
@@ -1256,6 +1257,7 @@ export async function seedReflectionUser(): Promise<ReflectionUser> {
         title: REFLECTION_EVENT_TITLES.walk,
         startAt: at(-TWO_HOURS_MS),
         endAt: at(-TWO_HOURS_MS + HALF_HOUR_MS),
+        tracked: true,
       },
       { userId: id, title: REFLECTION_EVENT_TITLES.read, startAt: noon, endAt: at(HALF_HOUR_MS) },
       {
@@ -1264,10 +1266,11 @@ export async function seedReflectionUser(): Promise<ReflectionUser> {
         startAt: at(TWO_HOURS_MS),
         endAt: at(TWO_HOURS_MS + SESSION_LENGTH_MS),
         details: [{ id: 'plan', kind: 'exercise', plan: SEEDED_SESSION_PLAN, shared: false }],
+        tracked: true,
       },
     ])
     .returning({ id: schema.events.id })
-  if (!walk || !read || !gym) throw new Error('seedReflectionUser: events were not inserted')
+  if (!walk || !gym) throw new Error('seedReflectionUser: events were not inserted')
   await db.insert(schema.checkIns).values({
     userId: id,
     eventId: gym.id,
@@ -1275,7 +1278,7 @@ export async function seedReflectionUser(): Promise<ReflectionUser> {
     occurredAt: at(TWO_HOURS_MS),
     results: [...REFLECTION_SESSION_RESULTS],
   })
-  return { id, walkId: walk.id, readId: read.id, gymId: gym.id }
+  return { id, walkId: walk.id, gymId: gym.id }
 }
 
 /** A stored check-in row, as `checkInsOf` reads it back. */
@@ -1657,8 +1660,9 @@ const CHECK_IN_RUN_PLAN: SessionPlan = {
 /**
  * cybond-specs#39 slice 2: a weekly running-distance goal (no entries) and a
  * "Morning run" weekly series with one occurrence today at 00:00 UTC, so it has
- * started whenever the spec runs and its day is today. Without `session` it is
- * a plain event the /reflections day check-in answers; with it, a session.
+ * started whenever the spec runs and its day is today. Both are tracked (#798),
+ * as a series made in the app is. Without `session` it is a plain event the
+ * /reflections day check-in answers; with it, a session.
  */
 export async function seedCheckInGoal(
   userId: string,
@@ -1707,13 +1711,22 @@ export async function seedCheckInGoal(
       durationMin: CHECK_IN_RUN_MINUTES,
       timeZone: 'UTC',
       details,
+      tracked: true,
       generatedThrough: new Date(Date.now() + NEVER_GENERATE_DAYS * DAY_MS),
     })
     .returning({ id: schema.eventSeries.id })
   if (series === undefined) throw new Error('Could not seed the Morning run series')
   const [event] = await db
     .insert(schema.events)
-    .values({ userId, title: CHECK_IN_GOAL.habit, startAt, endAt, seriesId: series.id, details })
+    .values({
+      userId,
+      title: CHECK_IN_GOAL.habit,
+      startAt,
+      endAt,
+      seriesId: series.id,
+      details,
+      tracked: true,
+    })
     .returning({ id: schema.events.id })
   if (event === undefined) throw new Error('Could not seed the Morning run')
   if (seed.linked) {

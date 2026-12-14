@@ -1421,38 +1421,44 @@ describe('useSeriesActions across a DST change (#393)', () => {
 
   // The anchor is today, so on a change day a slot that starts or ends in the
   // skipped hour is SHOWN up to an hour off. Saving without touching the time must
-  // still store the rule as it was: start and length.
+  // still store the rule as it was: start and length. 88 renders and saves per
+  // day: past the default 5 s when the full suite runs files in parallel.
+  const DST_SWEEP_TIMEOUT_MS = 20_000
   it.each([
     ['spring-forward', '2026-03-08T14:00:00.000Z'],
     ['fall-back', '2026-11-01T15:00:00.000Z'],
-  ])('an untouched save on the %s day stores the rule unchanged', async (_name, now) => {
-    vi.setSystemTime(new Date(now))
-    const user = userEvent.setup()
-    // In and around 01:00–03:00, plus midnight and a slot crossing it.
-    const STARTS = [0, 45, 60, 90, 105, 120, 135, 150, 165, 180, 1410]
-    const LENGTHS = [15, 30, 45, 60, 90, 105, 120, 180]
-    const drifted: string[] = []
-    for (const startMinutes of STARTS) {
-      for (const durationMin of LENGTHS) {
-        updateSeriesMock.mockClear()
-        const view = render(<SeriesHarness series={makeSeries({ startMinutes, durationMin })} />)
-        await user.click(screen.getByRole('button', { name: 'edit-series' }))
-        const start = new Date(screen.getByTestId('evt-start').textContent!)
-        const end = new Date(screen.getByTestId('evt-end').textContent!)
-        if (end.getTime() <= start.getTime()) drifted.push(`${startMinutes}+${durationMin} seed`)
-        await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
-        await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
-        const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
-        if (payload.startMinutes !== startMinutes || payload.durationMin !== durationMin) {
-          drifted.push(
-            `${startMinutes}+${durationMin} stored ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
-          )
+  ])(
+    'an untouched save on the %s day stores the rule unchanged',
+    async (_name, now) => {
+      vi.setSystemTime(new Date(now))
+      const user = userEvent.setup()
+      // In and around 01:00–03:00, plus midnight and a slot crossing it.
+      const STARTS = [0, 45, 60, 90, 105, 120, 135, 150, 165, 180, 1410]
+      const LENGTHS = [15, 30, 45, 60, 90, 105, 120, 180]
+      const drifted: string[] = []
+      for (const startMinutes of STARTS) {
+        for (const durationMin of LENGTHS) {
+          updateSeriesMock.mockClear()
+          const view = render(<SeriesHarness series={makeSeries({ startMinutes, durationMin })} />)
+          await user.click(screen.getByRole('button', { name: 'edit-series' }))
+          const start = new Date(screen.getByTestId('evt-start').textContent!)
+          const end = new Date(screen.getByTestId('evt-end').textContent!)
+          if (end.getTime() <= start.getTime()) drifted.push(`${startMinutes}+${durationMin} seed`)
+          await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+          await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+          const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+          if (payload.startMinutes !== startMinutes || payload.durationMin !== durationMin) {
+            drifted.push(
+              `${startMinutes}+${durationMin} stored ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
+            )
+          }
+          view.unmount()
         }
-        view.unmount()
       }
-    }
-    expect(drifted).toEqual([])
-  })
+      expect(drifted).toEqual([])
+    },
+    DST_SWEEP_TIMEOUT_MS,
+  )
 
   // #436: the dialog is seeded from the day it opened on. A save that crosses
   // midnight must still compare against that seed, not one re-derived on the
