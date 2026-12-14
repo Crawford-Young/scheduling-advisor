@@ -3,6 +3,11 @@ import { z } from 'zod'
 import { tokenEncKeySchema } from '@/lib/token-key'
 import { trustedProxyHopsSchema } from '@/lib/client-ip'
 import { vapidEmailSchema } from '@/lib/vapid-email'
+import { unpackSecretBundle } from '@/lib/secret-bundle'
+
+// Production's secrets arrive as one JSON bundle (APP_SECRETS, #833); spread
+// them into process.env before runtimeEnv below reads it, at build and runtime.
+unpackSecretBundle()
 
 export const env = createEnv({
   server: {

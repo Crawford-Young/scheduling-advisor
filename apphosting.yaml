@@ -5,93 +5,72 @@
 # Setup and cutover: the owner runbook in the #833 PR.
 #
 # src/env.ts (t3-env) validates every required variable at build AND at
-# runtime, so each one is available in both phases. `secret:` names a Cloud
-# Secret Manager secret; create each with
-# `firebase apphosting:secrets:set <name>` and grant the backend access. A
-# secret listed here that does not exist fails the build, so the optional
-# variables at the bottom stay commented out until their secret exists.
+# runtime, so each one is available in both phases.
 #
-# Some secrets below are not sensitive (price ids, the public VAPID key), but
-# their values live outside this public repo; a secret keeps them out of the
-# file without a placeholder that would pass validation and ship.
+# Secrets: ONE Secret Manager secret, `app-secrets`, exposed as APP_SECRETS.
+# It holds a JSON object of the secrets, `{ "<NAME>": "<value>", ... }`, whose
+# allowed keys are SECRET_BUNDLE_KEYS in src/lib/secret-bundle.ts; the app
+# unpacks it into the environment at boot (src/env.ts, src/instrumentation.ts)
+# and refuses an unknown key or a key also set on its own. Optional secrets go
+# into the same JSON, so none of them needs a secret of its own. Set it with
+# `firebase apphosting:secrets:set app-secrets` and grant the backend access.
+# Rotating any secret adds a new version of the whole JSON; destroy the old one
+# so the active versions stay at 6 or fewer.
+#
+# Some plain values below are not sensitive but environment-specific (the
+# Google client id, the Upstash URL, price ids, the public VAPID key); they are
+# empty here, which fails the build, until the owner fills them in.
 
 runConfig:
   # Scale to zero between visits; chat streams hold a request, so keep the
   # per-instance concurrency moderate.
   minInstances: 0
-  maxInstances: 6
+  maxInstances: 3
   concurrency: 40
   cpu: 1
   memoryMiB: 1024
 
 env:
-  # Secrets.
-  - variable: DATABASE_URL
-    secret: database-url
+  # The secret bundle (see the header). CRON_SECRET in it is the bearer the
+  # cron workflow (.github/workflows/cron.yml) sends, the same value as the
+  # CRON_SECRET repository secret; unset, every cron call answers 503.
+  - variable: APP_SECRETS
+    secret: app-secrets
     availability: [BUILD, RUNTIME]
-  - variable: AUTH_SECRET
-    secret: auth-secret
-    availability: [BUILD, RUNTIME]
+
+  # Environment-specific values, empty until the owner fills each one in from
+  # the Vercel project before the first rollout (see the header).
   - variable: AUTH_GOOGLE_ID
-    secret: auth-google-id
-    availability: [BUILD, RUNTIME]
-  - variable: AUTH_GOOGLE_SECRET
-    secret: auth-google-secret
-    availability: [BUILD, RUNTIME]
-  - variable: TOKEN_ENC_KEY
-    secret: token-enc-key
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
   - variable: UPSTASH_REDIS_REST_URL
-    secret: upstash-redis-rest-url
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
-  - variable: UPSTASH_REDIS_REST_TOKEN
-    secret: upstash-redis-rest-token
-    availability: [BUILD, RUNTIME]
-  - variable: VAPID_PRIVATE_KEY
-    secret: vapid-private-key
-    availability: [BUILD, RUNTIME]
-  - variable: ANTHROPIC_API_KEY
-    secret: anthropic-api-key
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_SECRET_KEY
-    secret: stripe-secret-key
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_WEBHOOK_SECRET
-    secret: stripe-webhook-secret
-    availability: [BUILD, RUNTIME]
-  # The bearer the cron workflow (.github/workflows/cron.yml) sends. Read per
-  # request by src/server/cron/handler.ts, never at build; unset, every cron
-  # call answers 503. Same value as the CRON_SECRET repository secret.
-  - variable: CRON_SECRET
-    secret: cron-secret
-    availability: [RUNTIME]
-
-  # Environment-specific values kept out of the repo (see the header).
-  # VAPID_EMAIL is a bare address (no `mailto:`).
+  # A bare address (no `mailto:`).
   - variable: VAPID_EMAIL
-    secret: vapid-email
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
   - variable: STRIPE_PRICE_ID_STARTER
-    secret: stripe-price-id-starter
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
   - variable: STRIPE_PRICE_ID_GROWTH
-    secret: stripe-price-id-growth
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
   - variable: STRIPE_PRICE_ID_PRO
-    secret: stripe-price-id-pro
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
   - variable: STRIPE_PACK_PRICE_ID_SMALL
-    secret: stripe-pack-price-id-small
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
   - variable: STRIPE_PACK_PRICE_ID_MEDIUM
-    secret: stripe-pack-price-id-medium
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
   - variable: STRIPE_PACK_PRICE_ID_LARGE
-    secret: stripe-pack-price-id-large
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
   # Inlined into the client bundle at build, so BUILD is the phase that counts.
   - variable: NEXT_PUBLIC_VAPID_PUBLIC_KEY
-    secret: next-public-vapid-public-key
+    value: '' # Owner: fill from the Vercel project before the first rollout.
     availability: [BUILD, RUNTIME]
 
   # Plain configuration.
@@ -121,24 +100,15 @@ env:
     availability: [BUILD, RUNTIME]
 
   # Optional. Each one below is off while commented out; to turn one on,
-  # create its secret (if it has one), grant the backend access, uncomment it
-  # and fill in any value. CALENDAR_SERVICE_IMPL and NOTIFICATION_SERVICE_IMPL
-  # have defaults in src/env.ts and are not listed.
+  # uncomment it and fill in its value. CALENDAR_SERVICE_IMPL and
+  # NOTIFICATION_SERVICE_IMPL have defaults in src/env.ts and are not listed.
+  # The optional secrets (COMPED_EMAILS, comma-separated emails that get a paid
+  # plan without paying, and the feedback widget's
+  # FEEDBACK_GITHUB_APP_PRIVATE_KEY and FEEDBACK_ADMIN_EMAILS) are keys in the
+  # APP_SECRETS JSON, not entries here.
   #
-  # Comma-separated emails that get a paid plan without paying.
-  # - variable: COMPED_EMAILS
-  #   secret: comped-emails
-  #   availability: [BUILD, RUNTIME]
-  #
-  # Admin feedback widget (cybond-specs#16): rendered only when all five are
-  # set, so enable them together. The private key is a secret; the admin list
-  # holds email addresses, so it is one too.
-  # - variable: FEEDBACK_GITHUB_APP_PRIVATE_KEY
-  #   secret: feedback-github-app-private-key
-  #   availability: [BUILD, RUNTIME]
-  # - variable: FEEDBACK_ADMIN_EMAILS
-  #   secret: feedback-admin-emails
-  #   availability: [BUILD, RUNTIME]
+  # Admin feedback widget (cybond-specs#16): rendered only when all five
+  # FEEDBACK_* are set (two of them in APP_SECRETS), so enable them together.
   # - variable: FEEDBACK_GITHUB_APP_ID
   #   value: '<GitHub App id>'
   #   availability: [BUILD, RUNTIME]
