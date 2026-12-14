@@ -64,7 +64,7 @@ const PUBLIC_PATHS = [
   '/api/oauth/revoke',
   '/api/oauth/register',
   '/api/mcp',
-  // Vercel Cron (#405): the cron runner has no session; each route checks the
+  // Cron (#405, .github/workflows/cron.yml): the cron runner has no session; each route checks the
   // CRON_SECRET bearer itself, so the proxy's 401 would only break the job.
   '/api/cron/oauth-sweep',
   '/api/cron/cleanup-conversations',

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The gate in front of every Vercel Cron job (#405). Vercel sends
+// The gate in front of every cron job (#405). The scheduled workflow sends
 // `Authorization: Bearer <CRON_SECRET>`; anything else, or no secret configured
 // at all, refuses without running the job. The secret and the header are never
 // logged or echoed back.
@@ -85,7 +85,7 @@ describe('handleCronRequest', () => {
     expect(job).not.toHaveBeenCalled()
   })
 
-  it('trims a pasted secret, so a trailing newline still matches the bearer Vercel sends', async () => {
+  it('trims a pasted secret, so a trailing newline still matches the bearer the scheduler sends', async () => {
     vi.stubEnv('CRON_SECRET', `${SECRET}\n`)
     const response = await handleCronRequest(request(`Bearer ${SECRET}`), job)
     expect(response.status).toBe(200)

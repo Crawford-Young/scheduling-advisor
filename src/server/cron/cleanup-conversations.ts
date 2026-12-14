@@ -9,7 +9,7 @@ export interface CleanupCounts {
   readonly conversations: number
 }
 
-// Weekly (vercel.json `crons`, /api/cron/cleanup-conversations): every
+// Weekly (.github/workflows/cron.yml, /api/cron/cleanup-conversations): every
 // conversation past its expiry or soft-deleted, in one statement. A plain
 // server-only module.
 export async function cleanupConversations(): Promise<CleanupCounts> {

@@ -1,0 +1,73 @@
+name: Cron
+# Production's scheduled jobs (#405, moved off Vercel Cron in #833). Each run
+# calls a /api/cron/* route on the production origin with the CRON_SECRET
+# repository secret as a Bearer header (src/server/cron/handler.ts answers 503
+# while the app has no CRON_SECRET and 401 on a mismatch). GitHub runs
+# schedules from the default branch only, in UTC, and may start them late.
+# Manual run: Actions → Cron → Run workflow.
+on:
+  schedule:
+    - cron: '30 3 * * *' # daily: /api/cron/oauth-sweep
+    - cron: '0 3 * * 0' # weekly, Sunday: /api/cron/cleanup-conversations
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Which cron route to call
+        type: choice
+        options: [all, oauth-sweep, cleanup-conversations]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cron-${{ github.event.schedule || inputs.job }}
+  cancel-in-progress: false
+
+env:
+  # The canonical origin, SITE_URL in src/lib/site-routes.ts.
+  ORIGIN: https://cybond.crawfordyoung.dev
+
+jobs:
+  call:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the cron route
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SCHEDULE: ${{ github.event.schedule }}
+          JOB: ${{ inputs.job }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            msg="The CRON_SECRET repository secret is not set (Settings → Secrets and variables → Actions). Nothing ran."
+            echo "::error::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          case "$SCHEDULE" in
+            '30 3 * * *') routes=oauth-sweep ;;
+            '0 3 * * 0') routes=cleanup-conversations ;;
+            '') if [ "$JOB" = all ]; then routes='oauth-sweep cleanup-conversations'; else routes="$JOB"; fi ;;
+            *) echo "::error::No cron route for schedule '$SCHEDULE'"; exit 1 ;;
+          esac
+          failed=0
+          for route in $routes; do
+            case "$route" in
+              oauth-sweep | cleanup-conversations) ;;
+              *) echo "::error::Unknown cron route '$route'"; exit 1 ;;
+            esac
+            rm -f response.json
+            # The header goes in on stdin, so the secret is never in a URL or argv.
+            # No redirect is followed: anything but a 2xx fails the run.
+            status=$(printf 'Authorization: Bearer %s\n' "$CRON_SECRET" | curl --silent --show-error \
+              --max-time 120 --header @- --output response.json --write-out '%{http_code}' \
+              "$ORIGIN/api/cron/$route") || status=000
+            body=$(head -c 2000 response.json 2>/dev/null || true)
+            echo "/api/cron/$route → HTTP $status $body" | tee -a "$GITHUB_STEP_SUMMARY"
+            case "$status" in
+              2??) ;;
+              *) echo "::error::/api/cron/$route answered HTTP $status"; failed=1 ;;
+            esac
+          done
+          exit "$failed"

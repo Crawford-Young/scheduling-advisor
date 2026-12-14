@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The daily OAuth clean-up (design §3): the job calls the store's one-statement
 // sweep, logs its counts and hands them back for the cron route's answer. The
-// schedule itself lives in vercel.json (src/vercel-config.test.ts).
+// schedule itself lives in .github/workflows/cron.yml.
 
 const sweep = vi.hoisted(() => vi.fn())
 const logger = vi.hoisted(() => ({ info: vi.fn() }))
