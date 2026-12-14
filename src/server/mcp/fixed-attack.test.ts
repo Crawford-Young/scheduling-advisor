@@ -122,7 +122,7 @@ function readsOfAFreeSeries({ sql }: Call): unknown[][] | undefined {
     return [[SERIES, '2027-01-05 10:00:00+00', '2027-01-05 11:00:00+00', false, false]]
   }
   if (sql.startsWith('select "freq"')) {
-    return [['weekly', [2], null, null, null, null, 600, 60, 'UTC', null]]
+    return [['weekly', [2], null, null, null, null, 600, 60, 'UTC', null, []]]
   }
   return undefined
 }

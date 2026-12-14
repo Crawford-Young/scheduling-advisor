@@ -193,6 +193,13 @@ export const SERIES_FIXED_ERROR =
 export const SERIES_DAYS_ERROR =
   'This series repeats monthly or yearly — change its repeat rule on the Events page to move it to another day'
 
+/**
+ * "All in series" refused: a series with day variants (cybond-specs#46) moved
+ * to another day, or a weekday's own time moved off its day.
+ */
+export const SERIES_VARIANT_DAYS_ERROR =
+  "Some days of this series have their own details, so its events can't move to another day together. Move them one at a time, or change the repeat days on the Events page."
+
 /** "All in series" write batch threw: neither the series row nor its occurrences changed. */
 export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save again to retry."
 

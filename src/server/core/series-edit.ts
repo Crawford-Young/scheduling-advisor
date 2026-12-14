@@ -14,8 +14,10 @@ import {
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
+  SERIES_VARIANT_DAYS_ERROR,
   updateSeriesDaySchema,
   updateSeriesOccurrencesSchema,
+  type SeriesOccurrenceFields,
 } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
@@ -25,7 +27,7 @@ import {
   localWeekday,
   zonedWallClock,
 } from '@/lib/series-generation'
-import { shiftSeriesRule } from '@/lib/series-rule-shift'
+import { shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
@@ -77,7 +79,7 @@ function ownWallClock(column: Column | SQL, zone: string): SQL {
 // where a gap moved the start back: Nuuk's 23:15 rule's row stands at 22:15,
 // and resized to 90 minutes ends at Sunday 00:45, not 23:45's gap end (a start
 // a gap moved forward is measured from where it landed either way, #584).
-function ruleWallClock(column: Column, zone: string, ruleMinutes: number): SQL {
+function ruleWallClock(column: Column, zone: string, ruleMinutes: number | SQL): SQL {
   const ruleSlot = resolvedWallClock(sql`rule_wall`, zone, true)
   return sql`(SELECT CASE WHEN ${ruleSlot} = ${column} THEN rule_wall ELSE own_wall END
   FROM (
@@ -86,8 +88,70 @@ function ruleWallClock(column: Column, zone: string, ruleMinutes: number): SQL {
   ) AS rule_clock)`
 }
 
+// The weekday (0 = Sunday) of `column`'s own wall clock in `zone`, an int.
+function dayOfWeek(column: Column, zone: string): SQL {
+  return sql`extract(dow from ${ownWallClock(column, zone)})::int`
+}
+
+// The minutes after midnight generation puts `column`'s weekday's slot at
+// (cybond-specs#46): its day variant's own start, else the series'. A plain
+// number when no variant has a start of its own.
+function ruleMinutesOf(
+  column: Column,
+  zone: string,
+  startMinutes: number,
+  variants: readonly DayVariant[],
+): number | SQL {
+  const timed = variants.flatMap(({ weekday, startMinutes: own }) =>
+    own === undefined ? [] : [sql` WHEN ${weekday}::int THEN ${own}::int`],
+  )
+  if (timed.length === 0) return startMinutes
+  const whens = timed.reduce((all, when) => sql`${all}${when}`)
+  return sql`(CASE ${dayOfWeek(column, zone)}${whens} ELSE ${startMinutes}::int END)`
+}
+
+// A row's own length in seconds, read as a move's end is measured (#584): on
+// the wall clock of `zone`, from the later of its rule time and its own start;
+// real time where its end reads at or before that (a repeated hour). NULL for
+// a row with no end, which keeps none.
+function ownLength(zone: string, ruleMinutes: number | SQL): SQL {
+  const from = sql`GREATEST(${ruleWallClock(events.startAt, zone, ruleMinutes)}, ${ownWallClock(events.startAt, zone)})`
+  const wall = sql`extract(epoch from (${ownWallClock(events.endAt, zone)} - ${from}))`
+  return sql`(CASE WHEN ${wall} > 0 THEN ${wall} ELSE extract(epoch from (${events.endAt} - ${events.startAt})) END)::float8`
+}
+
+// `fields` as the occurrences take them (cybond-specs#46): on a weekday whose
+// variant names its own title, description or details, the row keeps its own.
+const VARIANT_FILL_KEYS = ['title', 'description', 'details'] as const
+
+function occurrenceFill(
+  fields: SeriesOccurrenceFields,
+  zone: string,
+  variants: readonly DayVariant[],
+): Record<string, unknown> {
+  const fill: Record<string, unknown> = { ...fields }
+  for (const key of VARIANT_FILL_KEYS) {
+    const value = fields[key]
+    const kept = variants.flatMap((variant) =>
+      variant[key] === undefined ? [] : [sql` WHEN ${variant.weekday}::int THEN ${events[key]}`],
+    )
+    if (value === undefined || kept.length === 0) continue
+    const given = key === 'details' ? sql`${JSON.stringify(value)}::jsonb` : sql`${value}`
+    const whens = kept.reduce((all, when) => sql`${all}${when}`)
+    fill[key] = sql`CASE ${dayOfWeek(events.startAt, zone)}${whens} ELSE ${given} END`
+  }
+  return fill
+}
+
+// A length in seconds on the wall clock of `zone` (#393); an end in a repeated
+// hour can read at or before its start, which keeps real time.
+function wallLength(zone: string, start: Date, end: Date): number {
+  const wall = wallClockShiftSeconds(zone, start, end)
+  return wall > 0 ? wall : (end.getTime() - start.getTime()) / MS_PER_SECOND
+}
+
 // The wall clock `base` plus `secs`, a timestamp.
-function shifted(base: SQL, secs: number): SQL {
+function shifted(base: SQL, secs: number | SQL): SQL {
   return sql`${base} + make_interval(secs => ${secs})`
 }
 
@@ -104,7 +168,7 @@ function wallClockResolved(base: SQL, zone: string, secs: number): SQL {
 // 60 minutes end at 04:00, not 03:30); a start a day-ending gap moved back keeps
 // `asked`. A skipped end always takes the gap's end, even when the gap ends the
 // day, since an end has no day to keep (#579, generation's `endInstant`).
-function wallClockEnd(asked: SQL, start: Column | SQL, zone: string, secs: number): SQL {
+function wallClockEnd(asked: SQL, start: Column | SQL, zone: string, secs: number | SQL): SQL {
   const from = sql`GREATEST(${asked}, ${ownWallClock(start, zone)})`
   return resolvedWallClock(shifted(from, secs), zone, false)
 }
@@ -145,7 +209,7 @@ function resolvedWallClock(wall: SQL, zone: string, keepDay: boolean): SQL {
 // A resized row's end after its stored `start`: the wall-clock `end` when it is
 // later, else `start` plus `length` seconds of real time. Only a start stored at
 // the second of a repeated hour needs it: its end reads at the first.
-function endAfter(start: Column | SQL, end: SQL, length: number): SQL {
+function endAfter(start: Column | SQL, end: SQL, length: number | SQL): SQL {
   return sql`CASE WHEN ${end} > ${start} THEN ${end} ELSE ${start} + make_interval(secs => ${length}) END`
 }
 
@@ -172,6 +236,12 @@ function revalidateCalendar(): void {
  * slot between the new time and the old mark is lost and a later rule edit is
  * not floored after the first occurrence. A monthly or yearly series moved to
  * another day is refused (`SERIES_DAYS_ERROR`) before anything is written.
+ * With day variants (cybond-specs#46) each row is read at its own weekday's
+ * slot, every variant's start moves with the series' (`shiftVariantRule`), a
+ * plain move keeps every row its own length, a length change clears the
+ * variants' lengths, a title, description or details leaves the rows of a
+ * weekday whose variant names its own, and a move to another day is refused
+ * (`SERIES_VARIANT_DAYS_ERROR`).
  * The series row's UPDATE and the occurrences' go in ONE `db.batch` (one
  * transaction: all or nothing), the series row first, so a generation sweep
  * cannot put old-time occurrences beside the moved ones (#446). A batch that
@@ -225,11 +295,14 @@ export async function updateSeriesOccurrencesFor(
       durationMin: eventSeries.durationMin,
       timeZone: eventSeries.timeZone,
       until: eventSeries.until,
+      dayVariants: eventSeries.dayVariants,
     })
     .from(eventSeries)
     .where(seriesWhere)
     .limit(1)
   if (!series) return { error: NOT_FOUND }
+  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const variants = series.dayVariants
 
   const now = new Date()
   const targets = and(
@@ -243,14 +316,20 @@ export async function updateSeriesOccurrencesFor(
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
-    const zone = series.timeZone ?? DEFAULT_TIME_ZONE
     // A time typed in a spring-forward gap (#616), when `start` is where the
-    // series' zone generates it: the move to the typed slot itself. A gap time
-    // is never what a row shows, so it is always a change.
+    // series' zone generates it: the move to the typed slot itself, from the
+    // edited row's weekday's slot. A gap time is never what a row shows, so it
+    // is always a change.
     const typed =
       wallClockSlot === undefined || edited.startAt === null
         ? null
-        : typedSlotMove(zone, series.startMinutes, edited.startAt, start, wallClockSlot)
+        : typedSlotMove(
+            zone,
+            slotMinutesOn(series, wallClockDay(zone, edited.startAt).weekday),
+            edited.startAt,
+            start,
+            wallClockSlot,
+          )
     const changed =
       typed !== null ||
       start.getTime() !== edited.startAt?.getTime() ||
@@ -260,15 +339,26 @@ export async function updateSeriesOccurrencesFor(
       if (edited.startAt === null) return { error: NO_TIME }
       const shift = typed?.shiftSeconds ?? wallClockShiftSeconds(zone, edited.startAt, start)
       // The new length as shown in the series' zone (#393), so every row
-      // ends at the same wall-clock time on a DST night too. An end in a
-      // repeated hour can read at or before its start; that keeps real time.
-      const wallLength = wallClockShiftSeconds(zone, start, end)
-      const length =
-        typed?.lengthSeconds ??
-        (wallLength > 0 ? wallLength : (end.getTime() - start.getTime()) / MS_PER_SECOND)
-      const rulePatch = shiftSeriesRule(series, { shiftSeconds: shift, lengthSeconds: length })
-      // A monthly or yearly rule cannot follow a move to another day.
-      if (rulePatch === null) return { error: SERIES_DAYS_ERROR }
+      // ends at the same wall-clock time on a DST night too.
+      const length = typed?.lengthSeconds ?? wallLength(zone, start, end)
+      const move = { shiftSeconds: shift, lengthSeconds: length }
+      // A series with day variants (cybond-specs#46): a plain move keeps every
+      // row its own length (a weekday's variant may have its own), and the
+      // rule never moves to another day.
+      const keepLengths =
+        variants.length > 0 &&
+        edited.endAt !== null &&
+        Math.round(wallLength(zone, edited.startAt, edited.endAt) / SECONDS_PER_MINUTE) ===
+          Math.round(length / SECONDS_PER_MINUTE)
+      const rulePatch =
+        variants.length > 0
+          ? shiftVariantRule(series, move, keepLengths)
+          : shiftSeriesRule(series, move)
+      // A monthly or yearly rule cannot follow a move to another day, nor can
+      // a weekday's variant.
+      if (rulePatch === null) {
+        return { error: variants.length > 0 ? SERIES_VARIANT_DAYS_ERROR : SERIES_DAYS_ERROR }
+      }
       if (fields.fixed !== false && allowFixed !== true) {
         if (edited.fixed) return { error: FIXED_EVENT_ERROR }
         const fixedRows = await db
@@ -283,7 +373,10 @@ export async function updateSeriesOccurrencesFor(
       // it; the edited row is read at its own, so it lands where it was dropped.
       // A typed slot's shift runs from the edited row's rule time (#616), so
       // that row is read the same way as the rest and lands on the typed slot.
-      const ruleFrom = ruleWallClock(events.startAt, zone, series.startMinutes)
+      // Each row's own weekday's slot: a variant's start where it names one.
+      const ruleMinutes = ruleMinutesOf(events.startAt, zone, series.startMinutes, variants)
+      const ruleFrom = ruleWallClock(events.startAt, zone, ruleMinutes)
+      const rowLength = keepLengths ? ownLength(zone, ruleMinutes) : length
       const from =
         typed !== null
           ? ruleFrom
@@ -295,7 +388,11 @@ export async function updateSeriesOccurrencesFor(
         // A start stored at the second of a repeated hour can read an end at
         // the first, before it: that row keeps the length as real time.
         time = {
-          endAt: endAfter(events.startAt, wallClockEnd(from, events.startAt, zone, length), length),
+          endAt: endAfter(
+            events.startAt,
+            wallClockEnd(from, events.startAt, zone, rowLength),
+            rowLength,
+          ),
         }
       } else {
         const asked = shifted(from, shift)
@@ -305,7 +402,7 @@ export async function updateSeriesOccurrencesFor(
           // Measured from the new start's own wall clock when a spring-forward
           // moved it past `asked` (#584), so it always ends after it, as
           // generation's `slotEnd` does.
-          endAt: wallClockEnd(asked, newStart, zone, length),
+          endAt: wallClockEnd(asked, newStart, zone, rowLength),
           // A moved start re-arms the reminder, as moveEvents and updateEvent do.
           reminderSentAt: null,
         }
@@ -321,12 +418,20 @@ export async function updateSeriesOccurrencesFor(
         ...(shift !== 0
           ? {
               startsAt: wallClockResolved(
-                ruleWallClock(eventSeries.startsAt, zone, series.startMinutes),
+                ruleWallClock(
+                  eventSeries.startsAt,
+                  zone,
+                  ruleMinutesOf(eventSeries.startsAt, zone, series.startMinutes, variants),
+                ),
                 zone,
                 shift,
               ),
               generatedThrough: wallClockResolved(
-                ruleWallClock(eventSeries.generatedThrough, zone, series.startMinutes),
+                ruleWallClock(
+                  eventSeries.generatedThrough,
+                  zone,
+                  ruleMinutesOf(eventSeries.generatedThrough, zone, series.startMinutes, variants),
+                ),
                 zone,
                 shift,
               ),
@@ -375,7 +480,7 @@ export async function updateSeriesOccurrencesFor(
   }
   const occurrences = db
     .update(events)
-    .set({ ...fields, ...time, ...rearm, updatedAt: now })
+    .set({ ...occurrenceFill(fields, zone, variants), ...time, ...rearm, updatedAt: now })
     .where(writable)
     .returning({ id: events.id })
   const seriesValues = { ...fields, ...rule }
@@ -478,6 +583,17 @@ function withVariant(variants: readonly DayVariant[], variant: DayVariant): DayV
   return [...others, ...kept].sort((a, b) => a.weekday - b.weekday)
 }
 
+/** Where generation puts `weekday`'s slot: its variant's own start, else the series'. */
+function slotMinutesOn(
+  series: { readonly startMinutes: number; readonly dayVariants: readonly DayVariant[] },
+  weekday: number,
+): number {
+  return (
+    series.dayVariants.find((variant) => variant.weekday === weekday)?.startMinutes ??
+    series.startMinutes
+  )
+}
+
 interface WallClockDay {
   readonly weekday: number
   readonly minutes: number
@@ -555,9 +671,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   // A time typed in a spring-forward gap (#616), when `start` is where the
   // series' zone generates it: the typed slot itself, always a change, as
   // "All in series" reads it.
-  const slotMinutes =
-    series.dayVariants.find((variant) => variant.weekday === weekday)?.startMinutes ??
-    series.startMinutes
+  const slotMinutes = slotMinutesOn(series, weekday)
   const typedSlot =
     wallClockSlot !== undefined &&
     start !== null &&
@@ -582,10 +696,8 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
     }
     if (allowFixed !== true && series.fixed) return { error: SERIES_FIXED }
     if (allowFixed !== true && edited.fixed) return { error: FIXED_EVENT_ERROR }
-    // The new length as shown in the series' zone (#393); an end in a
-    // repeated hour can read at or before its start, which keeps real time.
-    const wallLength = wallClockShiftSeconds(zone, start, end)
-    const length = wallLength > 0 ? wallLength : (end.getTime() - start.getTime()) / MS_PER_SECOND
+    // The new length as shown in the series' zone (#393).
+    const length = wallLength(zone, start, end)
     const variant = editedVariant(series, weekday, {
       ...fill,
       startMinutes: typedSlot?.startMinutes ?? moved.minutes,

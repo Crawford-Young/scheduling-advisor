@@ -1,0 +1,326 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+// "All in series" on a series with day variants (cybond-specs#46): the rule
+// write carries the shifted variants, a plain move keeps each row its own
+// length, a length change clears the variants' lengths, a weekday's own title
+// stays on its rows, and a move to another day is refused. The drizzle-orm
+// mock keeps each `sql` fragment's text and values, so a case can read the
+// statement back. Postgres proof: tests/integration/series-variant-shift.pg.test.ts.
+
+const mockSelectLimit = vi.hoisted(() => vi.fn())
+const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockSelectLimit }))
+const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
+const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
+
+const mockUpdateReturning = vi.hoisted(() => vi.fn())
+const mockUpdateWhere = vi.hoisted(() =>
+  vi
+    .fn()
+    .mockImplementation(() =>
+      Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
+    ),
+)
+const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
+const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+const mockBatch = vi.hoisted(() =>
+  vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
+)
+
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate, batch: mockBatch } }))
+vi.mock('@/db/schema', () => ({
+  events: {
+    id: 'events.id',
+    userId: 'events.userId',
+    seriesId: 'events.seriesId',
+    status: 'events.status',
+    startAt: 'events.startAt',
+    endAt: 'events.endAt',
+    fixed: 'events.fixed',
+    title: 'events.title',
+    description: 'events.description',
+    details: 'events.details',
+    remindMinutesBefore: 'events.remindMinutesBefore',
+  },
+  eventSeries: {
+    id: 'eventSeries.id',
+    userId: 'eventSeries.userId',
+    fixed: 'eventSeries.fixed',
+    startsAt: 'eventSeries.startsAt',
+    generatedThrough: 'eventSeries.generatedThrough',
+    importOffsetMin: 'eventSeries.importOffsetMin',
+  },
+}))
+vi.mock('drizzle-orm', () => ({
+  and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    strings: [...strings],
+    values,
+  })),
+}))
+
+import { SERIES_VARIANT_DAYS_ERROR } from '@/lib/schemas/event-bulk'
+import type { DayVariant } from '@/lib/schemas/series-variants'
+import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+
+const USER = 'user-46'
+const EVENT_ID = '550e8400-e29b-41d4-a716-446655440046'
+const SERIES_ID = '660e8400-e29b-41d4-a716-446655440046'
+const MONDAY = 1
+const WEDNESDAY = 3
+/** The edited row: Wednesday 7 January 2026, 09:00–09:30 UTC. */
+const EDITED_START = '2026-01-07T09:00:00.000Z'
+const EDITED_END = '2026-01-07T09:30:00.000Z'
+
+interface Fragment {
+  readonly op: 'sql'
+  readonly strings: readonly string[]
+  readonly values: readonly unknown[]
+}
+
+function isFragment(value: unknown): value is Fragment {
+  return typeof value === 'object' && value !== null && (value as Fragment).op === 'sql'
+}
+
+/** A fragment as one string: its text with each value written in its place. */
+function render(value: unknown): string {
+  if (!isFragment(value)) return String(value)
+  return value.strings
+    .map((text, i) => text + (i < value.values.length ? render(value.values[i]) : ''))
+    .join('')
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  // A refused case leaves its later reads queued: drop them.
+  mockSelectLimit.mockReset()
+})
+
+/** Weekly Monday and Wednesday 09:00 UTC for 30 minutes, with `dayVariants`. */
+function reads(
+  dayVariants: readonly DayVariant[],
+  rule: Readonly<Record<string, unknown>> = {},
+  edited: Readonly<Record<string, unknown>> = {},
+): void {
+  mockSelectLimit
+    .mockResolvedValueOnce([
+      {
+        seriesId: SERIES_ID,
+        startAt: new Date(EDITED_START),
+        endAt: new Date(EDITED_END),
+        allDay: false,
+        fixed: false,
+        ...edited,
+      },
+    ])
+    .mockResolvedValueOnce([
+      {
+        freq: 'weekly',
+        weekdays: [MONDAY, WEDNESDAY],
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+        startMinutes: 540,
+        durationMin: 30,
+        timeZone: 'UTC',
+        until: null,
+        dayVariants,
+        ...rule,
+      },
+    ])
+    // The fixed probe: none.
+    .mockResolvedValueOnce([])
+  mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+}
+
+function occurrenceSet(): Record<string, unknown> {
+  return mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+}
+
+function seriesSet(): Record<string, unknown> {
+  return mockUpdateSet.mock.calls[1]![0] as Record<string, unknown>
+}
+
+describe('updateSeriesOccurrencesFor with day variants — a time change', () => {
+  it('moves every variant start with the series on a plain move, keeping each length', async () => {
+    reads([{ weekday: MONDAY, startMinutes: 600, durationMin: 45 }])
+
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T10:30:00.000Z',
+    })
+
+    expect(result).toEqual({ data: { count: 1 } })
+    expect(seriesSet()).toMatchObject({
+      startMinutes: 600,
+      durationMin: 30,
+      dayVariants: [{ weekday: MONDAY, startMinutes: 660, durationMin: 45 }],
+    })
+    // Each row's end is its own length after its new start, measured on the wall clock.
+    const end = render(occurrenceSet().endAt)
+    expect(end).toContain('extract(epoch from ((events.endAt AT TIME ZONE UTC) - GREATEST(')
+    // Each row is read at its own weekday's slot: Monday's variant start.
+    expect(render(occurrenceSet().startAt)).toContain(
+      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN 600::int ELSE 540::int END',
+    )
+    expect(render(seriesSet().startsAt)).toContain(
+      'CASE extract(dow from (eventSeries.startsAt AT TIME ZONE UTC))::int WHEN 1::int THEN 600::int',
+    )
+    expect(render(seriesSet().generatedThrough)).toContain(
+      'extract(dow from (eventSeries.generatedThrough AT TIME ZONE UTC))::int WHEN 1::int',
+    )
+  })
+
+  it('reads every row at the series slot when no variant has a start of its own', async () => {
+    reads([{ weekday: MONDAY, title: 'Legs' }])
+
+    await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T10:30:00.000Z',
+    })
+
+    expect(seriesSet()).toMatchObject({
+      startMinutes: 600,
+      durationMin: 30,
+      dayVariants: [{ weekday: MONDAY, title: 'Legs' }],
+    })
+    expect(render(seriesSet().startsAt)).not.toContain('extract(dow')
+  })
+
+  it('sets one length on a length change and clears every variant length', async () => {
+    reads([
+      { weekday: MONDAY, startMinutes: 600, durationMin: 45 },
+      { weekday: WEDNESDAY, durationMin: 20 },
+    ])
+
+    await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T11:00:00.000Z',
+    })
+
+    expect(seriesSet()).toMatchObject({
+      startMinutes: 600,
+      durationMin: 60,
+      dayVariants: [{ weekday: MONDAY, startMinutes: 660 }],
+    })
+    expect(render(occurrenceSet().endAt)).not.toContain('extract(epoch from')
+  })
+
+  it('counts a row with no end as a length change', async () => {
+    reads([{ weekday: MONDAY, durationMin: 45 }], {}, { endAt: null })
+
+    await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T10:30:00.000Z',
+    })
+
+    expect(seriesSet()).toMatchObject({ durationMin: 30, dayVariants: [] })
+  })
+
+  it('refuses a move to another day, writing nothing', async () => {
+    reads([{ weekday: MONDAY, startMinutes: 600 }])
+
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-08T09:00:00.000Z',
+      endAt: '2026-01-08T09:30:00.000Z',
+    })
+
+    expect(result).toEqual({ error: SERIES_VARIANT_DAYS_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses a daily series with variants moved to another day', async () => {
+    reads([{ weekday: MONDAY, title: 'Legs' }], { freq: 'daily', weekdays: null })
+
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-06T09:00:00.000Z',
+      endAt: '2026-01-06T09:30:00.000Z',
+    })
+
+    expect(result).toEqual({ error: SERIES_VARIANT_DAYS_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses a move that takes a variant start past midnight, writing nothing', async () => {
+    reads([{ weekday: MONDAY, startMinutes: 1410 }])
+
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T10:30:00.000Z',
+    })
+
+    expect(result).toEqual({ error: SERIES_VARIANT_DAYS_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesOccurrencesFor with day variants — fields', () => {
+  it('names every weekday that keeps its own title, and reads each weekday at its own slot', async () => {
+    reads([
+      { weekday: MONDAY, title: 'Legs', startMinutes: 600 },
+      { weekday: WEDNESDAY, title: 'Arms', startMinutes: 570 },
+    ])
+
+    await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T10:30:00.000Z',
+      fields: { title: 'Training' },
+    })
+
+    const set = occurrenceSet()
+    expect(render(set.title)).toBe(
+      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title WHEN 3::int THEN events.title ELSE Training END',
+    )
+    expect(render(set.startAt)).toContain(
+      'WHEN 1::int THEN 600::int WHEN 3::int THEN 570::int ELSE 540::int END',
+    )
+    expect(seriesSet()).toMatchObject({
+      title: 'Training',
+      startMinutes: 600,
+      dayVariants: [
+        { weekday: MONDAY, title: 'Legs', startMinutes: 660 },
+        { weekday: WEDNESDAY, title: 'Arms', startMinutes: 630 },
+      ],
+    })
+  })
+
+  it("keeps a weekday's own title and details on its rows; the series takes the new ones", async () => {
+    reads([{ weekday: MONDAY, title: 'Legs', details: [] }])
+
+    await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      fields: { title: 'Training', description: 'Warm up first', details: [] },
+    })
+
+    const set = occurrenceSet()
+    expect(render(set.title)).toBe(
+      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.title ELSE Training END',
+    )
+    expect(render(set.details)).toBe(
+      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN events.details ELSE []::jsonb END',
+    )
+    // No variant names a description: every row takes it.
+    expect(set.description).toBe('Warm up first')
+    expect(seriesSet()).toMatchObject({
+      title: 'Training',
+      description: 'Warm up first',
+      details: [],
+    })
+    expect(seriesSet()).not.toHaveProperty('dayVariants')
+  })
+})

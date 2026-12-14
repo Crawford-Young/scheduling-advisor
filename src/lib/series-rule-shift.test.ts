@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { shiftSeriesRule, type SeriesRule } from '@/lib/series-rule-shift'
+import {
+  shiftSeriesRule,
+  shiftVariantRule,
+  type SeriesRule,
+  type VariantRule,
+} from '@/lib/series-rule-shift'
 import { generateSeriesSeeds, type GenerationSeries } from '@/lib/series-generation'
 
 // "All in series" (cybond-specs#26 part 2) moves every upcoming occurrence by
@@ -255,5 +260,123 @@ describe('shiftSeriesRule — regenerating after the move', () => {
     // 08:00 — between the new slot and the old mark — is not lost.
     expect(generated).toEqual(slots('2027-03-02T00:00:00.000Z', 2, 8))
     expect([...moved, ...generated]).toEqual(slots('2027-02-25T00:00:00.000Z', 7, 8))
+  })
+})
+
+// cybond-specs#46: a series with day variants moves its variants' times with
+// it, and never to another day (each weekday's rows would land on another
+// weekday's variant).
+describe('shiftVariantRule — day variants', () => {
+  const MONDAY = 1
+  const WEDNESDAY = 3
+  /** Monday and Wednesday at 10:00; Monday at 09:00 for 45 minutes, named Legs. */
+  function variantRule(overrides: Partial<VariantRule> = {}): VariantRule {
+    return {
+      ...rule({ weekdays: [MONDAY, WEDNESDAY] }),
+      dayVariants: [{ weekday: MONDAY, title: 'Legs', startMinutes: 540, durationMin: 45 }],
+      ...overrides,
+    }
+  }
+
+  it('moves the series and every variant start by the shift, keeping lengths on a plain move', () => {
+    expect(
+      shiftVariantRule(variantRule(), { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S }, true),
+    ).toEqual({
+      startMinutes: 660,
+      durationMin: 60,
+      dayVariants: [{ weekday: MONDAY, title: 'Legs', startMinutes: 600, durationMin: 45 }],
+    })
+  })
+
+  it('keeps the series length on a plain move edited from a variant day', () => {
+    // The edited Monday is 45 minutes long; the series' own length stays.
+    expect(
+      shiftVariantRule(
+        variantRule(),
+        { shiftSeconds: -HOUR_S, lengthSeconds: 45 * MINUTE_S },
+        true,
+      ),
+    ).toEqual({
+      startMinutes: 540,
+      durationMin: 60,
+      dayVariants: [{ weekday: MONDAY, title: 'Legs', startMinutes: 480, durationMin: 45 }],
+    })
+  })
+
+  it('takes the new length and clears every variant length on a length change', () => {
+    expect(
+      shiftVariantRule(
+        variantRule({
+          dayVariants: [
+            { weekday: MONDAY, title: 'Legs', startMinutes: 540, durationMin: 45 },
+            { weekday: WEDNESDAY, durationMin: 90 },
+          ],
+        }),
+        { shiftSeconds: 0, lengthSeconds: 1.5 * HOUR_S },
+        false,
+      ),
+    ).toEqual({
+      startMinutes: 600,
+      durationMin: 90,
+      // A variant left naming only its weekday overrides nothing: it goes.
+      dayVariants: [{ weekday: MONDAY, title: 'Legs', startMinutes: 540 }],
+    })
+  })
+
+  it('leaves a variant with no start of its own where it was', () => {
+    expect(
+      shiftVariantRule(
+        variantRule({ dayVariants: [{ weekday: MONDAY, title: 'Legs' }] }),
+        { shiftSeconds: 30 * MINUTE_S, lengthSeconds: HOUR_S },
+        true,
+      ),
+    ).toEqual({
+      startMinutes: 630,
+      durationMin: 60,
+      dayVariants: [{ weekday: MONDAY, title: 'Legs' }],
+    })
+  })
+
+  it('refuses a move that takes the series start to another day', () => {
+    expect(
+      shiftVariantRule(
+        variantRule({ startMinutes: 1380 }),
+        { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S },
+        true,
+      ),
+    ).toBeNull()
+    expect(
+      shiftVariantRule(variantRule(), { shiftSeconds: -11 * HOUR_S, lengthSeconds: HOUR_S }, true),
+    ).toBeNull()
+    expect(
+      shiftVariantRule(
+        variantRule({ freq: 'daily', weekdays: null }),
+        {
+          shiftSeconds: DAY_S,
+          lengthSeconds: HOUR_S,
+        },
+        true,
+      ),
+    ).toBeNull()
+  })
+
+  it('refuses a move that takes a variant start to another day, on either side', () => {
+    const late = variantRule({ dayVariants: [{ weekday: MONDAY, startMinutes: 1410 }] })
+    expect(shiftVariantRule(late, { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S }, true)).toBeNull()
+    const early = variantRule({ dayVariants: [{ weekday: MONDAY, startMinutes: 30 }] })
+    expect(
+      shiftVariantRule(early, { shiftSeconds: -HOUR_S, lengthSeconds: HOUR_S }, false),
+    ).toBeNull()
+  })
+
+  it('moves a variant to the last and first minute of its day', () => {
+    const late = variantRule({ dayVariants: [{ weekday: MONDAY, startMinutes: 1379 }] })
+    expect(
+      shiftVariantRule(late, { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S }, true)?.dayVariants,
+    ).toEqual([{ weekday: MONDAY, startMinutes: 1439 }])
+    const early = variantRule({ dayVariants: [{ weekday: MONDAY, startMinutes: 60 }] })
+    expect(
+      shiftVariantRule(early, { shiftSeconds: -HOUR_S, lengthSeconds: HOUR_S }, true)?.dayVariants,
+    ).toEqual([{ weekday: MONDAY, startMinutes: 0 }])
   })
 })
