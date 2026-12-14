@@ -41,8 +41,14 @@ const DELETE_FAILURE = 'Could not delete. Try again.'
 // Rename codes whose own message is meant for the person.
 const SHOWN_CODES: ReadonlySet<string> = new Set(['invalid', 'not_found'])
 
-type RenameResult = { readonly data: { readonly name: string } } | TemplateFailure
-type DeleteResult = { readonly data: unknown } | TemplateFailure
+interface Renamed {
+  readonly data: { readonly name: string }
+}
+interface Deleted {
+  readonly data: unknown
+}
+type RenameResult = Renamed | TemplateFailure
+type DeleteResult = Deleted | TemplateFailure
 
 interface TemplateListProps {
   /** The session user's own templates (`getMyTemplates`), oldest first. */

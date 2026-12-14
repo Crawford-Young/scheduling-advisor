@@ -305,13 +305,14 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
     ['Me', '/me'],
   ]
 
-  it('lists the five destinations plus Goals, Daily check-in and Settings in the sidebar, and nothing else', async () => {
+  it('lists the five destinations plus Templates, Goals, Daily check-in and Settings in the sidebar, and nothing else', async () => {
     await renderLayout()
 
     const sidebar = screen.getByLabelText('Main sidebar')
     const links = within(sidebar).getAllByRole('link')
     expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
       ...NAV.slice(0, 2),
+      ['Templates', '/templates'],
       ['Goals', '/goals'],
       ['Daily check-in', '/check-in'],
       ...NAV.slice(2),
