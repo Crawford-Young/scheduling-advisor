@@ -74,6 +74,49 @@ function setupPushManager(opts: {
   return { mockSubscribe, mockGetSubscription }
 }
 
+// A subscription the browser still holds from before the VAPID key was rotated.
+const OLD_ENDPOINT = 'https://push.example.com/old'
+const OLD_KEY_BYTES = new Uint8Array([0x04, 0x09, 0x08, 0x07, 0x06])
+
+/** One page load's device state, as RemindersRow and PwaBootstrap read it. */
+async function readState(): Promise<string | undefined> {
+  const { result } = renderHook(() => usePushSubscription())
+  let state: string | undefined
+  await act(async () => {
+    state = await result.current.deviceState(VAPID_KEY)
+  })
+  return state
+}
+
+/**
+ * A granted browser that keeps what it is given, starting from `initial`, so
+ * two loads can be compared. `fresh` is what pushManager.subscribe hands out.
+ */
+function statefulBrowser(initial: PushSubscription | null): { readonly fresh: PushSubscription } {
+  let held = initial
+  const fresh = makePushSubscription('https://push.example.com/new')
+  for (const subscription of [initial, fresh]) {
+    if (!subscription) continue
+    vi.mocked(subscription.unsubscribe).mockImplementation(async () => {
+      held = null
+      return true
+    })
+  }
+  const mocks = setupPushManager({ permission: 'granted' })!
+  mocks.mockGetSubscription.mockImplementation(async () => held)
+  mocks.mockSubscribe.mockImplementation(async () => {
+    held = fresh
+    return fresh
+  })
+  return { fresh }
+}
+
+/** The two ways a save does not go through: refused with `{ error }`, or rejected. */
+const SAVE_FAILURES = [
+  ['refuses it', () => mockSubscribeToPush.mockResolvedValueOnce({ error: 'Too many requests' })],
+  ['rejects', () => mockSubscribeToPush.mockRejectedValueOnce(new Error('Network error'))],
+] as const
+
 describe('usePushSubscription', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -273,19 +316,6 @@ describe('usePushSubscription', () => {
   })
 
   describe('deviceState when the VAPID key was rotated', () => {
-    // The browser still holds a subscription made under the previous key.
-    const OLD_ENDPOINT = 'https://push.example.com/old'
-    const OLD_KEY_BYTES = new Uint8Array([0x04, 0x09, 0x08, 0x07, 0x06])
-
-    async function readState(): Promise<string | undefined> {
-      const { result } = renderHook(() => usePushSubscription())
-      let state: string | undefined
-      await act(async () => {
-        state = await result.current.deviceState(VAPID_KEY)
-      })
-      return state
-    }
-
     it('re-subscribes under the current key, saves it, and removes the old row', async () => {
       const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
       const mocks = setupPushManager({ permission: 'granted', subscription: old })!
@@ -384,30 +414,17 @@ describe('usePushSubscription', () => {
       expect(await readState()).toBe('inactive')
     })
 
-    it('drops an unsaved new subscription, so the next load does not report it active', async () => {
-      // A browser that keeps what it is given, so two loads can be compared.
-      let held: PushSubscription | null = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
-      const fresh = makePushSubscription('https://push.example.com/new')
-      vi.mocked(held.unsubscribe).mockImplementation(async () => {
-        held = null
-        return true
-      })
-      vi.mocked(fresh.unsubscribe).mockImplementation(async () => {
-        held = null
-        return true
-      })
-      const mocks = setupPushManager({ permission: 'granted' })!
-      mocks.mockGetSubscription.mockImplementation(async () => held)
-      mocks.mockSubscribe.mockImplementation(async () => {
-        held = fresh
-        return fresh
-      })
-      mockSubscribeToPush.mockResolvedValueOnce({ error: 'Too many requests' })
+    it.each(SAVE_FAILURES)(
+      'drops the new subscription when the server %s, so the next load is not active',
+      async (_label, failSave) => {
+        const { fresh } = statefulBrowser(makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer))
+        failSave()
 
-      expect(await readState()).toBe('inactive')
-      expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
-      expect(await readState()).toBe('inactive')
-    })
+        expect(await readState()).toBe('inactive')
+        expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+        expect(await readState()).toBe('inactive')
+      },
+    )
 
     it('reports a state, not a rejection, when the configured key is malformed', async () => {
       const current = makePushSubscription()
@@ -444,6 +461,37 @@ describe('usePushSubscription', () => {
       endpoint: 'https://push.example.com',
       p256dh: '',
       auth: '',
+    })
+  })
+
+  describe('subscribe when the save does not go through', () => {
+    async function tap(): Promise<string | undefined> {
+      const { result } = renderHook(() => usePushSubscription())
+      let outcome: string | undefined
+      await act(async () => {
+        outcome = await result.current.subscribe(VAPID_KEY)
+      })
+      return outcome
+    }
+
+    it.each(SAVE_FAILURES)(
+      'reports failed and drops the new subscription when the server %s',
+      async (_label, failSave) => {
+        const { fresh } = statefulBrowser(null)
+        failSave()
+
+        expect(await tap()).toBe('failed')
+        expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+        expect(await readState()).toBe('inactive')
+      },
+    )
+
+    it('still reports failed when dropping the new subscription also fails', async () => {
+      const { fresh } = statefulBrowser(null)
+      vi.mocked(fresh.unsubscribe).mockRejectedValueOnce(new Error('unsubscribe failed'))
+      mockSubscribeToPush.mockRejectedValueOnce(new Error('Network error'))
+
+      expect(await tap()).toBe('failed')
     })
   })
 

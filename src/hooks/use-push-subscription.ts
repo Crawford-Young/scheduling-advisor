@@ -70,8 +70,9 @@ async function readyRegistration(): Promise<ServiceWorkerRegistration | null> {
 
 /**
  * Subscribes this device under `vapidPublicKey`; true once the server saved it.
- * An unsaved browser subscription is dropped: kept, the next load would match
- * its key and report the device active with no row to send to.
+ * An unsaved browser subscription (the save refused or rejected) is dropped:
+ * kept, the next load would match its key and report the device active with no
+ * row to send to.
  */
 async function subscribeAndSave(
   registration: ServiceWorkerRegistration,
@@ -87,10 +88,13 @@ async function subscribeAndSave(
     endpoint: subscription.endpoint,
     p256dh: json.keys?.p256dh ?? '',
     auth: json.keys?.auth ?? '',
-  })
-  if ('data' in saved) return true
-  await subscription.unsubscribe()
-  return false
+  }).then(
+    (result) => 'data' in result,
+    () => false,
+  )
+  // A failed drop changes nothing the caller can act on: the save still failed.
+  if (!saved) await subscription.unsubscribe().catch(() => false)
+  return saved
 }
 
 export function usePushSubscription(): PushSubscriptionControls {
@@ -134,7 +138,8 @@ export function usePushSubscription(): PushSubscriptionControls {
       // Made under a previous key: the push service now refuses sends to it.
       await subscription.unsubscribe()
       // Removed before the save, so a reused endpoint keeps its new row. A
-      // refused removal is left to the server, which prunes it on its next send.
+      // refused removal is left as an orphan row; the server prunes 404/410 rows
+      // when it sends.
       await unsubscribeFromPush(subscription.endpoint)
       return (await subscribeAndSave(registration, vapidPublicKey)) ? 'active' : 'inactive'
     } catch {
