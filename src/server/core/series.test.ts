@@ -672,19 +672,34 @@ describe('updateSeriesFor', () => {
 // cybond-specs#46: day variants are validated against the merged rule, but not
 // stored yet; generation reads them first (the follow-up), so a create plans a
 // row with none and an edit never writes them.
-describe('series day variants: validated, not yet stored', () => {
-  it('plans and stores a new series with no variants and no merge target', async () => {
+describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)', () => {
+  /** The `extract(dow …) = w` condition a weekday-scoped rebuild adds, in the series' zone. */
+  function onWeekday(zone: string, weekday: number): unknown {
+    return {
+      op: 'sql',
+      text: expect.stringContaining('extract(dow from'),
+      values: ['events.startAt', zone, weekday],
+    }
+  }
+
+  it('a create plans and stores the variants it validates, with no merge target', async () => {
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+    mockPlanSeriesGeneration.mockResolvedValueOnce(CREATE_PLAN)
+    const dayVariants = [{ weekday: 1, title: 'Legs' }]
+
+    await createSeriesFor(USER_B, { ...WEEKLY, dayVariants })
+
+    expect(plannedSeries()).toEqual(expect.objectContaining({ dayVariants, mergedIntoId: null }))
+    expect(insertedSeries()).toEqual(expect.objectContaining({ dayVariants, mergedIntoId: null }))
+  })
+
+  it('a create with none stores []', async () => {
     mockInsertReturning.mockResolvedValueOnce([seriesRow()])
     mockPlanSeriesGeneration.mockResolvedValueOnce(CREATE_PLAN)
 
-    await createSeriesFor(USER_B, { ...WEEKLY, dayVariants: [{ weekday: 1, title: 'Legs' }] })
+    await createSeriesFor(USER_B, WEEKLY)
 
-    expect(plannedSeries()).toEqual(
-      expect.objectContaining({ dayVariants: [], mergedIntoId: null }),
-    )
-    expect(insertedSeries()).toEqual(
-      expect.objectContaining({ dayVariants: [], mergedIntoId: null }),
-    )
+    expect(insertedSeries()).toEqual(expect.objectContaining({ dayVariants: [] }))
   })
 
   it('refuses sent variants on a day the merged weekly rule does not run, writing nothing', async () => {
@@ -696,28 +711,171 @@ describe('series day variants: validated, not yet stored', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('checks the stored variants against a weekday edit that drops their day', async () => {
-    mockSelectLimit.mockResolvedValueOnce([seriesRow({ dayVariants: [{ weekday: 3 }] })])
+  it('a weekday edit drops the stored variants of the days it removes, and rebuilds', async () => {
+    const stored = [
+      { weekday: 1, title: 'Legs' },
+      { weekday: 3, title: 'Arms' },
+    ]
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ dayVariants: stored })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, weekdays: [1, 5] })
 
-    expect(result).toHaveProperty('error')
-    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(result).toHaveProperty('data')
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ weekdays: [1, 5], dayVariants: [{ weekday: 1, title: 'Legs' }] }),
+    )
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
   })
 
-  it('accepts valid sent variants but leaves them out of the write', async () => {
-    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ title: 'Lift' })])
+  it.each([
+    ['monthly', { freq: 'monthly', dayOfMonth: 3 }, []],
+    ['daily', { freq: 'daily' }, [{ weekday: 3, title: 'Arms' }]],
+  ] as const)(
+    'a freq edit to %s keeps only the variants its rule can hold',
+    async (_, edit, kept) => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({ dayVariants: [{ weekday: 3, title: 'Arms' }] }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...edit })
+
+      expect(result).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ dayVariants: kept }))
+    },
+  )
+
+  it('a fill-only variant change is a plain update: written, nothing rebuilt', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ dayVariants: [{ weekday: 1 }] })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+    const dayVariants = [
+      { weekday: 1, title: 'Legs', description: 'Squats', details: [] },
+      // The base time, said outright, changes no day's slot.
+      { weekday: 3, startMinutes: 540, durationMin: 30 },
+    ]
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants })
+
+    expect(result).toHaveProperty('data')
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ dayVariants }))
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
+  })
+
+  it('one weekday’s new time rebuilds that weekday alone, in the series’ zone', async () => {
+    const mark = new Date('2026-02-01T00:00:00.000Z')
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ timeZone: 'Europe/Berlin', generatedThrough: mark }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+    const dayVariants = [{ weekday: 1, startMinutes: 420 }]
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants })
+
+    expect(result).toHaveProperty('data')
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        FUTURE_PENDING_OF_B,
+        NOT_FIXED_ITSELF,
+        NOT_LINKED,
+        NO_CHECK_IN,
+        onWeekday('Europe/Berlin', 1),
+      ],
+    })
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ dayVariants }),
+      expect.any(Date),
+      expect.anything(),
+      expect.objectContaining({ onlyWeekday: 1, skipFixedDays: true, skipStartedDay: true }),
+    )
+    // The other weekdays keep their rows, so the mark never passes the stored one.
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ dayVariants, generatedThrough: mark }),
+    )
+  })
+
+  it('a weekday-scoped rebuild keeps the plan’s mark when it is the earlier one', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ generatedThrough: new Date('2026-06-01T00:00:00.000Z') }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [{ weekday: 5, durationMin: 50 }] })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: PLANNED_MARK }),
+    )
+    expect(mockDeleteWhere).toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.arrayContaining([onWeekday('UTC', 5)]) }),
+    )
+  })
+
+  it('a weekday-scoped rebuild of a series never generated takes the plan’s mark', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ generatedThrough: null })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [{ weekday: 5, durationMin: 50 }] })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: PLANNED_MARK }),
+    )
+  })
+
+  it.each([
+    [
+      'two weekdays change time',
+      {
+        dayVariants: [
+          { weekday: 1, startMinutes: 420 },
+          { weekday: 3, startMinutes: 420 },
+        ],
+      },
+    ],
+    [
+      'a variant time and tracked change together',
+      { dayVariants: [{ weekday: 1, startMinutes: 420 }], tracked: true },
+    ],
+    ['a removed variant and a base time', { startMinutes: 600 }],
+  ])('%s: the whole rule is rebuilt', async (_, edit) => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs' }] }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...edit })
+
+    expect(result).toHaveProperty('data')
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
+    })
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3]).not.toHaveProperty('onlyWeekday', 1)
+  })
+
+  it('removing a variant’s own time rebuilds its weekday', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ dayVariants: [{ weekday: 3, startMinutes: 420 }] }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [] })
+
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toHaveProperty('onlyWeekday', 3)
+  })
+
+  it('refuses a variant time change on a fixed series unless the same save un-fixes it', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
 
     const result = await updateSeriesFor(USER_B, {
       id: SERIES_ID,
-      title: 'Lift',
       dayVariants: [{ weekday: 1, startMinutes: 420 }],
     })
 
-    expect(result).not.toHaveProperty('error')
-    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('dayVariants')
-    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+    expect(result).toEqual({ error: SERIES_FIXED })
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })
 

@@ -17,6 +17,7 @@ import {
   type CreateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
   resolveGenerationWindow,
   ruleEditWindow,
@@ -71,6 +72,9 @@ export type KeptFixedCountResult = KeptFixedCounted | Failure
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 const RULE_FLOOR_OFFSET_MS = 1
+// Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
+const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
+const DEFAULT_TIME_ZONE = 'UTC'
 
 export const NOT_FOUND = 'Not found'
 export const SERIES_FIXED = 'This series is fixed'
@@ -192,6 +196,49 @@ function anchorMark(anchor: Date): Date {
 }
 
 /**
+ * The stored variants a rule edit keeps (cybond-specs#46): a daily rule holds
+ * every weekday's, a weekly one only its own weekdays', any other none. A
+ * weekday or freq edit drops the variants of the days it removes rather than
+ * refusing the save. A weekly rule with no weekdays keeps the list, so the
+ * missing weekdays are what validation reports.
+ */
+export function variantsOnRuleDays(
+  variants: readonly DayVariant[],
+  freq: SeriesRow['freq'],
+  weekdays: readonly number[] | undefined,
+): DayVariant[] {
+  if (freq === 'daily') return [...variants]
+  if (freq !== 'weekly') return []
+  return variants.filter((variant) => weekdays?.includes(variant.weekday) ?? true)
+}
+
+interface SeriesSlot {
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly dayVariants: readonly DayVariant[]
+}
+
+/** One weekday's slot: its variant's own start and length, else the series'. */
+function slotOn(series: SeriesSlot, weekday: number): string {
+  const variant = series.dayVariants.find((v) => v.weekday === weekday)
+  return `${variant?.startMinutes ?? series.startMinutes}/${variant?.durationMin ?? series.durationMin}`
+}
+
+/**
+ * The weekdays whose slot (start and length) differs between two versions of
+ * a series with the same base rule: a variant time added, changed or removed.
+ * A variant that names the base time changes nothing.
+ */
+export function weekdaysWithNewSlot(before: SeriesSlot, after: SeriesSlot): number[] {
+  return WEEKDAYS.filter((weekday) => slotOn(before, weekday) !== slotOn(after, weekday))
+}
+
+/** The row's start falls on `weekday` (0 = Sunday) on the wall clock of `zone`. */
+function onWeekday(zone: string, weekday: number): SQL {
+  return sql`extract(dow from (${events.startAt} at time zone ${zone})) = ${weekday}`
+}
+
+/**
  * The series row a create stores for `userId` (already derived from a verified
  * identity by the caller), under a new id and not yet written. Shared by
  * `createSeriesFor` and `createDaySeriesFor`. `anchor` (the input's
@@ -240,8 +287,8 @@ async function newSeriesRow(
     startsAt: anchor,
     generatedThrough,
     importOffsetMin: 0,
-    // Validated by the schema, but stored only once generation reads them (cybond-specs#46).
-    dayVariants: [],
+    // Generation reads each weekday's overrides (cybond-specs#46).
+    dayVariants: data.dayVariants ?? [],
     mergedIntoId: null,
   }
 }
@@ -412,6 +459,7 @@ async function editRule(
   values: Partial<SeriesInsert>,
   editWindow: GenerationWindow,
   now: Date,
+  weekday?: number,
 ): Promise<SeriesResult> {
   const seriesId = current.id
   // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
@@ -422,9 +470,13 @@ async function editRule(
     : editWindow.from
   try {
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
+    // A weekday-scoped rebuild removes that weekday's rows alone, read on the
+    // wall clock of the series' zone (unchanged by such an edit).
+    const scope =
+      weekday === undefined ? [] : [onWeekday(current.timeZone ?? DEFAULT_TIME_ZONE, weekday)]
     const removed = current.fixed
-      ? allOf(upcoming, notLinked(), noCheckIn())
-      : allOf(upcoming, eq(events.fixed, false), notLinked(), noCheckIn())
+      ? allOf(upcoming, notLinked(), noCheckIn(), ...scope)
+      : allOf(upcoming, eq(events.fixed, false), notLinked(), noCheckIn(), ...scope)
     const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -443,11 +495,19 @@ async function editRule(
       replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
       skipStartAtMs: skipSlots.get(seriesId),
       skipLocalDays: skippedDays(current.timeZone, skipSlots.get(seriesId)),
+      onlyWeekday: weekday,
     })
+    // The other weekdays keep their rows, so a scoped rebuild never moves the
+    // mark past the stored one: the sweep still owes them what lies beyond it.
+    const stored = current.generatedThrough
+    const mark =
+      weekday === undefined || stored === null || plan.generatedThrough < stored
+        ? plan.generatedThrough
+        : stored
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
-        .set({ ...values, generatedThrough: plan.generatedThrough, updatedAt: SERIES_STAMP })
+        .set({ ...values, generatedThrough: mark, updatedAt: SERIES_STAMP })
         .where(ownSeriesRow(seriesId, userId))
         .returning(),
       db.delete(events).where(removed),
@@ -610,9 +670,15 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: fields.durationMin !== undefined ? fields.durationMin : current.durationMin,
     timeZone: fields.timeZone !== undefined ? fields.timeZone : (current.timeZone ?? undefined),
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
-    // Validation only (cybond-specs#46): the merged rule is checked against the
-    // sent or stored variants, which `updateValues` does not write yet.
-    dayVariants: fields.dayVariants ?? current.dayVariants,
+    // Sent variants are checked as sent; stored ones on a day the merged rule
+    // no longer runs are dropped (cybond-specs#46, `variantsOnRuleDays`).
+    dayVariants:
+      fields.dayVariants ??
+      variantsOnRuleDays(
+        current.dayVariants,
+        fields.freq ?? current.freq,
+        fields.weekdays ?? (freqChanging ? undefined : (current.weekdays ?? undefined)),
+      ),
   }
 
   // A stored zone from before #299 (a raw offset) may no longer parse; it must
@@ -642,10 +708,15 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     (merged.timeZone ?? null) !== (current.timeZone ?? null) ||
     !untilEqual(merged.until, current.until)
 
+  // A variant's own start or length is a rule change too (cybond-specs#46):
+  // the weekdays whose slot moved, with the base rule as stored.
+  const newSlotDays = ruleChanged ? [] : weekdaysWithNewSlot(current, merged)
+  const rebuild = ruleChanged || newSlotDays.length > 0
+
   // Fixed guard (cybond-specs#9), the series twin of updateEvent's: a fixed
   // series' rule cannot change unless the SAME call clears fixed (the dialog's
   // "turn Fixed off, then edit Repeat" save). Cy has no series tool.
-  if (ruleChanged && current.fixed && fields.fixed !== false) {
+  if (rebuild && current.fixed && fields.fixed !== false) {
     return { error: SERIES_FIXED }
   }
   const fixedChanged = merged.fixed !== current.fixed
@@ -682,12 +753,17 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: merged.durationMin,
     timeZone: merged.timeZone ?? null,
     until: merged.until ?? null,
+    dayVariants: merged.dayVariants,
     // The series row only: switching it off leaves the person's items where they are (#758).
     ...(usesGear !== undefined ? { usesGear } : {}),
   }
+  // One weekday's new slot and nothing else carried: that weekday alone is
+  // rebuilt. Anything more takes the whole rule's rebuild.
+  const scoped = newSlotDays.length === 1 && !fixedChanged && !reminderChanged && !trackedChanged
   let updated: SeriesRow
-  if (ruleChanged) {
-    const edited = await editRule(userId, current, updateValues, editWindow, now)
+  if (rebuild) {
+    const weekday = scoped ? newSlotDays[0] : undefined
+    const edited = await editRule(userId, current, updateValues, editWindow, now, weekday)
     if ('error' in edited) return edited
     updated = edited.data
   } else if (fixedChanged || reminderChanged || trackedChanged) {

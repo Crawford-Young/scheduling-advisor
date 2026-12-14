@@ -176,6 +176,25 @@ describe('the rule change’s DELETE (#291)', () => {
   })
 })
 
+describe('the weekday-scoped rule change’s DELETE (cybond-specs#46)', () => {
+  it('adds the weekday on the series’ own wall clock to the whole DELETE, binding zone and day', async () => {
+    proxy.respond = ruleChangeOf({ timeZone: 'Europe/Berlin' })
+
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      dayVariants: [{ weekday: 1, startMinutes: 420 }],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(deletes()).toEqual([
+      {
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and extract(dow from ("events"."start_at" at time zone ?)) = ?)`,
+        params: [...UPCOMING_PENDING_PARAMS, false, 'Europe/Berlin', 1],
+      },
+    ])
+  })
+})
+
 // A fixed series' un-fixing edit keeps its linked occurrences, stored fixed
 // because the series was: the batch frees them, in a statement of its own (#416).
 describe('the un-fixing rule change’s occurrence UPDATE (#416)', () => {

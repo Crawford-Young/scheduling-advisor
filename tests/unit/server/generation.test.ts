@@ -985,3 +985,54 @@ describe('imported series skip slots', () => {
     vi.useRealTimers()
   })
 })
+
+// cybond-specs#46: per-weekday variants and the merge's held days.
+describe('planSeriesGeneration — day variants', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+  const week = { from: now, to: new Date('2026-01-12T00:00:00.000Z') }
+  const note: DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Warm up', shared: false }]
+
+  function byStart(rows: readonly { readonly startAt?: Date | null }[]): Map<string, unknown> {
+    return new Map(rows.map((row) => [row.startAt!.toISOString(), row]))
+  }
+
+  it('stamps each weekday its variant’s parsed details and title, the series’ elsewhere', async () => {
+    const series = makeSeriesRow({
+      weekdays: [1, 2, 3],
+      details: note,
+      dayVariants: [
+        { weekday: 1, title: 'Morning A', details: [] },
+        { weekday: 2, details: [{ id: 'x', kind: 'mystery' }] as unknown as DetailBlock[] },
+      ],
+    })
+
+    const plan = await planSeriesGeneration(series, now, week)
+
+    const rows = byStart(plan.rows)
+    expect(rows.get('2026-01-05T10:00:00.000Z')).toMatchObject({ title: 'Morning A', details: [] })
+    // An invalid stored list stamps [] for its day and is reported once.
+    expect(rows.get('2026-01-06T10:00:00.000Z')).toMatchObject({ title: 'Gym', details: [] })
+    expect(rows.get('2026-01-07T10:00:00.000Z')).toMatchObject({ title: 'Gym', details: note })
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('holdDayStartAts holds each local day in the series’ zone, whatever the time', async () => {
+    const series = makeSeriesRow({ weekdays: [1, 2], timeZone: 'America/New_York' })
+    // Monday 22:00 New York is Tuesday in UTC: it holds Monday, not Tuesday.
+    const held = [new Date('2026-01-06T03:00:00.000Z')]
+
+    const plan = await planSeriesGeneration(series, now, week, { holdDayStartAts: held })
+
+    expect(plan.rows.map((row) => row.startAt!.toISOString())).toEqual(['2026-01-06T15:00:00.000Z'])
+  })
+
+  it('onlyWeekday plans that weekday’s rows alone', async () => {
+    const series = makeSeriesRow({ weekdays: [1, 2] })
+
+    const plan = await planSeriesGeneration(series, now, week, { onlyWeekday: 2 })
+
+    expect(plan.rows.map((row) => row.startAt!.toISOString())).toEqual(['2026-01-06T10:00:00.000Z'])
+  })
+})

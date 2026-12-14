@@ -97,6 +97,18 @@ export interface GenerationOptions {
    * writes the series from Google, passes `skipStartAtMs` alone.
    */
   readonly skipLocalDays?: ReadonlySet<string>
+  /**
+   * A merge's gap fill (cybond-specs#46, used from PR-E): the starts of the
+   * rows a merge re-parents onto the series. Each holds its LOCAL DAY in the
+   * series' zone, not its instant, since a re-parented row keeps any time the
+   * person gave it on its own: that day gets no new row at any time.
+   */
+  readonly holdDayStartAts?: readonly Date[]
+  /**
+   * A weekday-scoped rule edit (cybond-specs#46): only this weekday's days
+   * (0 = Sunday, in the series' zone) are planned; the rest keep their rows.
+   */
+  readonly onlyWeekday?: number
 }
 
 /**
@@ -147,7 +159,7 @@ export async function planSeriesGeneration(
   const replacing = options.replacing
   const existingStartAtMs = new Set<number>(options.skipStartAtMs)
   for (const ms of replacing?.keptStartAtMs ?? []) existingStartAtMs.add(ms)
-  const keptStartAts: Date[] = []
+  const keptStartAts: Date[] = [...(options.holdDayStartAts ?? [])]
   const keptAllDaySpans: KeptSpan[] = []
   for (const row of existingRows) {
     if (row.startAt === null) continue
@@ -209,14 +221,22 @@ export async function planSeriesGeneration(
 
   // The stored list is parsed once per series, not per seed: an invalid or
   // pre-migration value stamps [] and is reported once.
+  // Each variant's own list the same way, once per variant (cybond-specs#46);
+  // a variant without one takes the series' list.
   const details = parseStoredDetails(series.details, 'series')
+  const dayVariants = series.dayVariants.map((variant) =>
+    variant.details === undefined
+      ? variant
+      : { ...variant, details: parseStoredDetails(variant.details, 'series') },
+  )
   const seeds = generateSeriesSeeds({
-    series: { ...series, details },
+    series: { ...series, details, dayVariants },
     window,
     existingStartAtMs,
     keptStartAts,
     keptAllDaySpans,
     skipLocalDays: options.skipLocalDays,
+    onlyWeekday: options.onlyWeekday,
   })
 
   return {

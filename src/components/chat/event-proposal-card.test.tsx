@@ -791,6 +791,7 @@ describe('EventProposalCard — series length on a DST night (#379)', () => {
         timeZone: arg.timeZone as string,
         until: null,
         generatedThrough: new Date(anchor.getTime() - 60_000),
+        dayVariants: [],
       },
       window: {
         from: new Date(anchor.getTime() - 86_400_000),

@@ -64,6 +64,20 @@ export interface GeneratedEventSeed {
   readonly endAt: Date
 }
 
+/**
+ * One weekday's overrides (cybond-specs#46, `dayVariantSchema` in
+ * src/lib/schemas/series-variants.ts), with its details already parsed. A key
+ * that is absent takes the series' own value.
+ */
+export interface GenerationDayVariant {
+  readonly weekday: number
+  readonly title?: string
+  readonly description?: string | null
+  readonly startMinutes?: number
+  readonly durationMin?: number
+  readonly details?: readonly DetailBlock[]
+}
+
 // Slim projection of an `event_series` row — only the fields generation reads.
 export interface GenerationSeries {
   readonly title: string
@@ -93,6 +107,8 @@ export interface GenerationSeries {
   readonly timeZone: string | null
   readonly until: Date | null
   readonly generatedThrough: Date | null
+  // Per-weekday overrides (cybond-specs#46): at most one per weekday.
+  readonly dayVariants: readonly GenerationDayVariant[]
 }
 
 export interface GenerateSeriesSeedsArgs {
@@ -128,6 +144,11 @@ export interface GenerateSeriesSeedsArgs {
    * slot's local date in the series' own zone.
    */
   readonly skipLocalDays?: ReadonlySet<string>
+  /**
+   * A weekday-scoped rebuild (cybond-specs#46): only the days of this weekday
+   * (0 = Sunday, in the series' zone) get a seed; the others keep their rows.
+   */
+  readonly onlyWeekday?: number
 }
 
 export interface KeptSpan {
@@ -489,7 +510,8 @@ function matchesRule(series: GenerationSeries, year: number, month: number, day:
  * Every seed the series produces for `window`, TZ-aware and high-water gated.
  * Walks each local calendar day (in `series.timeZone`, UTC fallback when null)
  * from the window's start; for a day matching the recurrence rule, places the
- * event at the day's wall-clock `startMinutes`, converts to a UTC instant, and
+ * event at the day's wall-clock `startMinutes` (its weekday variant's, when that
+ * names one, cybond-specs#46), converts to a UTC instant, and
  * includes it only when it lands strictly after `generatedThrough`, within
  * [window.from, window.to), at or before `until`, and not already present.
  */
@@ -504,8 +526,7 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
     to: span.endAt.getTime(),
   }))
   const highWaterMark = series.generatedThrough ?? EPOCH
-  const hour = Math.floor(series.startMinutes / MINUTES_PER_HOUR)
-  const minute = series.startMinutes % MINUTES_PER_HOUR
+  const variants = new Map(series.dayVariants.map((variant) => [variant.weekday, variant]))
   const seeds: GeneratedEventSeed[] = []
 
   let cursor: { year: number; month: number; day: number } = zonedWallClock(timeZone, window.from)
@@ -513,7 +534,16 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
     const dayStartUtc = wallClockToUtc(timeZone, cursor.year, cursor.month, cursor.day, 0, 0, 0, 0)
     if (dayStartUtc.getTime() >= window.to.getTime()) break
 
-    if (matchesRule(series, cursor.year, cursor.month, cursor.day)) {
+    const weekday = localWeekday(cursor.year, cursor.month, cursor.day)
+    if (
+      (args.onlyWeekday === undefined || args.onlyWeekday === weekday) &&
+      matchesRule(series, cursor.year, cursor.month, cursor.day)
+    ) {
+      // The weekday's variant, if any; each absent key falls back to the series.
+      const variant = variants.get(weekday)
+      const startMinutes = variant?.startMinutes ?? series.startMinutes
+      const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
+      const minute = startMinutes % MINUTES_PER_HOUR
       const slotStart = wallClockToUtc(
         timeZone,
         cursor.year,
@@ -536,9 +566,11 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
         !args.skipLocalDays?.has(dayKey) &&
         !keptSpans.some((span) => t >= span.from && t <= span.to)
       ) {
+        const durationMin = variant?.durationMin ?? series.durationMin
         seeds.push({
-          title: series.title,
-          description: series.description,
+          title: variant?.title ?? series.title,
+          description:
+            variant?.description !== undefined ? variant.description : series.description,
           location: series.location,
           color: series.color,
           visibility: series.visibility,
@@ -548,9 +580,9 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           weeklyTarget: series.weeklyTarget,
           fixed: series.fixed,
           remindMinutesBefore: series.remindMinutesBefore,
-          details: series.details,
+          details: variant?.details ?? series.details,
           startAt: slotStart,
-          endAt: slotEnd(timeZone, cursor, hour, minute, series.durationMin, slotStart),
+          endAt: slotEnd(timeZone, cursor, hour, minute, durationMin, slotStart),
         })
       }
     }
