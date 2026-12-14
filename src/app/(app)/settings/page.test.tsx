@@ -79,12 +79,6 @@ vi.mock('@/server/oauth/store', () => ({
 }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
-const getMyTemplatesMock = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []))
-vi.mock('@/server/queries/event-templates', () => ({ getMyTemplates: () => getMyTemplatesMock() }))
-vi.mock('@/server/actions/event-templates', () => ({
-  renameTemplate: vi.fn(),
-  deleteTemplate: vi.fn(),
-}))
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -336,22 +330,16 @@ describe('SettingsPage', () => {
     expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
   })
 
-  // cybond-specs#31: rename and delete save on their own, outside the sticky Save.
-  it("lists the session user's own templates", async () => {
-    getMyTemplatesMock.mockResolvedValueOnce([
-      {
-        id: '0b000000-0000-4000-8000-00000000000b',
-        name: 'Leg day',
-        title: 'Legs',
-        durationMinutes: 60,
-        color: null,
-        details: [],
-      },
-    ])
+  // #828: templates are made and edited on their own page; Settings keeps the anchor as one link.
+  // That Settings reads no templates is held by tests/unit/event-templates-privacy.test.ts.
+  it('links My templates to the Templates page', async () => {
     await renderPage()
     const section = document.getElementById('templates') as HTMLElement
-    expect(within(section).getByRole('button', { name: 'Rename Leg day' })).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
+    expect(within(section).getByRole('link', { name: 'Templates' })).toHaveAttribute(
+      'href',
+      '/templates',
+    )
+    expect(within(section).queryByRole('button')).toBeNull()
   })
 
   it('never skips a heading level', async () => {

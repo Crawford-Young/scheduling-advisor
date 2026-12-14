@@ -27,10 +27,11 @@ import {
 // reader (the store, Cy applying them) edits the list on purpose, in the change
 // that adds it.
 
-/** The modules that hold templates: the rules, the read, the writes and the two views. */
+/** The modules that hold templates: the rules, the read, the writes and the three views. */
 const TEMPLATE_MODULES = [
-  'src/app/(app)/settings/templates-section.tsx',
   'src/components/forms/save-as-template.tsx',
+  'src/components/templates/template-form-dialog.tsx',
+  'src/components/templates/template-list.tsx',
   'src/lib/event-templates.ts',
   'src/server/actions/event-templates.ts',
   'src/server/queries/event-templates.ts',
@@ -47,13 +48,18 @@ const LIB = 'src/lib/event-templates.ts'
 const ACTIONS = 'src/server/actions/event-templates.ts'
 const QUERIES = 'src/server/queries/event-templates.ts'
 const SAVE_AS_TEMPLATE = 'src/components/forms/save-as-template.tsx'
-const SECTION = 'src/app/(app)/settings/templates-section.tsx'
+const TEMPLATE_DIALOG = 'src/components/templates/template-form-dialog.tsx'
+const TEMPLATE_LIST = 'src/components/templates/template-list.tsx'
 
 const TEMPLATE_OWNER_MODULES: Readonly<Record<string, TemplateReach>> = {
   // Reads the owner's list and hands the save action down as a prop.
   'src/app/(app)/calendar/page.tsx': { imports: [ACTIONS, QUERIES], namesTable: false },
-  'src/app/(app)/settings/page.tsx': { imports: [SECTION, QUERIES], namesTable: false },
-  [SECTION]: { imports: [LIB, ACTIONS], namesTable: false },
+  // The Templates page (#828): reads the owner's list and hands the four actions down as props.
+  // Settings is not listed: it only links here, so a template read there is refused.
+  'src/app/(app)/templates/page.tsx': {
+    imports: [TEMPLATE_LIST, ACTIONS, QUERIES].sort(),
+    namesTable: false,
+  },
   // Types only: the list and the injected save pass through to the dialogs.
   'src/components/calendar/calendar-client.tsx': { imports: [LIB], namesTable: false },
   'src/components/forms/details-editor.tsx': { imports: [LIB], namesTable: false },
@@ -64,6 +70,9 @@ const TEMPLATE_OWNER_MODULES: Readonly<Record<string, TemplateReach>> = {
   // The dialog's template tests: a test with no same-named subject, so listed itself.
   'src/components/forms/event-form-templates.test.tsx': { imports: [LIB], namesTable: false },
   [SAVE_AS_TEMPLATE]: { imports: [LIB], namesTable: false },
+  // Client views: the rules and types only; the actions arrive as props, never imported.
+  [TEMPLATE_DIALOG]: { imports: [LIB], namesTable: false },
+  [TEMPLATE_LIST]: { imports: [TEMPLATE_DIALOG, LIB].sort(), namesTable: false },
   // Defines the table; its CHECKs are built from the lib's constants.
   'src/db/schema.ts': { imports: [LIB], namesTable: true },
   // No data access: comments name the table its caps are CHECKs on.
@@ -295,9 +304,19 @@ describe('event templates privacy: an importer that is not listed is refused', (
       "import '@/server/queries/event-templates'",
     ],
     [
-      'the Settings view',
+      'the Templates list',
       'src/components/profile/fixture.tsx',
-      "import { TemplatesSection } from '@/app/(app)/settings/templates-section'",
+      "import { TemplateList } from '@/components/templates/template-list'",
+    ],
+    [
+      'the template dialog',
+      'src/components/friends/fixture.tsx',
+      "import { TemplateFormDialog } from '../templates/template-form-dialog'",
+    ],
+    [
+      'Settings reading templates again',
+      'src/app/(app)/settings/page.tsx',
+      "import { getMyTemplates } from '@/server/queries/event-templates'",
     ],
     [
       'the dialog control',

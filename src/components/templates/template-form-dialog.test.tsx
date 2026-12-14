@@ -1,0 +1,274 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { axe } from 'jest-axe'
+import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import { TemplateFormDialog } from './template-form-dialog'
+
+const LEG_ID = '0b000000-0000-4000-8000-00000000000b'
+const LEG_DAY: EventTemplate = {
+  id: LEG_ID,
+  name: 'Leg day',
+  title: 'Legs',
+  durationMinutes: 90,
+  color: 'blue',
+  details: [{ id: 'note-1', kind: 'note', text: 'Warm up first', shared: false }],
+}
+
+const saveMock = vi.fn<(fields: unknown) => Promise<SaveTemplateResult>>()
+const savedMock = vi.fn()
+const openChangeMock = vi.fn()
+
+function renderDialog(template: EventTemplate | null = null): void {
+  render(
+    <TemplateFormDialog
+      open
+      onOpenChange={openChangeMock}
+      template={template}
+      onSave={saveMock}
+      onSaved={savedMock}
+    />,
+  )
+}
+
+function dialog(): HTMLElement {
+  return screen.getByRole('dialog')
+}
+
+function field(name: string): HTMLElement {
+  return within(dialog()).getByRole('textbox', { name })
+}
+
+function lengthField(): HTMLElement {
+  return within(dialog()).getByRole('spinbutton', { name: 'Length in minutes' })
+}
+
+async function fillNew(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.type(field('Name'), '  Reading ')
+  await user.type(field('Title'), ' Read a chapter ')
+}
+
+async function save(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(within(dialog()).getByRole('button', { name: 'Save template' }))
+}
+
+beforeEach(() => {
+  saveMock.mockReset()
+  savedMock.mockReset()
+  openChangeMock.mockReset()
+})
+
+afterEach(() => {
+  document.documentElement.className = ''
+})
+
+describe('TemplateFormDialog (#828)', () => {
+  it('opens empty for a new template: an hour long, no colour, no blocks', () => {
+    renderDialog()
+    expect(dialog()).toHaveAccessibleName('New template')
+    expect(field('Name')).toHaveValue('')
+    expect(field('Title')).toHaveValue('')
+    expect(lengthField()).toHaveValue(60)
+    expect(lengthField()).toHaveAttribute('min', '1')
+    expect(lengthField()).toHaveAttribute('max', '1440')
+    expect(within(dialog()).getByRole('button', { name: 'Color: default' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(within(dialog()).queryByRole('textbox', { name: /Note 1/ })).toBeNull()
+  })
+
+  it('opens filled in with the template being edited', () => {
+    renderDialog(LEG_DAY)
+    expect(dialog()).toHaveAccessibleName('Edit template')
+    expect(field('Name')).toHaveValue('Leg day')
+    expect(field('Title')).toHaveValue('Legs')
+    expect(lengthField()).toHaveValue(90)
+    expect(within(dialog()).getByRole('button', { name: 'Color: blue' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(field('Note 1 text')).toHaveValue('Warm up first')
+  })
+
+  it('sends the trimmed fields, no colour as null, and blank checklist items dropped', async () => {
+    const created: EventTemplate = { ...LEG_DAY, id: 'new-id', name: 'Reading' }
+    saveMock.mockResolvedValue({ data: created })
+    const user = userEvent.setup()
+    renderDialog()
+
+    await fillNew(user)
+    await user.clear(lengthField())
+    await user.type(lengthField(), '45')
+    await user.click(within(dialog()).getByRole('button', { name: 'Add checklist' }))
+    await user.type(field('Checklist 1 label'), 'Kit')
+    await user.type(field('Checklist 1 item 1'), 'Book')
+    await user.click(within(dialog()).getByRole('button', { name: 'Add item to Checklist 1' }))
+    await save(user)
+
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(saveMock.mock.calls[0]![0]).toMatchObject({
+      name: 'Reading',
+      title: 'Read a chapter',
+      durationMinutes: 45,
+      color: null,
+      details: [{ kind: 'checklist', label: 'Kit', items: [{ text: 'Book' }] }],
+    })
+    await waitFor(() => expect(savedMock).toHaveBeenCalledWith(created))
+  })
+
+  it('sends a picked colour by its name', async () => {
+    saveMock.mockResolvedValue({ data: LEG_DAY })
+    const user = userEvent.setup()
+    renderDialog(LEG_DAY)
+
+    await user.click(within(dialog()).getByRole('button', { name: 'Color: green' }))
+    await save(user)
+
+    expect(saveMock.mock.calls[0]![0]).toMatchObject({ name: 'Leg day', color: 'green' })
+  })
+
+  it('refuses an empty name and title at their fields, focusing the first, and sends nothing', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await save(user)
+
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(field('Name')).toHaveAttribute('aria-invalid', 'true')
+    expect(field('Name')).toHaveAccessibleDescription('Enter a name')
+    expect(field('Title')).toHaveAttribute('aria-invalid', 'true')
+    expect(field('Title')).toHaveAccessibleDescription('Enter a title')
+    expect(field('Name')).toHaveFocus()
+  })
+
+  it('refuses a length outside 1 to 1440 minutes at its field', async () => {
+    const user = userEvent.setup()
+    renderDialog({ ...LEG_DAY, durationMinutes: 2000 })
+
+    await save(user)
+
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(lengthField()).toHaveAttribute('aria-invalid', 'true')
+    expect(lengthField()).toHaveAccessibleDescription('Enter a length from 1 to 1440 minutes')
+    expect(lengthField()).toHaveFocus()
+    expect(field('Name')).not.toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('refuses an emptied length at its field', async () => {
+    const user = userEvent.setup()
+    renderDialog(LEG_DAY)
+
+    await user.clear(lengthField())
+    await save(user)
+
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(lengthField()).toHaveAccessibleDescription('Enter a length from 1 to 1440 minutes')
+    expect(lengthField()).toHaveFocus()
+  })
+
+  it('clears a field error once the fields pass', async () => {
+    saveMock.mockResolvedValue({ data: LEG_DAY })
+    const user = userEvent.setup()
+    renderDialog()
+
+    await save(user)
+    await fillNew(user)
+    await save(user)
+
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(field('Name')).not.toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('refuses a block the details rules refuse, at the block, and sends nothing', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await fillNew(user)
+    await user.click(within(dialog()).getByRole('button', { name: 'Add checklist' }))
+    await save(user)
+
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(within(dialog()).getByText(/add a label/i)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['invalid', { error: 'Keep it short', code: 'invalid' }, 'Keep it short'],
+    ['not_found', { error: 'Template not found', code: 'not_found' }, 'Template not found'],
+    ['cap', { error: 'You can keep up to 50 templates', code: 'cap' }, 'up to 50 templates'],
+    ['failed', { error: 'boom', code: 'failed' }, 'Could not save. Try again.'],
+    ['rate_limited', { error: 'Too many requests', code: 'rate_limited' }, 'Could not save.'],
+  ] as const)(
+    'a refused save (%s) says why and keeps the dialog open',
+    async (_c, answer, text) => {
+      saveMock.mockResolvedValue(answer)
+      const user = userEvent.setup()
+      renderDialog()
+
+      await fillNew(user)
+      await save(user)
+
+      // DetailsEditor keeps its own (empty) alert, so the form's line is found by its words.
+      expect(await within(dialog()).findByText(text, { exact: false })).toHaveAttribute(
+        'role',
+        'alert',
+      )
+      expect(savedMock).not.toHaveBeenCalled()
+      expect(field('Name')).toHaveValue('  Reading ')
+    },
+  )
+
+  it('refuses a stored colour the rules no longer allow with a line, and sends nothing', async () => {
+    const user = userEvent.setup()
+    renderDialog({ ...LEG_DAY, color: 'x'.repeat(40) })
+
+    await save(user)
+
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(within(dialog()).getByText("This template can't be saved as it is.")).toHaveAttribute(
+      'role',
+      'alert',
+    )
+  })
+
+  it('a save that throws shows the generic line', async () => {
+    saveMock.mockRejectedValue(new Error('network'))
+    const user = userEvent.setup()
+    renderDialog()
+
+    await fillNew(user)
+    await save(user)
+
+    expect(await within(dialog()).findByText('Could not save. Try again.')).toHaveAttribute(
+      'role',
+      'alert',
+    )
+  })
+
+  it('sends one save while one is open', async () => {
+    let answer: (value: SaveTemplateResult) => void = () => {}
+    saveMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const user = userEvent.setup()
+    renderDialog()
+
+    await fillNew(user)
+    await save(user)
+    await user.click(within(dialog()).getByRole('button', { name: /Saving/ }))
+    // A second submit that lands before the button disables (a fast double Enter).
+    fireEvent.submit(dialog().querySelector('form')!)
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    answer({ data: LEG_DAY })
+    await waitFor(() => expect(savedMock).toHaveBeenCalledTimes(1))
+  })
+
+  it('has no axe violations in dark and light themes, with errors showing', async () => {
+    const user = userEvent.setup()
+    renderDialog(LEG_DAY)
+    await user.clear(field('Name'))
+    await save(user)
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(dialog())).toHaveNoViolations()
+    }
+  })
+})

@@ -8,9 +8,11 @@ import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
 import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
-import { TemplatesSection } from './templates-section'
+import { SettingsSection } from './settings-section'
 import { ScrollToHash } from './scroll-to-hash'
+import { LayoutTemplate } from 'lucide-react'
 import { BackLink } from '@/components/layout/back-link'
+import { ListRowLink } from '@/components/ui-shims/list-row'
 import { BACK_TO_ME, backTargetFor } from '@/lib/back-link'
 import { env } from '@/env'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
@@ -23,7 +25,6 @@ import { listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
-import { getMyTemplates } from '@/server/queries/event-templates'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
@@ -52,10 +53,9 @@ export default async function SettingsPage({
         listImportCalendars(session.user.id),
       ])
     : [false, []]
-  const [connections, timeZone, templates] = await Promise.all([
+  const [connections, timeZone] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
-    getMyTemplates(),
   ])
   // The stored zone the MCP reads (#362), not the browser's `tz` cookie.
   const storedTimeZone = settingsTimeZone(user?.timezone)
@@ -89,8 +89,20 @@ export default async function SettingsPage({
           initialTimeZone={storedTimeZone}
           timeZoneOptions={timeZoneOptions(storedTimeZone)}
         >
-          {/* Rename and delete save on their own: nothing here joins the sticky Save. */}
-          <TemplatesSection templates={templates} />
+          {/* #828: templates live on their own page; the anchor stays for old links. */}
+          <SettingsSection
+            id="templates"
+            title="My templates"
+            description="Private. Make and edit them on the Templates page."
+          >
+            <ul>
+              <ListRowLink
+                href="/templates"
+                icon={<LayoutTemplate className="h-4 w-4" />}
+                label="Templates"
+              />
+            </ul>
+          </SettingsSection>
           <IntegrationsSection
             status={calendarStatus}
             remindersEnabled={prefs?.remindersEnabled ?? false}
