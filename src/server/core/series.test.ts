@@ -64,6 +64,14 @@ vi.mock('@/server/google-import/skip-slots', () => ({
   notLinked: () => NOT_LINKED,
   linked: () => LINKED,
 }))
+// The check-in conditions (#771), pinned as text in src/server/check-in-kept.test.ts:
+// a rule edit's DELETE keeps every row a check-in names.
+const NO_CHECK_IN = vi.hoisted(() => ({ op: 'noCheckIn' }))
+const HAS_CHECK_IN = vi.hoisted(() => ({ op: 'hasCheckIn' }))
+vi.mock('@/server/check-in-kept', () => ({
+  noCheckIn: () => NO_CHECK_IN,
+  hasCheckIn: () => HAS_CHECK_IN,
+}))
 vi.mock('@/server/sharing-defaults', () => ({
   resolveSharingFor: vi.fn().mockResolvedValue({
     visibility: 'private',
@@ -548,7 +556,7 @@ describe('updateSeriesFor', () => {
 
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
     })
   })
 
@@ -562,7 +570,7 @@ describe('updateSeriesFor', () => {
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
     })
     // Nothing is read here to decide which rows stay: the one read is the series row.
     expect(mockSelect).toHaveBeenCalledTimes(1)
@@ -626,7 +634,7 @@ describe('updateSeriesFor', () => {
 
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED, NO_CHECK_IN],
     })
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ fixed: false }),
@@ -814,7 +822,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     await ruleEdit()
     expect(mockDeleteWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
     })
 
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
@@ -822,7 +830,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
     expect(mockDeleteWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED, NO_CHECK_IN],
     })
   })
 
@@ -1549,7 +1557,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
 })
 
 describe('countKeptFixedOccurrencesFor', () => {
-  it('counts the upcoming occurrences a rule edit keeps: fixed on their own or linked', async () => {
+  it('counts the upcoming occurrences a rule edit keeps: fixed on their own, linked or checked in', async () => {
     mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 2 }])
 
     const result = await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID, kind: 'edit' })
@@ -1557,7 +1565,8 @@ describe('countKeptFixedOccurrencesFor', () => {
     expect(result).toEqual({ data: { count: 2 } })
     // One WHERE, so a row both fixed and linked is one row: upcoming, and
     // either fixed itself (series row not fixed) or pointed at by a link (the
-    // rows `notLinked()` keeps out of the edit's DELETE, a fixed series' too).
+    // rows `notLinked()` keeps out of the edit's DELETE, a fixed series' too)
+    // or named by a check-in (the rows `noCheckIn()` keeps out of it, #771).
     expect(mockSelectWhere).toHaveBeenNthCalledWith(1, FIXED_SERIES_OF_B)
     expect(mockSelectWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
@@ -1574,6 +1583,7 @@ describe('countKeptFixedOccurrencesFor', () => {
               ],
             },
             LINKED,
+            HAS_CHECK_IN,
           ],
         },
       ],

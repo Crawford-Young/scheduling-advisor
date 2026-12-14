@@ -473,6 +473,7 @@ describe('planSync: Google changes', () => {
       }),
     )
     expect(p.seriesClears).toEqual(['s1'])
+    expect(p.seriesEnds).toEqual([])
     // Written from Google again, the series is back in Google's frame: no offset (#474).
     expect(p.seriesUpdates[0]).toMatchObject({
       id: 's1',
@@ -520,13 +521,14 @@ describe('planSync: Google changes', () => {
     const items = [{ id: 'gym0001', etag: '"x"', status: 'cancelled' }]
     const links = map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]])
     const p = planSync(state({ items, links, series: map([['s1', seriesRow('s1')]]) }))
-    expect(p.seriesClears).toEqual(['s1'])
+    expect(p.seriesEnds).toEqual(['s1'])
+    expect(p.seriesClears).toEqual([])
     expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW } }])
     expect(linkOf(p, 'gym0001')).toMatchObject({ state: 'detached', seriesId: 's1' })
     const fixed = planSync(
       state({ items, links, series: map([['s1', seriesRow('s1', { fixed: true })]]) }),
     )
-    expect(fixed.seriesClears).toEqual([])
+    expect(fixed.seriesEnds).toEqual([])
     expect(linkOf(fixed, 'gym0001')).toMatchObject({ state: 'detached' })
   })
 
@@ -1436,7 +1438,8 @@ describe('planSync: Google changes', () => {
         expansions: [{ masterId: 'gym0001', ...expansionWindow(NOW), full: true, instances: [] }],
       }),
     )
-    expect(lost.seriesClears).toEqual(['s1'])
+    expect(lost.seriesEnds).toEqual(['s1'])
+    expect(lost.seriesClears).toEqual([])
     expect(linkOf(lost, 'gym0001')).toMatchObject({ kind: 'fallback', seriesId: null })
     const fixed = planSync(
       state({
@@ -1762,13 +1765,14 @@ describe('planSync: kind changes', () => {
     const p = planSync(
       state({ firstSync: false, items, links, series: map([['s1', seriesRow('s1')]]) }),
     )
-    expect(p.seriesClears).toEqual(['s1'])
+    expect(p.seriesEnds).toEqual(['s1'])
+    expect(p.seriesClears).toEqual([])
     expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW } }])
     expect(linkOf(p, 'gym0001')).toMatchObject({ kind: 'event', seriesId: null })
     expect(linkOf(p, 'gym0001')!.eventId).toBe(p.eventInserts[0]!.id)
     // The series row was not read back (deleted between reads): nothing to end.
     const gone = planSync(state({ firstSync: false, items, links }))
-    expect(gone.seriesClears).toEqual([])
+    expect(gone.seriesEnds).toEqual([])
     expect(linkOf(gone, 'gym0001')).toMatchObject({ kind: 'event' })
   })
 
@@ -2035,7 +2039,7 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
     )
     expect([...p.eventDeletes].sort()).toEqual(['e-gone', 'e-instance', 'e-override'])
     // A series that already ended is left as it is: retiring never moves it forward.
-    expect(p.seriesClears).toEqual(['s-new', 's-old'])
+    expect(p.seriesEnds).toEqual(['s-new', 's-old'])
     expect(p.seriesUpdates).toEqual([
       { id: 's-new', fields: { until: NOW } },
       { id: 's-old', fields: { until: NOW } },
@@ -2075,7 +2079,7 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
       state({ firstSync: false, fullList: false, items: [], links, events: targets, series }),
     )
     expect(p.eventDeletes).toEqual([])
-    expect(p.seriesClears).toEqual([])
+    expect(p.seriesEnds).toEqual([])
     expect(p.links).toEqual([])
   })
 
@@ -2179,7 +2183,7 @@ describe('planSync: a series Google deleted takes its children with it (review 3
         }),
       )
       expect(p.seriesUpdates).toEqual([])
-      expect(p.seriesClears).toEqual([])
+      expect(p.seriesEnds).toEqual([])
       expect(p.summary.removed).toBe(0)
       expect(linkOf(p, 'gym')).toMatchObject({ state: 'detached', seriesId: 's1' })
     }
@@ -3558,6 +3562,108 @@ describe('planSync: RDATE occurrences (#756)', () => {
       )
       expect(linkOf(p, instanceId(nov(4, 14)))).toMatchObject({ state: 'detached', eventId: 'm4' })
       expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2'])
+    })
+
+    it('adds no RDATE on the instant of a checked-in row the clear keeps (#771)', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited([...WEEKEND.recurrence!, 'RDATE:20261110T150000Z,20261111T150000Z'])],
+          ...imported({
+            events: [
+              ['k1', event('k1', { seriesId: 'sw', startAt: nov(10, 15), checkedIn: true })],
+              ['k2', event('k2', { seriesId: 'sw', startAt: nov(11, 15), checkedIn: false })],
+            ],
+          }),
+        }),
+      )
+      // k1 keeps its instant; k2, named by no check-in, goes with the clear and the RDATE fills it.
+      expect(startsOf(p)).toEqual([nov(11, 15).getTime()])
+      expect(linkOf(p, instanceId(nov(10, 15)))).toBeUndefined()
+      expect(p.seriesClears).toEqual(['sw'])
+      const kept = p.generations[0]!.keptStartAtMs
+      expect(kept.has(nov(10, 15).getTime())).toBe(true)
+    })
+
+    it('a checked-in row of another series holds no RDATE instant of this one', () => {
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          items: [edited([...WEEKEND.recurrence!, 'RDATE:20261110T160000Z'])],
+          ...imported({
+            events: [
+              ['k1', event('k1', { seriesId: 'other', startAt: nov(10, 16), checkedIn: true })],
+            ],
+          }),
+        }),
+      )
+      expect(startsOf(p)).toEqual([nov(10, 16).getTime()])
+    })
+
+    describe('the rows the rebuild keeps hold their instant (#771)', () => {
+      const RDATES = [...WEEKEND.recurrence!, 'RDATE:20261110T150000Z']
+      const rebuild = (
+        events: [string, TargetEvent][],
+        extra: { now?: Date; items?: GoogleEvent[]; links?: [string, LinkRow][] } = {},
+      ): ReturnType<typeof planSync> =>
+        planSync(
+          state({
+            now: extra.now ?? RDATE_NOW,
+            firstSync: false,
+            items: extra.items ?? [edited(RDATES)],
+            ...imported({ events, links: extra.links }),
+          }),
+        )
+      const heldAt = (p: ReturnType<typeof planSync>, at: Date): boolean =>
+        p.generations[0]!.keptStartAtMs.has(at.getTime())
+
+      it.each<[string, Partial<TargetEvent>]>([
+        ['a fixed row', { fixed: true }],
+        ['a fixed, checked-in row', { fixed: true, checkedIn: true }],
+      ])('adds no RDATE beside %s the clear keeps', (_n, fields) => {
+        const kept = event('k1', { seriesId: 'sw', startAt: nov(10, 15), ...fields })
+        const p = rebuild([['k1', kept]])
+        expect(p.seriesClears).toEqual(['sw'])
+        expect(startsOf(p)).toEqual([])
+        expect(linkOf(p, instanceId(nov(10, 15)))).toBeUndefined()
+        expect(heldAt(p, nov(10, 15))).toBe(true)
+      })
+
+      it('holds no instant of a past checked-in row, which the rebuild never reads', () => {
+        const past = event('k1', { seriesId: 'sw', startAt: nov(9, 15), checkedIn: true })
+        const p = rebuild([['k1', past]], { now: nov(10, 0) })
+        expect(p.seriesClears).toEqual(['sw'])
+        expect(heldAt(p, nov(9, 15))).toBe(false)
+      })
+
+      it('holds no instant of a completed checked-in row (a pending read never lists one)', () => {
+        const done = event('k1', {
+          seriesId: 'sw',
+          startAt: nov(12, 15),
+          status: 'completed',
+          checkedIn: true,
+        })
+        const p = rebuild([['k1', done]])
+        expect(heldAt(p, nov(12, 15))).toBe(false)
+      })
+
+      it('leaves a checked-in row another link names to that link, not to the clear', () => {
+        const named = event('k1', { seriesId: 'sw', startAt: nov(10, 15), checkedIn: true })
+        const p = rebuild([['k1', named]], {
+          links: [['other0001', link('other0001', { kind: 'instance', eventId: 'k1' })]],
+        })
+        expect(startsOf(p)).toEqual([nov(10, 15).getTime()])
+      })
+
+      it('drops the instant of a checked-in row this run deletes', () => {
+        const gone = event('k1', { seriesId: 'sw', startAt: nov(10, 15), checkedIn: true })
+        const cancelled = child(nov(10, 15), { status: 'cancelled' })
+        const p = rebuild([['k1', gone]], { items: [edited(RDATES), cancelled] })
+        expect(p.eventDeletes).toEqual(['k1'])
+        expect(heldAt(p, nov(10, 15))).toBe(false)
+      })
     })
 
     it('adds a new RDATE and leaves a past one, a suppressed one and a Google one as they are', () => {
