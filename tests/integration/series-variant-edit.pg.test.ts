@@ -30,11 +30,15 @@ const OWNER = '46000000-0000-4000-8000-000000000046'
 const CAL = 'person@example.com'
 const ZONE = 'Europe/Berlin'
 const MONDAY = 1
+const TUESDAY = 2
 const WEDNESDAY = 3
 const MINUTES_PER_HOUR = 60
 const START_HOUR = 9
 const MOVED_HOUR = 10
 const NEW_BASE_HOUR = 8
+/** Where a hand-moved row stands, off every slot of the series. */
+const HAND_MOVED_HOUR = 11
+const OFF_SLOT_HOUR = 14
 const DURATION_MIN = 30
 const MS_PER_MINUTE = 60_000
 const MS_PER_HOUR = MINUTES_PER_HOUR * MS_PER_MINUTE
@@ -81,12 +85,12 @@ function hourOf(instant: Date): number {
   return zonedWallClock(ZONE, instant).hour
 }
 
-/** A weekly Monday and Wednesday 09:00 Berlin series through the app's own create. */
-async function seedSeries(): Promise<string> {
+/** A weekly 09:00 Berlin series (Monday and Wednesday unless told) through the app's own create. */
+async function seedSeries(weekdays: number[] = [MONDAY, WEDNESDAY]): Promise<string> {
   const created = await createSeriesFor(OWNER, {
     title: 'Gym',
     freq: 'weekly',
-    weekdays: [MONDAY, WEDNESDAY],
+    weekdays,
     startMinutes: START_HOUR * MINUTES_PER_HOUR,
     durationMin: DURATION_MIN,
     timeZone: ZONE,
@@ -354,6 +358,85 @@ describe('updateSeriesDayFor: a row moved on its own rebuilds the whole rule (cy
     expect(wednesdays.map((row) => row.startAt.getTime())).toEqual([wednesdayStart])
     const mondays = await rowsOnDayOf(seriesId, second!.startAt)
     expect(mondays.map((row) => hourOf(row.startAt))).toEqual([MOVED_HOUR])
+  })
+})
+
+/** Moves `row` by hand to `hour` on the local day `days` after its own, keeping its length. */
+async function handMove(row: Row, hour: number, days = 0): Promise<Date> {
+  const start = new Date(
+    row.startAt.getTime() + days * MS_PER_DAY + (hour - START_HOUR) * MS_PER_HOUR,
+  )
+  await db
+    .update(events)
+    .set({ startAt: start, endAt: new Date(start.getTime() + DURATION_MIN * MS_PER_MINUTE) })
+    .where(eq(events.id, row.id))
+  return start
+}
+
+async function checkIn(seriesId: string, row: Row): Promise<void> {
+  await db
+    .insert(checkIns)
+    .values({ userId: OWNER, eventId: row.id, seriesId, occurredAt: row.startAt, results: [] })
+}
+
+describe('updateSeriesDayFor: kept rows never force the whole rebuild (cybond-specs#46)', () => {
+  it('a checked-in Tuesday moved by hand to 11:00, then a Monday time edit: Tuesday gets no extra row', async () => {
+    const seriesId = await seedSeries([MONDAY, TUESDAY])
+    const [edited] = await upcomingOn(seriesId, MONDAY)
+    const [tuesday] = await upcomingOn(seriesId, TUESDAY)
+    await checkIn(seriesId, tuesday!)
+    const movedTo = await handMove(tuesday!, HAND_MOVED_HOUR)
+
+    const result = await updateSeriesDayFor(OWNER, { eventId: edited!.id, ...movedTimes(edited!) })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    const onItsDay = await rowsOnDayOf(seriesId, movedTo)
+    expect(onItsDay.map((row) => [row.id, hourOf(row.startAt)])).toEqual([
+      [tuesday!.id, HAND_MOVED_HOUR],
+    ])
+  })
+
+  it('a checked-in Monday kept at its old time: a later Monday edit still rebuilds Mondays alone', async () => {
+    const seriesId = await seedSeries()
+    const [edited, checked] = await upcomingOn(seriesId, MONDAY)
+    await checkIn(seriesId, checked!)
+    await updateSeriesDayFor(OWNER, { eventId: edited!.id, ...movedTimes(edited!) })
+    const wednesdaysBefore = await upcomingOn(seriesId, WEDNESDAY)
+    const again = (await rowById(edited!.id))!
+
+    const result = await updateSeriesDayFor(OWNER, { eventId: again.id, ...movedTimes(again) })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    // A whole rebuild would have deleted and planned the Wednesdays again, under new ids.
+    expect(await upcomingOn(seriesId, WEDNESDAY)).toEqual(wednesdaysBefore)
+    expect((await rowById(checked!.id))?.startAt).toEqual(checked!.startAt)
+  })
+})
+
+describe('updateSeriesDayFor: the edited row off its slot rebuilds the whole rule (cybond-specs#46)', () => {
+  it('a Wednesday moved onto Monday 14:00, edited as every Monday at 10:00: its Wednesday comes back', async () => {
+    const seriesId = await seedSeries()
+    const [, second] = await upcomingOn(seriesId, MONDAY)
+    const wednesdayStart = second!.startAt.getTime() + 2 * MS_PER_DAY
+    const wednesday = (await upcomingOn(seriesId, WEDNESDAY)).find(
+      (row) => row.startAt.getTime() === wednesdayStart,
+    )!
+    await handMove(wednesday, OFF_SLOT_HOUR, -2)
+    const target = second!.startAt.getTime() + MOVE_MS
+
+    const result = await updateSeriesDayFor(OWNER, {
+      eventId: wednesday.id,
+      startAt: new Date(target).toISOString(),
+      endAt: new Date(target + DURATION_MIN * MS_PER_MINUTE).toISOString(),
+    })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    const mondays = await rowsOnDayOf(seriesId, second!.startAt)
+    expect(mondays.map((row) => [row.id, hourOf(row.startAt)])).toEqual([
+      [wednesday.id, MOVED_HOUR],
+    ])
+    const wednesdays = await rowsOnDayOf(seriesId, new Date(wednesdayStart))
+    expect(wednesdays.map((row) => row.startAt.getTime())).toEqual([wednesdayStart])
   })
 })
 

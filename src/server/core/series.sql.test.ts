@@ -178,7 +178,11 @@ describe('the rule change’s DELETE (#291)', () => {
 
 describe('the weekday-scoped rule change’s DELETE (cybond-specs#46)', () => {
   it('adds the weekday on the series’ own wall clock to the whole DELETE, binding zone and day', async () => {
-    proxy.respond = ruleChangeOf({ timeZone: 'Europe/Berlin' })
+    // A stored mark to stop at: a series never generated rebuilds the whole rule.
+    proxy.respond = ruleChangeOf({
+      timeZone: 'Europe/Berlin',
+      generatedThrough: '2026-02-28 00:00:00+00',
+    })
 
     const result = await updateSeriesFor(USER, {
       id: SERIES,

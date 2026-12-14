@@ -691,6 +691,8 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       values: ['events.startAt', zone, weekday],
     }
   }
+  /** A stored mark: a weekday-scoped rebuild stops there. */
+  const STORED = new Date('2026-02-01T00:00:00.000Z')
 
   it('a create plans and stores the variants it validates, with no merge target', async () => {
     mockInsertReturning.mockResolvedValueOnce([seriesRow()])
@@ -827,7 +829,10 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
   it('a weekday-scoped rebuild leaves the kept rows’ fill alone where the variant’s is unchanged or unnamed', async () => {
     mockSelectLimit.mockResolvedValueOnce([
-      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }] }),
+      seriesRow({
+        dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }],
+        generatedThrough: STORED,
+      }),
     ])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
@@ -861,12 +866,18 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     )
   })
 
-  it('a weekday-scoped rebuild of a series never generated takes the plan’s mark', async () => {
+  it('one weekday’s new time on a series never generated rebuilds the whole rule', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ generatedThrough: null })])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
     await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [{ weekday: 5, durationMin: 50 }] })
 
+    // No stored mark to stop at: the other weekdays are owed rows as much as this one.
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
+    })
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3]).not.toHaveProperty('onlyWeekday', 5)
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({ generatedThrough: PLANNED_MARK }),
     )
@@ -887,9 +898,24 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       { dayVariants: [{ weekday: 1, startMinutes: 420 }], tracked: true },
     ],
     ['a removed variant and a base time', { startMinutes: 600 }],
+    [
+      'a variant time and a new series title',
+      { dayVariants: [{ weekday: 1, startMinutes: 420 }], title: 'Training' },
+    ],
+    [
+      'a variant time and a new colour',
+      { dayVariants: [{ weekday: 1, startMinutes: 420 }], color: '#336699' },
+    ],
+    [
+      'a variant time and new details',
+      {
+        dayVariants: [{ weekday: 1, startMinutes: 420 }],
+        details: [{ id: 'n1', kind: 'note', text: 'Bring water' }],
+      },
+    ],
   ])('%s: the whole rule is rebuilt', async (_, edit) => {
     mockSelectLimit.mockResolvedValueOnce([
-      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs' }] }),
+      seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs' }], generatedThrough: STORED }),
     ])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
@@ -905,7 +931,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
   it('removing a variant’s own time rebuilds its weekday', async () => {
     mockSelectLimit.mockResolvedValueOnce([
-      seriesRow({ dayVariants: [{ weekday: 3, startMinutes: 420 }] }),
+      seriesRow({ dayVariants: [{ weekday: 3, startMinutes: 420 }], generatedThrough: STORED }),
     ])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
@@ -984,7 +1010,11 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       const result = await updateSeriesFor(USER_B, EDIT)
 
       expect(result).toHaveProperty('data')
-      expect(mockSelectWhere).toHaveBeenCalledWith(FUTURE_PENDING_OF_B)
+      // The rows the DELETE would remove, on every weekday: kept rows are never read.
+      expect(mockSelectWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
+      })
       expect(mockDeleteWhere).toHaveBeenCalledWith({
         op: 'and',
         args: [

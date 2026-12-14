@@ -18,15 +18,20 @@ import {
   updateSeriesOccurrencesSchema,
 } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
-import { MINUTES_PER_HOUR, localWeekday, zonedWallClock } from '@/lib/series-generation'
+import {
+  DEFAULT_TIME_ZONE,
+  MINUTES_PER_HOUR,
+  localDayKeys,
+  localWeekday,
+  zonedWallClock,
+} from '@/lib/series-generation'
 import { shiftSeriesRule } from '@/lib/series-rule-shift'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
-  DEFAULT_TIME_ZONE,
   SERIES_FIXED,
   onWeekday,
-  rebuildSeriesWeekdayFor,
+  rebuildSeriesWeekday,
   type DayFill,
   type SeriesRow,
 } from '@/server/core/series'
@@ -432,6 +437,8 @@ interface VariantChange extends DayFill {
 
 /** The keys an "Every <Weekday>" edit sets on, or drops from, a weekday's variant. */
 const VARIANT_KEYS = ['title', 'description', 'startMinutes', 'durationMin'] as const
+/** A variant's keys when it names its weekday and nothing else: it overrides nothing. */
+const WEEKDAY_ONLY_KEYS = 1
 type VariantKey = (typeof VARIANT_KEYS)[number]
 
 /** Sets `key` on `variant` to `value`, or drops it when `value` is the series' own; `undefined` leaves it. */
@@ -467,7 +474,7 @@ function editedVariant(series: SeriesRow, weekday: number, change: VariantChange
 /** The stored list with `variant` in its weekday's place, Sunday first; one with only its weekday goes. */
 function withVariant(variants: readonly DayVariant[], variant: DayVariant): DayVariant[] {
   const others = variants.filter((stored) => stored.weekday !== variant.weekday)
-  const kept = Object.keys(variant).length > 1 ? [variant] : []
+  const kept = Object.keys(variant).length > WEEKDAY_ONLY_KEYS ? [variant] : []
   return [...others, ...kept].sort((a, b) => a.weekday - b.weekday)
 }
 
@@ -499,10 +506,10 @@ function wallClockDay(zone: string, instant: Date): WallClockDay {
  * a new title too, since a fill moves nothing. Past and completed rows other
  * than the edited one are untouched.
  *
- * A new start or end is a time change: it stays on the weekday
+ * A new start or end is a time change: it stays on the edited row's local date
  * (`SERIES_DAY_CROSSING_ERROR`), it needs `allowFixed` on a fixed series
  * (`SERIES_FIXED`) or a fixed event (`FIXED_EVENT_ERROR`), and it rebuilds that
- * weekday alone (`rebuildSeriesWeekdayFor`, the weekday-scoped rule edit), a
+ * weekday alone (`rebuildSeriesWeekday`, the weekday-scoped rule edit), a
  * title or description in the same batch. The rebuild keeps what any rule edit
  * keeps: rows fixed on their own, linked or checked in stay at their time. A
  * `wallClockSlot` the new start stands for (#616) is stored as the weekday's
@@ -567,8 +574,12 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   if (!timeChanged && Object.keys(fill).length === 0) return { data: { weekday } }
 
   if (start !== null && end !== null && timeChanged) {
+    // The new start keeps the edited row's local date, not only its weekday:
+    // a row moved to another week's Monday would stand beside that Monday's own.
     const moved = wallClockDay(zone, start)
-    if (moved.weekday !== weekday) return { error: SERIES_DAY_CROSSING_ERROR }
+    if (localDayKeys(zone, [start.getTime(), edited.startAt.getTime()]).size > 1) {
+      return { error: SERIES_DAY_CROSSING_ERROR }
+    }
     if (allowFixed !== true && series.fixed) return { error: SERIES_FIXED }
     if (allowFixed !== true && edited.fixed) return { error: FIXED_EVENT_ERROR }
     // The new length as shown in the series' zone (#393); an end in a
@@ -581,7 +592,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       durationMin: typedSlot?.durationMin ?? Math.ceil(length / SECONDS_PER_MINUTE),
     })
     const dayVariants = withVariant(series.dayVariants, variant)
-    const rebuilt = await rebuildSeriesWeekdayFor(userId, series, {
+    const rebuilt = await rebuildSeriesWeekday(userId, series, {
       weekday,
       dayVariants,
       fill,

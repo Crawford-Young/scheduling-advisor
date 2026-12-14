@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
@@ -19,6 +20,7 @@ import {
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
+  DEFAULT_TIME_ZONE,
   MINUTES_PER_HOUR,
   localDayKeys,
   localWeekday,
@@ -83,8 +85,6 @@ const RULE_FLOOR_OFFSET_MS = 1
 const MARK_INCLUSIVE_OFFSET_MS = 1
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
 const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
-/** The zone a series with none is read in. */
-export const DEFAULT_TIME_ZONE = 'UTC'
 
 export const NOT_FOUND = 'Not found'
 export const SERIES_FIXED = 'This series is fixed'
@@ -245,7 +245,7 @@ export interface DayEdit {
   readonly edited?: EditedOccurrence
 }
 
-/** "Every <Weekday>"'s time change as `rebuildSeriesWeekdayFor` takes it: the variants to store too. */
+/** "Every <Weekday>"'s time change as `rebuildSeriesWeekday` takes it: the variants to store too. */
 export interface WeekdayRebuild extends DayEdit {
   readonly dayVariants: readonly DayVariant[]
 }
@@ -276,6 +276,40 @@ function slotOn(series: SeriesSlot, weekday: number): string {
  */
 function weekdaysWithNewSlot(before: SeriesSlot, after: SeriesSlot): number[] {
   return WEEKDAYS.filter((weekday) => slotOn(before, weekday) !== slotOn(after, weekday))
+}
+
+/** A series' own fill fields, as a save merges them (`details` only when sent). */
+interface SeriesFill extends Pick<
+  SeriesRow,
+  | 'title'
+  | 'description'
+  | 'location'
+  | 'color'
+  | 'visibility'
+  | 'locationVisible'
+  | 'descriptionVisible'
+  | 'weeklyTarget'
+> {
+  readonly details?: unknown
+}
+
+/**
+ * Whether a save changes the series' own fill (cybond-specs#46): every
+ * weekday's rebuilt rows would take it, so a weekday-scoped rebuild, which
+ * plans one weekday alone, cannot carry it.
+ */
+function seriesFillChanged(current: SeriesRow, merged: SeriesFill): boolean {
+  return (
+    merged.title !== current.title ||
+    merged.description !== current.description ||
+    merged.location !== current.location ||
+    merged.color !== current.color ||
+    merged.visibility !== current.visibility ||
+    merged.locationVisible !== current.locationVisible ||
+    merged.descriptionVisible !== current.descriptionVisible ||
+    merged.weeklyTarget !== current.weeklyTarget ||
+    (merged.details !== undefined && !isDeepStrictEqual(merged.details, current.details))
+  )
 }
 
 /**
@@ -322,20 +356,29 @@ function onStoredSlot(series: SeriesRow, row: StoredSlot): boolean {
 }
 
 /**
- * Whether every upcoming row of the series but the edited one stands on its
- * stored slot (`onStoredSlot`). One that does not was moved on its own: to
+ * Whether every row the rebuild's DELETE would remove on any weekday
+ * (`removable`), and the edited row itself, stands on its stored slot
+ * (`onStoredSlot`). A removable row that does not was moved on its own: to
  * another weekday a weekday-scoped DELETE would miss it, onto the edited
- * weekday it would remove it, so only the whole rebuild is safe.
+ * weekday it would remove it. An edited row that does not may have come from
+ * another weekday, which then needs its occurrence back. Either way only the
+ * whole rebuild is safe. Kept rows (fixed on their own, linked, checked in)
+ * are never read: they keep their time whichever rebuild runs.
  */
 async function upcomingOnPattern(
   current: SeriesRow,
-  upcoming: SQL,
+  userId: string,
+  removable: SQL,
   edited: EditedOccurrence | undefined,
 ): Promise<boolean> {
+  const editedRow =
+    edited === undefined
+      ? undefined
+      : allOf(eq(events.id, edited.id), eq(events.userId, userId), eq(events.seriesId, current.id))
   const rows = await db
     .select({ startAt: events.startAt, endAt: events.endAt, allDay: events.allDay })
     .from(events)
-    .where(edited === undefined ? upcoming : allOf(upcoming, ne(events.id, edited.id)))
+    .where(editedRow === undefined ? removable : allOf(or(removable, editedRow)))
   return rows.every((row) => onStoredSlot(current, row))
 }
 
@@ -581,17 +624,23 @@ async function editRule(
     const edited = day?.edited
     // A weekday-scoped rebuild removes that weekday's rows alone, read on the
     // wall clock of the series' zone (unchanged by such an edit), unless a row
-    // was moved on its own: then the whole rule is rebuilt.
+    // was moved on its own or the series has no stored mark to stop at: then
+    // the whole rule is rebuilt.
     const weekday = day?.weekday
     const dayScope =
       weekday === undefined ? [] : [onWeekday(current.timeZone ?? DEFAULT_TIME_ZONE, weekday)]
-    const scoped = weekday !== undefined && (await upcomingOnPattern(current, upcoming, edited))
-    const scope = scoped ? dayScope : []
     // The edited row is moved by its own statement below, never removed.
     const spared = edited === undefined ? [] : [ne(events.id, edited.id)]
-    const removed = current.fixed
-      ? allOf(upcoming, notLinked(), noCheckIn(), ...scope, ...spared)
-      : allOf(upcoming, eq(events.fixed, false), notLinked(), noCheckIn(), ...scope, ...spared)
+    // Kept on every rebuild: linked and checked-in rows, and fixed ones unless the series is.
+    const unkept = current.fixed
+      ? [notLinked(), noCheckIn()]
+      : [eq(events.fixed, false), notLinked(), noCheckIn()]
+    const scoped =
+      weekday !== undefined &&
+      current.generatedThrough !== null &&
+      (await upcomingOnPattern(current, userId, allOf(upcoming, ...unkept, ...spared), edited))
+    const scope = scoped ? dayScope : []
+    const removed = allOf(upcoming, ...unkept, ...scope, ...spared)
     const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -923,9 +972,14 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     // The series row only: switching it off leaves the person's items where they are (#758).
     ...(usesGear !== undefined ? { usesGear } : {}),
   }
-  // One weekday's new slot and nothing else carried: that weekday alone is
-  // rebuilt. Anything more takes the whole rule's rebuild.
-  const scoped = newSlotDays.length === 1 && !fixedChanged && !reminderChanged && !trackedChanged
+  // One weekday's new slot and nothing else carried or filled: that weekday
+  // alone is rebuilt. Anything more takes the whole rule's rebuild.
+  const scoped =
+    newSlotDays.length === 1 &&
+    !fixedChanged &&
+    !reminderChanged &&
+    !trackedChanged &&
+    !seriesFillChanged(current, merged)
   let updated: SeriesRow
   if (rebuild) {
     const [weekday] = newSlotDays
@@ -973,7 +1027,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
  * same batch. The caller decides the fixed rules (a fixed series rebuilds its
  * fixed rows too); revalidation is the caller's.
  */
-export async function rebuildSeriesWeekdayFor(
+export async function rebuildSeriesWeekday(
   userId: string,
   current: SeriesRow,
   change: WeekdayRebuild,

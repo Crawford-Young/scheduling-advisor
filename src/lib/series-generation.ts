@@ -32,8 +32,9 @@ export const HORIZON_WEEKS = 8
 // Zone used when a series has no `timeZone` — recurrence wall-clock is read as
 // UTC (no offset correction). `Intl` resolves 'UTC' with a constant zero
 // offset, so this shares the same TZ-aware code path as a real IANA zone
-// rather than needing a separate branch.
-const DEFAULT_TIME_ZONE = 'UTC'
+// rather than needing a separate branch. The one definition: the series core
+// and the rule shift read it from here.
+export const DEFAULT_TIME_ZONE = 'UTC'
 
 // High-water mark floor when a series has never generated before — every real
 // slotStart is strictly after this.

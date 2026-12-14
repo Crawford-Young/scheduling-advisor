@@ -986,7 +986,7 @@ describe('imported series skip slots', () => {
   })
 })
 
-// cybond-specs#46: per-weekday variants and the merge's held days.
+// cybond-specs#46: per-weekday variants, and a plan scoped to one weekday.
 describe('planSeriesGeneration — day variants', () => {
   beforeEach(() => vi.clearAllMocks())
 
