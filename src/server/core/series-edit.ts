@@ -15,6 +15,7 @@ import {
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
+  SERIES_VARIANT_SLOT_ERROR,
   updateSeriesDaySchema,
   updateSeriesOccurrencesSchema,
   type SeriesOccurrenceFields,
@@ -27,7 +28,7 @@ import {
   localWeekday,
   zonedWallClock,
 } from '@/lib/series-generation'
-import { shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
+import { WEEKDAY_ONLY_KEYS, shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
@@ -240,8 +241,10 @@ function revalidateCalendar(): void {
  * slot, every variant's start moves with the series' (`shiftVariantRule`), a
  * plain move keeps every row its own length, a length change clears the
  * variants' lengths, a title, description or details leaves the rows of a
- * weekday whose variant names its own, and a move to another day is refused
- * (`SERIES_VARIANT_DAYS_ERROR`).
+ * weekday whose variant names its own, and a move is refused before anything
+ * is written: to another day (`SERIES_VARIANT_DAYS_ERROR`), or, the edited row
+ * staying on its day, one that would take another weekday's own start, or the
+ * series', past midnight (`SERIES_VARIANT_SLOT_ERROR`).
  * The series row's UPDATE and the occurrences' go in ONE `db.batch` (one
  * transaction: all or nothing), the series row first, so a generation sweep
  * cannot put old-time occurrences beside the moved ones (#446). A batch that
@@ -355,9 +358,13 @@ export async function updateSeriesOccurrencesFor(
           ? shiftVariantRule(series, move, keepLengths)
           : shiftSeriesRule(series, move)
       // A monthly or yearly rule cannot follow a move to another day, nor can
-      // a weekday's variant.
+      // a weekday's variant: the edited event moved to another day, or it
+      // stays on its own and the shift takes another weekday's time (or the
+      // series') past midnight.
       if (rulePatch === null) {
-        return { error: variants.length > 0 ? SERIES_VARIANT_DAYS_ERROR : SERIES_DAYS_ERROR }
+        if (variants.length === 0) return { error: SERIES_DAYS_ERROR }
+        const crossed = localDayKeys(zone, [start.getTime(), edited.startAt.getTime()]).size > 1
+        return { error: crossed ? SERIES_VARIANT_DAYS_ERROR : SERIES_VARIANT_SLOT_ERROR }
       }
       if (fields.fixed !== false && allowFixed !== true) {
         if (edited.fixed) return { error: FIXED_EVENT_ERROR }
@@ -542,8 +549,6 @@ interface VariantChange extends DayFill {
 
 /** The keys an "Every <Weekday>" edit sets on, or drops from, a weekday's variant. */
 const VARIANT_KEYS = ['title', 'description', 'startMinutes', 'durationMin'] as const
-/** A variant's keys when it names its weekday and nothing else: it overrides nothing. */
-const WEEKDAY_ONLY_KEYS = 1
 type VariantKey = (typeof VARIANT_KEYS)[number]
 
 /** Sets `key` on `variant` to `value`, or drops it when `value` is the series' own; `undefined` leaves it. */
@@ -585,7 +590,7 @@ function withVariant(variants: readonly DayVariant[], variant: DayVariant): DayV
 
 /** Where generation puts `weekday`'s slot: its variant's own start, else the series'. */
 function slotMinutesOn(
-  series: { readonly startMinutes: number; readonly dayVariants: readonly DayVariant[] },
+  series: Pick<SeriesRow, 'startMinutes' | 'dayVariants'>,
   weekday: number,
 ): number {
   return (

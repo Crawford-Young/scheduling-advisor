@@ -65,7 +65,7 @@ vi.mock('drizzle-orm', () => ({
   })),
 }))
 
-import { SERIES_VARIANT_DAYS_ERROR } from '@/lib/schemas/event-bulk'
+import { SERIES_VARIANT_DAYS_ERROR, SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 
@@ -254,7 +254,7 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('refuses a move that takes a variant start past midnight, writing nothing', async () => {
+  it("refuses a move that takes another weekday's own start past midnight, writing nothing", async () => {
     reads([{ weekday: MONDAY, startMinutes: 1410 }])
 
     const result = await updateSeriesOccurrencesFor(USER, {
@@ -263,8 +263,55 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
       endAt: '2026-01-07T10:30:00.000Z',
     })
 
-    expect(result).toEqual({ error: SERIES_VARIANT_DAYS_ERROR })
+    // The edited Wednesday stays on its day: Monday's 23:30 would leave its own.
+    expect(result).toEqual({ error: SERIES_VARIANT_SLOT_ERROR })
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it("refuses a move that takes the series' own start past midnight with the slot refusal", async () => {
+    reads([{ weekday: WEDNESDAY, startMinutes: 540 }], { startMinutes: 1410 })
+
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T10:30:00.000Z',
+    })
+
+    expect(result).toEqual({ error: SERIES_VARIANT_SLOT_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it("moves a typed gap slot from the edited row's own weekday start (#616)", async () => {
+    // New York, Sunday 2026-03-08: Sunday's own 02:30 is skipped, so its row
+    // stands at the gap's end, 03:00 EDT (07:00Z). 02:45 typed on it stands
+    // there too. The shift runs from Sunday's 02:30, where generation put the
+    // row: 15 minutes later, not 15 earlier from the row's own 03:00 (the
+    // series' 09:00 does not resolve to that row).
+    const SUNDAY = 0
+    reads(
+      [{ weekday: SUNDAY, startMinutes: 150 }],
+      { timeZone: 'America/New_York', weekdays: [SUNDAY, WEDNESDAY] },
+      {
+        startAt: new Date('2026-03-08T07:00:00.000Z'),
+        endAt: new Date('2026-03-08T07:30:00.000Z'),
+      },
+    )
+
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-03-08T07:00:00.000Z',
+      endAt: '2026-03-08T07:30:00.000Z',
+      allDay: false,
+      wallClockSlot: { startMinutes: 165, durationMin: 30 },
+    })
+
+    expect(result).toEqual({ data: { count: 1 } })
+    expect(seriesSet()).toMatchObject({
+      startMinutes: 555,
+      durationMin: 30,
+      dayVariants: [{ weekday: SUNDAY, startMinutes: 165 }],
+    })
+    expect(render(occurrenceSet().startAt)).toContain('make_interval(secs => 900)')
   })
 })
 

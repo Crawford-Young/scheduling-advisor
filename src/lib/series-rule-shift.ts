@@ -19,8 +19,8 @@ const SECONDS_PER_MINUTE = 60
 const MINUTES_PER_DAY = 24 * 60
 const DAYS_PER_WEEK = 7
 const MIN_DURATION_MIN = 1
-/** A variant's keys when it names its weekday and nothing else. */
-const WEEKDAY_ONLY_KEYS = 1
+/** A variant's keys when it names its weekday and nothing else: it overrides nothing. */
+export const WEEKDAY_ONLY_KEYS = 1
 
 /** The rule fields of an `event_series` row. */
 export interface SeriesRule {
