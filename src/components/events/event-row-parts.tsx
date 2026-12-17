@@ -6,13 +6,14 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, Pencil, Trash2 } from 'lucide-react'
-import { Badge, Button, Progress, Switch, toast } from '@/lib/ui'
+import { Badge, Button, Progress, Switch, eventColorVariants, toast } from '@/lib/ui'
 import {
   useEventActions,
   useSeriesActions,
   type SeriesActionsRow,
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
+import { knownColor } from '@/components/templates/template-color'
 import { formatSeriesTiming } from '@/lib/pattern-label'
 import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
@@ -247,8 +248,10 @@ export function ColorDot({ color }: ColorDotProps): React.JSX.Element {
   return (
     <span
       aria-hidden
-      className="border-border inline-block size-3 shrink-0 rounded-full border"
-      style={color === null ? undefined : { backgroundColor: color }}
+      className={cn(
+        eventColorVariants({ color: knownColor(color) }),
+        'border-border inline-block size-3 shrink-0 rounded-full border p-0 text-xs',
+      )}
     />
   )
 }
