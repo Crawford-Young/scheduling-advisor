@@ -76,7 +76,9 @@ export async function getChatTurnInFlight(userId: string): Promise<string | null
   try {
     const value = await redis.get<unknown>(lockKey(userId))
     if (typeof value !== 'string') return null
-    return value.split(VALUE_SEPARATOR)[0] ?? null
+    // split always yields at least one part: the conversation.
+    const [conversationId] = value.split(VALUE_SEPARATOR, 1) as [string]
+    return conversationId
   } catch (error) {
     logFailure(error, 'read')
     return null

@@ -9,7 +9,8 @@ import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/to
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { extractText } from '@/lib/chat/message-content'
-import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
+import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
@@ -25,8 +26,6 @@ const REFUSED_FINISH_REASON = 'content-filter'
 // It carries the text of an error the route streams, the one non-HTTP error
 // the panel offers Retry for: the refused turn has ended (#48 review).
 const REFUSED_REPLY_ERROR = new Error(CHAT_STREAM_ERROR_MESSAGE)
-// The route stored nothing: another turn of the user's is still in flight (#48).
-const HTTP_CONFLICT = 409
 // Beside the loading dots while a reply started before a reload is still coming.
 const STILL_REPLYING_NOTE = 'Cy is still replying…'
 
@@ -143,12 +142,18 @@ export function ChatSurface({
     messages: replayedMessages,
     // #48 review: a 409 stored nothing, so the send's user turn leaves the
     // screen and its text goes back in the composer (unless something newer
-    // was typed), to send again once the turn in flight ends.
+    // was typed), to send again once the turn in flight ends. A connection
+    // lost before any reply streamed may or may not have stored it: the turn
+    // stays and the error row offers a reload, but the text comes back too.
     onError: (err) => {
       const sent = unsentRef.current
       unsentRef.current = null
-      if (sent === null || !APICallError.isInstance(err) || err.statusCode !== HTTP_CONFLICT) return
-      setMessages((current) => (current.at(-1)?.role === 'user' ? current.slice(0, -1) : current))
+      if (sent === null) return
+      const conflict = APICallError.isInstance(err) && err.statusCode === HTTP_CONFLICT
+      if (!conflict && !isConnectionLost(err)) return
+      if (conflict) {
+        setMessages((current) => (current.at(-1)?.role === 'user' ? current.slice(0, -1) : current))
+      }
       const text = sent.composerText
       if (text !== null) setInput((current) => (current === '' ? text : current))
     },
@@ -174,6 +179,12 @@ export function ChatSurface({
       }
     },
   })
+
+  // Once the reply streams, the route has the user turn: a later error hands
+  // nothing back to the composer.
+  React.useEffect(() => {
+    if (status === 'streaming') unsentRef.current = null
+  }, [status])
 
   // A reply still being generated after a reload counts as loading: no send
   // starts a second paid turn over it (#48).

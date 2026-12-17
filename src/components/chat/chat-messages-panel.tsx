@@ -15,8 +15,8 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { extractText } from '@/lib/chat/message-content'
-import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
-import { turnInFlightPlace } from '@/lib/chat/turn-in-flight'
+import { isConnectionLost } from '@/lib/chat/stream-error'
+import { HTTP_CONFLICT, turnInFlightPlace } from '@/lib/chat/turn-in-flight'
 import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { cn } from '@/lib/utils'
@@ -55,10 +55,6 @@ const HTTP_BAD_REQUEST = 400
 const HTTP_FORBIDDEN = 403
 // Out of tokens: the balance gate answers this until the balance changes (#464).
 const HTTP_PAYMENT_REQUIRED = 402
-// Another turn is still in flight (cybond-specs#48): a Retry is refused again
-// until it ends, and then would ask the same question twice. The body says
-// whether that turn is this chat's.
-const HTTP_CONFLICT = 409
 
 /** The one way on an error row offers in place of Retry: a click handler or a link. */
 interface RecoveryAction {
@@ -137,17 +133,18 @@ const IN_FLIGHT_RECOVERY = {
 } as const
 
 function recoveryFor(error: Error): ErrorRecovery {
-  // Every error the route streams reaches useChat as this one fixed text (#335):
+  // Every error the route streams reaches useChat as one fixed text (#335):
   // that turn has ended, so a Retry starts the only one. Any other error that
   // is no HTTP answer is the connection failing on the way.
-  if (!APICallError.isInstance(error)) {
-    return error.message === CHAT_STREAM_ERROR_MESSAGE ? RETRY_RECOVERY : CONNECTION_LOST_RECOVERY
-  }
+  if (isConnectionLost(error)) return CONNECTION_LOST_RECOVERY
+  if (!APICallError.isInstance(error)) return RETRY_RECOVERY
   switch (error.statusCode) {
     case HTTP_UNAUTHORIZED:
       return SIGNED_OUT_RECOVERY
     case HTTP_PAYMENT_REQUIRED:
       return OUT_OF_TOKENS_RECOVERY
+    // Another turn is still in flight (cybond-specs#48), or a Retry's reply
+    // already landed: the body says whether in this chat.
     case HTTP_CONFLICT:
       return IN_FLIGHT_RECOVERY[turnInFlightPlace(error.responseBody)]
     case HTTP_BAD_REQUEST:
@@ -180,7 +177,11 @@ const ROW_AVATAR_CLASS = 'size-7 mt-0.5'
 // A live region announces a change to its text, and a region that mounts
 // with its text already in it is not reliably announced. So the note's
 // region mounts empty and its text goes in a frame later (#48 review).
-function LiveNote({ text }: { readonly text: string }): React.JSX.Element {
+interface LiveNoteProps {
+  readonly text: string
+}
+
+function LiveNote({ text }: LiveNoteProps): React.JSX.Element {
   const [shown, setShown] = React.useState('')
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => setShown(text))

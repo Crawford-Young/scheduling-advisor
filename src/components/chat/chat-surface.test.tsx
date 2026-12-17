@@ -769,7 +769,7 @@ describe('ChatSurface', () => {
   // #48 review: a 409 means the route stored nothing (another turn of the
   // user's is in flight). The send's own user turn leaves the screen and its
   // text goes back in the composer, ready to send once that turn ends.
-  describe('a send refused while another turn is in flight', () => {
+  describe('what a failed send hands back (#48)', () => {
     const earlier = uiMessage('u0', 'user', 'Earlier question')
     const conflict = (): APICallError =>
       new APICallError({
@@ -841,9 +841,64 @@ describe('ChatSurface', () => {
       expect(screen.getByLabelText('chat input')).toHaveValue('')
     })
 
-    it('leaves other failures to the error row', async () => {
+    // The browser cannot tell a POST that never left from one whose answer
+    // was lost: the user turn stays (it may be stored) and the error row
+    // offers a reload, but the typed text is not lost either way.
+    it('hands the text back after a lost connection, and keeps the user turn', async () => {
       renderSurface()
       await send('Plan my Friday')
+      refuse(new TypeError('Failed to fetch'))
+      expect(setMessagesMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('Plan my Friday')
+    })
+
+    it('keeps what was typed after the send when the connection is lost', async () => {
+      renderSurface()
+      await send('Plan my Friday')
+      type('Something newer')
+      refuse(new TypeError('Failed to fetch'))
+      expect(screen.getByLabelText('chat input')).toHaveValue('Something newer')
+    })
+
+    // Once the reply streams, the route has the turn: the text stays out.
+    it('hands nothing back once the reply was streaming', async () => {
+      const view = renderSurface()
+      await send('Plan my Friday')
+      useChatStatus = 'streaming'
+      view.rerender(
+        <ChatSurface
+          conversation={existingConversation}
+          initialMessages={initialMessages}
+          initialTokenBalance={50}
+        />,
+      )
+      refuse(new TypeError('network error'))
+      expect(setMessagesMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('')
+    })
+
+    it.each([
+      ['an error the route streamed', new Error(CHAT_STREAM_ERROR_MESSAGE)],
+      [
+        'an HTTP failure',
+        new APICallError({
+          message: 'Bad Gateway',
+          url: '/api/chat',
+          requestBodyValues: undefined,
+          statusCode: 502,
+        }),
+      ],
+    ])('leaves %s to the error row, which offers Retry', async (_, error) => {
+      renderSurface()
+      await send('Plan my Friday')
+      refuse(error)
+      expect(setMessagesMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('')
+    })
+
+    it('puts nothing of a card line in the composer after a lost connection', async () => {
+      renderSurface()
+      act(() => capturedAppend?.({ role: 'user', content: '[CONFIRMED] Gym' }))
       refuse(new TypeError('Failed to fetch'))
       expect(setMessagesMock).not.toHaveBeenCalled()
       expect(screen.getByLabelText('chat input')).toHaveValue('')

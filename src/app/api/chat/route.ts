@@ -28,7 +28,7 @@ import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
-import { isStoredTrailingUserTurn } from '@/server/queries/chat-turns'
+import { readResentTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
   FAILED_FINISH_REASON,
@@ -42,7 +42,7 @@ import {
 } from '@/server/chat-settle'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { acquireChatTurnLock, getChatTurnInFlight } from '@/server/chat-turn-lock'
-import { turnInFlightBody } from '@/lib/chat/turn-in-flight'
+import { HTTP_CONFLICT, REPLY_HERE_BODY, turnInFlightBody } from '@/lib/chat/turn-in-flight'
 
 // #48: a turn outlives its request, so the function's limit is pinned here,
 // not left to the platform default; the turn's deadline (CHAT_TURN_DEADLINE_MS,
@@ -53,7 +53,6 @@ export const maxDuration = 300
 const MIN_CREDITS = 1
 const INSUFFICIENT_TOKENS_ERROR = 'insufficient_tokens'
 const HTTP_PAYMENT_REQUIRED = 402
-const HTTP_CONFLICT = 409
 type StreamPart = TextStreamPart<ToolSet>
 // The AI SDK's finish reason for a provider stream cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
@@ -180,10 +179,14 @@ export async function POST(req: NextRequest): Promise<Response> {
   // The schema admits user turns only; only that one user turn is stored.
   const lastMessage = incomingMessages[incomingMessages.length - 1]!
   // A Retry after a refused or failed turn resends the user turn the first
-  // request stored; storing it again doubles the question (#334, #353). Only a
-  // Retry is checked, and only the newest row of the caller's own conversation
-  // counts, so a typed message, even with the same text, is always stored.
-  // A user turn that fails to store leaves no turn: only the lock is freed.
+  // request stored; storing it again doubles the question (#334, #353). A
+  // Retry whose turn ended answered (a proxy's 502 after the route had the
+  // POST, or a tab on an older bundle after a lost connection) is refused:
+  // answering it would ask and charge twice; a reload shows the reply (#48
+  // review). Only a Retry is checked, and only the newest rows of the
+  // caller's own conversation count, so a typed message, even with the same
+  // text, is always stored. A user turn that fails to store leaves no turn:
+  // only the lock is freed.
   try {
     // The balance read above ran before the lock: a turn that ended in
     // between may have spent the last credit, so it is read again under the
@@ -192,10 +195,15 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
     }
-    const alreadyStored =
-      trigger === 'regenerate-message' &&
-      (await isStoredTrailingUserTurn(userId, conversationId, lastMessage.content))
-    if (!alreadyStored) {
+    const resent =
+      trigger === 'regenerate-message'
+        ? await readResentTurn(userId, conversationId, lastMessage.content)
+        : 'unstored'
+    if (resent === 'answered') {
+      await lock.release()
+      return Response.json(REPLY_HERE_BODY, { status: HTTP_CONFLICT })
+    }
+    if (resent === 'unstored') {
       await db.insert(messages).values({
         conversationId,
         role: 'user',

@@ -20,7 +20,7 @@ const chain = vi.hoisted(() => {
 vi.mock('@/db', () => ({ db: { select: chain.select } }))
 
 import { messages } from '@/db/schema'
-import { getNewestTurn } from '@/server/queries/chat-turns'
+import { getNewestTurn, readResentTurn } from '@/server/queries/chat-turns'
 
 const OWNER = '4a000000-0000-4000-8000-00000000004a'
 const CONVO = '4c000000-0000-4000-8000-00000000004c'
@@ -62,5 +62,47 @@ describe('getNewestTurn (#48)', () => {
     expect(order.sql).toBe('"messages"."created_at" desc')
     const join = query((chain.innerJoin.mock.calls[0] as unknown[])[1])
     expect(join.sql).toBe('"conversations"."id" = "messages"."conversation_id"')
+  })
+})
+
+// cybond-specs#48 review: what a resent (regenerate) user turn finds stored.
+// The rows' order and scoping against Postgres: tests/integration/chat-turns.pg.test.ts.
+describe('readResentTurn (#48)', () => {
+  const TEXT = 'Plan my week'
+  const user = (content: unknown): { role: string; content: unknown } => ({ role: 'user', content })
+  const reply = { role: 'assistant', content: 'Here is your plan.' }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it.each([
+    ['stored: the newest row is this user turn', [user(TEXT), reply], 'stored'],
+    ['answered: the newest row is the reply to this user turn', [reply, user(TEXT)], 'answered'],
+    ['unstored: the reply answers another question', [reply, user('Plan my month')], 'unstored'],
+    ['unstored: the newest row is another user turn', [user('Plan my month')], 'unstored'],
+    ['unstored: a reply with no user row before it', [reply], 'unstored'],
+    ['unstored: two replies in a row', [reply, reply], 'unstored'],
+    [
+      'unstored: a structured row with the same text',
+      [user([{ type: 'text', text: TEXT }])],
+      'unstored',
+    ],
+    ['unstored: an empty conversation', [], 'unstored'],
+  ])('%s', async (_, newestFirst, expected) => {
+    chain.limit.mockResolvedValueOnce(newestFirst)
+    await expect(readResentTurn(OWNER, CONVO, TEXT)).resolves.toBe(expected)
+  })
+
+  it('reads the two newest rows of the caller’s own live conversation', async () => {
+    chain.limit.mockResolvedValueOnce([])
+    await readResentTurn(OWNER, CONVO, TEXT)
+    expect(chain.select).toHaveBeenCalledWith({ role: messages.role, content: messages.content })
+    expect(chain.limit).toHaveBeenCalledWith(2)
+    const where = query((chain.where.mock.calls[0] as unknown[])[0])
+    expect(where.params).toEqual([CONVO, OWNER])
+    expect(where.sql).toContain('"conversations"."deleted_at" is null')
+    const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
+    expect(order.sql).toBe('"messages"."created_at" desc')
   })
 })

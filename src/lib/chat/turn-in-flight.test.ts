@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { TURN_IN_FLIGHT_ERROR, turnInFlightBody, turnInFlightPlace } from './turn-in-flight'
+import {
+  HTTP_CONFLICT,
+  REPLY_HERE_BODY,
+  TURN_IN_FLIGHT_ERROR,
+  turnInFlightBody,
+  turnInFlightPlace,
+} from './turn-in-flight'
 
 const HERE = '6f1c2a9e-3b7d-4e21-9c5a-1d2e3f4a5b6c'
 const ELSEWHERE = '0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d'
@@ -19,6 +25,13 @@ describe('the 409 a second turn gets (cybond-specs#48)', () => {
 
     it('names no conversation when the holder could not be read', () => {
       expect(turnInFlightBody(null, HERE)).toEqual({ error: TURN_IN_FLIGHT_ERROR })
+    })
+
+    // A Retry whose reply already landed: a reload of this page shows it.
+    it('sends a reply that landed here as a turn here, with HTTP 409', () => {
+      expect(REPLY_HERE_BODY).toEqual(turnInFlightBody(HERE, HERE))
+      expect(turnInFlightPlace(JSON.stringify(REPLY_HERE_BODY))).toBe('here')
+      expect(HTTP_CONFLICT).toBe(409)
     })
   })
 

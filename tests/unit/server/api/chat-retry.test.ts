@@ -94,9 +94,11 @@ vi.mock('@/server/queries/conversation-expiry', () => ({
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
-// cybond-specs#48: the one-turn lock is the route's own test's concern; held here.
+// cybond-specs#48: the one-turn lock is the route's own test's concern; held
+// here, and its releases counted.
+const lockRelease = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock('@/server/chat-turn-lock', () => ({
-  acquireChatTurnLock: vi.fn(async () => ({ status: 'held', release: async () => {} })),
+  acquireChatTurnLock: vi.fn(async () => ({ status: 'held', release: lockRelease })),
 }))
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: vi.fn().mockResolvedValue(100),
@@ -158,8 +160,13 @@ const FAILED_BEFORE_OUTPUT = { throws: new Error('overloaded_error') }
 
 type Trigger = 'submit-message' | 'regenerate-message'
 
+interface Answer {
+  readonly status: number
+  readonly body: string
+}
+
 /** One request, its body drained so onEnd (and its stores) has run. */
-async function send(content: string, trigger?: Trigger): Promise<void> {
+async function send(content: string, trigger?: Trigger): Promise<Answer> {
   vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
   const res = await POST(
     new NextRequest('http://localhost/api/chat', {
@@ -172,7 +179,7 @@ async function send(content: string, trigger?: Trigger): Promise<void> {
       headers: { 'content-type': 'application/json' },
     }),
   )
-  await res.text()
+  return { status: res.status, body: await res.text() }
 }
 
 function stored(): Array<{ role: string; content: unknown }> {
@@ -237,11 +244,51 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     ])
   })
 
-  it('a regenerate after a stored assistant reply stores its user turn', async () => {
+  // cybond-specs#48 review: a Retry offered after the POST reached the route
+  // (a proxy's 502 or 504, or a tab on an older bundle after a lost
+  // connection) arrives once the reply has landed. Answering it would ask the
+  // same question twice and charge twice; a reload of the page shows the reply.
+  it('a regenerate after its reply landed is refused: nothing stored, run or charged', async () => {
     model.plan = [ANSWERED, ANSWERED]
     await send('Thanks', 'submit-message')
-    await send('Thanks', 'regenerate-message')
-    expect(stored().filter((row) => row.role === 'user')).toHaveLength(2)
+    vi.clearAllMocks()
+    const retried = await send('Thanks', 'regenerate-message')
+    expect(retried.status).toBe(409)
+    expect(JSON.parse(retried.body)).toEqual({ error: 'turn_in_flight', here: true })
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Thanks' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+    expect(model.calls).toBe(1)
+    expect(streamText).not.toHaveBeenCalled()
+    expect(deductTokens).not.toHaveBeenCalled()
+    expect(lockRelease).toHaveBeenCalledOnce()
+  })
+
+  // The send before it never reached the route (a 503 from the limiter, a
+  // fetch that failed): the newest reply answers another question, so this
+  // one is still unasked.
+  it('a regenerate after a reply to a different question stores and answers it', async () => {
+    model.plan = [ANSWERED, ANSWERED]
+    await send('Plan my week', 'submit-message')
+    await send('Plan my month', 'regenerate-message')
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Plan my week' },
+      { role: 'assistant', content: 'Here is your plan.' },
+      { role: 'user', content: 'Plan my month' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+    expect(deductTokens).toHaveBeenCalledTimes(2)
+  })
+
+  // The rule reads the user row right before the reply, not any older one.
+  it('a regenerate repeating an older question, not the one just answered, is answered', async () => {
+    model.plan = [ANSWERED, ANSWERED, ANSWERED]
+    await send('Thanks', 'submit-message')
+    await send('Plan my week', 'submit-message')
+    const retried = await send('Thanks', 'regenerate-message')
+    expect(retried.status).toBe(200)
+    expect(stored().filter((row) => row.role === 'user')).toHaveLength(3)
   })
 
   it('a Retry of a turn the first request never stored stores it once', async () => {

@@ -13,8 +13,11 @@ export const CHAT_ROUTE_MAX_DURATION_S = 300
 /**
  * How long one chat turn may generate before the route cuts it off. A
  * client disconnect no longer ends a turn, so this deadline is what bounds
- * it. It stays under the chat route's pinned `maxDuration`, with room left
- * for the settle that follows.
+ * it. It runs from the model call (streamText), while `maxDuration` runs
+ * from the start of the request: the route's work before the model call
+ * (auth, the limiter, the lock, the stores, the context reads) comes out of
+ * the 30 s between the two, and so does the settle after the deadline. Those
+ * 30 s are no guarantee: a slow start leaves the settle less.
  */
 export const CHAT_TURN_DEADLINE_MS = 270_000
 

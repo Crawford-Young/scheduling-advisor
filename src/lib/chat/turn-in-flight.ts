@@ -5,6 +5,9 @@ import { z } from 'zod'
 // turn is in the conversation that asked: only then can a reload of this page
 // show the reply. Shared by the route and the chat panel; client-safe.
 
+/** The status the route answers a turn in flight with, and the client reads. */
+export const HTTP_CONFLICT = 409
+
 /** The 409 body's `error` when the caller already has a turn in flight. */
 export const TURN_IN_FLIGHT_ERROR = 'turn_in_flight'
 
@@ -25,6 +28,12 @@ export function turnInFlightBody(
   if (inFlight === null) return { error: TURN_IN_FLIGHT_ERROR }
   return { error: TURN_IN_FLIGHT_ERROR, here: inFlight === conversationId }
 }
+
+/**
+ * The 409 body for a Retry whose reply already landed in this conversation
+ * (#48 review): as for a turn in flight here, a reload of the page shows it.
+ */
+export const REPLY_HERE_BODY: TurnInFlightBody = { error: TURN_IN_FLIGHT_ERROR, here: true }
 
 const bodySchema = z.object({ error: z.literal(TURN_IN_FLIGHT_ERROR), here: z.boolean() })
 
