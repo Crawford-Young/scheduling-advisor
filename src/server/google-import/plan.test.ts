@@ -989,6 +989,14 @@ describe('planSync: Google changes', () => {
       expect(p.eventDeletes).toEqual(['fri', 'fri2'])
     })
 
+    it('keeps a checked-in row there and removes the loose ones (#813)', () => {
+      const p = syncWith([
+        ['ci', event('ci', { seriesId: 's1', startAt: friday, checkedIn: true })],
+        ['fri', event('fri', { seriesId: 's1', startAt: friday })],
+      ])
+      expect(p.eventDeletes).toEqual(['fri'])
+    })
+
     it("keeps another link's row when it is the only row there", () => {
       const p = syncWith(
         [['linked', event('linked', { seriesId: 's1', startAt: friday })]],
@@ -1211,6 +1219,23 @@ describe('planSync: Google changes', () => {
       }),
     )
     expect(linkOf(fixedOverride, item.id!)).toMatchObject({ state: 'detached', eventId: 'ov' })
+  })
+
+  it('a checked-in occurrence at an override or cancellation slot is held, not deleted (#813)', () => {
+    const master = link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })
+    const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    const slot = new Date('2027-01-15T12:00:00Z')
+    for (const status of ['confirmed', 'cancelled'] as const) {
+      const p = planSync(
+        state({
+          items: [{ ...item, status }],
+          links: map<LinkRow>([['gym0001', master]]),
+          events: map([['ci', event('ci', { seriesId: 's1', startAt: slot, checkedIn: true })]]),
+        }),
+      )
+      expect(p.eventDeletes, status).toEqual([])
+      expect(p.eventInserts, status).toEqual([])
+    }
   })
 
   it.each([
@@ -3659,8 +3684,16 @@ describe('planSync: RDATE occurrences (#756)', () => {
         expect(startsOf(p)).toEqual([nov(10, 15).getTime()])
       })
 
-      it('drops the instant of a checked-in row this run deletes', () => {
-        const gone = event('k1', { seriesId: 'sw', startAt: nov(10, 15), checkedIn: true })
+      it('keeps a checked-in row a cancellation names, and its instant (#813)', () => {
+        const kept = event('k1', { seriesId: 'sw', startAt: nov(10, 15), checkedIn: true })
+        const cancelled = child(nov(10, 15), { status: 'cancelled' })
+        const p = rebuild([['k1', kept]], { items: [edited(RDATES), cancelled] })
+        expect(p.eventDeletes).toEqual([])
+        expect(heldAt(p, nov(10, 15))).toBe(true)
+      })
+
+      it('drops the instant of an unchecked row this run deletes', () => {
+        const gone = event('k1', { seriesId: 'sw', startAt: nov(10, 15) })
         const cancelled = child(nov(10, 15), { status: 'cancelled' })
         const p = rebuild([['k1', gone]], { items: [edited(RDATES), cancelled] })
         expect(p.eventDeletes).toEqual(['k1'])
