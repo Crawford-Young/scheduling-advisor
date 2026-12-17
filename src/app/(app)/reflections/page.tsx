@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { listConversations, type ConversationRow } from '@/server/queries/conversations'
 import { ConversationTable } from '@/components/reflections/conversation-table'
 import { ConversationFilters } from '@/components/reflections/conversation-filters'
@@ -28,7 +28,7 @@ export default async function ReflectionsPage({
   searchParams,
 }: ReflectionsPageProps): Promise<React.JSX.Element> {
   const session = await auth()
-  if (!session?.user?.id) redirect('/login')
+  if (!session?.user?.id) redirectToLoginAt('/reflections')
 
   const { type, q } = await searchParams
   const filter = resolveFilter(type)

@@ -18,6 +18,14 @@ export const LOGIN_PATH = '/login'
 /** What the proxy answers a signed-out API call with (`src/proxy.ts`). */
 export const HTTP_UNAUTHORIZED = 401
 
+/**
+ * The request header that carries the address a page asked for, so the app
+ * layout (which has no `searchParams`) can send a signed-out person to /login
+ * to come back to it (#483). The proxy always overwrites it, so a client
+ * cannot make the layout redirect somewhere it chose.
+ */
+export const PATHNAME_HEADER = 'x-pathname'
+
 /** Far above a real authorize URL (redirect URI ≤ 2048, state ≤ 512), far below abuse. */
 const MAX_CALLBACK_LENGTH = 4096
 /**

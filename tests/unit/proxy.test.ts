@@ -261,4 +261,30 @@ describe('proxy handler', () => {
       expect(response.status).toBe(200)
     },
   )
+  describe('the request address handed on to the page (#483)', () => {
+    // Next copies a header set through `NextResponse.next({ request })` onto the
+    // request the page and layout read, as `x-middleware-request-<name>`.
+    const FORWARDED = 'x-middleware-request-x-pathname'
+
+    it('carries the pathname and query of a signed-in page request', async () => {
+      const response = await proxy(
+        proxyRequest('/calendar?view=week&date=2026-12-10', { signedIn: true }),
+      )
+      expect(response.headers.get(FORWARDED)).toBe('/calendar?view=week&date=2026-12-10')
+    })
+
+    it('replaces a client-supplied x-pathname with the real address', async () => {
+      const request = proxyRequest('/goals', { signedIn: true })
+      request.headers.set('x-pathname', '/me?spoofed=1')
+      const response = await proxy(request)
+      expect(response.headers.get(FORWARDED)).toBe('/goals')
+    })
+
+    it('forwards the address on the pass-through of a public handler path too', async () => {
+      const request = proxyRequest('/api/health')
+      request.headers.set('x-pathname', '/me')
+      const response = await proxy(request)
+      expect(response.headers.get(FORWARDED)).toBe('/api/health')
+    })
+  })
 })

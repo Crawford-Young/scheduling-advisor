@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import type { Metadata } from 'next'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { auth } from '@/auth'
 import { DayCheckIn, type DayCheckInProps } from '@/components/reflections/day-check-in'
 import { BackLink } from '@/components/layout/back-link'
@@ -65,7 +65,7 @@ export default async function CheckInPage({
   searchParams,
 }: CheckInPageProps): Promise<React.JSX.Element> {
   const session = await auth()
-  if (!session?.user?.id) redirect('/login')
+  if (!session?.user?.id) redirectToLoginAt('/check-in')
 
   const [{ from }, reflection, offerCy] = await Promise.all([
     searchParams,
@@ -73,7 +73,7 @@ export default async function CheckInPage({
     canTalkToCy(session.user.id),
   ])
   // Null only when signed out.
-  if (reflection === null) redirect('/login')
+  if (reflection === null) redirectToLoginAt('/check-in')
   const [note, measureFields] = await Promise.all([
     getDayNote(reflection.date),
     dayMeasureFields(reflection),

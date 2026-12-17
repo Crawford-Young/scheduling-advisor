@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { getUserEvents } from '@/server/queries/events'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getPendingFirstRun } from '@/server/queries/first-run'
@@ -46,7 +46,7 @@ export default async function CalendarPage({
   searchParams,
 }: CalendarPageProps): Promise<React.JSX.Element> {
   const session = await auth()
-  if (!session?.user?.id) redirect('/login')
+  if (!session?.user?.id) redirectToLoginAt('/calendar')
   const userId = session.user.id
 
   // cybond-specs#16: a new user with no events gets the first run in place of

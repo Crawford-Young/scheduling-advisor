@@ -1,6 +1,6 @@
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
@@ -60,7 +60,7 @@ interface TokensPageProps {
 
 export default async function TokensPage({ searchParams }: TokensPageProps) {
   const session = await auth()
-  if (!session?.user?.id) redirect('/login')
+  if (!session?.user?.id) redirectToLoginAt('/tokens')
   const { success, canceled } = await searchParams
 
   const [balance, ledger, user] = await Promise.all([

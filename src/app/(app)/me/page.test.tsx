@@ -151,7 +151,9 @@ describe('MePage', () => {
 
   it('redirects to /login when signed out', async () => {
     authMock.mockResolvedValue(null)
+    const { redirect } = await import('next/navigation')
     await expect(MePage()).rejects.toThrow('REDIRECT')
+    expect(redirect).toHaveBeenCalledWith('/login?callbackUrl=%2Fme')
   })
 
   it('reads every figure for the session user only', async () => {

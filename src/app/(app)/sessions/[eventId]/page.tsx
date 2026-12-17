@@ -1,7 +1,8 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
-import { notFound, redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
+import { notFound } from 'next/navigation'
 import { getSessionForEvent } from '@/server/queries/sessions'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCheckInForEvent } from '@/server/queries/check-ins'
@@ -29,10 +30,10 @@ interface SessionPageProps {
 export default async function SessionPage({
   params,
 }: SessionPageProps): Promise<React.JSX.Element> {
-  const session = await auth()
-  if (!session?.user?.id) redirect('/login')
-
   const { eventId } = await params
+  const session = await auth()
+  if (!session?.user?.id) redirectToLoginAt(`/sessions/${eventId}`)
+
   const [view, prefs, checkIn, goalLabels, prompts] = await Promise.all([
     getSessionForEvent(eventId),
     getCalendarPrefs(),

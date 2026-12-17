@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { eq } from 'drizzle-orm'
 import { ClipboardCheck, Coins, Goal, LayoutTemplate, LogOut, Plug, Settings } from 'lucide-react'
 import { auth, signOut } from '@/auth'
@@ -27,7 +27,7 @@ const FRIENDS_SEE_HEADING_ID = 'me-friends-see'
  */
 export default async function MePage(): Promise<React.JSX.Element> {
   const session = await auth()
-  if (!session?.user?.id) redirect('/login')
+  if (!session?.user?.id) redirectToLoginAt('/me')
   const userId = session.user.id
 
   const [balance, prefs, counts, gear, profileUser] = await Promise.all([

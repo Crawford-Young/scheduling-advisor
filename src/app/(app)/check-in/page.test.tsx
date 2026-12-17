@@ -102,11 +102,15 @@ describe('CheckInPage (#804)', () => {
   it('redirects to /login when unauthenticated', async () => {
     authMock.mockResolvedValueOnce(null as never)
     await expect(open()).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fcheck-in')
   })
 
   it('redirects to /login when the day reads as signed out', async () => {
     getDayReflectionMock.mockResolvedValueOnce(null)
     await expect(open()).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fcheck-in')
   })
 
   it('heads the page with a visible h1 and a way back, over today’s check-in', async () => {

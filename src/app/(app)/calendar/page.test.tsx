@@ -503,6 +503,8 @@ describe('CalendarPage', () => {
   it('redirects to /login when unauthenticated', async () => {
     authMock.mockResolvedValueOnce(null as never)
     await expect(CalendarPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fcalendar')
   })
 
   it('passes a valid ?view= and ?date= through unchanged', async () => {

@@ -1,7 +1,8 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
-import { redirect, notFound } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
+import { notFound } from 'next/navigation'
 import {
   getFriendPreviewWeekEvents,
   getProfileByUsername,
@@ -55,10 +56,10 @@ export default async function ProfilePage({
   params,
   searchParams,
 }: ProfilePageProps): Promise<React.JSX.Element> {
-  const session = await auth()
-  if (!session?.user?.id) redirect('/login')
-
   const { username } = await params
+  const session = await auth()
+  if (!session?.user?.id) redirectToLoginAt(`/u/${username}`)
+
   const identity = await getProfileByUsername(session.user.id, username)
   if (identity === null) notFound()
 

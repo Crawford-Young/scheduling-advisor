@@ -79,6 +79,8 @@ describe('FriendsPage', () => {
     authMock.mockResolvedValue(null)
 
     await expect(FriendsPage()).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Ffriends')
   })
 
   it('reads friends, incoming, and outgoing requests scoped to the session user', async () => {

@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { getEventTable } from '@/server/queries/event-table'
@@ -36,7 +36,7 @@ export default async function EventsPage({
 }: EventsPageProps): Promise<React.JSX.Element> {
   const session = await auth()
   const userId = session?.user?.id
-  if (!userId) redirect('/login')
+  if (!userId) redirectToLoginAt('/events')
 
   const params = await searchParams
   const view = parseEventsView(params)
