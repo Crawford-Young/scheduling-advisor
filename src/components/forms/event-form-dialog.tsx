@@ -33,6 +33,7 @@ import {
   type RemindMinutesBefore,
 } from '@/lib/schemas/reminders'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
+import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
@@ -506,7 +507,7 @@ function buildTime(date: Date, startTime: string, endTime: string, allDay: boole
   const shownStart = allDay ? ALL_DAY_START_TIME : startTime
   const shownEnd = allDay ? ALL_DAY_END_TIME : endTime
   const startAt = buildIso(date, shownStart)
-  const endAt = buildIso(date, shownEnd)
+  const endAt = allDay ? lastMinuteOfDay(date).toISOString() : buildIso(date, shownEnd)
   return { startAt, endAt, slot: gapSlot(startAt, endAt, shownStart, shownEnd, allDay) }
 }
 
