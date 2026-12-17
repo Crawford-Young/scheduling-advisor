@@ -49,12 +49,16 @@ vi.mock('@/lib/redis', () => ({
 }))
 // cybond-specs#48: one turn per user in flight. Held by default; a test
 // queues 'busy' or 'unavailable' with mockResolvedValueOnce.
-const { acquireTurnLock, releaseTurnLock } = vi.hoisted(() => {
+const { acquireTurnLock, releaseTurnLock, turnInFlight } = vi.hoisted(() => {
   const releaseTurnLock = vi.fn().mockResolvedValue(undefined)
   const acquireTurnLock = vi.fn().mockResolvedValue({ status: 'held', release: releaseTurnLock })
-  return { acquireTurnLock, releaseTurnLock }
+  const turnInFlight = vi.fn().mockResolvedValue(null)
+  return { acquireTurnLock, releaseTurnLock, turnInFlight }
 })
-vi.mock('@/server/chat-turn-lock', () => ({ acquireChatTurnLock: acquireTurnLock }))
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: acquireTurnLock,
+  getChatTurnInFlight: turnInFlight,
+}))
 vi.mock('ai', async () => {
   const actual = await vi.importActual<typeof import('ai')>('ai')
   return {
@@ -115,8 +119,8 @@ import { auth } from '@/auth'
 import { buildContextBlock } from '@/lib/chat/context-builder'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
-import { deductTokens } from '@/server/queries/tokens'
-import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
+import { deductTokens, getTokenBalance } from '@/server/queries/tokens'
+import { CHAT_ROUTE_MAX_DURATION_S, CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 import { buildChatTools } from '@/lib/chat/tools'
 import { ratelimit } from '@/lib/redis'
 import { streamText } from 'ai'
@@ -152,7 +156,6 @@ describe('POST /api/chat', () => {
 
   it('proceeds past gates when plan is null but token balance is sufficient', async () => {
     vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', plan: null } } as never)
-    const { getTokenBalance } = await import('@/server/queries/tokens')
     vi.mocked(getTokenBalance).mockResolvedValueOnce(10)
     mockFindFirst.mockResolvedValueOnce({ timezone: 'UTC' })
     const res = await POST(
@@ -163,7 +166,6 @@ describe('POST /api/chat', () => {
 
   it('returns 402 when token balance is insufficient', async () => {
     vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', plan: 'pro' } } as never)
-    const { getTokenBalance } = await import('@/server/queries/tokens')
     vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
     const res = await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: VALID_UUID }),
@@ -275,6 +277,7 @@ describe('POST /api/chat', () => {
   it('pins the function limit at 300 s, above the turn deadline', () => {
     const MS_PER_SECOND = 1000
     expect(maxDuration).toBe(300)
+    expect(maxDuration).toBe(CHAT_ROUTE_MAX_DURATION_S)
     expect(CHAT_TURN_DEADLINE_MS).toBeLessThan(maxDuration * MS_PER_SECOND)
   })
 
@@ -375,13 +378,67 @@ describe('POST /api/chat', () => {
     it('a turn already in flight: 409, nothing stored, no model call, no charge', async () => {
       mockAuthed()
       acquireTurnLock.mockResolvedValueOnce({ status: 'busy' })
+      turnInFlight.mockResolvedValueOnce(CONVO_ID)
       const res = await send()
       expect(res.status).toBe(409)
-      expect(await res.json()).toEqual({ error: 'turn_in_flight' })
+      expect(turnInFlight).toHaveBeenCalledWith('u1')
+      // In flight in this conversation: the client offers a reload to see it.
+      expect(await res.json()).toEqual({ error: 'turn_in_flight', here: true })
       expect(mockInsert).not.toHaveBeenCalled()
       expect(streamText).not.toHaveBeenCalled()
       expect(deductTokens).not.toHaveBeenCalled()
       expect(bumpConversationExpiryForUser).not.toHaveBeenCalled()
+    })
+
+    // #48 review round 2: the lock is per user, so a 409 says whether the
+    // turn in flight is this conversation's, when the holder can be read.
+    it('a turn in flight in another conversation: the 409 says so', async () => {
+      mockAuthed()
+      acquireTurnLock.mockResolvedValueOnce({ status: 'busy' })
+      turnInFlight.mockResolvedValueOnce('00000000-0000-4000-8000-000000000999')
+      const res = await send()
+      expect(res.status).toBe(409)
+      expect(await res.json()).toEqual({ error: 'turn_in_flight', here: false })
+    })
+
+    it('a holder that cannot be read: the 409 names no conversation', async () => {
+      mockAuthed()
+      acquireTurnLock.mockResolvedValueOnce({ status: 'busy' })
+      turnInFlight.mockResolvedValueOnce(null)
+      const res = await send()
+      expect(res.status).toBe(409)
+      expect(await res.json()).toEqual({ error: 'turn_in_flight' })
+    })
+
+    // #48 review round 2: the balance read before the limiter can be stale by
+    // the time the lock is taken (another turn's charge may land between), so
+    // it is read again under the lock; an empty balance frees it and stops.
+    it('reads the balance again under the lock: empty now means 402, lock freed', async () => {
+      mockAuthed()
+      vi.mocked(getTokenBalance).mockResolvedValueOnce(10).mockResolvedValueOnce(0)
+      const res = await send()
+      expect(res.status).toBe(402)
+      expect(await res.json()).toEqual({ error: 'insufficient_tokens' })
+      expect(getTokenBalance).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(getTokenBalance).mock.invocationCallOrder[1]).toBeGreaterThan(
+        acquireTurnLock.mock.invocationCallOrder[0]!,
+      )
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(streamText).not.toHaveBeenCalled()
+      expect(bumpConversationExpiryForUser).not.toHaveBeenCalled()
+    })
+
+    // A money path fails CLOSED: a balance that cannot be read refuses the turn.
+    it('a balance re-read that throws: refused, lock freed, nothing stored', async () => {
+      mockAuthed()
+      vi.mocked(getTokenBalance)
+        .mockResolvedValueOnce(10)
+        .mockRejectedValueOnce(new Error('db down'))
+      await expect(send()).rejects.toThrow('db down')
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(streamText).not.toHaveBeenCalled()
     })
 
     it('fails CLOSED when the lock cannot be read: 503, nothing stored, no model call', async () => {
@@ -1083,7 +1140,6 @@ describe('POST /api/chat', () => {
     })
 
     it('went through the balance and rate gates before the model call', async () => {
-      const { getTokenBalance } = await import('@/server/queries/tokens')
       await endRefused()
       expect(getTokenBalance).toHaveBeenCalledWith('u1')
       expect(ratelimit.limit).toHaveBeenCalled()
@@ -1193,7 +1249,6 @@ describe('POST /api/chat', () => {
 
     // The guard against free retries: every attempt passes the gates again.
     it('a retry after the error still meets the balance and rate gates', async () => {
-      const { getTokenBalance } = await import('@/server/queries/tokens')
       await endFailed()
       vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
       const broke = await POST(
@@ -1205,7 +1260,8 @@ describe('POST /api/chat', () => {
         makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
       )
       expect(limited.status).toBe(429)
-      expect(getTokenBalance).toHaveBeenCalledTimes(3)
+      // The first send reads it twice: before the limiter and under the lock.
+      expect(getTokenBalance).toHaveBeenCalledTimes(4)
       expect(ratelimit.limit).toHaveBeenCalledTimes(2)
       expect(streamText).toHaveBeenCalledTimes(1)
     })

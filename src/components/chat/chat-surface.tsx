@@ -2,13 +2,14 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useChat } from '@ai-sdk/react'
-import { DefaultChatTransport } from 'ai'
+import { APICallError, DefaultChatTransport } from 'ai'
 import type { UIMessage } from 'ai'
 import { ChatMessagesPanel } from '@/components/chat/chat-messages-panel'
 import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { extractText } from '@/lib/chat/message-content'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
@@ -21,7 +22,11 @@ const MIN_TOKEN_BALANCE = 1
 const REFUSED_FINISH_REASON = 'content-filter'
 // A refused reply is no useChat error, so it gets one: the panel shows its
 // usual "couldn't respond" row with Retry (it never shows this message text).
-const REFUSED_REPLY_ERROR = new Error('Cy declined to answer')
+// It carries the text of an error the route streams, the one non-HTTP error
+// the panel offers Retry for: the refused turn has ended (#48 review).
+const REFUSED_REPLY_ERROR = new Error(CHAT_STREAM_ERROR_MESSAGE)
+// The route stored nothing: another turn of the user's is still in flight (#48).
+const HTTP_CONFLICT = 409
 // Beside the loading dots while a reply started before a reload is still coming.
 const STILL_REPLYING_NOTE = 'Cy is still replying…'
 
@@ -129,9 +134,24 @@ export function ChatSurface({
   // newer message (a send, or a retry's reply) clears it.
   const [refusedAfterId, setRefusedAfterId] = React.useState<string | null>(null)
 
+  // The newest request that sent a new user turn: the composer's text, or null
+  // for a card line. Null itself for a Retry, whose user turn is stored already.
+  const unsentRef = React.useRef<{ readonly composerText: string | null } | null>(null)
+
   const { messages, sendMessage, regenerate, setMessages, status, error } = useChat<UIMessage>({
     transport,
     messages: replayedMessages,
+    // #48 review: a 409 stored nothing, so the send's user turn leaves the
+    // screen and its text goes back in the composer (unless something newer
+    // was typed), to send again once the turn in flight ends.
+    onError: (err) => {
+      const sent = unsentRef.current
+      unsentRef.current = null
+      if (sent === null || !APICallError.isInstance(err) || err.statusCode !== HTTP_CONFLICT) return
+      setMessages((current) => (current.at(-1)?.role === 'user' ? current.slice(0, -1) : current))
+      const text = sent.composerText
+      if (text !== null) setInput((current) => (current === '' ? text : current))
+    },
     onFinish: async ({ messages: finished, finishReason, isError }) => {
       const refusedNow = !isError && finishReason === REFUSED_FINISH_REASON
       let kept = finished
@@ -179,10 +199,17 @@ export function ChatSurface({
   // by the time a card resolves, so the transport body carries its id.
   const append = React.useCallback(
     (message: ChatAppendMessage): void => {
+      unsentRef.current = { composerText: null }
       void sendMessage({ text: message.content })
     },
     [sendMessage],
   )
+
+  // Called bare, so the click event never reaches regenerate (#486).
+  const retry = React.useCallback((): void => {
+    unsentRef.current = null
+    void regenerate()
+  }, [regenerate])
 
   const activeConversationId = conversation?.id ?? null
   const activeConversationTitle = conversation?.title ?? null
@@ -238,6 +265,7 @@ export function ChatSurface({
         }
         setConversationId(id)
       }
+      unsentRef.current = { composerText: input }
       await sendMessage({ text }, { body: { conversationId: id } })
     } finally {
       sendingRef.current = false
@@ -283,7 +311,7 @@ export function ChatSurface({
       inlineDayPreview={inlineDayPreview}
       inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
       error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
-      onRetry={regenerate}
+      onRetry={retry}
     />
   )
 }

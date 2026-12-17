@@ -1,8 +1,9 @@
 import * as React from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import type { UIMessage } from 'ai'
+import { APICallError, type UIMessage } from 'ai'
 import { ChatSurface } from './chat-surface'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import type { AppEvent } from './tool-result-renderer'
 
@@ -18,19 +19,22 @@ interface FinishOptions {
   readonly isError?: boolean
 }
 let capturedOnFinish: ((options: FinishOptions) => Promise<void>) | undefined
+let capturedOnError: ((error: Error) => void) | undefined
 const sendMessageMock = vi.fn().mockResolvedValue(undefined)
 const regenerateMock = vi.fn().mockResolvedValue(undefined)
 const setMessagesMock = vi.fn()
 
 interface UseChatConfig {
   readonly onFinish?: (options: FinishOptions) => Promise<void>
+  readonly onError?: (error: Error) => void
   readonly transport?: unknown
   readonly messages?: UIMessage[]
 }
 
 vi.mock('@ai-sdk/react', () => ({
-  useChat: ({ onFinish }: UseChatConfig) => {
+  useChat: ({ onFinish, onError }: UseChatConfig) => {
     capturedOnFinish = onFinish
+    capturedOnError = onError
     return {
       messages: useChatMessages,
       sendMessage: sendMessageMock,
@@ -58,7 +62,8 @@ interface TransportOptions {
   }) => { body: Record<string, unknown> }
 }
 let capturedTransportOptions: TransportOptions | undefined
-vi.mock('ai', () => ({
+vi.mock('ai', async (importOriginal) => ({
+  APICallError: (await importOriginal<typeof import('ai')>()).APICallError,
   DefaultChatTransport: class {
     constructor(options: TransportOptions) {
       capturedTransportOptions = options
@@ -206,6 +211,7 @@ describe('ChatSurface', () => {
     useChatError = undefined
     useChatStatus = 'ready'
     capturedOnFinish = undefined
+    capturedOnError = undefined
     capturedTransportOptions = undefined
     capturedInlineDayPreview = undefined
     capturedCarriedProposals = undefined
@@ -607,6 +613,9 @@ describe('ChatSurface', () => {
       renderSurface()
       await finish([asked], 'content-filter')
       expect(screen.getByTestId('panel-error')).toBeInTheDocument()
+      // The text of an error the route streams: the panel offers Retry for it,
+      // as the refused turn has ended (#48 review).
+      expect(screen.getByTestId('panel-error-message')).toHaveTextContent(CHAT_STREAM_ERROR_MESSAGE)
       fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
       expect(regenerateMock).toHaveBeenCalledTimes(1)
     })
@@ -754,6 +763,100 @@ describe('ChatSurface', () => {
         await capturedOnFinish?.({ messages: [asked], finishReason: undefined, isError: true })
       })
       expect(setMessagesMock).not.toHaveBeenCalled()
+    })
+  })
+
+  // #48 review: a 409 means the route stored nothing (another turn of the
+  // user's is in flight). The send's own user turn leaves the screen and its
+  // text goes back in the composer, ready to send once that turn ends.
+  describe('a send refused while another turn is in flight', () => {
+    const earlier = uiMessage('u0', 'user', 'Earlier question')
+    const conflict = (): APICallError =>
+      new APICallError({
+        message: 'turn_in_flight',
+        url: '/api/chat',
+        requestBodyValues: undefined,
+        statusCode: 409,
+        responseBody: '{"error":"turn_in_flight","here":false}',
+      })
+
+    function type(text: string): void {
+      fireEvent.change(screen.getByLabelText('chat input'), { target: { value: text } })
+    }
+
+    async function send(text: string): Promise<void> {
+      type(text)
+      await act(async () => {
+        await capturedPanelSubmit?.()
+      })
+    }
+
+    function refuse(error: Error = conflict()): void {
+      act(() => capturedOnError?.(error))
+    }
+
+    // The updater the surface handed setMessages, run against `messages`.
+    function keptAfter(messages: UIMessage[]): UIMessage[] {
+      const update = setMessagesMock.mock.calls.at(-1)![0] as (m: UIMessage[]) => UIMessage[]
+      return update(messages)
+    }
+
+    it('hands the text back and drops the unsent user turn', async () => {
+      renderSurface()
+      await send('Plan my Friday')
+      expect(screen.getByLabelText('chat input')).toHaveValue('')
+      refuse()
+      expect(screen.getByLabelText('chat input')).toHaveValue('Plan my Friday')
+      const unsent = uiMessage('u1', 'user', 'Plan my Friday')
+      expect(keptAfter([earlier, unsent])).toEqual([earlier])
+      // An updater that finds no user turn on the end leaves the list alone.
+      const reply = uiMessage('a0', 'assistant', 'Earlier answer')
+      expect(keptAfter([earlier, reply])).toEqual([earlier, reply])
+    })
+
+    it('keeps what was typed after the send', async () => {
+      renderSurface()
+      await send('Plan my Friday')
+      type('Something newer')
+      refuse()
+      expect(screen.getByLabelText('chat input')).toHaveValue('Something newer')
+    })
+
+    it('drops a card line, and puts nothing of it in the composer', async () => {
+      renderSurface()
+      act(() => capturedAppend?.({ role: 'user', content: '[CONFIRMED] Gym' }))
+      refuse()
+      expect(setMessagesMock).toHaveBeenCalledTimes(1)
+      expect(screen.getByLabelText('chat input')).toHaveValue('')
+    })
+
+    // A Retry resends a user turn the route already stored: it stays.
+    it('leaves a Retry alone: its user turn is stored', async () => {
+      useChatError = new Error(CHAT_STREAM_ERROR_MESSAGE)
+      renderSurface()
+      fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
+      expect(regenerateMock).toHaveBeenCalledExactlyOnceWith()
+      refuse()
+      expect(setMessagesMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('')
+    })
+
+    it('leaves other failures to the error row', async () => {
+      renderSurface()
+      await send('Plan my Friday')
+      refuse(new TypeError('Failed to fetch'))
+      expect(setMessagesMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('')
+    })
+
+    it('answers one refusal once', async () => {
+      renderSurface()
+      await send('Plan my Friday')
+      refuse()
+      type('')
+      refuse()
+      expect(setMessagesMock).toHaveBeenCalledTimes(1)
+      expect(screen.getByLabelText('chat input')).toHaveValue('')
     })
   })
 

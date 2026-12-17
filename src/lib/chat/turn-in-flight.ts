@@ -1,0 +1,42 @@
+import { z } from 'zod'
+
+// cybond-specs#48: the 409 the chat route sends while the user already has a
+// turn in flight. The turn lock is per user, so the body says whether that
+// turn is in the conversation that asked: only then can a reload of this page
+// show the reply. Shared by the route and the chat panel; client-safe.
+
+/** The 409 body's `error` when the caller already has a turn in flight. */
+export const TURN_IN_FLIGHT_ERROR = 'turn_in_flight'
+
+export interface TurnInFlightBody {
+  readonly error: typeof TURN_IN_FLIGHT_ERROR
+  /** Absent when the conversation holding the turn could not be read. */
+  readonly here?: boolean
+}
+
+/** Where the turn in flight is, as the client reads it from a 409. */
+export type TurnInFlightPlace = 'here' | 'elsewhere' | 'unknown'
+
+/** The 409 body for a turn in flight in `inFlight` (null: unread), asked from `conversationId`. */
+export function turnInFlightBody(
+  inFlight: string | null,
+  conversationId: string,
+): TurnInFlightBody {
+  if (inFlight === null) return { error: TURN_IN_FLIGHT_ERROR }
+  return { error: TURN_IN_FLIGHT_ERROR, here: inFlight === conversationId }
+}
+
+const bodySchema = z.object({ error: z.literal(TURN_IN_FLIGHT_ERROR), here: z.boolean() })
+
+/** Where a 409's body says the turn is; anything else it could hold is `unknown`. */
+export function turnInFlightPlace(responseBody: string | undefined): TurnInFlightPlace {
+  let json: unknown
+  try {
+    json = JSON.parse(responseBody ?? '')
+  } catch {
+    return 'unknown'
+  }
+  const parsed = bodySchema.safeParse(json)
+  if (!parsed.success) return 'unknown'
+  return parsed.data.here ? 'here' : 'elsewhere'
+}

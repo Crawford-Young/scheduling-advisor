@@ -15,6 +15,8 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { extractText } from '@/lib/chat/message-content'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { turnInFlightPlace } from '@/lib/chat/turn-in-flight'
 import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { cn } from '@/lib/utils'
@@ -54,7 +56,8 @@ const HTTP_FORBIDDEN = 403
 // Out of tokens: the balance gate answers this until the balance changes (#464).
 const HTTP_PAYMENT_REQUIRED = 402
 // Another turn is still in flight (cybond-specs#48): a Retry is refused again
-// until it ends, and then would ask the same question twice.
+// until it ends, and then would ask the same question twice. The body says
+// whether that turn is this chat's.
 const HTTP_CONFLICT = 409
 
 /** The one way on an error row offers in place of Retry: a click handler or a link. */
@@ -64,10 +67,13 @@ interface RecoveryAction {
   readonly href?: string
 }
 
-/** What the error row says and the one way on it offers; no `action` means Retry. */
+/**
+ * What the error row says and the one way on it offers: no `action` means
+ * Retry, and a null one offers nothing (the unsent text waits in the composer).
+ */
 interface ErrorRecovery {
   readonly message: string
-  readonly action?: RecoveryAction
+  readonly action?: RecoveryAction | null
 }
 
 function reloadPage(): void {
@@ -93,9 +99,29 @@ const SIGNED_OUT_RECOVERY: ErrorRecovery = {
 }
 
 /** A reload shows the reply still in flight, or the one that landed. */
+const RELOAD_TO_SEE_REPLY: RecoveryAction = { label: 'Reload to see the reply', run: reloadPage }
 const STILL_ANSWERING_RECOVERY: ErrorRecovery = {
   message: 'Cy is still answering.',
-  action: { label: 'Reload to see the reply', run: reloadPage },
+  action: RELOAD_TO_SEE_REPLY,
+}
+// The lock is per user (#48 review): a turn in another chat brings no reply to
+// this page, so nothing here promises one. Sending again works once it ends.
+const ANSWERING_ELSEWHERE_RECOVERY: ErrorRecovery = {
+  message: 'Cy is still answering in another chat. Try again in a moment.',
+  action: null,
+}
+const ANSWERING_SOMEWHERE_RECOVERY: ErrorRecovery = {
+  message: 'Cy is still answering. Try again in a moment.',
+  action: null,
+}
+/**
+ * The connection failed after the POST went out (#48 review). The turn may
+ * still be running on the server, and a Retry (regenerate) after it lands
+ * would store the question again and charge again; a reload shows the truth.
+ */
+const CONNECTION_LOST_RECOVERY: ErrorRecovery = {
+  message: 'The connection to Cy dropped.',
+  action: RELOAD_TO_SEE_REPLY,
 }
 
 /** Same wording and destination as the zero-balance composer in `ChatSurface`. */
@@ -104,15 +130,26 @@ const OUT_OF_TOKENS_RECOVERY: ErrorRecovery = {
   action: { label: 'Get tokens', href: '/tokens' },
 }
 
+const IN_FLIGHT_RECOVERY = {
+  here: STILL_ANSWERING_RECOVERY,
+  elsewhere: ANSWERING_ELSEWHERE_RECOVERY,
+  unknown: ANSWERING_SOMEWHERE_RECOVERY,
+} as const
+
 function recoveryFor(error: Error): ErrorRecovery {
-  if (!APICallError.isInstance(error)) return RETRY_RECOVERY
+  // Every error the route streams reaches useChat as this one fixed text (#335):
+  // that turn has ended, so a Retry starts the only one. Any other error that
+  // is no HTTP answer is the connection failing on the way.
+  if (!APICallError.isInstance(error)) {
+    return error.message === CHAT_STREAM_ERROR_MESSAGE ? RETRY_RECOVERY : CONNECTION_LOST_RECOVERY
+  }
   switch (error.statusCode) {
     case HTTP_UNAUTHORIZED:
       return SIGNED_OUT_RECOVERY
     case HTTP_PAYMENT_REQUIRED:
       return OUT_OF_TOKENS_RECOVERY
     case HTTP_CONFLICT:
-      return STILL_ANSWERING_RECOVERY
+      return IN_FLIGHT_RECOVERY[turnInFlightPlace(error.responseBody)]
     case HTTP_BAD_REQUEST:
     case HTTP_FORBIDDEN:
       return REFUSED_RECOVERY
@@ -316,7 +353,7 @@ export function ChatMessagesPanel({
               <p role="alert" className="text-destructive-text text-sm">
                 {recovery.message}
               </p>
-              {recovery.action?.href ? (
+              {recovery.action === null ? null : recovery.action?.href ? (
                 // A replaced composer (zero balance) already offers this link; one is enough.
                 inputReplacement === undefined && (
                   <Button asChild variant="ghost" size="sm">

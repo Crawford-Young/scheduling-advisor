@@ -64,14 +64,17 @@ export default async function ChatPage({
 
   if (!conversation) notFound()
 
-  const [initialMessages, tokenBalance, signupDeal, newestTurn, inFlightConversation] =
-    await Promise.all([
-      getConversationMessages(conversationId),
-      getTokenBalance(session.user.id),
-      getActiveSignupDeal(),
-      getNewestTurn(session.user.id, conversationId),
-      getChatTurnInFlight(session.user.id),
-    ])
+  // The lock is read first, on its own (#48 review): a turn that ends between
+  // the two reads then shows its reply in the messages, and is never missed by
+  // a message read that ran before it landed and a lock read that ran after it
+  // was freed. That miss would show a lone user turn with no reply coming.
+  const inFlightConversation = await getChatTurnInFlight(session.user.id)
+  const [initialMessages, tokenBalance, signupDeal, newestTurn] = await Promise.all([
+    getConversationMessages(conversationId),
+    getTokenBalance(session.user.id),
+    getActiveSignupDeal(),
+    getNewestTurn(session.user.id, conversationId),
+  ])
   // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
   // layout shows Cy still replying and re-reads the page until the reply lands.
   const replyPending = isReplyPending(

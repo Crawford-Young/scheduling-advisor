@@ -5,6 +5,11 @@ import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
 import { APICallError, type UIMessage } from 'ai'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+
+// What useChat holds after the route streamed an error: the turn ended on the
+// server, so a Retry starts the only turn (#335).
+const serverError = (): Error => new Error(CHAT_STREAM_ERROR_MESSAGE)
 
 // ai@7 UIMessage builders — messages are `parts` arrays, not a flat `content`
 // string, and tool calls are `tool-<name>` parts gated on `state`.
@@ -188,7 +193,7 @@ describe('ChatMessagesPanel', () => {
     })
 
     it('gives the error row the same avatar column as an assistant row', () => {
-      render(<ChatMessagesPanel messages={[]} {...noopFns} error={new Error('boom')} />)
+      render(<ChatMessagesPanel messages={[]} {...noopFns} error={serverError()} />)
       const row = screen.getByRole('alert').closest('.flex.justify-start') as HTMLElement
       const [avatar] = cyAvatars(row)
       expect(row.firstElementChild).toBe(avatar)
@@ -381,13 +386,13 @@ describe('ChatMessagesPanel', () => {
 
   describe('error state', () => {
     it('renders the error message and a Retry button when an error is present', () => {
-      render(<ChatMessagesPanel messages={[]} {...noopFns} error={new Error('boom')} />)
+      render(<ChatMessagesPanel messages={[]} {...noopFns} error={serverError()} />)
       expect(screen.getByText("Cy couldn't respond. Try again.")).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     })
 
     it('announces the failure as an alert in the destructive text tone', () => {
-      render(<ChatMessagesPanel messages={[]} {...noopFns} error={new Error('boom')} />)
+      render(<ChatMessagesPanel messages={[]} {...noopFns} error={serverError()} />)
       const alert = screen.getByRole('alert')
       expect(alert).toHaveTextContent("Cy couldn't respond. Try again.")
       expect(alert).toHaveClass('text-destructive-text')
@@ -396,12 +401,7 @@ describe('ChatMessagesPanel', () => {
     it('calls onRetry once when Retry is clicked', () => {
       const onRetry = vi.fn()
       render(
-        <ChatMessagesPanel
-          messages={[]}
-          {...noopFns}
-          error={new Error('boom')}
-          onRetry={onRetry}
-        />,
+        <ChatMessagesPanel messages={[]} {...noopFns} error={serverError()} onRetry={onRetry} />,
       )
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
       expect(onRetry).toHaveBeenCalledTimes(1)
@@ -414,18 +414,19 @@ describe('ChatMessagesPanel', () => {
     })
 
     it('does not render loading dots when an error is present', () => {
-      render(<ChatMessagesPanel messages={[]} {...noopFns} isLoading error={new Error('boom')} />)
+      render(<ChatMessagesPanel messages={[]} {...noopFns} isLoading error={serverError()} />)
       expect(screen.queryByTestId('loading-dots')).not.toBeInTheDocument()
     })
 
     // #383: a request the route refuses (400, 403) fails the same way on every
     // Retry, so the row offers a reload instead; other failures keep Retry.
-    const httpError = (statusCode: number): APICallError =>
+    const httpError = (statusCode: number, responseBody = '{"error":"x"}'): APICallError =>
       new APICallError({
-        message: '{"error":"x"}',
+        message: responseBody,
         url: '/api/chat',
         requestBodyValues: undefined,
         statusCode,
+        responseBody,
       })
 
     it.each([400, 403])('offers a reload, not Retry, after a %i', (statusCode) => {
@@ -454,14 +455,71 @@ describe('ChatMessagesPanel', () => {
     // Retry after a dropped connection, another tab). A Retry would only be
     // refused again, or ask twice once the first lands, so the row offers a
     // reload, which shows the reply in flight or the one that landed.
-    it('says Cy is still answering after a 409, and offers a reload, not Retry', async () => {
+    it('says Cy is still answering after a 409 for this chat, and offers a reload, not Retry', async () => {
       const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
       const onRetry = vi.fn()
       try {
         const { container } = render(
-          <ChatMessagesPanel messages={[]} {...noopFns} error={httpError(409)} onRetry={onRetry} />,
+          <ChatMessagesPanel
+            messages={[]}
+            {...noopFns}
+            error={httpError(409, '{"error":"turn_in_flight","here":true}')}
+            onRetry={onRetry}
+          />,
         )
         expect(screen.getByRole('alert')).toHaveTextContent('Cy is still answering.')
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Reload to see the reply' }))
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(onRetry).not.toHaveBeenCalled()
+        expect(await axe(container)).toHaveNoViolations()
+      } finally {
+        reload.mockRestore()
+      }
+    })
+
+    // #48 review: the lock is per user. A turn in another chat brings no reply
+    // to this page, so nothing here promises one, and no Retry or reload is
+    // offered: the unsent text waits in the composer for a second try.
+    it.each([
+      [
+        'another chat',
+        '{"error":"turn_in_flight","here":false}',
+        'Cy is still answering in another chat. Try again in a moment.',
+      ],
+      [
+        'a chat it cannot name',
+        '{"error":"turn_in_flight"}',
+        'Cy is still answering. Try again in a moment.',
+      ],
+    ])('after a 409 for %s: says so, offers no reload and no Retry', async (_, body, message) => {
+      const { container } = render(
+        <ChatMessagesPanel messages={[]} {...noopFns} error={httpError(409, body)} />,
+      )
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent(message)
+      // The error row holds its message only (the composer's Send is elsewhere).
+      expect(within(alert.parentElement!).queryByRole('button')).not.toBeInTheDocument()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    // #48 review: an error the route streams reaches useChat as its fixed text;
+    // anything else that is no HTTP answer is the connection failing after the
+    // POST went out. The turn may still be running on the server, so a Retry
+    // (regenerate) could store the question twice and charge twice: the row
+    // offers a reload, which shows the reply in flight or the one that landed.
+    it.each([
+      ['a fetch that failed', new TypeError('Failed to fetch')],
+      ['a stream that broke', new TypeError('network error')],
+      ['any other failure on the way', new Error('boom')],
+    ])('offers a reload, never Retry, after %s', async (_, error) => {
+      const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+      const onRetry = vi.fn()
+      try {
+        const { container } = render(
+          <ChatMessagesPanel messages={[]} {...noopFns} error={error} onRetry={onRetry} />,
+        )
+        expect(screen.getByRole('alert')).toHaveTextContent('The connection to Cy dropped.')
         expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Reload to see the reply' }))
         expect(reload).toHaveBeenCalledTimes(1)
@@ -525,12 +583,7 @@ describe('ChatMessagesPanel', () => {
     it('calls onRetry with no arguments when Retry is clicked', () => {
       const onRetry = vi.fn()
       render(
-        <ChatMessagesPanel
-          messages={[]}
-          {...noopFns}
-          error={new Error('boom')}
-          onRetry={onRetry}
-        />,
+        <ChatMessagesPanel messages={[]} {...noopFns} error={serverError()} onRetry={onRetry} />,
       )
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
       expect(onRetry).toHaveBeenCalledExactlyOnceWith()
@@ -540,7 +593,7 @@ describe('ChatMessagesPanel', () => {
       ['a 429', httpError(429)],
       ['a 500', httpError(500)],
       ['a 503', httpError(503)],
-      ['a network failure', new TypeError('Failed to fetch')],
+      ['an error the route streamed', serverError()],
     ])('keeps Retry after %s', (_, error) => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} error={error} />)
       expect(screen.getByRole('alert')).toHaveTextContent("Cy couldn't respond. Try again.")

@@ -1,5 +1,6 @@
 import { redis } from '@/lib/redis'
-import { reportError } from '@/lib/report-error'
+import { logger } from '@/lib/logger'
+import { errorName } from '@/lib/log-error'
 import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 
 // cybond-specs#48: one Cy turn in flight per user. The balance is read before
@@ -14,6 +15,12 @@ const VALUE_SEPARATOR = ':'
 // Past the reply-pending window no turn can still be running, so a lock its
 // release never reached (a function killed mid-turn) frees the user then.
 const TTL_MARGIN_MS = 10_000
+
+// An Upstash error can carry the command it failed on (the key, so the user
+// id, and the value): only the class name of what was thrown is logged.
+function logFailure(error: unknown, step: 'acquire' | 'release' | 'read'): void {
+  logger.error({ errorName: errorName(error) }, `chat turn lock: ${step} failed`)
+}
 
 /** How long an unreleased lock lasts: just over the reply-pending window. */
 export const CHAT_TURN_LOCK_TTL_MS = REPLY_PENDING_WINDOW_MS + TTL_MARGIN_MS
@@ -47,14 +54,14 @@ export async function acquireChatTurnLock(
     const set = await redis.set(key, value, { nx: true, px: CHAT_TURN_LOCK_TTL_MS })
     if (set !== 'OK') return { status: 'busy' }
   } catch (error) {
-    reportError(error)
+    logFailure(error, 'acquire')
     return { status: 'unavailable' }
   }
   const release = async (): Promise<void> => {
     try {
       await redis.eval(RELEASE_SCRIPT, [key], [value])
     } catch (error) {
-      reportError(error)
+      logFailure(error, 'release')
     }
   }
   return { status: 'held', release }
@@ -71,7 +78,7 @@ export async function getChatTurnInFlight(userId: string): Promise<string | null
     if (typeof value !== 'string') return null
     return value.split(VALUE_SEPARATOR)[0] ?? null
   } catch (error) {
-    reportError(error)
+    logFailure(error, 'read')
     return null
   }
 }

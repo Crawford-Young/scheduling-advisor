@@ -41,7 +41,8 @@ import {
   type CompletedStep,
 } from '@/server/chat-settle'
 import { getViewerTimeZone } from '@/server/viewer-zone'
-import { acquireChatTurnLock } from '@/server/chat-turn-lock'
+import { acquireChatTurnLock, getChatTurnInFlight } from '@/server/chat-turn-lock'
+import { turnInFlightBody } from '@/lib/chat/turn-in-flight'
 
 // #48: a turn outlives its request, so the function's limit is pinned here,
 // not left to the platform default; the turn's deadline (CHAT_TURN_DEADLINE_MS,
@@ -50,8 +51,9 @@ import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 export const maxDuration = 300
 
 const MIN_CREDITS = 1
-// cybond-specs#48: the 409 body when the caller already has a turn in flight.
-const TURN_IN_FLIGHT_ERROR = 'turn_in_flight'
+const INSUFFICIENT_TOKENS_ERROR = 'insufficient_tokens'
+const HTTP_PAYMENT_REQUIRED = 402
+const HTTP_CONFLICT = 409
 type StreamPart = TextStreamPart<ToolSet>
 // The AI SDK's finish reason for a provider stream cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
@@ -104,7 +106,7 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   const balance = await getTokenBalance(session.user.id)
   if (balance < MIN_CREDITS) {
-    return Response.json({ error: 'insufficient_tokens' }, { status: 402 })
+    return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
   }
 
   // Fail CLOSED: this route spends model credits, so no limiter means no run.
@@ -159,10 +161,12 @@ export async function POST(req: NextRequest): Promise<Response> {
   // first still runs. One turn per user: taken before anything is stored, so
   // a refused POST stores, runs and charges nothing. Fails CLOSED like the
   // limiter: a lock that cannot be read refuses the turn. Every end of the
-  // turn below frees it; its TTL is the backstop.
+  // turn below frees it; its TTL is the backstop. The lock is per user, so the
+  // 409 says whether the turn in flight is in this conversation (#48 review).
   const lock = await acquireChatTurnLock(userId, conversationId)
   if (lock.status === 'busy') {
-    return Response.json({ error: TURN_IN_FLIGHT_ERROR }, { status: 409 })
+    const inFlight = await getChatTurnInFlight(userId)
+    return Response.json(turnInFlightBody(inFlight, conversationId), { status: HTTP_CONFLICT })
   }
   if (lock.status === 'unavailable') {
     return Response.json({ error: UNAVAILABLE_MESSAGE }, { status: 503 })
@@ -181,6 +185,13 @@ export async function POST(req: NextRequest): Promise<Response> {
   // counts, so a typed message, even with the same text, is always stored.
   // A user turn that fails to store leaves no turn: only the lock is freed.
   try {
+    // The balance read above ran before the lock: a turn that ended in
+    // between may have spent the last credit, so it is read again under the
+    // lock (#48 review). A read that throws refuses the turn, as above.
+    if ((await getTokenBalance(userId)) < MIN_CREDITS) {
+      await lock.release()
+      return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
+    }
     const alreadyStored =
       trigger === 'regenerate-message' &&
       (await isStoredTrailingUserTurn(userId, conversationId, lastMessage.content))

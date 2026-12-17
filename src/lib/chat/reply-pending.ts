@@ -4,10 +4,17 @@
 // imports.
 
 /**
+ * The chat route's `maxDuration`, in seconds. Next reads that export as a
+ * literal, so the route spells it out and its test pins it to this value;
+ * the turn deadline and the turn lock's TTL are checked against it.
+ */
+export const CHAT_ROUTE_MAX_DURATION_S = 300
+
+/**
  * How long one chat turn may generate before the route cuts it off. A
  * client disconnect no longer ends a turn, so this deadline is what bounds
- * it. It stays under the chat route's pinned `maxDuration` (300 s), with
- * room left for the settle that follows.
+ * it. It stays under the chat route's pinned `maxDuration`, with room left
+ * for the settle that follows.
  */
 export const CHAT_TURN_DEADLINE_MS = 270_000
 

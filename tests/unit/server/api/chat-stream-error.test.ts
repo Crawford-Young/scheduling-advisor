@@ -56,17 +56,22 @@ const { LEAVE } = vi.hoisted(() => ({ LEAVE: 'LEAVE' }))
 // Redis compare-and-delete does. Each release is recorded, by the turn that
 // took the lock, so a test can tell which turn released and when.
 const { turnLock, releaseTurn } = vi.hoisted(() => {
-  const turnLock: { holder: number | null; taken: number } = { holder: null, taken: 0 }
+  const turnLock: { holder: number | null; conversation: string | null; taken: number } = {
+    holder: null,
+    conversation: null,
+    taken: 0,
+  }
   const releaseTurn = vi.fn((turn: number) => {
     if (turnLock.holder === turn) turnLock.holder = null
   })
   return { turnLock, releaseTurn }
 })
 vi.mock('@/server/chat-turn-lock', () => ({
-  acquireChatTurnLock: vi.fn(async () => {
+  acquireChatTurnLock: vi.fn(async (_userId: string, conversationId: string) => {
     if (turnLock.holder !== null) return { status: 'busy' }
     const turn = ++turnLock.taken
     turnLock.holder = turn
+    turnLock.conversation = conversationId
     return {
       status: 'held',
       release: async () => {
@@ -74,6 +79,7 @@ vi.mock('@/server/chat-turn-lock', () => ({
       },
     }
   }),
+  getChatTurnInFlight: vi.fn(async () => (turnLock.holder === null ? null : turnLock.conversation)),
 }))
 
 // Work the route hands to next/server's after(), held so a test can await it.
@@ -1621,6 +1627,19 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(turnLock.holder).toBeNull()
     })
 
+    // after() takes the turn's generation first; with no request scope it
+    // throws, and the turn runs on regardless, so its end still frees the lock.
+    it('an after() that throws for the generation still releases it once', async () => {
+      vi.mocked(after).mockImplementationOnce(() => {
+        throw new RangeError('after outside a request scope')
+      })
+      model.plan = [{ parts: reply('All done.') }]
+      await runTurn()
+      await vi.waitFor(() => expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1))
+      releasedAfter(vi.mocked(deductTokens))
+      expect(turnLock.holder).toBeNull()
+    })
+
     it('a provider error after some text releases it once', async () => {
       model.plan = [
         {
@@ -1679,7 +1698,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
 
       const second = await startTurn()
       expect(second.status).toBe(409)
-      expect(await second.json()).toEqual({ error: 'turn_in_flight' })
+      // The turn in flight is this conversation's: the client offers a reload.
+      expect(await second.json()).toEqual({ error: 'turn_in_flight', here: true })
       expect(streamText).toHaveBeenCalledTimes(1)
       expect(model.calls).toBe(1)
       expect(mockInsertValues.mock.calls.length).toBe(userRows)

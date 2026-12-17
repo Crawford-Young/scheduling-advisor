@@ -263,6 +263,26 @@ describe('ChatPage', () => {
       expect(replyPending()).toBe('false')
     })
 
+    // #48 review round 2: a turn frees its lock only after its reply is
+    // stored, so the lock is read first: one read as free means the history
+    // read after it already holds the reply.
+    it('reads the lock before the messages and the newest turn', async () => {
+      let free!: (value: string | null) => void
+      inFlightMock.mockReturnValueOnce(
+        new Promise<string | null>((resolve) => {
+          free = resolve
+        }),
+      )
+      const page = pageElement()
+      await vi.waitFor(() => expect(inFlightMock).toHaveBeenCalledTimes(1))
+      expect(messagesMock).not.toHaveBeenCalled()
+      expect(newestTurnMock).not.toHaveBeenCalled()
+      free(null)
+      await page
+      expect(messagesMock).toHaveBeenCalledTimes(1)
+      expect(newestTurnMock).toHaveBeenCalledTimes(1)
+    })
+
     // #48 review: the layout holds the pending state it was armed with, so it
     // is keyed by the conversation: a switch remounts it with fresh state.
     it('keys the layout by the conversation id', async () => {
