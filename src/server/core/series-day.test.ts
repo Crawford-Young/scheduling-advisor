@@ -788,6 +788,56 @@ describe('updateSeriesDayFor: a time change', () => {
       expect(writes().at(-1)!.params.slice(0, 2)).toEqual([MOVED.startAt, MOVED.endAt])
     })
 
+    describe('an end before the edited row (#873)', () => {
+      /** Monday 12 January, 08:30 Berlin: before the edited row's 09:00. */
+      const UNTIL = '2026-01-12 07:30:00+00'
+      /** Monday 08:00 to 08:30 Berlin: on or before the end. */
+      const EARLIER = { startAt: '2026-01-12T07:00:00.000Z', endAt: '2026-01-12T07:30:00.000Z' }
+      const DETACH = 'set "series_id" = ?'
+
+      function detaches(): Call[] {
+        return writes().filter((call) => shape(call.sql).includes(DETACH))
+      }
+
+      function moveIndex(): number {
+        return writes().findIndex((call) =>
+          shape(call.sql).startsWith('update "events" set "start_at" = ?, "end_at" = ?'),
+        )
+      }
+
+      beforeEach(() => {
+        proxy.respond = storedAs({ series: { until: UNTIL } })
+      })
+
+      it('never detaches the edited row before its own move, so the move lands', async () => {
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...EARLIER })
+
+        const [before, ...after] = detaches()
+        // The rows past the end that only a check-in keeps, less the edited one.
+        expect(shape(before!.sql)).toContain('"events"."id" <> ?')
+        expect(before!.params).toContain(EVENT)
+        expect(writes().indexOf(before!)).toBeLessThan(moveIndex())
+        expect(writes()[moveIndex()]!.params.slice(0, 2)).toEqual([EARLIER.startAt, EARLIER.endAt])
+        // Moved onto or before the end: it stays in the series.
+        expect(after).toEqual([])
+      })
+
+      it('moved and still past the end, the edited row is detached after its move', async () => {
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        const edited = detaches().at(-1)!
+        expect(writes().indexOf(edited)).toBeGreaterThan(moveIndex())
+        const where = shape(edited.sql).slice(shape(edited.sql).indexOf(' where '))
+        expect(where).toContain('"events"."id" = ?')
+        expect(where).toContain('"events"."fixed" = ?')
+        expect(where).toContain('not linked')
+        expect(where).toContain('exists (select')
+        expect(where).not.toContain('not exists (select')
+        expect(edited.params).toContain(EVENT)
+        expect(edited.params[0]).toBeNull()
+      })
+    })
+
     it('every other row on its slot: the plan stops at the stored mark', async () => {
       proxy.respond = storedAs({
         upcoming: [['2026-01-14T08:00:00.000Z', '2026-01-14T08:30:00.000Z', false]],
