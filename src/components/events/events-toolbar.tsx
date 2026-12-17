@@ -45,13 +45,21 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
   const router = useRouter()
   const [text, setText] = React.useState(view.q)
   const [seenQ, setSeenQ] = React.useState(view.q)
-  const [sentQ, setSentQ] = React.useState(view.q)
+  // The searches this box sent that the URL has not echoed back yet, oldest first.
+  const [pending, setPending] = React.useState<readonly string[]>([])
 
-  // A search changed elsewhere (Clear filters, Back) replaces the box; the
-  // echo of this box's own search does not, so typing on is never clobbered.
+  // A search changed elsewhere (Clear filters, Back) replaces the box. The echo
+  // of a search this box sent does not, however late it lands behind a newer
+  // one, so typing on is never clobbered.
   if (view.q !== seenQ) {
     setSeenQ(view.q)
-    if (view.q !== sentQ) setText(view.q)
+    const echoed = pending.indexOf(view.q)
+    if (echoed >= 0) {
+      setPending(pending.slice(echoed + 1))
+    } else {
+      setPending([])
+      setText(view.q)
+    }
   }
 
   const navigate = React.useCallback(
@@ -65,13 +73,15 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
 
   React.useEffect(() => {
     const q = toSearch(text)
-    if (q === view.q) return undefined
+    // What the URL holds or is about to: a late echo of an older search must
+    // not make the box look unsent and push the same search again.
+    if (q === (pending.at(-1) ?? view.q)) return undefined
     const timer = setTimeout(() => {
-      setSentQ(q)
+      setPending((sent) => [...sent, q])
       navigate({ q })
     }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [text, view.q, navigate])
+  }, [text, view.q, pending, navigate])
 
   return (
     <div className="flex flex-wrap items-center gap-2">
