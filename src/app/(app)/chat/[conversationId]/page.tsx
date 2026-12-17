@@ -6,6 +6,8 @@ import { eq, and, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { getNewestTurn } from '@/server/queries/chat-turns'
+import { isReplyPending } from '@/lib/chat/reply-pending'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { buildReflectionPrompt } from '@/lib/day-check-in'
@@ -61,11 +63,15 @@ export default async function ChatPage({
 
   if (!conversation) notFound()
 
-  const [initialMessages, tokenBalance, signupDeal] = await Promise.all([
+  const [initialMessages, tokenBalance, signupDeal, newestTurn] = await Promise.all([
     getConversationMessages(conversationId),
     getTokenBalance(session.user.id),
     getActiveSignupDeal(),
+    getNewestTurn(session.user.id, conversationId),
   ])
+  // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
+  // layout shows Cy still replying and re-reads the page until the reply lands.
+  const replyPending = isReplyPending(newestTurn, conversation.updatedAt, new Date())
   const { seed } = await searchParams
   const prefill = await dayPrefill(seed, conversation.type, initialMessages.length)
 
@@ -84,6 +90,7 @@ export default async function ChatPage({
       tokenBalance={tokenBalance}
       signupDeal={signupDeal}
       prefill={prefill}
+      replyPending={replyPending}
     />
   )
 }

@@ -101,6 +101,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     inputReplacement,
     error,
     onRetry,
+    loadingNote,
   }: {
     messages: readonly UIMessage[]
     input: string
@@ -122,6 +123,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     inputReplacement?: React.ReactNode
     error?: Error
     onRetry?: () => void
+    loadingNote?: string
   }) => {
     capturedPanelSubmit = handleSubmit
     capturedAppend = append
@@ -132,7 +134,12 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     capturedCarriedProposals = carriedProposals
     capturedInlineDayPreview = inlineDayPreview
     return (
-      <form data-testid="surface-form" data-loading={String(isLoading)} onSubmit={handleSubmit}>
+      <form
+        data-testid="surface-form"
+        data-loading={String(isLoading)}
+        data-loading-note={loadingNote ?? ''}
+        onSubmit={handleSubmit}
+      >
         {messages.map((m) => (
           <div key={m.id} data-testid="message">
             {messageText(m)}
@@ -841,6 +848,124 @@ describe('ChatSurface', () => {
       useChatMessages = [uiMessage('1', 'user', 'Only one')]
       renderSurface({ conversation: { id: 'c1', title: null } })
       expect(setConversationTitleMock).not.toHaveBeenCalled()
+    })
+
+    // #48: the title action revalidates, and a revalidating action answered by
+    // a newer deploy makes Next reload the page, which cut the reply off. So
+    // it waits until the reply is done.
+    it.each(['submitted', 'streaming'] as const)(
+      'waits while the reply is %s, then sets the title once it is done (#48)',
+      async (status) => {
+        useChatMessages = [
+          uiMessage('1', 'user', 'Tell me about scheduling'),
+          uiMessage('2', 'assistant', 'Sure!'),
+        ]
+        useChatStatus = status
+        const onTitleGenerated = vi.fn()
+        const untitled = { id: 'c1', title: null }
+        const view = renderSurface({ conversation: untitled, onTitleGenerated })
+        await act(async () => {})
+        expect(setConversationTitleMock).not.toHaveBeenCalled()
+        expect(onTitleGenerated).not.toHaveBeenCalled()
+        useChatStatus = 'ready'
+        view.rerender(
+          <ChatSurface
+            conversation={untitled}
+            initialMessages={initialMessages}
+            initialTokenBalance={50}
+            onTitleGenerated={onTitleGenerated}
+          />,
+        )
+        await vi.waitFor(() => {
+          expect(setConversationTitleMock).toHaveBeenCalledWith('c1', 'Tell me about scheduling')
+        })
+        expect(setConversationTitleMock).toHaveBeenCalledTimes(1)
+      },
+    )
+  })
+
+  // #48: the page was reloaded while Cy was replying; the server is still
+  // generating the reply and stores it when done.
+  describe('a reply still being generated (#48)', () => {
+    const reply: ConversationMessage[] = [
+      ...initialMessages,
+      { id: 'reply-1', role: 'assistant', content: 'Here is your week.' },
+    ]
+    const surface = (
+      awaitingReply: boolean,
+      messages: readonly ConversationMessage[] = initialMessages,
+      balance = 50,
+    ): React.JSX.Element => (
+      <ChatSurface
+        conversation={existingConversation}
+        initialMessages={messages}
+        initialTokenBalance={balance}
+        awaitingReply={awaitingReply}
+      />
+    )
+
+    it('shows Cy still replying, as loading', () => {
+      render(surface(true))
+      const form = screen.getByTestId('surface-form')
+      expect(form).toHaveAttribute('data-loading', 'true')
+      expect(form).toHaveAttribute('data-loading-note', 'Cy is still replying…')
+    })
+
+    it('a reply this page is streaming carries no such note', () => {
+      useChatStatus = 'streaming'
+      render(surface(false))
+      const form = screen.getByTestId('surface-form')
+      expect(form).toHaveAttribute('data-loading', 'true')
+      expect(form).toHaveAttribute('data-loading-note', '')
+    })
+
+    it('sends nothing while waiting, so no second paid turn starts', async () => {
+      render(surface(true))
+      fireEvent.change(screen.getByLabelText('chat input'), { target: { value: 'Hello?' } })
+      await act(async () => capturedPanelSubmit?.())
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('Hello?')
+    })
+
+    it('picks the stored reply up when it lands', async () => {
+      const view = render(surface(true))
+      expect(setMessagesMock).not.toHaveBeenCalled()
+      view.rerender(surface(false, reply))
+      await vi.waitFor(() => expect(setMessagesMock).toHaveBeenCalledTimes(1))
+      expect(setMessagesMock.mock.calls[0]![0]).toEqual([
+        uiMessage('seed-1', 'user', 'Previously said'),
+        uiMessage('reply-1', 'assistant', 'Here is your week.'),
+      ])
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
+    })
+
+    // #48 review: the landed reply was charged at the server, and the page
+    // re-read brought the new balance; the composer and the token chip follow.
+    it('takes the re-read balance when the reply lands, and tells the token chip', async () => {
+      const dispatchSpy = vi.spyOn(window, 'dispatchEvent')
+      try {
+        const view = render(surface(true, initialMessages, 5))
+        expect(dispatchSpy).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'token-balance-changed' }),
+        )
+        view.rerender(surface(false, reply, 0))
+        await vi.waitFor(() =>
+          expect(screen.getByRole('link', { name: /get tokens/i })).toBeInTheDocument(),
+        )
+        expect(dispatchSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'token-balance-changed' }),
+        )
+        expect(getTokenBalanceActionMock).not.toHaveBeenCalled()
+      } finally {
+        dispatchSpy.mockRestore()
+      }
+    })
+
+    it('never replaces the messages when nothing was awaited', async () => {
+      const view = render(surface(false))
+      view.rerender(surface(false, reply))
+      await act(async () => {})
+      expect(setMessagesMock).not.toHaveBeenCalled()
     })
   })
 

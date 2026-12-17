@@ -1,0 +1,53 @@
+// cybond-specs#48: a chat turn runs to the end on the server even when the
+// page that asked for it reloads or closes. These are the pure rules the chat
+// route, the chat page and the client share for that: client-safe, no server
+// imports.
+
+/**
+ * How long one chat turn may generate before the route cuts it off. A
+ * client disconnect no longer ends a turn, so this deadline is what bounds
+ * it. It stays under the chat route's pinned `maxDuration` (300 s), with
+ * room left for the settle that follows.
+ */
+export const CHAT_TURN_DEADLINE_MS = 270_000
+
+// The settle after the deadline: the charge, the stored reply and the expiry
+// bump, with room to spare.
+const SETTLE_MARGIN_MS = 30_000
+
+/**
+ * How long after the user turn was stored a reply can still be arriving. No
+ * turn outlives its deadline, so past this window a user turn with no reply
+ * is one whose turn ended without one, never one still generating.
+ */
+export const REPLY_PENDING_WINDOW_MS = CHAT_TURN_DEADLINE_MS + SETTLE_MARGIN_MS
+
+/** How often a reloaded page re-reads the conversation while the reply is pending. */
+export const REPLY_POLL_INTERVAL_MS = 4_000
+
+/** The most re-reads one page load makes: enough to cover the whole window. */
+export const REPLY_POLL_LIMIT = Math.ceil(REPLY_PENDING_WINDOW_MS / REPLY_POLL_INTERVAL_MS)
+
+/** The newest stored message of a conversation: who wrote it, and when. */
+export interface NewestTurn {
+  readonly role: string
+  readonly createdAt: Date
+}
+
+/**
+ * Whether the conversation's last turn is still being generated: its newest
+ * row is the user's, stored after the conversation last ended a turn (the
+ * route bumps `updatedAt` at every end: a settle, stored reply or not, a turn
+ * whose first model call failed before any output, and a throw between the
+ * stored user row and the model call), and recent enough that the turn cannot
+ * have hit its deadline yet.
+ */
+export function isReplyPending(
+  newest: NewestTurn | undefined,
+  settledAt: Date,
+  now: Date,
+): boolean {
+  if (newest?.role !== 'user') return false
+  if (newest.createdAt.getTime() <= settledAt.getTime()) return false
+  return now.getTime() - newest.createdAt.getTime() < REPLY_PENDING_WINDOW_MS
+}

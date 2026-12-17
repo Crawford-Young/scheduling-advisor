@@ -51,7 +51,13 @@ vi.mock('ai', async () => {
   const actual = await vi.importActual<typeof import('ai')>('ai')
   return {
     ...actual,
-    streamText: vi.fn(() => ({ stream: new ReadableStream() })),
+    // consumeStream is what keeps a turn generating after the client leaves
+    // (#48). It never ends here: as with the SDK, whose stream ends only after
+    // onEnd or onAbort, the turn is still running while a test drives those.
+    streamText: vi.fn(() => ({
+      stream: new ReadableStream(),
+      consumeStream: vi.fn(() => new Promise<void>(() => {})),
+    })),
     // Tag the stop condition so tests can assert the maxSteps → stopWhen translation.
     isStepCount: vi.fn((n: number) => ({ __stepCount: n })),
     // Keep the response helpers inert: pass the stream through and return a plain Response.
@@ -99,11 +105,15 @@ vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull
 
 import { auth } from '@/auth'
 import { buildContextBlock } from '@/lib/chat/context-builder'
+import { getViewerTimeZone } from '@/server/viewer-zone'
+import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
+import { deductTokens } from '@/server/queries/tokens'
+import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 import { buildChatTools } from '@/lib/chat/tools'
 import { ratelimit } from '@/lib/redis'
 import { streamText } from 'ai'
 import { logger } from '@/lib/logger'
-import { POST } from '@/app/api/chat/route'
+import { POST, maxDuration } from '@/app/api/chat/route'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 
 const VALID_UUID = '123e4567-e89b-12d3-a456-426614174000'
@@ -250,6 +260,66 @@ describe('POST /api/chat', () => {
     )
     expect(buildContextBlock).toHaveBeenCalledWith('Asia/Tokyo')
     expect(buildChatTools).toHaveBeenCalledWith('u1', 'Asia/Tokyo')
+  })
+
+  // #48: the turn outlives the request, so the function's limit is pinned
+  // here, not left to the platform default, and the turn's deadline fits in it.
+  it('pins the function limit at 300 s, above the turn deadline', () => {
+    const MS_PER_SECOND = 1000
+    expect(maxDuration).toBe(300)
+    expect(CHAT_TURN_DEADLINE_MS).toBeLessThan(maxDuration * MS_PER_SECOND)
+  })
+
+  // #48 review: the user row is stored before the history read, the viewer's
+  // zone and the context block. A throw there ends the turn with no settle,
+  // so the expiry bump runs on the way out, or a reload reads the stored turn
+  // as a reply still in flight and blocks sending until the window runs out.
+  describe('a throw after the user turn is stored, before the model runs', () => {
+    const send = (): Promise<Response> =>
+      POST(makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }))
+    const failures = [
+      { name: 'the history read', fail: () => mockLimit.mockRejectedValueOnce(new Error('db')) },
+      {
+        name: "the viewer's zone",
+        fail: () => vi.mocked(getViewerTimeZone).mockRejectedValueOnce(new Error('cookies')),
+      },
+      {
+        name: 'the context block',
+        fail: () => vi.mocked(buildContextBlock).mockRejectedValueOnce(new Error('context')),
+      },
+    ]
+
+    it.each(failures)(
+      '$name: bumps the expiry once, charges nothing, rethrows',
+      async ({ fail }) => {
+        mockAuthed()
+        fail()
+        await expect(send()).rejects.toThrow()
+        expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ role: 'user' }))
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(deductTokens).not.toHaveBeenCalled()
+        expect(streamText).not.toHaveBeenCalled()
+      },
+    )
+
+    it('a bump that fails too is logged by name, and the first error is rethrown', async () => {
+      mockAuthed()
+      vi.mocked(getViewerTimeZone).mockRejectedValueOnce(new RangeError('cookies'))
+      vi.mocked(bumpConversationExpiryForUser).mockRejectedValueOnce(new Error('db down'))
+      await expect(send()).rejects.toThrow(RangeError)
+      expect(logger.error).toHaveBeenCalledWith(
+        { errorName: 'Error', conversationId: CONVO_ID },
+        'Failed to bump conversation expiry',
+      )
+    })
+
+    it('a user row that fails to store bumps nothing: no turn was left', async () => {
+      mockAuthed()
+      mockInsertValues.mockRejectedValueOnce(new Error('insert failed'))
+      await expect(send()).rejects.toThrow()
+      expect(bumpConversationExpiryForUser).not.toHaveBeenCalled()
+    })
   })
 
   it('400 on body without conversationId', async () => {

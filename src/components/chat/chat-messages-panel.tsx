@@ -129,12 +129,30 @@ function limitAnnouncement(length: number): string {
 // with the first line of the bubble.
 const ROW_AVATAR_CLASS = 'size-7 mt-0.5'
 
+// A live region announces a change to its text, and a region that mounts
+// with its text already in it is not reliably announced. So the note's
+// region mounts empty and its text goes in a frame later (#48 review).
+function LiveNote({ text }: { readonly text: string }): React.JSX.Element {
+  const [shown, setShown] = React.useState('')
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => setShown(text))
+    return () => cancelAnimationFrame(frame)
+  }, [text])
+  return (
+    <span role="status" className="text-muted-foreground text-sm">
+      {shown}
+    </span>
+  )
+}
+
 export interface ChatMessagesPanelProps {
   readonly messages: readonly UIMessage[]
   readonly input: string
   readonly setInput: (value: string) => void
   readonly handleSubmit: (e?: React.FormEvent) => void
   readonly isLoading: boolean
+  // Said beside the loading dots, e.g. a reply still coming after a reload (#48).
+  readonly loadingNote?: string
   readonly append: (message: ChatAppendMessage) => void
   readonly onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
   readonly onItemConfirmed?: (
@@ -164,6 +182,7 @@ export function ChatMessagesPanel({
   setInput,
   handleSubmit,
   isLoading,
+  loadingNote,
   append,
   onScheduleUpdate,
   onItemConfirmed,
@@ -310,7 +329,10 @@ export function ChatMessagesPanel({
           isLoading && (
             <div className="flex justify-start gap-2">
               <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-              <div className="bg-surface-raised rounded-lg px-3 py-2" data-testid="loading-dots">
+              <div
+                className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2"
+                data-testid="loading-dots"
+              >
                 <div className="flex gap-1">
                   <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
                   <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
@@ -320,6 +342,7 @@ export function ChatMessagesPanel({
                     •
                   </span>
                 </div>
+                {loadingNote && <LiveNote text={loadingNote} />}
               </div>
             </div>
           )

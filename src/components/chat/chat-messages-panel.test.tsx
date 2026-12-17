@@ -1,5 +1,5 @@
 import { isValidElement } from 'react'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
@@ -242,6 +242,68 @@ describe('ChatMessagesPanel', () => {
   it('renders loading dots when isLoading', () => {
     render(<ChatMessagesPanel messages={[]} {...noopFns} isLoading />)
     expect(screen.getByTestId('loading-dots')).toBeInTheDocument()
+    expect(screen.queryByText('Cy is still replying…')).not.toBeInTheDocument()
+  })
+
+  // #48: after a reload mid-reply, the row says what the dots are waiting on.
+  // A live region that mounts with its text is not reliably announced, so it
+  // mounts empty and the note is filled in after.
+  const noteRegion = (): HTMLElement =>
+    within(screen.getByTestId('loading-dots')).getByRole('status')
+  it('announces a loading note beside the dots, filled in after the region mounts', async () => {
+    render(
+      <ChatMessagesPanel
+        messages={[]}
+        {...noopFns}
+        isLoading
+        loadingNote="Cy is still replying…"
+      />,
+    )
+    const region = noteRegion()
+    expect(region).toBeEmptyDOMElement()
+    await vi.waitFor(() => expect(region).toHaveTextContent('Cy is still replying…'))
+    expect(noteRegion()).toBe(region)
+  })
+
+  it('keeps the region while the note changes, and swaps its text', async () => {
+    const view = render(
+      <ChatMessagesPanel messages={[]} {...noopFns} isLoading loadingNote="Still working…" />,
+    )
+    const region = noteRegion()
+    await vi.waitFor(() => expect(region).toHaveTextContent('Still working…'))
+    view.rerender(
+      <ChatMessagesPanel
+        messages={[]}
+        {...noopFns}
+        isLoading
+        loadingNote="Cy is still replying…"
+      />,
+    )
+    await vi.waitFor(() => expect(region).toHaveTextContent('Cy is still replying…'))
+    expect(noteRegion()).toBe(region)
+  })
+
+  it('a region unmounted before its first frame fills nothing in', () => {
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+    try {
+      const view = render(
+        <ChatMessagesPanel
+          messages={[]}
+          {...noopFns}
+          isLoading
+          loadingNote="Cy is still replying…"
+        />,
+      )
+      view.unmount()
+      expect(cancel).toHaveBeenCalled()
+    } finally {
+      cancel.mockRestore()
+    }
+  })
+
+  it('shows no loading note when not loading', () => {
+    render(<ChatMessagesPanel messages={[]} {...noopFns} loadingNote="Cy is still replying…" />)
+    expect(screen.queryByText('Cy is still replying…')).not.toBeInTheDocument()
   })
 
   it('renders send button', () => {

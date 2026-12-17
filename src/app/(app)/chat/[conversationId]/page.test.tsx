@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import ChatPage from './page'
 
 const authMock = vi.hoisted(() => vi.fn())
@@ -7,6 +8,7 @@ const whereMock = vi.hoisted(() => vi.fn())
 const messagesMock = vi.hoisted(() => vi.fn())
 const balanceMock = vi.hoisted(() => vi.fn())
 const reflectionMock = vi.hoisted(() => vi.fn())
+const newestTurnMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: () => authMock() }))
 vi.mock('next/navigation', () => ({
@@ -29,16 +31,21 @@ vi.mock('@/server/queries/tokens', () => ({
 vi.mock('@/server/queries/day-reflection', () => ({
   getDayReflection: () => reflectionMock(),
 }))
+vi.mock('@/server/queries/chat-turns', () => ({
+  getNewestTurn: (userId: string, conversationId: string) => newestTurnMock(userId, conversationId),
+}))
 vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: async () => null }))
 vi.mock('@/components/chat/full-page-chat-layout', () => ({
   FullPageChatLayout: ({
     conversation,
     tokenBalance,
     prefill,
+    replyPending,
   }: {
     readonly conversation: { readonly id: string; readonly type: string }
     readonly tokenBalance: number
     readonly prefill?: string
+    readonly replyPending?: boolean
   }) => (
     <div
       data-testid="layout"
@@ -46,12 +53,14 @@ vi.mock('@/components/chat/full-page-chat-layout', () => ({
       data-type={conversation.type}
       data-balance={tokenBalance}
       data-prefill={prefill ?? 'none'}
+      data-reply-pending={String(replyPending)}
     />
   ),
 }))
 
 const CONVO_ID = '6f1c2a9e-3b7d-4e21-9c5a-1d2e3f4a5b6c'
 const NOW = new Date('2026-12-07T20:00:00Z')
+const SECOND_MS = 1000
 
 function row(type: 'check_in' | 'general'): Record<string, unknown> {
   return {
@@ -99,6 +108,7 @@ describe('ChatPage', () => {
     messagesMock.mockReset().mockResolvedValue([])
     balanceMock.mockReset().mockResolvedValue(4)
     reflectionMock.mockReset().mockResolvedValue(REFLECTION)
+    newestTurnMock.mockReset().mockResolvedValue(undefined)
   })
 
   it('redirects to /login when signed out', async () => {
@@ -175,5 +185,61 @@ describe('ChatPage', () => {
     reflectionMock.mockResolvedValueOnce(null)
     await renderPage('day')
     expect(prefill()).toBe('none')
+  })
+
+  // cybond-specs#48: a reload while Cy is replying. The user turn is stored and
+  // the reply is still being generated, so the layout is told to wait for it.
+  describe('a reply still being generated', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    function pendingAt(sentAt: Date): void {
+      newestTurnMock.mockResolvedValueOnce({ role: 'user', createdAt: sentAt })
+    }
+
+    function replyPending(): string | null {
+      return screen.getByTestId('layout').getAttribute('data-reply-pending')
+    }
+
+    it('is pending when the newest turn is a user turn sent after the last settle', async () => {
+      vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
+      pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      await renderPage()
+      expect(newestTurnMock).toHaveBeenCalledWith('user-1', CONVO_ID)
+      expect(replyPending()).toBe('true')
+    })
+
+    it('is not pending when the newest turn is the reply', async () => {
+      vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
+      newestTurnMock.mockResolvedValueOnce({
+        role: 'assistant',
+        createdAt: new Date(NOW.getTime() + SECOND_MS),
+      })
+      await renderPage()
+      expect(replyPending()).toBe('false')
+    })
+
+    it('is not pending when the turn settled after the user turn was stored', async () => {
+      vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
+      pendingAt(new Date(NOW.getTime() - SECOND_MS))
+      await renderPage()
+      expect(replyPending()).toBe('false')
+    })
+
+    it('is not pending once the reply window has passed', async () => {
+      vi.useFakeTimers({
+        now: NOW.getTime() + SECOND_MS + REPLY_PENDING_WINDOW_MS,
+        toFake: ['Date'],
+      })
+      pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      await renderPage()
+      expect(replyPending()).toBe('false')
+    })
+
+    it('is not pending in an empty conversation', async () => {
+      await renderPage()
+      expect(replyPending()).toBe('false')
+    })
   })
 })

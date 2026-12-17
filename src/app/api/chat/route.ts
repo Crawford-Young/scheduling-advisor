@@ -1,4 +1,4 @@
-import type { NextRequest } from 'next/server'
+import { after, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
@@ -23,6 +23,7 @@ import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
 import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -40,6 +41,12 @@ import {
   type CompletedStep,
 } from '@/server/chat-settle'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+
+// #48: a turn outlives its request, so the function's limit is pinned here,
+// not left to the platform default; the turn's deadline (CHAT_TURN_DEADLINE_MS,
+// 270 s) fits inside it with room for the settle. A segment config value must
+// be a literal.
+export const maxDuration = 300
 
 const MIN_CREDITS = 1
 type StreamPart = TextStreamPart<ToolSet>
@@ -70,13 +77,6 @@ interface StreamErrorFields {
   errorType?: string
 }
 
-// WHATWG Streams call a transformer's cancel when its readable side is
-// cancelled (Node 22+ runs it; the AI SDK's own UI stream relies on it), but
-// TypeScript's DOM lib does not declare it yet.
-interface CancellableTransformer extends Transformer<StreamPart, StreamPart> {
-  readonly cancel: (reason?: unknown) => void
-}
-
 // A finished turn's weighted usage before the tier multiplier, and whether it
 // had to be summed from the completed steps because the total would not weigh.
 interface FinishedTurnWeight {
@@ -85,6 +85,13 @@ interface FinishedTurnWeight {
 }
 // The usage log's `weighedFrom` value on that fallback; the field is absent otherwise.
 const WEIGHED_FROM_STEPS = 'steps'
+
+// What the model call is built from, read after the user turn is stored.
+interface TurnInputs {
+  readonly turns: ReturnType<typeof toModelTurns>
+  readonly instructions: ReturnType<typeof buildChatInstructions>
+  readonly tools: ReturnType<typeof pickTools>
+}
 
 export async function POST(req: NextRequest): Promise<Response> {
   const session = await auth()
@@ -166,20 +173,46 @@ export async function POST(req: NextRequest): Promise<Response> {
     })
   }
 
-  const history = await db
-    .select()
-    .from(messages)
-    .where(eq(messages.conversationId, conversationId))
-    .orderBy(desc(messages.createdAt))
-    .limit(mode.historyLimit)
+  // Every end of a turn bumps the conversation's expiry and updatedAt, which
+  // the chat page reads to tell a reply still in flight from a turn that ended
+  // (#48): a settle does, and so does any end without one, below. Never throws:
+  // a failure, and a logger that throws while reporting it, cannot skip what
+  // comes after (#460).
+  const bumpExpiry = async (): Promise<void> => {
+    try {
+      await bumpConversationExpiryForUser(userId, conversationId)
+    } catch (err) {
+      safeLogError('Failed to bump conversation expiry', err, { conversationId })
+    }
+  }
 
-  // Text only, empty rows dropped, same-role turns joined, user turn first.
-  const turns = toModelTurns(history.reverse())
-
-  // The viewer's zone (tz cookie, UTC fallback) dates the context block and
-  // sets the week getHabits/getWeekSchedule count in (#85).
-  const timeZone = await getViewerTimeZone()
-  const [stableSystem, contextBlock] = [mode.buildSystem(), await mode.buildContext(timeZone)]
+  // #48 review: a throw from here to the model call ends the turn with no
+  // settle, so the bump runs on the way out; the error is rethrown as before.
+  const readTurnInputs = async (): Promise<TurnInputs> => {
+    const history = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.conversationId, conversationId))
+      .orderBy(desc(messages.createdAt))
+      .limit(mode.historyLimit)
+    // The viewer's zone (tz cookie, UTC fallback) dates the context block and
+    // sets the week getHabits/getWeekSchedule count in (#85).
+    const timeZone = await getViewerTimeZone()
+    return {
+      // Text only, empty rows dropped, same-role turns joined, user turn first.
+      turns: toModelTurns(history.reverse()),
+      // Stable cached prefix, then the volatile context block.
+      instructions: buildChatInstructions(mode.buildSystem(), await mode.buildContext(timeZone)),
+      tools: pickTools(buildChatTools(userId, timeZone), mode.toolNames),
+    }
+  }
+  let inputs: TurnInputs
+  try {
+    inputs = await readTurnInputs()
+  } catch (err) {
+    await bumpExpiry()
+    throw err
+  }
 
   // Set by streamText's onError, which fires for every error part. A later
   // step's call that fails before any output ends the stream with an error
@@ -195,14 +228,13 @@ export async function POST(req: NextRequest): Promise<Response> {
   // Text characters the current step has streamed; a finished step's count is
   // dropped before the SDK records it, so it is never charged twice (#354).
   let stepChars = 0
-  // Steps the SDK has finished, as onStepEnd hands them over: the cancel path
-  // gets no step list from the SDK, so it charges these.
+  // Steps the SDK has finished, as onStepEnd hands them over: a finished
+  // turn whose total usage cannot be weighed charges these (#433).
   const completedSteps: CompletedStep[] = []
-  // A turn ends through onEnd, onAbort or the response stream's cancel. The
-  // SDK runs onEnd or onAbort, never both. A disconnect while the client has
-  // stopped reading (backpressure, #358) takes the SDK's cancel path, where
-  // neither runs, so the response stream's cancel settles it. One flag across
-  // all three: a turn settles once, so nothing stores or charges it twice.
+  // A turn ends through onEnd, or through onAbort when its deadline cuts it
+  // short; the SDK runs one or the other, never both. A client that leaves
+  // ends neither (#48): the turn runs on and lands through onEnd. One flag
+  // across both: a turn settles once, so nothing stores or charges it twice.
   let settled = false
   const settle = (): boolean => {
     if (settled) return false
@@ -241,20 +273,13 @@ export async function POST(req: NextRequest): Promise<Response> {
       // Nothing left to report to.
     }
   }
-  // Neither settle step throws: a failure, and a logger that throws while
-  // reporting it, cannot skip what comes after (#460).
+  // Neither settle step (this and bumpExpiry) throws: a failure, and a logger
+  // that throws while reporting it, cannot skip what comes after (#460).
   const charge = async (total: number): Promise<void> => {
     try {
       await deductTokens(userId, total)
     } catch (err) {
       safeLogError('Failed to deduct tokens — user may have free usage', err, { userId })
-    }
-  }
-  const bumpExpiry = async (): Promise<void> => {
-    try {
-      await bumpConversationExpiryForUser(userId, conversationId)
-    } catch (err) {
-      safeLogError('Failed to bump conversation expiry', err, { conversationId })
     }
   }
   // #433: as weighStep does for one step (#390), so for a finished turn. Its
@@ -274,20 +299,15 @@ export async function POST(req: NextRequest): Promise<Response> {
       return { raw, fromSteps: true }
     }
   }
-  // #354: the user cancelled (src/server/chat-settle.ts). The cut step's text
-  // count is read here, as the turn settles. `cancelled` marks the
-  // stream-cancel path (#358) in the usage log.
-  const settleCancelled = (
-    steps: readonly CompletedStep[],
-    { cancelled }: { readonly cancelled: boolean },
-  ): void => {
+  // A turn cut short by its deadline (src/server/chat-settle.ts). The cut
+  // step's text count is read here, as the turn settles.
+  const settleCancelled = (steps: readonly CompletedStep[]): void => {
     settleCancelledTurn(steps, {
       settle,
       cutStepChars: stepChars,
       tier: tierConfig.tier,
       multiplier: tierConfig.multiplier,
       modeName: mode.name,
-      cancelled,
       charge,
       bumpExpiry,
     })
@@ -296,13 +316,14 @@ export async function POST(req: NextRequest): Promise<Response> {
     model: tierConfig.model,
     // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
     stopWhen: isStepCount(mode.maxSteps),
-    tools: pickTools(buildChatTools(userId, timeZone), mode.toolNames),
-    // Stable cached prefix, then the volatile context block.
-    instructions: buildChatInstructions(stableSystem, contextBlock),
-    messages: turns,
-    // A client disconnect is the request's own abort signal; it ends the turn
-    // through onAbort, and only it does: no other abort signal is passed.
-    abortSignal: req.signal,
+    tools: inputs.tools,
+    instructions: inputs.instructions,
+    messages: inputs.turns,
+    // #48: the request's abort signal is NOT passed. A reload, a closed tab or
+    // a dropped connection leaves the turn running, so the reply is stored
+    // and charged once, through onEnd, for the page to pick up. The deadline
+    // is the only abort, and it ends the turn through onAbort.
+    timeout: CHAT_TURN_DEADLINE_MS,
     onChunk: ({ chunk }) => {
       if (chunk.type === 'text-delta') stepChars += chunk.text.length
     },
@@ -322,9 +343,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       streamErrored = true
       safeLogStreamError('streamText error', error)
     },
-    // A disconnect while a read is pending (#354).
+    // The deadline cut the turn short (#354, #48).
     onAbort: ({ steps }) => {
-      settleCancelled(steps, { cancelled: false })
+      settleCancelled(steps)
     },
     onEnd: async ({ responseMessages, usage, finishReason }) => {
       if (!settle()) return
@@ -402,20 +423,39 @@ export async function POST(req: NextRequest): Promise<Response> {
     },
   })
 
-  const toClient: CancellableTransformer = {
+  // #48: the SDK keeps every part for each reader, so this reader runs the
+  // turn to its end whether or not the client is still reading the response.
+  // after() holds the function open until it does. A throw from after() (no
+  // request scope) costs only that; the turn still runs while the process does.
+  // The SDK settles a turn (onEnd or onAbort) before its stream ends, so a
+  // turn still unsettled here ended with neither: a first provider call that
+  // failed before any output. It settles here, uncharged: the bump alone.
+  const generation = (async (): Promise<void> => {
+    try {
+      await result.consumeStream()
+    } finally {
+      if (settle()) await bumpExpiry()
+    }
+  })()
+  try {
+    after(generation)
+  } catch (err) {
+    safeLogError('Failed to register the chat turn with after()', err)
+  }
+
+  const toClient: Transformer<StreamPart, StreamPart> = {
     // A cut-off turn ends with a plain finish part, which useChat would show
     // as a complete answer; an error part ahead of it makes the client drop
-    // the partial reply and offer Retry, as the server stores none of it.
+    // the partial reply and offer Retry, as the server stores none of it. A
+    // turn its deadline cut ends with an abort part, which useChat ignores
+    // altogether, so it gets the same error part (#48 review).
     transform(part, controller) {
       if (part.type === 'finish' && cutOff(part.finishReason)) {
         controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
+      } else if (part.type === 'abort') {
+        controller.enqueue({ type: 'error', error: new Error('chat turn deadline passed') })
       }
       controller.enqueue(part)
-    },
-    // The client left while the stream was backed up (#358): no read was
-    // pending, so the SDK cancelled without onAbort or onEnd.
-    cancel() {
-      settleCancelled(completedSteps, { cancelled: true })
     },
   }
   return createUIMessageStreamResponse({
