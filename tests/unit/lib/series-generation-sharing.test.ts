@@ -38,6 +38,7 @@ function makeSeries(overrides: Record<string, unknown> = {}): GenerationSeries {
     timeZone: null,
     until: null,
     generatedThrough: null,
+    dayVariants: [],
     ...overrides,
   } as GenerationSeries
 }

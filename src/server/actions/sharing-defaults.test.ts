@@ -256,6 +256,7 @@ describe('updateSeries — location/description visibility are fill-only', () =>
       timeZone: null,
       until: null,
       generatedThrough: null,
+      dayVariants: [],
     }
     mockSelectLimit.mockResolvedValue([current])
     mockUpdateReturning.mockResolvedValue([{ ...current, locationVisible: true }])

@@ -3,13 +3,17 @@
 // the series' RULE the same way, so occurrences generated later (the 8-week
 // window slides on every load) land where the moved ones did. No auth, no db:
 // `updateSeriesOccurrences` (src/server/actions/event-bulk.ts) calls it.
-import { addCalendarDays, wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
+import {
+  DEFAULT_TIME_ZONE,
+  addCalendarDays,
+  wallClockToUtc,
+  zonedWallClock,
+} from '@/lib/series-generation'
 
 const SECONDS_PER_MINUTE = 60
 const MINUTES_PER_DAY = 24 * 60
 const DAYS_PER_WEEK = 7
 const MIN_DURATION_MIN = 1
-const DEFAULT_TIME_ZONE = 'UTC'
 
 /** The rule fields of an `event_series` row. */
 export interface SeriesRule {

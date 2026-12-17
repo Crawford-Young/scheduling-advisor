@@ -217,6 +217,7 @@ describe('shiftSeriesRule — regenerating after the move', () => {
     fixed: false,
     remindMinutesBefore: null,
     details: [],
+    dayVariants: [],
   } as const
 
   function slots(from: string, days: number, hourUtc: number): number[] {

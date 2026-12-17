@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, count, eq, exists, gt, notExists, or, sql } from 'drizzle-orm'
+import { and, count, eq, exists, gt, ne, notExists, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
@@ -17,10 +18,18 @@ import {
   type CreateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
+  DEFAULT_TIME_ZONE,
+  MINUTES_PER_HOUR,
+  localDayKeys,
+  localWeekday,
   resolveGenerationWindow,
   ruleEditWindow,
   skippedDays,
+  slotEnd,
+  wallClockToUtc,
+  zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
@@ -71,6 +80,11 @@ export type KeptFixedCountResult = KeptFixedCounted | Failure
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 const RULE_FLOOR_OFFSET_MS = 1
+// A generation window's end is exclusive and a mark inclusive: a window capped
+// at a mark ends 1 ms past it, so a slot on the mark is still planned.
+const MARK_INCLUSIVE_OFFSET_MS = 1
+// Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
+const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 
 export const NOT_FOUND = 'Not found'
 export const SERIES_FIXED = 'This series is fixed'
@@ -192,6 +206,203 @@ function anchorMark(anchor: Date): Date {
 }
 
 /**
+ * The stored variants a rule edit keeps (cybond-specs#46): a daily rule holds
+ * every weekday's, a weekly one only its own weekdays', any other none. A
+ * weekday or freq edit drops the variants of the days it removes rather than
+ * refusing the save. A weekly rule with no weekdays keeps the list, so the
+ * missing weekdays are what validation reports.
+ */
+function variantsOnRuleDays(
+  variants: readonly DayVariant[],
+  freq: SeriesRow['freq'],
+  weekdays: readonly number[] | undefined,
+): DayVariant[] {
+  if (freq === 'daily') return [...variants]
+  if (freq !== 'weekly') return []
+  return variants.filter((variant) => weekdays?.includes(variant.weekday) ?? true)
+}
+
+/** The fill fields an "Every <Weekday>" edit gives that weekday's upcoming rows (cybond-specs#46). */
+export interface DayFill {
+  readonly title?: string
+  readonly description?: string | null
+}
+
+/** The row an "Every <Weekday>" time change edits (cybond-specs#46), with its new times. */
+export interface EditedOccurrence {
+  readonly id: string
+  readonly startAt: Date
+  readonly endAt: Date
+}
+
+/**
+ * A weekday-scoped rule edit (cybond-specs#46): the weekday whose slot moved,
+ * the fill its kept rows take, and the row the person edited, if any.
+ */
+export interface DayEdit {
+  readonly weekday: number
+  readonly fill: DayFill
+  readonly edited?: EditedOccurrence
+}
+
+/** "Every <Weekday>"'s time change as `rebuildSeriesWeekday` takes it: the variants to store too. */
+export interface WeekdayRebuild extends DayEdit {
+  readonly dayVariants: readonly DayVariant[]
+}
+
+/** Where an upcoming row stands, as the weekday-scoped rebuild reads it first. */
+interface StoredSlot {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+}
+
+interface SeriesSlot {
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly dayVariants: readonly DayVariant[]
+}
+
+/** One weekday's slot: its variant's own start and length, else the series'. */
+function slotOn(series: SeriesSlot, weekday: number): string {
+  const variant = series.dayVariants.find((v) => v.weekday === weekday)
+  return `${variant?.startMinutes ?? series.startMinutes}/${variant?.durationMin ?? series.durationMin}`
+}
+
+/**
+ * The weekdays whose slot (start and length) differs between two versions of
+ * a series with the same base rule: a variant time added, changed or removed.
+ * A variant that names the base time changes nothing.
+ */
+function weekdaysWithNewSlot(before: SeriesSlot, after: SeriesSlot): number[] {
+  return WEEKDAYS.filter((weekday) => slotOn(before, weekday) !== slotOn(after, weekday))
+}
+
+/** A series' own fill fields, as a save merges them (`details` only when sent). */
+interface SeriesFill extends Pick<
+  SeriesRow,
+  | 'title'
+  | 'description'
+  | 'location'
+  | 'color'
+  | 'visibility'
+  | 'locationVisible'
+  | 'descriptionVisible'
+  | 'weeklyTarget'
+> {
+  readonly details?: unknown
+}
+
+/**
+ * Whether a save changes the series' own fill (cybond-specs#46): every
+ * weekday's rebuilt rows would take it, so a weekday-scoped rebuild, which
+ * plans one weekday alone, cannot carry it.
+ */
+function seriesFillChanged(current: SeriesRow, merged: SeriesFill): boolean {
+  return (
+    merged.title !== current.title ||
+    merged.description !== current.description ||
+    merged.location !== current.location ||
+    merged.color !== current.color ||
+    merged.visibility !== current.visibility ||
+    merged.locationVisible !== current.locationVisible ||
+    merged.descriptionVisible !== current.descriptionVisible ||
+    merged.weeklyTarget !== current.weeklyTarget ||
+    (merged.details !== undefined && !isDeepStrictEqual(merged.details, current.details))
+  )
+}
+
+/**
+ * Whether a save changes any variant other than `weekday`'s (cybond-specs#46):
+ * a weekday-scoped rebuild plans and fills that weekday alone, so another
+ * weekday's new title, description or details would never reach its rows.
+ */
+function otherVariantsChanged(
+  before: readonly DayVariant[],
+  after: readonly DayVariant[],
+  weekday: number,
+): boolean {
+  const others = (variants: readonly DayVariant[]): DayVariant[] =>
+    variants.filter((variant) => variant.weekday !== weekday)
+  return !isDeepStrictEqual(others(before), others(after))
+}
+
+/**
+ * What a weekday-scoped rebuild gives that weekday's kept rows (cybond-specs#46):
+ * each title or description the edited variant names with a value other than
+ * the stored variant's.
+ */
+function variantFill(
+  before: readonly DayVariant[],
+  after: readonly DayVariant[],
+  weekday: number,
+): DayFill {
+  const stored = before.find((variant) => variant.weekday === weekday)
+  const edited = after.find((variant) => variant.weekday === weekday)
+  return {
+    ...(edited?.title !== undefined && edited.title !== stored?.title
+      ? { title: edited.title }
+      : {}),
+    ...(edited?.description !== undefined && edited.description !== stored?.description
+      ? { description: edited.description }
+      : {}),
+  }
+}
+
+/**
+ * Whether `row` stands where the stored rule generates it (cybond-specs#46): a
+ * timed row on one of the rule's days, at that weekday's slot (its variant's
+ * start and length, else the series'), resolved as generation resolves it
+ * (`wallClockToUtc`, `slotEnd`). A row moved on its own does not.
+ */
+function onStoredSlot(series: SeriesRow, row: StoredSlot): boolean {
+  if (row.startAt === null || row.endAt === null || row.allDay) return false
+  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const day = zonedWallClock(zone, row.startAt)
+  const weekday = localWeekday(day.year, day.month, day.day)
+  if (series.freq === 'weekly' && series.weekdays?.includes(weekday) !== true) return false
+  const variant = series.dayVariants.find((v) => v.weekday === weekday)
+  const startMinutes = variant?.startMinutes ?? series.startMinutes
+  const hour = Math.floor(startMinutes / MINUTES_PER_HOUR)
+  const minute = startMinutes % MINUTES_PER_HOUR
+  const start = wallClockToUtc(zone, day.year, day.month, day.day, hour, minute, 0, 0)
+  const end = slotEnd(zone, day, hour, minute, variant?.durationMin ?? series.durationMin, start)
+  return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
+}
+
+/**
+ * Whether every row the rebuild's DELETE would remove on any weekday
+ * (`removable`), and the edited row itself, stands on its stored slot
+ * (`onStoredSlot`). A removable row that does not was moved on its own: to
+ * another weekday a weekday-scoped DELETE would miss it, onto the edited
+ * weekday it would remove it. An edited row that does not may have come from
+ * another weekday, which then needs its occurrence back. Either way only the
+ * whole rebuild is safe. Kept rows (fixed on their own, linked, checked in)
+ * are never read: they keep their time whichever rebuild runs.
+ */
+async function upcomingOnPattern(
+  current: SeriesRow,
+  userId: string,
+  removable: SQL,
+  edited: EditedOccurrence | undefined,
+): Promise<boolean> {
+  const editedRow =
+    edited === undefined
+      ? undefined
+      : allOf(eq(events.id, edited.id), eq(events.userId, userId), eq(events.seriesId, current.id))
+  const rows = await db
+    .select({ startAt: events.startAt, endAt: events.endAt, allDay: events.allDay })
+    .from(events)
+    .where(editedRow === undefined ? removable : allOf(or(removable, editedRow)))
+  return rows.every((row) => onStoredSlot(current, row))
+}
+
+/** The row's start falls on `weekday` (0 = Sunday) on the wall clock of `zone`. */
+export function onWeekday(zone: string, weekday: number): SQL {
+  return sql`extract(dow from (${events.startAt} at time zone ${zone})) = ${weekday}`
+}
+
+/**
  * The series row a create stores for `userId` (already derived from a verified
  * identity by the caller), under a new id and not yet written. Shared by
  * `createSeriesFor` and `createDaySeriesFor`. `anchor` (the input's
@@ -240,8 +451,8 @@ async function newSeriesRow(
     startsAt: anchor,
     generatedThrough,
     importOffsetMin: 0,
-    // Validated by the schema, but stored only once generation reads them (cybond-specs#46).
-    dayVariants: [],
+    // Generation reads each weekday's overrides (cybond-specs#46).
+    dayVariants: data.dayVariants ?? [],
     mergedIntoId: null,
   }
 }
@@ -405,6 +616,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * row with no reminder matches a new lead time and one with any matches null.
  * A `tracked` change reaches every pending occurrence the DELETE leaves, past
  * ones too (#798, `trackedCarry`); the rebuilt rows take it from the plan.
+ * A weekday-scoped rebuild's `fill` (cybond-specs#46) reaches that weekday's
+ * upcoming rows last, so the kept ones match the rebuilt ones.
  */
 async function editRule(
   userId: string,
@@ -412,6 +625,7 @@ async function editRule(
   values: Partial<SeriesInsert>,
   editWindow: GenerationWindow,
   now: Date,
+  day?: DayEdit,
 ): Promise<SeriesResult> {
   const seriesId = current.id
   // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
@@ -422,9 +636,26 @@ async function editRule(
     : editWindow.from
   try {
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
-    const removed = current.fixed
-      ? allOf(upcoming, notLinked(), noCheckIn())
-      : allOf(upcoming, eq(events.fixed, false), notLinked(), noCheckIn())
+    const edited = day?.edited
+    // A weekday-scoped rebuild removes that weekday's rows alone, read on the
+    // wall clock of the series' zone (unchanged by such an edit), unless a row
+    // was moved on its own or the series has no stored mark to stop at: then
+    // the whole rule is rebuilt.
+    const weekday = day?.weekday
+    const dayScope =
+      weekday === undefined ? [] : [onWeekday(current.timeZone ?? DEFAULT_TIME_ZONE, weekday)]
+    // The edited row is moved by its own statement below, never removed.
+    const spared = edited === undefined ? [] : [ne(events.id, edited.id)]
+    // Kept on every rebuild: linked and checked-in rows, and fixed ones unless the series is.
+    const unkept = current.fixed
+      ? [notLinked(), noCheckIn()]
+      : [eq(events.fixed, false), notLinked(), noCheckIn()]
+    const scoped =
+      weekday !== undefined &&
+      current.generatedThrough !== null &&
+      (await upcomingOnPattern(current, userId, allOf(upcoming, ...unkept, ...spared), edited))
+    const scope = scoped ? dayScope : []
+    const removed = allOf(upcoming, ...unkept, ...scope, ...spared)
     const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -437,17 +668,43 @@ async function editRule(
       importedSkipSlots(userId),
       linkedStartsAfter(userId, seriesId, now),
     ])
-    const plan = await planSeriesGeneration(next, now, editWindow, {
+    // The other weekdays keep their rows, so a scoped rebuild plans no further
+    // than the stored mark and never moves it past: the sweep still owes every
+    // weekday what lies beyond it, and plans this one there with the rest.
+    const stored = scoped ? current.generatedThrough : null
+    const window =
+      stored === null
+        ? editWindow
+        : {
+            from: editWindow.from,
+            to: new Date(
+              Math.min(editWindow.to.getTime(), stored.getTime() + MARK_INCLUSIVE_OFFSET_MS),
+            ),
+          }
+    const plan = await planSeriesGeneration(next, now, window, {
       skipFixedDays: true,
       skipStartedDay: true,
       replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
       skipStartAtMs: skipSlots.get(seriesId),
       skipLocalDays: skippedDays(current.timeZone, skipSlots.get(seriesId)),
+      onlyWeekday: scoped ? weekday : undefined,
     })
+    const mark = stored === null || plan.generatedThrough < stored ? plan.generatedThrough : stored
+    // The edited row stands on its day at its new time: no planned row beside it.
+    const rows =
+      edited === undefined
+        ? plan.rows
+        : plan.rows.filter(
+            (row) =>
+              !row.startAt ||
+              localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
+                .size > 1,
+          )
+    const fill = day?.fill ?? {}
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
-        .set({ ...values, generatedThrough: plan.generatedThrough, updatedAt: SERIES_STAMP })
+        .set({ ...values, generatedThrough: mark, updatedAt: SERIES_STAMP })
         .where(ownSeriesRow(seriesId, userId))
         .returning(),
       db.delete(events).where(removed),
@@ -463,7 +720,40 @@ async function editRule(
       ...(next.tracked === current.tracked
         ? []
         : [trackedCarry(seriesId, userId, next.tracked, now)]),
-      ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
+      ...(rows.length > 0 ? [db.insert(events).values(rows)] : []),
+      // The edited row moves whatever kept it from the DELETE: fixed (the
+      // caller's allowFixed), linked, checked in or past (cybond-specs#46).
+      ...(edited === undefined
+        ? []
+        : [
+            db
+              .update(events)
+              .set({
+                ...fill,
+                startAt: edited.startAt,
+                endAt: edited.endAt,
+                reminderSentAt: null,
+                updatedAt: now,
+              })
+              .where(
+                allOf(
+                  eq(events.id, edited.id),
+                  eq(events.userId, userId),
+                  eq(events.seriesId, seriesId),
+                ),
+              ),
+          ]),
+      // Last, so the rows the DELETE kept on the weekday take a new title or
+      // description as the rebuilt ones did from the plan (cybond-specs#46),
+      // on the weekday alone even when the whole rule was rebuilt.
+      ...(Object.keys(fill).length > 0
+        ? [
+            db
+              .update(events)
+              .set({ ...fill, updatedAt: now })
+              .where(allOf(upcoming, ...dayScope)),
+          ]
+        : []),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
     // nothing. With rows, the series FK refuses the INSERT and the batch throws.
@@ -610,9 +900,15 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: fields.durationMin !== undefined ? fields.durationMin : current.durationMin,
     timeZone: fields.timeZone !== undefined ? fields.timeZone : (current.timeZone ?? undefined),
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
-    // Validation only (cybond-specs#46): the merged rule is checked against the
-    // sent or stored variants, which `updateValues` does not write yet.
-    dayVariants: fields.dayVariants ?? current.dayVariants,
+    // Sent variants are checked as sent; stored ones on a day the merged rule
+    // no longer runs are dropped (cybond-specs#46, `variantsOnRuleDays`).
+    dayVariants:
+      fields.dayVariants ??
+      variantsOnRuleDays(
+        current.dayVariants,
+        fields.freq ?? current.freq,
+        fields.weekdays ?? (freqChanging ? undefined : (current.weekdays ?? undefined)),
+      ),
   }
 
   // A stored zone from before #299 (a raw offset) may no longer parse; it must
@@ -642,10 +938,15 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     (merged.timeZone ?? null) !== (current.timeZone ?? null) ||
     !untilEqual(merged.until, current.until)
 
+  // A variant's own start or length is a rule change too (cybond-specs#46):
+  // the weekdays whose slot moved, with the base rule as stored.
+  const newSlotDays = ruleChanged ? [] : weekdaysWithNewSlot(current, merged)
+  const rebuild = ruleChanged || newSlotDays.length > 0
+
   // Fixed guard (cybond-specs#9), the series twin of updateEvent's: a fixed
   // series' rule cannot change unless the SAME call clears fixed (the dialog's
   // "turn Fixed off, then edit Repeat" save). Cy has no series tool.
-  if (ruleChanged && current.fixed && fields.fixed !== false) {
+  if (rebuild && current.fixed && fields.fixed !== false) {
     return { error: SERIES_FIXED }
   }
   const fixedChanged = merged.fixed !== current.fixed
@@ -682,12 +983,27 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: merged.durationMin,
     timeZone: merged.timeZone ?? null,
     until: merged.until ?? null,
+    dayVariants: merged.dayVariants,
     // The series row only: switching it off leaves the person's items where they are (#758).
     ...(usesGear !== undefined ? { usesGear } : {}),
   }
+  // One weekday's new slot and nothing else carried or filled: that weekday
+  // alone is rebuilt. Anything more takes the whole rule's rebuild.
+  const [weekday] = newSlotDays
+  const scoped =
+    weekday !== undefined &&
+    newSlotDays.length === 1 &&
+    !fixedChanged &&
+    !reminderChanged &&
+    !trackedChanged &&
+    !seriesFillChanged(current, merged) &&
+    !otherVariantsChanged(current.dayVariants, merged.dayVariants, weekday)
   let updated: SeriesRow
-  if (ruleChanged) {
-    const edited = await editRule(userId, current, updateValues, editWindow, now)
+  if (rebuild) {
+    const day = scoped
+      ? { weekday, fill: variantFill(current.dayVariants, merged.dayVariants, weekday) }
+      : undefined
+    const edited = await editRule(userId, current, updateValues, editWindow, now, day)
     if ('error' in edited) return edited
     updated = edited.data
   } else if (fixedChanged || reminderChanged || trackedChanged) {
@@ -715,6 +1031,30 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     'Series updated',
   )
   return { data: updated }
+}
+
+/**
+ * "Every <Weekday>"'s time change (cybond-specs#46, `updateSeriesDayFor` in
+ * src/server/core/series-edit.ts): stores `dayVariants` on the series `current`
+ * (already read for `userId`, its owner) and rebuilds `weekday` alone, the
+ * weekday-scoped rule edit `updateSeriesFor` runs for one variant's new slot.
+ * The rows the rebuild keeps on that weekday (fixed on their own, linked,
+ * checked in) keep their time, as on any rule edit, and take `fill` in the
+ * same batch. The caller decides the fixed rules (a fixed series rebuilds its
+ * fixed rows too); revalidation is the caller's.
+ */
+export async function rebuildSeriesWeekday(
+  userId: string,
+  current: SeriesRow,
+  change: WeekdayRebuild,
+): Promise<SeriesResult> {
+  const now = new Date()
+  const editWindow = ruleEditWindow(now, {
+    startsAt: current.startsAt,
+    timeZone: current.timeZone,
+  })
+  const values = { dayVariants: [...change.dayVariants] }
+  return editRule(userId, current, values, editWindow, now, change)
 }
 
 /**

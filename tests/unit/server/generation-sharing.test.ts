@@ -56,6 +56,7 @@ function seriesRow(overrides: Record<string, unknown>): never {
     timeZone: null,
     until: null,
     generatedThrough: null,
+    dayVariants: [],
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,

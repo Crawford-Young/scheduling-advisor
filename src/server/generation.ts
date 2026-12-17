@@ -97,6 +97,11 @@ export interface GenerationOptions {
    * writes the series from Google, passes `skipStartAtMs` alone.
    */
   readonly skipLocalDays?: ReadonlySet<string>
+  /**
+   * A weekday-scoped rule edit (cybond-specs#46): only this weekday's days
+   * (0 = Sunday, in the series' zone) are planned; the rest keep their rows.
+   */
+  readonly onlyWeekday?: number
 }
 
 /**
@@ -209,14 +214,22 @@ export async function planSeriesGeneration(
 
   // The stored list is parsed once per series, not per seed: an invalid or
   // pre-migration value stamps [] and is reported once.
+  // Each variant's own list the same way, once per variant (cybond-specs#46);
+  // a variant without one takes the series' list.
   const details = parseStoredDetails(series.details, 'series')
+  const dayVariants = series.dayVariants.map((variant) =>
+    variant.details === undefined
+      ? variant
+      : { ...variant, details: parseStoredDetails(variant.details, 'series') },
+  )
   const seeds = generateSeriesSeeds({
-    series: { ...series, details },
+    series: { ...series, details, dayVariants },
     window,
     existingStartAtMs,
     keptStartAts,
     keptAllDaySpans,
     skipLocalDays: options.skipLocalDays,
+    onlyWeekday: options.onlyWeekday,
   })
 
   return {
