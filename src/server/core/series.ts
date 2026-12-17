@@ -611,13 +611,17 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * moved earlier leaves it) such a row leaves the series instead (#873): the
  * statement right after the DELETE clears its `seriesId`, read on the rows'
  * state before any carry, so it stays as a one-off with its id, takes none of
- * the series' new values, and nothing of the series stands past its end. Only
- * the rows the DELETE would remove but for their check-in: one fixed on its
- * own or linked keeps its link, and a row with no check-in is deleted as
- * before. Not scoped to a weekday: a weekday-scoped edit detaches them on
- * every weekday. The row an "Every <Weekday>" edit moves is left out of that
- * statement, so its own move always finds it; a statement right after the
- * move detaches it on the same conditions when its NEW start is past the end.
+ * the series' new values, and nothing of the series stands past its end. The
+ * one exception is a save that un-fixes the series (#882): the detach frees
+ * the row too, since a fixed series' rows are fixed by it alone, so no fixed
+ * one-off is left that no one fixed. Only the rows the DELETE would remove but
+ * for their check-in: one fixed on its own or linked keeps its link, and a row
+ * with no check-in is deleted as before. Not scoped to a weekday: a
+ * weekday-scoped edit detaches them on every weekday. The row an "Every
+ * <Weekday>" edit moves is left out of that statement, so its own move always
+ * finds it; when its NEW start is past the end, two statements right after
+ * the move take it out of the series on the same conditions (#882): detached
+ * when a check-in names it, else deleted, as the DELETE takes any such row.
  *
  * Every kept row, linked, checked in or fixed on its own, still carries the old reminder
  * lead time when this call changes it: the batch gives it the new one after
@@ -716,10 +720,15 @@ async function editRule(
     const detachable = [...unlocked, hasCheckIn()]
     const detached =
       end === null ? null : allOf(upcoming, ...detachable, gt(events.startAt, end), ...spared)
-    const editedDetached =
+    // A save that un-fixes the series frees the rows it detaches too (#882): a
+    // fixed series' rows are fixed by it alone, so none is left a fixed one-off.
+    const detach = { seriesId: null, ...(current.fixed && !next.fixed ? { fixed: false } : {}) }
+    // Moved past the end, the edited row leaves the series: detached when a
+    // check-in names it, else deleted, as the DELETE takes any such row (#882).
+    const editedRow =
       end === null || edited === undefined || edited.startAt <= end
         ? null
-        : allOf(upcoming, eq(events.id, edited.id), ...detachable)
+        : allOf(upcoming, eq(events.id, edited.id), ...unlocked)
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -731,7 +740,12 @@ async function editRule(
       // `fixed` one above all) could leave the WHERE missing them. A detached
       // row is out of the series, so it takes none of the carries below.
       ...(detached
-        ? [db.update(events).set({ seriesId: null, updatedAt: now }).where(detached)]
+        ? [
+            db
+              .update(events)
+              .set({ ...detach, updatedAt: now })
+              .where(detached),
+          ]
         : []),
       ...(stale ? [db.update(events).set({ fixed: next.fixed, updatedAt: now }).where(stale)] : []),
       ...(staleLead
@@ -768,9 +782,17 @@ async function editRule(
                 ),
               ),
           ]),
-      // Spared by the detach above: moved first, it leaves only if its new start is past the end.
-      ...(editedDetached
-        ? [db.update(events).set({ seriesId: null, updatedAt: now }).where(editedDetached)]
+      // Spared by the detach above: moved first, it leaves only if its new start
+      // is past the end. Detached first, so the DELETE after finds only a row
+      // no check-in names.
+      ...(editedRow
+        ? [
+            db
+              .update(events)
+              .set({ ...detach, updatedAt: now })
+              .where(allOf(editedRow, hasCheckIn())),
+            db.delete(events).where(allOf(editedRow, noCheckIn())),
+          ]
         : []),
       // Last, so the rows the DELETE kept on the weekday take a new title or
       // description as the rebuilt ones did from the plan (cybond-specs#46),
