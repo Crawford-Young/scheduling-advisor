@@ -131,7 +131,8 @@ export interface TargetEvent {
   readonly editedSinceSync?: boolean
   /**
    * A check-in names the row (#771, `hasCheckIn()`): a rebuild's series clear
-   * keeps it. Read only for a linked series' occurrences.
+   * keeps it, and the sync never deletes it (#813). Read for every row the
+   * plan reads: link targets, a linked series' occurrences and slot rows.
    */
   readonly checkedIn?: boolean
 }
@@ -908,8 +909,9 @@ export function planSync(input: SyncState): SyncPlan {
    * one, leaving out a row another link names (#513): an override Google moved
    * there is its own link's to change. `ownId`'s link may name the row. Of
    * several rows at one instant, one the sync may not change (completed, fixed
-   * or past) comes first (#420): it holds the slot, so a pending row dragged
-   * beside it is never deleted for an override that would then be suppressed.
+   * or past) comes first (#420), and so does a checked-in one (#813): it holds
+   * the slot, so a pending row dragged beside it is never deleted for an
+   * override that would then be suppressed.
    */
   const seriesRowAt = (
     seriesId: string,
@@ -921,17 +923,20 @@ export function planSync(input: SyncState): SyncPlan {
     )
     for (const at of instants) {
       const here = rows.filter((e) => e.startAt?.getTime() === at.getTime())
-      const row = here.find((e) => !changeable(e, now)) ?? here[0]
+      const row = here.find((e) => e.checkedIn === true || !changeable(e, now)) ?? here[0]
       if (row) return row
     }
     return undefined
   }
 
-  /** Deletes an event target when it is upcoming, pending and unfixed. */
+  /**
+   * Deletes an event target when it is upcoming, pending and unfixed, and no
+   * check-in names it (#813): a checked-in row stays, as a rebuild keeps it (#771).
+   */
   const removeEvent = (eventId: string | null): boolean => {
     const event = eventId === null ? undefined : state.events.get(eventId)
     if (!event || plan.eventDeletes.includes(event.id)) return true
-    if (!changeable(event, now)) return false
+    if (event.checkedIn === true || !changeable(event, now)) return false
     plan.eventDeletes.push(event.id)
     counts.removed++
     return true

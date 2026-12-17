@@ -9,10 +9,10 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import { shiftLocalDays } from '@/lib/calendar-shift'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
+import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
 import { wallClockToUtc } from '@/lib/series-generation'
 
 const MINUTES_PER_HOUR = 60
-const MS_PER_MINUTE = 60 * 1000
 // Length of the default slot, in wall-clock hours.
 const DEFAULT_SLOT_HOURS = 1
 // A local `YYYY-MM-DD` `until` date's END OF DAY, inclusive — the series stops
@@ -50,14 +50,7 @@ export function nextFullHourRange(): FullHourRange {
   // The form keeps one date for both ends, so a slot that would end after
   // midnight (23:00 start) is cut to the last minute of its own day.
   if (end.getDate() !== start.getDate()) {
-    end.setTime(start.getTime())
-    end.setHours(UNTIL_END_HOUR, UNTIL_END_MINUTE, 0, 0)
-    // A spring-forward gap that ends the day (Nuuk: 23:00 → 00:00) skips 23:59
-    // too, and Date resolves it past midnight: move it back by the gap's length.
-    if (end.getDate() !== start.getDate()) {
-      const gapMinutes = start.getTimezoneOffset() - end.getTimezoneOffset()
-      end.setTime(end.getTime() - gapMinutes * MS_PER_MINUTE)
-    }
+    end.setTime(lastMinuteOfDay(start).getTime())
   }
   return { startAt: start.toISOString(), endAt: end.toISOString() }
 }

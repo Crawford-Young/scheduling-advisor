@@ -34,6 +34,7 @@ vi.mock('drizzle-orm', () => ({
 vi.mock('@/lib/logger', () => ({ logger }))
 
 import { webPushService } from '@/server/services/impl/web-push'
+import { serializeLoggedError } from '@/lib/log-error'
 
 const sub = { endpoint: 'https://fcm.example.com/send/abc', p256dh: 'p256', auth: 'auth' }
 
@@ -83,11 +84,15 @@ describe('webPushService', () => {
   })
 })
 
-/** Everything a log line must never carry: the capability URL and the keys. */
+/**
+ * Everything a log line must never carry: the capability URL and the keys. The
+ * vendor's push host alone is not the capability URL (Node network errors name
+ * it in their message), so only the full URL and its path are asserted absent.
+ */
 function expectNothingSecret(calls: readonly unknown[]): void {
   const logged = JSON.stringify(calls)
   expect(logged).not.toContain(sub.endpoint)
-  expect(logged).not.toContain('fcm.example.com')
+  expect(logged).not.toContain('/send/abc')
   expect(logged).not.toContain(`"${sub.p256dh}"`)
   expect(logged).not.toContain(`"${sub.auth}"`)
 }
@@ -102,9 +107,23 @@ describe('webPushService on a failed send', () => {
     )
     expect(mockDelete).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledWith(
-      { err: { name: 'Error', message: 'Network error' } },
+      { err: expect.objectContaining({ message: 'Network error' }) },
       'Push notification failed',
     )
+  })
+
+  it('hands the error itself to the logger so its stack survives the err serializer', async () => {
+    const failure = pushServiceError(500)
+    mockSendNotification.mockRejectedValueOnce(failure)
+    await expect(webPushService.sendPush(sub, { title: 'Fail', body: 'Fail' })).rejects.toBe(
+      failure,
+    )
+    const [fields] = logger.error.mock.calls[0] as [{ err: unknown; statusCode: number }]
+    expect(fields.err).toBe(failure)
+    expect(fields.statusCode).toBe(500)
+    const serialized = serializeLoggedError(fields.err) as { stack?: string; message: string }
+    expect(serialized.stack).toContain('Received unexpected response code')
+    expectNothingSecret([serialized])
   })
 
   // 403 is not "gone": a misconfigured VAPID key or JWT answers 403 for every
@@ -120,10 +139,11 @@ describe('webPushService on a failed send', () => {
       )
       expect(mockDelete).not.toHaveBeenCalled()
       expect(logger.error).toHaveBeenCalledWith(
-        { err: { name: 'Error', message: 'Received unexpected response code', statusCode } },
+        { err: failure, statusCode },
         'Push notification failed',
       )
-      expectNothingSecret(logger.error.mock.calls)
+      const [fields] = logger.error.mock.calls[0] as [{ err: unknown }]
+      expectNothingSecret([serializeLoggedError(fields.err)])
     },
   )
 

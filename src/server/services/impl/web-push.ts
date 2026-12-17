@@ -24,12 +24,6 @@ setVapidDetails(
  */
 const GONE_STATUS_CODES: ReadonlySet<number> = new Set([404, 410])
 
-interface LoggedPushError {
-  readonly name: string
-  readonly message?: string
-  readonly statusCode?: number
-}
-
 function statusCodeOf(err: unknown): number | undefined {
   if (typeof err !== 'object' || err === null || !('statusCode' in err)) return undefined
   return typeof err.statusCode === 'number' ? err.statusCode : undefined
@@ -37,15 +31,13 @@ function statusCodeOf(err: unknown): number | undefined {
 
 /**
  * A WebPushError carries the endpoint (a capability URL) in `endpoint`, and the
- * push service's `headers` and `body` may echo it, so only these fields are logged.
+ * push service's `headers` and `body` may echo it. An Error goes to the logger
+ * whole: the global `err` serializer (src/lib/log-error.ts) keeps only name,
+ * message, stack, code and cause. A thrown non-Error skips that serializer, so
+ * only its kind is logged.
  */
-function loggedPushError(err: unknown, statusCode: number | undefined): LoggedPushError {
-  if (!(err instanceof Error)) return { name: errorName(err) }
-  return {
-    name: err.name,
-    message: err.message,
-    ...(statusCode !== undefined && { statusCode }),
-  }
+function loggedPushError(err: unknown): unknown {
+  return err instanceof Error ? err : { name: errorName(err) }
 }
 
 export const webPushService: NotificationService = {
@@ -88,7 +80,7 @@ export const webPushService: NotificationService = {
         logger.info({ statusCode }, 'Push subscription gone; removed')
         return
       }
-      logger.error({ err: loggedPushError(err, statusCode) }, 'Push notification failed')
+      logger.error({ err: loggedPushError(err), statusCode }, 'Push notification failed')
       throw err
     }
   },
