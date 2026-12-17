@@ -1,5 +1,7 @@
 import { auth, signOut } from '@/auth'
-import { redirect } from 'next/navigation'
+import { headers } from 'next/headers'
+import { PATHNAME_HEADER } from '@/lib/login-callback'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { AppShell, Avatar, AvatarFallback, AvatarImage, Toaster } from '@/lib/ui'
 import { ActiveSidebarItem } from '@/components/layout/active-sidebar-item'
 import { ResponsiveSidebar } from '@/components/layout/responsive-sidebar'
@@ -42,7 +44,11 @@ interface AppLayoutProps {
 
 export default async function AppLayout({ children }: AppLayoutProps): Promise<React.JSX.Element> {
   const session = await auth()
-  if (!session?.user?.id) redirect('/login')
+  if (!session?.user?.id) {
+    // The layout renders before its page does, so it is the redirect a signed-out
+    // visitor meets first; the proxy stamped the address they asked for (#483).
+    redirectToLoginAt((await headers()).get(PATHNAME_HEADER) ?? '')
+  }
 
   // The deal is named in the chat popup's out-of-tokens note (cybond-specs#21);
   // getActiveSignupDeal never throws.

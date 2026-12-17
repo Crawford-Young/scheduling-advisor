@@ -102,6 +102,8 @@ describe('ReflectionsPage', () => {
   it('redirects to /login when unauthenticated', async () => {
     authMock.mockResolvedValueOnce(null as never)
     await expect(ReflectionsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Freflections')
   })
 
   // axe page-has-heading-one (#104). Outside the stagger: StaggerReveal wraps

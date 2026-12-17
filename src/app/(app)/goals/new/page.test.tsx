@@ -56,6 +56,8 @@ describe('NewGoalPage', () => {
   it('sends a signed-out visitor to sign in', async () => {
     authMock.mockResolvedValue(null)
     await expect(NewGoalPage()).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fgoals%2Fnew')
   })
 
   it('renders the builder with the owner’s measures and units, and a way back', async () => {

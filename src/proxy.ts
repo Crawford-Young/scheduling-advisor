@@ -1,6 +1,13 @@
 import { auth } from '@/auth'
-import { HTTP_UNAUTHORIZED, loginPath } from '@/lib/login-callback'
-import { NextResponse } from 'next/server'
+import { HTTP_UNAUTHORIZED, loginPath, PATHNAME_HEADER } from '@/lib/login-callback'
+import { NextResponse, type NextRequest } from 'next/server'
+
+/** Lets the request on to its page or route, stamped with its own address. */
+function passThrough(req: NextRequest): NextResponse {
+  const headers = new Headers(req.headers)
+  headers.set(PATHNAME_HEADER, `${req.nextUrl.pathname}${req.nextUrl.search}`)
+  return NextResponse.next({ request: { headers } })
+}
 
 /** `/api` itself or anything under it: a caller that reads a status, not a page. */
 function isApiPath(pathname: string): boolean {
@@ -33,7 +40,7 @@ export default auth((req) => {
   const isLoginPage = pathname === '/login'
   const isHealthCheck = pathname === '/api/health'
   const isStripeWebhook = pathname === '/api/stripe/webhook'
-  if (isAuthRoute || isLoginPage || isHealthCheck || isStripeWebhook) return NextResponse.next()
+  if (isAuthRoute || isLoginPage || isHealthCheck || isStripeWebhook) return passThrough(req)
 
   if (!isLoggedIn) {
     if (isApiPath(pathname)) {
@@ -45,7 +52,7 @@ export default auth((req) => {
     return NextResponse.redirect(new URL(loginPath(`${pathname}${search}`), req.url))
   }
 
-  return NextResponse.next()
+  return passThrough(req)
 })
 
 /**

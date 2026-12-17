@@ -108,6 +108,8 @@ describe('GoalsPage', () => {
   it('sends a signed-out visitor to sign in', async () => {
     getGoalsMock.mockResolvedValue(null)
     await expect(GoalsPage()).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fgoals')
   })
 
   it('offers a New goal link and an empty state with no goals', async () => {
@@ -154,6 +156,8 @@ describe('GoalsPage', () => {
     getGoalsMock.mockResolvedValue(WITH_GOAL)
     getArchivedGoalsMock.mockResolvedValue(null)
     await expect(GoalsPage()).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fgoals')
   })
 
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {
