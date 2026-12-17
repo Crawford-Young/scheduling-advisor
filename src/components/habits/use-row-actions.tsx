@@ -24,7 +24,7 @@ import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
-import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { SERIES_DELETE_FAILED, SERIES_FIXED_REFUSAL } from '@/lib/schemas/event-bulk'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -668,7 +668,10 @@ export function useSeriesActions({
         ...(values.dayVariants !== undefined ? { dayVariants: values.dayVariants } : {}),
       })
       if ('error' in result) {
-        toast.error('Could not save series')
+        // A rule change (a Per day start or length included) on a fixed series.
+        toast.error(
+          result.error === SERIES_FIXED_REFUSAL ? SERIES_FIXED_REFUSAL : 'Could not save series',
+        )
         return
       }
       setEditOpen(false)

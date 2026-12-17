@@ -10,7 +10,7 @@ import {
 } from './use-row-actions'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
-import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { SERIES_DELETE_FAILED, SERIES_FIXED_REFUSAL } from '@/lib/schemas/event-bulk'
 
 const refreshMock = vi.fn()
 const updateEventMock = vi.fn().mockResolvedValue({ data: {} })
@@ -1219,6 +1219,19 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not save series'))
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  // A Per day start or length is a rule change, refused on a fixed series.
+  it('toasts the fixed-series refusal as it is, and keeps the dialog open', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: SERIES_FIXED_REFUSAL })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ dayVariants: STORED_VARIANTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-day-variants' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_FIXED_REFUSAL))
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
