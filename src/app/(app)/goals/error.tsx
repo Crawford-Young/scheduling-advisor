@@ -9,7 +9,7 @@ export default function GoalsError({
 }: {
   error: Error & { digest?: string }
   reset: () => void
-}) {
+}): React.JSX.Element {
   useReportBoundaryError(error)
   return <RouteErrorFallback error={error} reset={reset} title="Failed to load goals" />
 }
