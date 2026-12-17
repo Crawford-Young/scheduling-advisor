@@ -152,3 +152,15 @@ export function formatSeriesLabel(series: SeriesLabelInput, use24h: boolean): st
 
   return series.until ? `${base}${SEPARATOR}ends ${formatLocalDate(series.until)}` : base
 }
+
+/**
+ * The time, length and end of a series ("9:00 AM · 30m · ends 8/1/2026"): the
+ * tail the Events row shows after the pattern words (cybond-specs#46).
+ */
+export function formatSeriesTiming(
+  series: Pick<SeriesLabelInput, 'startMinutes' | 'durationMin' | 'until'>,
+  use24h: boolean,
+): string {
+  const base = `${formatTime(series.startMinutes, use24h)}${SEPARATOR}${series.durationMin}m`
+  return series.until ? `${base}${SEPARATOR}ends ${formatLocalDate(series.until)}` : base
+}

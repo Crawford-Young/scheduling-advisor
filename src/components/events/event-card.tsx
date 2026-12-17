@@ -15,8 +15,8 @@ import {
   OneOffActions,
   OneOffTitleSuffix,
   OneOffTracking,
-  SERIES_TYPE_LABEL,
   SeriesActions,
+  SeriesPatternLine,
   SeriesTitleSuffix,
   SeriesTracking,
   TrackSwitch,
@@ -117,7 +117,7 @@ function SeriesCard({
       }
       meta={
         <>
-          <p className={META_LINE_CLASS}>{`${SERIES_TYPE_LABEL} · ${entry.pattern}`}</p>
+          <SeriesPatternLine title={series.title} entry={entry} className={META_LINE_CLASS} />
           {next !== null && <p className={MUTED_LINE_CLASS}>{next}</p>}
         </>
       }
