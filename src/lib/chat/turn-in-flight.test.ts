@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   HTTP_CONFLICT,
-  REPLY_HERE_BODY,
+  REPLY_ANSWERED_BODY,
   TURN_IN_FLIGHT_ERROR,
   turnInFlightBody,
   turnInFlightPlace,
@@ -27,10 +27,14 @@ describe('the 409 a second turn gets (cybond-specs#48)', () => {
       expect(turnInFlightBody(null, HERE)).toEqual({ error: TURN_IN_FLIGHT_ERROR })
     })
 
-    // A Retry whose reply already landed: a reload of this page shows it.
-    it('sends a reply that landed here as a turn here, with HTTP 409', () => {
-      expect(REPLY_HERE_BODY).toEqual(turnInFlightBody(HERE, HERE))
-      expect(turnInFlightPlace(JSON.stringify(REPLY_HERE_BODY))).toBe('here')
+    // A Retry whose reply already landed: a reload of this page shows it. The
+    // flag rides beside `here`, so a tab on an older bundle still offers the reload.
+    it('flags a reply that landed here as answered, with HTTP 409', () => {
+      expect(REPLY_ANSWERED_BODY).toEqual({
+        ...turnInFlightBody(HERE, HERE),
+        answered: true,
+      })
+      expect(turnInFlightPlace(JSON.stringify(REPLY_ANSWERED_BODY))).toBe('answered')
       expect(HTTP_CONFLICT).toBe(409)
     })
   })
@@ -42,6 +46,11 @@ describe('the 409 a second turn gets (cybond-specs#48)', () => {
       expect(turnInFlightPlace(JSON.stringify(turnInFlightBody(null, HERE)))).toBe('unknown')
     })
 
+    it('reads an answered flag that is false as no flag', () => {
+      const body = { ...turnInFlightBody(HERE, HERE), answered: false }
+      expect(turnInFlightPlace(JSON.stringify(body))).toBe('here')
+    })
+
     it.each([
       ['no body', undefined],
       ['an empty body', ''],
@@ -51,6 +60,10 @@ describe('the 409 a second turn gets (cybond-specs#48)', () => {
       [
         'a here that is not a boolean',
         JSON.stringify({ error: TURN_IN_FLIGHT_ERROR, here: 'yes' }),
+      ],
+      [
+        'an answered flag that is not a boolean',
+        JSON.stringify({ error: TURN_IN_FLIGHT_ERROR, here: true, answered: 'yes' }),
       ],
     ])('is unknown for %s', (_label, body) => {
       expect(turnInFlightPlace(body)).toBe('unknown')

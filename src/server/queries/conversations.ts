@@ -47,6 +47,16 @@ export interface ConversationRow {
   readonly lastMessagePreview: string
 }
 
+// cybond-specs#48: a charged tool-only turn stores an empty reply row, always
+// right after its user row, so the newest two rows hold the newest text.
+const PREVIEW_ROWS = 2
+
+/** The newest row's text, past an empty reply row (newest first); '' when it is not plain text. */
+function previewText(contents: readonly unknown[]): string {
+  const newest = contents.find((content) => content !== '')
+  return typeof newest === 'string' ? newest : ''
+}
+
 export async function listConversations(): Promise<ConversationRow[]> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
@@ -74,11 +84,9 @@ export async function listConversations(): Promise<ConversationRow[]> {
       .from(messages)
       .where(eq(messages.conversationId, row.id))
       .orderBy(desc(messages.createdAt))
-      .limit(1)
+      .limit(PREVIEW_ROWS)
 
-    const raw = lastMsgs[0]?.content
-    const text = typeof raw === 'string' ? raw : ''
-    const preview = text.slice(0, 80)
+    const preview = previewText(lastMsgs.map((m) => m.content)).slice(0, 80)
 
     result.push({
       id: row.id,

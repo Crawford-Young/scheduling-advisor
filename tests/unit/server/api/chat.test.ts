@@ -1319,7 +1319,7 @@ describe('POST /api/chat', () => {
     expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
   })
 
-  it('onFinish persists NO assistant row when the response is all tool blocks (no text)', async () => {
+  it('onFinish persists NO assistant row for an all-tool-block response that was not charged', async () => {
     mockAuthed()
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),

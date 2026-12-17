@@ -100,6 +100,11 @@ const STILL_ANSWERING_RECOVERY: ErrorRecovery = {
   message: 'Cy is still answering.',
   action: RELOAD_TO_SEE_REPLY,
 }
+// A Retry whose reply already landed (#48 review): it is stored, not running.
+const ALREADY_ANSWERED_RECOVERY: ErrorRecovery = {
+  message: 'Cy already answered.',
+  action: RELOAD_TO_SEE_REPLY,
+}
 // The lock is per user (#48 review): a turn in another chat brings no reply to
 // this page, so nothing here promises one. Sending again works once it ends.
 const ANSWERING_ELSEWHERE_RECOVERY: ErrorRecovery = {
@@ -127,6 +132,7 @@ const OUT_OF_TOKENS_RECOVERY: ErrorRecovery = {
 }
 
 const IN_FLIGHT_RECOVERY = {
+  answered: ALREADY_ANSWERED_RECOVERY,
   here: STILL_ANSWERING_RECOVERY,
   elsewhere: ANSWERING_ELSEWHERE_RECOVERY,
   unknown: ANSWERING_SOMEWHERE_RECOVERY,

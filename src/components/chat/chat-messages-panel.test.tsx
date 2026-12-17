@@ -145,6 +145,18 @@ describe('ChatMessagesPanel', () => {
       expect(cyAvatars(container)).toHaveLength(0)
     })
 
+    // cybond-specs#48: a charged tool-only turn stores an empty reply row (its
+    // card is UI-only). Replayed after a reload, it draws no bubble and no Cy.
+    it('renders no row, and no Cy, for a stored empty reply', () => {
+      const messages = [
+        textMessage('1', 'user', 'Show my balance'),
+        textMessage('2', 'assistant', ''),
+      ]
+      const { container } = render(<ChatMessagesPanel messages={messages} {...noopFns} />)
+      expect(cyAvatars(container)).toHaveLength(0)
+      expect(container.querySelector('.flex.justify-start')).toBeNull()
+    })
+
     // getWeekSchedule (like getHabits and the create/update/delete tools) feeds
     // the model only: the renderer draws nothing for it, so neither does the row.
     it('renders no row, and no Cy, for a step whose only output the renderer draws as nothing', () => {
@@ -468,6 +480,33 @@ describe('ChatMessagesPanel', () => {
           />,
         )
         expect(screen.getByRole('alert')).toHaveTextContent('Cy is still answering.')
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Reload to see the reply' }))
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(onRetry).not.toHaveBeenCalled()
+        expect(await axe(container)).toHaveNoViolations()
+      } finally {
+        reload.mockRestore()
+      }
+    })
+
+    // #48 review: a Retry whose reply already landed is refused with an
+    // answered flag. The reply is stored, so the row says so and offers the
+    // reload that shows it.
+    it('says Cy already answered after a 409 flagged answered, and offers a reload', async () => {
+      const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+      const onRetry = vi.fn()
+      try {
+        const { container } = render(
+          <ChatMessagesPanel
+            messages={[]}
+            {...noopFns}
+            error={httpError(409, '{"error":"turn_in_flight","here":true,"answered":true}')}
+            onRetry={onRetry}
+          />,
+        )
+        expect(screen.getByRole('alert')).toHaveTextContent('Cy already answered.')
+        expect(screen.getByRole('alert')).not.toHaveTextContent('still answering')
         expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Reload to see the reply' }))
         expect(reload).toHaveBeenCalledTimes(1)

@@ -157,6 +157,33 @@ const FAILED_MID_STREAM = {
   ],
 }
 const FAILED_BEFORE_OUTPUT = { throws: new Error('overloaded_error') }
+// A tool-only turn: the model draws a card (step 1 calls the tool, which
+// echoes its input), then ends step 2 saying nothing. Each step is charged.
+const TOOL_STEP = {
+  parts: [
+    { type: 'stream-start', warnings: [] },
+    {
+      type: 'tool-call',
+      toolCallId: 'c1',
+      toolName: 'showLifeBalance',
+      input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60, color: '#000' }] }),
+    },
+    { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_use' }, usage: USAGE },
+  ],
+}
+function silentStep(finish: { unified: string; raw: string }): { parts: unknown[] } {
+  return {
+    parts: [
+      { type: 'stream-start', warnings: [] },
+      { type: 'finish', finishReason: finish, usage: USAGE },
+    ],
+  }
+}
+const TOOL_ONLY = [TOOL_STEP, silentStep({ unified: 'stop', raw: 'end_turn' })]
+const TOOL_ONLY_CHARGE = 2 * ANSWERED_CHARGE
+const TOOL_ONLY_REFUSED = [TOOL_STEP, silentStep({ unified: 'content-filter', raw: 'refusal' })]
+const TOOL_ONLY_FAILED = [TOOL_STEP, FAILED_BEFORE_OUTPUT]
+const REPLY_ANSWERED = { error: 'turn_in_flight', here: true, answered: true }
 
 type Trigger = 'submit-message' | 'regenerate-message'
 
@@ -254,7 +281,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     vi.clearAllMocks()
     const retried = await send('Thanks', 'regenerate-message')
     expect(retried.status).toBe(409)
-    expect(JSON.parse(retried.body)).toEqual({ error: 'turn_in_flight', here: true })
+    expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
     expect(stored()).toEqual([
       { role: 'user', content: 'Thanks' },
       { role: 'assistant', content: 'Here is your plan.' },
@@ -263,6 +290,62 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     expect(streamText).not.toHaveBeenCalled()
     expect(deductTokens).not.toHaveBeenCalled()
     expect(lockRelease).toHaveBeenCalledOnce()
+  })
+
+  // cybond-specs#48 review: a charged turn with no text (the model only drew a
+  // card) stores an empty reply row, so its Retry reads as answered too.
+  it('a charged tool-only turn stores its user row and an empty reply row', async () => {
+    model.plan = [...TOOL_ONLY]
+    await send('Show my balance', 'submit-message')
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Show my balance' },
+      { role: 'assistant', content: '' },
+    ])
+    expect(deductTokens).toHaveBeenCalledOnce()
+    expect(deductTokens).toHaveBeenCalledWith('u1', TOOL_ONLY_CHARGE)
+  })
+
+  it('a regenerate after a tool-only turn is refused: nothing stored, run or charged', async () => {
+    model.plan = [...TOOL_ONLY, ANSWERED]
+    await send('Show my balance', 'submit-message')
+    vi.clearAllMocks()
+    const retried = await send('Show my balance', 'regenerate-message')
+    expect(retried.status).toBe(409)
+    expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Show my balance' },
+      { role: 'assistant', content: '' },
+    ])
+    expect(model.calls).toBe(TOOL_ONLY.length)
+    expect(streamText).not.toHaveBeenCalled()
+    expect(deductTokens).not.toHaveBeenCalled()
+    expect(lockRelease).toHaveBeenCalledOnce()
+  })
+
+  // The empty row reaches the model as no turn at all.
+  it('the next question after a tool-only turn replays without an empty turn', async () => {
+    model.plan = [...TOOL_ONLY, ANSWERED]
+    await send('Show my balance', 'submit-message')
+    await send('Thanks', 'submit-message')
+    expect(lastModelTurns()).toEqual([{ role: 'user', content: 'Show my balance\nThanks' }])
+  })
+
+  // Refused and failed turns are not charged, so they store no empty row: their
+  // Retry is answered.
+  it.each([
+    ['refused', TOOL_ONLY_REFUSED],
+    ['failed', TOOL_ONLY_FAILED],
+  ])('a %s tool-only turn stores no empty row, and its Retry is answered', async (_, first) => {
+    model.plan = [...first, ANSWERED]
+    await send('Show my balance', 'submit-message')
+    expect(stored()).toEqual([{ role: 'user', content: 'Show my balance' }])
+    const retried = await send('Show my balance', 'regenerate-message')
+    expect(retried.status).toBe(200)
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Show my balance' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+    expect(deductTokens).toHaveBeenCalledOnce()
   })
 
   // The send before it never reached the route (a 503 from the limiter, a

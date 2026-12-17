@@ -42,7 +42,7 @@ import {
 } from '@/server/chat-settle'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { acquireChatTurnLock, getChatTurnInFlight } from '@/server/chat-turn-lock'
-import { HTTP_CONFLICT, REPLY_HERE_BODY, turnInFlightBody } from '@/lib/chat/turn-in-flight'
+import { HTTP_CONFLICT, REPLY_ANSWERED_BODY, turnInFlightBody } from '@/lib/chat/turn-in-flight'
 
 // #48: a turn outlives its request, so the function's limit is pinned here,
 // not left to the platform default; the turn's deadline (CHAT_TURN_DEADLINE_MS,
@@ -201,7 +201,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         : 'unstored'
     if (resent === 'answered') {
       await lock.release()
-      return Response.json(REPLY_HERE_BODY, { status: HTTP_CONFLICT })
+      return Response.json(REPLY_ANSWERED_BODY, { status: HTTP_CONFLICT })
     }
     if (resent === 'unstored') {
       await db.insert(messages).values({
@@ -424,7 +424,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         // responseMessages aggregates every step, so multi-step tool turns still
         // yield their final assistant text. A reply that cannot be read is not
         // stored, and cannot skip the charge or the bump (#460).
-        const readAssistantText = (): string => {
+        const readAssistantText = (): string | null => {
           try {
             return responseMessages
               .filter((m) => m.role === 'assistant')
@@ -433,13 +433,18 @@ export async function POST(req: NextRequest): Promise<Response> {
               .trim()
           } catch (err) {
             safeLogError('Failed to read the assistant reply — not stored', err)
-            return ''
+            return null
           }
         }
         const assistantText = readAssistantText()
-        // Empty text (model only called the tool and said nothing) → skip the
-        // insert; the [CONFIRMED]/[DENY] user message carries continuity.
-        if (assistantText && !unanswered) {
+        // Empty text (the model only called a tool and said nothing) stores an
+        // empty row when the turn is charged (cybond-specs#48): it marks the
+        // turn answered, so its Retry is refused as one whose reply landed
+        // rather than answered and charged twice. Replay drops it, and the
+        // panel draws nothing for it. An uncharged turn stores nothing.
+        const answered =
+          !unanswered && assistantText !== null && (assistantText !== '' || usage !== undefined)
+        if (answered) {
           try {
             await db.insert(messages).values({
               conversationId,

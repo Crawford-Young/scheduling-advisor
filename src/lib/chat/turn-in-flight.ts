@@ -15,10 +15,12 @@ export interface TurnInFlightBody {
   readonly error: typeof TURN_IN_FLIGHT_ERROR
   /** Absent when the conversation holding the turn could not be read. */
   readonly here?: boolean
+  /** True when the turn is no longer in flight: its reply landed here. */
+  readonly answered?: boolean
 }
 
 /** Where the turn in flight is, as the client reads it from a 409. */
-export type TurnInFlightPlace = 'here' | 'elsewhere' | 'unknown'
+export type TurnInFlightPlace = 'answered' | 'here' | 'elsewhere' | 'unknown'
 
 /** The 409 body for a turn in flight in `inFlight` (null: unread), asked from `conversationId`. */
 export function turnInFlightBody(
@@ -31,11 +33,20 @@ export function turnInFlightBody(
 
 /**
  * The 409 body for a Retry whose reply already landed in this conversation
- * (#48 review): as for a turn in flight here, a reload of the page shows it.
+ * (#48 review): a reload of the page shows it. It says `here` too, so a tab on
+ * an older bundle, which reads no `answered`, still offers that reload.
  */
-export const REPLY_HERE_BODY: TurnInFlightBody = { error: TURN_IN_FLIGHT_ERROR, here: true }
+export const REPLY_ANSWERED_BODY: TurnInFlightBody = {
+  error: TURN_IN_FLIGHT_ERROR,
+  here: true,
+  answered: true,
+}
 
-const bodySchema = z.object({ error: z.literal(TURN_IN_FLIGHT_ERROR), here: z.boolean() })
+const bodySchema = z.object({
+  error: z.literal(TURN_IN_FLIGHT_ERROR),
+  here: z.boolean(),
+  answered: z.boolean().optional(),
+})
 
 /** Where a 409's body says the turn is; anything else it could hold is `unknown`. */
 export function turnInFlightPlace(responseBody: string | undefined): TurnInFlightPlace {
@@ -47,5 +58,6 @@ export function turnInFlightPlace(responseBody: string | undefined): TurnInFligh
   }
   const parsed = bodySchema.safeParse(json)
   if (!parsed.success) return 'unknown'
+  if (parsed.data.answered === true) return 'answered'
   return parsed.data.here ? 'here' : 'elsewhere'
 }

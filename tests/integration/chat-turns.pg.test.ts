@@ -74,6 +74,15 @@ describe('readResentTurn on Postgres', () => {
     expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('answered')
   })
 
+  // cybond-specs#48: a charged tool-only turn stores an empty reply row.
+  it('answered when the newest row is the empty reply of a tool-only turn', async () => {
+    await storeRows(conversationId, [
+      ['user', TEXT],
+      ['assistant', ''],
+    ])
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('answered')
+  })
+
   it('unstored when the newest reply answers another question, though an older row matches', async () => {
     await storeRows(conversationId, [
       ['user', TEXT],
