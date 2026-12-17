@@ -107,15 +107,12 @@ export function CalendarHeaderSkeleton(): React.JSX.Element {
 
 /**
  * What the calendar page draws before hydration and while the route loads:
- * `CalendarNavigator`'s shape (the xl mini-month column, 256 px like the
- * library's `MiniMonth`, then the header over a nav-less grid).
+ * `CalendarNavigator`'s shape (the header over a nav-less grid; the month
+ * calendar is the title's popover, so there is no side column, cybond-specs#47).
  */
 export function CalendarViewSkeleton(props: WeekCalendarSkeletonProps): React.JSX.Element {
   return (
-    <div className="flex grow flex-col xl:grid xl:grid-cols-[auto_minmax(0,1fr)] xl:gap-6">
-      <div aria-hidden="true" className="hidden w-64 xl:block">
-        <Skeleton className="h-64 w-full" />
-      </div>
+    <div className="flex grow flex-col">
       <div className="@container flex min-w-0 grow flex-col">
         <CalendarHeaderSkeleton />
         <WeekCalendarSkeleton {...props} hideNav />

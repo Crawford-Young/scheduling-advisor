@@ -495,7 +495,7 @@ describe('CalendarPage', () => {
     render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     const page = screen.getByRole('heading', { level: 1 }).parentElement
     expect(page).toHaveClass('flex', 'min-h-full', 'flex-col')
-    // #760: no width cap, the grid takes all the room beside the mini month.
+    // #760: no width cap, the grid takes the whole content width (no mini-month column since #47).
     expect(page).not.toHaveClass('max-w-5xl')
     expect(page).not.toHaveClass('mx-auto')
   })

@@ -4,7 +4,7 @@ import { test, expect } from '../support/signed-in'
 // #754 (owner spec): Week is a rolling window, yesterday and the next five
 // days; the arrows move it by 7 and Today resets it; dates are local and
 // DST-safe; the title follows the window; today's column stays marked
-// wherever the window puts it; the mini-month highlights its 7 days and a
+// wherever the window puts it; the date picker highlights its 7 days and a
 // picked date becomes its second day; the URL stores the window's first day.
 // Pinned to a zone that is not the server's UTC, on a Saturday, so a
 // Sunday-first week or a UTC day would show on every assertion.
@@ -108,7 +108,7 @@ function titleButton(page: Page): Locator {
   return page.getByRole('button', { name: /^Choose date, / })
 }
 
-/** The days a mini-month highlights, by their names. */
+/** The days a month calendar highlights, by their names. */
 async function highlighted(miniMonth: Locator): Promise<string[]> {
   return miniMonth
     .locator('button[data-in-range="true"]')
@@ -188,18 +188,23 @@ test.describe('at 1280px', () => {
     await expect(dayHeaders(page)).toHaveText(windowDays(OPENED.start).map(headerText))
     await expect(titleButton(page)).toHaveText(OPENED.title)
     await expectTodayMarked(page, TODAY_COLUMN)
-    const sidebar = page.getByRole('complementary', { name: 'Mini calendar' })
+    const chooser = page.getByRole('dialog', { name: 'Choose date' })
+    await titleButton(page).click()
     await expect
-      .poll(() => highlighted(sidebar))
+      .poll(() => highlighted(chooser))
       .toEqual(windowDays(OPENED.start).map(miniMonthDayName))
+    await page.keyboard.press('Escape')
+    await expect(chooser).toBeHidden()
 
     await expectSteps(page)
 
-    await sidebar.getByRole('button', { name: miniMonthDayName(PICKED_DAY), exact: true }).click()
+    await titleButton(page).click()
+    await chooser.getByRole('button', { name: miniMonthDayName(PICKED_DAY), exact: true }).click()
     await expectWindow(page, PICKED)
     await expect(dayHeaders(page).nth(PICKED_COLUMN)).toHaveText(headerText(PICKED_DAY))
+    await titleButton(page).click()
     await expect
-      .poll(() => highlighted(sidebar))
+      .poll(() => highlighted(chooser))
       .toEqual(windowDays(PICKED.start).map(miniMonthDayName))
   })
 
