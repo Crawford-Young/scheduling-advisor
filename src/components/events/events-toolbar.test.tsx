@@ -90,6 +90,25 @@ describe('EventsToolbar', () => {
     expect(search()).toHaveValue('')
   })
 
+  it('does not re-push a search whose earlier echo arrives late, nor clobber the box', () => {
+    vi.useFakeTimers()
+    const { rerender } = render(<EventsToolbar view={view()} />)
+    fireEvent.change(search(), { target: { value: 'swap' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    fireEvent.change(search(), { target: { value: 'no such event' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    expect(replaceMock).toHaveBeenCalledTimes(2)
+    // The slow server answers the first search after the second was sent.
+    rerender(<EventsToolbar view={view({ q: 'swap' })} />)
+    expect(search()).toHaveValue('no such event')
+    rerender(<EventsToolbar view={view({ q: 'no such event' })} />)
+    // Clear filters: the box empties and nothing pushes the old search back.
+    rerender(<EventsToolbar view={view()} />)
+    expect(search()).toHaveValue('')
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS * 4))
+    expect(replaceMock).toHaveBeenCalledTimes(2)
+  })
+
   it('filters by type, keeping the search and an open Past', async () => {
     const user = userEvent.setup()
     render(<EventsToolbar view={view({ q: 'run', past: true })} />)
