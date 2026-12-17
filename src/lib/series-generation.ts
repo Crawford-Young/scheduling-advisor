@@ -116,7 +116,8 @@ export interface GenerateSeriesSeedsArgs {
   readonly series: GenerationSeries
   readonly window: GenerationWindow
   /**
-   * Millisecond timestamps of the series' existing PENDING events. A slot
+   * Millisecond timestamps of the series' existing events, pending or
+   * completed (#797), and of the rows a rebuild keeps or skips. A slot
    * landing exactly on one is skipped, so a rule-edit regeneration (which
    * resets `generatedThrough` to the edit window's floor) never re-creates an event for a day that
    * already has one. Omit for the plain first-generation path.
