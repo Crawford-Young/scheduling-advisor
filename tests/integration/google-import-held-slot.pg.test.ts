@@ -15,13 +15,35 @@ const read = vi.hoisted(() => ({
   listGoogleCalendars: vi.fn(),
   listGoogleEvents: vi.fn(),
   listGoogleInstances: vi.fn(),
+  listGoogleEventsByUid: vi.fn(async () => []),
 }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
+// The real planner, except where a test makes it name a row it never would (#813).
+const planner = vi.hoisted(() => ({ forced: [] as string[] }))
+vi.mock('@/server/google-import/plan', async (importActual) => {
+  const actual = await importActual<typeof import('@/server/google-import/plan')>()
+  return {
+    ...actual,
+    planSync: (...args: Parameters<typeof actual.planSync>) => {
+      const plan = actual.planSync(...args)
+      return planner.forced.length === 0
+        ? plan
+        : { ...plan, eventDeletes: [...plan.eventDeletes, ...planner.forced] }
+    },
+  }
+})
 
 import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
-import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import {
+  checkIns,
+  eventSeries,
+  events,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
+import { FIRST_SYNC_PAST_DAYS, type GoogleImportSummary } from '@/lib/google-import'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import { resetDatabase } from '../e2e/support/database'
@@ -114,7 +136,11 @@ function icalUtc(instant: Date): string {
  * A weekly Monday 09:00 UTC master that began weeks ago, imported by a
  * full-list first sync of its own calendar; the imported series' id.
  */
-async function importSeries(calendarId: string, master: string): Promise<string> {
+async function importSeries(
+  calendarId: string,
+  master: string,
+  extraRecurrence: readonly string[] = [],
+): Promise<string> {
   await db.insert(googleImportCalendars).values({
     userId: OWNER,
     calendarId,
@@ -134,7 +160,7 @@ async function importSeries(calendarId: string, master: string): Promise<string>
         summary: 'Gym',
         start: utc(first),
         end: utc(new Date(first.getTime() + DURATION_MIN * MS_PER_MINUTE)),
-        recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO'],
+        recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO', ...extraRecurrence],
         // Google always sends one: without it the next run would list in full (#377 backfill).
         iCalUID: `${master}@example.test`,
       },
@@ -151,16 +177,20 @@ async function importSeries(calendarId: string, master: string): Promise<string>
 }
 
 /** An incremental sync listing one changed instance. */
-async function syncChange(calendarId: string, item: GoogleEvent, token: string): Promise<void> {
+async function syncChange(
+  calendarId: string,
+  item: GoogleEvent,
+  token: string,
+): Promise<GoogleImportSummary> {
   read.listGoogleEvents.mockResolvedValueOnce({
     kind: 'events',
     events: [item],
     nextSyncToken: token,
   })
   read.listGoogleInstances.mockResolvedValue([])
-  expect(await syncGoogleCalendar(OWNER, calendarId, new Date())).toMatchObject({
-    kind: 'synced',
-  })
+  const outcome = await syncGoogleCalendar(OWNER, calendarId, new Date())
+  expect(outcome).toMatchObject({ kind: 'synced' })
+  return (outcome as Extract<typeof outcome, { kind: 'synced' }>).summary
 }
 
 async function linkOf(googleEventId: string) {
@@ -333,5 +363,183 @@ describe('a Google override of an occurrence the sync may not replace (#420)', (
 
     expect(await rowsOnDayOf(seriesId, completed.startAt)).toEqual([completed, pending])
     expect(await linkOf(childId)).toMatchObject({ kind: 'cancelled', state: 'active', seriesId })
+  })
+})
+
+describe('a Google override of a checked-in occurrence (#813)', () => {
+  /** A check-in naming the series' upcoming occurrence of week `CHANGED_WEEK`. */
+  async function checkInUpcoming(seriesId: string): Promise<{ row: Row; checkInId: string }> {
+    const slot = new Date(nextMondaySlot().getTime() + CHANGED_WEEK * MS_PER_WEEK)
+    const [row] = await rowsOnDayOf(seriesId, slot)
+    expect(row).toMatchObject({ startAt: slot, status: 'pending' })
+    const [checkIn] = await db
+      .insert(checkIns)
+      .values({ userId: OWNER, eventId: row!.id, seriesId, occurredAt: slot, results: [] })
+      .returning({ id: checkIns.id })
+    return { row: row!, checkInId: checkIn!.id }
+  }
+
+  async function eventIdOf(checkInId: string): Promise<string | null> {
+    const [row] = await db
+      .select({ eventId: checkIns.eventId })
+      .from(checkIns)
+      .where(eq(checkIns.id, checkInId))
+    return row!.eventId
+  }
+
+  it('an override on its slot leaves the row and its check-in in place', async () => {
+    const calendarId = 'checked-in-override@example.com'
+    const master = 'gym0813o'
+    const seriesId = await importSeries(calendarId, master)
+    const { row, checkInId } = await checkInUpcoming(seriesId)
+
+    await syncChange(calendarId, overrideOf(master, row.startAt, '"o1"'), `${master}-t2`)
+
+    expect(await rowsOnDayOf(seriesId, row.startAt)).toEqual([row])
+    expect(await eventIdOf(checkInId)).toBe(row.id)
+    await expectSuppressed(master, row.startAt)
+  })
+
+  it('a cancellation of its slot leaves the row and its check-in in place', async () => {
+    const calendarId = 'checked-in-cancel@example.com'
+    const master = 'gym0813c'
+    const seriesId = await importSeries(calendarId, master)
+    const { row, checkInId } = await checkInUpcoming(seriesId)
+
+    await syncChange(
+      calendarId,
+      {
+        id: `${master}_${icalUtc(row.startAt)}`,
+        etag: '"c1"',
+        status: 'cancelled',
+        recurringEventId: master,
+        originalStartTime: utc(row.startAt),
+      },
+      `${master}-t2`,
+    )
+
+    expect(await rowsOnDayOf(seriesId, row.startAt)).toEqual([row])
+    expect(await eventIdOf(checkInId)).toBe(row.id)
+    expect(await linkOf(`${master}_${icalUtc(row.startAt)}`)).toMatchObject({
+      kind: 'cancelled',
+      state: 'active',
+      seriesId,
+      eventId: null,
+    })
+  })
+
+  /** A check-in on the event a link names. */
+  async function checkInLinked(googleEventId: string, seriesId: string) {
+    const link = (await linkOf(googleEventId))!
+    expect(link.eventId).not.toBeNull()
+    const [row] = await db.select().from(events).where(eq(events.id, link.eventId!))
+    const [checkIn] = await db
+      .insert(checkIns)
+      .values({
+        userId: OWNER,
+        eventId: row!.id,
+        seriesId,
+        occurredAt: row!.startAt!,
+        results: [],
+      })
+      .returning({ id: checkIns.id })
+    return { eventId: row!.id, checkInId: checkIn!.id }
+  }
+
+  async function expectRowKept(eventId: string, checkInId: string): Promise<void> {
+    const rows = await db.select({ id: events.id }).from(events).where(eq(events.id, eventId))
+    expect(rows).toHaveLength(1)
+    expect(await eventIdOf(checkInId)).toBe(eventId)
+  }
+
+  it('the delete batch refuses a checked-in row a plan names (the SQL guard alone, #813)', async () => {
+    // No plan names one now; this is the race where a check-in lands after the state read.
+    const calendarId = 'guard@example.com'
+    const master = 'gym0813g'
+    const seriesId = await importSeries(calendarId, master)
+    const { row, checkInId } = await checkInUpcoming(seriesId)
+    const other = await rowsOnDayOf(
+      seriesId,
+      new Date(row.startAt.getTime() + CHANGED_WEEK * MS_PER_WEEK),
+    )
+    planner.forced = [row.id]
+    try {
+      await syncChange(calendarId, overrideOf(master, other[0]!.startAt, '"o1"'), `${master}-t2`)
+    } finally {
+      planner.forced = []
+    }
+
+    expect(await rowsOnDayOf(seriesId, row.startAt)).toEqual([row])
+    expect(await eventIdOf(checkInId)).toBe(row.id)
+  })
+
+  it('a linked override Google cancels keeps its checked-in row, detached, counted as none removed', async () => {
+    const calendarId = 'linked-cancel@example.com'
+    const master = 'gym0813l'
+    const seriesId = await importSeries(calendarId, master)
+    const slot = new Date(nextMondaySlot().getTime() + CHANGED_WEEK * MS_PER_WEEK)
+    const childId = `${master}_${icalUtc(slot)}`
+    await syncChange(calendarId, overrideOf(master, slot, '"o1"'), `${master}-t2`)
+    const { eventId, checkInId } = await checkInLinked(childId, seriesId)
+
+    const summary = await syncChange(
+      calendarId,
+      {
+        id: childId,
+        etag: '"c1"',
+        status: 'cancelled',
+        recurringEventId: master,
+        originalStartTime: utc(slot),
+      },
+      `${master}-t3`,
+    )
+
+    await expectRowKept(eventId, checkInId)
+    expect(await linkOf(childId)).toMatchObject({ state: 'detached', eventId })
+    expect(summary.removed).toBe(0)
+  })
+
+  it('a deleted master keeps its checked-in override: the retire path detaches it', async () => {
+    const calendarId = 'linked-retire@example.com'
+    const master = 'gym0813r'
+    const seriesId = await importSeries(calendarId, master)
+    const slot = new Date(nextMondaySlot().getTime() + CHANGED_WEEK * MS_PER_WEEK)
+    const childId = `${master}_${icalUtc(slot)}`
+    await syncChange(calendarId, overrideOf(master, slot, '"o1"'), `${master}-t2`)
+    const { eventId, checkInId } = await checkInLinked(childId, seriesId)
+
+    await syncChange(calendarId, { id: master, etag: '"m2"', status: 'cancelled' }, `${master}-t3`)
+
+    await expectRowKept(eventId, checkInId)
+    expect(await linkOf(childId)).toMatchObject({ state: 'detached', eventId })
+  })
+
+  it('a dropped RDATE keeps its checked-in row: the link detaches, none counted removed', async () => {
+    const calendarId = 'linked-rdate@example.com'
+    const master = 'gym0813d'
+    const rdate = new Date(nextMondaySlot().getTime() + CHANGED_WEEK * MS_PER_WEEK + 2 * MS_PER_DAY)
+    const seriesId = await importSeries(calendarId, master, [`RDATE:${icalUtc(rdate)}`])
+    const childId = `${master}_${icalUtc(rdate)}`
+    const { eventId, checkInId } = await checkInLinked(childId, seriesId)
+    const first = new Date(nextMondaySlot().getTime() - MASTER_WEEKS_BACK * MS_PER_WEEK)
+
+    const summary = await syncChange(
+      calendarId,
+      {
+        id: master,
+        etag: '"m2"',
+        status: 'confirmed',
+        summary: 'Gym',
+        start: utc(first),
+        end: utc(new Date(first.getTime() + DURATION_MIN * MS_PER_MINUTE)),
+        recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO'],
+        iCalUID: `${master}@example.test`,
+      },
+      `${master}-t2`,
+    )
+
+    await expectRowKept(eventId, checkInId)
+    expect(await linkOf(childId)).toMatchObject({ state: 'detached', eventId })
+    expect(summary.removed).toBe(0)
   })
 })

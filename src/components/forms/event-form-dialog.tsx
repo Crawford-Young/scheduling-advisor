@@ -33,6 +33,7 @@ import {
   type RemindMinutesBefore,
 } from '@/lib/schemas/reminders'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
+import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
@@ -45,6 +46,8 @@ import { RepeatOnDays } from './repeat-on-days'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { timeStringToMinutes } from '@/lib/time-of-day'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
+import type { SeriesPatternLink } from '@/lib/series-pattern-words'
+import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -226,6 +229,12 @@ export interface EventFormDialogProps {
    * calendar refuses it for "This event" with `TIME_GAP_ERROR`.
    */
   readonly seriesOccurrence?: boolean
+  /**
+   * The calendar's edit of a series occurrence (cybond-specs#46): the series'
+   * pattern in words and its link, shown above the Title as the chip popover
+   * shows them. Omitted, no line.
+   */
+  readonly seriesLink?: SeriesPatternLink
   /**
    * The person's own templates (cybond-specs#31), listed above the built-in
    * four in "Add from template". Picking one fills title, duration, color and
@@ -498,7 +507,7 @@ function buildTime(date: Date, startTime: string, endTime: string, allDay: boole
   const shownStart = allDay ? ALL_DAY_START_TIME : startTime
   const shownEnd = allDay ? ALL_DAY_END_TIME : endTime
   const startAt = buildIso(date, shownStart)
-  const endAt = buildIso(date, shownEnd)
+  const endAt = allDay ? lastMinuteOfDay(date).toISOString() : buildIso(date, shownEnd)
   return { startAt, endAt, slot: gapSlot(startAt, endAt, shownStart, shownEnd, allDay) }
 }
 
@@ -678,6 +687,7 @@ export function EventFormDialog({
   keptFixedCount = 0,
   imported = false,
   seriesOccurrence = false,
+  seriesLink,
   myTemplates,
   onSaveAsTemplate,
 }: EventFormDialogProps): React.JSX.Element {
@@ -1097,6 +1107,7 @@ export function EventFormDialog({
       {/* Field rhythm (design system forms): 16px between fields, 6px label to
           control, 12px inside a tight set, sections split by a rule. */}
       <div className="flex flex-col gap-4">
+        {seriesLink !== undefined && <SeriesPopoverRow link={seriesLink} />}
         {/* Title */}
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={titleId}>Title</Label>

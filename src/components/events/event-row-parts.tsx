@@ -6,14 +6,16 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, Pencil, Trash2 } from 'lucide-react'
-import { Badge, Button, Progress, Switch, toast } from '@/lib/ui'
+import { Badge, Button, Progress, Switch, eventColorVariants, toast } from '@/lib/ui'
 import {
   useEventActions,
   useSeriesActions,
   type SeriesActionsRow,
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
-import { formatSeriesLabel } from '@/lib/pattern-label'
+import { knownColor } from '@/components/templates/template-color'
+import { formatSeriesTiming } from '@/lib/pattern-label'
+import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
@@ -24,7 +26,7 @@ const NO_TIME_SET = 'No time set'
 const NOT_TRACKED = 'Not tracked'
 const SINGLE_WEEK = 1
 
-export const SERIES_TYPE_LABEL = 'Repeating'
+const SERIES_TYPE_LABEL = 'Repeating'
 export const ONE_OFF_TYPE_LABEL = 'One-off'
 
 // A 44px icon target on every row action: the library's icon Button is
@@ -102,8 +104,10 @@ interface EntryActions {
 export interface SeriesEntry extends EntryActions {
   readonly tracked: boolean
   readonly toggleTracked: (next: boolean) => void
-  /** The repeat pattern (`formatSeriesLabel`). */
+  /** The repeat pattern in words (`describeSeriesPattern`, cybond-specs#46). */
   readonly pattern: string
+  /** Time, length and end after the words (`formatSeriesTiming`). */
+  readonly timing: string
 }
 
 /** A series entry's tracking, pattern and edit/delete wiring. */
@@ -122,11 +126,18 @@ export function useSeriesEntry(
     use24h,
     shareDetailsByDefault,
   })
-  const pattern = formatSeriesLabel(
-    { ...series, until: series.until === null ? null : new Date(series.until) },
-    use24h,
-  )
-  return { tracked, toggleTracked, pattern, openEdit, openDelete, dialogs }
+  return {
+    tracked,
+    toggleTracked,
+    pattern: describeSeriesPattern(series),
+    timing: formatSeriesTiming(
+      { ...series, until: series.until === null ? null : new Date(series.until) },
+      use24h,
+    ),
+    openEdit,
+    openDelete,
+    dialogs,
+  }
 }
 
 export interface OneOffEntry extends EntryActions {
@@ -170,6 +181,39 @@ export function nextStartLabel(nextStartIso: string | null, use24h: boolean): st
   return nextStartIso === null ? null : `Next ${formatDateTime(nextStartIso, use24h)}`
 }
 
+interface SeriesPatternLineProps {
+  readonly title: string
+  readonly entry: SeriesEntry
+  readonly className?: string
+}
+
+/**
+ * "Repeating · Every weekday · 9:00 AM · 30m". The words open the series in place, as the
+ * row's Edit does (a link to `/events?edit=` would drop the list's search, filters and
+ * scroll). The name adds the title, so two rows that repeat alike name different buttons.
+ */
+export function SeriesPatternLine({
+  title,
+  entry,
+  className,
+}: SeriesPatternLineProps): React.JSX.Element {
+  return (
+    <p className={className}>
+      {`${SERIES_TYPE_LABEL} · `}
+      {/* The name starts with the visible words (label in name). */}
+      <button
+        type="button"
+        onClick={entry.openEdit}
+        aria-label={`${entry.pattern}: ${title}`}
+        className="cursor-pointer underline underline-offset-4"
+      >
+        {entry.pattern}
+      </button>
+      {` · ${entry.timing}`}
+    </p>
+  )
+}
+
 interface TrackSwitchProps {
   readonly title: string
   readonly checked: boolean
@@ -204,8 +248,10 @@ export function ColorDot({ color }: ColorDotProps): React.JSX.Element {
   return (
     <span
       aria-hidden
-      className="border-border inline-block size-3 shrink-0 rounded-full border"
-      style={color === null ? undefined : { backgroundColor: color }}
+      className={cn(
+        eventColorVariants({ color: knownColor(color) }),
+        'border-border inline-block size-3 shrink-0 rounded-full border p-0 text-xs',
+      )}
     />
   )
 }

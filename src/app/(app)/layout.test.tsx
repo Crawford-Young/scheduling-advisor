@@ -59,8 +59,11 @@ vi.mock('@/components/layout/time-zone-capture', () => ({
   ),
 }))
 vi.mock('@/components/layout/pwa-bootstrap', () => ({
-  PwaBootstrap: () => <span data-testid="pwa-bootstrap" />,
+  PwaBootstrap: ({ vapidPublicKey }: { readonly vapidPublicKey: string }) => (
+    <span data-testid="pwa-bootstrap" data-vapid-public-key={vapidPublicKey} />
+  ),
 }))
+vi.mock('@/env', () => ({ env: { NEXT_PUBLIC_VAPID_PUBLIC_KEY: 'BAEC_v8' } }))
 vi.mock('@/components/search/global-search', () => ({
   GlobalSearch: () => <input aria-label="Global search" />,
 }))
@@ -106,6 +109,11 @@ describe('AppLayout installable app (cybond-specs#5)', () => {
   it('mounts the service worker and install-prompt bootstrap in the app shell', async () => {
     await renderLayout()
     expect(screen.getByTestId('pwa-bootstrap')).toBeInTheDocument()
+  })
+
+  it('hands the bootstrap the current VAPID public key, to renew a rotated subscription', async () => {
+    await renderLayout()
+    expect(screen.getByTestId('pwa-bootstrap')).toHaveAttribute('data-vapid-public-key', 'BAEC_v8')
   })
 })
 

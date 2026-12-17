@@ -367,6 +367,32 @@ describe('all-day mode', () => {
     expect(payload.startAt).toBe('2025-06-15T00:00:00.000Z')
     expect(payload.endAt).toBe('2025-06-15T23:59:00.000Z')
   })
+
+  // #820: Nuuk springs forward Saturday 2026-03-28 23:00 (UTC-2) to Sunday 00:00
+  // (UTC-1), so 23:59 does not exist that day; its last minute is 22:59 (00:59Z).
+  it('ends an all-day event on a day-ending spring-forward gap at its last existing minute', async () => {
+    process.env['TZ'] = 'America/Nuuk'
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          initialValues: {
+            allDay: true,
+            title: 'Holiday',
+            startAt: '2026-03-28T12:00:00.000Z',
+            endAt: '2026-03-28T13:00:00.000Z',
+          },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    const payload = onSubmit.mock.calls[0]![0] as EventFormValues
+    expect(payload.startAt).toBe('2026-03-28T02:00:00.000Z') // 00:00, UTC-2
+    expect(payload.endAt).toBe('2026-03-29T00:59:00.000Z') // 22:59, UTC-2
+  })
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════

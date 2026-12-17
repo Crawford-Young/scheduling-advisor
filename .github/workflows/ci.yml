@@ -74,7 +74,7 @@ jobs:
     # Same container and service as the browser shards, so E2E_PG_URL names
     # host `postgres` here too.
     container:
-      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      image: mcr.microsoft.com/playwright:v1.66.0-noble
     services:
       postgres:
         image: postgres:16
@@ -119,7 +119,7 @@ jobs:
     # @playwright/test version in package.json, which is pinned exactly so a
     # lockfile refresh cannot move it past the image.
     container:
-      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      image: mcr.microsoft.com/playwright:v1.66.0-noble
     # Database for the signed-in Playwright project, one per shard: every
     # shard wipes, migrates and seeds its own. The job runs in a container, so
     # the service is reached by its name on the job network (`postgres:5432`),

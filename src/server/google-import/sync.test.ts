@@ -1120,6 +1120,7 @@ describe('the state read', () => {
           false,
           'pending',
           false,
+          false,
           ...SYNCED,
         ],
       ],
@@ -1149,6 +1150,7 @@ describe('the state read', () => {
       false,
       'pending',
       false,
+      false,
       eventUpdatedAt,
       `${written}+00`,
     ]
@@ -1157,7 +1159,7 @@ describe('the state read', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(shape(callsMatching(TARGET_READ)[0]!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", "events"\."updated_at", "google_event_links"\."updated_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at" from /,
     )
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.events.get(EVENT)).toEqual({
@@ -1168,6 +1170,7 @@ describe('the state read', () => {
       allDay: false,
       status: 'pending',
       fixed: false,
+      checkedIn: false,
       editedSinceSync: false,
     })
     expect(state.events.get(MOVED)).toMatchObject({ id: MOVED, editedSinceSync: true })
@@ -1420,6 +1423,7 @@ describe('the iCalUID backfill (#377)', () => {
         '2026-01-07 21:00:00+00',
         false,
         'pending',
+        false,
         false,
         ...SYNCED,
       ],
@@ -2436,6 +2440,7 @@ describe('the batch', () => {
     // its stamp is judged against the run's own `now`, never the database's clock.
     expect(statements[4]).toBe(
       'delete from "events" where ("events"."user_id" = ? and "events"."id" in (?)' +
+        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")' +
         ' and "events"."fixed" = ? and "events"."status" = ? and "events"."start_at" > ?' +
         ' and "events"."updated_at" <= ?)',
     )
