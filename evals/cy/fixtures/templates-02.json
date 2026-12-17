@@ -1,0 +1,31 @@
+{
+  "id": "templates-02",
+  "notes": "Asks for the saved templates themselves, which only getTemplates returns (system-prompt.ts §'event templates (a name, a title, a length and saved detail blocks) are read with'; tool-definitions.ts §'getTemplates: {'). Nothing is proposed.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "What templates have I got saved?",
+  "context": {
+    "now": "2031-11-12T18:20:00.000Z",
+    "timeZone": "America/Chicago",
+    "credits": 150,
+    "events": [
+      {
+        "id": "4337e441-fde9-4d74-9a31-973faa5fe463",
+        "title": "Dentist",
+        "startAt": "2031-11-14T15:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getTemplates"],
+    "args": {
+      "getTemplates": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "updateEvent", "deleteEvent"]
+  }
+}

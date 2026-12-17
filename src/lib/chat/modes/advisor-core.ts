@@ -15,10 +15,12 @@ export const ADVISOR_MAX_STEPS = 5
 // habit create tool: habits arrive through proposeEvent (habits slice 8).
 // getGoals is read-only and session-bound (cybond-specs#39 slice 4);
 // proposeMeasureEntry writes nothing: its card logs the entry on the person's confirm.
+// getTemplates is read-only and session-bound too (cybond-specs#45).
 export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'getWeekSchedule',
   'getHabits',
   'getGoals',
+  'getTemplates',
   'showWeekCalendar',
   'showScheduleSuggestion',
   'showLifeBalance',

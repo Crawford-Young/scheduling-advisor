@@ -1,4 +1,4 @@
-import { tool, type Tool } from 'ai'
+import { tool, type JSONValue, type Tool } from 'ai'
 import { z } from 'zod'
 import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
@@ -8,6 +8,7 @@ import { listHabits, toHabitToolSummary } from '@/lib/habits'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
+import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
 import { createEvent } from '@/server/actions/events'
 import { CHAT_FIXED_REFUSAL, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
 import { createEvents } from '@/server/actions/chat-mutations'
@@ -112,6 +113,21 @@ function toEventToolResult(
 const NOT_FOUND: ToolError = { error: 'Not found' }
 const NOT_SIGNED_IN: ToolError = { error: 'Not signed in' }
 const MEASURE_NOT_FOUND: ToolError = { error: 'Measure not found' }
+const TEMPLATE_NOT_FOUND: ToolError = { error: 'Template not found' }
+
+/** Keys of a template proposal that only the card needs. */
+const CARD_ONLY_KEYS: ReadonlySet<string> = new Set(['details', 'color'])
+
+/** What the model reads of a `proposeEvent` result: the blocks and colour stay on the card. */
+function slimProposalForModel(output: unknown): JSONValue {
+  if (typeof output !== 'object' || output === null || !('details' in output)) {
+    return output as JSONValue
+  }
+  const kept = Object.entries(output).filter(([key]) => !CARD_ONLY_KEYS.has(key))
+  const blockCount = Array.isArray(output.details) ? output.details.length : 0
+  return { ...(Object.fromEntries(kept) as Record<string, JSONValue>), blockCount }
+}
+
 const eventIdSchema = z.guid()
 
 const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
@@ -224,6 +240,11 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
       ...CHAT_TOOL_DEFINITIONS.getGoals,
       execute: async () => (await getCyGoals()) ?? NOT_SIGNED_IN,
     }),
+    getTemplates: tool({
+      // No input: the read binds the session user, so there is no id to pass.
+      ...CHAT_TOOL_DEFINITIONS.getTemplates,
+      execute: async () => ({ templates: await getCyTemplates() }),
+    }),
     // ── Display tools ───────────────────────────────────────────────────────
     showWeekCalendar: tool({
       ...CHAT_TOOL_DEFINITIONS.showWeekCalendar,
@@ -244,7 +265,26 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
     }),
     proposeEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.proposeEvent,
-      execute: async (props) => props,
+      // Writes nothing: the card creates the event only when the user approves.
+      // A template id resolves against the caller's own templates only, and
+      // never reaches the card: it carries the blocks (fresh ids), colour and name.
+      execute: async ({ templateId, ...props }) => {
+        if (templateId === undefined) return props
+        const template = await applyCyTemplate(templateId)
+        if (template === null) return TEMPLATE_NOT_FOUND
+        return {
+          ...props,
+          color: template.color,
+          details: template.details,
+          templateName: template.name,
+        }
+      },
+      // The card gets the full output; the model gets only a slim shape, so the
+      // blocks are not re-read (and paid for) on every later step of the loop.
+      toModelOutput: ({ output }) => ({
+        type: 'json',
+        value: slimProposalForModel(output),
+      }),
     }),
     proposeMeasureEntry: tool({
       ...CHAT_TOOL_DEFINITIONS.proposeMeasureEntry,

@@ -41,8 +41,12 @@ export function summarizeDetailBlock(block: DetailBlock): string {
 }
 
 /** At most `max` summaries, in order, then "+N more" when blocks were left out. */
-export function summarizeDetailBlocks(blocks: readonly DetailBlock[], max: number): string[] {
-  const lines = blocks.slice(0, max).map(summarizeDetailBlock)
+export function summarizeDetailBlocks(
+  blocks: readonly DetailBlock[],
+  max: number,
+  summarize: (block: DetailBlock) => string = summarizeDetailBlock,
+): string[] {
+  const lines = blocks.slice(0, max).map(summarize)
   const hidden = blocks.length - lines.length
   return hidden > 0 ? [...lines, `+${hidden} more`] : lines
 }

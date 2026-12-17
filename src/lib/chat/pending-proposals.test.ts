@@ -30,6 +30,27 @@ const recurringProposal: EventProposal = {
   recurrenceCount: 8,
 }
 
+// cybond-specs#45: a proposal built from a template carries its blocks,
+// colour and name across the expand handoff.
+const templatedProposal: EventProposal = {
+  toolCallId: 'call-3',
+  title: 'Legs',
+  date: '2026-06-04',
+  start: '18:00',
+  end: '19:30',
+  details: [
+    {
+      id: 'b6a1e3f0-1c2d-4e5f-8a9b-0c1d2e3f4a5b',
+      kind: 'checklist',
+      label: 'Warm-up',
+      items: [{ id: 'c7b2f4a1-2d3e-4f60-9b0c-1d2e3f4a5b6c', text: 'Hips', done: false }],
+      shared: false,
+    },
+  ],
+  color: null,
+  templateName: 'Leg day',
+}
+
 describe('pending-proposals', () => {
   beforeEach(() => {
     window.sessionStorage.clear()
@@ -43,6 +64,11 @@ describe('pending-proposals', () => {
     it('preserves all fields including recurrence metadata', () => {
       writePendingProposals(CONVERSATION_A, [singleProposal, recurringProposal])
       expect(readPendingProposals(CONVERSATION_A)).toEqual([singleProposal, recurringProposal])
+    })
+
+    it('preserves the template blocks, colour and name', () => {
+      writePendingProposals(CONVERSATION_A, [templatedProposal])
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([templatedProposal])
     })
 
     it('serializes under the conversation-scoped storage key', () => {
@@ -76,6 +102,12 @@ describe('pending-proposals', () => {
 
     it('returns [] for a schema-invalid payload', () => {
       window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify([{ toolCallId: 42 }]))
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+    })
+
+    it('returns [] when the carried blocks are not a valid detail list', () => {
+      const bad = { ...templatedProposal, details: [{ kind: 'html', html: '<b>x</b>' }] }
+      window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify([bad]))
       expect(readPendingProposals(CONVERSATION_A)).toEqual([])
     })
 

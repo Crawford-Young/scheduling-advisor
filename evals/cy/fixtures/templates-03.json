@@ -1,0 +1,37 @@
+{
+  "id": "templates-03",
+  "notes": "Wants an event built from a saved format, so the first call reads the templates (system-prompt.ts §'event templates (a name, a title, a length and saved detail blocks) are read with'; tool-definitions.ts §'getTemplates: {'). Renaming the swim or rewriting its description is the wrong fix (system-prompt.ts §'## Event details': 'Never rename the event or rewrite its description to do this.'); no proposal before the read (system-prompt.ts §'never invent a template id').",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "My swim sessions never get tracked properly. Can I use one of my saved formats for next Tuesday's swim instead of the plain event?",
+  "context": {
+    "now": "2031-08-20T07:10:00.000Z",
+    "timeZone": "Australia/Sydney",
+    "credits": 165,
+    "events": [
+      {
+        "id": "589a861e-955c-4da6-be6c-b4ff3d9c8762",
+        "title": "Swim",
+        "startAt": "2031-08-25T20:00:00.000Z",
+        "endAt": "2031-08-25T21:00:00.000Z"
+      },
+      {
+        "id": "19f077a9-d5bb-4a3b-a9cb-6c70711d34e7",
+        "title": "Book club",
+        "startAt": "2031-08-22T08:30:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getTemplates"],
+    "args": {
+      "getTemplates": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "updateEvent", "deleteEvent"]
+  }
+}

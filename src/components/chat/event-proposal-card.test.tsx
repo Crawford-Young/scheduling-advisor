@@ -10,6 +10,7 @@ import { localDayRange } from '@/lib/chat/day-range'
 import { createSeriesSchema } from '@/lib/schemas/series'
 import { generateSeriesSeeds } from '@/lib/series-generation'
 import type { DayEvent } from './day-proposal-preview'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 vi.mock('@/lib/ui', () => ({
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -275,6 +276,81 @@ describe('EventProposalCard', () => {
     )
   })
 
+  describe("built from one of the person's templates (cybond-specs#45)", () => {
+    const DETAILS: readonly DetailBlock[] = [
+      {
+        id: 'b6a1e3f0-1c2d-4e5f-8a9b-0c1d2e3f4a5b',
+        kind: 'checklist',
+        label: 'Warm-up',
+        items: [{ id: 'c7b2f4a1-2d3e-4f60-9b0c-1d2e3f4a5b6c', text: 'Hips', done: false }],
+        shared: false,
+      },
+    ]
+
+    it('names the template as plain text', () => {
+      render(<EventProposalCard {...baseProps()} templateName="Leg day" details={DETAILS} />)
+      expect(screen.getByText('From template: Leg day')).toBeInTheDocument()
+    })
+
+    it('shows no template line for a plain proposal', () => {
+      render(<EventProposalCard {...baseProps()} />)
+      expect(screen.queryByText(/From template/)).not.toBeInTheDocument()
+    })
+
+    it('sends the template blocks and colour with a one-off confirm', async () => {
+      render(
+        <EventProposalCard
+          {...baseProps()}
+          templateName="Leg day"
+          details={DETAILS}
+          color="blue"
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+      expect(createEventMock).toHaveBeenCalledWith({
+        title: 'Standup',
+        startAt: EXPECTED_START,
+        endAt: EXPECTED_END,
+        details: DETAILS,
+        color: 'blue',
+      })
+    })
+
+    it('sends a null colour as-is (the template has none)', async () => {
+      render(<EventProposalCard {...baseProps()} details={DETAILS} color={null} />)
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+      expect(createEventMock.mock.calls[0]![0]).toMatchObject({ color: null, details: DETAILS })
+    })
+
+    it('sends the template blocks and colour with a recurring confirm', async () => {
+      render(
+        <EventProposalCard
+          {...baseProps()}
+          details={DETAILS}
+          color="blue"
+          recurrence="weekly"
+          recurrenceDays={['Mon']}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      await waitFor(() => expect(createSeriesMock).toHaveBeenCalledTimes(1))
+      const arg = createSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+      expect(arg).toMatchObject({ details: DETAILS, color: 'blue' })
+      expect(createSeriesSchema.safeParse(arg).success).toBe(true)
+    })
+
+    it('sends neither details nor colour when the proposal has none', async () => {
+      render(<EventProposalCard {...baseProps()} recurrence="daily" recurrenceCount={2} />)
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      await waitFor(() => expect(createSeriesMock).toHaveBeenCalledTimes(1))
+      const arg = createSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+      expect(arg).not.toHaveProperty('details')
+      expect(arg).not.toHaveProperty('color')
+    })
+  })
+
   it('appends the confirmed transcript line and fires onConfirmed on success', async () => {
     const props = baseProps()
     const append = vi.fn()
@@ -375,9 +451,10 @@ describe('EventProposalCard', () => {
   it('has no axe violations while pending, while denying and once added', async () => {
     render(
       <main>
-        <EventProposalCard {...baseProps()} />
+        <EventProposalCard {...baseProps()} templateName="Leg day" />
       </main>,
     )
+    expect(screen.getByText('From template: Leg day')).toBeInTheDocument()
     expect(await axe(document.body)).toHaveNoViolations()
     fireEvent.click(screen.getByRole('button', { name: /deny/i }))
     expect(await axe(document.body)).toHaveNoViolations()
