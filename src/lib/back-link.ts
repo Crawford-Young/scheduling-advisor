@@ -11,10 +11,12 @@ export interface BackTarget {
 
 export const BACK_TO_ME: BackTarget = { href: '/me', label: 'Me' }
 export const BACK_TO_CALENDAR: BackTarget = { href: '/calendar', label: 'Calendar' }
+export const BACK_TO_REFLECTIONS: BackTarget = { href: '/reflections', label: 'Reflections' }
 
 const ORIGINS: ReadonlyMap<string, BackTarget> = new Map([
   ['me', BACK_TO_ME],
   ['calendar', BACK_TO_CALENDAR],
+  ['reflections', BACK_TO_REFLECTIONS],
 ])
 
 /** The back link for a `from` search param, or `fallback` when it names no known origin. */

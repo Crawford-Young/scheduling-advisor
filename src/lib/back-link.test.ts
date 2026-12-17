@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { BACK_TO_CALENDAR, BACK_TO_ME, backTargetFor } from './back-link'
+import { BACK_TO_CALENDAR, BACK_TO_ME, BACK_TO_REFLECTIONS, backTargetFor } from './back-link'
 
 describe('backTargetFor (#804)', () => {
   it('names the two parents a page can go back to', () => {
     expect(BACK_TO_ME).toEqual({ href: '/me', label: 'Me' })
     expect(BACK_TO_CALENDAR).toEqual({ href: '/calendar', label: 'Calendar' })
+  })
+
+  it('goes back to Reflections for ?from=reflections (#818)', () => {
+    expect(BACK_TO_REFLECTIONS).toEqual({ href: '/reflections', label: 'Reflections' })
+    expect(backTargetFor('reflections', BACK_TO_ME)).toBe(BACK_TO_REFLECTIONS)
   })
 
   it('goes back to the page a link said it came from', () => {

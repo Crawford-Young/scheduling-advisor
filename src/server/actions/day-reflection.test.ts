@@ -215,7 +215,7 @@ describe('saveDayCheckIn', () => {
     expect(mockUpdateWhere).toHaveBeenCalledWith(
       and(eq(events.userId, USER_ID), inArray(events.id, [EVENT_B])),
     )
-    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).not.toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
