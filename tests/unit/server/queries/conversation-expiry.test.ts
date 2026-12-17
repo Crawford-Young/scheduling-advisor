@@ -54,10 +54,14 @@ describe('bumpConversationExpiryForUser', () => {
     await bumpConversationExpiryForUser('user-1', 'conv-1')
 
     expect(mockUpdate).toHaveBeenCalledExactlyOnceWith(conversations)
-    expect(mockUpdateSet).toHaveBeenCalledExactlyOnceWith({
-      expiresAt: EXPECTED_EXPIRY,
-      updatedAt: NOW,
-    })
+    expect(mockUpdateSet).toHaveBeenCalledOnce()
+    const [set] = mockUpdateSet.mock.calls[0] as unknown as [
+      { readonly expiresAt: Date; readonly updatedAt: SQL },
+    ]
+    expect(set.expiresAt).toEqual(EXPECTED_EXPIRY)
+    // #48: the database clock, as messages.created_at uses, so a turn that ends
+    // within ms of its user row never reads as still pending under clock skew.
+    expect(new PgDialect().sqlToQuery(set.updatedAt).sql).toBe('now()')
   })
 
   it('binds the update to the conversation AND its owner', async () => {

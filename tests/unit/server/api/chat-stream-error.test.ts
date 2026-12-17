@@ -26,26 +26,61 @@ const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } 
     projection ? { from: mockConvFrom } : { from: mockFrom },
   )
   // One entry per provider call (step): the parts it streams, or an error it
-  // throws, which stands for a call that fails before any output. An ABORT
-  // entry in parts is the client disconnecting there: the request's own
-  // signal aborts and the provider stream stays open, as a live one would.
+  // throws, which stands for a call that fails before any output (held open
+  // until `hold` resolves, when given, so a test can act mid-turn). An ABORT
+  // entry in parts is the turn's deadline passing there (#48): the route's
+  // own timeout signal aborts and the provider stream stays open, as a live
+  // one would. `client` is the request's own signal (the browser leaving).
   const ABORT = 'ABORT'
   const model: {
-    plan: Array<{ parts?: unknown[]; throws?: Error }>
+    plan: Array<{ parts?: unknown[]; throws?: Error; hold?: Promise<void> }>
     calls: number
     client: AbortController
+    deadline: AbortController
   } = {
     plan: [],
     calls: 0,
     client: new AbortController(),
+    deadline: new AbortController(),
   }
   return { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT }
 })
 
-// A HOLD entry in a step's parts keeps the provider stream open after the
-// parts before it, with no abort: the test itself decides when, and how,
-// the client leaves.
-const { HOLD } = vi.hoisted(() => ({ HOLD: 'HOLD' }))
+// A LEAVE entry in a step's parts holds the provider stream open after the
+// parts before it until the client leaves (the request's signal aborts);
+// then the provider streams the parts after it, as a live model would (#48).
+const { LEAVE } = vi.hoisted(() => ({ LEAVE: 'LEAVE' }))
+
+// An in-memory stand-in for the per-user turn lock (#48 review): one holder at
+// a time, and a release frees it only while that holder still holds it, as the
+// Redis compare-and-delete does. Each release is recorded, by the turn that
+// took the lock, so a test can tell which turn released and when.
+const { turnLock, releaseTurn } = vi.hoisted(() => {
+  const turnLock: { holder: number | null; conversation: string | null; taken: number } = {
+    holder: null,
+    conversation: null,
+    taken: 0,
+  }
+  const releaseTurn = vi.fn((turn: number) => {
+    if (turnLock.holder === turn) turnLock.holder = null
+  })
+  return { turnLock, releaseTurn }
+})
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: vi.fn(async (_userId: string, conversationId: string) => {
+    if (turnLock.holder !== null) return { status: 'busy' }
+    const turn = ++turnLock.taken
+    turnLock.holder = turn
+    turnLock.conversation = conversationId
+    return {
+      status: 'held',
+      release: async () => {
+        releaseTurn(turn)
+      },
+    }
+  }),
+  getChatTurnInFlight: vi.fn(async () => (turnLock.holder === null ? null : turnLock.conversation)),
+}))
 
 // Work the route hands to next/server's after(), held so a test can await it.
 const { afterTasks } = vi.hoisted(() => ({ afterTasks: [] as unknown[] }))
@@ -76,14 +111,31 @@ vi.mock('@/lib/chat/model-tiers', async () => {
   const mockModel = new MockLanguageModelV4({
     doStream: async () => {
       const step = model.plan[Math.min(model.calls++, model.plan.length - 1)]!
-      if (step.throws) throw step.throws
+      if (step.throws) {
+        await step.hold
+        throw step.throws
+      }
       const parts = step.parts as LanguageModelV4StreamPart[]
-      const hold = parts.indexOf(HOLD as never)
-      if (hold !== -1) {
+      const leave = parts.indexOf(LEAVE as never)
+      if (leave !== -1) {
+        const client = model.client.signal
         return {
           stream: new ReadableStream<LanguageModelV4StreamPart>({
             start(controller) {
-              parts.slice(0, hold).forEach((part) => controller.enqueue(part))
+              parts.slice(0, leave).forEach((part) => controller.enqueue(part))
+              // A macrotask after the client left, the rest of the reply.
+              const finish = (): void => {
+                setTimeout(() => {
+                  try {
+                    parts.slice(leave + 1).forEach((part) => controller.enqueue(part))
+                    controller.close()
+                  } catch {
+                    // The SDK already cancelled this provider stream.
+                  }
+                }, 10)
+              }
+              if (client.aborted) finish()
+              else client.addEventListener('abort', finish, { once: true })
             },
           }),
         }
@@ -95,7 +147,7 @@ vi.mock('@/lib/chat/model-tiers', async () => {
           start(controller) {
             parts.slice(0, cut).forEach((part) => controller.enqueue(part))
             // A macrotask later, so the parts above have drained through the SDK.
-            setTimeout(() => model.client.abort(), 10)
+            setTimeout(() => model.deadline.abort(), 10)
           },
         }),
       }
@@ -151,6 +203,14 @@ import { bumpConversationExpiryForUser } from '@/server/queries/conversation-exp
 import { logger } from '@/lib/logger'
 import { POST } from '@/app/api/chat/route'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
+
+// The SDK turns the route's `timeout` into AbortSignal.timeout(ms); the turn's
+// deadline is handed model.deadline's signal instead, which ABORT fires.
+const realTimeout = AbortSignal.timeout.bind(AbortSignal)
+vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+  ms === CHAT_TURN_DEADLINE_MS ? model.deadline.signal : realTimeout(ms),
+)
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
 const PROVIDER_ERROR_TEXT = 'overloaded_error: upstream node 7 detail'
@@ -162,6 +222,7 @@ const USAGE = {
 async function startTurn(): Promise<Response> {
   vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
   model.client = new AbortController()
+  model.deadline = new AbortController()
   return POST(
     new NextRequest('http://localhost/api/chat', {
       method: 'POST',
@@ -184,6 +245,29 @@ async function runTurn(): Promise<string> {
   return body
 }
 
+// A turn whose first call is held open, then fails before any output, so
+// neither onEnd nor onAbort settles it on its own: a test fires the route's
+// onAbort while it is held, as the SDK would mid-turn, then ends it.
+async function startUnsettledTurn(): Promise<{
+  readonly onAbort: NonNullable<Parameters<typeof streamText>[0]['onAbort']>
+  readonly end: () => Promise<void>
+}> {
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT), hold }]
+  const res = await startTurn()
+  return {
+    onAbort: vi.mocked(streamText).mock.calls[0]![0].onAbort!,
+    end: async () => {
+      release()
+      await res.text()
+      await Promise.all(afterTasks)
+    },
+  }
+}
+
 function assistantInserts(): unknown[] {
   return mockInsertValues.mock.calls.filter(
     ([row]) => (row as { role: string }).role === 'assistant',
@@ -195,6 +279,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     vi.clearAllMocks()
     model.calls = 0
     afterTasks.length = 0
+    turnLock.holder = null
+    turnLock.taken = 0
   })
 
   describe('a provider error after some text', () => {
@@ -631,6 +717,29 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     expect(body).not.toContain(PROVIDER_ERROR_TEXT)
   })
 
+  // #48 review: such a turn settles through neither onEnd nor onAbort, but its
+  // end must still bump updatedAt, or a reload reads it as a reply in flight
+  // and blocks sending until the pending window runs out.
+  it('a first provider call that fails before any output still bumps the expiry once, uncharged', async () => {
+    model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+    await runTurn()
+    expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
+    expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+    expect(deductTokens).not.toHaveBeenCalled()
+  })
+
+  it('a failed end-of-turn bump is logged by name, and the turn still ends', async () => {
+    vi.mocked(bumpConversationExpiryForUser).mockRejectedValueOnce(new Error('db down: secret'))
+    model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+    await runTurn()
+    expect(
+      vi
+        .mocked(logger.error)
+        .mock.calls.filter(([, msg]) => msg === 'Failed to bump conversation expiry')
+        .map(([fields]) => fields),
+    ).toEqual([{ errorName: 'Error', conversationId: CONVO_ID }])
+  })
+
   // A later step's call failing before output ends the stream with an error
   // part and no finish part, so onEnd runs on step 1 (finish reason
   // 'tool-calls'). The turn still failed: nothing stored or charged.
@@ -780,11 +889,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     })
   })
 
-  // #354: the client disconnecting mid-stream (the request's own signal) is
-  // a turn the user cancelled. They pay for what they got: completed steps at
-  // their exact weighted usage, the cut step's delivered text as an output
-  // estimate of floor(chars / 4) tokens. Nothing is stored.
-  describe('a client that disconnects mid-stream', () => {
+  // #354, #48: a turn its deadline cuts short (the route's own timeout; a
+  // client leaving no longer aborts a turn). The user pays for what was
+  // generated: completed steps at their exact weighted usage, the cut step's
+  // text as an output estimate of floor(chars / 4) tokens. Nothing is stored.
+  describe('a turn cut short by its deadline', () => {
     const toolStep = (usage: object): unknown[] => [
       { type: 'stream-start', warnings: [] },
       { type: 'text-start', id: 't0' },
@@ -805,18 +914,16 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       >
 
     const STEP_USAGE = { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 }
-    // A first call that throws never settles the turn, so onAbort can be fired
-    // here with recorded steps. after() must hold the work as soon as onAbort
-    // returns, before anything is awaited; then that work runs to its end.
+    // A held turn that nothing has settled yet, so onAbort can be fired here
+    // with recorded steps. after() must hold the work as soon as onAbort
+    // returns, before anything is awaited; then the turn and that work end.
     const abortUnsettledTurn = async (steps: object[]): Promise<unknown> => {
-      model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
-      await runTurn()
-      const returned = vi.mocked(streamText).mock.calls[0]![0].onAbort?.({
-        callId: 'x',
-        steps,
-      } as never)
-      expect(after).toHaveBeenCalledWith(expect.any(Promise))
-      await Promise.all(afterTasks)
+      const turn = await startUnsettledTurn()
+      const registered = vi.mocked(after).mock.calls.length
+      const returned = turn.onAbort({ callId: 'x', steps } as never)
+      expect(after).toHaveBeenCalledTimes(registered + 1)
+      expect(vi.mocked(after).mock.calls.at(-1)![0]).toBeInstanceOf(Promise)
+      await turn.end()
       return returned
     }
 
@@ -866,6 +973,34 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         completedStepUsage: [],
       })
       expect(assistantInserts()).toEqual([])
+    })
+
+    // #48 review: the SDK ends a cut turn with an `abort` part, which useChat
+    // ignores, so the partial reply would show as a whole answer, with no Retry.
+    it('the browser gets the plain error chunk ahead of the abort', async () => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+            ABORT,
+          ],
+        },
+      ]
+      const body = await runTurn()
+      const errorChunk = JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
+      expect(body).toContain(errorChunk)
+      expect(body.indexOf(errorChunk)).toBeLessThan(body.indexOf('"type":"abort"'))
+    })
+
+    it('is bumped once: its settle bumps, the end of its generation does not', async () => {
+      model.plan = [
+        { parts: toolStep(USAGE) },
+        { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
+      ]
+      await runTurn()
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
     })
 
     it('before the first token: no charge, usage still logged', async () => {
@@ -960,16 +1095,17 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       },
     )
 
-    // A serverless function may be frozen once the response is cancelled, so
-    // the charge is handed to after() (waitUntil) rather than awaited.
+    // A serverless function may be frozen once the response has ended, so
+    // the charge is handed to after() (waitUntil) rather than awaited. The
+    // first after() is the turn's own generation (#48).
     it('hands the log, charge and expiry bump to after() as one promise', async () => {
       model.plan = [
         { parts: toolStep(USAGE) },
         { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
       ]
       await runTurn()
-      expect(after).toHaveBeenCalledTimes(1)
-      expect(vi.mocked(after).mock.calls[0]![0]).toBeInstanceOf(Promise)
+      expect(after).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(after).mock.calls[1]![0]).toBeInstanceOf(Promise)
       expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
@@ -1018,14 +1154,12 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       })
 
       it('an after() that throws is logged by name, and the charge still runs', async () => {
-        model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
-        await runTurn()
+        const turn = await startUnsettledTurn()
         vi.mocked(after).mockImplementationOnce(() => {
           throw new RangeError('after outside a request scope: secret detail')
         })
-        const onAbort = vi.mocked(streamText).mock.calls[0]![0].onAbort
         expect(() =>
-          onAbort?.({
+          turn.onAbort({
             callId: 'x',
             steps: [{ usage: STEP_USAGE, finishReason: 'tool-calls' }],
           } as never),
@@ -1038,6 +1172,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         ])
         expect(deductTokens).toHaveBeenCalledTimes(1)
         expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        // The turn is settled: its end bumps nothing more.
+        await turn.end()
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
       })
     })
 
@@ -1069,8 +1206,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         const unhandled = vi.fn()
         process.on('unhandledRejection', unhandled)
         try {
-          model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
-          await runTurn()
+          const turn = await startUnsettledTurn()
           vi.mocked(logger.error).mockClear()
           vi.mocked(after).mockImplementationOnce(() => {
             throw new RangeError('after outside a request scope')
@@ -1079,7 +1215,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           vi.mocked(logger.error).mockImplementation((_fields: unknown, msg?: unknown) => {
             if (msg === BUMP_FAILED) throw new EvalError('log transport down: secret detail')
           })
-          vi.mocked(streamText).mock.calls[0]![0].onAbort?.({
+          turn.onAbort({
             callId: 'x',
             steps: [{ usage: STEP_USAGE, finishReason: 'tool-calls' }],
           } as never)
@@ -1092,6 +1228,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           await new Promise((resolve) => setTimeout(resolve, 0))
           expect(errorLogs('Cancelled-turn settle failed')).toEqual([])
           expect(unhandled).not.toHaveBeenCalled()
+          await turn.end()
         } finally {
           process.off('unhandledRejection', unhandled)
           vi.mocked(logger.error).mockReset()
@@ -1191,8 +1328,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         const unhandled = vi.fn()
         process.on('unhandledRejection', unhandled)
         try {
-          model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
-          await runTurn()
+          const turn = await startUnsettledTurn()
           vi.mocked(after).mockImplementationOnce(() => {
             throw new RangeError('after outside a request scope')
           })
@@ -1201,9 +1337,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           vi.mocked(logger.error).mockImplementation(() => {
             throw new EvalError('log transport down: secret detail')
           })
-          const onAbort = vi.mocked(streamText).mock.calls[0]![0].onAbort
           expect(() =>
-            onAbort?.({
+            turn.onAbort({
               callId: 'x',
               steps: [
                 { usage: STEP_USAGE, finishReason: 'tool-calls' },
@@ -1219,151 +1354,190 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           // Unhandled rejections are reported on a later macrotask.
           await new Promise((resolve) => setTimeout(resolve, 0))
           expect(unhandled).not.toHaveBeenCalled()
+          await turn.end()
         } finally {
           process.off('unhandledRejection', unhandled)
           vi.mocked(logger.error).mockReset()
         }
       })
     })
+  })
 
-    // #358: a client that stops reading, so the response backs up, and then
-    // leaves. With no read pending the SDK ends through its cancel() path,
-    // where neither onEnd nor onAbort runs; the route settles the turn there,
-    // under the same rules as above.
-    describe('after it stopped reading (backpressure)', () => {
-      const DELIVERED = 'Here is your balance so f' // 25 chars -> 6 tokens
-      // Reasoning parts after the text: enough to back the whole pipeline up
-      // behind the stalled reader, and never counted as delivered text.
-      const BACKLOG_PARTS = 500
-      const STALL_MS = 50
-      const stalledStep = (text?: string): unknown[] => [
-        { type: 'stream-start', warnings: [] },
-        ...(text
-          ? [
-              { type: 'text-start', id: 't1' },
-              { type: 'text-delta', id: 't1', delta: text },
-              { type: 'text-end', id: 't1' },
-            ]
-          : []),
-        { type: 'reasoning-start', id: 'r1' },
-        ...Array.from({ length: BACKLOG_PARTS }, () => ({
+  // #48: a page that reloads (or a browser that leaves) mid-reply no longer
+  // ends the turn. The reply is generated to its end under after(), stored
+  // once and charged once, in full, through onEnd.
+  describe('a client that leaves mid-reply (#48)', () => {
+    const FIRST = 'Here is the start. '
+    const REST = 'And the rest of the plan.'
+    const textUntilLeave = (rest: readonly unknown[]): unknown[] => [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: FIRST },
+      ...rest,
+    ]
+    const finishedAfterLeave = (backlog = 0): unknown[] =>
+      textUntilLeave([
+        // Reasoning parts: enough to back the pipeline up behind a reader
+        // that stopped reading, and never part of the stored reply.
+        ...(backlog > 0 ? [{ type: 'reasoning-start', id: 'r1' }] : []),
+        ...Array.from({ length: backlog }, () => ({
           type: 'reasoning-delta',
           id: 'r1',
           delta: 'Weighing the week ahead. ',
         })),
-        HOLD,
+        LEAVE,
+        ...(backlog > 0 ? [{ type: 'reasoning-end', id: 'r1' }] : []),
+        { type: 'text-delta', id: 't1', delta: REST },
+        { type: 'text-end', id: 't1' },
+        { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+      ])
+    // The same reply, with no client leaving.
+    const finishedInPlace = (): unknown[] =>
+      textUntilLeave([
+        { type: 'text-delta', id: 't1', delta: REST },
+        { type: 'text-end', id: 't1' },
+        { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+      ])
+    const BACKLOG_PARTS = 500
+    const STALL_MS = 50
+    const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, STALL_MS))
+    const usageLogs = (): unknown[] =>
+      vi
+        .mocked(logger.info)
+        .mock.calls.filter(([, msg]) => msg === 'chat token usage')
+        .map(([fields]) => fields)
+
+    // Reads until `until` has arrived (nothing at all when it is absent).
+    const readUntil = async (until?: string): Promise<ReadableStreamDefaultReader> => {
+      const reader = (await startTurn()).body!.getReader()
+      const decoder = new TextDecoder()
+      let seen = ''
+      while (until !== undefined && !seen.includes(until)) {
+        const { value, done } = await reader.read()
+        if (done) throw new Error('the stream ended before the client left')
+        seen += decoder.decode(value, { stream: true })
+      }
+      return reader
+    }
+    // Leaves as a reloading browser does: the request's signal aborts and the
+    // body is cancelled. Then the turn's own work, held by after(), runs out.
+    const leave = async (
+      reader: ReadableStreamDefaultReader,
+      order: 'abort first' | 'cancel first' = 'abort first',
+    ): Promise<void> => {
+      if (order === 'abort first') model.client.abort()
+      await reader.cancel()
+      if (order === 'cancel first') model.client.abort()
+      await vi.waitFor(() => expect(bumpConversationExpiryForUser).toHaveBeenCalled())
+      await Promise.all(afterTasks)
+    }
+    const expectStoredAndChargedOnce = (charged: number): void => {
+      expect(assistantInserts()).toEqual([
+        [{ conversationId: CONVO_ID, role: 'assistant', content: `${FIRST}${REST}` }],
+      ])
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', charged)
+      expect(usageLogs()).toEqual([expect.not.objectContaining({ aborted: true })])
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
+    }
+
+    it('streamText gets the turn deadline, not the request signal', async () => {
+      model.plan = [{ parts: finishedInPlace() }]
+      await runTurn()
+      const options = vi.mocked(streamText).mock.calls[0]![0]
+      expect(options.abortSignal).toBeUndefined()
+      expect(options.timeout).toBe(CHAT_TURN_DEADLINE_MS)
+    })
+
+    it('hands the generation to after() before the response is read', async () => {
+      model.plan = [{ parts: finishedInPlace() }]
+      await startTurn()
+      expect(after).toHaveBeenCalledTimes(1)
+      const generation = vi.mocked(after).mock.calls[0]![0]
+      expect(generation).toBeInstanceOf(Promise)
+      // The turn runs out with no reader at all, so it lands before the next test.
+      await generation
+      await vi.waitFor(() => expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1))
+      expect(assistantInserts()).toHaveLength(1)
+    })
+
+    it.each(['abort first', 'cancel first'] as const)(
+      'mid-text (%s): the whole reply is stored once and charged once',
+      async (order) => {
+        model.plan = [{ parts: finishedAfterLeave() }]
+        await leave(await readUntil(FIRST), order)
+        expectStoredAndChargedOnce(1200)
+      },
+    )
+
+    it('after it stopped reading (backpressure, #358): stored once, charged once', async () => {
+      mockConvWhere.mockResolvedValueOnce([{ model: 'opus' }])
+      model.plan = [{ parts: finishedAfterLeave(BACKLOG_PARTS) }]
+      const reader = await readUntil(FIRST)
+      await pause()
+      await leave(reader)
+      // (1000 + 200) x 2 (Opus)
+      expectStoredAndChargedOnce(2400)
+    })
+
+    it('before any text: the reply still lands', async () => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            LEAVE,
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: `${FIRST}${REST}` },
+            { type: 'text-end', id: 't1' },
+            { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+          ],
+        },
       ]
-      const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, STALL_MS))
-      const routeOptions = (): Parameters<typeof streamText>[0] =>
-        vi.mocked(streamText).mock.calls[0]![0]
+      await leave(await readUntil())
+      expectStoredAndChargedOnce(1200)
+    })
 
-      // Reads until `until` has arrived (nothing at all when it is absent).
-      const readUntil = async (until?: string): Promise<ReadableStreamDefaultReader> => {
-        const reader = (await startTurn()).body!.getReader()
-        const decoder = new TextDecoder()
-        let seen = ''
-        while (until !== undefined && !seen.includes(until)) {
-          const { value, done } = await reader.read()
-          if (done) throw new Error('the stream ended before the stall')
-          seen += decoder.decode(value, { stream: true })
-        }
-        return reader
-      }
-      // Stops reading long enough for the stream to back up, then leaves as a
-      // browser does: the request's signal aborts and the body is cancelled.
-      const stallThenLeave = async (
-        reader: ReadableStreamDefaultReader,
-        order: 'abort first' | 'cancel first' = 'abort first',
-      ): Promise<void> => {
-        await pause()
-        if (order === 'abort first') model.client.abort()
-        await reader.cancel()
-        if (order === 'cancel first') model.client.abort()
-        // The cancel climbs the pipeline a stage at a time.
-        await pause()
-        await Promise.all(afterTasks)
-      }
-
-      it.each(['abort first', 'cancel first'] as const)(
-        'a tool step done, the next cut mid-text (%s): exact step 1 plus estimated text, charged once',
-        async (order) => {
-          mockConvWhere.mockResolvedValueOnce([{ model: 'opus' }])
-          model.plan = [{ parts: toolStep(USAGE) }, { parts: stalledStep(DELIVERED) }]
-          await stallThenLeave(await readUntil(DELIVERED), order)
-          expect(model.calls).toBe(2)
-          // (1000 + 200 exact + 6 estimated) x 2 (Opus) = 2412
-          expect(deductTokens).toHaveBeenCalledTimes(1)
-          expect(deductTokens).toHaveBeenCalledWith('u1', 2412)
-          expect(usageLog()).toMatchObject({
-            aborted: true,
-            cancelled: true,
-            estimated: true,
-            cutStepChars: DELIVERED.length,
-            cutStepOutputTokens: 6,
-            weighted: 2412,
-            tier: 'opus',
-            completedStepUsage: [expect.objectContaining({ inputTokens: 1000, outputTokens: 200 })],
-          })
-          expect(assistantInserts()).toEqual([])
-          expect(after).toHaveBeenCalledTimes(1)
-          expect(vi.mocked(after).mock.calls[0]![0]).toBeInstanceOf(Promise)
-          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
-        },
-      )
-
-      it('before any text: no charge, usage still logged', async () => {
-        model.plan = [{ parts: stalledStep() }]
-        await stallThenLeave(await readUntil())
-        expect(deductTokens).not.toHaveBeenCalled()
-        expect(usageLog()).toMatchObject({ aborted: true, cancelled: true, weighted: 0 })
-        expect(assistantInserts()).toEqual([])
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
-      })
-
-      it('onAbort or onEnd after the cancel charges and stores nothing more', async () => {
-        model.plan = [{ parts: stalledStep(DELIVERED) }]
-        await stallThenLeave(await readUntil(DELIVERED))
-        routeOptions().onAbort?.({ callId: 'x', steps: [] } as never)
-        routeOptions().onLanguageModelCallEnd?.({} as never)
-        await routeOptions().onEnd?.({
-          responseMessages: [{ role: 'assistant', content: DELIVERED }],
-          usage: { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 },
-          finishReason: 'stop',
-        } as never)
-        await Promise.all(afterTasks)
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', 6)
-        expect(assistantInserts()).toEqual([])
-      })
-
-      // Each first callback settles the turn; unguarded, the cancel would
-      // charge it a second time.
-      it.each([
+    it('a tool step done, the next mid-text: both steps run and are charged once', async () => {
+      model.plan = [
         {
-          first: 'onAbort',
-          settleFirst: (): unknown => routeOptions().onAbort?.({ callId: 'x', steps: [] } as never),
-          charged: 6,
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            {
+              type: 'tool-call',
+              toolCallId: 'c1',
+              toolName: 'showLifeBalance',
+              input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60 }] }),
+            },
+            {
+              type: 'finish',
+              finishReason: { unified: 'tool-calls', raw: 'tool_use' },
+              usage: USAGE,
+            },
+          ],
         },
-        {
-          first: 'onEnd',
-          settleFirst: (): unknown => {
-            routeOptions().onLanguageModelCallEnd?.({} as never)
-            return routeOptions().onEnd?.({
-              responseMessages: [{ role: 'assistant', content: DELIVERED }],
-              usage: { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 },
-              finishReason: 'stop',
-            } as never)
-          },
-          charged: 1200,
-        },
-      ])('a cancel after $first charges nothing more', async ({ settleFirst, charged }) => {
-        model.plan = [{ parts: stalledStep(DELIVERED) }]
-        const reader = await readUntil(DELIVERED)
-        await settleFirst()
-        await stallThenLeave(reader)
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', charged)
+        { parts: finishedAfterLeave() },
+      ]
+      await leave(await readUntil(FIRST))
+      expect(model.calls).toBe(2)
+      // Two steps of 1000 + 200, summed by the SDK.
+      expectStoredAndChargedOnce(2400)
+    })
+
+    // after() needs a live request scope; outside one the turn still streams
+    // to the reader, and the failure is logged by name only.
+    it('an after() that throws is logged by name, and a read turn still lands', async () => {
+      vi.mocked(after).mockImplementationOnce(() => {
+        throw new RangeError('after outside a request scope: secret detail')
       })
+      model.plan = [{ parts: finishedInPlace() }]
+      await runTurn()
+      expect(
+        vi
+          .mocked(logger.error)
+          .mock.calls.filter(([, msg]) => msg === 'Failed to register the chat turn with after()')
+          .map(([fields]) => fields),
+      ).toEqual([{ errorName: 'RangeError' }])
+      expectStoredAndChargedOnce(1200)
     })
   })
 
@@ -1423,6 +1597,123 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       await Promise.all(afterTasks)
       expect(deductTokens).toHaveBeenCalledTimes(1)
       expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+    })
+  })
+  // #48 review: one turn per user is in flight. The balance is read before a
+  // turn and charged after it, so a second turn started meanwhile would run
+  // on the same credit. The lock is taken before the user row is stored and
+  // released at the very end of the turn, after its charge and its bump.
+  describe('one turn per user in flight', () => {
+    const reply = (text: string): unknown[] => [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: text },
+      { type: 'text-end', id: 't1' },
+      { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+    ]
+    const releasedAfter = (mock: { mock: { invocationCallOrder: number[] } }): void => {
+      expect(releaseTurn.mock.invocationCallOrder[0]).toBeGreaterThan(
+        mock.mock.invocationCallOrder.at(-1)!,
+      )
+    }
+
+    it('a stored, charged reply releases the lock once, after its charge and bump', async () => {
+      model.plan = [{ parts: reply('All done.') }]
+      await runTurn()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      releasedAfter(vi.mocked(deductTokens))
+      releasedAfter(vi.mocked(bumpConversationExpiryForUser))
+      expect(turnLock.holder).toBeNull()
+    })
+
+    // after() takes the turn's generation first; with no request scope it
+    // throws, and the turn runs on regardless, so its end still frees the lock.
+    it('an after() that throws for the generation still releases it once', async () => {
+      vi.mocked(after).mockImplementationOnce(() => {
+        throw new RangeError('after outside a request scope')
+      })
+      model.plan = [{ parts: reply('All done.') }]
+      await runTurn()
+      await vi.waitFor(() => expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1))
+      releasedAfter(vi.mocked(deductTokens))
+      expect(turnLock.holder).toBeNull()
+    })
+
+    it('a provider error after some text releases it once', async () => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'Sure, here' },
+            { type: 'error', error: new Error(PROVIDER_ERROR_TEXT) },
+          ],
+        },
+      ]
+      await runTurn()
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      expect(turnLock.holder).toBeNull()
+    })
+
+    it('a first provider call that fails before any output releases it once', async () => {
+      model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+      await runTurn()
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      releasedAfter(vi.mocked(bumpConversationExpiryForUser))
+      expect(turnLock.holder).toBeNull()
+    })
+
+    it('a turn its deadline cuts short releases it once, after the cut turn is charged', async () => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+            ABORT,
+          ],
+        },
+      ]
+      await runTurn()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      releasedAfter(vi.mocked(deductTokens))
+      releasedAfter(vi.mocked(bumpConversationExpiryForUser))
+      expect(turnLock.holder).toBeNull()
+    })
+
+    // A Retry after a dropped connection, or a second tab: the first turn is
+    // still running, so the second asks nothing, stores nothing and pays nothing.
+    it('a second POST while the first is in flight gets 409: no model call, no charge', async () => {
+      let finish!: () => void
+      const hold = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT), hold }, { parts: reply('Hi.') }]
+      const first = await startTurn()
+      // The SDK starts the model call after the response is returned.
+      await vi.waitFor(() => expect(model.calls).toBe(1))
+      const userRows = mockInsertValues.mock.calls.length
+
+      const second = await startTurn()
+      expect(second.status).toBe(409)
+      // The turn in flight is this conversation's: the client offers a reload.
+      expect(await second.json()).toEqual({ error: 'turn_in_flight', here: true })
+      expect(streamText).toHaveBeenCalledTimes(1)
+      expect(model.calls).toBe(1)
+      expect(mockInsertValues.mock.calls.length).toBe(userRows)
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(releaseTurn).not.toHaveBeenCalled()
+
+      // The first turn ends; only then may the user start another.
+      finish()
+      await first.text()
+      await Promise.all(afterTasks)
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      expect(await runTurn()).toContain('Hi.')
+      expect(model.calls).toBe(2)
+      expect(deductTokens).toHaveBeenCalledTimes(1)
     })
   })
 })

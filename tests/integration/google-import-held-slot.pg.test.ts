@@ -543,3 +543,118 @@ describe('a Google override of a checked-in occurrence (#813)', () => {
     expect(summary.removed).toBe(0)
   })
 })
+
+describe('a Google override moved onto a checked-in occurrence’s slot (#796)', () => {
+  /** The series' upcoming slot of week `week`, counted from the first upcoming one. */
+  function slotOf(week: number): Date {
+    return new Date(nextMondaySlot().getTime() + week * MS_PER_WEEK)
+  }
+
+  /** Google's override of the instance at `from`, moved onto the instant `onto`. */
+  function movedOnto(master: string, from: Date, onto: Date, etag: string): GoogleEvent {
+    return {
+      ...overrideOf(master, from, etag),
+      start: utc(onto),
+      end: utc(new Date(onto.getTime() + DURATION_MIN * MS_PER_MINUTE)),
+    }
+  }
+
+  /** A check-in naming `row`; its id. */
+  async function checkIn(row: Row, seriesId: string): Promise<string> {
+    const [inserted] = await db
+      .insert(checkIns)
+      .values({ userId: OWNER, eventId: row.id, seriesId, occurredAt: row.startAt, results: [] })
+      .returning({ id: checkIns.id })
+    return inserted!.id
+  }
+
+  async function eventIdOf(checkInId: string): Promise<string | null> {
+    const [row] = await db
+      .select({ eventId: checkIns.eventId })
+      .from(checkIns)
+      .where(eq(checkIns.id, checkInId))
+    return row!.eventId
+  }
+
+  /** The upcoming pending row of the series at `slot`, alone on its day. */
+  async function rowAt(seriesId: string, slot: Date): Promise<Row> {
+    const rows = await rowsOnDayOf(seriesId, slot)
+    expect(rows).toEqual([{ id: expect.any(String), startAt: slot, status: 'pending' }])
+    return rows[0]!
+  }
+
+  it('a new override on its slot leaves the row and its check-in beside it', async () => {
+    const calendarId = 'moved-onto-checked-in@example.com'
+    const master = 'gym0796n'
+    const seriesId = await importSeries(calendarId, master)
+    const from = slotOf(CHANGED_WEEK - 1)
+    const onto = slotOf(CHANGED_WEEK)
+    const row = await rowAt(seriesId, onto)
+    const checkInId = await checkIn(row, seriesId)
+
+    const summary = await syncChange(
+      calendarId,
+      movedOnto(master, from, onto, '"o1"'),
+      `${master}-t2`,
+    )
+
+    const link = await linkOf(`${master}_${icalUtc(from)}`)
+    expect(link).toMatchObject({ kind: 'override', state: 'active' })
+    const here = await rowsOnDayOf(seriesId, onto)
+    expect(here).toHaveLength(2)
+    expect(here).toEqual(
+      expect.arrayContaining([row, { id: link!.eventId, startAt: onto, status: 'pending' }]),
+    )
+    expect(await eventIdOf(checkInId)).toBe(row.id)
+    expect(await rowsOnDayOf(seriesId, from)).toEqual([])
+    expect(summary).toMatchObject({ created: 1, removed: 1 })
+  })
+
+  it('a stored override moved onto its slot leaves the row and its check-in beside it', async () => {
+    const calendarId = 'moved-again-onto-checked-in@example.com'
+    const master = 'gym0796m'
+    const seriesId = await importSeries(calendarId, master)
+    const from = slotOf(CHANGED_WEEK - 1)
+    const onto = slotOf(CHANGED_WEEK)
+    await syncChange(calendarId, overrideOf(master, from, '"o1"'), `${master}-t2`)
+    const row = await rowAt(seriesId, onto)
+    const checkInId = await checkIn(row, seriesId)
+
+    const summary = await syncChange(
+      calendarId,
+      movedOnto(master, from, onto, '"o2"'),
+      `${master}-t3`,
+    )
+
+    const link = await linkOf(`${master}_${icalUtc(from)}`)
+    expect(link).toMatchObject({ kind: 'override', state: 'active', etag: '"o2"' })
+    const here = await rowsOnDayOf(seriesId, onto)
+    expect(here).toHaveLength(2)
+    expect(here).toEqual(
+      expect.arrayContaining([row, { id: link!.eventId, startAt: onto, status: 'pending' }]),
+    )
+    expect(await eventIdOf(checkInId)).toBe(row.id)
+    expect(summary).toMatchObject({ updated: 1, removed: 0 })
+  })
+
+  it('a row with no check-in on that slot is still cleared', async () => {
+    const calendarId = 'moved-onto-plain@example.com'
+    const master = 'gym0796p'
+    const seriesId = await importSeries(calendarId, master)
+    const from = slotOf(CHANGED_WEEK - 1)
+    const onto = slotOf(CHANGED_WEEK)
+    await rowAt(seriesId, onto)
+
+    const summary = await syncChange(
+      calendarId,
+      movedOnto(master, from, onto, '"o1"'),
+      `${master}-t2`,
+    )
+
+    const link = await linkOf(`${master}_${icalUtc(from)}`)
+    expect(await rowsOnDayOf(seriesId, onto)).toEqual([
+      { id: link!.eventId, startAt: onto, status: 'pending' },
+    ])
+    expect(summary).toMatchObject({ created: 1, removed: 2 })
+  })
+})

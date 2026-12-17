@@ -2,13 +2,15 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useChat } from '@ai-sdk/react'
-import { DefaultChatTransport } from 'ai'
+import { APICallError, DefaultChatTransport } from 'ai'
 import type { UIMessage } from 'ai'
 import { ChatMessagesPanel } from '@/components/chat/chat-messages-panel'
 import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { extractText } from '@/lib/chat/message-content'
+import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
+import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
@@ -21,7 +23,11 @@ const MIN_TOKEN_BALANCE = 1
 const REFUSED_FINISH_REASON = 'content-filter'
 // A refused reply is no useChat error, so it gets one: the panel shows its
 // usual "couldn't respond" row with Retry (it never shows this message text).
-const REFUSED_REPLY_ERROR = new Error('Cy declined to answer')
+// It carries the text of an error the route streams, the one non-HTTP error
+// the panel offers Retry for: the refused turn has ended (#48 review).
+const REFUSED_REPLY_ERROR = new Error(CHAT_STREAM_ERROR_MESSAGE)
+// Beside the loading dots while a reply started before a reload is still coming.
+const STILL_REPLYING_NOTE = 'Cy is still replying…'
 
 export interface ChatSurfaceProps {
   readonly conversation: { readonly id: string; readonly title: string | null } | null
@@ -51,6 +57,10 @@ export interface ChatSurfaceProps {
   readonly onTitleGenerated?: (title: string) => void
   // The active signup deal (cybond-specs#21), named in the out-of-tokens note.
   readonly signupDeal?: SignupDeal | null
+  // The page loaded while the server was still generating the reply to the
+  // newest user turn (cybond-specs#48). The host re-reads the page until the
+  // reply lands, then drops this; the stored history replaces the messages.
+  readonly awaitingReply?: boolean
 }
 
 export function ChatSurface({
@@ -67,6 +77,7 @@ export function ChatSurface({
   inlineDayPreview,
   onTitleGenerated,
   signupDeal,
+  awaitingReply = false,
 }: ChatSurfaceProps): React.JSX.Element {
   const [tokenBalance, setTokenBalance] = React.useState(initialTokenBalance)
   const [conversationId, setConversationId] = React.useState<string | null>(
@@ -122,9 +133,30 @@ export function ChatSurface({
   // newer message (a send, or a retry's reply) clears it.
   const [refusedAfterId, setRefusedAfterId] = React.useState<string | null>(null)
 
+  // The newest request that sent a new user turn: the composer's text, or null
+  // for a card line. Null itself for a Retry, whose user turn is stored already.
+  const unsentRef = React.useRef<{ readonly composerText: string | null } | null>(null)
+
   const { messages, sendMessage, regenerate, setMessages, status, error } = useChat<UIMessage>({
     transport,
     messages: replayedMessages,
+    // #48 review: a 409 stored nothing, so the send's user turn leaves the
+    // screen and its text goes back in the composer (unless something newer
+    // was typed), to send again once the turn in flight ends. A connection
+    // lost before any reply streamed may or may not have stored it: the turn
+    // stays and the error row offers a reload, but the text comes back too.
+    onError: (err) => {
+      const sent = unsentRef.current
+      unsentRef.current = null
+      if (sent === null) return
+      const conflict = APICallError.isInstance(err) && err.statusCode === HTTP_CONFLICT
+      if (!conflict && !isConnectionLost(err)) return
+      if (conflict) {
+        setMessages((current) => (current.at(-1)?.role === 'user' ? current.slice(0, -1) : current))
+      }
+      const text = sent.composerText
+      if (text !== null) setInput((current) => (current === '' ? text : current))
+    },
     onFinish: async ({ messages: finished, finishReason, isError }) => {
       const refusedNow = !isError && finishReason === REFUSED_FINISH_REASON
       let kept = finished
@@ -148,7 +180,29 @@ export function ChatSurface({
     },
   })
 
-  const isLoading = status === 'submitted' || status === 'streaming'
+  // Once the reply streams, the route has the user turn: a later error hands
+  // nothing back to the composer.
+  React.useEffect(() => {
+    if (status === 'streaming') unsentRef.current = null
+  }, [status])
+
+  // A reply still being generated after a reload counts as loading: no send
+  // starts a second paid turn over it (#48).
+  const isLoading = status === 'submitted' || status === 'streaming' || awaitingReply
+
+  // #48: the reply the page waited for has landed in the stored history. useChat
+  // reads its messages once, so they are replaced here. The server charged it,
+  // and the same page re-read brought the new balance: the composer takes it,
+  // and the token chip is told to re-read its own.
+  const wasAwaitingRef = React.useRef(awaitingReply)
+  React.useEffect(() => {
+    const wasAwaiting = wasAwaitingRef.current
+    wasAwaitingRef.current = awaitingReply
+    if (!wasAwaiting || awaitingReply) return
+    setMessages(replayedMessages)
+    setTokenBalance(initialTokenBalance)
+    window.dispatchEvent(new CustomEvent('token-balance-changed'))
+  }, [awaitingReply, replayedMessages, setMessages, initialTokenBalance])
   const refused = !isLoading && refusedAfterId !== null && messages.at(-1)?.id === refusedAfterId
 
   // Card-driven transcript lines ([CONFIRMED]/[DENY]/[CONFIRM]) are user turns;
@@ -156,15 +210,26 @@ export function ChatSurface({
   // by the time a card resolves, so the transport body carries its id.
   const append = React.useCallback(
     (message: ChatAppendMessage): void => {
+      unsentRef.current = { composerText: null }
       void sendMessage({ text: message.content })
     },
     [sendMessage],
   )
 
+  // Called bare, so the click event never reaches regenerate (#486).
+  const retry = React.useCallback((): void => {
+    unsentRef.current = null
+    void regenerate()
+  }, [regenerate])
+
   const activeConversationId = conversation?.id ?? null
   const activeConversationTitle = conversation?.title ?? null
 
+  // The title waits until the reply is done (#48): setConversationTitle
+  // revalidates, and a revalidating action answered by a newer deployment makes
+  // Next reload the page, which cut the reply off mid-stream.
   React.useEffect(() => {
+    if (isLoading) return
     if (activeConversationId === null) return
     if (activeConversationTitle !== null) return
     if (messages.length < MIN_TITLE_MESSAGE_COUNT) return
@@ -173,7 +238,7 @@ export function ChatSurface({
     const title = extractText(firstUser.parts).slice(0, TITLE_MAX_LENGTH)
     void setConversationTitle(activeConversationId, title)
     onTitleGenerated?.(title)
-  }, [messages, activeConversationId, activeConversationTitle, onTitleGenerated])
+  }, [isLoading, messages, activeConversationId, activeConversationTitle, onTitleGenerated])
 
   React.useEffect(() => {
     if (prefill === undefined) return
@@ -211,6 +276,7 @@ export function ChatSurface({
         }
         setConversationId(id)
       }
+      unsentRef.current = { composerText: input }
       await sendMessage({ text }, { body: { conversationId: id } })
     } finally {
       sendingRef.current = false
@@ -246,6 +312,7 @@ export function ChatSurface({
       setInput={setInput}
       handleSubmit={submit}
       isLoading={isLoading || isSending}
+      loadingNote={awaitingReply ? STILL_REPLYING_NOTE : undefined}
       append={append}
       onScheduleUpdate={onScheduleUpdate}
       onItemConfirmed={onItemConfirmed}
@@ -255,7 +322,7 @@ export function ChatSurface({
       inlineDayPreview={inlineDayPreview}
       inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
       error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
-      onRetry={regenerate}
+      onRetry={retry}
     />
   )
 }

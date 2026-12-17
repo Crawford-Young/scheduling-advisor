@@ -836,6 +836,63 @@ describe('updateSeriesDayFor: a time change', () => {
         expect(edited.params).toContain(EVENT)
         expect(edited.params[0]).toBeNull()
       })
+
+      // An end is inclusive (`start_at > until` is past it): a row moved to
+      // start right on the end stays in the series, as one moved before it.
+      it('moved to start right on the end, the edited row stays in the series', async () => {
+        const AT_END = { startAt: '2026-01-12T07:30:00.000Z', endAt: '2026-01-12T08:00:00.000Z' }
+
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...AT_END })
+
+        expect(writes()[moveIndex()]!.params.slice(0, 2)).toEqual([AT_END.startAt, AT_END.endAt])
+        const afterMove = writes().slice(moveIndex() + 1)
+        expect(afterMove.filter((call) => shape(call.sql).includes(DETACH))).toEqual([])
+        expect(afterMove.filter((call) => call.sql.startsWith('delete'))).toEqual([])
+      })
+
+      // The weekday-scoped DELETE takes the edited weekday's rows alone, but
+      // the detach takes the checked-in rows past the end on every weekday.
+      it('the detach is not scoped to the weekday its DELETE is scoped to', async () => {
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        const deleted = writes().find((call) => call.sql.startsWith('delete'))!
+        expect(shape(deleted.sql)).toContain(ON_WEEKDAY)
+        for (const detach of detaches()) {
+          expect(shape(detach.sql)).not.toContain('extract(dow')
+          expect(detach.params).not.toContain(MONDAY)
+        }
+      })
+
+      // Nothing of the series stands past its end: moved past it with no
+      // check-in, the edited row is deleted, as a rule edit deletes any such row.
+      it('moved past the end with no check-in, the edited row is deleted after its move', async () => {
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        const removed = writes()
+          .slice(moveIndex() + 1)
+          .filter((call) => call.sql.startsWith('delete'))
+        expect(removed).toHaveLength(1)
+        const where = shape(removed[0]!.sql)
+        expect(where).toContain('"events"."id" = ?')
+        expect(where).toContain('"events"."series_id" = ?')
+        expect(where).toContain('"events"."fixed" = ?')
+        expect(where).toContain('not linked')
+        expect(where).toContain('not exists (select')
+        expect(removed[0]!.params).toContain(EVENT)
+        // After the edited row's detach: a checked-in row has left the series by then.
+        expect(writes().indexOf(removed[0]!)).toBeGreaterThan(writes().indexOf(detaches().at(-1)!))
+      })
+
+      it('a fixed series moved with allowFixed: past the end, the edited row is detached still fixed', async () => {
+        proxy.respond = storedAs({ series: { until: UNTIL, fixed: true } })
+
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED, allowFixed: true })
+
+        const edited = detaches().at(-1)!
+        expect(shape(edited.sql)).not.toContain('"fixed" = ?,')
+        expect(shape(edited.sql)).not.toContain('"events"."fixed" = ?')
+        expect(edited.params[0]).toBeNull()
+      })
     })
 
     it('every other row on its slot: the plan stops at the stored mark', async () => {

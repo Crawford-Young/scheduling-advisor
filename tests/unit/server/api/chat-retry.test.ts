@@ -94,6 +94,12 @@ vi.mock('@/server/queries/conversation-expiry', () => ({
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
+// cybond-specs#48: the one-turn lock is the route's own test's concern; held
+// here, and its releases counted.
+const lockRelease = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: vi.fn(async () => ({ status: 'held', release: lockRelease })),
+}))
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: vi.fn().mockResolvedValue(100),
   deductTokens: vi.fn().mockResolvedValue(undefined),
@@ -151,11 +157,43 @@ const FAILED_MID_STREAM = {
   ],
 }
 const FAILED_BEFORE_OUTPUT = { throws: new Error('overloaded_error') }
+// A tool-only turn: the model draws a card (step 1 calls the tool, which
+// echoes its input), then ends step 2 saying nothing. Each step is charged.
+const TOOL_STEP = {
+  parts: [
+    { type: 'stream-start', warnings: [] },
+    {
+      type: 'tool-call',
+      toolCallId: 'c1',
+      toolName: 'showLifeBalance',
+      input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60, color: '#000' }] }),
+    },
+    { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_use' }, usage: USAGE },
+  ],
+}
+function silentStep(finish: { unified: string; raw: string }): { parts: unknown[] } {
+  return {
+    parts: [
+      { type: 'stream-start', warnings: [] },
+      { type: 'finish', finishReason: finish, usage: USAGE },
+    ],
+  }
+}
+const TOOL_ONLY = [TOOL_STEP, silentStep({ unified: 'stop', raw: 'end_turn' })]
+const TOOL_ONLY_CHARGE = 2 * ANSWERED_CHARGE
+const TOOL_ONLY_REFUSED = [TOOL_STEP, silentStep({ unified: 'content-filter', raw: 'refusal' })]
+const TOOL_ONLY_FAILED = [TOOL_STEP, FAILED_BEFORE_OUTPUT]
+const REPLY_ANSWERED = { error: 'turn_in_flight', here: true, answered: true }
 
 type Trigger = 'submit-message' | 'regenerate-message'
 
+interface Answer {
+  readonly status: number
+  readonly body: string
+}
+
 /** One request, its body drained so onEnd (and its stores) has run. */
-async function send(content: string, trigger?: Trigger): Promise<void> {
+async function send(content: string, trigger?: Trigger): Promise<Answer> {
   vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
   const res = await POST(
     new NextRequest('http://localhost/api/chat', {
@@ -168,7 +206,7 @@ async function send(content: string, trigger?: Trigger): Promise<void> {
       headers: { 'content-type': 'application/json' },
     }),
   )
-  await res.text()
+  return { status: res.status, body: await res.text() }
 }
 
 function stored(): Array<{ role: string; content: unknown }> {
@@ -233,11 +271,107 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     ])
   })
 
-  it('a regenerate after a stored assistant reply stores its user turn', async () => {
+  // cybond-specs#48 review: a Retry offered after the POST reached the route
+  // (a proxy's 502 or 504, or a tab on an older bundle after a lost
+  // connection) arrives once the reply has landed. Answering it would ask the
+  // same question twice and charge twice; a reload of the page shows the reply.
+  it('a regenerate after its reply landed is refused: nothing stored, run or charged', async () => {
     model.plan = [ANSWERED, ANSWERED]
     await send('Thanks', 'submit-message')
-    await send('Thanks', 'regenerate-message')
-    expect(stored().filter((row) => row.role === 'user')).toHaveLength(2)
+    vi.clearAllMocks()
+    const retried = await send('Thanks', 'regenerate-message')
+    expect(retried.status).toBe(409)
+    expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Thanks' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+    expect(model.calls).toBe(1)
+    expect(streamText).not.toHaveBeenCalled()
+    expect(deductTokens).not.toHaveBeenCalled()
+    expect(lockRelease).toHaveBeenCalledOnce()
+  })
+
+  // cybond-specs#48 review: a charged turn with no text (the model only drew a
+  // card) stores an empty reply row, so its Retry reads as answered too.
+  it('a charged tool-only turn stores its user row and an empty reply row', async () => {
+    model.plan = [...TOOL_ONLY]
+    await send('Show my balance', 'submit-message')
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Show my balance' },
+      { role: 'assistant', content: '' },
+    ])
+    expect(deductTokens).toHaveBeenCalledOnce()
+    expect(deductTokens).toHaveBeenCalledWith('u1', TOOL_ONLY_CHARGE)
+  })
+
+  it('a regenerate after a tool-only turn is refused: nothing stored, run or charged', async () => {
+    model.plan = [...TOOL_ONLY, ANSWERED]
+    await send('Show my balance', 'submit-message')
+    vi.clearAllMocks()
+    const retried = await send('Show my balance', 'regenerate-message')
+    expect(retried.status).toBe(409)
+    expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Show my balance' },
+      { role: 'assistant', content: '' },
+    ])
+    expect(model.calls).toBe(TOOL_ONLY.length)
+    expect(streamText).not.toHaveBeenCalled()
+    expect(deductTokens).not.toHaveBeenCalled()
+    expect(lockRelease).toHaveBeenCalledOnce()
+  })
+
+  // The empty row reaches the model as no turn at all.
+  it('the next question after a tool-only turn replays without an empty turn', async () => {
+    model.plan = [...TOOL_ONLY, ANSWERED]
+    await send('Show my balance', 'submit-message')
+    await send('Thanks', 'submit-message')
+    expect(lastModelTurns()).toEqual([{ role: 'user', content: 'Show my balance\nThanks' }])
+  })
+
+  // Refused and failed turns are not charged, so they store no empty row: their
+  // Retry is answered.
+  it.each([
+    ['refused', TOOL_ONLY_REFUSED],
+    ['failed', TOOL_ONLY_FAILED],
+  ])('a %s tool-only turn stores no empty row, and its Retry is answered', async (_, first) => {
+    model.plan = [...first, ANSWERED]
+    await send('Show my balance', 'submit-message')
+    expect(stored()).toEqual([{ role: 'user', content: 'Show my balance' }])
+    const retried = await send('Show my balance', 'regenerate-message')
+    expect(retried.status).toBe(200)
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Show my balance' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+    expect(deductTokens).toHaveBeenCalledOnce()
+  })
+
+  // The send before it never reached the route (a 503 from the limiter, a
+  // fetch that failed): the newest reply answers another question, so this
+  // one is still unasked.
+  it('a regenerate after a reply to a different question stores and answers it', async () => {
+    model.plan = [ANSWERED, ANSWERED]
+    await send('Plan my week', 'submit-message')
+    await send('Plan my month', 'regenerate-message')
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Plan my week' },
+      { role: 'assistant', content: 'Here is your plan.' },
+      { role: 'user', content: 'Plan my month' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+    expect(deductTokens).toHaveBeenCalledTimes(2)
+  })
+
+  // The rule reads the user row right before the reply, not any older one.
+  it('a regenerate repeating an older question, not the one just answered, is answered', async () => {
+    model.plan = [ANSWERED, ANSWERED, ANSWERED]
+    await send('Thanks', 'submit-message')
+    await send('Plan my week', 'submit-message')
+    const retried = await send('Thanks', 'regenerate-message')
+    expect(retried.status).toBe(200)
+    expect(stored().filter((row) => row.role === 'user')).toHaveLength(3)
   })
 
   it('a Retry of a turn the first request never stored stores it once', async () => {

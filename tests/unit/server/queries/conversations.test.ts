@@ -96,6 +96,17 @@ describe('listConversations', () => {
     expect(result[0]!.lastMessagePreview).toHaveLength(80)
   })
 
+  // cybond-specs#48: a charged tool-only turn stores an empty reply row; the
+  // preview reads past it to the question it answered.
+  it('reads past an empty reply row to the message before it', async () => {
+    mockMsgLimit.mockResolvedValueOnce([
+      { content: '', role: 'assistant' },
+      { content: 'Show my balance', role: 'user' },
+    ])
+    const result = await listConversations()
+    expect(result[0]!.lastMessagePreview).toBe('Show my balance')
+  })
+
   it('returns empty string preview when no messages', async () => {
     mockMsgLimit.mockResolvedValueOnce([])
     const result = await listConversations()

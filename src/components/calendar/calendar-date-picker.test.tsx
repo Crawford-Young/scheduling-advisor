@@ -106,6 +106,15 @@ describe('yearOptions', () => {
     expect(years).toHaveLength(21)
   })
 
+  it('adds a far shown year as ONE extra option, so the list stays bounded', () => {
+    expect(yearOptions(2026, 9999)).toHaveLength(22)
+    expect(yearOptions(2026, 9999).at(-1)).toBe(9999)
+    expect(yearOptions(2026, 9999).at(-2)).toBe(2036)
+    expect(yearOptions(2026, 1)).toHaveLength(22)
+    expect(yearOptions(2026, 1)[0]).toBe(1)
+    expect(yearOptions(2026, 1)[1]).toBe(2016)
+  })
+
   it('always includes a year outside that window, in order', () => {
     expect(yearOptions(2026, 2050).at(-1)).toBe(2050)
     expect(yearOptions(2026, 2001)[0]).toBe(2001)
@@ -176,7 +185,7 @@ describe('CalendarDatePicker', () => {
     expect(yearSelect()).toHaveValue('2027')
   })
 
-  it('marks the selected day, today, the range and event days like the mini-month', () => {
+  it('marks the selected day, today, the range and event days like the library MiniMonth', () => {
     renderPicker({
       highlightRange: { start: new Date(2026, 11, 8), end: new Date(2026, 11, 10) },
       markedDates: [new Date(2026, 11, 20, 14)],
@@ -207,11 +216,35 @@ describe('CalendarDatePicker', () => {
     expect(monthSelect()).toHaveValue('11')
   })
 
-  it('ignores other keys on a day', async () => {
+  it('Home and End go to the start and end of the week row', async () => {
     const user = userEvent.setup()
     renderPicker()
     screen.getByRole('button', { name: /December 9, 2026/ }).focus()
     await user.keyboard('{Home}')
+    expect(screen.getByRole('button', { name: /December 6, 2026/ })).toHaveFocus()
+    await user.keyboard('{End}')
+    expect(screen.getByRole('button', { name: /December 12, 2026/ })).toHaveFocus()
+  })
+
+  it('PageUp and PageDown move a month, keeping the day or clamping to month end', async () => {
+    const user = userEvent.setup()
+    renderPicker({ value: new Date(2026, 11, 31) })
+    screen.getByRole('button', { name: /December 31, 2026/ }).focus()
+    await user.keyboard('{PageDown}')
+    expect(screen.getByRole('button', { name: /January 31, 2027/ })).toHaveFocus()
+    expect(monthSelect()).toHaveValue('0')
+    await user.keyboard('{PageDown}')
+    expect(screen.getByRole('button', { name: /February 28, 2027/ })).toHaveFocus()
+    await user.keyboard('{PageUp}{PageUp}')
+    expect(screen.getByRole('button', { name: /December 28, 2026/ })).toHaveFocus()
+    expect(monthSelect()).toHaveValue('11')
+  })
+
+  it('ignores other keys on a day', async () => {
+    const user = userEvent.setup()
+    renderPicker()
+    screen.getByRole('button', { name: /December 9, 2026/ }).focus()
+    await user.keyboard('a')
     expect(screen.getByRole('button', { name: /December 9, 2026/ })).toHaveFocus()
   })
 

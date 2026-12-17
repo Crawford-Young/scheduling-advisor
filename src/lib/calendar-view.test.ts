@@ -174,7 +174,7 @@ describe('anchorFromUrlDate', () => {
   })
 
   // A date-only link (search, a session breadcrumb) names the day to show, so
-  // a Week opened from it puts that day second, like a mini-month pick.
+  // a Week opened from it puts that day second, like a date-picker pick.
   it('reads a date with no view as the anchor', () => {
     expect(iso(anchorFromUrlDate(undefined, day('2026-12-11', 0)))).toBe('2026-12-11')
   })
@@ -451,7 +451,7 @@ describe('pickedCell', () => {
     })
   })
 
-  // A mini-month pick anchors the week on the picked day: it is the second column.
+  // A date-picker pick anchors the week on the picked day: it is the second column.
   it('puts a picked day that is the anchor in the second Week column', () => {
     for (const picked of ['2026-12-12', '2026-12-13', '2027-01-01']) {
       expect(pickedCell('week', day(picked), day(picked, 0))).toEqual({ row: 0, column: 1 })

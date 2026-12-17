@@ -15,6 +15,7 @@ import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import type { CalendarEvent } from '@/lib/ui'
 import type { SignupDeal } from '@/lib/signup-deal'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
+import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 
 const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> = {
   habit: 'green',
@@ -83,6 +84,11 @@ export interface FullPageChatLayoutProps {
   readonly signupDeal?: SignupDeal | null
   /** Seeds the composer (the day reflection, cybond-specs#29); the user sends it. */
   readonly prefill?: string
+  /**
+   * Cy's reply to the newest user turn is still being generated at the server
+   * (a reload mid-reply, cybond-specs#48). Re-read on every page refresh.
+   */
+  readonly replyPending?: boolean
 }
 
 export function FullPageChatLayout({
@@ -91,8 +97,27 @@ export function FullPageChatLayout({
   tokenBalance: initialBalance,
   signupDeal,
   prefill,
+  replyPending = false,
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
+  // #48: only a reply pending when the page loaded is waited for, and only
+  // until a re-read finds it landed or the poll gives up. A later re-read that
+  // finds this page's own live turn pending never re-arms it: the live stream
+  // already shows that turn.
+  const [awaitingReply, setAwaitingReply] = React.useState(replyPending)
+  if (awaitingReply && !replyPending) setAwaitingReply(false)
+  React.useEffect(() => {
+    if (!awaitingReply) return
+    let refreshes = 0
+    const poll = setInterval(() => {
+      router.refresh()
+      refreshes += 1
+      if (refreshes < REPLY_POLL_LIMIT) return
+      clearInterval(poll)
+      setAwaitingReply(false)
+    }, REPLY_POLL_INTERVAL_MS)
+    return () => clearInterval(poll)
+  }, [awaitingReply, router])
   const isPhone = React.useSyncExternalStore(
     subscribeToPhoneWidth,
     isPhoneWidth,
@@ -253,6 +278,7 @@ export function FullPageChatLayout({
               onTitleGenerated={setTitle}
               signupDeal={signupDeal}
               prefill={prefill}
+              awaitingReply={awaitingReply}
             />
           </div>
         </Panel>

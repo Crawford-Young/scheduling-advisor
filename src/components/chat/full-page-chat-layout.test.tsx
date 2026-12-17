@@ -9,11 +9,13 @@ import type { ConversationMessage } from '@/server/queries/conversations'
 import type { AppEvent, EventProposal, CreatedEvent } from './tool-result-renderer'
 import type { ScheduleState } from './schedule-panel'
 import type { ModelTier } from '@/lib/chat/model-tiers'
+import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 
 const pushMock = vi.fn()
+const refreshMock = vi.fn()
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => ({ push: pushMock, refresh: refreshMock }),
 }))
 
 vi.mock('@/components/chat/chat-header', () => ({
@@ -73,6 +75,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEnsureConversation,
     signupDeal,
     prefill,
+    awaitingReply,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -96,6 +99,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEnsureConversation?: () => Promise<{ id: string }>
     signupDeal?: { readonly label: string; readonly tokens: number } | null
     prefill?: string
+    awaitingReply?: boolean
   }) => {
     capturedSignupDeal = signupDeal
     capturedOnTitleGenerated = onTitleGenerated
@@ -120,6 +124,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         data-carried-count={carriedProposals?.length ?? 0}
         data-inline-preview={String(inlineDayPreview)}
         data-prefill={prefill ?? 'none'}
+        data-awaiting={String(awaitingReply ?? false)}
       ></div>
     )
   },
@@ -208,6 +213,7 @@ function resizeTo(phone: boolean): void {
 describe('FullPageChatLayout', () => {
   beforeEach(() => {
     pushMock.mockClear()
+    refreshMock.mockClear()
     setConversationModelMock.mockClear()
     capturedOnEnsureConversation = undefined
     capturedInitialBalance = undefined
@@ -623,6 +629,104 @@ describe('FullPageChatLayout', () => {
       if (originalTz === undefined) delete process.env.TZ
       else process.env.TZ = originalTz
     }
+  })
+
+  describe('a reply still being generated after a reload (#48)', () => {
+    function renderPending(replyPending: boolean): ReturnType<typeof render> {
+      return render(
+        <FullPageChatLayout
+          conversation={conversation}
+          initialMessages={initialMessages}
+          tokenBalance={42}
+          replyPending={replyPending}
+        />,
+      )
+    }
+
+    it('tells the surface it is awaiting the reply and refreshes on an interval', () => {
+      vi.useFakeTimers()
+      try {
+        renderPending(true)
+        expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-awaiting', 'true')
+        expect(refreshMock).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS))
+        expect(refreshMock).toHaveBeenCalledTimes(1)
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS))
+        expect(refreshMock).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('stops refreshing once the reply has landed', () => {
+      vi.useFakeTimers()
+      try {
+        const { rerender } = renderPending(true)
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS))
+        rerender(
+          <FullPageChatLayout
+            conversation={conversation}
+            initialMessages={initialMessages}
+            tokenBalance={42}
+            replyPending={false}
+          />,
+        )
+        expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-awaiting', 'false')
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS * 3))
+        expect(refreshMock).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    // A later re-read (any router.refresh) while this page streams its own
+    // turn finds that turn pending too; the live stream is already showing it.
+    it('waits only for the reply pending when the page loaded, never a later one', () => {
+      vi.useFakeTimers()
+      try {
+        const { rerender } = renderPending(true)
+        const renderWith = (replyPending: boolean): void =>
+          rerender(
+            <FullPageChatLayout
+              conversation={conversation}
+              initialMessages={initialMessages}
+              tokenBalance={42}
+              replyPending={replyPending}
+            />,
+          )
+        renderWith(false)
+        renderWith(true)
+        expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-awaiting', 'false')
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS * 3))
+        expect(refreshMock).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('gives up after a bounded number of refreshes', () => {
+      vi.useFakeTimers()
+      try {
+        renderPending(true)
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS * (REPLY_POLL_LIMIT + 3)))
+        expect(refreshMock).toHaveBeenCalledTimes(REPLY_POLL_LIMIT)
+        expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-awaiting', 'false')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('neither polls nor awaits when no reply is pending', () => {
+      vi.useFakeTimers()
+      try {
+        renderPending(false)
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS * 3))
+        expect(refreshMock).not.toHaveBeenCalled()
+        expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-awaiting', 'false')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   describe('generated title', () => {

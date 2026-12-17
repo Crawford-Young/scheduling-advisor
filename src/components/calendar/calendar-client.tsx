@@ -916,7 +916,7 @@ export function CalendarClient({
   // stays its only re-seed path; switching to Month and back remounts it,
   // which seeds from the current events prop.
   //
-  // A mini-month pick (cybond-specs#27) is marked by CSS alone: the wrapper
+  // A date-picker pick (cybond-specs#27) is marked by CSS alone: the wrapper
   // names the picked day's column (and Month row) and globals.css tints the
   // library's matching cells. No prop of either view changes, so no re-seed.
   //
