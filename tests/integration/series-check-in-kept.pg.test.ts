@@ -189,6 +189,28 @@ describe('a rule edit keeps a checked-in upcoming occurrence (#771)', () => {
   })
 })
 
+// An earlier end (#873): nothing of the series stands past it, but a checked-in
+// row is never deleted. It leaves the series instead, as a one-off with its id.
+describe('an earlier end detaches a checked-in upcoming occurrence past it (#873)', () => {
+  it('keeps the checked-in row as a one-off and deletes the unchecked ones past the end', async () => {
+    const seeded = await seedCheckedIn('Gym, ended early')
+    const [first, second] = await upcomingOf(seeded.id)
+    // Checked in before the end too: that row stays in the series (#771).
+    await checkIn(first!.id, seeded.id, first!.startAt!)
+    // An hour after the first upcoming slot: every later one is past the end.
+    const end = new Date(first!.startAt!.getTime() + MINUTES_PER_HOUR * MS_PER_MINUTE)
+
+    const result = await updateSeriesFor(OWNER, { id: seeded.id, until: end.toISOString() })
+
+    expect(result).toHaveProperty('data')
+    expect((await upcomingOf(seeded.id)).map((row) => row.id)).toEqual([first!.id])
+    expect(await ownRowsAt(seeded.slot)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    expect((await checkInEventIds()).sort()).toEqual([first!.id, seeded.checkedIn].sort())
+    // The second slot carried no check-in: it is gone, as on any earlier end.
+    expect(await ownRowsAt(second!.startAt!)).toEqual([])
+  })
+})
+
 /** A first sync of the fixtures' calendar, then a check-in on the gym series' plain row at `GYM_SLOT`. */
 async function importCheckedInGym() {
   await db.insert(googleImportCalendars).values({

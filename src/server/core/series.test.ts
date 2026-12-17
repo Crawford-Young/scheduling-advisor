@@ -1403,6 +1403,101 @@ describe('updateSeriesFor: a rule change that un-fixes the series frees its kept
   })
 })
 
+// An earlier end (#873): an upcoming row past it that the DELETE keeps only for
+// its check-in (#771) would stand in the series past the series' own end, so
+// it is detached instead (`seriesId` null): it stays, as a one-off, with its
+// id, so its check-in still names it. A row with no check-in is deleted as on
+// any rule edit, and one kept for another reason (fixed, linked) keeps its link.
+describe('updateSeriesFor: an earlier end detaches the checked-in rows past it (#873)', () => {
+  const NEW_END = new Date('2026-03-10T23:59:59.999Z')
+  const PAST_NEW_END = { op: 'gt', col: 'events.startAt', val: NEW_END }
+
+  function endEarlier(stored: Record<string, unknown> = {}, input = {}): Promise<unknown> {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ until: new Date('2026-06-30T23:59:59.999Z'), ...stored }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ until: NEW_END })])
+    return updateSeriesFor(USER_B, { id: SERIES_ID, until: NEW_END.toISOString(), ...input })
+  }
+
+  it('clears the series link of the given user’s checked-in upcoming rows past the new end', async () => {
+    const result = await endEarlier()
+
+    expect(result).toHaveProperty('data')
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      seriesId: null,
+      updatedAt: expect.any(Date),
+    })
+    // The rows the DELETE would remove but for their check-in, and past the end.
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, HAS_CHECK_IN, PAST_NEW_END],
+    })
+  })
+
+  it('still deletes the upcoming rows with no check-in, past the new end too, and never detaches one', async () => {
+    await endEarlier()
+
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
+    })
+    // The DELETE has no end bound: a row past the end with no check-in is in it.
+    expect(mockDeleteWhere.mock.calls[0]![0].args).not.toContainEqual(PAST_NEW_END)
+    expect(mockUpdateWhere.mock.calls[1]![0].args).not.toContainEqual(NO_CHECK_IN)
+  })
+
+  it('detaches in the one batch, last, so a detached row first takes every carry the kept rows do', async () => {
+    const rows = [{ seriesId: SERIES_ID, userId: USER_B, startAt: new Date('2026-03-03') }]
+    mockPlanSeriesGeneration.mockResolvedValueOnce({ rows, generatedThrough: PLANNED_MARK })
+
+    await endEarlier({}, { remindMinutesBefore: 10 })
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    // Series row, DELETE, the lead time's carry, INSERT, the detach.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
+    expect(mockUpdateSet).toHaveBeenLastCalledWith({
+      seriesId: null,
+      updatedAt: expect.any(Date),
+    })
+    const order = [
+      mockDeleteWhere.mock.invocationCallOrder[0]!,
+      mockUpdateWhere.mock.invocationCallOrder[1]!,
+      mockInsertValues.mock.invocationCallOrder[0]!,
+      mockUpdateWhere.mock.invocationCallOrder[2]!,
+      mockBatch.mock.invocationCallOrder[0]!,
+    ]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('a fixed series un-fixed in the same call detaches its checked-in rows fixed or not', async () => {
+    await endEarlier({ fixed: true }, { fixed: false })
+
+    expect(mockUpdateSet).toHaveBeenLastCalledWith({
+      seriesId: null,
+      updatedAt: expect.any(Date),
+    })
+    expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED, HAS_CHECK_IN, PAST_NEW_END],
+    })
+  })
+
+  it('detaches nothing from a series with no end', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ until: NEW_END })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, until: null })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+  })
+})
+
 // The DELETE of a rule edit keeps linked events (#416) and occurrences fixed on
 // their own (#285); they still carry the old lead time when the same save
 // changes the reminder, so the batch carries the new one to them (#480).

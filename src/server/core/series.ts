@@ -607,7 +607,12 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * sees it kept and puts no new occurrence on its instant
  * (`planSeriesGeneration`). Like a linked row it holds no day, so a new time
  * of day stands beside it, and it takes a new `fixed` or reminder lead time
- * with the other kept rows (below).
+ * with the other kept rows (below). Past the series' end (`until`, as an end
+ * moved earlier leaves it) such a row leaves the series instead (#873): the
+ * batch's last statement clears its `seriesId`, so it stays as a one-off with
+ * its id and nothing of the series stands past its end. Only the rows the
+ * DELETE would remove but for their check-in: one fixed on its own or linked
+ * keeps its link, and a row with no check-in is deleted as before.
  *
  * Every kept row, linked, checked in or fixed on its own, still carries the old reminder
  * lead time when this call changes it: the batch gives it the new one after
@@ -647,9 +652,8 @@ async function editRule(
     // The edited row is moved by its own statement below, never removed.
     const spared = edited === undefined ? [] : [ne(events.id, edited.id)]
     // Kept on every rebuild: linked and checked-in rows, and fixed ones unless the series is.
-    const unkept = current.fixed
-      ? [notLinked(), noCheckIn()]
-      : [eq(events.fixed, false), notLinked(), noCheckIn()]
+    const unlocked = current.fixed ? [notLinked()] : [eq(events.fixed, false), notLinked()]
+    const unkept = [...unlocked, noCheckIn()]
     const scoped =
       weekday !== undefined &&
       current.generatedThrough !== null &&
@@ -701,6 +705,10 @@ async function editRule(
                 .size > 1,
           )
     const fill = day?.fill ?? {}
+    // Past the series' end, a row kept only for its check-in leaves the series (#873).
+    const end = next.until
+    const detached =
+      end === null ? null : allOf(upcoming, ...unlocked, hasCheckIn(), gt(events.startAt, end))
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -753,6 +761,10 @@ async function editRule(
               .set({ ...fill, updatedAt: now })
               .where(allOf(upcoming, ...dayScope)),
           ]
+        : []),
+      // Last, so a detached row has first taken every carry the kept rows take.
+      ...(detached
+        ? [db.update(events).set({ seriesId: null, updatedAt: now }).where(detached)]
         : []),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
