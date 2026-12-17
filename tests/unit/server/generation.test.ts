@@ -337,6 +337,7 @@ describe('planSeriesGeneration — rows and mark', () => {
       endAt: events.endAt,
       allDay: events.allDay,
       fixed: events.fixed,
+      status: events.status,
       checkedIn: 'hasCheckIn',
     })
   })
@@ -736,6 +737,81 @@ describe('planSeriesGeneration', () => {
       skipFixedDays: true,
       replacing: { after: now, keepFixed: false },
     })
+
+    const starts = startsOf(plan.rows)
+    expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).toContain('2026-01-19T10:00:00.000Z')
+  })
+
+  // #797: a completed occurrence is never removed by a rebuild (both DELETEs
+  // take pending rows alone), so the read takes rows of every status and a
+  // completed one holds its slot as a checked-in one does.
+  it('reads the series’ rows of every status, not only pending ones', async () => {
+    await planSeriesGeneration(makeSeriesRow(), now)
+
+    const read = vi.mocked(and).mock.calls[0]!
+    expect(read).toContainEqual({ op: 'eq', col: 'events.seriesId', val: 'series-1' })
+    expect(read).not.toContainEqual(expect.objectContaining({ col: 'events.status' }))
+  })
+
+  it('with replacing, a completed row stays and takes its instant, but holds no day', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      // Completed early: the DELETE keeps it, so its slot gets no second row.
+      { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: false, status: 'completed' },
+      // Completed, at another time of day: the rule's own slot that day is still generated.
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: false, status: 'completed' },
+      // Pending: removed by the edit, so its slot is generated again.
+      { startAt: new Date('2026-01-26T10:00:00.000Z'), fixed: false, status: 'pending' },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: true },
+    })
+
+    const starts = startsOf(plan.rows)
+    expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).toContain('2026-01-19T10:00:00.000Z')
+    expect(starts).toContain('2026-01-26T10:00:00.000Z')
+  })
+
+  it('a completed row the edit frees holds its instant only, as a checked-in one does', async () => {
+    // A fixed series un-fixed by the edit (keepFixed false): its completed rows are stored fixed.
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: true, status: 'completed' },
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: true, status: 'completed' },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: false },
+    })
+
+    const starts = startsOf(plan.rows)
+    expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).toContain('2026-01-19T10:00:00.000Z')
+  })
+
+  it('a completed row fixed on its own is kept as fixed: it holds its day', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: true, status: 'completed' },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: true },
+    })
+
+    expect(startsOf(plan.rows)).not.toContain('2026-01-19T10:00:00.000Z')
+  })
+
+  it('in the sweep, a completed row dedupes its own instant and holds no day', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: false, status: 'completed' },
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: true, status: 'completed' },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now)
 
     const starts = startsOf(plan.rows)
     expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
