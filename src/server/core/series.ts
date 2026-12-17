@@ -609,10 +609,15 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * of day stands beside it, and it takes a new `fixed` or reminder lead time
  * with the other kept rows (below). Past the series' end (`until`, as an end
  * moved earlier leaves it) such a row leaves the series instead (#873): the
- * batch's last statement clears its `seriesId`, so it stays as a one-off with
- * its id and nothing of the series stands past its end. Only the rows the
- * DELETE would remove but for their check-in: one fixed on its own or linked
- * keeps its link, and a row with no check-in is deleted as before.
+ * statement right after the DELETE clears its `seriesId`, read on the rows'
+ * state before any carry, so it stays as a one-off with its id, takes none of
+ * the series' new values, and nothing of the series stands past its end. Only
+ * the rows the DELETE would remove but for their check-in: one fixed on its
+ * own or linked keeps its link, and a row with no check-in is deleted as
+ * before. Not scoped to a weekday: a weekday-scoped edit detaches them on
+ * every weekday. The row an "Every <Weekday>" edit moves is left out of that
+ * statement, so its own move always finds it; a statement right after the
+ * move detaches it on the same conditions when its NEW start is past the end.
  *
  * Every kept row, linked, checked in or fixed on its own, still carries the old reminder
  * lead time when this call changes it: the batch gives it the new one after
@@ -705,10 +710,16 @@ async function editRule(
                 .size > 1,
           )
     const fill = day?.fill ?? {}
-    // Past the series' end, a row kept only for its check-in leaves the series (#873).
+    // Past the series' end, a row kept only for its check-in leaves the series
+    // (#873). The edited row is detached only after its own move, by its new start.
     const end = next.until
+    const detachable = [...unlocked, hasCheckIn()]
     const detached =
-      end === null ? null : allOf(upcoming, ...unlocked, hasCheckIn(), gt(events.startAt, end))
+      end === null ? null : allOf(upcoming, ...detachable, gt(events.startAt, end), ...spared)
+    const editedDetached =
+      end === null || edited === undefined || edited.startAt <= end
+        ? null
+        : allOf(upcoming, eq(events.id, edited.id), ...detachable)
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -716,6 +727,12 @@ async function editRule(
         .where(ownSeriesRow(seriesId, userId))
         .returning(),
       db.delete(events).where(removed),
+      // Right after the DELETE, on the rows as they stood: a carry first (the
+      // `fixed` one above all) could leave the WHERE missing them. A detached
+      // row is out of the series, so it takes none of the carries below.
+      ...(detached
+        ? [db.update(events).set({ seriesId: null, updatedAt: now }).where(detached)]
+        : []),
       ...(stale ? [db.update(events).set({ fixed: next.fixed, updatedAt: now }).where(stale)] : []),
       ...(staleLead
         ? [
@@ -751,6 +768,10 @@ async function editRule(
                 ),
               ),
           ]),
+      // Spared by the detach above: moved first, it leaves only if its new start is past the end.
+      ...(editedDetached
+        ? [db.update(events).set({ seriesId: null, updatedAt: now }).where(editedDetached)]
+        : []),
       // Last, so the rows the DELETE kept on the weekday take a new title or
       // description as the rebuilt ones did from the plan (cybond-specs#46),
       // on the weekday alone even when the whole rule was rebuilt.
@@ -761,10 +782,6 @@ async function editRule(
               .set({ ...fill, updatedAt: now })
               .where(allOf(upcoming, ...dayScope)),
           ]
-        : []),
-      // Last, so a detached row has first taken every carry the kept rows take.
-      ...(detached
-        ? [db.update(events).set({ seriesId: null, updatedAt: now }).where(detached)]
         : []),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched

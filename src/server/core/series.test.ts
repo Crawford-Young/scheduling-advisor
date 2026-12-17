@@ -1450,37 +1450,67 @@ describe('updateSeriesFor: an earlier end detaches the checked-in rows past it (
     expect(mockUpdateWhere.mock.calls[1]![0].args).not.toContainEqual(NO_CHECK_IN)
   })
 
-  it('detaches in the one batch, last, so a detached row first takes every carry the kept rows do', async () => {
+  it('detaches in the one batch right after the DELETE, so a detached row takes none of the carries', async () => {
     const rows = [{ seriesId: SERIES_ID, userId: USER_B, startAt: new Date('2026-03-03') }]
     mockPlanSeriesGeneration.mockResolvedValueOnce({ rows, generatedThrough: PLANNED_MARK })
 
     await endEarlier({}, { remindMinutesBefore: 10 })
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    // Series row, DELETE, the lead time's carry, INSERT, the detach.
+    // Series row, DELETE, the detach, the lead time's carry, INSERT.
     expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
-    expect(mockUpdateSet).toHaveBeenLastCalledWith({
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       seriesId: null,
       updatedAt: expect.any(Date),
     })
+    expect(mockUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({ remindMinutesBefore: 10, reminderSentAt: null }),
+    )
     const order = [
       mockDeleteWhere.mock.invocationCallOrder[0]!,
       mockUpdateWhere.mock.invocationCallOrder[1]!,
-      mockInsertValues.mock.invocationCallOrder[0]!,
       mockUpdateWhere.mock.invocationCallOrder[2]!,
+      mockInsertValues.mock.invocationCallOrder[0]!,
       mockBatch.mock.invocationCallOrder[0]!,
     ]
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
-  it('a fixed series un-fixed in the same call detaches its checked-in rows fixed or not', async () => {
-    await endEarlier({ fixed: true }, { fixed: false })
+  // The `fixed` carry flips the upcoming free rows to fixed: a detach after it
+  // would read `fixed = false` on rows already fixed and miss them.
+  it('a series fixed in the same call detaches before the fixed carry, on the rows still free', async () => {
+    await endEarlier({}, { fixed: true })
 
-    expect(mockUpdateSet).toHaveBeenLastCalledWith({
+    expect(mockUpdate).toHaveBeenCalledTimes(3)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       seriesId: null,
       updatedAt: expect.any(Date),
     })
-    expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, HAS_CHECK_IN, PAST_NEW_END],
+    })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(3, { fixed: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF],
+    })
+    expect(mockDeleteWhere.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockUpdateWhere.mock.invocationCallOrder[1]!,
+    )
+    expect(mockUpdateWhere.mock.invocationCallOrder[1]!).toBeLessThan(
+      mockUpdateWhere.mock.invocationCallOrder[2]!,
+    )
+  })
+
+  it('a fixed series un-fixed in the same call detaches its checked-in rows fixed or not', async () => {
+    await endEarlier({ fixed: true }, { fixed: false })
+
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      seriesId: null,
+      updatedAt: expect.any(Date),
+    })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [FUTURE_PENDING_OF_B, NOT_LINKED, HAS_CHECK_IN, PAST_NEW_END],
     })
