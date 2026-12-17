@@ -62,12 +62,14 @@ import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
 import { seriesScopeEdit, type SeriesScopeEdit } from '@/lib/series-scope-edit'
 import {
+  FIXED_EVENT_REFUSAL,
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
   SERIES_DAY_FREQ_ERROR,
   SERIES_DAYS_ERROR,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
+  SERIES_FIXED_REFUSAL,
   SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
@@ -98,19 +100,37 @@ const SERIES_DAY_REFUSALS: readonly string[] = [
   NOT_ON_SERIES_DAY,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
+  SERIES_FIXED_REFUSAL,
+  FIXED_EVENT_REFUSAL,
   SERIES_EDIT_FAILED,
 ]
 
 /** The fill fields a weekday's own write holds (`updateSeriesDaySchema`). */
 const DAY_FILL_FIELDS: ReadonlySet<string> = new Set(['title', 'description'])
 
+/** Whether two instants fall on the same local date. */
+function sameLocalDay(a: string, b: string): boolean {
+  return new Date(a).toDateString() === new Date(b).toDateString()
+}
+
+/**
+ * Whether "Every <Weekday>" can hold a new time: a timed row moved within its
+ * own local date. Core refuses another date (`SERIES_DAY_CROSSING_ERROR`) and
+ * keeps a weekday's rows timed, so neither is offered.
+ */
+function dayTimeFits(start: string, rowStart: string, rowAllDay: boolean): boolean {
+  return !rowAllDay && sameLocalDay(start, rowStart)
+}
+
 /**
  * Whether "Every <Weekday>" can hold the whole edit: a title, a description
- * and a timed start and end. Anything more (colour, details, all-day, ...)
- * leaves the choice out rather than dropping part of the edit.
+ * and a timed start and end on the same day. Anything more (colour, details,
+ * all-day, ...) leaves the choice out rather than dropping part of the edit.
  */
-function fitsOneWeekday(edit: SeriesScopeEdit, rowAllDay: boolean): boolean {
-  const timeFits = edit.startAt === undefined || (edit.allDay !== true && !rowAllDay)
+function fitsOneWeekday(edit: SeriesScopeEdit, row: AppCalendarEvent): boolean {
+  const timeFits =
+    edit.startAt === undefined ||
+    (edit.allDay !== true && dayTimeFits(edit.startAt, row.start, row.allDay === true))
   return timeFits && Object.keys(edit.fields).every((key) => DAY_FILL_FIELDS.has(key))
 }
 
@@ -537,7 +557,7 @@ export function CalendarClient({
       saveEdit(target, values)
       return
     }
-    const weekday = fitsOneWeekday(seriesEdit, persisted!.allDay === true)
+    const weekday = fitsOneWeekday(seriesEdit, persisted!)
       ? variantWeekday(target.id, persisted!.start)
       : undefined
     // The library asked "Edit anyway?" before opening a locked event.
@@ -658,8 +678,9 @@ export function CalendarClient({
   // call (one move per id; a later callback for the same id wins). The library
   // has already asked before touching a locked event (confirmLockedChange), so
   // a library-locked event (the flag it confirmed on) sends allowFixed.
-  // A single series occurrence asks "This event / All in series" first; a group
-  // drag and a one-off do not. resyncToken: refreshAndResync() once per saved
+  // A single series occurrence asks "This event / All in series" first (with
+  // "Every <Weekday>" for a timed one dropped on its own date); a group drag
+  // and a one-off do not. resyncToken: refreshAndResync() once per saved
   // scope, after its pending call settles; Cancel resyncNow() (the library
   // already moved the chip, the stored row is unchanged).
   const handleTimeChange = useMicrotaskBatch<LibraryCalendarEvent>((moved) => {
@@ -687,7 +708,9 @@ export function CalendarClient({
       saveMoves()
       return
     }
-    const weekday = variantWeekday(persisted.id, persisted.start)
+    const weekday = dayTimeFits(only!.startAt, persisted.start, persisted.allDay === true)
+      ? variantWeekday(persisted.id, persisted.start)
+      : undefined
     void seriesScope.ask({ title: persisted.title, action: 'move', weekday }).then((scope) => {
       if (scope === null) resyncNow()
       else if (scope === 'one') saveMoves()

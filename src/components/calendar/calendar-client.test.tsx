@@ -5,10 +5,12 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
+  FIXED_EVENT_REFUSAL,
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
   SERIES_DAY_FREQ_ERROR,
   SERIES_EDIT_FAILED,
+  SERIES_FIXED_REFUSAL,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
@@ -387,6 +389,13 @@ const STUB_RETIMED_VALUES: MockEventFormValues = {
   allDay: false,
 }
 
+// The same retime a whole day later: another local date in every zone.
+const STUB_REDATED_VALUES: MockEventFormValues = {
+  ...STUB_RETIMED_VALUES,
+  startAt: '2026-01-07T09:30:00.000Z',
+  endAt: '2026-01-07T10:30:00.000Z',
+}
+
 // The days of January 2026 a Shift drag-create spans: Monday 5 to Wednesday 7.
 const SPAN_DAYS = [5, 6, 7] as const
 
@@ -557,6 +566,19 @@ vi.mock('@/lib/ui', () => {
         </button>
         <button type="button" onClick={() => props.onEventMove?.(STUB_EDIT_LIB_EVENT)}>
           trigger-move
+        </button>
+        {/* evt-1 dropped on the next day, a whole day later: another local date in every zone. */}
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventMove?.({
+              ...STUB_EDIT_LIB_EVENT,
+              start: '2026-01-07T09:00:00.000Z',
+              end: '2026-01-07T10:00:00.000Z',
+            })
+          }
+        >
+          trigger-move-next-day
         </button>
         <button type="button" onClick={() => props.onEventResize?.(STUB_EDIT_LIB_EVENT)}>
           trigger-resize
@@ -979,6 +1001,9 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         </button>
         <button type="button" onClick={() => props.onSubmit(STUB_RETIMED_VALUES)}>
           event-form-save-retimed
+        </button>
+        <button type="button" onClick={() => props.onSubmit(STUB_REDATED_VALUES)}>
+          event-form-save-redated
         </button>
         <button type="button" onClick={() => props.onSubmit(STUB_RECURRING_VALUES)}>
           event-form-save-recurring
@@ -3645,6 +3670,8 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
   const SERIES_EVENTS = EVENTS.map((e) =>
     e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' },
   )
+  // evt-1 is all-day in EVENTS; a weekday's time needs a timed one.
+  const TIMED_EVENTS = SERIES_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, allDay: false } : e))
   const WITH_VARIANTS = {
     'series-1': {
       pattern: 'Tue, Thu: 1 variant',
@@ -3694,7 +3721,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
   it('offers "Every Tuesday" on a move, and it moves that weekday in one call', async () => {
     const user = userEvent.setup()
-    renderSeries(WITH_VARIANTS)
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     expect(await screen.findByText(MOVE_DAY_QUESTION)).toBeInTheDocument()
@@ -3714,6 +3741,40 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await waitFor(() => expect(token()).toBe('1'))
   })
 
+  // Core refuses both with SERIES_DAY_CROSSING_ERROR or by keeping the row
+  // timed, so the choice is never offered for them.
+  it('leaves it out when the drop lands on another day', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move-next-day' }))
+    await screen.findByText(
+      'Move only this "Test event", or this one and every upcoming one in its series?',
+    )
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  it('leaves it out when the moved occurrence is all-day', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(
+      'Move only this "Test event", or this one and every upcoming one in its series?',
+    )
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  it('leaves it out when the dialog moves a timed occurrence to another day', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-redated' }))
+    await screen.findByText(EDIT_QUESTION)
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
   it('keeps the two choices when the series has no variants', async () => {
     const user = userEvent.setup()
     renderSeries(WITHOUT_VARIANTS)
@@ -3727,7 +3788,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
   it('"This event" and "All in series" still save as before', async () => {
     const user = userEvent.setup()
-    renderSeries(WITH_VARIANTS)
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     await screen.findByText(MOVE_DAY_QUESTION)
@@ -3815,7 +3876,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
 
   it('Cancel saves nothing and re-seeds the grid at once', async () => {
     const user = userEvent.setup()
-    renderSeries(WITH_VARIANTS)
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     await screen.findByText(MOVE_DAY_QUESTION)
@@ -3832,11 +3893,13 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     NOT_ON_SERIES_DAY,
     SERIES_VARIANT_DAYS_ERROR,
     SERIES_VARIANT_SLOT_ERROR,
+    SERIES_FIXED_REFUSAL,
+    FIXED_EVENT_REFUSAL,
     SERIES_EDIT_FAILED,
   ])('toasts the weekday refusal "%s" as it is', async (refusal) => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: refusal })
     const user = userEvent.setup()
-    renderSeries(WITH_VARIANTS)
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
     await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
