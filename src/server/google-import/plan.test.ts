@@ -885,6 +885,15 @@ describe('planSync: Google changes', () => {
       expect(p.eventDeletes).toEqual(['wed'])
     })
 
+    it('keeps a checked-in row there, counted as none removed (#796)', () => {
+      const p = syncWith([
+        ['fri', event('fri', { seriesId: 's1', startAt: friday, checkedIn: true })],
+      ])
+      expect(p.eventDeletes).toEqual(['wed'])
+      expect(p.eventInserts).toEqual([expect.objectContaining({ startAt: friday })])
+      expect(p.summary).toMatchObject({ created: 1, removed: 1 })
+    })
+
     it('removes the loose row behind a fixed row at the same start (#525)', () => {
       const p = syncWith([
         ['fix', event('fix', { seriesId: 's1', startAt: friday, fixed: true })],
@@ -995,6 +1004,17 @@ describe('planSync: Google changes', () => {
         ['fri', event('fri', { seriesId: 's1', startAt: friday })],
       ])
       expect(p.eventDeletes).toEqual(['fri'])
+    })
+
+    it('keeps a lone checked-in row there, counted as none removed (#796)', () => {
+      const p = syncWith([
+        ['ci', event('ci', { seriesId: 's1', startAt: friday, checkedIn: true })],
+      ])
+      expect(p.eventDeletes).toEqual([])
+      expect(p.eventUpdates).toEqual([
+        { id: 'ov', fields: expect.objectContaining({ startAt: friday }) },
+      ])
+      expect(p.summary).toMatchObject({ updated: 1, removed: 0 })
     })
 
     it("keeps another link's row when it is the only row there", () => {
