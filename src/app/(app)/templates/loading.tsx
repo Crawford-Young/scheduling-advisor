@@ -3,7 +3,7 @@ import { Skeleton } from '@/lib/ui'
 
 const ROW_SKELETONS = 3
 
-export default function TemplatesLoading() {
+export default function TemplatesLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-2xl">

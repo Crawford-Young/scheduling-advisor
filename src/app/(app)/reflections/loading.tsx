@@ -1,7 +1,7 @@
 import { ViewTransition } from 'react'
 import { Skeleton } from '@/lib/ui'
 
-export default function ReflectionsLoading() {
+export default function ReflectionsLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-5xl space-y-6">
