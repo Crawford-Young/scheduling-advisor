@@ -1503,11 +1503,15 @@ describe('updateSeriesFor: an earlier end detaches the checked-in rows past it (
     )
   })
 
-  it('a fixed series un-fixed in the same call detaches its checked-in rows fixed or not', async () => {
+  // A row of a fixed series is fixed by the series alone (no row of it is read
+  // as fixed on its own), and the person's save un-fixes the series: the
+  // detached row leaves free, never a fixed one-off no one fixed.
+  it('a fixed series un-fixed in the same call detaches its checked-in rows free', async () => {
     await endEarlier({ fixed: true }, { fixed: false })
 
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       seriesId: null,
+      fixed: false,
       updatedAt: expect.any(Date),
     })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
