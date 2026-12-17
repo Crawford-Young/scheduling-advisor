@@ -18,6 +18,7 @@ import { TimeZoneCapture } from '@/components/layout/time-zone-capture'
 import { getStoredTimeZone } from '@/server/queries/user-time-zone'
 import { reportError } from '@/lib/report-error'
 import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
+import { env } from '@/env'
 import { SessionReminders } from '@/components/reminders/session-reminders'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { getActiveSignupDeal } from '@/server/promotions'
@@ -201,8 +202,9 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <ViewerTimeZoneSync />
       {/* Stores the browser's zone while users.timezone is the default (#362). */}
       {storedTimeZone !== null && <TimeZoneCapture storedTimeZone={storedTimeZone} />}
-      {/* Push service worker + the install prompt Settings offers (cybond-specs#5). */}
-      <PwaBootstrap />
+      {/* Push service worker, the install prompt Settings offers (cybond-specs#5) and
+          renewal of a push subscription made under a rotated VAPID key (#834). */}
+      <PwaBootstrap vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY} />
       {/* In-app session reminders, fetched on navigation and focus (cybond-specs#5). */}
       <SessionReminders />
       <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />

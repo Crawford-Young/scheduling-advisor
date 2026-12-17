@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PushDeviceState, PushSubscribeOutcome } from '@/hooks/use-push-subscription'
 
 const subscribe = vi.hoisted(() => vi.fn<(key: string) => Promise<PushSubscribeOutcome>>())
-const deviceState = vi.hoisted(() => vi.fn<() => Promise<PushDeviceState>>())
+const deviceState = vi.hoisted(() => vi.fn<(vapidPublicKey: string) => Promise<PushDeviceState>>())
 const unsubscribe = vi.hoisted(() => vi.fn<() => Promise<void>>())
 vi.mock('@/hooks/use-push-subscription', () => ({
   usePushSubscription: () => ({ isSupported: true, subscribe, unsubscribe, deviceState }),
@@ -126,7 +126,8 @@ describe('RemindersRow', () => {
   it('stays On while the device state is still loading, and when it is active', async () => {
     renderRow(true)
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
-    await waitFor(() => expect(deviceState).toHaveBeenCalled())
+    // The current key goes along, so a subscription under a rotated key is renewed.
+    await waitFor(() => expect(deviceState).toHaveBeenCalledWith(VAPID_KEY))
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
   })
 
