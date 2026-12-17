@@ -20,7 +20,13 @@ afterEach(() => {
 })
 
 const THEMES = ['dark', 'light'] as const
-const LINK = { pattern: 'Mon, Wed, Fri', href: '/events?edit=series-1', hasVariants: false }
+const LINK = {
+  pattern: 'Mon, Wed, Fri',
+  href: '/events?edit=series-1',
+  hasVariants: false,
+  timeZone: 'UTC',
+  ruleDays: [1, 3, 5],
+}
 
 function editProps(overrides: Partial<EventFormDialogProps> = {}): EventFormDialogProps {
   return {

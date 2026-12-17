@@ -612,8 +612,9 @@ describe('CalendarPage', () => {
   })
 
   // cybond-specs#46: the popover and the edit dialog say how a series repeats.
-  // Only the words, the link and whether some weekday has its own title or time
-  // reach the client, from the session user's own series.
+  // Only the words, the link, whether some weekday has its own title or time,
+  // the series' zone and its rule days reach the client, from the session
+  // user's own series.
   it("gives the calendar each of the session user's series in words, with its link", async () => {
     getSeriesForUserMock.mockResolvedValue([
       {
@@ -625,6 +626,7 @@ describe('CalendarPage', () => {
         nthOrdinal: null,
         nthWeekday: null,
         month: null,
+        timeZone: 'Europe/Berlin',
         dayVariants: [{ weekday: 1, title: 'Long walk' }],
       },
       {
@@ -646,11 +648,15 @@ describe('CalendarPage', () => {
         pattern: 'Mon, Wed, Fri: 1 variant',
         href: '/events?edit=series-9',
         hasVariants: true,
+        timeZone: 'Europe/Berlin',
+        ruleDays: [1, 3, 5],
       },
       'series-10': {
         pattern: 'Monthly on the 3rd',
         href: '/events?edit=series-10',
         hasVariants: false,
+        timeZone: 'UTC',
+        ruleDays: [],
       },
     })
   })

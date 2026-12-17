@@ -3095,7 +3095,13 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
   // evt-1 and evt-locked are occurrences of series-1; evt-done is a one-off.
   const OCCURRENCES = EVENTS.map((e) => (e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' }))
   const SERIES_INFO = {
-    'series-1': { pattern: 'Every weekday', href: '/events?edit=series-1', hasVariants: false },
+    'series-1': {
+      pattern: 'Every weekday',
+      href: '/events?edit=series-1',
+      hasVariants: false,
+      timeZone: 'UTC',
+      ruleDays: [1, 2, 3, 4, 5],
+    },
   }
 
   function renderWithSeries(
@@ -3139,7 +3145,13 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
 
   it('adds nothing when the series has no words or none are passed', () => {
     renderWithSeries({
-      'series-2': { pattern: 'Weekends', href: '/events?edit=series-2', hasVariants: false },
+      'series-2': {
+        pattern: 'Weekends',
+        href: '/events?edit=series-2',
+        hasVariants: false,
+        timeZone: 'UTC',
+        ruleDays: [0, 6],
+      },
     })
     expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
     cleanup()
@@ -3672,15 +3684,17 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
   )
   // evt-1 is all-day in EVENTS; a weekday's time needs a timed one.
   const TIMED_EVENTS = SERIES_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, allDay: false } : e))
-  const WITH_VARIANTS = {
-    'series-1': {
-      pattern: 'Tue, Thu: 1 variant',
-      href: '/events?edit=series-1',
-      hasVariants: true,
-    },
+  // A Tuesday and Thursday series kept in UTC.
+  const TUE_THU: SeriesPatternLink = {
+    pattern: 'Tue, Thu: 1 variant',
+    href: '/events?edit=series-1',
+    hasVariants: true,
+    timeZone: 'UTC',
+    ruleDays: [2, 4],
   }
+  const WITH_VARIANTS = { 'series-1': TUE_THU }
   const WITHOUT_VARIANTS = {
-    'series-1': { pattern: 'Tue, Thu', href: '/events?edit=series-1', hasVariants: false },
+    'series-1': { ...TUE_THU, pattern: 'Tue, Thu', hasVariants: false },
   }
 
   const MOVE_DAY_QUESTION =
@@ -3923,6 +3937,84 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
       expect(toastErrorMock).toHaveBeenCalledWith('Could not save event — calendar restored'),
     )
     await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  /** evt-1, timed, at `start` and an hour long. */
+  function timedAt(start: string, end: string): typeof TIMED_EVENTS {
+    return TIMED_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, start, end } : e))
+  }
+
+  function editDayQuestion(day: string): string {
+    return `Save the changes to only this "Test event", to this one and every upcoming one on a ${day}, or to this one and every upcoming one in its series?`
+  }
+
+  // Core reads the weekday and the local date on the series' wall clock (UTC
+  // when it has none), so the client asks in that zone, not the browser's.
+  describe("read on the series' wall clock, not the browser's", () => {
+    const ORIGINAL_TZ = process.env['TZ']
+    beforeEach(() => {
+      process.env['TZ'] = 'America/Los_Angeles'
+    })
+    afterEach(() => {
+      if (ORIGINAL_TZ === undefined) delete process.env['TZ']
+      else process.env['TZ'] = ORIGINAL_TZ
+    })
+
+    const IN_TOKYO = { 'series-1': { ...TUE_THU, timeZone: 'Asia/Tokyo', ruleDays: [2, 3, 4] } }
+    // Tue 6 Jan 20:00Z: Tuesday noon in Los Angeles, Wednesday 05:00 in Tokyo.
+    const LATE_TUESDAY = timedAt('2026-01-06T20:00:00.000Z', '2026-01-06T21:00:00.000Z')
+
+    it('names the weekday the series keeps', async () => {
+      const user = userEvent.setup()
+      renderSeries(IN_TOKYO, LATE_TUESDAY)
+
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+      expect(await screen.findByText(editDayQuestion('Wednesday'))).toBeInTheDocument()
+      expect(choices()).toEqual(['Cancel', 'This event', 'Every Wednesday', 'All in series'])
+    })
+
+    // The drop at Tue 09:00Z stays on Tuesday in Los Angeles but leaves
+    // Wednesday for Tuesday in Tokyo: core's SERIES_DAY_CROSSING_ERROR.
+    it("leaves it out for a drop on the browser's day but another day of the series", async () => {
+      const user = userEvent.setup()
+      renderSeries(IN_TOKYO, LATE_TUESDAY)
+
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await screen.findByText(
+        'Move only this "Test event", or this one and every upcoming one in its series?',
+      )
+      expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+    })
+
+    // Tue 07:00Z is Monday 23:00 in Los Angeles: the drop at 09:00Z crosses
+    // the browser's midnight but stays on Tuesday in UTC, the series' zone.
+    it("offers it for a drop on another browser day but the series' same day", async () => {
+      const user = userEvent.setup()
+      renderSeries(WITH_VARIANTS, timedAt('2026-01-06T07:00:00.000Z', '2026-01-06T08:00:00.000Z'))
+
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+      await waitFor(() =>
+        expect(updateSeriesDayMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          startAt: '2026-01-06T09:00:00.000Z',
+          endAt: '2026-01-06T10:00:00.000Z',
+        }),
+      )
+    })
+  })
+
+  // Core refuses NOT_ON_SERIES_DAY for a row moved on its own to a day its
+  // weekly rule skips, so the choice is not offered there.
+  it('leaves it out on an occurrence moved on its own to a day the rule skips', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, timedAt('2026-01-07T09:00:00.000Z', '2026-01-07T10:00:00.000Z'))
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+    await screen.findByText(EDIT_QUESTION)
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
   })
 
   it.each([SERIES_VARIANT_DAYS_ERROR, SERIES_VARIANT_SLOT_ERROR])(

@@ -4,7 +4,13 @@ import { axe } from 'jest-axe'
 import { SeriesPopoverRow } from './series-popover-row'
 
 const THEMES = ['dark', 'light'] as const
-const LINK = { pattern: 'Every weekday', href: '/events?edit=series-1', hasVariants: false }
+const LINK = {
+  pattern: 'Every weekday',
+  href: '/events?edit=series-1',
+  hasVariants: false,
+  timeZone: 'UTC',
+  ruleDays: [1, 2, 3, 4, 5],
+}
 
 afterEach(() => {
   document.documentElement.className = ''

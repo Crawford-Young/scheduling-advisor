@@ -5,6 +5,7 @@
 // event itself. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
+import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 
 /** Sunday-first, as `event_series.weekdays` stores them (0-6). */
 const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
@@ -37,6 +38,8 @@ const SATURDAY = 6
 const DAYS_PER_WEEK = 7
 /** Monday to Friday, Sunday-first. */
 const WEEKDAYS: readonly number[] = [1, 2, 3, 4, 5]
+/** Every day of the week, Sunday-first: a daily series' days. */
+const EVERY_DAY: readonly number[] = [SUNDAY, ...WEEKDAYS, SATURDAY]
 const WEEKEND: readonly number[] = [SUNDAY, SATURDAY]
 const DAY_LIST_SEPARATOR = ', '
 
@@ -60,7 +63,8 @@ const ORDINAL_SUFFIXES: Readonly<Record<Intl.LDMLPluralRule, string>> = {
 /**
  * The rule fields the words read. Structural, so a stored row, the Events
  * list's row and a test fixture all fit. `dayVariants` is optional: only its
- * length is read, and the column arrives in a later change.
+ * length is read, and the column arrives in a later change. `timeZone` is the
+ * zone the series is kept in (UTC when it has none), for the link only.
  */
 export interface SeriesPatternInput {
   readonly freq: SeriesFreq
@@ -70,6 +74,7 @@ export interface SeriesPatternInput {
   readonly nthWeekday: number | null
   readonly month: number | null
   readonly dayVariants?: readonly unknown[]
+  readonly timeZone?: string | null
 }
 
 /** A series' words and the link that opens it. */
@@ -78,6 +83,14 @@ export interface SeriesPatternLink {
   readonly href: string
   /** Some weekday has its own title or time, so "Every <Weekday>" is offered. */
   readonly hasVariants: boolean
+  /** The zone core reads an occurrence's weekday and date in (UTC when none is stored). */
+  readonly timeZone: string
+  /**
+   * The weekdays (Sunday-first) "Every <Weekday>" can stand on: a weekly
+   * series' own, all seven for a daily one, none otherwise, as core refuses
+   * the rest (`NOT_ON_SERIES_DAY`, `SERIES_DAY_FREQ_ERROR`).
+   */
+  readonly ruleDays: readonly number[]
 }
 
 /** A Sunday-first weekday (0-6, as `Date#getDay()` gives it) in full: "Monday". */
@@ -149,6 +162,12 @@ export function seriesHref(seriesId: string): string {
   return `/events?edit=${encodeURIComponent(seriesId)}`
 }
 
+function ruleDays(series: SeriesPatternInput): readonly number[] {
+  if (series.freq === 'daily') return EVERY_DAY
+  if (series.freq === 'weekly') return series.weekdays ?? []
+  return []
+}
+
 /** Series id → its words and link, for the calendar's popover and edit dialog. */
 export function buildSeriesLinks(
   series: readonly (SeriesPatternInput & { readonly id: string })[],
@@ -160,6 +179,8 @@ export function buildSeriesLinks(
         pattern: describeSeriesPattern(s),
         href: seriesHref(s.id),
         hasVariants: (s.dayVariants?.length ?? 0) > 0,
+        timeZone: s.timeZone ?? DEFAULT_TIME_ZONE,
+        ruleDays: ruleDays(s),
       },
     ]),
   )

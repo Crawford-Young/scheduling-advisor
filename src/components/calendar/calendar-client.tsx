@@ -80,6 +80,7 @@ import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
+import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
 
@@ -108,18 +109,19 @@ const SERIES_DAY_REFUSALS: readonly string[] = [
 /** The fill fields a weekday's own write holds (`updateSeriesDaySchema`). */
 const DAY_FILL_FIELDS: ReadonlySet<string> = new Set(['title', 'description'])
 
-/** Whether two instants fall on the same local date. */
-function sameLocalDay(a: string, b: string): boolean {
-  return new Date(a).toDateString() === new Date(b).toDateString()
+/** Whether two instants fall on the same date on the wall clock of `zone`. */
+function sameLocalDay(zone: string, a: string, b: string): boolean {
+  return localDayKeys(zone, [Date.parse(a), Date.parse(b)]).size === 1
 }
 
 /**
  * Whether "Every <Weekday>" can hold a new time: a timed row moved within its
- * own local date. Core refuses another date (`SERIES_DAY_CROSSING_ERROR`) and
- * keeps a weekday's rows timed, so neither is offered.
+ * own date in the series' zone. Core refuses another date
+ * (`SERIES_DAY_CROSSING_ERROR`) and keeps a weekday's rows timed, so neither
+ * is offered.
  */
-function dayTimeFits(start: string, rowStart: string, rowAllDay: boolean): boolean {
-  return !rowAllDay && sameLocalDay(start, rowStart)
+function dayTimeFits(zone: string, start: string, rowStart: string, rowAllDay: boolean): boolean {
+  return !rowAllDay && sameLocalDay(zone, start, rowStart)
 }
 
 /**
@@ -127,10 +129,10 @@ function dayTimeFits(start: string, rowStart: string, rowAllDay: boolean): boole
  * and a timed start and end on the same day. Anything more (colour, details,
  * all-day, ...) leaves the choice out rather than dropping part of the edit.
  */
-function fitsOneWeekday(edit: SeriesScopeEdit, row: AppCalendarEvent): boolean {
+function fitsOneWeekday(edit: SeriesScopeEdit, row: AppCalendarEvent, zone: string): boolean {
   const timeFits =
     edit.startAt === undefined ||
-    (edit.allDay !== true && dayTimeFits(edit.startAt, row.start, row.allDay === true))
+    (edit.allDay !== true && dayTimeFits(zone, edit.startAt, row.start, row.allDay === true))
   return timeFits && Object.keys(edit.fields).every((key) => DAY_FILL_FIELDS.has(key))
 }
 
@@ -530,12 +532,20 @@ export function CalendarClient({
     })
   }
 
-  // The occurrence's local weekday when its series has per-day variants
-  // (it adds "Every <Weekday>" to the question), else undefined.
-  function variantWeekday(eventId: string, start: string): string | undefined {
-    return seriesLinkByEvent.get(eventId)?.hasVariants === true
-      ? weekdayName(new Date(start).getDay())
-      : undefined
+  // The weekday "Every <Weekday>" names (it adds the choice to the question),
+  // else undefined: offered only when the series has per-day variants, the
+  // edit `fits` the series' zone, and the stored row stands on one of the
+  // rule's days, its weekday read in that zone as core reads it.
+  function variantWeekday(
+    eventId: string,
+    start: string,
+    fits: (zone: string) => boolean,
+  ): string | undefined {
+    const link = seriesLinkByEvent.get(eventId)
+    if (link?.hasVariants !== true || !fits(link.timeZone)) return undefined
+    const wc = zonedWallClock(link.timeZone, new Date(start))
+    const day = localWeekday(wc.year, wc.month, wc.day)
+    return link.ruleDays.includes(day) ? weekdayName(day) : undefined
   }
 
   // Persists the finished edit. A save that changes a series occurrence asks
@@ -557,9 +567,9 @@ export function CalendarClient({
       saveEdit(target, values)
       return
     }
-    const weekday = fitsOneWeekday(seriesEdit, persisted!)
-      ? variantWeekday(target.id, persisted!.start)
-      : undefined
+    const weekday = variantWeekday(target.id, persisted!.start, (zone) =>
+      fitsOneWeekday(seriesEdit, persisted!, zone),
+    )
     // The library asked "Edit anyway?" before opening a locked event.
     const allowFixed = target.locked === true ? { allowFixed: true } : {}
     void seriesScope.ask({ title: target.title, action: 'edit', weekday }).then((scope) => {
@@ -708,9 +718,9 @@ export function CalendarClient({
       saveMoves()
       return
     }
-    const weekday = dayTimeFits(only!.startAt, persisted.start, persisted.allDay === true)
-      ? variantWeekday(persisted.id, persisted.start)
-      : undefined
+    const weekday = variantWeekday(persisted.id, persisted.start, (zone) =>
+      dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
+    )
     void seriesScope.ask({ title: persisted.title, action: 'move', weekday }).then((scope) => {
       if (scope === null) resyncNow()
       else if (scope === 'one') saveMoves()

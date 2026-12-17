@@ -153,12 +153,24 @@ describe('buildSeriesLinks', () => {
   it('maps each series id to its words and link', () => {
     expect(
       buildSeriesLinks([
-        { ...weekly([MON, WED, FRI]), id: 's-1' },
-        { ...BASE, freq: 'daily', id: 's-2' },
+        { ...weekly([MON, WED, FRI]), timeZone: 'Asia/Tokyo', id: 's-1' },
+        { ...BASE, freq: 'daily', timeZone: 'Europe/Berlin', id: 's-2' },
       ]),
     ).toEqual({
-      's-1': { pattern: 'Mon, Wed, Fri', href: '/events?edit=s-1', hasVariants: false },
-      's-2': { pattern: 'Every day', href: '/events?edit=s-2', hasVariants: false },
+      's-1': {
+        pattern: 'Mon, Wed, Fri',
+        href: '/events?edit=s-1',
+        hasVariants: false,
+        timeZone: 'Asia/Tokyo',
+        ruleDays: [MON, WED, FRI],
+      },
+      's-2': {
+        pattern: 'Every day',
+        href: '/events?edit=s-2',
+        hasVariants: false,
+        timeZone: 'Europe/Berlin',
+        ruleDays: [SUN, MON, TUE, WED, THU, FRI, SAT],
+      },
     })
   })
 
@@ -169,9 +181,36 @@ describe('buildSeriesLinks', () => {
         { ...weekly([MON, TUE]), dayVariants: [], id: 's-2' },
       ]),
     ).toEqual({
-      's-1': { pattern: 'Mon, Tue: 1 variant', href: '/events?edit=s-1', hasVariants: true },
-      's-2': { pattern: 'Mon, Tue', href: '/events?edit=s-2', hasVariants: false },
+      's-1': expect.objectContaining({ pattern: 'Mon, Tue: 1 variant', hasVariants: true }),
+      's-2': expect.objectContaining({ pattern: 'Mon, Tue', hasVariants: false }),
     })
+  })
+
+  // "Every <Weekday>" reads the weekday where core does: the series' zone,
+  // UTC when it has none (`DEFAULT_TIME_ZONE`), never the browser's.
+  it('carries the series zone, UTC when it has none', () => {
+    const links = buildSeriesLinks([
+      { ...weekly([MON]), timeZone: null, id: 's-1' },
+      { ...weekly([MON]), id: 's-2' },
+    ])
+    expect(links['s-1']!.timeZone).toBe('UTC')
+    expect(links['s-2']!.timeZone).toBe('UTC')
+  })
+
+  // The days a weekday's own edit can stand on (core's NOT_ON_SERIES_DAY,
+  // SERIES_DAY_FREQ_ERROR): a weekly series' weekdays, every day of a daily
+  // one, and none for a monthly or yearly series or a weekly one with none.
+  it('lists the weekdays the rule generates on, none outside weekly and daily', () => {
+    const links = buildSeriesLinks([
+      { ...weekly([FRI, MON]), id: 's-1' },
+      { ...weekly(null), id: 's-2' },
+      { ...BASE, freq: 'monthly', dayOfMonth: 3, id: 's-3' },
+      { ...BASE, freq: 'yearly', month: 3, dayOfMonth: 5, id: 's-4' },
+    ])
+    expect(links['s-1']!.ruleDays).toEqual([FRI, MON])
+    expect(links['s-2']!.ruleDays).toEqual([])
+    expect(links['s-3']!.ruleDays).toEqual([])
+    expect(links['s-4']!.ruleDays).toEqual([])
   })
 
   it('is empty for no series', () => {
