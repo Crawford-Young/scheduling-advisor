@@ -1,90 +1,111 @@
-# Firebase App Hosting (Cloud Run underneath). Prep for the GCP move: Vercel
-# keeps deploying until the cutover, and nothing here affects it.
-# Schema: https://firebase.google.com/docs/app-hosting/configure
+# Firebase App Hosting (Cloud Run underneath): production hosting (#833).
+# Field names checked against firebase-tools 15.39.0 (its apphosting.yaml init
+# template and lib/apphosting/yaml.js): runConfig, and env[] entries of
+# variable with value or secret, plus availability.
+# Setup and cutover: the owner runbook in the #833 PR.
 #
-# src/env.ts (t3-env) validates every required var at build AND at runtime, so
-# each one is available in both phases. Create each secret with
-# `firebase apphosting:secrets:set <name>`. The ids and public keys live in
-# Secret Manager too, so this file never carries a placeholder that would pass
-# validation and ship.
+# src/env.ts (t3-env) validates every required variable at build AND at
+# runtime, so each one is available in both phases.
+#
+# Secrets: two Secret Manager secrets, so the active versions stay inside the
+# free tier (6).
+# - `app-secrets`, exposed as APP_SECRETS: a JSON object `{ "<NAME>": "<value>" }`
+#   whose allowed keys are SECRET_BUNDLE_KEYS in src/lib/secret-bundle.ts. It
+#   holds the secrets AND the environment-specific server values that stay out
+#   of this public repo (the Google client id, the Upstash URL, the VAPID
+#   contact email, the Stripe price ids). The app unpacks it into the
+#   environment at boot (src/env.ts, src/instrumentation.ts) and refuses an
+#   unknown key or a key also set on its own. Optional keys go into the same
+#   JSON, so none of them needs a secret of its own.
+# - `vapid-public-key`, exposed as NEXT_PUBLIC_VAPID_PUBLIC_KEY: Next inlines
+#   NEXT_PUBLIC_* into the client bundle at build, before anything could unpack
+#   a bundle, so it is a secret of its own.
+# Set each with `firebase apphosting:secrets:set <name>` and grant the backend
+# access. Rotating adds a new version; destroy the old one so the active
+# versions stay at 6 or fewer.
 
 runConfig:
   # Scale to zero between visits; chat streams hold a request, so keep the
   # per-instance concurrency moderate.
   minInstances: 0
-  maxInstances: 6
+  maxInstances: 3
   concurrency: 40
   cpu: 1
   memoryMiB: 1024
 
 env:
-  # Secrets.
-  - variable: DATABASE_URL
-    secret: database-url
+  # The secret bundle (see the header). Available at BUILD too, because
+  # src/env.ts validates the required variables in both phases. CRON_SECRET in
+  # it is the bearer the cron workflow (.github/workflows/cron.yml) sends, the
+  # same value as the CRON_SECRET repository secret; unset, every cron call
+  # answers 503.
+  - variable: APP_SECRETS
+    secret: app-secrets
     availability: [BUILD, RUNTIME]
-  - variable: AUTH_SECRET
-    secret: auth-secret
+  # Inlined into the client bundle at build, so BUILD is the phase that counts.
+  - variable: NEXT_PUBLIC_VAPID_PUBLIC_KEY
+    secret: vapid-public-key
     availability: [BUILD, RUNTIME]
-  - variable: AUTH_GOOGLE_ID
-    secret: auth-google-id
+
+  # Plain configuration.
+  # The public origin, the same host as SITE_URL (src/lib/site-routes.ts). It
+  # builds the Stripe success, cancel and portal return URLs; a localhost value
+  # here would send every completed checkout to localhost.
+  - variable: NEXT_PUBLIC_APP_URL
+    value: https://cybond.crawfordyoung.dev
     availability: [BUILD, RUNTIME]
-  - variable: AUTH_GOOGLE_SECRET
-    secret: auth-google-secret
-    availability: [BUILD, RUNTIME]
-  - variable: TOKEN_ENC_KEY
-    secret: token-enc-key
-    availability: [BUILD, RUNTIME]
-  - variable: UPSTASH_REDIS_REST_URL
-    secret: upstash-redis-rest-url
-    availability: [BUILD, RUNTIME]
-  - variable: UPSTASH_REDIS_REST_TOKEN
-    secret: upstash-redis-rest-token
-    availability: [BUILD, RUNTIME]
-  - variable: VAPID_PRIVATE_KEY
-    secret: vapid-private-key
-    availability: [BUILD, RUNTIME]
-  - variable: ANTHROPIC_API_KEY
-    secret: anthropic-api-key
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_SECRET_KEY
-    secret: stripe-secret-key
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_WEBHOOK_SECRET
-    secret: stripe-webhook-secret
-    availability: [BUILD, RUNTIME]
-  # Auth.js trusts the Host header only on Vercel unless told to. Without this,
+  # Auth.js trusts the request's Host header only when told to. Without this,
   # every sign-in on Cloud Run fails with UntrustedHost.
   - variable: AUTH_TRUST_HOST
     value: 'true'
     availability: [RUNTIME]
-  # Ids and public keys (not secret, but environment-specific).
-  - variable: VAPID_EMAIL
-    secret: vapid-email
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PRICE_ID_STARTER
-    secret: stripe-price-id-starter
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PRICE_ID_GROWTH
-    secret: stripe-price-id-growth
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PRICE_ID_PRO
-    secret: stripe-price-id-pro
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PACK_PRICE_ID_SMALL
-    secret: stripe-pack-price-id-small
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PACK_PRICE_ID_MEDIUM
-    secret: stripe-pack-price-id-medium
-    availability: [BUILD, RUNTIME]
-  - variable: STRIPE_PACK_PRICE_ID_LARGE
-    secret: stripe-pack-price-id-large
-    availability: [BUILD, RUNTIME]
-  - variable: NEXT_PUBLIC_VAPID_PUBLIC_KEY
-    secret: next-public-vapid-public-key
+  # Auth.js builds its callback and redirect URLs on this origin rather than
+  # on whichever host served the request (*.hosted.app, *.run.app). Must equal
+  # SITE_URL (src/lib/site-routes.ts); a bare origin keeps the /api/auth base
+  # path. Read by Auth.js at request time, not through src/env.ts.
+  - variable: AUTH_URL
+    value: https://cybond.crawfordyoung.dev
+    availability: [RUNTIME]
+  # Google's front end appends its own address after the client's in
+  # x-forwarded-for, so the per-IP rate-limit key skips one entry from the
+  # right (src/lib/client-ip.ts). Whole number 0-5; src/env.ts refuses others.
+  - variable: TRUSTED_PROXY_HOPS
+    value: '1'
     availability: [BUILD, RUNTIME]
 
-# NEXT_PUBLIC_APP_URL builds the Stripe success/cancel/return URLs, so it must be
-# the public origin. It goes in apphosting.production.yaml or the backend
-# settings; leaving it out of this file makes a backend without it fail env
-# validation at build instead of sending checkouts to localhost.
-# Optional: COMPED_EMAILS.
+  # Optional. Each one below is off while commented out; to turn one on,
+  # uncomment it and fill in its value. CALENDAR_SERVICE_IMPL and
+  # NOTIFICATION_SERVICE_IMPL have defaults in src/env.ts and are not listed.
+  # The optional secrets (COMPED_EMAILS, comma-separated emails that get a paid
+  # plan without paying, and the feedback widget's
+  # FEEDBACK_GITHUB_APP_PRIVATE_KEY and FEEDBACK_ADMIN_EMAILS) are keys in the
+  # APP_SECRETS JSON, not entries here.
+  #
+  # Admin feedback widget (cybond-specs#16): rendered only when all five
+  # FEEDBACK_* are set (two of them in APP_SECRETS), so enable them together.
+  # - variable: FEEDBACK_GITHUB_APP_ID
+  #   value: '<GitHub App id>'
+  #   availability: [BUILD, RUNTIME]
+  # - variable: FEEDBACK_GITHUB_INSTALLATION_ID
+  #   value: '<installation id>'
+  #   availability: [BUILD, RUNTIME]
+  # - variable: FEEDBACK_REPO
+  #   value: '<owner>/<repo>'
+  #   availability: [BUILD, RUNTIME]
+  #
+  # The build SHA attached to feedback reports. App Hosting supplies no commit
+  # variable and this file cannot compute one, so it stays unset unless a
+  # deploy sets it; reports then carry no SHA.
+  # - variable: APP_COMMIT_SHA
+  #   value: '<commit sha>'
+  #   availability: [RUNTIME]
+  #
+  # Ads (#129), inlined at build. Unset shows the Cybond unit to free members.
+  # NEXT_PUBLIC_ADSENSE_SLOT_CYBOND is digits only; NEXT_PUBLIC_ADSENSE_DISABLED
+  # `1` loads no ad script anywhere.
+  # - variable: NEXT_PUBLIC_ADSENSE_SLOT_CYBOND
+  #   value: '<slot id>'
+  #   availability: [BUILD]
+  # - variable: NEXT_PUBLIC_ADSENSE_DISABLED
+  #   value: '1'
+  #   availability: [BUILD]

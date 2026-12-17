@@ -93,15 +93,11 @@ export default function PrivacyPage(): React.JSX.Element {
               to you unless you explicitly mark an event public or share your profile.
             </li>
             <li>
-              <strong className="text-foreground">Server logs.</strong> The hosting provider
-              (Vercel) records standard request data — IP address, user agent, requested path,
-              timestamp — for security and reliability. These logs are retained by Vercel under
-              their own policy and are not used to build a profile of you.
-            </li>
-            <li>
-              <strong className="text-foreground">Analytics.</strong> Aggregate page-view counts via
-              Vercel Analytics and Vercel Speed Insights. These measure traffic and page performance
-              in aggregate. They do not use cookies and do not track you across other sites.
+              <strong className="text-foreground">Server logs.</strong> The hosting provider (Google
+              Cloud, through Firebase App Hosting) records standard request data — IP address, user
+              agent, requested path, timestamp — for security and reliability. These logs are kept
+              in Cybond&apos;s own Google Cloud project for 30 days, where Google acts as a
+              processor on Cybond&apos;s behalf, and are not used to build a profile of you.
             </li>
           </ul>
         </section>

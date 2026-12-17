@@ -6,7 +6,7 @@ import { conversations } from '@/db/schema'
 
 // The weekly conversation clean-up: ONE delete of every conversation past its
 // expiry or soft-deleted, its row count logged and handed back for the cron
-// route's answer. The schedule itself lives in vercel.json.
+// route's answer. The schedule itself lives in .github/workflows/cron.yml.
 
 const where = vi.hoisted(() => vi.fn())
 const del = vi.hoisted(() => vi.fn(() => ({ where })))

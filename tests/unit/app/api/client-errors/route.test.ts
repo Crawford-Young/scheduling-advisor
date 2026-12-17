@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { CLIENT_ERROR_BODY_MAX_BYTES } from '@/lib/schemas/client-error'
 
@@ -136,34 +136,13 @@ describe('POST /api/client-errors', () => {
   })
 
   describe('rate-limit key', () => {
-    afterEach(() => {
-      vi.unstubAllEnvs()
-    })
-
-    it('prefers the Vercel-set client address on Vercel', async () => {
-      vi.stubEnv('VERCEL', '1')
-      await POST(
-        request(JSON.stringify(report), {
-          'x-vercel-forwarded-for': '198.51.100.7',
-          'x-forwarded-for': '6.6.6.6, 198.51.100.7',
-        }),
-      )
-      expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:198.51.100.7')
-    })
-
-    it('ignores a client-sent x-vercel-forwarded-for off Vercel', async () => {
-      vi.stubEnv('VERCEL', '')
+    it('uses the entry left of the Google front-end hop, never a client-supplied one', async () => {
       await POST(
         request(JSON.stringify(report), {
           'x-vercel-forwarded-for': 'attacker-chosen',
-          'x-forwarded-for': '6.6.6.6, 203.0.113.9',
+          'x-forwarded-for': '6.6.6.6, 203.0.113.9, 35.191.0.1',
         }),
       )
-      expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:203.0.113.9')
-    })
-
-    it('uses the platform-appended (rightmost) forwarded entry, never the client-supplied one', async () => {
-      await POST(request(JSON.stringify(report), { 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }))
       expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:203.0.113.9')
     })
 

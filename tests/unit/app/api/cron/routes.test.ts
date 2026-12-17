@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The two Vercel Cron routes (#405): each is GET only, always dynamic, and runs
+// The two cron routes (#405, .github/workflows/cron.yml): each is GET only, always dynamic, and runs
 // its own job exactly once behind the CRON_SECRET bearer, never otherwise.
 
 const { runOAuthSweep, cleanupConversations, reportError } = vi.hoisted(() => ({

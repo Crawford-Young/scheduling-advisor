@@ -61,7 +61,9 @@ describe('GET /oauth/authorize', () => {
   })
 
   it("passes the caller's IP from the client-ip helper to the client seam", async () => {
-    await GET(new Request(URL_IN, { headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.9' } }))
+    await GET(
+      new Request(URL_IN, { headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.9, 35.191.0.1' } }),
+    )
     const [, deps] = mockHandle.mock.lastCall as [URL, Deps]
     await deps.resolveClient('https://client.example/meta.json')
     expect(resolveAuthorizeClient).toHaveBeenCalledWith(
@@ -73,7 +75,9 @@ describe('GET /oauth/authorize', () => {
   // Never per user: a cross-site page could navigate a signed-in person here
   // until their consent bucket ran dry. The consent POST spends that one.
   it("limits the page on the caller's IP through the fail-closed seam, never per user", async () => {
-    await GET(new Request(URL_IN, { headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.9' } }))
+    await GET(
+      new Request(URL_IN, { headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.9, 35.191.0.1' } }),
+    )
     const [, deps] = mockHandle.mock.lastCall as [URL, Deps]
     vi.mocked(limitAuthorizePage).mockResolvedValue('limited')
     await expect(deps.rateLimit()).resolves.toBe('limited')

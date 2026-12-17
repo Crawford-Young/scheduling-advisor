@@ -8,8 +8,6 @@ vi.mock('next/font/google', () => ({
   Geist: () => ({ variable: 'font-geist-sans' }),
   Geist_Mono: () => ({ variable: 'font-geist-mono' }),
 }))
-vi.mock('@vercel/analytics/next', () => ({ Analytics: () => null }))
-vi.mock('@vercel/speed-insights/next', () => ({ SpeedInsights: () => null }))
 
 async function renderRoot(children: React.ReactNode): Promise<string> {
   return renderToStaticMarkup(await RootLayout({ children }))

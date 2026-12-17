@@ -76,7 +76,7 @@ export const config = {
     // Every API route except the public browser-error sink, which signed-out
     // visitors post to, the MCP route and OAuth endpoints, whose machine
     // clients have no session and must get an OAuth answer, not the gate's
-    // 401, and the Vercel Cron routes, which check the CRON_SECRET bearer
+    // 401, and the cron routes, which check the CRON_SECRET bearer
     // themselves (#405). Excluded here rather than exempted in the handler, so
     // Auth.js never does a session lookup for them. `/.well-known/*` and
     // `/oauth/authorize` are not listed above, so they stay out too.

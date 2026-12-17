@@ -11,7 +11,7 @@ export interface ClientWeekCalendarProps extends WeekCalendarViewProps {}
  * library draws — chip times and positions, day membership, the today column,
  * the now line, and the default week when `defaultWeekStart` is absent — is
  * read through local `Date` getters, i.e. in the zone of whatever renders it.
- * A server render uses the SERVER's zone (UTC on Vercel), so hydrating it in
+ * A server render uses the SERVER's zone (UTC on the host), so hydrating it in
  * the viewer's zone was a hydration mismatch with wrong times on first paint.
  * The server and the hydration pass therefore render a shape-matched skeleton;
  * the calendar mounts once on the client, where the zone is the viewer's.

@@ -67,6 +67,40 @@ describe('env TOKEN_ENC_KEY at boot (#190)', () => {
   })
 })
 
+describe('env host-neutral variables (#833)', () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis.console, 'error').mockImplementation(() => undefined)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it('defaults TRUSTED_PROXY_HOPS to one hop and reads it as a number', async () => {
+    await expect(loadEnv({})).resolves.toMatchObject({ TRUSTED_PROXY_HOPS: 1 })
+    await expect(loadEnv({ TRUSTED_PROXY_HOPS: '0' })).resolves.toMatchObject({
+      TRUSTED_PROXY_HOPS: 0,
+    })
+  })
+
+  it('refuses to boot with TRUSTED_PROXY_HOPS outside 0 to 5', async () => {
+    await expect(loadEnv({ TRUSTED_PROXY_HOPS: '6' })).rejects.toThrow(
+      'Invalid environment variables',
+    )
+    await expect(loadEnv({ TRUSTED_PROXY_HOPS: 'one' })).rejects.toThrow(
+      'Invalid environment variables',
+    )
+  })
+
+  it('reads an optional APP_COMMIT_SHA for feedback reports', async () => {
+    await expect(loadEnv({})).resolves.toMatchObject({ APP_COMMIT_SHA: undefined })
+    await expect(loadEnv({ APP_COMMIT_SHA: 'abc123' })).resolves.toMatchObject({
+      APP_COMMIT_SHA: 'abc123',
+    })
+  })
+})
+
 describe('env VAPID_EMAIL normalising', () => {
   beforeEach(() => {
     vi.spyOn(globalThis.console, 'error').mockImplementation(() => undefined)

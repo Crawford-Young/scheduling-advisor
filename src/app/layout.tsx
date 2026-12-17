@@ -3,8 +3,6 @@ import { Geist, Geist_Mono } from 'next/font/google'
 import './globals.css'
 import { ThemeProvider } from '@/components/providers/theme-provider'
 import { BrowserErrorReporter } from '@/components/providers/browser-error-reporter'
-import { Analytics } from '@vercel/analytics/next'
-import { SpeedInsights } from '@vercel/speed-insights/next'
 import { INTRO_GATE_SCRIPT } from '@/lib/intro-preference'
 import { SITE_URL } from '@/lib/site-routes'
 import { ADSENSE_ACCOUNT_META } from '@/lib/adsense'
@@ -53,8 +51,6 @@ export default async function RootLayout({
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
           {children}
         </ThemeProvider>
-        <Analytics />
-        <SpeedInsights />
       </body>
     </html>
   )

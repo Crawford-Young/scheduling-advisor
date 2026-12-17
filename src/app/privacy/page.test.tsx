@@ -318,6 +318,25 @@ describe('PrivacyPage', () => {
     )
   })
 
+  it('names Google Cloud (Firebase App Hosting) as the host and no analytics service', () => {
+    render(<PrivacyPage />)
+    const collected = screen.getByRole('heading', { name: 'Information collected' }).parentElement!
+    expect(within(collected).getByText('Server logs.').closest('li')!.textContent).toMatch(
+      /hosting provider \(Google Cloud, through Firebase App Hosting\)/,
+    )
+    expect(within(collected).queryByText('Analytics.')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/vercel/i)
+  })
+
+  it("keeps server logs in Cybond's own Google Cloud project for 30 days, Google as processor", () => {
+    render(<PrivacyPage />)
+    const collected = screen.getByRole('heading', { name: 'Information collected' }).parentElement!
+    const logs = within(collected).getByText('Server logs.').closest('li')!.textContent
+    expect(logs).toMatch(/kept in Cybond's own Google Cloud project for 30 days/i)
+    expect(logs).toMatch(/Google acts as a processor on Cybond's behalf/i)
+    expect(logs).not.toMatch(/under its own policy/i)
+  })
+
   it('passes axe accessibility check', async () => {
     const { container } = render(<PrivacyPage />)
     expect(await axe(container)).toHaveNoViolations()

@@ -72,11 +72,11 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
   },
   '/api/cron/cleanup-conversations': {
     via: 'matcher',
-    reason: 'Vercel Cron has no session; the route checks the CRON_SECRET bearer itself',
+    reason: 'The cron workflow has no session; the route checks the CRON_SECRET bearer itself',
   },
   '/api/cron/oauth-sweep': {
     via: 'matcher',
-    reason: 'Vercel Cron has no session; the route checks the CRON_SECRET bearer itself',
+    reason: 'The cron workflow has no session; the route checks the CRON_SECRET bearer itself',
   },
 }
 
