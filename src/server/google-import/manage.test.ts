@@ -85,12 +85,21 @@ describe('disconnectImport', () => {
     }
   })
 
-  it('remove: suppresses target-less links, deletes what the sync could, ends series, frees masters, detaches', async () => {
+  it('remove: suppresses target-less links, deletes what the sync could, detaches checked-in occurrences, ends series, frees masters, detaches', async () => {
     await disconnectImport(USER, 'remove', NOW)
     const statements = batchStatements()
-    expect(statements).toHaveLength(8)
-    const [deselect, suppress, deleteRows, deleteLinks, endSeries, freeMasters, detach, reset] =
-      statements
+    expect(statements).toHaveLength(9)
+    const [
+      deselect,
+      suppress,
+      deleteRows,
+      detachCheckedIn,
+      deleteLinks,
+      endSeries,
+      freeMasters,
+      detach,
+      reset,
+    ] = statements
     expect(deselect!.sql).toContain('update "google_import_calendars" set "selected"')
     // A link already without a target is the person's own delete: it stays a suppression.
     expect(suppress!.sql).toMatch(
@@ -119,6 +128,36 @@ describe('disconnectImport', () => {
       'not exists (select "id" from "event_series" where ("event_series"."id" = "events"."series_id" and "event_series"."user_id" = "events"."user_id" and "event_series"."fixed" = ',
     )
     expect(deleteRows!.params.slice(0, 4)).toEqual([USER, 'pending', false, NOW.toISOString()])
+    // A row a check-in names is never deleted (#876, a lost check-in is worse than a duplicate).
+    expect(deleteRows!.sql).toContain(
+      'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")',
+    )
+    // Such a row, a plain occurrence of a series "remove" ends, leaves that series
+    // instead: the owner's, upcoming, pending, unfixed, named by no link.
+    expect(detachCheckedIn!.sql).toMatch(
+      /^update "events" set "series_id" = \$1, "updated_at" = \$2 where \("events"\."user_id" = \$3 and "events"\."status" = \$4 and "events"\."fixed" = \$5 and "events"\."start_at" > \$6 and "events"\."series_id" in \(select "series_id" from "google_event_links" where \(\("google_event_links"\."user_id" = \$7 and "google_event_links"\."state" in \(\$8, \$9\)\) and "google_event_links"\."kind" = \$10\)\)/,
+    )
+    expect(detachCheckedIn!.sql).toContain(
+      'exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")',
+    )
+    expect(detachCheckedIn!.sql).toContain(
+      'not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id"))',
+    )
+    expect(detachCheckedIn!.sql).toContain(
+      'not exists (select "id" from "event_series" where ("event_series"."id" = "events"."series_id" and "event_series"."user_id" = "events"."user_id" and "event_series"."fixed" = ',
+    )
+    expect(detachCheckedIn!.params.slice(0, 10)).toEqual([
+      null,
+      NOW.toISOString(),
+      USER,
+      'pending',
+      false,
+      NOW.toISOString(),
+      USER,
+      'active',
+      'detached',
+      'series',
+    ])
     // The links whose rows that delete just cleared: none had lost its target before.
     expect(deleteLinks!.sql).toMatch(
       /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."state" in \(\$2, \$3\)\) and "google_event_links"\."kind" in \(\$4, \$5, \$6\) and "google_event_links"\."event_id" is null\)$/,

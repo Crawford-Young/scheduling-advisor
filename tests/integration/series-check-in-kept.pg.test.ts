@@ -6,8 +6,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // Google import sync that reads a changed master (`syncGoogleCalendar`, whose
 // series clear is `seriesClears`). The checked-in row must keep its id, so its
 // `check_ins.event_id` still names it, and the rebuild must put no second
-// occurrence on its slot. Only the Google read client, `next/cache` and
-// `server-only` are mocked.
+// occurrence on its slot. A series end (#873 in Cybond; #876 for the sync's
+// `seriesEnds` and disconnect "remove") detaches such a row instead. Only the
+// Google read client, `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -35,6 +36,7 @@ import {
   updateSeriesFor,
 } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
+import { disconnectImport } from '@/server/google-import/manage'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
@@ -59,6 +61,8 @@ const CHECKED_IN_INDEX = 2
 /** The sync's clock: the fixtures' calendar is read on these two instants. */
 const NOW = new Date('2027-01-05T12:00:00Z')
 const LATER = new Date('2027-01-05T13:00:00Z')
+/** A third run's clock, after an end or a disconnect at `LATER`. */
+const AFTER = new Date('2027-01-05T14:00:00Z')
 const FIRST = [...page1.items, ...page2.items] as GoogleEvent[]
 const INCREMENTAL = incremental.items as GoogleEvent[]
 /** A plain Friday occurrence of the fixtures' gym master (07:00 New York), named by no link. */
@@ -328,6 +332,14 @@ async function importCheckedInGym() {
   return { seriesId, checkedIn: row!.id }
 }
 
+/** The links of any state that name `eventId`: none for a detached row. */
+async function linksTo(eventId: string) {
+  return db
+    .select({ id: googleEventLinks.id })
+    .from(googleEventLinks)
+    .where(and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.eventId, eventId)))
+}
+
 /** Every row of the owner's at `startAt`, whatever its series. */
 async function ownRowsAt(startAt: Date) {
   return db
@@ -372,10 +384,12 @@ describe('an import sync’s series rebuild keeps a checked-in upcoming occurren
 })
 
 // A series END is not a rebuild: the series stops at `until`, so nothing of it
-// may stand past that, checked in or not. A check-in outlives its event.
-describe('an import sync’s series end still removes a checked-in upcoming occurrence (#771)', () => {
-  it('a master deleted in Google leaves no row of the series past its end', async () => {
-    const { seriesId } = await importCheckedInGym()
+// may stand past that. A checked-in row is never deleted (#876, owner ruling
+// "Detach and keep"): it leaves the series as a one-off with its id, named by no
+// link, so no later run reaches it. A row beside it from Google is accepted.
+describe('an import sync’s series end detaches a checked-in upcoming occurrence (#876)', () => {
+  it('a master deleted in Google keeps the checked-in row as a one-off, and no row of the series past its end', async () => {
+    const { seriesId, checkedIn } = await importCheckedInGym()
     read.listGoogleEvents.mockResolvedValueOnce(
       listed([{ id: 'gym0001', status: 'cancelled', etag: '"m-gone"' } as GoogleEvent], 'token-2'),
     )
@@ -389,10 +403,31 @@ describe('an import sync’s series end still removes a checked-in upcoming occu
       .from(events)
       .where(and(eq(events.seriesId, seriesId), gt(events.startAt, LATER)))
     expect(left).toEqual([])
-    expect(await checkInEventIds()).toEqual([null])
+    expect(await ownRowsAt(GYM_SLOT)).toEqual([{ id: checkedIn, seriesId: null }])
+    expect(await checkInEventIds()).toEqual([checkedIn])
+    expect(await linksTo(checkedIn)).toEqual([])
   })
 
-  it('a master that turns fallback leaves one row on the slot: its instance', async () => {
+  it('a later run that lists the master again neither deletes nor adopts the kept row', async () => {
+    const { checkedIn } = await importCheckedInGym()
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ id: 'gym0001', status: 'cancelled', etag: '"m-gone"' } as GoogleEvent], 'token-2'),
+    )
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    const gym = FIRST.find((item) => item.id === 'gym0001')!
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ ...gym, etag: '"m-back"' } as GoogleEvent], 'token-3'),
+    )
+
+    expect(await syncGoogleCalendar(OWNER, CAL, AFTER)).toMatchObject({ kind: 'synced' })
+
+    const rows = await ownRowsAt(GYM_SLOT)
+    expect(rows).toContainEqual({ id: checkedIn, seriesId: null })
+    expect(await checkInEventIds()).toEqual([checkedIn])
+    expect(await linksTo(checkedIn)).toEqual([])
+  })
+
+  it('a master that turns fallback keeps the checked-in row beside its instance', async () => {
     const { checkedIn } = await importCheckedInGym()
     const gym = FIRST.find((item) => item.id === 'gym0001')!
     // An INTERVAL with several weekdays: a rule the mapper does not repeat.
@@ -417,9 +452,57 @@ describe('an import sync’s series end still removes a checked-in upcoming occu
 
     expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
 
+    // The accepted duplicate: the person's row and Google's instance both stand.
     const rows = await ownRowsAt(GYM_SLOT)
-    expect(rows).toHaveLength(1)
-    expect(rows[0]!.id).not.toBe(checkedIn)
-    expect(await checkInEventIds()).toEqual([null])
+    expect(rows).toHaveLength(2)
+    expect(rows).toContainEqual({ id: checkedIn, seriesId: null })
+    expect(await checkInEventIds()).toEqual([checkedIn])
+    expect(await linksTo(checkedIn)).toEqual([])
+
+    // Google then cancels that instance: its own row goes, the kept one stays.
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ ...instance, etag: '"i-gone"', status: 'cancelled' } as GoogleEvent], 'token-3'),
+    )
+    expect(await syncGoogleCalendar(OWNER, CAL, AFTER)).toMatchObject({ kind: 'synced' })
+    expect(await ownRowsAt(GYM_SLOT)).toEqual([{ id: checkedIn, seriesId: null }])
+    expect(await checkInEventIds()).toEqual([checkedIn])
+  })
+})
+
+// Disconnect "remove" deletes what the sync could, under the same rule (#876):
+// a checked-in occurrence of an imported series is detached, not deleted.
+describe('disconnect "remove" detaches a checked-in upcoming occurrence (#876)', () => {
+  it('keeps the row as a one-off; a reselect imports the series again beside it', async () => {
+    const { seriesId, checkedIn } = await importCheckedInGym()
+
+    await disconnectImport(OWNER, 'remove', LATER)
+
+    expect(await ownRowsAt(GYM_SLOT)).toEqual([{ id: checkedIn, seriesId: null }])
+    expect(await checkInEventIds()).toEqual([checkedIn])
+    const left = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(and(eq(events.seriesId, seriesId), gt(events.startAt, LATER)))
+    expect(left).toEqual([])
+    // The series' master link is freed: no kept row of the series holds it.
+    const master = await db
+      .select({ id: googleEventLinks.id })
+      .from(googleEventLinks)
+      .where(and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.seriesId, seriesId)))
+    expect(master).toEqual([])
+
+    await db
+      .update(googleImportCalendars)
+      .set({ selected: true })
+      .where(eq(googleImportCalendars.userId, OWNER))
+    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, 'token-3'))
+    expect(await syncGoogleCalendar(OWNER, CAL, AFTER)).toMatchObject({ kind: 'synced' })
+
+    // The gym series is back, its own row on the slot beside the kept one.
+    const rows = await ownRowsAt(GYM_SLOT)
+    expect(rows).toHaveLength(2)
+    expect(rows).toContainEqual({ id: checkedIn, seriesId: null })
+    expect(await checkInEventIds()).toEqual([checkedIn])
+    expect(await linksTo(checkedIn)).toEqual([])
   })
 })

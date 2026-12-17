@@ -2372,26 +2372,30 @@ describe('the batch', () => {
     }
   }
 
-  // #771: an end alone keeps no checked-in row; a rebuild's clear alone keeps one.
-  it('an end alone deletes with no check-in condition', async () => {
+  // #771, #876: neither an end nor a rebuild's clear deletes a row a check-in
+  // names. An end detaches it right after, as a one-off; a clear keeps it in the series.
+  it('an end alone keeps every row a check-in names, then detaches it from the series', async () => {
     vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesClears: [] })
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
-    const removal = shape(batchCalls()[3]!.sql)
-    expect(removal).toContain('where ("events"."user_id" = ? and "events"."series_id" in (?) and')
-    expect(removal).not.toContain('check_ins')
+    expect(shape(batchCalls()[3]!.sql)).toContain(
+      'where ("events"."user_id" = ? and "events"."series_id" in (?)' +
+        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")',
+    )
+    expect(shape(batchCalls()[4]!.sql)).toMatch(/^update "events" set "series_id" = \?/)
   })
 
-  it('a rebuild’s clear alone keeps every row a check-in names', async () => {
+  it('a rebuild’s clear alone keeps every row a check-in names, and detaches none', async () => {
     vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesEnds: [] })
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(shape(batchCalls()[3]!.sql)).toContain(
-      'where ("events"."user_id" = ? and ("events"."series_id" in (?)' +
-        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id"))',
+      'where ("events"."user_id" = ? and "events"."series_id" in (?)' +
+        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")',
     )
+    expect(callsMatching(/^update "events" set "series_id" = /)).toEqual([])
   })
 
   it('sends no series removal when the run neither ends nor rebuilds one', async () => {
@@ -2414,6 +2418,7 @@ describe('the batch', () => {
       // The stamp moves on monotonically, as every series write's does (#473).
       `update "event_series" set "title" = ?, "updated_at" = greatest(now() at time zone 'utc', "event_series"."updated_at" + interval '1 millisecond')`,
       'delete from "events"',
+      'update "events" set "series_id" = ?, "updated_at" = ?',
       'delete from "events"',
       'insert into "events"',
       'insert into "events"',
@@ -2426,25 +2431,44 @@ describe('the batch', () => {
       /where \("event_series"\."id" = \? and "event_series"\."user_id" = \? and "event_series"\."fixed" = \?\)$/,
     )
     // The series ends and clears keep fixed, started and linked rows: strictly
-    // after now (review m1). A rebuild's clear also keeps a row a check-in names;
-    // an end does not, since nothing of an ended series stands past its end (#771).
+    // after now (review m1), and a row a check-in names (#771, #876).
+    const unlinked =
+      ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id")))'
     expect(statements[3]).toBe(
       'delete from "events" where ("events"."user_id" = ?' +
-        ' and ("events"."series_id" in (?) or ("events"."series_id" in (?)' +
-        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")))' +
+        ' and ("events"."series_id" in (?) or "events"."series_id" in (?))' +
+        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")' +
         ' and "events"."status" = ? and "events"."start_at" > ? and "events"."fixed" = ?' +
-        ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id")))',
+        unlinked,
     )
     expect(batchCalls()[3]!.params.slice(0, 3)).toEqual([USER, ENDED_SERIES, SERIES])
+    // Right after: an ended series' row the delete kept for its check-in alone
+    // leaves the series (#876), never a rebuilt series' row, and never another person's.
+    expect(statements[4]).toBe(
+      'update "events" set "series_id" = ?, "updated_at" = ? where ("events"."user_id" = ?' +
+        ' and "events"."series_id" in (?)' +
+        ' and exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")' +
+        ' and "events"."status" = ? and "events"."start_at" > ? and "events"."fixed" = ?' +
+        unlinked,
+    )
+    expect(batchCalls()[4]!.params).toEqual([
+      null,
+      NOW.toISOString(),
+      USER,
+      ENDED_SERIES,
+      'pending',
+      NOW.toISOString(),
+      false,
+    ])
     // A retire or cancel never deletes a row edited after the run began (review 6 m4):
     // its stamp is judged against the run's own `now`, never the database's clock.
-    expect(statements[4]).toBe(
+    expect(statements[5]).toBe(
       'delete from "events" where ("events"."user_id" = ? and "events"."id" in (?)' +
         ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")' +
         ' and "events"."fixed" = ? and "events"."status" = ? and "events"."start_at" > ?' +
         ' and "events"."updated_at" <= ?)',
     )
-    expect(batchCalls()[4]!.params).toEqual([
+    expect(batchCalls()[5]!.params).toEqual([
       USER,
       EVENT,
       false,
@@ -2454,7 +2478,7 @@ describe('the batch', () => {
     ])
     // An update keeps a row that became fixed, started or completed after the read (M1),
     // and, as the delete does, a row edited after the run began (#777).
-    expect(statements[7]).toMatch(
+    expect(statements[8]).toMatch(
       new RegExp(
         escape(
           'where ("events"."id" = ? and "events"."user_id" = ? and "events"."fixed" = ?' +
@@ -2463,32 +2487,32 @@ describe('the batch', () => {
         ) + '$',
       ),
     )
-    expect(batchCalls()[7]!.params.slice(-2)).toEqual([NOW.toISOString(), NOW.toISOString()])
-    expect(statements[8]).toContain(
+    expect(batchCalls()[8]!.params.slice(-2)).toEqual([NOW.toISOString(), NOW.toISOString()])
+    expect(statements[9]).toContain(
       'on conflict ("user_id","calendar_id","google_event_id") do update set ',
     )
-    expect(batchCalls()[8]!.params).toEqual(expect.arrayContaining([USER, CAL, 'dentist']))
+    expect(batchCalls()[9]!.params).toEqual(expect.arrayContaining([USER, CAL, 'dentist']))
     // A stored link that is no longer active (detached by a deselect, or
     // suppressed, mid-run) keeps every column: the update applies only to active ones.
-    expect(statements[8]).toContain('"state" = excluded.state, ')
-    expect(statements[8]).toMatch(/ where "google_event_links"\."state" = 'active'$/)
+    expect(statements[9]).toContain('"state" = excluded.state, ')
+    expect(statements[9]).toMatch(/ where "google_event_links"\."state" = 'active'$/)
     // The iCalUID is written with the link, and a stored one is never cleared (#377).
-    expect(batchCalls()[8]!.params).toContain('dentist@example.test')
-    expect(statements[8]).toContain(
+    expect(batchCalls()[9]!.params).toContain('dentist@example.test')
+    expect(statements[9]).toContain(
       '"ical_uid" = coalesce(excluded.ical_uid, "google_event_links"."ical_uid")',
     )
     // The backfill fills only a null iCalUID, of this calendar's links, whatever their state.
-    expect(statements[9]).toBe(
+    expect(statements[10]).toBe(
       'update "google_event_links" set "ical_uid" = case "google_event_links"."google_event_id"' +
         ' when ? then ? end where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
         ' and "google_event_links"."ical_uid" is null' +
         ' and "google_event_links"."google_event_id" in (?))',
     )
-    expect(batchCalls()[9]!.params).toEqual(['gym', 'gym@example.test', USER, CAL, 'gym'])
+    expect(batchCalls()[10]!.params).toEqual(['gym', 'gym@example.test', USER, CAL, 'gym'])
     // Every link is stamped with the run's own instant, so a later edit of its row shows (#733).
-    expect(batchCalls()[8]!.params).toContain(NOW.toISOString())
-    expect(statements[8]).not.toMatch(/, default\)/)
+    expect(batchCalls()[9]!.params).toContain(NOW.toISOString())
+    expect(statements[9]).not.toMatch(/, default\)/)
   })
 
   it('deletes the links the plan drops before it writes the others (#756 RDATE)', async () => {
@@ -2501,14 +2525,14 @@ describe('the batch', () => {
 
     const statements = batchCalls().map((call) => shape(call.sql))
     // After the event writes, before the upsert that may hand the row to another id.
-    expect(statements[8]).toBe(
+    expect(statements[9]).toBe(
       'delete from "google_event_links" where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
         ' and "google_event_links"."google_event_id" in (?)' +
         ' and "google_event_links"."kind" in (?, ?)' +
         ' and "google_event_links"."state" = ?)',
     )
-    expect(batchCalls()[8]!.params).toEqual([
+    expect(batchCalls()[9]!.params).toEqual([
       USER,
       CAL,
       'weekend_20261103T140000Z',
@@ -2516,7 +2540,7 @@ describe('the batch', () => {
       'override',
       'active',
     ])
-    expect(statements[9]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[10]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('moves adopted rows into their series after the series, before the link writes (#756)', async () => {
@@ -2538,20 +2562,20 @@ describe('the batch', () => {
     // The series rows exist first (the foreign key), the event writes have run, and the
     // dropped links go after: the adopted row is still linked while it moves.
     expect(statements[1]).toMatch(/^insert into "event_series"/)
-    expect(statements[7]).toMatch(/^update "events" set .*"updated_at" = \?/)
+    expect(statements[8]).toMatch(/^update "events" set .*"updated_at" = \?/)
     const adopt =
       'update "events" set "series_id" = ? where ("events"."user_id" = ?' +
       ' and "events"."id" in (?, ?) and "events"."series_id" is null' +
       ' and "events"."id" in (select "event_id" from "google_event_links"' +
       ' where ("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)))'
-    expect(statements[8]).toBe(adopt)
-    expect(batchCalls()[8]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
-    expect(statements[9]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
-    expect(batchCalls()[9]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
+    expect(statements[9]).toBe(adopt)
+    expect(batchCalls()[9]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
+    expect(statements[10]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
+    expect(batchCalls()[10]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
     // The row's own stamp stays: adopting it is not an edit of it.
-    expect(statements[8]).not.toContain('updated_at')
-    expect(statements[10]).toMatch(/^delete from "google_event_links"/)
-    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[9]).not.toContain('updated_at')
+    expect(statements[11]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[12]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('never writes another calendar’s token or lease (review 6 Major: no relist)', async () => {
@@ -2579,7 +2603,7 @@ describe('the batch', () => {
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
-    const upsert = batchCalls()[8]!
+    const upsert = batchCalls()[9]!
     expect(shape(upsert.sql)).toMatch(/^insert into "google_event_links"/)
     expect(upsert.params).toContain(releasedAt.toISOString())
     expect(shape(upsert.sql)).toContain(
