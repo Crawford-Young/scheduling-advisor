@@ -34,6 +34,7 @@ import {
   createSeriesFor,
   updateSeriesFor,
 } from '@/server/core/series'
+import { updateSeriesDayFor } from '@/server/core/series-edit'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
@@ -186,6 +187,67 @@ describe('a rule edit keeps a checked-in upcoming occurrence (#771)', () => {
     expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'delete' })).toEqual({
       data: { count: 0 },
     })
+  })
+})
+
+// An earlier end (#873): nothing of the series stands past it, but a checked-in
+// row is never deleted. It leaves the series instead, as a one-off with its id.
+describe('an earlier end detaches a checked-in upcoming occurrence past it (#873)', () => {
+  it('keeps the checked-in row as a one-off and deletes the unchecked ones past the end', async () => {
+    const seeded = await seedCheckedIn('Gym, ended early')
+    const [first, second] = await upcomingOf(seeded.id)
+    // Checked in before the end too: that row stays in the series (#771).
+    await checkIn(first!.id, seeded.id, first!.startAt!)
+    // An hour after the first upcoming slot: every later one is past the end.
+    const end = new Date(first!.startAt!.getTime() + MINUTES_PER_HOUR * MS_PER_MINUTE)
+
+    const result = await updateSeriesFor(OWNER, { id: seeded.id, until: end.toISOString() })
+
+    expect(result).toHaveProperty('data')
+    expect((await upcomingOf(seeded.id)).map((row) => row.id)).toEqual([first!.id])
+    expect(await ownRowsAt(seeded.slot)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    expect((await checkInEventIds()).sort()).toEqual([first!.id, seeded.checkedIn].sort())
+    // The second slot carried no check-in: it is gone, as on any earlier end.
+    expect(await ownRowsAt(second!.startAt!)).toEqual([])
+  })
+
+  // The `fixed` carry fixes the series' free rows in the same batch: the
+  // detach still reads the checked-in row as free, so it leaves the series.
+  it('detaches the checked-in row when the same save fixes the series', async () => {
+    const seeded = await seedCheckedIn('Gym, fixed and ended early')
+    const [first] = await upcomingOf(seeded.id)
+    const end = new Date(first!.startAt!.getTime() + MINUTES_PER_HOUR * MS_PER_MINUTE)
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      fixed: true,
+      until: end.toISOString(),
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await ownRowsAt(seeded.slot)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    expect(await checkInEventIds()).toEqual([seeded.checkedIn])
+  })
+
+  // "Every <Weekday>" on the checked-in row itself, past an end already
+  // stored: the row moves first, then leaves the series, as it stands past the end.
+  it('moves an edited checked-in row past the end, then detaches it', async () => {
+    const seeded = await seedCheckedIn('Gym, edited past its end')
+    const [first] = await upcomingOf(seeded.id)
+    const end = new Date(first!.startAt!.getTime() + MINUTES_PER_HOUR * MS_PER_MINUTE)
+    await db.update(eventSeries).set({ until: end }).where(eq(eventSeries.id, seeded.id))
+    const moved = new Date(seeded.slot.getTime() + MOVE_MS)
+
+    const result = await updateSeriesDayFor(OWNER, {
+      eventId: seeded.checkedIn,
+      startAt: moved.toISOString(),
+      endAt: new Date(moved.getTime() + OLD_DURATION_MIN * MS_PER_MINUTE).toISOString(),
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await ownRowsAt(seeded.slot)).toEqual([])
+    expect(await ownRowsAt(moved)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    expect(await checkInEventIds()).toEqual([seeded.checkedIn])
   })
 })
 

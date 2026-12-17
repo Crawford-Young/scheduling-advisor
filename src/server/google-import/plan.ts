@@ -300,8 +300,8 @@ export function matchKey(title: string, startAt: Date): string {
  * The generation options of one planned series. Every import skips a day the
  * person fixed, the slots Google does not hold, and the instants of the
  * series' linked rows (#475). A rebuild plans as the batch's series clear will
- * leave the rows: it reads every loose one but a checked-in one (#771) as
- * removed, keeps the fixed ones,
+ * leave the rows: it reads every loose one but a checked-in (#771) or
+ * completed (#797) one as removed, keeps the fixed ones,
  * and is told where the linked ones the clear spares stand
  * (`replacing.keptStartAtMs`, as a rule edit is, src/server/core/series.ts);
  * it also skips a day already started. A new series has no rows to read: its

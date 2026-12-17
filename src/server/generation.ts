@@ -65,7 +65,8 @@ export interface GenerationOptions {
    * removed, unless it is fixed and `keepFixed` (the series row is not fixed
    * itself), so it neither dedupes its slot nor holds its day. A row a
    * check-in names is never removed (#771, `noCheckIn` in
-   * src/server/check-in-kept.ts, in both rebuilds' DELETE): it takes its own
+   * src/server/check-in-kept.ts, in both rebuilds' DELETE), nor is a completed
+   * one (#797: both DELETEs take pending rows alone): it takes its own
    * instant, so no second occurrence lands on it, and, unless it is kept as
    * fixed, holds no day, as a kept linked row does.
    *
@@ -114,8 +115,10 @@ export interface GenerationOptions {
  * series UPDATE and DELETE (#295), and the sweep below writes through
  * `writeGuardedGeneration` (#386).
  *
- * Dedupe guard: an existing PENDING event within the window counts as
- * "already generated" when it carries this series' `seriesId`. (The old
+ * Dedupe guard: an existing event within the window, of any status, counts
+ * as "already generated" when it carries this series' `seriesId` (#797: a
+ * completed one was missed while the read took pending rows alone, so a rule
+ * edit put a second row on its slot). (The old
  * 0021-transition `activityId` arm went with the column in migration 0028:
  * rows from the retired activity-schedule sweep all lie months in the past,
  * outside any window this generates into.)
@@ -137,13 +140,13 @@ export async function planSeriesGeneration(
       endAt: events.endAt,
       allDay: events.allDay,
       fixed: events.fixed,
+      status: events.status,
       checkedIn: hasCheckIn(),
     })
     .from(events)
     .where(
       and(
         eq(events.userId, series.userId),
-        eq(events.status, 'pending'),
         gte(events.startAt, window.from),
         lt(events.startAt, window.to),
         eq(events.seriesId, series.id),
@@ -161,11 +164,14 @@ export async function planSeriesGeneration(
       row.startAt > replacing.after &&
       !(replacing.keepFixed && row.fixed)
     ) {
-      // Kept for its check-in alone (#771): its instant, never its day. Read
-      // before the caller's batch: a check-in saved in between is kept by the
-      // DELETE but not deduplicated here, and one removed in between leaves the
-      // slot empty, as a row fixed or un-fixed in that window does.
-      if (row.checkedIn === true) existingStartAtMs.add(row.startAt.getTime())
+      // Kept for its check-in (#771) or its completion (#797) alone: its
+      // instant, never its day. Read before the caller's batch: a check-in or
+      // completion saved in between is kept by the DELETE but not deduplicated
+      // here, and one removed in between leaves the slot empty, as a row fixed
+      // or un-fixed in that window does.
+      if (row.checkedIn === true || row.status === 'completed') {
+        existingStartAtMs.add(row.startAt.getTime())
+      }
       continue
     }
     existingStartAtMs.add(row.startAt.getTime())
