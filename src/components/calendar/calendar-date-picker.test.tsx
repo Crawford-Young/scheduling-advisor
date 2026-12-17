@@ -244,7 +244,7 @@ describe('CalendarDatePicker', () => {
         'focus-visible:outline-transparent',
         'focus-visible:-outline-offset-2',
       )
-      expect(control.className).toContain('focus-visible:shadow-[inset_')
+      expect(control.className).toContain('focus-visible:shadow-focus-bands')
       expect(control).not.toHaveClass('focus-visible:outline-none')
     }
   })
