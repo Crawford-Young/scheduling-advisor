@@ -1038,28 +1038,34 @@ function batchOf(
         ),
     )
   }
-  // A rebuild's clear keeps a row a check-in names (#771): generation's own read
-  // sees it kept and puts no second occurrence on its slot. An end does not:
-  // nothing of an ended series stands past its end, and the check-in outlives it.
+  // Neither a rebuild's clear nor an end deletes a row a check-in names (#771,
+  // #876). A rebuilt series keeps it: generation's own read sees it kept and puts
+  // no second occurrence on its slot. An ended one detaches it right after the
+  // DELETE (owner ruling "Detach and keep"): nothing of the series stands past
+  // its end, and the row stays as a one-off, named by no link, so no later run
+  // reaches it. A Google row beside it on the same slot is accepted.
   const ended = plan.seriesEnds.length > 0 ? inArray(events.seriesId, plan.seriesEnds) : undefined
   const cleared =
-    plan.seriesClears.length > 0
-      ? and(inArray(events.seriesId, plan.seriesClears), noCheckIn())
-      : undefined
+    plan.seriesClears.length > 0 ? inArray(events.seriesId, plan.seriesClears) : undefined
+  const removable = [
+    eq(events.status, 'pending'),
+    gt(events.startAt, now),
+    eq(events.fixed, false),
+    notLinked(),
+  ]
   if (ended !== undefined || cleared !== undefined) {
     writes.push(
       db
         .delete(events)
-        .where(
-          and(
-            eq(events.userId, userId),
-            or(ended, cleared),
-            eq(events.status, 'pending'),
-            gt(events.startAt, now),
-            eq(events.fixed, false),
-            notLinked(),
-          ),
-        ),
+        .where(and(eq(events.userId, userId), or(ended, cleared), noCheckIn(), ...removable)),
+    )
+  }
+  if (ended !== undefined) {
+    writes.push(
+      db
+        .update(events)
+        .set({ seriesId: null, updatedAt: now })
+        .where(and(eq(events.userId, userId), ended, hasCheckIn(), ...removable)),
     )
   }
   if (plan.eventDeletes.length > 0) {

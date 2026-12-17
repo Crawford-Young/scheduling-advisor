@@ -262,9 +262,9 @@ export interface SyncPlan {
   readonly seriesClears: string[]
   /**
    * Series this run ends (`endSeries`): their upcoming, pending, unfixed,
-   * unlinked occurrences are deleted, a checked-in one too, since nothing of an
-   * ended series stands past its end (#771). The check-in survives, its
-   * `event_id` set null.
+   * unlinked occurrences are deleted, since nothing of an ended series stands
+   * past its end. A checked-in one is detached instead (#876): it leaves the
+   * series as a one-off with its id, and its check-in keeps its `event_id`.
    */
   readonly seriesEnds: string[]
   readonly eventDeletes: string[]
