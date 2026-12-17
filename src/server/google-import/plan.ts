@@ -670,12 +670,15 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
  * list retires by (`inListedWindow`): after one full list each such link was
  * either listed, so the plan fills its iCalUID (`uidFills`), or missing, so the
  * plan retires it and it is no longer live. Only Google listing a live event
- * with no iCalUID (its API always sends one) would ask again. A link outside
+ * with no iCalUID would ask again, so a calendar whose backfill list already ran
+ * (`backfilled`, stored in its summary) never asks again (#736): otherwise every
+ * run would list in full and read no adoption page. A link outside
  * the window, a child (it retires with its master) and a detached or suppressed
  * link never ask: no full list would fill or retire them, so asking would
  * repeat forever. They are still filled whenever a run lists their item.
  */
-export function needsUidBackfill(state: StoredState, now: Date): boolean {
+export function needsUidBackfill(state: StoredState, now: Date, backfilled?: boolean): boolean {
+  if (backfilled === true) return false
   const { from } = expansionWindow(now)
   return [...state.links.values()].some(
     (link) => !link.icalUid && isLive(link) && inListedWindow(link, state, from),

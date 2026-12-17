@@ -2906,6 +2906,12 @@ describe('needsUidBackfill (#377): a full list fills or retires every link it as
     expect(needsUidBackfill(stored([['a', row]]), NOW)).toBe(false)
   })
 
+  it('never asks again once a backfill list ran, though Google sent an item no iCalUID (#736)', () => {
+    const row = link('a', { eventId: 'e1' })
+    expect(needsUidBackfill(stored([['a', row]]), NOW, false)).toBe(true)
+    expect(needsUidBackfill(stored([['a', row]]), NOW, true)).toBe(false)
+  })
+
   it('is bounded: the full list it asks for fills a listed link and retires an unlisted one', () => {
     const state0 = stored([
       ['dentist0001', link('dentist0001', { eventId: 'e1', etag: DENTIST.etag! })],

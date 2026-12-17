@@ -211,6 +211,11 @@ export interface GoogleImportSummary {
   readonly fallbackMasters: number
   /** The mapper version of the run that stored it (`MAPPER_VERSION`); absent before #756. */
   readonly mapperVersion?: number
+  /**
+   * Set once a run listed this calendar in full to backfill iCalUIDs (#377) and
+   * carried forward after, so the backfill runs once per calendar (#736).
+   */
+  readonly uidBackfilled?: boolean
 }
 
 /** A calendar's last sync summary as one plain line for Settings. */

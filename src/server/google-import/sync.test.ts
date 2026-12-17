@@ -1468,6 +1468,53 @@ describe('the iCalUID backfill (#377)', () => {
     )
   })
 
+  /** The summary the batch stores, read back from the guard's parameters. */
+  const storedSummary = (): unknown =>
+    JSON.parse(
+      batchCalls()[0]!.params.find(
+        (param) => typeof param === 'string' && param.startsWith('{"created"'),
+      ) as string,
+    )
+  const backfilledRun: Claimed = {
+    ...LATER_RUN,
+    lastSummary: { ...LATER_RUN.lastSummary!, uidBackfilled: true },
+  }
+
+  it('stores that its backfill list ran, so Google sending an item no iCalUID never asks again (#736)', async () => {
+    play(dentistLink(null))
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST]))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(UID_FILL)).toEqual([])
+    expect(storedSummary()).toMatchObject({ uidBackfilled: true })
+  })
+
+  it('reads from the token after its backfill list ran, though a link still has no iCalUID (#736)', async () => {
+    play({ ...dentistLink(null), claimed: backfilledRun })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: OLD_TOKEN, now: NOW }],
+    ])
+    expect(callsMatching(ADOPT_READ)).toHaveLength(1)
+    // It carries the mark forward, so no later run asks again either.
+    expect(storedSummary()).toMatchObject({ uidBackfilled: true })
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ uidBackfill: false }),
+      'Google calendar synced',
+    )
+  })
+
+  it('stores no mark for a calendar that never ran a backfill list', async () => {
+    play(dentistLink(UID))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(storedSummary()).not.toHaveProperty('uidBackfilled')
+  })
+
   it('counts a suppressed link elsewhere as owning during a backfill list, so it brings nothing back (review Major 2)', async () => {
     play({ ...dentistLink(null), copies: [['other']], owners: [] })
     read.listGoogleEvents.mockResolvedValueOnce(
