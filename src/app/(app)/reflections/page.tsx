@@ -9,6 +9,7 @@ import { NewConversationButton } from '@/components/reflections/new-conversation
 import { getAllDayRatings, getYourDays } from '@/server/queries/day-ratings'
 import { YourDays } from '@/components/day-ratings/your-days'
 import { StaggerReveal } from '@/lib/ui'
+import { CheckInHashRedirect } from '@/components/reflections/check-in-hash-redirect'
 import { MemberAd } from '@/components/ads/member-ad'
 
 type ConversationType = ConversationRow['type']
@@ -43,6 +44,7 @@ export default async function ReflectionsPage({
 
   return (
     <>
+      <CheckInHashRedirect />
       <ViewTransition enter="reveal-enter" default="none">
         {/* The hidden h1 sits outside StaggerReveal, which would wrap it in an
             in-flow box and open a space-y gap for it. */}
