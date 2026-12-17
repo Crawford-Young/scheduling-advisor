@@ -7,7 +7,7 @@ import { E2E_TIMEZONE, SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../su
 // The calendar's Day / 3 days / Week / Month views (cybond-specs#18), the
 // phone's one-row header and the one "+" Add menu (company-ops#31 track 1b).
 // Happy-dom has no layout, media queries, contrast or touch, so widths, tap
-// targets, axe, the xl mini-month and the library's swipe are measured here.
+// targets, axe, the title's date picker and the library's swipe are measured here.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const TABLET_VIEWPORT = { width: 800, height: 900 }
@@ -164,7 +164,7 @@ function viewRegion(page: Page, view: View): Locator {
   return page.getByRole('region', { name: REGION_NAMES[view], exact: true })
 }
 
-/** The header title, which opens the mini-month popover. */
+/** The header title, which opens the month calendar popover. */
 function titleButton(page: Page): Locator {
   return page.getByRole('button', { name: /^Choose date, / })
 }
@@ -415,8 +415,8 @@ test.describe('at 375px', () => {
         expect(grid.y, 'the grid top').toBeLessThanOrEqual(PHONE_GRID_TOP_MAX_PX)
         const header = await boxOf(headerRow(page), 'the header')
         expect(grid.y, 'the grid under the header').toBeGreaterThanOrEqual(header.y + header.height)
-        // The sidebar mini-month is an xl-only column.
-        await expect(page.getByRole('complementary', { name: 'Mini calendar' })).toBeHidden()
+        // The month calendar is the title's popover; there is no side column.
+        await expect(page.getByRole('complementary', { name: 'Mini calendar' })).toHaveCount(0)
         await expectNoAxeViolations(page)
       })
     }
@@ -545,7 +545,7 @@ test.describe('at 375px', () => {
     await expect(dayHeaders(page, '3day')).toHaveCount(DAY_COUNTS['3day'])
   })
 
-  test('the title opens a mini-month from the keyboard', async ({ page }) => {
+  test('the title opens the month calendar from the keyboard', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openView(page, '3day')
     const trigger = titleButton(page)
@@ -554,6 +554,12 @@ test.describe('at 375px', () => {
     await page.keyboard.press('Enter')
     const picker = page.getByRole('dialog', { name: 'Choose date' })
     await expect(picker.getByRole('grid')).toBeVisible()
+    // It fits the 375px phone, month and year selects included.
+    const box = await boxOf(picker, 'the month calendar')
+    expect(box.x, 'left edge').toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width, 'right edge').toBeLessThanOrEqual(page.viewportSize()!.width)
+    await expect(picker.getByRole('combobox', { name: 'Month' })).toBeVisible()
+    await expect(picker.getByRole('combobox', { name: 'Year' })).toBeVisible()
     await page.keyboard.press('Escape')
 
     await expect(picker).toBeHidden()
@@ -561,7 +567,9 @@ test.describe('at 375px', () => {
   })
 
   for (const theme of THEMES) {
-    test(`the open mini-month has no axe violations in the ${theme} theme`, async ({ page }) => {
+    test(`the open month calendar has no axe violations in the ${theme} theme`, async ({
+      page,
+    }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
       await openView(page, '3day', { theme })
 
@@ -836,7 +844,7 @@ test.describe('at 375px with touch', () => {
     await expect(page.getByText(SEEDED_TODAY_EVENT_TITLE).first()).toBeVisible()
   })
 
-  test('tapping a day in the title mini-month moves the range there', async ({ page }) => {
+  test('tapping a day in the title date picker moves the range there', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const date = await openView(page, '3day')
     const target = otherWeekInMonth(date)
@@ -877,7 +885,7 @@ test.describe('at 1280px', () => {
 
   for (const view of VIEWS) {
     for (const theme of THEMES) {
-      test(`${view} fits beside the mini-month with no axe violations in the ${theme} theme`, async ({
+      test(`${view} takes the full width with no axe violations in the ${theme} theme`, async ({
         page,
       }) => {
         test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
@@ -885,7 +893,7 @@ test.describe('at 1280px', () => {
         if (view !== 'month') await expect(dayHeaders(page, view)).toHaveCount(DAY_COUNTS[view])
 
         await expectNoSidewaysOverflow(page)
-        await expect(page.getByRole('complementary', { name: 'Mini calendar' })).toBeVisible()
+        await expect(page.getByRole('complementary', { name: 'Mini calendar' })).toHaveCount(0)
         // The navigator drives the range: the library's own nav bar is hidden.
         await expect(
           viewRegion(page, view).getByRole('button', { name: /^(Previous|Next) / }),
@@ -895,19 +903,55 @@ test.describe('at 1280px', () => {
     }
   }
 
-  test('a day picked in the sidebar mini-month moves the range there', async ({ page }) => {
+  test('a day picked in the title month calendar moves the range there', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const date = await openView(page, 'day')
     const target = otherWeekInMonth(date)
     const before = await titleButton(page).textContent()
 
+    await titleButton(page).click()
     await page
-      .getByRole('complementary', { name: 'Mini calendar' })
+      .getByRole('dialog', { name: 'Choose date' })
       .getByRole('button', { name: miniMonthDayName(target), exact: true })
       .click()
 
     await expectUrlAt(page, 'day', target)
     await expect(titleButton(page)).not.toHaveText(before ?? '')
+  })
+
+  // cybond-specs#47: hovering the range opens the month calendar, whose month
+  // and year are selects.
+  test('hovering the title opens the month calendar with month and year selects', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'day')
+    await titleButton(page).hover()
+    const picker = page.getByRole('dialog', { name: 'Choose date' })
+    await expect(picker).toBeVisible()
+    await expect(picker.getByRole('combobox', { name: 'Month' })).toBeVisible()
+    await expect(picker.getByRole('combobox', { name: 'Year' })).toBeVisible()
+    await expect(picker.getByRole('button', { name: 'Previous month' })).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(picker).toBeHidden()
+  })
+
+  test('the month select jumps the displayed month without moving the range', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'day')
+    const before = await titleButton(page).textContent()
+    await titleButton(page).click()
+    const picker = page.getByRole('dialog', { name: 'Choose date' })
+    const month = picker.getByRole('combobox', { name: 'Month' })
+    const shown = await month.textContent()
+    await month.click()
+    await page
+      .getByRole('option')
+      .filter({ hasNotText: shown ?? '' })
+      .first()
+      .click()
+    await expect(month).not.toHaveText(shown ?? '')
+    await expect(titleButton(page)).toHaveText(before ?? '')
   })
 
   test('the d/x/w/m view keys, j/k steps and t switch the view and range', async ({ page }) => {
@@ -1022,7 +1066,7 @@ for (const { width, folded } of HEADER_TIERS) {
         await expect(titleButton(page)).toBeVisible()
         await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
 
-        // From the title: at xl the sidebar mini-month has a Previous of its own.
+        // From the title.
         const row = titleButton(page).locator('xpath=../..')
         const header = await boxOf(row, 'the header')
         expect(Math.round(header.height), `${view} header height`).toBe(MIN_TAP_TARGET_PX)

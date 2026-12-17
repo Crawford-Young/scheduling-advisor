@@ -59,8 +59,9 @@ const LAYOUT_EPSILON_PX = 1
 const FOCUS_ATTEMPT_TIMEOUT_MS = 500
 const CARD_NAME = 'Check in on today'
 // The calendar's first Tab stop after the card, where Dismiss hands focus: at
-// 1280 (xl) the sidebar mini-month's, since the toolbar row went (#803).
-const FIRST_CALENDAR_CONTROL = 'Previous month'
+// 1280 the header's Previous step, whichever view is showing (the sidebar
+// mini-month that came first went in cybond-specs#47).
+const FIRST_CALENDAR_CONTROL = /^Previous (day|3 days|week|month)$/
 const DISMISS_NAME = 'Dismiss the check-in reminder for today'
 const CARD_HREF = '/check-in?from=calendar'
 const ME_ROW_HREF = '/check-in?from=me'
