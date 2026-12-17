@@ -13,7 +13,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Label,
-  MiniMonth,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -43,6 +42,7 @@ import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
+import { CalendarDatePicker } from '@/components/calendar/calendar-date-picker'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
@@ -53,7 +53,7 @@ export interface CalendarNav {
    */
   readonly anchor: Date
   /**
-   * The day a mini-month pick jumped to (cybond-specs#27), which the grid
+   * The day a month-calendar pick jumped to (cybond-specs#27), which the grid
    * marks; null until a pick and again after any other move.
    */
   readonly picked: Date | null
@@ -84,7 +84,7 @@ interface CalendarNavigatorProps {
    * window's first day (#754); with no view, the day to show (Week: second).
    */
   readonly initialDate?: string
-  /** Event start instants; their local days get a dot in the mini-month. */
+  /** Event start instants; their local days get a dot in the month calendar. */
   readonly eventStarts: readonly string[]
   /** The `c` shortcut: open the new event dialog. */
   readonly onCreate: () => void
@@ -128,18 +128,30 @@ const TODAY_WIDENS: ReadonlySet<CalendarView> = new Set<CalendarView>(['3day', '
  */
 const STEP_PHONE_WIDTH = 'w-9'
 
+/**
+ * A mouse hovering the title opens the month calendar after this pause, and
+ * leaving closes a calendar that hover opened after the second (enough to cross
+ * the gap onto it). Click, Enter, Space and focus inside make it stay.
+ */
+export const HOVER_OPEN_DELAY_MS = 150
+export const HOVER_CLOSE_DELAY_MS = 250
+
 /*
  * From md the header is ONE row at every width of its own (#803), chosen by
  * container queries on its column, not the viewport: the expanded app sidebar
- * and the xl mini-month take a varying share of the window. From 53rem
- * (1440px) it holds the switcher and the labelled sleeping-hours switch; from
- * 43rem (1024 and 1280px) the switch's label folds to a moon and the switcher's
- * options pad tighter; under 43rem (768 to ~1000px beside the sidebar) both
- * fold into the phone's view menu. Each tier leaves the title room for two
- * lines of the longest range. Literal strings, so Tailwind finds the classes.
+ * takes a varying share of the window (the header spans the whole content
+ * width: no month-calendar column beside it since #47, so beside the expanded
+ * ~304px sidebar (w-64 is 256px, plus 48px of main's sm:p-6 padding) a 1280px window gives it ~976px, 61rem). From 53rem (about
+ * 1152px and up) it holds the switcher and the labelled sleeping-hours switch;
+ * from 43rem (about 992px, so 1024px) the switch's label folds to a moon and
+ * the switcher's options pad tighter; under 43rem (768 to ~990px beside the
+ * sidebar) both fold into the phone's view menu. Each tier leaves the title
+ * room for two lines of the longest range. Literal strings, so Tailwind finds
+ * the classes.
  */
 const WIDE_ONLY = '@max-[43rem]:hidden'
 const NARROW_ONLY = '@min-[43rem]:hidden'
+
 const SWITCHER_PADDING = '[&>button]:px-2 @min-[53rem]:[&>button]:px-3'
 const LABEL_WIDEST_ONLY = '@max-[53rem]:sr-only'
 const MOON_UNDER_WIDEST = '@min-[53rem]:hidden'
@@ -202,12 +214,12 @@ function openGlobalSearch(): void {
 
 /**
  * The calendar's Day / 3-day / Week / Month navigation (cybond-specs#18): the
- * header (step, Today, a title that opens a mini-month, the view switcher), a
- * desktop sidebar mini-month, the keyboard shortcuts and the URL. The view and
- * anchor are app state, written to `?view=&date=` (dropping a legacy `?week=`)
- * and a deliberately picked view (never a drill into a day) to localStorage,
- * per width (phone or desktop), so this device opens on it next time at that width. It must
- * mount on the client only (its first state reads localStorage and the width).
+ * header (step, Today, a title that opens a month calendar with month and year
+ * selects, on click, Enter, Space or a mouse hover, the view switcher), the
+ * keyboard shortcuts and the URL. The view and anchor are app state, written
+ * to `?view=&date=` (dropping a legacy `?week=`) and a deliberately picked view
+ * (never a drill into a day) to localStorage, per width (phone or desktop), so
+ * this device opens on it next time at that width. It must mount on the client only (its first state reads localStorage and the width).
  *
  * resyncToken interaction: none. It only moves the range the grid draws (the
  * library's controlled `date` and `dayCount`) and names the picked day, which
@@ -246,6 +258,12 @@ export function CalendarNavigator({
     [],
   )
   const [pickerOpen, setPickerOpen] = React.useState(false)
+  // Hover-opened picker bookkeeping: set while the open came from a mouse
+  // hover alone; any click, focus or pointer press inside makes it ordinary.
+  const hoverOpened = React.useRef(false)
+  const pickerRef = React.useRef<HTMLDivElement>(null)
+  const skipRefocus = React.useRef(false)
+  const hoverTimer = React.useRef<number | undefined>(undefined)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const sleepSwitchId = React.useId()
   const titleRef = React.useRef<HTMLButtonElement>(null)
@@ -258,6 +276,8 @@ export function CalendarNavigator({
   }, [titleFocusRequest])
 
   React.useEffect(forgetRetiredView, [])
+
+  React.useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
 
   // Today's wider column never outlives its day (#784): at the local midnight
   // after the widened day, equal widths return and the next Today widens the
@@ -274,7 +294,7 @@ export function CalendarNavigator({
     return () => window.clearTimeout(id)
   }, [expandedDate])
 
-  // Every move clears the picked day except a mini-month pick, which marks it,
+  // Every move clears the picked day except a month-calendar pick, which marks it,
   // and today's wider column except Today, which sets it (#762).
   function navigate(
     nextView: CalendarView,
@@ -313,8 +333,42 @@ export function CalendarNavigator({
     navigate('day', date)
   }
 
+  function onPickerOpenChange(open: boolean): void {
+    window.clearTimeout(hoverTimer.current)
+    hoverOpened.current = false
+    setPickerOpen(open)
+  }
+
+  // Only a mouse hovers; touch and pen reach the picker by tap.
+  function onPickerHoverEnter(event: React.PointerEvent): void {
+    if (event.pointerType !== 'mouse') return
+    window.clearTimeout(hoverTimer.current)
+    if (pickerOpen) return
+    hoverTimer.current = window.setTimeout(() => {
+      hoverOpened.current = true
+      setPickerOpen(true)
+    }, HOVER_OPEN_DELAY_MS)
+  }
+
+  function onPickerHoverLeave(event: React.PointerEvent): void {
+    if (event.pointerType !== 'mouse') return
+    window.clearTimeout(hoverTimer.current)
+    if (!hoverOpened.current) return
+    hoverTimer.current = window.setTimeout(() => {
+      hoverOpened.current = false
+      skipRefocus.current = true
+      setPickerOpen(false)
+    }, HOVER_CLOSE_DELAY_MS)
+  }
+
+  // Using the picker (a press or focus inside) or a click on the title keeps
+  // it open, however it opened.
+  function keepPickerOpen(): void {
+    hoverOpened.current = false
+  }
+
   function pick(date: Date): void {
-    setPickerOpen(false)
+    onPickerOpenChange(false)
     navigate(view, date, date)
   }
 
@@ -367,15 +421,7 @@ export function CalendarNavigator({
   return (
     // Grows into the page's height and hands it to the grid column, so a grid
     // that grows (Month, cybond-specs#25) fills it; the others keep theirs.
-    <div className="flex grow flex-col xl:grid xl:grid-cols-[auto_minmax(0,1fr)] xl:gap-6">
-      <aside aria-label="Mini calendar" className="hidden xl:block">
-        <MiniMonth
-          value={anchor}
-          onValueChange={pick}
-          highlightRange={range}
-          markedDates={markedDates}
-        />
-      </aside>
+    <div className="flex grow flex-col">
       {/* The header lays out by its own width (a container query), not the
           viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
       <div className="@container flex min-w-0 grow flex-col">
@@ -426,8 +472,22 @@ export function CalendarNavigator({
               text line the button would sit on the baseline and the strut's
               descender would make the row 45-46px. */}
           <div className="flex min-w-0 flex-1">
-            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <PopoverTrigger asChild>
+            <Popover open={pickerOpen} onOpenChange={onPickerOpenChange}>
+              <PopoverTrigger
+                asChild
+                // A click on a hover-opened picker keeps it (instead of toggling it shut).
+                onClick={(event) => {
+                  if (!hoverOpened.current) return
+                  hoverOpened.current = false
+                  event.preventDefault()
+                  // The hover open skipped the autofocus: do what an ordinary open does.
+                  pickerRef.current
+                    ?.querySelector<HTMLElement>('[data-date][tabindex="0"]')
+                    ?.focus()
+                }}
+                onPointerEnter={onPickerHoverEnter}
+                onPointerLeave={onPickerHoverLeave}
+              >
                 <Button
                   ref={titleRef}
                   type="button"
@@ -444,14 +504,31 @@ export function CalendarNavigator({
                   {title}
                 </Button>
               </PopoverTrigger>
-              <PopoverContent align="start" aria-label="Choose date" className="w-auto p-3">
-                {/* 44px day and month buttons: this picker is the phone's way in. */}
-                <MiniMonth
+              <PopoverContent
+                ref={pickerRef}
+                align="start"
+                aria-label="Choose date"
+                className="w-auto p-3"
+                // A hover open leaves focus where it is; the close it makes does too.
+                onOpenAutoFocus={(event) => {
+                  if (hoverOpened.current) event.preventDefault()
+                }}
+                onCloseAutoFocus={(event) => {
+                  if (!skipRefocus.current) return
+                  skipRefocus.current = false
+                  event.preventDefault()
+                }}
+                onPointerEnter={onPickerHoverEnter}
+                onPointerLeave={onPickerHoverLeave}
+                onPointerDownCapture={keepPickerOpen}
+                onFocusCapture={keepPickerOpen}
+              >
+                {/* 44px controls: this picker is the phone's way in. */}
+                <CalendarDatePicker
                   value={anchor}
                   onValueChange={pick}
                   highlightRange={range}
                   markedDates={markedDates}
-                  className="w-[308px] [&_button]:size-11 [&_th]:size-11"
                 />
               </PopoverContent>
             </Popover>

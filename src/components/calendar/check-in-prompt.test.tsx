@@ -156,8 +156,8 @@ describe('CheckInPrompt', () => {
     expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
   })
 
-  // #803: below xl the calendar's first control is the hidden mini-month's;
-  // focus on an unrendered button is a no-op that drops it to <body>.
+  // Focus on an unrendered (display: none) button is a no-op that drops it to
+  // <body>, so the next control Tab would reach is the one that takes it.
   it('skips controls that are not rendered, as Tab does', () => {
     render(
       <>

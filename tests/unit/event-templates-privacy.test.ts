@@ -19,21 +19,23 @@ import {
 } from './support/source-scan'
 
 // My templates are OWNER-ONLY (docs/agents/event-templates.md): a template is
-// never in a friend, profile or search shape, Cy does not read it, and it is not
-// offered over MCP. Modelled on gear-privacy.test.ts: an ALLOW-LIST OF IMPORTERS
-// over every source file under src. Only the files named in
+// never in a friend, profile or search shape, Cy reads only the chat user's own
+// (through cy-templates.ts, from the chat tools), and it is not offered over
+// MCP. Modelled on gear-privacy.test.ts: an ALLOW-LIST OF IMPORTERS over every
+// source file under src. Only the files named in
 // TEMPLATE_OWNER_MODULES may import a template module or name the table, each
 // only as far as its entry says. A later slice that gives templates another
-// reader (the store, Cy applying them) edits the list on purpose, in the change
-// that adds it.
+// reader (the store, Cy reading and applying them in cybond-specs#45) edits the
+// list on purpose, in the change that adds it.
 
-/** The modules that hold templates: the rules, the read, the writes and the three views. */
+/** The modules that hold templates: the rules, the read, Cy's read, the writes and the three views. */
 const TEMPLATE_MODULES = [
   'src/components/forms/save-as-template.tsx',
   'src/components/templates/template-form-dialog.tsx',
   'src/components/templates/template-list.tsx',
   'src/lib/event-templates.ts',
   'src/server/actions/event-templates.ts',
+  'src/server/queries/cy-templates.ts',
   'src/server/queries/event-templates.ts',
 ]
 
@@ -50,6 +52,7 @@ const QUERIES = 'src/server/queries/event-templates.ts'
 const SAVE_AS_TEMPLATE = 'src/components/forms/save-as-template.tsx'
 const TEMPLATE_DIALOG = 'src/components/templates/template-form-dialog.tsx'
 const TEMPLATE_LIST = 'src/components/templates/template-list.tsx'
+const CY_TEMPLATES = 'src/server/queries/cy-templates.ts'
 
 const TEMPLATE_OWNER_MODULES: Readonly<Record<string, TemplateReach>> = {
   // Reads the owner's list and hands the save action down as a prop.
@@ -79,6 +82,11 @@ const TEMPLATE_OWNER_MODULES: Readonly<Record<string, TemplateReach>> = {
   [LIB]: { imports: [], namesTable: true },
   [ACTIONS]: { imports: [LIB], namesTable: true },
   [QUERIES]: { imports: [LIB], namesTable: true },
+  // Cy's one read (cybond-specs#45): the session-bound list as summary lines, and
+  // one of the caller's own templates as fresh blocks for a proposal. Takes no user id.
+  [CY_TEMPLATES]: { imports: [LIB, QUERIES].sort(), namesTable: false },
+  // The chat tools: getTemplates and proposeEvent's templateId reach templates only through it.
+  'src/lib/chat/tools.ts': { imports: [CY_TEMPLATES], namesTable: false },
 }
 
 /** Every source file under each of these must be in the scanned set. */
@@ -237,7 +245,7 @@ const scanned = readdirSync(SRC, { withFileTypes: true, recursive: true })
 /** The whole-tree scan parses every source file; a loaded CI runner needs more than 5 s. */
 const WHOLE_TREE_SCAN_TIMEOUT_MS = 60_000
 
-const SERVER_MODULES = [ACTIONS, QUERIES]
+const SERVER_MODULES = [ACTIONS, QUERIES, CY_TEMPLATES]
 const CHAT_FIXTURE = 'src/lib/chat/fixture.ts'
 const MCP_FIXTURE = 'src/server/mcp/fixture.ts'
 const LISTED = 'src/components/forms/details-editor.tsx'
@@ -341,9 +349,23 @@ describe('event templates privacy: an importer that is not listed is refused', (
       'src/server/barrel.ts',
       "export { getMyTemplates } from './queries/event-templates'",
     ],
+    [
+      "Cy's read outside the chat tools",
+      'src/lib/chat/context-builder.ts',
+      "import { getCyTemplates } from '@/server/queries/cy-templates'",
+    ],
+    [
+      "Cy's read over MCP",
+      MCP_FIXTURE,
+      "import { applyCyTemplate } from '@/server/queries/cy-templates'",
+    ],
     ['the table', 'src/server/queries/profile.ts', 'const rows = db.select().from(eventTemplates)'],
     ['the table in raw SQL', MCP_FIXTURE, 'const q = sql`select name from event_templates`'],
-    ['a test of an unlisted file', 'src/lib/chat/tools.test.ts', "import '@/lib/event-templates'"],
+    [
+      'a test of an unlisted file',
+      'src/lib/chat/context-builder.test.ts',
+      "import '@/lib/event-templates'",
+    ],
   ])('%s', (_name, file, source) => {
     expect(templateViolations(file, source)).not.toEqual([])
   })
@@ -416,6 +438,7 @@ describe('event templates privacy: no template server module takes a user id', (
         'updateTemplate',
       ],
       ['getMyTemplates'],
+      ['getCyTemplates', 'applyCyTemplate'],
     ])
     expect(SERVER_MODULES.flatMap((file) => signatureViolations(file, read(file)))).toEqual([])
   })

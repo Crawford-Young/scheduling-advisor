@@ -36,6 +36,7 @@ const TOOL_TEXT: Readonly<Record<string, string>> = {
   getWeekSchedule: "Let me pull up that week's schedule.",
   getHabits: 'Let me check your habits.',
   getGoals: 'Let me look at your goals.',
+  getTemplates: 'Let me look at your templates.',
   proposeEvent: "Here's a proposal for you to approve.",
   proposeAction: "Here's the change for you to confirm.",
   updateEvent: 'Updating it now, as you confirmed.',
@@ -126,6 +127,7 @@ function baseArgs(
   switch (tool) {
     case 'getHabits':
     case 'getGoals':
+    case 'getTemplates':
       return {}
     case 'getWeekSchedule':
       return asserts(assertions, 'weekStart') ? {} : null

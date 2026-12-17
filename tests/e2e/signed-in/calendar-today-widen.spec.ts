@@ -3,7 +3,7 @@ import { test, expect } from '../support/signed-in'
 
 // #762 (owner ticket): in Week and 3 days, Today goes to the range holding
 // today AND widens today's column to about twice the others; Today again, an
-// arrow or a mini-month pick restores equal widths; aria-pressed announces it;
+// arrow or a date picker pick restores equal widths; aria-pressed announces it;
 // Day and Month keep a plain Today. At 390 the other six Week columns keep the
 // library's 40px floor and nothing scrolls sideways. Happy-dom has no layout,
 // so the widths are measured here. Same pinned Saturday and zone as
@@ -21,7 +21,7 @@ const TODAY_WEEK_START = '2026-12-11'
 const PREVIOUS_WEEK_START = '2026-12-04'
 const NEXT_WEEK_START = '2026-12-18'
 const TODAY_HEADER = /^Sat\s*12$/
-// "Saturday, December 12, 2026": today in the mini-month.
+// "Saturday, December 12, 2026": today in the date picker.
 const TODAY_MINI_MONTH = 'Saturday, December 12, 2026'
 // Widened, today's track is 2fr against 1fr (#762, "about twice").
 const WIDENED_RATIO = 2
@@ -175,11 +175,12 @@ test.describe('at 1280px', () => {
     await expectRangeStart(page, 'week', TODAY_WEEK_START)
     await expectEqual(page, week)
 
-    // A mini-month pick, even of today, restores equal widths.
+    // A date picker pick, even of today, restores equal widths.
     await todayButton(page).click()
     await expectWidened(page, week, WIDENED_RATIO)
+    await page.getByRole('button', { name: /^Choose date, / }).click()
     await page
-      .getByRole('complementary', { name: 'Mini calendar' })
+      .getByRole('dialog', { name: 'Choose date' })
       .getByRole('button', { name: TODAY_MINI_MONTH, exact: true })
       .click()
     await expectEqual(page, week)

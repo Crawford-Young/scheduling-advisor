@@ -1,0 +1,72 @@
+import { z } from 'zod'
+import { freshTemplateBlocks, type EventTemplate } from '@/lib/event-templates'
+import type { DraftDetailBlock } from '@/lib/detail-templates'
+import { summarizeDetailBlock, summarizeDetailBlocks } from '@/lib/chat/detail-summary'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { getMyTemplates } from '@/server/queries/event-templates'
+
+// Cy's one read of My templates (cybond-specs#45). A plain module, never a
+// server-action file and never client-reachable: only the chat tools import it.
+// It takes no user id: `getMyTemplates` binds the session user, so this can
+// only ever read the caller's own templates. Templates stay owner-only
+// (docs/agents/event-templates.md). `getCyTemplates` gives the model one bounded
+// summary line per block; `applyCyTemplate` returns the full blocks for the
+// proposal card only, and the proposeEvent tool slims them (`toModelOutput`)
+// before the model sees the result. Names, titles and block text are the person's own
+// text; the chat prompt treats tool results as data, not instructions.
+
+/** Block lines reported per template before "+N more". */
+const MAX_BLOCK_LINES = 5
+
+export interface CyTemplate {
+  /** Pass back to `proposeEvent` as `templateId`. */
+  readonly id: string
+  readonly name: string
+  readonly title: string
+  readonly durationMinutes: number
+  /** One line per block: "checklist: Warm-up (2 items)". */
+  readonly details: readonly string[]
+}
+
+/** One of the caller's own templates, ready to ride a proposal card. */
+export interface CyAppliedTemplate {
+  readonly name: string
+  readonly color: string | null
+  /** The template's blocks under fresh block and item ids. */
+  readonly details: readonly DraftDetailBlock[]
+}
+
+function blockLine(block: DetailBlock): string {
+  if (block.kind === 'checklist') {
+    const count = block.items.length
+    return `checklist: ${block.label} (${count} ${count === 1 ? 'item' : 'items'})`
+  }
+  return `${block.kind}: ${summarizeDetailBlock(block)}`
+}
+
+function toCyTemplate(template: EventTemplate): CyTemplate {
+  return {
+    id: template.id,
+    name: template.name,
+    title: template.title,
+    durationMinutes: template.durationMinutes,
+    details: summarizeDetailBlocks(template.details, MAX_BLOCK_LINES, blockLine),
+  }
+}
+
+/** The session user's own templates, in the store's order; empty when signed out. */
+export async function getCyTemplates(): Promise<readonly CyTemplate[]> {
+  return (await getMyTemplates()).map(toCyTemplate)
+}
+
+/**
+ * One of the session user's own templates by id, with fresh block ids; null for
+ * an id that is not a guid or not one of theirs (signed out included).
+ */
+export async function applyCyTemplate(input: unknown): Promise<CyAppliedTemplate | null> {
+  const parsed = z.guid().safeParse(input)
+  if (!parsed.success) return null
+  const own = (await getMyTemplates()).find((template) => template.id === parsed.data)
+  if (own === undefined) return null
+  return { name: own.name, color: own.color, details: freshTemplateBlocks(own.details) }
+}

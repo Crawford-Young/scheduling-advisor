@@ -4,8 +4,8 @@ import { db } from '@/db'
 import { eventTemplates } from '@/db/schema'
 import { templateDetails, type EventTemplate } from '@/lib/event-templates'
 
-// Plain module, not `'use server'`: called from the calendar and settings
-// server components only, never client-reachable. OWNER-ONLY: identity comes
+// Plain module, not `'use server'`: called from the calendar page, the
+// Templates page and Cy's read (cy-templates.ts) only, never client-reachable. OWNER-ONLY: identity comes
 // from `auth()` and the read binds the session user; nothing here takes a user
 // id, so no friend, profile, search, Cy or MCP path can reach another person's
 // templates (tests/unit/event-templates-privacy.test.ts,

@@ -68,6 +68,7 @@ vi.mock('@/db/schema', () => ({
     durationMin: 'eventSeries.durationMin',
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
+    dayVariants: 'eventSeries.dayVariants',
     startsAt: 'eventSeries.startsAt',
     generatedThrough: 'eventSeries.generatedThrough',
     importOffsetMin: 'eventSeries.importOffsetMin',
@@ -142,6 +143,7 @@ function storedRule(
     durationMin: 60,
     timeZone,
     until: null,
+    dayVariants: [],
     ...overrides,
   }
 }

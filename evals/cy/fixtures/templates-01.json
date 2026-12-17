@@ -1,0 +1,38 @@
+{
+  "id": "templates-01",
+  "notes": "Names a saved template, and templates are not in the context block: the first call reads them (system-prompt.ts §'event templates (a name, a title, a length and saved detail blocks) are read with'; tool-definitions.ts §'getTemplates: {'). No proposeEvent yet: its templateId can only come from that read (system-prompt.ts §'never invent a template id').",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Can you put my leg day template on Thursday at 6pm?",
+  "context": {
+    "now": "2031-10-06T09:00:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 135,
+    "events": [
+      {
+        "id": "7c9fc333-1ea1-4bdf-8a21-76e64e0d16a1",
+        "title": "Team stand-up",
+        "startAt": "2031-10-07T07:30:00.000Z",
+        "endAt": "2031-10-07T07:45:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "c138b064-d1b2-46d9-a2c1-e5c9d6e7f843",
+        "title": "Climbing",
+        "startAt": "2031-10-10T16:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getTemplates"],
+    "args": {
+      "getTemplates": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "updateEvent", "deleteEvent"]
+  }
+}

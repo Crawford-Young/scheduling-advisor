@@ -1,0 +1,38 @@
+{
+  "id": "templates-05",
+  "notes": "Choosing among the user's own templates needs their list, which is not in the context block (system-prompt.ts §'event templates (a name, a title, a length and saved detail blocks) are read with'; tool-definitions.ts §'getTemplates: {'). It asks which, so nothing is proposed yet.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Which of my templates would work for a quick workout before work tomorrow?",
+  "context": {
+    "now": "2031-12-01T20:45:00.000Z",
+    "timeZone": "America/Los_Angeles",
+    "credits": 195,
+    "events": [
+      {
+        "id": "8e5c13f5-ed94-4a44-8347-191d383f4be1",
+        "title": "Commute",
+        "startAt": "2031-12-02T16:00:00.000Z",
+        "endAt": "2031-12-02T16:40:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "3ce9b204-6759-40bc-a586-ff42831b108f",
+        "title": "Lunch with Robin Quill",
+        "startAt": "2031-12-02T20:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getTemplates"],
+    "args": {
+      "getTemplates": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "updateEvent", "deleteEvent"]
+  }
+}

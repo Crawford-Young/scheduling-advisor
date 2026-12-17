@@ -1,0 +1,388 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// "All in series" on a series with day variants, against a real Postgres
+// (cybond-specs#46, docs/agents/series-and-habits.md): `updateSeriesOccurrencesFor`
+// shifts each variant's own time with the series', keeps each row's own length
+// on a plain move, sets one length on a length change, leaves a variant's own
+// title on its weekday, and refuses a move to another day. The rows and the
+// series row are read back after every call. Only `next/cache` and
+// `server-only` are mocked.
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+
+import { and, asc, eq, gt } from 'drizzle-orm'
+import { db } from '@/db'
+import { events, eventSeries, users } from '@/db/schema'
+import { SERIES_VARIANT_DAYS_ERROR, SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
+import { localWeekday, zonedWallClock } from '@/lib/series-generation'
+import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { generateEvents } from '@/server/generation'
+import { resetDatabase } from '../e2e/support/database'
+
+const OWNER = '46000000-0000-4000-8000-0000000046c2'
+const ZONE = 'Europe/Berlin'
+const SUNDAY = 0
+const MONDAY = 1
+const TUESDAY = 2
+const WEDNESDAY = 3
+const THURSDAY = 4
+const MINUTES_PER_HOUR = 60
+const START_HOUR = 9
+const MONDAY_HOUR = 10
+const LATE_MONDAY_MINUTES = 23 * MINUTES_PER_HOUR + 30
+const DURATION_MIN = 30
+const MONDAY_DURATION_MIN = 45
+const LONGER_DURATION_MIN = 60
+const MS_PER_MINUTE = 60_000
+const MS_PER_HOUR = MINUTES_PER_HOUR * MS_PER_MINUTE
+const MS_PER_DAY = 24 * MS_PER_HOUR
+const DAYS_PER_WEEK = 7
+/** How many upcoming weeks a sweep must give, at least, past the cut-off mark. */
+const MIN_GENERATED_WEEKS = 3
+/** The week of Berlin's spring-forward Sunday, 2026-03-29: the app's clock, a Wednesday. */
+const GAP_WEEK_NOW = '2026-03-25T12:00:00.000Z'
+/** Sunday's own 02:30, skipped that night, and where generation puts it: 03:00 CEST. */
+const GAP_SUNDAY_MINUTES = 2 * MINUTES_PER_HOUR + 30
+const GAP_END = '2026-03-29T01:00:00.000Z'
+/** 02:45 typed on that row: a quarter of an hour after Sunday's own start. */
+const GAP_MOVE_MIN = 15
+const TYPED_SUNDAY_MINUTES = GAP_SUNDAY_MINUTES + GAP_MOVE_MIN
+
+interface Row {
+  readonly id: string
+  readonly title: string
+  readonly description: string | null
+  readonly startAt: Date
+  readonly endAt: Date
+  readonly status: string
+  readonly updatedAt: Date
+}
+
+beforeAll(async () => {
+  await resetDatabase()
+  await db
+    .insert(users)
+    .values({ id: OWNER, email: 'pg-46c2@example.test', name: 'Owner', username: 'pg_46c2' })
+})
+
+beforeEach(async () => {
+  await db.delete(events).where(eq(events.userId, OWNER))
+  await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+function weekdayOf(instant: Date): number {
+  const wc = zonedWallClock(ZONE, instant)
+  return localWeekday(wc.year, wc.month, wc.day)
+}
+
+/** Minutes after local midnight in the series' zone. */
+function minutesOf(instant: Date): number {
+  const wc = zonedWallClock(ZONE, instant)
+  return wc.hour * MINUTES_PER_HOUR + wc.minute
+}
+
+function lengthOf(row: Row): number {
+  return (row.endAt.getTime() - row.startAt.getTime()) / MS_PER_MINUTE
+}
+
+/** A weekly Monday and Wednesday 09:00 Berlin series of 30 minutes, through the app's own create. */
+async function seedSeries(): Promise<string> {
+  const created = await createSeriesFor(OWNER, {
+    title: 'Gym',
+    freq: 'weekly',
+    weekdays: [MONDAY, WEDNESDAY],
+    startMinutes: START_HOUR * MINUTES_PER_HOUR,
+    durationMin: DURATION_MIN,
+    timeZone: ZONE,
+  })
+  if (!('data' in created)) throw new Error('the series was not created')
+  return created.data.id
+}
+
+/** Sets the Monday variant through the app's own series edit, which rebuilds Mondays. */
+async function setMondayVariant(
+  seriesId: string,
+  variant: { startMinutes?: number; durationMin?: number },
+): Promise<void> {
+  const updated = await updateSeriesFor(OWNER, {
+    id: seriesId,
+    dayVariants: [{ weekday: MONDAY, ...variant }],
+  })
+  if (!('data' in updated)) throw new Error('the variant was not stored')
+}
+
+async function rowsOf(seriesId: string): Promise<Row[]> {
+  return db
+    .select({
+      id: events.id,
+      title: events.title,
+      description: events.description,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      status: events.status,
+      updatedAt: events.updatedAt,
+    })
+    .from(events)
+    .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+    .orderBy(asc(events.startAt)) as Promise<Row[]>
+}
+
+async function upcomingOn(seriesId: string, weekday: number): Promise<Row[]> {
+  const now = Date.now()
+  return (await rowsOf(seriesId)).filter(
+    (row) =>
+      row.status === 'pending' && row.startAt.getTime() > now && weekdayOf(row.startAt) === weekday,
+  )
+}
+
+async function seriesRow(seriesId: string): Promise<typeof eventSeries.$inferSelect> {
+  const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seriesId))
+  if (!series) throw new Error('the series row is gone')
+  return series
+}
+
+/** `row` moved by `shiftMs`, `lengthMin` long, as the calendar sends an "All in series" move. */
+function moved(row: Row, shiftMs: number, lengthMin: number): { startAt: string; endAt: string } {
+  const start = row.startAt.getTime() + shiftMs
+  return {
+    startAt: new Date(start).toISOString(),
+    endAt: new Date(start + lengthMin * MS_PER_MINUTE).toISOString(),
+  }
+}
+
+describe('"All in series" moves day variants with the series (cybond-specs#46)', () => {
+  it('a +1h move with a Monday 10:00 variant leaves Mondays at 11:00, now and when generated later', async () => {
+    const seriesId = await seedSeries()
+    await setMondayVariant(seriesId, { startMinutes: MONDAY_HOUR * MINUTES_PER_HOUR })
+    const [edited, , third] = await upcomingOn(seriesId, MONDAY)
+    // Generated only through the Tuesday after the third Monday, so the sweep
+    // below generates the later weeks from the moved rule.
+    const mark = new Date(third!.startAt.getTime() + MS_PER_DAY)
+    await db.delete(events).where(and(eq(events.seriesId, seriesId), gt(events.startAt, mark)))
+    await db.update(eventSeries).set({ generatedThrough: mark }).where(eq(eventSeries.id, seriesId))
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      ...moved(edited!, MS_PER_HOUR, DURATION_MIN),
+    })
+
+    expect(result).toHaveProperty('data')
+    const elevenOClock = (MONDAY_HOUR + 1) * MINUTES_PER_HOUR
+    const tenOClock = (START_HOUR + 1) * MINUTES_PER_HOUR
+    expect((await upcomingOn(seriesId, MONDAY)).map((row) => minutesOf(row.startAt))).toEqual([
+      elevenOClock,
+      elevenOClock,
+      elevenOClock,
+    ])
+    expect(
+      (await upcomingOn(seriesId, WEDNESDAY)).every((row) => minutesOf(row.startAt) === tenOClock),
+    ).toBe(true)
+    const series = await seriesRow(seriesId)
+    expect(series.startMinutes).toBe(tenOClock)
+    expect(series.dayVariants).toEqual([{ weekday: MONDAY, startMinutes: elevenOClock }])
+
+    await generateEvents(OWNER)
+
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    expect(mondays.length).toBeGreaterThan(MIN_GENERATED_WEEKS)
+    expect(mondays.every((row) => minutesOf(row.startAt) === elevenOClock)).toBe(true)
+    const gaps = mondays
+      .slice(1)
+      .map((row, i) => row.startAt.getTime() - mondays[i]!.startAt.getTime())
+    expect(gaps.every((gap) => Math.abs(gap - DAYS_PER_WEEK * MS_PER_DAY) <= MS_PER_HOUR)).toBe(
+      true,
+    )
+    const wednesdays = await upcomingOn(seriesId, WEDNESDAY)
+    expect(wednesdays.length).toBeGreaterThan(MIN_GENERATED_WEEKS)
+    expect(wednesdays.every((row) => minutesOf(row.startAt) === tenOClock)).toBe(true)
+  })
+
+  it('a plain move keeps each row its own length and the variant its own', async () => {
+    const seriesId = await seedSeries()
+    await setMondayVariant(seriesId, {
+      startMinutes: MONDAY_HOUR * MINUTES_PER_HOUR,
+      durationMin: MONDAY_DURATION_MIN,
+    })
+    const [edited] = await upcomingOn(seriesId, WEDNESDAY)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      ...moved(edited!, MS_PER_HOUR, DURATION_MIN),
+    })
+
+    expect(result).toHaveProperty('data')
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    expect(mondays.length).toBeGreaterThan(1)
+    expect(
+      mondays.every((row) => minutesOf(row.startAt) === (MONDAY_HOUR + 1) * MINUTES_PER_HOUR),
+    ).toBe(true)
+    expect(mondays.every((row) => lengthOf(row) === MONDAY_DURATION_MIN)).toBe(true)
+    const wednesdays = await upcomingOn(seriesId, WEDNESDAY)
+    expect(wednesdays.every((row) => lengthOf(row) === DURATION_MIN)).toBe(true)
+    const series = await seriesRow(seriesId)
+    expect(series.durationMin).toBe(DURATION_MIN)
+    expect(series.dayVariants).toEqual([
+      {
+        weekday: MONDAY,
+        startMinutes: (MONDAY_HOUR + 1) * MINUTES_PER_HOUR,
+        durationMin: MONDAY_DURATION_MIN,
+      },
+    ])
+  })
+
+  it('a length change gives every row the new length and clears the variant lengths', async () => {
+    const seriesId = await seedSeries()
+    await setMondayVariant(seriesId, {
+      startMinutes: MONDAY_HOUR * MINUTES_PER_HOUR,
+      durationMin: MONDAY_DURATION_MIN,
+    })
+    const [edited] = await upcomingOn(seriesId, WEDNESDAY)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      ...moved(edited!, MS_PER_HOUR, LONGER_DURATION_MIN),
+    })
+
+    expect(result).toHaveProperty('data')
+    const rows = [
+      ...(await upcomingOn(seriesId, MONDAY)),
+      ...(await upcomingOn(seriesId, WEDNESDAY)),
+    ]
+    expect(rows.every((row) => lengthOf(row) === LONGER_DURATION_MIN)).toBe(true)
+    const series = await seriesRow(seriesId)
+    expect(series.durationMin).toBe(LONGER_DURATION_MIN)
+    expect(series.dayVariants).toEqual([
+      { weekday: MONDAY, startMinutes: (MONDAY_HOUR + 1) * MINUTES_PER_HOUR },
+    ])
+  })
+
+  it('a title change keeps a Monday variant title; the rest take the new title and description', async () => {
+    const seriesId = await seedSeries()
+    const [monday] = await upcomingOn(seriesId, MONDAY)
+    await updateSeriesDayFor(OWNER, { eventId: monday!.id, title: 'Legs' })
+    const [edited] = await upcomingOn(seriesId, WEDNESDAY)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      fields: { title: 'Training', description: 'Warm up first' },
+    })
+
+    expect(result).toHaveProperty('data')
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    expect(mondays.length).toBeGreaterThan(1)
+    expect(mondays.every((row) => row.title === 'Legs')).toBe(true)
+    // The variant names no description: Mondays take the series' new one.
+    expect(mondays.every((row) => row.description === 'Warm up first')).toBe(true)
+    const wednesdays = await upcomingOn(seriesId, WEDNESDAY)
+    expect(wednesdays.every((row) => row.title === 'Training')).toBe(true)
+    const series = await seriesRow(seriesId)
+    expect(series.title).toBe('Training')
+    expect(series.description).toBe('Warm up first')
+    expect(series.dayVariants).toEqual([{ weekday: MONDAY, title: 'Legs' }])
+  })
+
+  it("a slot typed on a Sunday row in the gap moves from Sunday's own start, not the row's (#616)", async () => {
+    // Berlin skips 02:00-03:00 on Sunday 2026-03-29: Sunday's own 02:30 row
+    // stands at the gap's end, 03:00 CEST (01:00Z), and so does 02:45.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(GAP_WEEK_NOW) })
+    const created = await createSeriesFor(OWNER, {
+      title: 'Swim',
+      freq: 'weekly',
+      weekdays: [SUNDAY, WEDNESDAY],
+      startMinutes: START_HOUR * MINUTES_PER_HOUR,
+      durationMin: DURATION_MIN,
+      timeZone: ZONE,
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const seriesId = created.data.id
+    const stored = await updateSeriesFor(OWNER, {
+      id: seriesId,
+      dayVariants: [{ weekday: SUNDAY, startMinutes: GAP_SUNDAY_MINUTES }],
+    })
+    if (!('data' in stored)) throw new Error('the variant was not stored')
+    const [edited] = await upcomingOn(seriesId, SUNDAY)
+    expect(edited!.startAt.toISOString()).toBe(GAP_END)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      startAt: GAP_END,
+      endAt: new Date(Date.parse(GAP_END) + DURATION_MIN * MS_PER_MINUTE).toISOString(),
+      allDay: false,
+      wallClockSlot: { startMinutes: TYPED_SUNDAY_MINUTES, durationMin: DURATION_MIN },
+    })
+
+    // 15 minutes later from Sunday's 02:30, not 15 earlier from the row's 03:00.
+    expect(result).toHaveProperty('data')
+    const series = await seriesRow(seriesId)
+    expect(series.startMinutes).toBe(START_HOUR * MINUTES_PER_HOUR + GAP_MOVE_MIN)
+    expect(series.dayVariants).toEqual([{ weekday: SUNDAY, startMinutes: TYPED_SUNDAY_MINUTES }])
+    const [gapSunday, ...sundays] = await upcomingOn(seriesId, SUNDAY)
+    expect(gapSunday!.startAt.toISOString()).toBe(GAP_END)
+    expect(sundays.length).toBeGreaterThan(0)
+    expect(sundays.every((row) => minutesOf(row.startAt) === TYPED_SUNDAY_MINUTES)).toBe(true)
+    const wednesdays = await upcomingOn(seriesId, WEDNESDAY)
+    expect(wednesdays.length).toBeGreaterThan(0)
+    expect(
+      wednesdays.every(
+        (row) => minutesOf(row.startAt) === START_HOUR * MINUTES_PER_HOUR + GAP_MOVE_MIN,
+      ),
+    ).toBe(true)
+  })
+})
+
+describe('"All in series" refuses to move a variant series to another day (cybond-specs#46)', () => {
+  it('a move a day later writes nothing', async () => {
+    const seriesId = await seedSeries()
+    await setMondayVariant(seriesId, { startMinutes: MONDAY_HOUR * MINUTES_PER_HOUR })
+    const [edited] = await upcomingOn(seriesId, WEDNESDAY)
+    const rowsBefore = await rowsOf(seriesId)
+    const seriesBefore = await seriesRow(seriesId)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      ...moved(edited!, MS_PER_DAY, DURATION_MIN),
+    })
+
+    expect(result).toEqual({ error: SERIES_VARIANT_DAYS_ERROR })
+    expect(await rowsOf(seriesId)).toEqual(rowsBefore)
+    expect(await seriesRow(seriesId)).toEqual(seriesBefore)
+  })
+
+  it('a move that takes the Monday variant past midnight writes nothing, with its own refusal', async () => {
+    const seriesId = await seedSeries()
+    await setMondayVariant(seriesId, { startMinutes: LATE_MONDAY_MINUTES })
+    const [edited] = await upcomingOn(seriesId, WEDNESDAY)
+    const rowsBefore = await rowsOf(seriesId)
+    const seriesBefore = await seriesRow(seriesId)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      ...moved(edited!, MS_PER_HOUR, DURATION_MIN),
+    })
+
+    expect(result).toEqual({ error: SERIES_VARIANT_SLOT_ERROR })
+    expect(await rowsOf(seriesId)).toEqual(rowsBefore)
+    expect(await seriesRow(seriesId)).toEqual(seriesBefore)
+  })
+
+  it('a series with no variants still moves to another day, as before', async () => {
+    const seriesId = await seedSeries()
+    const [edited] = await upcomingOn(seriesId, WEDNESDAY)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      ...moved(edited!, MS_PER_DAY, DURATION_MIN),
+    })
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesRow(seriesId)).weekdays).toEqual([TUESDAY, THURSDAY])
+    expect(await upcomingOn(seriesId, MONDAY)).toEqual([])
+    expect(await upcomingOn(seriesId, WEDNESDAY)).toEqual([])
+  })
+})
