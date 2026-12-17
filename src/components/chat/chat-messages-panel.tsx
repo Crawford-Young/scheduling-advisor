@@ -53,6 +53,9 @@ const HTTP_BAD_REQUEST = 400
 const HTTP_FORBIDDEN = 403
 // Out of tokens: the balance gate answers this until the balance changes (#464).
 const HTTP_PAYMENT_REQUIRED = 402
+// Another turn is still in flight (cybond-specs#48): a Retry is refused again
+// until it ends, and then would ask the same question twice.
+const HTTP_CONFLICT = 409
 
 /** The one way on an error row offers in place of Retry: a click handler or a link. */
 interface RecoveryAction {
@@ -89,6 +92,12 @@ const SIGNED_OUT_RECOVERY: ErrorRecovery = {
   action: { label: 'Sign in again', run: signInAgain },
 }
 
+/** A reload shows the reply still in flight, or the one that landed. */
+const STILL_ANSWERING_RECOVERY: ErrorRecovery = {
+  message: 'Cy is still answering.',
+  action: { label: 'Reload to see the reply', run: reloadPage },
+}
+
 /** Same wording and destination as the zero-balance composer in `ChatSurface`. */
 const OUT_OF_TOKENS_RECOVERY: ErrorRecovery = {
   message: "You're out of tokens.",
@@ -102,6 +111,8 @@ function recoveryFor(error: Error): ErrorRecovery {
       return SIGNED_OUT_RECOVERY
     case HTTP_PAYMENT_REQUIRED:
       return OUT_OF_TOKENS_RECOVERY
+    case HTTP_CONFLICT:
+      return STILL_ANSWERING_RECOVERY
     case HTTP_BAD_REQUEST:
     case HTTP_FORBIDDEN:
       return REFUSED_RECOVERY

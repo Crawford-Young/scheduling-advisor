@@ -36,18 +36,18 @@ export interface NewestTurn {
 
 /**
  * Whether the conversation's last turn is still being generated: its newest
- * row is the user's, stored after the conversation last ended a turn (the
- * route bumps `updatedAt` at every end: a settle, stored reply or not, a turn
- * whose first model call failed before any output, and a throw between the
- * stored user row and the model call), and recent enough that the turn cannot
- * have hit its deadline yet.
+ * row is the user's, a turn is in flight in this conversation (the route's
+ * per-user turn lock, held from before the user row is stored until the turn
+ * has ended: a stored reply, a refused or failed turn, the deadline, or a
+ * throw), and the user turn is recent enough that it cannot have hit its
+ * deadline yet. The lock is the turn's own signal: a title or model write
+ * mid-turn moves `conversations.updated_at`, never the lock (#48 review).
  */
 export function isReplyPending(
   newest: NewestTurn | undefined,
-  settledAt: Date,
+  turnInFlight: boolean,
   now: Date,
 ): boolean {
-  if (newest?.role !== 'user') return false
-  if (newest.createdAt.getTime() <= settledAt.getTime()) return false
+  if (!turnInFlight || newest?.role !== 'user') return false
   return now.getTime() - newest.createdAt.getTime() < REPLY_PENDING_WINDOW_MS
 }

@@ -51,6 +51,31 @@ const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } 
 // then the provider streams the parts after it, as a live model would (#48).
 const { LEAVE } = vi.hoisted(() => ({ LEAVE: 'LEAVE' }))
 
+// An in-memory stand-in for the per-user turn lock (#48 review): one holder at
+// a time, and a release frees it only while that holder still holds it, as the
+// Redis compare-and-delete does. Each release is recorded, by the turn that
+// took the lock, so a test can tell which turn released and when.
+const { turnLock, releaseTurn } = vi.hoisted(() => {
+  const turnLock: { holder: number | null; taken: number } = { holder: null, taken: 0 }
+  const releaseTurn = vi.fn((turn: number) => {
+    if (turnLock.holder === turn) turnLock.holder = null
+  })
+  return { turnLock, releaseTurn }
+})
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: vi.fn(async () => {
+    if (turnLock.holder !== null) return { status: 'busy' }
+    const turn = ++turnLock.taken
+    turnLock.holder = turn
+    return {
+      status: 'held',
+      release: async () => {
+        releaseTurn(turn)
+      },
+    }
+  }),
+}))
+
 // Work the route hands to next/server's after(), held so a test can await it.
 const { afterTasks } = vi.hoisted(() => ({ afterTasks: [] as unknown[] }))
 
@@ -248,6 +273,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     vi.clearAllMocks()
     model.calls = 0
     afterTasks.length = 0
+    turnLock.holder = null
+    turnLock.taken = 0
   })
 
   describe('a provider error after some text', () => {
@@ -1564,6 +1591,109 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       await Promise.all(afterTasks)
       expect(deductTokens).toHaveBeenCalledTimes(1)
       expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+    })
+  })
+  // #48 review: one turn per user is in flight. The balance is read before a
+  // turn and charged after it, so a second turn started meanwhile would run
+  // on the same credit. The lock is taken before the user row is stored and
+  // released at the very end of the turn, after its charge and its bump.
+  describe('one turn per user in flight', () => {
+    const reply = (text: string): unknown[] => [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: text },
+      { type: 'text-end', id: 't1' },
+      { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+    ]
+    const releasedAfter = (mock: { mock: { invocationCallOrder: number[] } }): void => {
+      expect(releaseTurn.mock.invocationCallOrder[0]).toBeGreaterThan(
+        mock.mock.invocationCallOrder.at(-1)!,
+      )
+    }
+
+    it('a stored, charged reply releases the lock once, after its charge and bump', async () => {
+      model.plan = [{ parts: reply('All done.') }]
+      await runTurn()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      releasedAfter(vi.mocked(deductTokens))
+      releasedAfter(vi.mocked(bumpConversationExpiryForUser))
+      expect(turnLock.holder).toBeNull()
+    })
+
+    it('a provider error after some text releases it once', async () => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'Sure, here' },
+            { type: 'error', error: new Error(PROVIDER_ERROR_TEXT) },
+          ],
+        },
+      ]
+      await runTurn()
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      expect(turnLock.holder).toBeNull()
+    })
+
+    it('a first provider call that fails before any output releases it once', async () => {
+      model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+      await runTurn()
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      releasedAfter(vi.mocked(bumpConversationExpiryForUser))
+      expect(turnLock.holder).toBeNull()
+    })
+
+    it('a turn its deadline cuts short releases it once, after the cut turn is charged', async () => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+            ABORT,
+          ],
+        },
+      ]
+      await runTurn()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      releasedAfter(vi.mocked(deductTokens))
+      releasedAfter(vi.mocked(bumpConversationExpiryForUser))
+      expect(turnLock.holder).toBeNull()
+    })
+
+    // A Retry after a dropped connection, or a second tab: the first turn is
+    // still running, so the second asks nothing, stores nothing and pays nothing.
+    it('a second POST while the first is in flight gets 409: no model call, no charge', async () => {
+      let finish!: () => void
+      const hold = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT), hold }, { parts: reply('Hi.') }]
+      const first = await startTurn()
+      // The SDK starts the model call after the response is returned.
+      await vi.waitFor(() => expect(model.calls).toBe(1))
+      const userRows = mockInsertValues.mock.calls.length
+
+      const second = await startTurn()
+      expect(second.status).toBe(409)
+      expect(await second.json()).toEqual({ error: 'turn_in_flight' })
+      expect(streamText).toHaveBeenCalledTimes(1)
+      expect(model.calls).toBe(1)
+      expect(mockInsertValues.mock.calls.length).toBe(userRows)
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(releaseTurn).not.toHaveBeenCalled()
+
+      // The first turn ends; only then may the user start another.
+      finish()
+      await first.text()
+      await Promise.all(afterTasks)
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      expect(await runTurn()).toContain('Hi.')
+      expect(model.calls).toBe(2)
+      expect(deductTokens).toHaveBeenCalledTimes(1)
     })
   })
 })

@@ -450,6 +450,28 @@ describe('ChatMessagesPanel', () => {
       }
     })
 
+    // cybond-specs#48: a 409 is a second turn while one is still in flight (a
+    // Retry after a dropped connection, another tab). A Retry would only be
+    // refused again, or ask twice once the first lands, so the row offers a
+    // reload, which shows the reply in flight or the one that landed.
+    it('says Cy is still answering after a 409, and offers a reload, not Retry', async () => {
+      const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+      const onRetry = vi.fn()
+      try {
+        const { container } = render(
+          <ChatMessagesPanel messages={[]} {...noopFns} error={httpError(409)} onRetry={onRetry} />,
+        )
+        expect(screen.getByRole('alert')).toHaveTextContent('Cy is still answering.')
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Reload to see the reply' }))
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(onRetry).not.toHaveBeenCalled()
+        expect(await axe(container)).toHaveNoViolations()
+      } finally {
+        reload.mockRestore()
+      }
+    })
+
     // #422, #461: an expired session (401) cannot be retried either; the row
     // sends the person to sign-in, to come back to this page.
     it('offers sign-in, not Retry, after a 401, and goes to /login with this page', () => {

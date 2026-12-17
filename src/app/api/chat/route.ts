@@ -41,6 +41,7 @@ import {
   type CompletedStep,
 } from '@/server/chat-settle'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 
 // #48: a turn outlives its request, so the function's limit is pinned here,
 // not left to the platform default; the turn's deadline (CHAT_TURN_DEADLINE_MS,
@@ -49,6 +50,8 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 export const maxDuration = 300
 
 const MIN_CREDITS = 1
+// cybond-specs#48: the 409 body when the caller already has a turn in flight.
+const TURN_IN_FLIGHT_ERROR = 'turn_in_flight'
 type StreamPart = TextStreamPart<ToolSet>
 // The AI SDK's finish reason for a provider stream cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
@@ -150,6 +153,20 @@ export async function POST(req: NextRequest): Promise<Response> {
       ),
     )
   if (!conversation) return Response.json({ error: 'Not found' }, { status: 403 })
+
+  // cybond-specs#48: a turn outlives its request, so a Retry after a dropped
+  // connection, or a second tab, could start a second paid turn while the
+  // first still runs. One turn per user: taken before anything is stored, so
+  // a refused POST stores, runs and charges nothing. Fails CLOSED like the
+  // limiter: a lock that cannot be read refuses the turn. Every end of the
+  // turn below frees it; its TTL is the backstop.
+  const lock = await acquireChatTurnLock(userId, conversationId)
+  if (lock.status === 'busy') {
+    return Response.json({ error: TURN_IN_FLIGHT_ERROR }, { status: 409 })
+  }
+  if (lock.status === 'unavailable') {
+    return Response.json({ error: UNAVAILABLE_MESSAGE }, { status: 503 })
+  }
   // A pre-existing row whose model is the removed 'haiku' (or otherwise unknown)
   // has no MODEL_TIERS entry — fall back to Sonnet ×1 so it bills correctly.
   const tierConfig: ModelTierConfig =
@@ -162,22 +179,25 @@ export async function POST(req: NextRequest): Promise<Response> {
   // request stored; storing it again doubles the question (#334, #353). Only a
   // Retry is checked, and only the newest row of the caller's own conversation
   // counts, so a typed message, even with the same text, is always stored.
-  const alreadyStored =
-    trigger === 'regenerate-message' &&
-    (await isStoredTrailingUserTurn(userId, conversationId, lastMessage.content))
-  if (!alreadyStored) {
-    await db.insert(messages).values({
-      conversationId,
-      role: 'user',
-      content: lastMessage.content,
-    })
+  // A user turn that fails to store leaves no turn: only the lock is freed.
+  try {
+    const alreadyStored =
+      trigger === 'regenerate-message' &&
+      (await isStoredTrailingUserTurn(userId, conversationId, lastMessage.content))
+    if (!alreadyStored) {
+      await db.insert(messages).values({
+        conversationId,
+        role: 'user',
+        content: lastMessage.content,
+      })
+    }
+  } catch (err) {
+    await lock.release()
+    throw err
   }
 
-  // Every end of a turn bumps the conversation's expiry and updatedAt, which
-  // the chat page reads to tell a reply still in flight from a turn that ended
-  // (#48): a settle does, and so does any end without one, below. Never throws:
-  // a failure, and a logger that throws while reporting it, cannot skip what
-  // comes after (#460).
+  // Never throws: a failure, and a logger that throws while reporting it,
+  // cannot skip what comes after (#460).
   const bumpExpiry = async (): Promise<void> => {
     try {
       await bumpConversationExpiryForUser(userId, conversationId)
@@ -185,9 +205,25 @@ export async function POST(req: NextRequest): Promise<Response> {
       safeLogError('Failed to bump conversation expiry', err, { conversationId })
     }
   }
-
-  // #48 review: a throw from here to the model call ends the turn with no
-  // settle, so the bump runs on the way out; the error is rethrown as before.
+  // Every end of a turn bumps the conversation's expiry, then frees the lock
+  // the chat page reads to tell a reply still in flight (#48): a settle does,
+  // after its charge, and so does any end without one, below. The release
+  // never throws either.
+  const endTurn = async (): Promise<void> => {
+    await bumpExpiry()
+    await lock.release()
+  }
+  // #48 review: a throw from here to the model call, streamText's own
+  // included, ends the turn with no settle, so it ends on the way out; the
+  // error is rethrown as before.
+  const orEndTurn = async <T>(step: () => T | Promise<T>): Promise<T> => {
+    try {
+      return await step()
+    } catch (err) {
+      await endTurn()
+      throw err
+    }
+  }
   const readTurnInputs = async (): Promise<TurnInputs> => {
     const history = await db
       .select()
@@ -206,13 +242,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       tools: pickTools(buildChatTools(userId, timeZone), mode.toolNames),
     }
   }
-  let inputs: TurnInputs
-  try {
-    inputs = await readTurnInputs()
-  } catch (err) {
-    await bumpExpiry()
-    throw err
-  }
+  const inputs = await orEndTurn(readTurnInputs)
 
   // Set by streamText's onError, which fires for every error part. A later
   // step's call that fails before any output ends the stream with an error
@@ -309,119 +339,122 @@ export async function POST(req: NextRequest): Promise<Response> {
       multiplier: tierConfig.multiplier,
       modeName: mode.name,
       charge,
-      bumpExpiry,
+      bumpExpiry: endTurn,
     })
   }
-  const result = streamText({
-    model: tierConfig.model,
-    // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
-    stopWhen: isStepCount(mode.maxSteps),
-    tools: inputs.tools,
-    instructions: inputs.instructions,
-    messages: inputs.turns,
-    // #48: the request's abort signal is NOT passed. A reload, a closed tab or
-    // a dropped connection leaves the turn running, so the reply is stored
-    // and charged once, through onEnd, for the page to pick up. The deadline
-    // is the only abort, and it ends the turn through onAbort.
-    timeout: CHAT_TURN_DEADLINE_MS,
-    onChunk: ({ chunk }) => {
-      if (chunk.type === 'text-delta') stepChars += chunk.text.length
-    },
-    onStepEnd: (step) => {
-      completedSteps.push(step)
-      stepChars = 0
-    },
-    onLanguageModelCallStart: () => {
-      lastCallFinished = false
-    },
-    onLanguageModelCallEnd: () => {
-      lastCallFinished = true
-    },
-    // By name only, through the guard (#524). The SDK swallows a throw from
-    // this callback; the UI stream's onError below has no such catch.
-    onError: ({ error }) => {
-      streamErrored = true
-      safeLogStreamError('streamText error', error)
-    },
-    // The deadline cut the turn short (#354, #48).
-    onAbort: ({ steps }) => {
-      settleCancelled(steps)
-    },
-    onEnd: async ({ responseMessages, usage, finishReason }) => {
-      if (!settle()) return
-      // A refusal (Anthropic stop_reason 'refusal') ends normally with this
-      // finish reason, sometimes after part of a reply. It is no answer, so
-      // nothing is stored as one; the client shows its refused state (#275).
-      // Owner ruling: the user is not charged for it; its usage is still logged
-      // below as our cost. The balance and rate gates above ran as for any turn.
-      const refused = finishReason === REFUSED_FINISH_REASON
-      if (refused) {
-        safeLogInfo('chat turn refused', () => ({ conversationId, tier: tierConfig.tier }))
-      }
-      // A provider error mid-stream (#335) is a turn the user never got: like a
-      // refusal it is neither stored nor charged, and its usage is still logged
-      // as our cost. When the FIRST call fails before any output, onEnd never
-      // runs; a later step failing that way reaches onEnd via streamErrored.
-      // A stream cut off with no error (#352) is the same: a turn not given.
-      const failed = finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason)
-      const unanswered = refused || failed
-      // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
-      // response (assistant tool-call + tool-result + optional final text);
-      // storing those blocks persists a dangling tool_use that breaks replay.
-      // The approval card is UI-only and its outcome re-enters as the user's
-      // [CONFIRMED]/[DENY] text, so the model needs none of the tool blocks.
-      // responseMessages aggregates every step, so multi-step tool turns still
-      // yield their final assistant text. A reply that cannot be read is not
-      // stored, and cannot skip the charge or the bump (#460).
-      const readAssistantText = (): string => {
-        try {
-          return responseMessages
-            .filter((m) => m.role === 'assistant')
-            .map((m) => extractText(m.content))
-            .join('')
-            .trim()
-        } catch (err) {
-          safeLogError('Failed to read the assistant reply — not stored', err)
-          return ''
+  const startTurn = () =>
+    streamText({
+      model: tierConfig.model,
+      // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
+      stopWhen: isStepCount(mode.maxSteps),
+      tools: inputs.tools,
+      instructions: inputs.instructions,
+      messages: inputs.turns,
+      // #48: the request's abort signal is NOT passed. A reload, a closed tab or
+      // a dropped connection leaves the turn running, so the reply is stored
+      // and charged once, through onEnd, for the page to pick up. The deadline
+      // is the only abort, and it ends the turn through onAbort.
+      timeout: CHAT_TURN_DEADLINE_MS,
+      onChunk: ({ chunk }) => {
+        if (chunk.type === 'text-delta') stepChars += chunk.text.length
+      },
+      onStepEnd: (step) => {
+        completedSteps.push(step)
+        stepChars = 0
+      },
+      onLanguageModelCallStart: () => {
+        lastCallFinished = false
+      },
+      onLanguageModelCallEnd: () => {
+        lastCallFinished = true
+      },
+      // By name only, through the guard (#524). The SDK swallows a throw from
+      // this callback; the UI stream's onError below has no such catch.
+      onError: ({ error }) => {
+        streamErrored = true
+        safeLogStreamError('streamText error', error)
+      },
+      // The deadline cut the turn short (#354, #48).
+      onAbort: ({ steps }) => {
+        settleCancelled(steps)
+      },
+      onEnd: async ({ responseMessages, usage, finishReason }) => {
+        if (!settle()) return
+        // A refusal (Anthropic stop_reason 'refusal') ends normally with this
+        // finish reason, sometimes after part of a reply. It is no answer, so
+        // nothing is stored as one; the client shows its refused state (#275).
+        // Owner ruling: the user is not charged for it; its usage is still logged
+        // below as our cost. The balance and rate gates above ran as for any turn.
+        const refused = finishReason === REFUSED_FINISH_REASON
+        if (refused) {
+          safeLogInfo('chat turn refused', () => ({ conversationId, tier: tierConfig.tier }))
         }
-      }
-      const assistantText = readAssistantText()
-      // Empty text (model only called the tool and said nothing) → skip the
-      // insert; the [CONFIRMED]/[DENY] user message carries continuity.
-      if (assistantText && !unanswered) {
-        try {
-          await db.insert(messages).values({
-            conversationId,
-            role: 'assistant',
-            content: assistantText,
-          })
-        } catch (err) {
-          // By name only: a failed write's error can carry the reply text.
-          safeLogError('Failed to persist assistant message', err, { conversationId })
+        // A provider error mid-stream (#335) is a turn the user never got: like a
+        // refusal it is neither stored nor charged, and its usage is still logged
+        // as our cost. When the FIRST call fails before any output, onEnd never
+        // runs; a later step failing that way reaches onEnd via streamErrored.
+        // A stream cut off with no error (#352) is the same: a turn not given.
+        const failed =
+          finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason)
+        const unanswered = refused || failed
+        // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
+        // response (assistant tool-call + tool-result + optional final text);
+        // storing those blocks persists a dangling tool_use that breaks replay.
+        // The approval card is UI-only and its outcome re-enters as the user's
+        // [CONFIRMED]/[DENY] text, so the model needs none of the tool blocks.
+        // responseMessages aggregates every step, so multi-step tool turns still
+        // yield their final assistant text. A reply that cannot be read is not
+        // stored, and cannot skip the charge or the bump (#460).
+        const readAssistantText = (): string => {
+          try {
+            return responseMessages
+              .filter((m) => m.role === 'assistant')
+              .map((m) => extractText(m.content))
+              .join('')
+              .trim()
+          } catch (err) {
+            safeLogError('Failed to read the assistant reply — not stored', err)
+            return ''
+          }
         }
-      }
+        const assistantText = readAssistantText()
+        // Empty text (model only called the tool and said nothing) → skip the
+        // insert; the [CONFIRMED]/[DENY] user message carries continuity.
+        if (assistantText && !unanswered) {
+          try {
+            await db.insert(messages).values({
+              conversationId,
+              role: 'assistant',
+              content: assistantText,
+            })
+          } catch (err) {
+            // By name only: a failed write's error can carry the reply text.
+            safeLogError('Failed to persist assistant message', err, { conversationId })
+          }
+        }
 
-      if (usage) {
-        // v7 aggregates usage across ALL steps. Cache weighting × tier
-        // multiplier is ceiled exactly once so the two weightings share a
-        // single rounding step.
-        const weight = weighFinishedTurn(usage)
-        const total = Math.ceil(weight.raw * tierConfig.multiplier)
-        safeLogInfo('chat token usage', () => ({
-          usage,
-          weighted: total,
-          tier: tierConfig.tier,
-          mode: mode.name,
-          refused,
-          failed,
-          ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
-        }))
-        if (!unanswered) await charge(total)
-      }
+        if (usage) {
+          // v7 aggregates usage across ALL steps. Cache weighting × tier
+          // multiplier is ceiled exactly once so the two weightings share a
+          // single rounding step.
+          const weight = weighFinishedTurn(usage)
+          const total = Math.ceil(weight.raw * tierConfig.multiplier)
+          safeLogInfo('chat token usage', () => ({
+            usage,
+            weighted: total,
+            tier: tierConfig.tier,
+            mode: mode.name,
+            refused,
+            failed,
+            ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
+          }))
+          if (!unanswered) await charge(total)
+        }
 
-      await bumpExpiry()
-    },
-  })
+        await endTurn()
+      },
+    })
+  const result = await orEndTurn(startTurn)
 
   // #48: the SDK keeps every part for each reader, so this reader runs the
   // turn to its end whether or not the client is still reading the response.
@@ -429,12 +462,13 @@ export async function POST(req: NextRequest): Promise<Response> {
   // request scope) costs only that; the turn still runs while the process does.
   // The SDK settles a turn (onEnd or onAbort) before its stream ends, so a
   // turn still unsettled here ended with neither: a first provider call that
-  // failed before any output. It settles here, uncharged: the bump alone.
+  // failed before any output. It settles here, uncharged: the bump and the
+  // lock release alone.
   const generation = (async (): Promise<void> => {
     try {
       await result.consumeStream()
     } finally {
-      if (settle()) await bumpExpiry()
+      if (settle()) await endTurn()
     }
   })()
   try {

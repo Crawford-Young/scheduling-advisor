@@ -10,39 +10,33 @@ import {
 const SENT = new Date('2026-12-07T20:00:00Z')
 const SECOND_MS = 1_000
 const at = (offsetMs: number): Date => new Date(SENT.getTime() + offsetMs)
-// The conversation row's updated_at before the turn: bumped at every settle.
-const BEFORE = at(-60 * SECOND_MS)
+const USER_TURN = { role: 'user', createdAt: SENT }
 
+// #48 review: the turn's own signal is the in-flight lock (one per user, for
+// one conversation), not conversations.updated_at, which a title or model
+// write mid-turn moves too.
 describe('isReplyPending (#48)', () => {
-  it('a user turn newer than the last settle, inside the window: pending', () => {
-    expect(isReplyPending({ role: 'user', createdAt: SENT }, BEFORE, at(5 * SECOND_MS))).toBe(true)
+  it('a user turn while this conversation has a turn in flight: pending', () => {
+    expect(isReplyPending(USER_TURN, true, at(5 * SECOND_MS))).toBe(true)
   })
 
-  it('an assistant reply as the newest row: not pending', () => {
-    expect(isReplyPending({ role: 'assistant', createdAt: SENT }, BEFORE, SENT)).toBe(false)
+  it('an assistant reply as the newest row: not pending, even with a turn in flight', () => {
+    expect(isReplyPending({ role: 'assistant', createdAt: SENT }, true, SENT)).toBe(false)
   })
 
   it('no rows at all: not pending', () => {
-    expect(isReplyPending(undefined, BEFORE, SENT)).toBe(false)
+    expect(isReplyPending(undefined, true, SENT)).toBe(false)
   })
 
   // A refused, failed, tool-only or deadline-cut turn stores no reply, but
-  // its settle bumps the conversation's updated_at past the user turn.
-  it('a user turn whose turn has settled: not pending', () => {
-    const settled = at(8 * SECOND_MS)
-    expect(isReplyPending({ role: 'user', createdAt: SENT }, settled, at(9 * SECOND_MS))).toBe(
-      false,
-    )
+  // its end releases the lock.
+  it('a user turn with no turn in flight: not pending', () => {
+    expect(isReplyPending(USER_TURN, false, at(5 * SECOND_MS))).toBe(false)
   })
 
-  it('a settle in the same instant as the user turn counts as settled', () => {
-    expect(isReplyPending({ role: 'user', createdAt: SENT }, SENT, SENT)).toBe(false)
-  })
-
-  it('a turn older than the window is never pending, settled or not', () => {
-    const turn = { role: 'user', createdAt: SENT }
-    expect(isReplyPending(turn, BEFORE, at(REPLY_PENDING_WINDOW_MS - 1))).toBe(true)
-    expect(isReplyPending(turn, BEFORE, at(REPLY_PENDING_WINDOW_MS))).toBe(false)
+  it('a turn older than the window is never pending, in flight or not', () => {
+    expect(isReplyPending(USER_TURN, true, at(REPLY_PENDING_WINDOW_MS - 1))).toBe(true)
+    expect(isReplyPending(USER_TURN, true, at(REPLY_PENDING_WINDOW_MS))).toBe(false)
   })
 
   it('the window outlasts the turn deadline, and the poll stops within it', () => {

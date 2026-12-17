@@ -9,6 +9,7 @@ const messagesMock = vi.hoisted(() => vi.fn())
 const balanceMock = vi.hoisted(() => vi.fn())
 const reflectionMock = vi.hoisted(() => vi.fn())
 const newestTurnMock = vi.hoisted(() => vi.fn())
+const inFlightMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: () => authMock() }))
 vi.mock('next/navigation', () => ({
@@ -33,6 +34,9 @@ vi.mock('@/server/queries/day-reflection', () => ({
 }))
 vi.mock('@/server/queries/chat-turns', () => ({
   getNewestTurn: (userId: string, conversationId: string) => newestTurnMock(userId, conversationId),
+}))
+vi.mock('@/server/chat-turn-lock', () => ({
+  getChatTurnInFlight: (userId: string) => inFlightMock(userId),
 }))
 vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: async () => null }))
 vi.mock('@/components/chat/full-page-chat-layout', () => ({
@@ -89,11 +93,18 @@ const REFLECTION = {
 }
 
 function renderPage(seed?: string, conversationId: string = CONVO_ID): Promise<void> {
+  return pageElement(seed, conversationId).then((ui) => {
+    render(ui)
+  })
+}
+
+function pageElement(
+  seed?: string,
+  conversationId: string = CONVO_ID,
+): ReturnType<typeof ChatPage> {
   return ChatPage({
     params: Promise.resolve({ conversationId }),
     searchParams: Promise.resolve(seed === undefined ? {} : { seed }),
-  }).then((ui) => {
-    render(ui)
   })
 }
 
@@ -109,6 +120,7 @@ describe('ChatPage', () => {
     balanceMock.mockReset().mockResolvedValue(4)
     reflectionMock.mockReset().mockResolvedValue(REFLECTION)
     newestTurnMock.mockReset().mockResolvedValue(undefined)
+    inFlightMock.mockReset().mockResolvedValue(null)
   })
 
   it('redirects to /login when signed out', async () => {
@@ -202,11 +214,13 @@ describe('ChatPage', () => {
       return screen.getByTestId('layout').getAttribute('data-reply-pending')
     }
 
-    it('is pending when the newest turn is a user turn sent after the last settle', async () => {
+    it('is pending when the newest turn is a user turn and its turn is in flight here', async () => {
       vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
       pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      inFlightMock.mockResolvedValueOnce(CONVO_ID)
       await renderPage()
       expect(newestTurnMock).toHaveBeenCalledWith('user-1', CONVO_ID)
+      expect(inFlightMock).toHaveBeenCalledWith('user-1')
       expect(replyPending()).toBe('true')
     })
 
@@ -216,13 +230,24 @@ describe('ChatPage', () => {
         role: 'assistant',
         createdAt: new Date(NOW.getTime() + SECOND_MS),
       })
+      inFlightMock.mockResolvedValueOnce(CONVO_ID)
       await renderPage()
       expect(replyPending()).toBe('false')
     })
 
-    it('is not pending when the turn settled after the user turn was stored', async () => {
+    // #48 review: a refused, failed or deadline-cut turn stores no reply; its
+    // end releases the lock. A title or model write mid-turn changes nothing.
+    it('is not pending when no turn is in flight', async () => {
       vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
-      pendingAt(new Date(NOW.getTime() - SECOND_MS))
+      pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      await renderPage()
+      expect(replyPending()).toBe('false')
+    })
+
+    it('is not pending when the turn in flight is in another conversation', async () => {
+      vi.useFakeTimers({ now: NOW.getTime() + SECOND_MS * 5, toFake: ['Date'] })
+      pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      inFlightMock.mockResolvedValueOnce('00000000-0000-0000-0000-000000000001')
       await renderPage()
       expect(replyPending()).toBe('false')
     })
@@ -233,8 +258,16 @@ describe('ChatPage', () => {
         toFake: ['Date'],
       })
       pendingAt(new Date(NOW.getTime() + SECOND_MS))
+      inFlightMock.mockResolvedValueOnce(CONVO_ID)
       await renderPage()
       expect(replyPending()).toBe('false')
+    })
+
+    // #48 review: the layout holds the pending state it was armed with, so it
+    // is keyed by the conversation: a switch remounts it with fresh state.
+    it('keys the layout by the conversation id', async () => {
+      const ui = await pageElement()
+      expect(ui.key).toBe(CONVO_ID)
     })
 
     it('is not pending in an empty conversation', async () => {

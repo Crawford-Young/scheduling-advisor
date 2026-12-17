@@ -1,0 +1,77 @@
+import { redis } from '@/lib/redis'
+import { reportError } from '@/lib/report-error'
+import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
+
+// cybond-specs#48: one Cy turn in flight per user. The balance is read before
+// a turn and charged after it, so without this a user could start many turns
+// on one credit. A plain server module (never 'use server'): the route passes
+// the userId it got from auth(), and the chat page reads which conversation a
+// turn is running in.
+
+const KEY_PREFIX = 'chat-turn:'
+// What the stored value holds: the conversation, then the turn's own token.
+const VALUE_SEPARATOR = ':'
+// Past the reply-pending window no turn can still be running, so a lock its
+// release never reached (a function killed mid-turn) frees the user then.
+const TTL_MARGIN_MS = 10_000
+
+/** How long an unreleased lock lasts: just over the reply-pending window. */
+export const CHAT_TURN_LOCK_TTL_MS = REPLY_PENDING_WINDOW_MS + TTL_MARGIN_MS
+
+// Compare-and-delete in one step: a lock that lapsed and was taken by a newer
+// turn holds another value, so the older turn's release leaves it alone.
+const RELEASE_SCRIPT = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0`
+
+/**
+ * `held` (this turn may run; `release` ends it, and never throws), `busy`
+ * (another turn of the user's is in flight) or `unavailable` (Redis failed:
+ * the turn is refused, as a Cy turn spends model credits).
+ */
+export type ChatTurnLock =
+  | { readonly status: 'held'; readonly release: () => Promise<void> }
+  | { readonly status: 'busy' }
+  | { readonly status: 'unavailable' }
+
+function lockKey(userId: string): string {
+  return `${KEY_PREFIX}${userId}`
+}
+
+/** Takes the user's turn lock for a turn in `conversationId`. Never throws. */
+export async function acquireChatTurnLock(
+  userId: string,
+  conversationId: string,
+): Promise<ChatTurnLock> {
+  const key = lockKey(userId)
+  const value = `${conversationId}${VALUE_SEPARATOR}${crypto.randomUUID()}`
+  try {
+    const set = await redis.set(key, value, { nx: true, px: CHAT_TURN_LOCK_TTL_MS })
+    if (set !== 'OK') return { status: 'busy' }
+  } catch (error) {
+    reportError(error)
+    return { status: 'unavailable' }
+  }
+  const release = async (): Promise<void> => {
+    try {
+      await redis.eval(RELEASE_SCRIPT, [key], [value])
+    } catch (error) {
+      reportError(error)
+    }
+  }
+  return { status: 'held', release }
+}
+
+/**
+ * The conversation the user's turn is running in, or null when none is. For
+ * display only, so a failed read is null: the route refuses a second turn on
+ * its own. Never throws.
+ */
+export async function getChatTurnInFlight(userId: string): Promise<string | null> {
+  try {
+    const value = await redis.get<unknown>(lockKey(userId))
+    if (typeof value !== 'string') return null
+    return value.split(VALUE_SEPARATOR)[0] ?? null
+  } catch (error) {
+    reportError(error)
+    return null
+  }
+}

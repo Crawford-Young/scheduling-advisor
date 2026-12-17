@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getNewestTurn } from '@/server/queries/chat-turns'
+import { getChatTurnInFlight } from '@/server/chat-turn-lock'
 import { isReplyPending } from '@/lib/chat/reply-pending'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection } from '@/server/queries/day-reflection'
@@ -63,20 +64,29 @@ export default async function ChatPage({
 
   if (!conversation) notFound()
 
-  const [initialMessages, tokenBalance, signupDeal, newestTurn] = await Promise.all([
-    getConversationMessages(conversationId),
-    getTokenBalance(session.user.id),
-    getActiveSignupDeal(),
-    getNewestTurn(session.user.id, conversationId),
-  ])
+  const [initialMessages, tokenBalance, signupDeal, newestTurn, inFlightConversation] =
+    await Promise.all([
+      getConversationMessages(conversationId),
+      getTokenBalance(session.user.id),
+      getActiveSignupDeal(),
+      getNewestTurn(session.user.id, conversationId),
+      getChatTurnInFlight(session.user.id),
+    ])
   // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
   // layout shows Cy still replying and re-reads the page until the reply lands.
-  const replyPending = isReplyPending(newestTurn, conversation.updatedAt, new Date())
+  const replyPending = isReplyPending(
+    newestTurn,
+    inFlightConversation === conversationId,
+    new Date(),
+  )
   const { seed } = await searchParams
   const prefill = await dayPrefill(seed, conversation.type, initialMessages.length)
 
   return (
+    // Keyed by the conversation, so a switch remounts the layout and none of
+    // its state (the reply it awaits, the title, the model) carries over.
     <FullPageChatLayout
+      key={conversation.id}
       conversation={{
         id: conversation.id,
         type: conversation.type,

@@ -47,6 +47,14 @@ vi.mock('@/server/queries/conversation-expiry', () => ({
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
+// cybond-specs#48: one turn per user in flight. Held by default; a test
+// queues 'busy' or 'unavailable' with mockResolvedValueOnce.
+const { acquireTurnLock, releaseTurnLock } = vi.hoisted(() => {
+  const releaseTurnLock = vi.fn().mockResolvedValue(undefined)
+  const acquireTurnLock = vi.fn().mockResolvedValue({ status: 'held', release: releaseTurnLock })
+  return { acquireTurnLock, releaseTurnLock }
+})
+vi.mock('@/server/chat-turn-lock', () => ({ acquireChatTurnLock: acquireTurnLock }))
 vi.mock('ai', async () => {
   const actual = await vi.importActual<typeof import('ai')>('ai')
   return {
@@ -300,6 +308,7 @@ describe('POST /api/chat', () => {
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
         expect(deductTokens).not.toHaveBeenCalled()
         expect(streamText).not.toHaveBeenCalled()
+        expect(releaseTurnLock).toHaveBeenCalledTimes(1)
       },
     )
 
@@ -319,6 +328,77 @@ describe('POST /api/chat', () => {
       mockInsertValues.mockRejectedValueOnce(new Error('insert failed'))
       await expect(send()).rejects.toThrow()
       expect(bumpConversationExpiryForUser).not.toHaveBeenCalled()
+      // cybond-specs#48: but the turn's lock is freed, so the next send runs.
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+    })
+
+    // cybond-specs#48 review: streamText can throw before it returns a
+    // result. No settle runs then, so the bump and the lock release do.
+    it('a streamText that throws: bumps once, frees the lock after it, charges nothing', async () => {
+      mockAuthed()
+      vi.mocked(streamText).mockImplementationOnce(() => {
+        throw new TypeError('bad options')
+      })
+      await expect(send()).rejects.toThrow(TypeError)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+      expect(releaseTurnLock.mock.invocationCallOrder[0]).toBeGreaterThan(
+        vi.mocked(bumpConversationExpiryForUser).mock.invocationCallOrder[0]!,
+      )
+      expect(deductTokens).not.toHaveBeenCalled()
+    })
+  })
+
+  // cybond-specs#48: a turn outlives its request, so a second POST (a Retry
+  // after a dropped connection, a second tab) could start a second paid turn
+  // while the first still runs. One turn per user: the second is refused
+  // before anything is stored, run or charged.
+  describe('one turn per user in flight', () => {
+    const send = (): Promise<Response> =>
+      POST(makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }))
+
+    it("takes the caller's lock after the ownership check, before the user row is stored", async () => {
+      mockAuthed()
+      expect((await send()).status).toBe(200)
+      expect(acquireTurnLock).toHaveBeenCalledTimes(1)
+      expect(acquireTurnLock).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(acquireTurnLock.mock.invocationCallOrder[0]).toBeGreaterThan(
+        mockConvWhere.mock.invocationCallOrder[0]!,
+      )
+      expect(acquireTurnLock.mock.invocationCallOrder[0]).toBeLessThan(
+        mockInsertValues.mock.invocationCallOrder[0]!,
+      )
+      // The turn is still running (consumeStream never ends here): not freed.
+      expect(releaseTurnLock).not.toHaveBeenCalled()
+    })
+
+    it('a turn already in flight: 409, nothing stored, no model call, no charge', async () => {
+      mockAuthed()
+      acquireTurnLock.mockResolvedValueOnce({ status: 'busy' })
+      const res = await send()
+      expect(res.status).toBe(409)
+      expect(await res.json()).toEqual({ error: 'turn_in_flight' })
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(streamText).not.toHaveBeenCalled()
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(bumpConversationExpiryForUser).not.toHaveBeenCalled()
+    })
+
+    it('fails CLOSED when the lock cannot be read: 503, nothing stored, no model call', async () => {
+      mockAuthed()
+      acquireTurnLock.mockResolvedValueOnce({ status: 'unavailable' })
+      const res = await send()
+      expect(res.status).toBe(503)
+      expect(await res.json()).toEqual({ error: 'Service unavailable, try again' })
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(streamText).not.toHaveBeenCalled()
+    })
+
+    it('a conversation that is not the caller takes no lock', async () => {
+      mockAuthed()
+      mockConvWhere.mockResolvedValueOnce([])
+      expect((await send()).status).toBe(403)
+      expect(acquireTurnLock).not.toHaveBeenCalled()
     })
   })
 

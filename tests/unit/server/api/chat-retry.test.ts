@@ -94,6 +94,10 @@ vi.mock('@/server/queries/conversation-expiry', () => ({
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
+// cybond-specs#48: the one-turn lock is the route's own test's concern; held here.
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: vi.fn(async () => ({ status: 'held', release: async () => {} })),
+}))
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: vi.fn().mockResolvedValue(100),
   deductTokens: vi.fn().mockResolvedValue(undefined),
