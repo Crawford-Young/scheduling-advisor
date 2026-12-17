@@ -7,6 +7,7 @@ import { createSeries } from '@/server/actions/series'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import type { DayLookup } from '@/components/chat/use-day-events'
 import type { DayRange } from '@/lib/chat/day-range'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
@@ -155,7 +156,27 @@ function buildSeriesRuleFields(
   return {}
 }
 
-interface RecurringProposalInput {
+/**
+ * What a proposal built from one of the person's templates adds (cybond-specs#45):
+ * the template's blocks under fresh ids and its colour. Sent as-is on approval and
+ * validated by the action like any other payload; left out when absent.
+ */
+interface TemplateFields {
+  readonly details?: readonly DetailBlock[]
+  readonly color?: string | null
+}
+
+function templateFields(
+  details: TemplateFields['details'],
+  color: TemplateFields['color'],
+): TemplateFields {
+  return {
+    ...(details !== undefined && { details }),
+    ...(color !== undefined && { color }),
+  }
+}
+
+interface RecurringProposalInput extends TemplateFields {
   readonly title: string
   readonly date: string
   readonly start: string
@@ -168,7 +189,7 @@ interface RecurringProposalInput {
 // createSeries' input shape as this card emits it (analog of calendar-client's
 // SeriesSubmitInput) — typed so a field-name typo fails tsc, not just the
 // runtime zod parse.
-interface SeriesSubmitInput extends SeriesRuleFields {
+interface SeriesSubmitInput extends SeriesRuleFields, TemplateFields {
   readonly title: string
   readonly description?: string
   readonly freq: RecurrenceFrequency
@@ -194,6 +215,7 @@ function buildSeriesInput(
   return {
     title: input.title,
     ...(input.description !== undefined && { description: input.description }),
+    ...templateFields(input.details, input.color),
     freq: input.recurrence,
     ...buildSeriesRuleFields(input.recurrence, input.recurrenceDays, input.date),
     startMinutes,
@@ -218,6 +240,12 @@ export interface EventProposalCardProps {
   readonly recurrence?: RecurrenceFrequency
   readonly recurrenceDays?: readonly DayOfWeek[]
   readonly recurrenceCount?: number
+  /** A template's blocks (fresh ids), sent with the event on approval. */
+  readonly details?: readonly DetailBlock[]
+  /** A template's colour; null when it has none. */
+  readonly color?: string | null
+  /** The template the proposal was built from, shown as a plain text line. */
+  readonly templateName?: string
   /**
    * `created` is the new calendar row for a one-off proposal. A recurring confirm
    * passes nothing: createSeries returns a SERIES id, never an event row.
@@ -259,6 +287,9 @@ export function EventProposalCard({
   recurrence,
   recurrenceDays,
   recurrenceCount,
+  details,
+  color,
+  templateName,
   onConfirmed,
   onDenied,
   append,
@@ -306,6 +337,7 @@ export function EventProposalCard({
                 start,
                 recurrence,
                 ...(description !== undefined && { description }),
+                ...templateFields(details, color),
                 ...(recurrenceDays !== undefined && { recurrenceDays }),
                 ...(recurrenceCount !== undefined && { recurrenceCount }),
               },
@@ -319,6 +351,7 @@ export function EventProposalCard({
             startAt: anchorStart.toISOString(),
             endAt: anchorEnd.toISOString(),
             ...(description !== undefined && { description }),
+            ...templateFields(details, color),
           })
     } catch {
       result = { error: 'Request failed' }
@@ -400,6 +433,9 @@ export function EventProposalCard({
               <p className="text-muted-foreground mt-0.5 text-xs">{recurrenceSummary}</p>
             )}
             {description && <p className="text-muted-foreground mt-1 text-xs">{description}</p>}
+            {templateName && (
+              <p className="text-muted-foreground mt-1 text-xs">{`From template: ${templateName}`}</p>
+            )}
           </div>
 
           {showActions ? (

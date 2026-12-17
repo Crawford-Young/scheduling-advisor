@@ -75,8 +75,14 @@ vi.mock('@/components/chat/event-proposal-card', () => ({
     preview,
     dayRange,
     dayLookup,
+    details,
+    color,
+    templateName,
   }: {
     title: string
+    details?: unknown
+    color?: string | null
+    templateName?: string
     onConfirmed: (created: { id: string; title: string; start: string; end: string }) => void
     onDenied: (reason: string) => void
     preview?: React.ReactNode
@@ -85,6 +91,13 @@ vi.mock('@/components/chat/event-proposal-card', () => ({
   }) => (
     <div>
       <span>{title}</span>
+      <span
+        data-testid="card-template"
+        data-details={JSON.stringify(details)}
+        data-color={JSON.stringify(color)}
+      >
+        {templateName}
+      </span>
       <span data-testid="card-day" data-range={JSON.stringify(dayRange)}>
         {JSON.stringify(dayLookup)}
       </span>
@@ -152,6 +165,7 @@ const TOOL_OUTPUTS: readonly (readonly [string, unknown])[] = [
   ['deleteEvent', { id: 'e1' }],
   ['proposeAction', { action: 'Run', entityType: 'event' }],
   ['proposeEvent', { title: 'Standup', date: '2026-06-02', start: '09:00', end: '10:00' }],
+  ['proposeEvent', { error: 'Template not found' }],
   ['proposeMeasureEntry', MEASURE_PROPOSAL],
   ['showWeekCalendar', { weekStart: '2026-06-02', events: [] }],
   ['showScheduleSuggestion', {}],
@@ -671,6 +685,50 @@ describe('ToolResultRenderer', () => {
       expect(onEventProposed).toHaveBeenCalledWith(
         expect.objectContaining({ toolCallId: 'tc1', description: 'bring x-rays' }),
       )
+    })
+
+    // cybond-specs#45: a proposal built from a template carries its blocks,
+    // colour and name; an unknown template id is a tool error, never a card.
+    const templated = {
+      ...proposal,
+      details: [
+        { id: 'b6a1e3f0-1c2d-4e5f-8a9b-0c1d2e3f4a5b', kind: 'note', text: 'Rest', shared: false },
+      ],
+      color: 'blue',
+      templateName: 'Leg day',
+    }
+
+    it('hands the template fields to the card', () => {
+      render(<ToolResultRenderer toolInvocation={makeInvocation('proposeEvent', templated)} />)
+      const card = screen.getByTestId('card-template')
+      expect(card).toHaveTextContent('Leg day')
+      expect(card).toHaveAttribute('data-details', JSON.stringify(templated.details))
+      expect(card).toHaveAttribute('data-color', '"blue"')
+    })
+
+    it('threads the template fields into onEventProposed', () => {
+      const onEventProposed = vi.fn()
+      render(
+        <ToolResultRenderer
+          toolInvocation={makeInvocation('proposeEvent', templated)}
+          onEventProposed={onEventProposed}
+        />,
+      )
+      expect(onEventProposed).toHaveBeenCalledWith({ toolCallId: 'tc1', ...templated })
+    })
+
+    it('draws no card and proposes nothing for a tool error', () => {
+      const onEventProposed = vi.fn()
+      const result = { error: 'Template not found' }
+      const { container } = render(
+        <ToolResultRenderer
+          toolInvocation={makeInvocation('proposeEvent', result)}
+          onEventProposed={onEventProposed}
+        />,
+      )
+      expect(container.childElementCount).toBe(0)
+      expect(onEventProposed).not.toHaveBeenCalled()
+      expect(rendersToolResult('proposeEvent', result)).toBe(false)
     })
 
     it('threads the recurrence frequency into the slotted day preview', async () => {
