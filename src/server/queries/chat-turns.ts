@@ -1,31 +1,70 @@
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNull, type SQL } from 'drizzle-orm'
+import type { NewestTurn } from '@/lib/chat/reply-pending'
+
+/** What a resent user turn finds stored: see `readResentTurn`. */
+export type ResentTurn = 'stored' | 'answered' | 'unstored'
+
+// The newest row, and the one before it: a reply's own user turn.
+const RESENT_TURN_ROWS = 2
+
+// The user's own live conversation: owner-bound by the userId the caller got
+// from auth(), never by a client value. Shared by both reads below.
+function ownLiveConversation(userId: string, conversationId: string): SQL | undefined {
+  return and(
+    eq(messages.conversationId, conversationId),
+    eq(conversations.userId, userId),
+    isNull(conversations.deletedAt),
+  )
+}
 
 /**
- * Whether the newest stored row of the user's own live conversation is a user
- * turn with exactly this text. A chat Retry resends the trailing user turn,
- * which the first request already stored (#334, #353). Newest by created_at,
- * as the route's history read and the replay order both take it. Plain
- * server module: the caller passes the userId it got from auth().
+ * What a resent user turn finds stored (#334, #353, cybond-specs#48), from
+ * the two newest rows of the user's own live conversation:
+ * - `stored`: the newest row is this user turn, which a request whose turn
+ *   failed or was refused already stored; a Retry runs it without storing it again.
+ * - `answered`: the newest row is a reply, right after this user turn. Its
+ *   turn has ended answered (one reply row per turn), so a Retry would ask
+ *   the same question twice and charge twice.
+ * - `unstored`: anything else; the turn is new.
+ * Newest by created_at, as the route's history read and the replay order both
+ * take it. Plain server module: the caller passes the userId it got from auth().
  */
-export async function isStoredTrailingUserTurn(
+export async function readResentTurn(
   userId: string,
   conversationId: string,
   content: string,
-): Promise<boolean> {
-  const [newest] = await db
+): Promise<ResentTurn> {
+  const [newest, before] = await db
     .select({ role: messages.role, content: messages.content })
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-    .where(
-      and(
-        eq(messages.conversationId, conversationId),
-        eq(conversations.userId, userId),
-        isNull(conversations.deletedAt),
-      ),
-    )
+    .where(ownLiveConversation(userId, conversationId))
+    .orderBy(desc(messages.createdAt))
+    .limit(RESENT_TURN_ROWS)
+  if (newest?.role === 'user') return newest.content === content ? 'stored' : 'unstored'
+  const answered =
+    newest?.role === 'assistant' && before?.role === 'user' && before.content === content
+  return answered ? 'answered' : 'unstored'
+}
+
+/**
+ * The newest stored row of the user's own live conversation: its role and
+ * when it was stored, never its text. The chat page reads it to tell a reply
+ * still being generated after a reload (cybond-specs#48). Undefined when the
+ * conversation has no rows or is not the caller's.
+ */
+export async function getNewestTurn(
+  userId: string,
+  conversationId: string,
+): Promise<NewestTurn | undefined> {
+  const [newest] = await db
+    .select({ role: messages.role, createdAt: messages.createdAt })
+    .from(messages)
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .where(ownLiveConversation(userId, conversationId))
     .orderBy(desc(messages.createdAt))
     .limit(1)
-  return newest?.role === 'user' && newest.content === content
+  return newest
 }

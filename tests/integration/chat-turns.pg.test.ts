@@ -1,10 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The chat Retry check (#334, #353) against a real Postgres
+// The chat Retry check (#334, #353, cybond-specs#48) against a real Postgres
 // (docs/agents/testing-and-qa.md, "Postgres integration tests"): whether the
-// newest stored row of the caller's own live conversation is a user turn with
-// exactly the resent text. The scoping and the ordering are the SQL's, so
-// nothing but server-only is mocked.
+// newest stored rows of the caller's own live conversation hold the resent
+// user turn ('stored'), its reply ('answered'), or neither ('unstored'). The
+// scoping and the ordering are the SQL's, so nothing but server-only is mocked.
 
 vi.mock('server-only', () => ({}))
 
@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
-import { isStoredTrailingUserTurn } from '@/server/queries/chat-turns'
+import { readResentTurn } from '@/server/queries/chat-turns'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '4a000000-0000-4000-8000-00000000004a'
@@ -44,7 +44,7 @@ async function storeRows(
   )
 }
 
-describe('isStoredTrailingUserTurn on Postgres', () => {
+describe('readResentTurn on Postgres', () => {
   beforeAll(async () => {
     await resetDatabase()
     await db.insert(users).values([
@@ -57,21 +57,40 @@ describe('isStoredTrailingUserTurn on Postgres', () => {
     conversationId = await newConversation(OWNER)
   })
 
-  it('true when the newest row is the same user turn', async () => {
+  it('stored when the newest row is the same user turn', async () => {
     await storeRows(conversationId, [
       ['user', 'Hello'],
       ['assistant', 'Hi there.'],
       ['user', TEXT],
     ])
-    expect(await isStoredTrailingUserTurn(OWNER, conversationId, TEXT)).toBe(true)
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('stored')
   })
 
-  it('false when the newest row is an assistant reply, though an older user row matches', async () => {
+  it('answered when the newest row is the reply to the same user turn', async () => {
     await storeRows(conversationId, [
       ['user', TEXT],
       ['assistant', 'Here is your plan.'],
     ])
-    expect(await isStoredTrailingUserTurn(OWNER, conversationId, TEXT)).toBe(false)
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('answered')
+  })
+
+  // cybond-specs#48: a charged tool-only turn stores an empty reply row.
+  it('answered when the newest row is the empty reply of a tool-only turn', async () => {
+    await storeRows(conversationId, [
+      ['user', TEXT],
+      ['assistant', ''],
+    ])
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('answered')
+  })
+
+  it('unstored when the newest reply answers another question, though an older row matches', async () => {
+    await storeRows(conversationId, [
+      ['user', TEXT],
+      ['assistant', 'Here is your plan.'],
+      ['user', 'Plan my month'],
+      ['assistant', 'Here is your month.'],
+    ])
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('unstored')
   })
 
   it('reads the newest row by created_at, not by insert order', async () => {
@@ -79,26 +98,26 @@ describe('isStoredTrailingUserTurn on Postgres', () => {
       { conversationId, role: 'user', content: TEXT, createdAt: new Date(BASE + SECOND_MS) },
       { conversationId, role: 'assistant', content: 'Later reply', createdAt: new Date(BASE) },
     ])
-    expect(await isStoredTrailingUserTurn(OWNER, conversationId, TEXT)).toBe(true)
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('stored')
   })
 
-  it('false for different text, or a structured row with the same text', async () => {
+  it('unstored for different text, or a structured row with the same text', async () => {
     await storeRows(conversationId, [['user', 'Plan my month']])
-    expect(await isStoredTrailingUserTurn(OWNER, conversationId, TEXT)).toBe(false)
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('unstored')
     const structured = await newConversation(OWNER)
     await storeRows(structured, [['user', [{ type: 'text', text: TEXT }]]])
-    expect(await isStoredTrailingUserTurn(OWNER, structured, TEXT)).toBe(false)
+    expect(await readResentTurn(OWNER, structured, TEXT)).toBe('unstored')
   })
 
-  it('false for an empty conversation', async () => {
-    expect(await isStoredTrailingUserTurn(OWNER, conversationId, TEXT)).toBe(false)
+  it('unstored for an empty conversation', async () => {
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('unstored')
   })
 
-  it("false for another user's conversation, even with the same trailing turn", async () => {
+  it("unstored for another user's conversation, even with the same trailing turn", async () => {
     const foreign = await newConversation(OTHER)
     await storeRows(foreign, [['user', TEXT]])
-    expect(await isStoredTrailingUserTurn(OWNER, foreign, TEXT)).toBe(false)
-    expect(await isStoredTrailingUserTurn(OTHER, foreign, TEXT)).toBe(true)
+    expect(await readResentTurn(OWNER, foreign, TEXT)).toBe('unstored')
+    expect(await readResentTurn(OTHER, foreign, TEXT)).toBe('stored')
   })
 
   it("reads only this conversation's rows, not the user's newest row elsewhere", async () => {
@@ -109,15 +128,15 @@ describe('isStoredTrailingUserTurn on Postgres', () => {
       .update(messages)
       .set({ createdAt: new Date(BASE + SECOND_MS) })
       .where(eq(messages.conversationId, elsewhere))
-    expect(await isStoredTrailingUserTurn(OWNER, conversationId, TEXT)).toBe(false)
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('unstored')
   })
 
-  it('false for a soft-deleted conversation', async () => {
+  it('unstored for a soft-deleted conversation', async () => {
     await storeRows(conversationId, [['user', TEXT]])
     await db
       .update(conversations)
       .set({ deletedAt: new Date() })
       .where(eq(conversations.id, conversationId))
-    expect(await isStoredTrailingUserTurn(OWNER, conversationId, TEXT)).toBe(false)
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('unstored')
   })
 })

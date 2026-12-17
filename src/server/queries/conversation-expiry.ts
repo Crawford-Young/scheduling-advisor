@@ -1,6 +1,6 @@
 import { db } from '@/db'
 import { conversations } from '@/db/schema'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 
 /** How long a conversation lives after it is opened or last used. */
 export const CONVERSATION_TTL_DAYS = 30
@@ -24,6 +24,6 @@ export async function bumpConversationExpiryForUser(
 ): Promise<void> {
   await db
     .update(conversations)
-    .set({ expiresAt: conversationExpiryFromNow(), updatedAt: new Date() })
+    .set({ expiresAt: conversationExpiryFromNow(), updatedAt: sql`now()` })
     .where(and(eq(conversations.id, conversationId), eq(conversations.userId, userId)))
 }

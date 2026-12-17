@@ -15,6 +15,8 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { extractText } from '@/lib/chat/message-content'
+import { isConnectionLost } from '@/lib/chat/stream-error'
+import { HTTP_CONFLICT, turnInFlightPlace } from '@/lib/chat/turn-in-flight'
 import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { cn } from '@/lib/utils'
@@ -61,10 +63,13 @@ interface RecoveryAction {
   readonly href?: string
 }
 
-/** What the error row says and the one way on it offers; no `action` means Retry. */
+/**
+ * What the error row says and the one way on it offers: no `action` means
+ * Retry, and a null one offers nothing (the unsent text waits in the composer).
+ */
 interface ErrorRecovery {
   readonly message: string
-  readonly action?: RecoveryAction
+  readonly action?: RecoveryAction | null
 }
 
 function reloadPage(): void {
@@ -89,19 +94,65 @@ const SIGNED_OUT_RECOVERY: ErrorRecovery = {
   action: { label: 'Sign in again', run: signInAgain },
 }
 
+/** A reload shows the reply still in flight, or the one that landed. */
+const RELOAD_TO_SEE_REPLY: RecoveryAction = { label: 'Reload to see the reply', run: reloadPage }
+const STILL_ANSWERING_RECOVERY: ErrorRecovery = {
+  message: 'Cy is still answering.',
+  action: RELOAD_TO_SEE_REPLY,
+}
+// A Retry whose reply already landed (#48 review): it is stored, not running.
+const ALREADY_ANSWERED_RECOVERY: ErrorRecovery = {
+  message: 'Cy already answered.',
+  action: RELOAD_TO_SEE_REPLY,
+}
+// The lock is per user (#48 review): a turn in another chat brings no reply to
+// this page, so nothing here promises one. Sending again works once it ends.
+const ANSWERING_ELSEWHERE_RECOVERY: ErrorRecovery = {
+  message: 'Cy is still answering in another chat. Try again in a moment.',
+  action: null,
+}
+const ANSWERING_SOMEWHERE_RECOVERY: ErrorRecovery = {
+  message: 'Cy is still answering. Try again in a moment.',
+  action: null,
+}
+/**
+ * The connection failed after the POST went out (#48 review). The turn may
+ * still be running on the server, and a Retry (regenerate) after it lands
+ * would store the question again and charge again; a reload shows the truth.
+ */
+const CONNECTION_LOST_RECOVERY: ErrorRecovery = {
+  message: 'The connection to Cy dropped.',
+  action: RELOAD_TO_SEE_REPLY,
+}
+
 /** Same wording and destination as the zero-balance composer in `ChatSurface`. */
 const OUT_OF_TOKENS_RECOVERY: ErrorRecovery = {
   message: "You're out of tokens.",
   action: { label: 'Get tokens', href: '/tokens' },
 }
 
+const IN_FLIGHT_RECOVERY = {
+  answered: ALREADY_ANSWERED_RECOVERY,
+  here: STILL_ANSWERING_RECOVERY,
+  elsewhere: ANSWERING_ELSEWHERE_RECOVERY,
+  unknown: ANSWERING_SOMEWHERE_RECOVERY,
+} as const
+
 function recoveryFor(error: Error): ErrorRecovery {
+  // Every error the route streams reaches useChat as one fixed text (#335):
+  // that turn has ended, so a Retry starts the only one. Any other error that
+  // is no HTTP answer is the connection failing on the way.
+  if (isConnectionLost(error)) return CONNECTION_LOST_RECOVERY
   if (!APICallError.isInstance(error)) return RETRY_RECOVERY
   switch (error.statusCode) {
     case HTTP_UNAUTHORIZED:
       return SIGNED_OUT_RECOVERY
     case HTTP_PAYMENT_REQUIRED:
       return OUT_OF_TOKENS_RECOVERY
+    // Another turn is still in flight (cybond-specs#48), or a Retry's reply
+    // already landed: the body says whether in this chat.
+    case HTTP_CONFLICT:
+      return IN_FLIGHT_RECOVERY[turnInFlightPlace(error.responseBody)]
     case HTTP_BAD_REQUEST:
     case HTTP_FORBIDDEN:
       return REFUSED_RECOVERY
@@ -129,12 +180,34 @@ function limitAnnouncement(length: number): string {
 // with the first line of the bubble.
 const ROW_AVATAR_CLASS = 'size-7 mt-0.5'
 
+// A live region announces a change to its text, and a region that mounts
+// with its text already in it is not reliably announced. So the note's
+// region mounts empty and its text goes in a frame later (#48 review).
+interface LiveNoteProps {
+  readonly text: string
+}
+
+function LiveNote({ text }: LiveNoteProps): React.JSX.Element {
+  const [shown, setShown] = React.useState('')
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => setShown(text))
+    return () => cancelAnimationFrame(frame)
+  }, [text])
+  return (
+    <span role="status" className="text-muted-foreground text-sm">
+      {shown}
+    </span>
+  )
+}
+
 export interface ChatMessagesPanelProps {
   readonly messages: readonly UIMessage[]
   readonly input: string
   readonly setInput: (value: string) => void
   readonly handleSubmit: (e?: React.FormEvent) => void
   readonly isLoading: boolean
+  // Said beside the loading dots, e.g. a reply still coming after a reload (#48).
+  readonly loadingNote?: string
   readonly append: (message: ChatAppendMessage) => void
   readonly onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
   readonly onItemConfirmed?: (
@@ -164,6 +237,7 @@ export function ChatMessagesPanel({
   setInput,
   handleSubmit,
   isLoading,
+  loadingNote,
   append,
   onScheduleUpdate,
   onItemConfirmed,
@@ -289,7 +363,7 @@ export function ChatMessagesPanel({
               <p role="alert" className="text-destructive-text text-sm">
                 {recovery.message}
               </p>
-              {recovery.action?.href ? (
+              {recovery.action === null ? null : recovery.action?.href ? (
                 // A replaced composer (zero balance) already offers this link; one is enough.
                 inputReplacement === undefined && (
                   <Button asChild variant="ghost" size="sm">
@@ -313,7 +387,10 @@ export function ChatMessagesPanel({
           isLoading && (
             <div className="flex justify-start gap-2">
               <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-              <div className="bg-surface-raised rounded-lg px-3 py-2" data-testid="loading-dots">
+              <div
+                className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2"
+                data-testid="loading-dots"
+              >
                 <div className="flex gap-1">
                   <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
                   <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
@@ -323,6 +400,7 @@ export function ChatMessagesPanel({
                     •
                   </span>
                 </div>
+                {loadingNote && <LiveNote text={loadingNote} />}
               </div>
             </div>
           )
