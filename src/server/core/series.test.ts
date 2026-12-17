@@ -64,6 +64,14 @@ vi.mock('@/server/google-import/skip-slots', () => ({
   notLinked: () => NOT_LINKED,
   linked: () => LINKED,
 }))
+// The check-in conditions (#771), pinned as text in src/server/check-in-kept.test.ts:
+// a rule edit's DELETE keeps every row a check-in names.
+const NO_CHECK_IN = vi.hoisted(() => ({ op: 'noCheckIn' }))
+const HAS_CHECK_IN = vi.hoisted(() => ({ op: 'hasCheckIn' }))
+vi.mock('@/server/check-in-kept', () => ({
+  noCheckIn: () => NO_CHECK_IN,
+  hasCheckIn: () => HAS_CHECK_IN,
+}))
 vi.mock('@/server/sharing-defaults', () => ({
   resolveSharingFor: vi.fn().mockResolvedValue({
     visibility: 'private',
@@ -91,6 +99,7 @@ vi.mock('@/db/schema', () => ({
     startAt: 'events.startAt',
     fixed: 'events.fixed',
     remindMinutesBefore: 'events.remindMinutesBefore',
+    tracked: 'events.tracked',
   },
   eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', fixed: 'eventSeries.fixed' },
 }))
@@ -184,6 +193,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     ...WEEKLY,
     description: null,
     location: null,
+    dayVariants: [],
     color: null,
     visibility: 'private',
     locationVisible: false,
@@ -260,6 +270,16 @@ describe('createSeriesFor', () => {
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
   })
 
+  it('tracks a new series unless the input says otherwise (#798)', async () => {
+    mockInsertReturning.mockResolvedValue([seriesRow()])
+
+    await createSeriesFor(USER_B, WEEKLY)
+    await createSeriesFor(USER_B, { ...WEEKLY, tracked: false })
+
+    expect(mockInsertValues.mock.calls[0]![0]).toMatchObject({ tracked: true })
+    expect(mockInsertValues.mock.calls[1]![0]).toMatchObject({ tracked: false })
+  })
+
   it('validates the input itself: an invalid rule writes nothing', async () => {
     const result = await createSeriesFor(USER_B, { ...WEEKLY, weekdays: [] })
 
@@ -288,6 +308,14 @@ describe('createDaySeriesFor', () => {
     expect(result).toEqual({ data: row })
     expect(insertedSeries()).toMatchObject({ userId: USER_B, freq: 'weekly' })
     expect(mockAuth).not.toHaveBeenCalled()
+  })
+
+  it('tracks the series, as any new series (#798)', async () => {
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+
+    await createDaySeriesFor(USER_B, DAY_SERIES)
+
+    expect(insertedSeries()).toMatchObject({ tracked: true })
   })
 
   it('plans the dragged span from the anchor mark and stores the mark the plan ends at', async () => {
@@ -529,7 +557,7 @@ describe('updateSeriesFor', () => {
 
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
     })
   })
 
@@ -543,7 +571,7 @@ describe('updateSeriesFor', () => {
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
     })
     // Nothing is read here to decide which rows stay: the one read is the series row.
     expect(mockSelect).toHaveBeenCalledTimes(1)
@@ -607,7 +635,7 @@ describe('updateSeriesFor', () => {
 
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED, NO_CHECK_IN],
     })
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ fixed: false }),
@@ -637,6 +665,113 @@ describe('updateSeriesFor', () => {
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: '-0500' })
 
     expect(result).toHaveProperty('error')
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+// cybond-specs#46: day variants are validated against the merged rule, but not
+// stored yet; generation reads them first (the follow-up), so a create plans a
+// row with none and an edit never writes them.
+describe('series day variants: validated, not yet stored', () => {
+  it('plans and stores a new series with no variants and no merge target', async () => {
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+    mockPlanSeriesGeneration.mockResolvedValueOnce(CREATE_PLAN)
+
+    await createSeriesFor(USER_B, { ...WEEKLY, dayVariants: [{ weekday: 1, title: 'Legs' }] })
+
+    expect(plannedSeries()).toEqual(
+      expect.objectContaining({ dayVariants: [], mergedIntoId: null }),
+    )
+    expect(insertedSeries()).toEqual(
+      expect.objectContaining({ dayVariants: [], mergedIntoId: null }),
+    )
+  })
+
+  it('refuses sent variants on a day the merged weekly rule does not run, writing nothing', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [{ weekday: 2 }] })
+
+    expect(result).toHaveProperty('error')
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('checks the stored variants against a weekday edit that drops their day', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ dayVariants: [{ weekday: 3 }] })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, weekdays: [1, 5] })
+
+    expect(result).toHaveProperty('error')
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('accepts valid sent variants but leaves them out of the write', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ title: 'Lift' })])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      title: 'Lift',
+      dayVariants: [{ weekday: 1, startMinutes: 420 }],
+    })
+
+    expect(result).not.toHaveProperty('error')
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('dayVariants')
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesFor: the "Uses gear" switch (#758)', () => {
+  it.each([true, false])(
+    'writes usesGear %s to the given user’s series row alone, as a plain update',
+    async (usesGear) => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ usesGear: !usesGear })])
+      const updated = seriesRow({ usesGear })
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, usesGear })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ usesGear, updatedAt: SERIES_STAMP }),
+      )
+      expect(mockUpdateWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
+      // One statement on the series row: no occurrence, and never a gear row
+      // (switching it off leaves the person's items where they are, under Other).
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+      expect(mockDelete).not.toHaveBeenCalled()
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockBatch).not.toHaveBeenCalled()
+      expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+    },
+  )
+
+  it('writes nothing to usesGear when the edit does not send it', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ usesGear: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ usesGear: true, title: 'Lift' })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Lift' })
+
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('usesGear')
+  })
+
+  it('carries usesGear in the series write of a rule change too', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, usesGear: true })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, usesGear: true })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ startMinutes: 600, usesGear: true }),
+    )
+  })
+
+  it('refuses a usesGear that is not a boolean, before any read', async () => {
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, usesGear: 'yes' })
+
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 })
@@ -740,7 +875,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     await ruleEdit()
     expect(mockDeleteWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
     })
 
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
@@ -748,7 +883,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
     expect(mockDeleteWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_LINKED],
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED, NO_CHECK_IN],
     })
   })
 
@@ -999,6 +1134,117 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
 // row and the carry to its upcoming occurrences go in ONE batch (one
 // transaction), so a failure anywhere leaves both as they were: nothing is
 // put back, because nothing was written.
+// #798: a series is tracked by default, and a tracked change reaches every
+// pending occurrence, past ones too, so today's earlier rows join (or leave)
+// tonight's check-in. Completed rows keep the flag they had.
+describe('updateSeriesFor: a tracked change carries to every pending occurrence (#798)', () => {
+  /** Every pending occurrence of this series for this user, whatever its time. */
+  const PENDING_OF_B = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'events.seriesId', val: SERIES_ID },
+      { op: 'eq', col: 'events.userId', val: USER_B },
+      { op: 'eq', col: 'events.status', val: 'pending' },
+    ],
+  }
+  const STILL_ON = (flag: boolean): Record<string, unknown> => ({
+    op: 'and',
+    args: [PENDING_OF_B, { op: 'eq', col: 'events.tracked', val: flag }],
+  })
+
+  it('tracking a series sets tracked = true on its pending occurrences still untracked', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: false })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ tracked: true })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true })
+
+    expect(result).toEqual({ data: seriesRow({ tracked: true }) })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({ tracked: true, updatedAt: SERIES_STAMP }),
+    )
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { tracked: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
+    // No time bound: a pending row earlier today joins tonight's check-in.
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(false))
+  })
+
+  it('untracking a series sets tracked = false on its pending occurrences still tracked', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ tracked: false })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: false })
+
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      tracked: false,
+      updatedAt: expect.any(Date),
+    })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(true))
+  })
+
+  it('writes the fixed carry and the tracked carry as statements of their own when both change', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true, tracked: true })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true, tracked: true })
+
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, FUTURE_PENDING_OF_B)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(3, { tracked: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, STILL_ON(false))
+  })
+
+  it('writes no occurrence when the call sends the stored tracked value again', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ tracked: true })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true, title: 'Renamed' })
+
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('carries it in a rule change too: after the DELETE and before the rebuilt rows', async () => {
+    const rows = [{ seriesId: SERIES_ID, userId: USER_B, startAt: new Date('2026-03-03') }]
+    mockPlanSeriesGeneration.mockResolvedValueOnce({ rows, generatedThrough: PLANNED_MARK })
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: false })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, tracked: true })])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      startMinutes: 600,
+      tracked: true,
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { tracked: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(false))
+    // The rebuilt rows take the series' new value from the plan's row.
+    expect(plannedSeries()).toMatchObject({ tracked: true })
+    const order = [
+      mockDeleteWhere.mock.invocationCallOrder[0]!,
+      mockUpdateWhere.mock.invocationCallOrder[1]!,
+      mockInsertValues.mock.invocationCallOrder[0]!,
+    ]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('a rule change that leaves tracked alone writes no tracked carry', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, tracked: true })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, tracked: true })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('updateSeriesFor when a fixed or reminder save fails (#387)', () => {
   const failure = (text: string): Error =>
     Object.assign(new Error(`Failed query: update ... params: ${text}`), {
@@ -1364,7 +1610,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
 })
 
 describe('countKeptFixedOccurrencesFor', () => {
-  it('counts the upcoming occurrences a rule edit keeps: fixed on their own or linked', async () => {
+  it('counts the upcoming occurrences a rule edit keeps: fixed on their own, linked or checked in', async () => {
     mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 2 }])
 
     const result = await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID, kind: 'edit' })
@@ -1372,7 +1618,8 @@ describe('countKeptFixedOccurrencesFor', () => {
     expect(result).toEqual({ data: { count: 2 } })
     // One WHERE, so a row both fixed and linked is one row: upcoming, and
     // either fixed itself (series row not fixed) or pointed at by a link (the
-    // rows `notLinked()` keeps out of the edit's DELETE, a fixed series' too).
+    // rows `notLinked()` keeps out of the edit's DELETE, a fixed series' too)
+    // or named by a check-in (the rows `noCheckIn()` keeps out of it, #771).
     expect(mockSelectWhere).toHaveBeenNthCalledWith(1, FIXED_SERIES_OF_B)
     expect(mockSelectWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
@@ -1389,6 +1636,7 @@ describe('countKeptFixedOccurrencesFor', () => {
               ],
             },
             LINKED,
+            HAS_CHECK_IN,
           ],
         },
       ],

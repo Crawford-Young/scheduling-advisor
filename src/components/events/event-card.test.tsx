@@ -11,7 +11,7 @@ import {
   seriesActionsRow,
   seriesTableRow,
 } from '../../../tests/mocks/events-table-fixtures'
-import type { EventsTableRowData } from './event-table-rows'
+import type { EventsListRowData } from './event-table-rows'
 import { EventCard } from './event-card'
 
 const refreshMock = vi.fn()
@@ -60,7 +60,7 @@ vi.mock('@/components/habits/use-row-actions', () => ({
   }),
 }))
 
-function renderCard(row: EventsTableRowData): { readonly container: HTMLElement } {
+function renderCard(row: EventsListRowData): { readonly container: HTMLElement } {
   return render(
     <ul>
       <EventCard row={row} use24h={false} shareDetailsByDefault />
@@ -85,9 +85,34 @@ describe('EventCard — a series', () => {
   it('heads the card with the title and stacks its type, pattern and next start', () => {
     renderCard(seriesTableRow())
     expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
-    expect(card()).toHaveTextContent('Repeating')
-    expect(card()).toHaveTextContent(/Mon\/Wed\/Fri/)
+    expect(card()).toHaveTextContent('Repeating · Mon, Wed, Fri · 7:00 AM · 30m')
     expect(card()).toHaveTextContent(/Next Dec 9/)
+  })
+
+  // cybond-specs#46: the pattern in words, linked to the series.
+  // In place, like the row's Edit: a link to /events?edit= would drop the list's view.
+  it('opens the series from its pattern words, named with its title', async () => {
+    renderCard(seriesTableRow())
+    const words = within(card()).getByRole('button', { name: 'Mon, Wed, Fri: Morning run' })
+    expect(words).toHaveTextContent('Mon, Wed, Fri')
+    expect(within(card()).queryByRole('link', { name: /Mon, Wed, Fri/ })).toBeNull()
+    await userEvent.click(words)
+    expect(seriesActions.openEdit).toHaveBeenCalled()
+  })
+
+  it('ends the pattern line with the end date when the series has one', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ until: '2026-08-01T12:00:00.000Z' }) }))
+    expect(card()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · ends 8/1/2026')
+  })
+
+  it('says "Every weekday" for a Monday-to-Friday series', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ weekdays: [1, 2, 3, 4, 5] }) }))
+    expect(card()).toHaveTextContent('Repeating · Every weekday')
+  })
+
+  it('says "Every day" for a daily series', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ freq: 'daily', weekdays: null }) }))
+    expect(card()).toHaveTextContent('Repeating · Every day')
   })
 
   it('names the goal the series works toward in its meta lines, linked to the goal', () => {
@@ -117,6 +142,24 @@ describe('EventCard — a series', () => {
       within(card()).getByRole('progressbar', { name: 'Morning run: 2 of 3 sessions this week' }),
     ).toBeInTheDocument()
     expect(card()).toHaveTextContent('4-week streak')
+  })
+
+  it('counts sessions with no bar when there is no weekly target', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ weeklyTarget: null }) }))
+    expect(card()).toHaveTextContent('2 done')
+    expect(card()).not.toHaveTextContent('2 of')
+    expect(within(card()).queryByRole('progressbar')).toBeNull()
+  })
+
+  it('says one week in the singular', () => {
+    renderCard(seriesTableRow({ streak: 1 }))
+    expect(card()).toHaveTextContent('1-week streak')
+  })
+
+  it('reads "No streak yet" before the first week is met', () => {
+    renderCard(seriesTableRow({ streak: 0 }))
+    expect(card()).toHaveTextContent('No streak yet')
+    expect(card()).not.toHaveTextContent('0-week')
   })
 
   it('shows "Not tracked" and no progress for an untracked series', () => {
@@ -173,6 +216,17 @@ describe('EventCard — a series', () => {
     expect(screen.getByTestId('series-dialogs')).toHaveAttribute('data-title', 'Morning run')
     expect(seriesActions.args[0]).toMatchObject({ use24h: false, shareDetailsByDefault: true })
   })
+
+  it('edits the series the optimistic switch shows, so a save keeps the new tracking', async () => {
+    let resolve: (value: unknown) => void = () => undefined
+    vi.mocked(updateSeries).mockReturnValue(new Promise((r) => (resolve = r)) as never)
+    const user = userEvent.setup()
+    renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
+    await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
+    expect(seriesActions.args.at(-1)).toMatchObject({ series: { tracked: true } })
+    // Settle it: React holds every optimistic value until ALL transitions end.
+    await act(async () => resolve({ data: {} }))
+  })
 })
 
 describe('EventCard — a one-off event', () => {
@@ -217,6 +271,17 @@ describe('EventCard — a one-off event', () => {
     expect(refreshMock).toHaveBeenCalled()
   })
 
+  it('a refused one-off change toasts and goes back', async () => {
+    vi.mocked(updateEvent).mockResolvedValue({ error: 'Not found' } as never)
+    const user = userEvent.setup()
+    renderCard(eventTableRow({ tracked: true }))
+    await user.click(screen.getByRole('switch', { name: 'Track Dentist' }))
+    expect(updateEvent).toHaveBeenCalledWith({ id: 'evt-1', tracked: false })
+    expect(toast.error).toHaveBeenCalledWith('Could not update tracking for Dentist')
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Track Dentist' })).toBeChecked())
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
   it('completes, edits and deletes through the shared event actions, with 44px buttons', async () => {
     const user = userEvent.setup()
     renderCard(eventTableRow())
@@ -237,6 +302,38 @@ describe('EventCard — a one-off event', () => {
     eventActions.completeLabel = 'Mark pending'
     renderCard(eventTableRow())
     expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeDisabled()
+  })
+})
+
+describe('EventCard — one entry at every width (#802)', () => {
+  it('titles the entry with an h3, under its group heading', () => {
+    renderCard(seriesTableRow())
+    expect(within(card()).getByRole('heading', { level: 3, name: 'Morning run' })).toBeVisible()
+  })
+
+  it('renders each entry once: one switch and one set of actions, no second layout', () => {
+    renderCard(eventTableRow())
+    expect(screen.getAllByRole('switch')).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Edit event: Dentist' })).toHaveLength(1)
+  })
+
+  it.each([
+    ['a series', seriesTableRow()],
+    ['a one-off', eventTableRow()],
+  ])('lays %s out as one row from sm: title, timing, progress, switch, actions', (_, row) => {
+    renderCard(row)
+    expect(card()).toHaveClass('grid', 'sm:items-center')
+    const title = within(card()).getByRole('heading').closest('[data-part]')
+    const timing = card().querySelector('[data-part="meta"]')
+    const progress = card().querySelector('[data-part="tracking"]')
+    const toggle = screen.getByRole('switch').closest('[data-part]')
+    const actions = card().querySelector('[data-part="actions"]')
+    expect(title).toHaveClass('sm:col-start-1', 'sm:row-start-1')
+    expect(timing).toHaveClass('sm:col-start-2', 'sm:row-start-1')
+    expect(progress).toHaveClass('sm:col-start-3', 'sm:row-start-1')
+    expect(toggle).toHaveClass('sm:col-start-4', 'sm:row-start-1')
+    // A fixed actions column, so two and three buttons line up across rows.
+    expect(actions).toHaveClass('sm:col-start-5', 'sm:row-start-1', 'sm:w-33')
   })
 })
 

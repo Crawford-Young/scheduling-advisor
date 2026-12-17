@@ -78,6 +78,9 @@ const UPCOMING_PENDING = [
 const UPCOMING_PENDING_PARAMS = [SERIES, USER, 'pending', NOW.toISOString()]
 /** The stand-in for the import's "no link points at this event" condition (mocked above). */
 const NOT_LINKED = 'not linked'
+/** No check-in names the row (#771): the real condition, as src/server/check-in-kept.ts builds it. */
+const NO_CHECK_IN =
+  'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
 const OWN_SERIES_ROW = '("event_series"."id" = ? and "event_series"."user_id" = ?)'
 const FIXED_SERIES_ROW = `select "id" from "event_series" where (${OWN_SERIES_ROW} and "event_series"."fixed" = ?)`
 const NO_FIXED_OCCURRENCE = [
@@ -111,6 +114,7 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
     freq: 'daily',
     startMinutes: 540,
     durationMin: 30,
+    dayVariants: [],
     createdAt: STAMP,
     updatedAt: STAMP,
     ...overrides,
@@ -152,7 +156,7 @@ describe('the rule change’s DELETE (#291)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED})`,
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN})`,
         params: [...UPCOMING_PENDING_PARAMS, false],
       },
     ])
@@ -165,7 +169,7 @@ describe('the rule change’s DELETE (#291)', () => {
 
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and ${NOT_LINKED})`,
+        sql: `delete from "events" where (${UPCOMING_PENDING} and ${NOT_LINKED} and ${NO_CHECK_IN})`,
         params: UPCOMING_PENDING_PARAMS,
       },
     ])
@@ -712,7 +716,10 @@ describe('a create is one batch: the series row, then its occurrences (#375)', (
     await createSeriesFor(USER, { title: 'Gym', freq: 'daily', startMinutes: 540, durationMin: 30 })
 
     const insert = shape(proxy.calls[1]!.sql)
-    expect(insert).toContain('"created_at", "updated_at") values (')
-    expect(insert).toMatch(/default, default\) returning /)
+    // 0055's day_variants and merged_into_id follow the stamps (cybond-specs#46).
+    expect(insert).toContain(
+      '"created_at", "updated_at", "day_variants", "merged_into_id") values (',
+    )
+    expect(insert).toMatch(/default, default, \?, \?\) returning /)
   })
 })

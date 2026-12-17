@@ -25,13 +25,13 @@ const HOUR_HEIGHT_PX = 56
 const DEFAULT_HOUR_COUNT = 16
 
 describe('CalendarLoading', () => {
-  // One 44px row: the sleep toggle 16px from the 44px Add button, 220px wide
-  // (measured at 1280px). Below md both live in the view header (cybond-specs#18).
-  it('keeps the one-row toolbar 16px over the grid from md, as the page does (mb-4)', () => {
-    const { container } = render(<CalendarLoading />)
-    const toolbar = container.querySelector('.h-11.justify-end')
-    expect(toolbar).toHaveClass('mb-4', 'max-md:hidden')
-    expect(toolbar?.firstElementChild).toHaveClass('h-11', 'w-55')
+  // #803: the header row holds every control, so no toolbar row sits above it.
+  it('draws no toolbar row: the view header is the first row', () => {
+    render(<CalendarLoading />)
+    const page = screen.getByTestId('view-transition').firstElementChild!
+    expect(page.children).toHaveLength(1)
+    expect(page.firstElementChild).toContainElement(screen.getByTestId('calendar-header-skeleton'))
+    expect(page.querySelector('.justify-end')).toBeNull()
   })
 
   it("holds the view header's place above a nav-less grid, as CalendarClient does before hydration", () => {
@@ -43,11 +43,14 @@ describe('CalendarLoading', () => {
   })
 
   // cybond-specs#25: the same height chain as the page and CalendarNavigator,
-  // so the toolbar and header sit where they will when the page streams in.
+  // so the header sits where they will when the page streams in.
   it('fills the height as the page does, with the navigator-shaped skeleton growing', () => {
     render(<CalendarLoading />)
     const page = screen.getByTestId('view-transition').firstElementChild
-    expect(page).toHaveClass('mx-auto', 'flex', 'min-h-full', 'max-w-5xl', 'flex-col')
+    expect(page).toHaveClass('flex', 'min-h-full', 'flex-col')
+    // #760: no width cap, the grid takes all the room beside the mini month.
+    expect(page).not.toHaveClass('max-w-5xl')
+    expect(page).not.toHaveClass('mx-auto')
     const column = screen.getByTestId('calendar-header-skeleton').parentElement!
     expect(column).toHaveClass('@container', 'flex', 'grow', 'flex-col')
     expect(column.parentElement).toHaveClass('flex', 'grow', 'flex-col', 'xl:grid')

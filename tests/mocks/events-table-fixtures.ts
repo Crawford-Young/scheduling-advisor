@@ -1,9 +1,9 @@
-// Row fixtures for the Events table tests: full database rows, so a builder
+// Row fixtures for the Events list tests: full database rows, so a builder
 // that reads a column the fixture forgot fails to type-check, not silently.
 import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
 import type { EventActionsRow, SeriesActionsRow } from '@/components/habits/use-row-actions'
-import type { EventTableRowData, SeriesTableRowData } from '@/components/events/event-table-rows'
+import type { EventListRowData, SeriesListRowData } from '@/components/events/event-table-rows'
 
 const CREATED = new Date('2026-01-01T00:00:00.000Z')
 
@@ -37,6 +37,8 @@ export function seriesRowDb(overrides: Partial<SeriesRowDb> = {}): SeriesRowDb {
     until: null,
     generatedThrough: null,
     importOffsetMin: 0,
+    dayVariants: [],
+    mergedIntoId: null,
     createdAt: CREATED,
     updatedAt: CREATED,
     ...overrides,
@@ -96,6 +98,7 @@ export function seriesActionsRow(overrides: Partial<SeriesActionsRow> = {}): Ser
     details: [],
     remindMinutesBefore: null,
     imported: false,
+    usesGear: false,
     ...overrides,
   }
 }
@@ -123,8 +126,8 @@ export function eventActionsRow(overrides: Partial<EventActionsRow> = {}): Event
 }
 
 export function seriesTableRow(
-  overrides: Partial<Omit<SeriesTableRowData, 'kind'>> = {},
-): SeriesTableRowData {
+  overrides: Partial<Omit<SeriesListRowData, 'kind'>> = {},
+): SeriesListRowData {
   return {
     kind: 'series',
     series: seriesActionsRow(),
@@ -137,8 +140,8 @@ export function seriesTableRow(
 }
 
 export function eventTableRow(
-  overrides: Partial<Omit<EventTableRowData, 'kind'>> = {},
-): EventTableRowData {
+  overrides: Partial<Omit<EventListRowData, 'kind'>> = {},
+): EventListRowData {
   return {
     kind: 'event',
     event: eventActionsRow(),

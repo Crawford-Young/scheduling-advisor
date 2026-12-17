@@ -17,9 +17,9 @@ import {
 import type { DayRating } from '@/lib/day-rating'
 import { setDayRating } from '@/server/actions/day-ratings'
 
-// The calendar's evening "Check in on today" card: the day check-in lives on
-// /reflections, which no nav tab reaches, so the main screen points at it once
-// the day is done. It also takes the day's 1-5 rating (cybond-specs#34), saved
+// The calendar's evening "Check in on today" card: the day check-in has its own
+// page (/check-in), which no phone tab reaches, so the main screen points at it
+// once the day is done. It also takes the day's 1-5 rating (cybond-specs#34), saved
 // on tap, and once the day is rated its optional private note (DayNoteField):
 // the two share the card's one status line and alert, and never write at once.
 // Dismissing the card with unsaved note text saves it. Visibility depends on the browser's clock and storage, so nothing
@@ -45,6 +45,17 @@ const DISMISSED_VALUE = '1'
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
   'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Whether Tab could reach `el`. `checkVisibility` arrived in Safari 17.4; the
+ * layout-box test is the fallback for older Safari. */
+interface MaybeCheckVisibility {
+  readonly checkVisibility?: () => boolean
+}
+
+function isRendered(el: HTMLElement): boolean {
+  const supported = (el as MaybeCheckVisibility).checkVisibility !== undefined
+  return supported ? el.checkVisibility() : el.getClientRects().length > 0
+}
 
 // The clock is minute-grained: the snapshot holds still within a minute, and
 // the card appears at most a minute after its time.
@@ -178,8 +189,10 @@ export function CheckInPrompt({
 
   function dismiss(): void {
     // The focused X is about to unmount; hand focus on to the calendar after
-    // the card (the next Tab stop) rather than let it drop to <body>.
-    const next = sectionRef.current?.nextElementSibling?.querySelector<HTMLElement>(FOCUSABLE)
+    // the card (the next Tab stop) rather than let it drop to <body>. Only a
+    // rendered control: below xl the first one is the hidden mini-month's.
+    const after = sectionRef.current?.nextElementSibling?.querySelectorAll<HTMLElement>(FOCUSABLE)
+    const next = Array.from(after ?? []).find(isRendered)
     storeDismissal(today)
     setDismissedHere(today)
     next?.focus()
@@ -198,7 +211,7 @@ export function CheckInPrompt({
         <p className="text-muted-foreground text-sm">How did your day go?</p>
       </div>
       <Button asChild size="sm" className="min-h-11 shrink-0">
-        <Link href="/reflections#day-check-in">
+        <Link href="/check-in?from=calendar">
           Check in
           <LinkPendingReporter />
         </Link>

@@ -6,17 +6,16 @@ import {
   GEAR_NAME_CHARACTERS_ERROR,
   GEAR_NAME_EMPTY_ERROR,
   GEAR_NAME_TOO_LONG_ERROR,
+  GEAR_OTHER_LABEL,
   GEAR_SUGGESTIONS,
   MAX_GEAR_ITEMS,
   MAX_GEAR_NAME_LENGTH,
   addGearSchema,
   duplicateGearError,
   gearKey,
-  groupGear,
+  gearSuggestionsForTitle,
   normaliseGearName,
   removeGearSchema,
-  suggestionsFor,
-  type GearItem,
 } from './gear'
 
 const ID = '5b0c1f0e-7a55-4b57-9d63-0d3c2a6f1e11'
@@ -79,7 +78,7 @@ describe('normaliseGearName', () => {
   ])('refuses a name that keeps a combining mark after NFKC: %s', (_label, raw) => {
     expect(raw.normalize('NFKC')).toMatch(/\p{M}/u)
     expect(normaliseGearName(raw)).toBeNull()
-    expect(addGearSchema.safeParse({ name: raw, group: 'other' }).error?.issues[0]?.message).toBe(
+    expect(addGearSchema.safeParse({ name: raw }).error?.issues[0]?.message).toBe(
       GEAR_NAME_CHARACTERS_ERROR,
     )
   })
@@ -136,11 +135,26 @@ describe('normaliseGearName', () => {
 })
 
 describe('addGearSchema', () => {
-  it('returns the cleaned name, its key and the group', () => {
-    expect(addGearSchema.parse({ name: '  Pull-Up   Bar ', group: 'workout' })).toEqual({
+  const SERIES_ID = '0d9a3e52-4c1b-4f7e-9a51-6f2b8c3d4e5f'
+
+  it('returns the cleaned name and its key, filed under no series when none is sent', () => {
+    expect(addGearSchema.parse({ name: '  Pull-Up   Bar ' })).toEqual({
       name: 'Pull-Up Bar',
       nameKey: 'pull-up bar',
-      group: 'workout',
+      seriesId: null,
+    })
+  })
+
+  it('carries the series an item is added to; null means Other', () => {
+    expect(addGearSchema.parse({ name: 'Bench', seriesId: SERIES_ID })).toEqual({
+      name: 'Bench',
+      nameKey: 'bench',
+      seriesId: SERIES_ID,
+    })
+    expect(addGearSchema.parse({ name: 'Bench', seriesId: null })).toEqual({
+      name: 'Bench',
+      nameKey: 'bench',
+      seriesId: null,
     })
   })
 
@@ -150,23 +164,25 @@ describe('addGearSchema', () => {
   }
 
   it('says which rule a name broke', () => {
-    expect(messageFor({ name: '   ', group: 'other' })).toBe(GEAR_NAME_EMPTY_ERROR)
-    expect(messageFor({ name: 'a'.repeat(41), group: 'other' })).toBe(GEAR_NAME_TOO_LONG_ERROR)
-    expect(messageFor({ name: 'pull-up\nbar', group: 'other' })).toBe(GEAR_NAME_CHARACTERS_ERROR)
-    expect(messageFor({ name: '<b>bench', group: 'other' })).toBe(GEAR_NAME_CHARACTERS_ERROR)
-    expect(messageFor({ name: '-bench', group: 'other' })).toBe(GEAR_NAME_CHARACTERS_ERROR)
+    expect(messageFor({ name: '   ' })).toBe(GEAR_NAME_EMPTY_ERROR)
+    expect(messageFor({ name: 'a'.repeat(41) })).toBe(GEAR_NAME_TOO_LONG_ERROR)
+    expect(messageFor({ name: 'pull-up\nbar' })).toBe(GEAR_NAME_CHARACTERS_ERROR)
+    expect(messageFor({ name: '<b>bench' })).toBe(GEAR_NAME_CHARACTERS_ERROR)
+    expect(messageFor({ name: '-bench' })).toBe(GEAR_NAME_CHARACTERS_ERROR)
   })
 
   it('refuses a raw value far past the cap without cleaning it', () => {
-    expect(messageFor({ name: ' '.repeat(500), group: 'other' })).toBe(GEAR_NAME_TOO_LONG_ERROR)
+    expect(messageFor({ name: ' '.repeat(500) })).toBe(GEAR_NAME_TOO_LONG_ERROR)
   })
 
   it.each([
-    ['an unknown group', { name: 'bench', group: 'swim' }],
-    ['a missing group', { name: 'bench' }],
-    ['a non-string name', { name: 7, group: 'workout' }],
-    ['an extra key', { name: 'bench', group: 'workout', userId: 'someone-else' }],
-    ['a caller-supplied key', { name: 'bench', group: 'workout', nameKey: 'other' }],
+    ['a missing name', { seriesId: SERIES_ID }],
+    ['a series id that is not a uuid', { name: 'bench', seriesId: 'workout' }],
+    ['a numeric series id', { name: 'bench', seriesId: 7 }],
+    ['a group, which is no longer sent', { name: 'bench', group: 'workout' }],
+    ['a non-string name', { name: 7 }],
+    ['an extra key', { name: 'bench', userId: 'someone-else' }],
+    ['a caller-supplied key', { name: 'bench', nameKey: 'other' }],
     ['null', null],
   ])('refuses %s', (_label, input) => {
     expect(addGearSchema.safeParse(input).success).toBe(false)
@@ -183,9 +199,9 @@ describe('removeGearSchema', () => {
 })
 
 describe('duplicateGearError', () => {
-  it('names the group the item is already in', () => {
-    expect(duplicateGearError('workout')).toBe('Already in your gear, under Workout')
-    expect(duplicateGearError('read')).toBe('Already in your gear, under Read')
+  it('names the section the item is already in', () => {
+    expect(duplicateGearError('Morning lift')).toBe('Already in your gear, under Morning lift')
+    expect(duplicateGearError(GEAR_OTHER_LABEL)).toBe('Already in your gear, under Other')
   })
 })
 
@@ -214,46 +230,17 @@ describe('suggestions', () => {
     expect(new Set(all.map(gearKey)).size).toBe(all.length)
   })
 
-  it('drops a suggestion the person owns, in whichever group they put it', () => {
-    expect(suggestionsFor('stretch', new Set())).toEqual(['Yoga mat', 'Foam roller'])
-    expect(suggestionsFor('stretch', new Set(['yoga mat']))).toEqual(['Foam roller'])
-    expect(suggestionsFor('other', new Set())).toEqual([])
-  })
-})
-
-describe('groupGear', () => {
-  const items: readonly GearItem[] = [
-    { id: 'a', name: 'BENCH', group: 'other' },
-    { id: 'b', name: 'Rope', group: 'workout' },
-    { id: 'c', name: 'Kindle', group: 'read' },
-    { id: 'd', name: 'Bands', group: 'workout' },
-  ]
-
-  it('returns every group in order with its label, owned items and open suggestions', () => {
-    const groups = groupGear(items)
-    expect(groups.map((group) => [group.group, group.label])).toEqual([
-      ['workout', 'Workout'],
-      ['stretch', 'Stretch'],
-      ['read', 'Read'],
-      ['code', 'Code'],
-      ['other', 'Other'],
-    ])
-    expect(groups[0]?.items.map((item) => item.name)).toEqual(['Rope', 'Bands'])
-    expect(groups[2]?.items.map((item) => item.name)).toEqual(['Kindle'])
-    expect(groups[4]?.items.map((item) => item.name)).toEqual(['BENCH'])
+  it("offers a group's set to an activity titled as that group, ignoring case and outer spaces", () => {
+    expect(gearSuggestionsForTitle('Workout')).toEqual(GEAR_SUGGESTIONS.workout)
+    expect(gearSuggestionsForTitle('  stretch ')).toEqual(GEAR_SUGGESTIONS.stretch)
+    expect(gearSuggestionsForTitle('\tREAD\n')).toEqual(GEAR_SUGGESTIONS.read)
+    expect(gearSuggestionsForTitle('Code')).toEqual(GEAR_SUGGESTIONS.code)
   })
 
-  it('an item owned under another group leaves the offer of the group that suggests it', () => {
-    const workout = groupGear(items)[0]
-    expect(workout?.suggestions).not.toContain('Bench')
-    expect(workout?.suggestions).toContain('Dumbbells')
-  })
-
-  it('with nothing owned, every group is empty and every suggestion is offered', () => {
-    const groups = groupGear([])
-    expect(groups.every((group) => group.items.length === 0)).toBe(true)
-    expect(groups.map((group) => group.suggestions)).toEqual(
-      GEAR_GROUPS.map((group) => GEAR_SUGGESTIONS[group]),
-    )
+  it('offers nothing to any other title, Other and near misses included', () => {
+    expect(gearSuggestionsForTitle('Other')).toEqual([])
+    expect(gearSuggestionsForTitle('Workout plan')).toEqual([])
+    expect(gearSuggestionsForTitle('Work out')).toEqual([])
+    expect(gearSuggestionsForTitle('')).toEqual([])
   })
 })

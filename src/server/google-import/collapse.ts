@@ -77,8 +77,10 @@ interface RowColumns extends FillColumns {
 
 /**
  * A fill field the import never writes differs from what it writes (plan.ts
- * inserts every row and series private, untracked, uncoloured, with no
- * reminder and no detail blocks): the person changed it. No title or time
+ * inserts every row and series private, uncoloured, with no reminder and no
+ * detail blocks, and untracked but for a row it adds to a stored series, which
+ * copies that series' `tracked`, #798, `insertEvent`): the person changed it.
+ * A copied value is the person's own series switch, so it counts too. No title or time
  * edit is read, and no `updated_at`: the sync rewrites an active link's row
  * from Google, and system writers stamp a detached one's series too (the sync
  * ending a series Google deleted, the generation sweep adding occurrences), so

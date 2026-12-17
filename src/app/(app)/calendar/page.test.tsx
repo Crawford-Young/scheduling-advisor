@@ -167,6 +167,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     events,
     sessionSummaries,
     detailViews,
+    seriesInfo,
     shareDetailsByDefault,
     myTemplates,
     saveEventAsTemplate,
@@ -178,6 +179,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
     detailViews?: Readonly<Record<string, readonly unknown[]>>
+    seriesInfo?: Readonly<Record<string, unknown>>
     myTemplates?: readonly { readonly name: string }[]
     saveEventAsTemplate?: unknown
   }) => (
@@ -187,6 +189,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-save-is-the-action={String(saveEventAsTemplate === saveEventAsTemplateMock)}
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
       data-detail-views={JSON.stringify(detailViews ?? null)}
+      data-series-info={JSON.stringify(seriesInfo ?? null)}
       data-event-details={JSON.stringify(events.map((e) => e.details ?? null))}
       data-view={view ?? 'client-decides'}
       data-date={date ?? 'client-decides'}
@@ -491,7 +494,10 @@ describe('CalendarPage', () => {
   it('lays the page out as a column at least as tall as the scroller', async () => {
     render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     const page = screen.getByRole('heading', { level: 1 }).parentElement
-    expect(page).toHaveClass('mx-auto', 'flex', 'min-h-full', 'max-w-5xl', 'flex-col')
+    expect(page).toHaveClass('flex', 'min-h-full', 'flex-col')
+    // #760: no width cap, the grid takes all the room beside the mini month.
+    expect(page).not.toHaveClass('max-w-5xl')
+    expect(page).not.toHaveClass('mx-auto')
   })
 
   it('redirects to /login when unauthenticated', async () => {
@@ -603,6 +609,45 @@ describe('CalendarPage', () => {
     expect(second.getByTestId('calendar-client')).toHaveAttribute('data-evt0-series-id', 'null')
   })
 
+  // cybond-specs#46: the popover and the edit dialog say how a series repeats.
+  // Only the words and the link reach the client, from the session user's own series.
+  it("gives the calendar each of the session user's series in words, with its link", async () => {
+    getSeriesForUserMock.mockResolvedValue([
+      {
+        id: 'series-9',
+        title: 'Morning walk',
+        freq: 'weekly',
+        weekdays: [1, 3, 5],
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+      },
+      {
+        id: 'series-10',
+        title: 'Rent',
+        freq: 'monthly',
+        weekdays: null,
+        dayOfMonth: 3,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+      },
+    ])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(getSeriesForUserMock).toHaveBeenCalledExactlyOnceWith('user-1')
+    expect(JSON.parse(getByTestId('calendar-client').dataset.seriesInfo!)).toEqual({
+      'series-9': { pattern: 'Mon, Wed, Fri', href: '/events?edit=series-9' },
+      'series-10': { pattern: 'Monthly on the 3rd', href: '/events?edit=series-10' },
+    })
+  })
+
+  it('reads no series for the first run', async () => {
+    getPendingFirstRunMock.mockResolvedValue({ name: 'A' })
+    render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(getSeriesForUserMock).not.toHaveBeenCalled()
+  })
+
   it('defaults shareDetailsByDefault to false with no prefs row', async () => {
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     expect(getByTestId('calendar-client')).toHaveAttribute('data-share-details-by-default', 'false')
@@ -652,8 +697,8 @@ describe('CalendarPage', () => {
 
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
 
-    // An occurrence whose block was removed stays without one: no series read at all.
-    expect(getSeriesForUserMock).not.toHaveBeenCalled()
+    // An occurrence whose block was removed stays without one: the series is
+    // read for its pattern words only (cybond-specs#46), never for its plan.
     expect(
       JSON.parse(getByTestId('calendar-client').getAttribute('data-session-summaries')!),
     ).toEqual({ own: '2 items · Squat, Row' })

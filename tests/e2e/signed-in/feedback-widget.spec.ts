@@ -106,7 +106,8 @@ for (const theme of THEMES) {
 // skips, so no fetch is made and no CSP error is logged.
 // The week is a fixed one filled as a Google import fills it, so no other
 // spec's calendar changes.
-// A Sunday: the week view runs Sunday to Saturday.
+// A Sunday: a Week URL's date is its rolling window's first day (#754), so it
+// shows Sunday to Saturday.
 const DENSE_WEEK = { prefix: 'E2E dense', start: '2026-03-01', perDay: 20 } as const
 const PNG_1PX = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',

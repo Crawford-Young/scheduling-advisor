@@ -1,0 +1,27 @@
+/**
+ * Where a page's back link goes (#804). A page that some links reach from
+ * elsewhere is opened with `?from=<origin>`; only the origins named here are
+ * followed, so the address bar can never point the link at an arbitrary path
+ * or another site. With no known origin the page goes back to its parent.
+ */
+export interface BackTarget {
+  readonly href: string
+  readonly label: string
+}
+
+export const BACK_TO_ME: BackTarget = { href: '/me', label: 'Me' }
+export const BACK_TO_CALENDAR: BackTarget = { href: '/calendar', label: 'Calendar' }
+
+const ORIGINS: ReadonlyMap<string, BackTarget> = new Map([
+  ['me', BACK_TO_ME],
+  ['calendar', BACK_TO_CALENDAR],
+])
+
+/** The back link for a `from` search param, or `fallback` when it names no known origin. */
+export function backTargetFor(
+  from: string | readonly string[] | undefined,
+  fallback: BackTarget,
+): BackTarget {
+  const origin = typeof from === 'string' ? from : from?.[0]
+  return (origin === undefined ? undefined : ORIGINS.get(origin)) ?? fallback
+}

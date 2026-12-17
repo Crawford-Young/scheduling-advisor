@@ -137,6 +137,12 @@ describe('QuoteLine', () => {
     expect(tokens.some((token) => token.startsWith('line-clamp'))).toBe(false)
   })
 
+  it('centres the quote, wrapped lines included (#760)', () => {
+    render(<QuoteLine />)
+    expect(classes(button())).toContain('text-center')
+    expect(classes(button())).not.toContain('text-left')
+  })
+
   it('reserves the tallest quote’s height, so a swap never moves the page', () => {
     render(<QuoteLine />)
     // Every line sits in the same grid cell as the quote on show, invisibly, so

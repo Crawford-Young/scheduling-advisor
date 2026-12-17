@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CalendarNavigator, type CalendarNav } from './calendar-navigator'
@@ -33,6 +33,7 @@ function renderGrid(nav: CalendarNav): React.JSX.Element {
       data-view={nav.view}
       data-anchor={localDayKey(nav.anchor)}
       data-picked={nav.picked === null ? 'none' : localDayKey(nav.picked)}
+      data-expanded={nav.expandedDate ?? 'none'}
     />
   )
 }
@@ -44,6 +45,7 @@ interface Options {
   readonly onCreate?: () => void
   readonly showSleep?: boolean
   readonly onShowSleepChange?: (show: boolean) => void
+  readonly grid?: (nav: CalendarNav) => React.JSX.Element
 }
 
 const ADD_MENU = (
@@ -63,7 +65,7 @@ function renderNavigator(options: Options = {}): void {
       onShowSleepChange={options.onShowSleepChange ?? vi.fn()}
       addMenu={ADD_MENU}
     >
-      {renderGrid}
+      {options.grid ?? renderGrid}
     </CalendarNavigator>,
   )
 }
@@ -259,7 +261,8 @@ describe('CalendarNavigator — blocked storage', () => {
     })
     stubPhone(false)
     try {
-      renderNavigator({ view: 'week', date: '2026-12-09' })
+      // A Week URL's date is its window's first day (#754): this one is anchored on 9 Dec.
+      renderNavigator({ view: 'week', date: '2026-12-08' })
       press('d')
       // The write comes before the move, so a throw that escaped would leave Week showing.
       expect(setItem).toHaveBeenCalledWith(DESKTOP_KEY, 'day')
@@ -301,7 +304,7 @@ describe('CalendarNavigator — header', () => {
     window.history.replaceState({}, '', '/calendar?q=gym&week=2026-12-06')
     stubPhone(false)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    renderNavigator({ view: 'week', date: '2026-12-09' })
+    renderNavigator({ view: 'week', date: '2026-12-08' })
     const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
     await user.click(within(switcher).getByRole('radio', { name: 'Month' }))
     expect(grid()).toHaveAttribute('data-view', 'month')
@@ -395,7 +398,7 @@ describe('CalendarNavigator — header', () => {
   it('switches to 3 days from the switcher centred on the focus day, writing view=3day', async () => {
     stubPhone(false)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    renderNavigator({ view: 'week', date: '2026-12-09' })
+    renderNavigator({ view: 'week', date: '2026-12-08' })
     await user.click(screen.getByRole('radio', { name: '3 days' }))
     expect(grid()).toHaveAttribute('data-view', '3day')
     expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
@@ -405,12 +408,92 @@ describe('CalendarNavigator — header', () => {
     expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-09', { scroll: false })
   })
 
-  it('renders neither the view menu nor the Add menu on desktop', () => {
+  // #803: the whole toolbar is one row from md (owner: save vertical space).
+  it('puts the steps, title, switcher, sleeping-hours switch and Add in one unwrapped row, in that order', () => {
     stubPhone(false)
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    expect(screen.getByRole('radiogroup', { name: 'Calendar view' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Calendar view/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'add-menu' })).not.toBeInTheDocument()
+    const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    const row = switcher.parentElement!
+    const order = [
+      screen.getByRole('button', { name: 'Previous week' }),
+      screen.getByRole('button', { name: /^Choose date/ }),
+      switcher,
+      screen.getByRole('switch', { name: 'Show sleeping hours' }),
+      screen.getByRole('button', { name: 'add-menu' }),
+    ]
+    for (const control of order) expect(row).toContainElement(control)
+    for (const [i, control] of order.slice(1).entries()) {
+      expect(order[i]!.compareDocumentPosition(control)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    }
+    expect(row).toHaveClass('flex', 'items-center')
+    expect(row).not.toHaveClass('flex-wrap')
+  })
+
+  // #803, browser-measured: beside the switcher a long range wraps to two
+  // lines, which fit the 44px title only at a tight line height (text-base's
+  // own is 24px), and only in a flex slot (an inline box adds the strut's
+  // descender, so the row grew to 46px).
+  it('sets a two-line title tight, in a flex slot, so the row stays 44px', () => {
+    stubPhone(false)
+    renderNavigator({ view: '3day', date: '2026-12-31' })
+    const title = screen.getByRole('button', { name: /^Choose date/ })
+    expect(title).toHaveClass('h-11', 'text-base', 'leading-tight')
+    expect(title.parentElement).toHaveClass('flex', 'min-w-0', 'flex-1')
+  })
+
+  it('shows the sleeping-hours switch on desktop, reflecting and reporting it', async () => {
+    stubPhone(false)
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const onShowSleepChange = vi.fn()
+    renderNavigator({ view: 'week', date: '2026-12-09', onShowSleepChange })
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep).toHaveAttribute('aria-checked', 'false')
+    await user.click(sleep)
+    expect(onShowSleepChange).toHaveBeenCalledWith(true)
+  })
+
+  // Under 53rem the label folds to a moon (the switch keeps its name) and the
+  // switcher's options pad tighter, so a 1280px window keeps them in the row.
+  it("folds the switch's label to a moon under a 53rem header, keeping its name", () => {
+    stubPhone(false)
+    renderNavigator({ view: 'week', date: '2026-12-09', showSleep: true })
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep).toHaveAttribute('aria-checked', 'true')
+    const label = document.querySelector(`label[for="${sleep.id}"]`)!
+    expect(within(label as HTMLElement).getByText('Show sleeping hours')).toHaveClass(
+      '@max-[53rem]:sr-only',
+    )
+    const moon = label.querySelector('svg')
+    expect(moon).toHaveAttribute('aria-hidden', 'true')
+    expect(moon).toHaveClass('@min-[53rem]:hidden')
+    const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    expect(switcher).toHaveClass('[&>button]:px-2', '@min-[53rem]:[&>button]:px-3')
+  })
+
+  // A header under 43rem (a tablet beside the expanded sidebar) has a phone's
+  // room: the switcher and the switch fold into the phone's view menu, so the
+  // header stays one row instead of giving the switcher a row of its own.
+  it('folds the switcher and the switch into the view menu under a 43rem header', async () => {
+    stubPhone(false)
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const onShowSleepChange = vi.fn()
+    renderNavigator({ view: 'week', date: '2026-12-09', onShowSleepChange })
+    const menuButton = screen.getByRole('button', { name: 'Calendar view, Week' })
+    expect(menuButton).toHaveClass('h-11', 'w-11', '@min-[43rem]:hidden')
+    expect(screen.getByRole('radiogroup', { name: 'Calendar view' })).toHaveClass(
+      '@max-[43rem]:hidden',
+    )
+    const sleep = screen.getByRole('switch', { name: 'Show sleeping hours' })
+    expect(sleep.parentElement).toHaveClass('@max-[43rem]:hidden')
+    // The menu trigger sits where the switcher does, before Add.
+    expect(
+      menuButton.compareDocumentPosition(screen.getByRole('button', { name: 'add-menu' })),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+
+    await user.click(menuButton)
+    const menu = await screen.findByRole('menu')
+    await user.click(within(menu).getByRole('menuitemcheckbox', { name: 'Show sleeping hours' }))
+    expect(onShowSleepChange).toHaveBeenCalledWith(true)
   })
 
   it('re-centres 3 days on today from Today and t', async () => {
@@ -492,6 +575,10 @@ describe('CalendarNavigator — phone header', () => {
     expect(row).toHaveClass('flex', 'items-center')
     expect(row).not.toHaveClass('flex-wrap')
     expect(screen.queryByRole('radiogroup', { name: 'Calendar view' })).not.toBeInTheDocument()
+    // The sleeping hours are the view menu's item only.
+    expect(screen.queryByRole('switch', { name: 'Show sleeping hours' })).not.toBeInTheDocument()
+    // Nothing in a phone's row hides by the header's width.
+    expect(viewMenuButton()).not.toHaveClass('@min-[43rem]:hidden')
   })
 
   it('keeps every header control 44px tall, and the view menu 44px square', () => {
@@ -581,6 +668,151 @@ describe('CalendarNavigator — phone header', () => {
     press('w')
     expect(grid()).toHaveAttribute('data-view', 'week')
     expect(viewMenuButton()).toHaveAccessibleName('Calendar view, Week')
+  })
+})
+
+// #754: Week is a rolling window, yesterday to today + 5. Its anchor is the
+// window's second day; its URL's date is the window's first (owner spec).
+describe('CalendarNavigator — rolling week', () => {
+  // Sat 12 Dec 2026: a Sunday-first week would have started on 6 Dec.
+  const SATURDAY = new Date(2026, 11, 12, 12)
+
+  function title(): HTMLElement {
+    return screen.getByRole('button', { name: /^Choose date/ })
+  }
+
+  /** The days the sidebar mini-month highlights, by their day of the month. */
+  function highlightedDays(): string[] {
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    return Array.from(aside.querySelectorAll('[data-in-range="true"]'), (el) =>
+      (el.getAttribute('aria-label') ?? '').replace(/^\w+, \w+ (\d+), \d+$/, '$1'),
+    )
+  }
+
+  beforeEach(() => {
+    vi.setSystemTime(SATURDAY)
+  })
+
+  it('opens on yesterday to today + 5 on a Saturday, highlighting those days', () => {
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    expect(highlightedDays()).toEqual(['11', '12', '13', '14', '15', '16', '17'])
+  })
+
+  it('shifts the window 7 days with Next and Previous, and Today resets it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week' })
+    await user.click(screen.getByRole('button', { name: 'Next week' }))
+    expect(title()).toHaveTextContent('Dec 18 – 24, 2026')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-18', { scroll: false })
+    await user.click(screen.getByRole('button', { name: 'Previous week' }))
+    await user.click(screen.getByRole('button', { name: 'Previous week' }))
+    expect(title()).toHaveTextContent('Dec 4 – 10, 2026')
+    expect(highlightedDays()).toEqual(['4', '5', '6', '7', '8', '9', '10'])
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-04', { scroll: false })
+    await user.click(screen.getByRole('button', { name: 'Today' }))
+    expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+  })
+
+  it('steps 7 days with j and k, and t resets the window to yesterday', () => {
+    renderNavigator({ view: 'week', date: '2027-01-15' })
+    press('j')
+    expect(title()).toHaveTextContent('Jan 22 – 28, 2027')
+    press('k')
+    press('k')
+    expect(title()).toHaveTextContent('Jan 8 – 14, 2027')
+    press('t')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+  })
+
+  it("makes a mini-month pick the window's second day, and marks it", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week' })
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    await user.click(within(aside).getByRole('button', { name: /December 20/ }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+    expect(grid()).toHaveAttribute('data-picked', '2026-12-20')
+    expect(title()).toHaveTextContent('Dec 19 – 25, 2026')
+    expect(highlightedDays()).toEqual(['19', '20', '21', '22', '23', '24', '25'])
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-19', { scroll: false })
+  })
+
+  it('opens a Week URL on the window starting at its date, a Friday included', () => {
+    renderNavigator({ view: 'week', date: '2026-12-11' })
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    expect(highlightedDays()).toEqual(['11', '12', '13', '14', '15', '16', '17'])
+  })
+
+  it('reopens the same window from the URL it wrote', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week' })
+    await user.click(screen.getByRole('button', { name: 'Next week' }))
+    const written = new URLSearchParams(replaceMock.mock.lastCall![0] as string)
+    cleanup()
+    renderNavigator({ view: 'week', date: written.get('date')! })
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-19')
+    expect(title()).toHaveTextContent('Dec 18 – 24, 2026')
+  })
+
+  // A date-only link (search, a session breadcrumb) names the day to show.
+  it('puts the date of a link that names no view second in a Week window', () => {
+    stubPhone(false)
+    renderNavigator({ date: '2026-12-20' })
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+    expect(title()).toHaveTextContent('Dec 19 – 25, 2026')
+  })
+
+  it("keeps the anchor across view switches, writing each view's own date", () => {
+    renderNavigator({ view: 'week', date: '2026-12-11' })
+    press('d')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-12', { scroll: false })
+    press('w')
+    expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+    press('x')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-12', { scroll: false })
+  })
+
+  it('names both months, and both years, for a window across them', () => {
+    renderNavigator({ view: 'week', date: '2026-11-30' })
+    expect(title()).toHaveTextContent('Nov 30 – Dec 6, 2026')
+    cleanup()
+    renderNavigator({ view: 'week', date: '2026-12-27' })
+    expect(title()).toHaveTextContent('Dec 27, 2026 – Jan 2, 2027')
+  })
+
+  describe('across a DST change (America/New_York)', () => {
+    beforeEach(() => {
+      vi.stubEnv('TZ', 'America/New_York')
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    // 8 Mar 2026 is 23 hours long and 1 Nov 2026 is 25: each window is still
+    // seven local days, and stepping across the change lands on its local midnight.
+    // The mini-month shows the anchor's month, so 31 Oct is not on it.
+    it.each([
+      ['2026-03-07', 'Mar 7 – 13, 2026', '7 8 9 10 11 12 13', '2026-03-14', 'Mar 14 – 20, 2026'],
+      ['2026-10-31', 'Oct 31 – Nov 6, 2026', '1 2 3 4 5 6', '2026-11-07', 'Nov 7 – 13, 2026'],
+    ])('opens the window starting %s and steps it 7 days', (date, shown, lit, next, nextShown) => {
+      renderNavigator({ view: 'week', date })
+      expect(title()).toHaveTextContent(shown)
+      expect(highlightedDays()).toEqual(lit.split(' '))
+      press('j')
+      expect(title()).toHaveTextContent(nextShown)
+      expect(replaceMock).toHaveBeenLastCalledWith(`?view=week&date=${next}`, { scroll: false })
+      press('k')
+      expect(title()).toHaveTextContent(shown)
+      expect(replaceMock).toHaveBeenLastCalledWith(`?view=week&date=${date}`, { scroll: false })
+    })
   })
 })
 
@@ -697,7 +929,8 @@ describe('CalendarNavigator — grid callbacks', () => {
     act(() => lastNav!.goTo(new Date(2026, 11, 16)))
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-16')
     expect(grid()).toHaveAttribute('data-view', 'week')
-    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-16', { scroll: false })
+    // A Week URL stores the window's first day, the day before the anchor (#754).
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-15', { scroll: false })
   })
 
   it('openDay moves focus to the title, since the Month day that held it is gone', async () => {
@@ -799,13 +1032,13 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
       expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-09', { scroll: false })
     })
 
-    it('w on a Sunday opens the week holding today, not last week', () => {
+    it('w on a Sunday opens the rolling week from yesterday, anchored on today', () => {
       vi.setSystemTime(new Date(2026, 11, 13, 12))
       stubPhone(true)
       renderNavigator()
       press('w')
       expect(grid()).toHaveAttribute('data-anchor', '2026-12-13')
-      expect(title()).toHaveTextContent('Dec 13 – 19, 2026')
+      expect(title()).toHaveTextContent('Dec 12 – 18, 2026')
     })
 
     it('m on the 1st opens the month holding today, not last month', () => {
@@ -831,7 +1064,7 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
       await pickView('3 days')
       expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
       await pickView('Week')
-      expect(title()).toHaveTextContent('Jan 3 – 9, 2027')
+      expect(title()).toHaveTextContent('Jan 2 – 8, 2027')
       await pickView('3 days')
       expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
       await pickView('Month')
@@ -855,11 +1088,16 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     })
 
     it('x on today, in any view, enters yesterday, today and tomorrow', () => {
-      for (const view of ['day', 'week', 'month'] as const) {
+      // Each URL holding today: a Week URL names its window's first day (#754).
+      for (const [view, date] of [
+        ['day', '2026-12-09'],
+        ['week', '2026-12-08'],
+        ['month', '2026-12-09'],
+      ] as const) {
         const { unmount } = render(
           <CalendarNavigator
             initialView={view}
-            initialDate="2026-12-09"
+            initialDate={date}
             eventStarts={[]}
             onCreate={vi.fn()}
             showSleep={false}
@@ -960,5 +1198,297 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     view.unmount()
     press('c')
     expect(onCreate).not.toHaveBeenCalled()
+  })
+})
+
+// #762: Today widens today's column in Week and 3 days; Today again, or any
+// other move, restores equal widths. Transient: never in the URL or storage.
+describe('CalendarNavigator — Today widens today', () => {
+  // Sat 12 Dec 2026: the rolling week is Fri 11 – Thu 17.
+  const SATURDAY = new Date(2026, 11, 12, 12)
+
+  function today(): HTMLElement {
+    return screen.getByRole('button', { name: 'Today' })
+  }
+
+  /** Today, then proof that it widened today, so a later clear is a real change. */
+  async function widen(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(today())
+    expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+  }
+
+  function setup(options: Options): ReturnType<typeof userEvent.setup> {
+    vi.setSystemTime(SATURDAY)
+    renderNavigator(options)
+    return userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  }
+
+  it.each(['week', '3day'] as const)(
+    'widens today in %s, from another window too, and says so with aria-pressed',
+    async (view) => {
+      const user = setup({ view, date: '2027-02-10' })
+      expect(today()).toHaveAttribute('aria-pressed', 'false')
+      expect(grid()).toHaveAttribute('data-expanded', 'none')
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    },
+  )
+
+  it('restores equal widths on a second Today, keeping the window and the URL', async () => {
+    const user = setup({ view: 'week' })
+    await user.click(today())
+    await user.click(today())
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+    expect(today()).toHaveAttribute('aria-pressed', 'false')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+  })
+
+  it('toggles the same way from the t shortcut', () => {
+    setup({ view: '3day', date: '2026-12-01' })
+    press('t')
+    expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+    press('t')
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  it('keeps the widening out of the URL and storage', async () => {
+    const user = setup({ view: 'week' })
+    await user.click(today())
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
+    expect(window.localStorage.length).toBe(0)
+  })
+
+  it.each(['day', 'month'] as const)(
+    'leaves %s as it was: Today returns to today, widens nothing and is no toggle',
+    async (view) => {
+      const user = setup({ view, date: '2027-02-10' })
+      expect(today()).not.toHaveAttribute('aria-pressed')
+      await user.click(today())
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+      expect(grid()).toHaveAttribute('data-expanded', 'none')
+      expect(today()).not.toHaveAttribute('aria-pressed')
+    },
+  )
+
+  it.each([
+    ['Next', 'Next week'],
+    ['Previous', 'Previous week'],
+  ])('restores equal widths on %s', async (_label, name) => {
+    const user = setup({ view: 'week' })
+    await widen(user)
+    await user.click(screen.getByRole('button', { name }))
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+    expect(today()).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('restores equal widths on a picked date, even today itself', async () => {
+    const user = setup({ view: 'week' })
+    await widen(user)
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    await user.click(within(aside).getByRole('button', { name: /December 12/ }))
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  it.each(['j', 'k', 'x', 'd'])('restores equal widths on the %s shortcut', async (key) => {
+    const user = setup({ view: 'week' })
+    await widen(user)
+    press(key)
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  it('restores equal widths on a library swipe (goTo) and on openDay', async () => {
+    const user = setup({ view: '3day' })
+    await widen(user)
+    act(() => lastNav!.goTo(new Date(2026, 11, 15)))
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+    await widen(user)
+    act(() => lastNav!.openDay(new Date(2026, 11, 12)))
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  // At 390 px the six other columns hold at the library's 40 px floor (about
+  // 44 px unwidened), so a phone keeps Week and widens today there too.
+  it('widens today in Week on a phone too, keeping the view', async () => {
+    stubPhone(true)
+    const user = setup({ view: 'week' })
+    await user.click(today())
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+    expect(today()).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  // #784: a pressed Today never outlives its day.
+  describe('across midnight', () => {
+    const ONE_MINUTE_MS = 60_000
+    // Two minutes before Sunday 13 Dec 2026.
+    const SATURDAY_LATE = new Date(2026, 11, 12, 23, 58)
+
+    it('lets go of the old day at midnight, and the next Today widens the new one', () => {
+      // fireEvent, not userEvent: Testing Library's async wrapper waits on a
+      // real setTimeout, which these fake timers hold.
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      vi.setSystemTime(SATURDAY_LATE)
+      renderNavigator({ view: 'week' })
+      fireEvent.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      act(() => vi.advanceTimersByTime(ONE_MINUTE_MS))
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+      act(() => vi.advanceTimersByTime(ONE_MINUTE_MS))
+      expect(grid()).toHaveAttribute('data-expanded', 'none')
+      expect(today()).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-13')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    // A sleeping laptop or a throttled tab can run the midnight reset late.
+    it('widens the new day on a Today pressed after midnight before the reset ran', async () => {
+      vi.setSystemTime(SATURDAY_LATE)
+      renderNavigator({ view: '3day' })
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await user.click(today())
+      vi.setSystemTime(new Date(2026, 11, 13, 0, 1))
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-13')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    // Today pressed in the last ms of Saturday, the effect running after midnight:
+    // the key names Saturday, so the reset is due now, not a day on.
+    function pressTodayAsMidnightPasses(): void {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      vi.setSystemTime(new Date(2026, 11, 12, 23, 59, 59, 999))
+      renderNavigator({ view: 'week' })
+      replaceMock.mockImplementationOnce(() => vi.setSystemTime(new Date(2026, 11, 13, 0, 0, 0, 1)))
+      fireEvent.click(today())
+    }
+
+    it('clears a day already past when the reset is set, not a day later', () => {
+      pressTodayAsMidnightPasses()
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      act(() => vi.advanceTimersByTime(0))
+      expect(grid()).toHaveAttribute('data-expanded', 'none')
+    })
+
+    it('reads not pressed while a past day is still the wide one, then widens today', () => {
+      pressTodayAsMidnightPasses()
+      expect(today()).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-13')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
+  })
+
+  // #784, #791: a library day-header click (its own `expandedDayIndex`, 3fr)
+  // wins over `expandedDate` while it holds a column, so Today reads not
+  // pressed then. The library reports that hold through `onExpandedDayChange`
+  // (ui 0.50.0), the navigator's only channel: the stand-in draws no library
+  // header markup, so nothing but the callback can tell the navigator. Like
+  // the library it reports from an effect, only on a change, never on mount;
+  // a new view (dayCount), range or `expandedDate` drops the hold and reports
+  // null; and unmounting (a switch to Month) reports nothing.
+  describe('under a library day-header click', () => {
+    const HEADER_DAYS: readonly Date[] = [new Date(2026, 11, 12), new Date(2026, 11, 13)]
+
+    interface DayHeadersProps {
+      readonly nav: CalendarNav
+    }
+
+    function DayHeaders({ nav }: DayHeadersProps): React.JSX.Element {
+      const [held, setHeld] = React.useState<number | null>(null)
+      const propsKey = `${nav.view}|${localDayKey(nav.anchor)}|${nav.expandedDate ?? ''}`
+      const [seenKey, setSeenKey] = React.useState(propsKey)
+      if (seenKey !== propsKey) {
+        setSeenKey(propsKey)
+        setHeld(null)
+      }
+      const reported = React.useRef<number | null>(null)
+      const { onExpandedDayChange } = nav
+      React.useEffect(() => {
+        if (held === reported.current) return
+        reported.current = held
+        onExpandedDayChange(held === null ? null : HEADER_DAYS[held]!)
+      }, [held, onExpandedDayChange])
+      return (
+        <div>
+          {['Sat 12', 'Sun 13'].map((label, i) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={held === i}
+              onClick={() => setHeld((prev) => (prev === i ? null : i))}
+            >
+              {label}
+            </button>
+          ))}
+          {renderGrid(nav)}
+        </div>
+      )
+    }
+
+    // Like the library: Month draws no day headers.
+    function withHeaders(nav: CalendarNav): React.JSX.Element {
+      return nav.view === 'month' ? renderGrid(nav) : <DayHeaders nav={nav} />
+    }
+
+    function header(): HTMLElement {
+      return screen.getByRole('button', { name: 'Sun 13' })
+    }
+
+    it('reads not pressed while a header click holds a column, and pressed once it lets go', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await widen(user)
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'true'))
+    })
+
+    // The one press that leaves the hold: today already widened, same range,
+    // so no prop of the grid changes and the library keeps the header held.
+    it('keeps Today a widen, not a clear, while the header holds, so it shows once it lets go', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await widen(user)
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
+      await user.click(today())
+      await user.click(today())
+      expect(header()).toHaveAttribute('aria-pressed', 'true')
+      expect(today()).toHaveAttribute('aria-pressed', 'false')
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'true'))
+    })
+
+    it('reads pressed again once the view drops the held header', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await widen(user)
+      await user.click(header())
+      await waitFor(() => expect(today()).toHaveAttribute('aria-pressed', 'false'))
+      // Month draws no day headers; Today there is no toggle. The library's
+      // grid unmounts without reporting, so the navigator drops the hold
+      // itself. Back in Week the widening is gone (a view switch clears it)
+      // and nothing holds a column.
+      press('m')
+      press('w')
+      await user.click(today())
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('reads pressed again once a change of view reports the hold gone', async () => {
+      const user = setup({ view: 'week', grid: withHeaders })
+      await user.click(header())
+      await waitFor(() => expect(header()).toHaveAttribute('aria-pressed', 'true'))
+      press('x')
+      expect(header()).toHaveAttribute('aria-pressed', 'false')
+      await user.click(today())
+      expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
+      expect(today()).toHaveAttribute('aria-pressed', 'true')
+    })
   })
 })

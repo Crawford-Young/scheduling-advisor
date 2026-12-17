@@ -1,4 +1,11 @@
-import { APP_NAV, GOALS_NAV } from '@/lib/app-nav'
+import {
+  APP_NAV,
+  CHECK_IN_NAV,
+  GOALS_NAV,
+  SETTINGS_NAV,
+  TEMPLATES_NAV,
+  type AppNavItem,
+} from '@/lib/app-nav'
 
 export interface PageSearchEntry {
   readonly label: string
@@ -6,13 +13,19 @@ export interface PageSearchEntry {
   readonly keywords: readonly string[]
 }
 
+function pageEntry({ label, href, keywords }: AppNavItem): PageSearchEntry {
+  return { label, route: href, keywords }
+}
+
 // The five nav destinations first, from the one nav list, then the
-// sidebar-only Goals and the pages that sit under Me.
+// sidebar-only Templates, Goals and Daily check-in, Tokens (under Me) and Settings.
 export const PAGE_INDEX: readonly PageSearchEntry[] = [
-  ...APP_NAV.map(({ label, href, keywords }) => ({ label, route: href, keywords })),
-  { label: GOALS_NAV.label, route: GOALS_NAV.href, keywords: GOALS_NAV.keywords },
+  ...APP_NAV.map(pageEntry),
+  pageEntry(TEMPLATES_NAV),
+  pageEntry(GOALS_NAV),
+  pageEntry(CHECK_IN_NAV),
   { label: 'Tokens', route: '/tokens', keywords: ['balance', 'billing', 'plan'] },
-  { label: 'Settings', route: '/settings', keywords: ['preferences', 'account', 'calendar'] },
+  pageEntry(SETTINGS_NAV),
 ]
 
 export function filterPages(

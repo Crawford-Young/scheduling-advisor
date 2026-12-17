@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { MAX_COLOR_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import {
   DEFAULT_TEMPLATE_DURATION_MINUTES,
   MAX_TEMPLATE_DURATION_MINUTES,
   MAX_TEMPLATE_NAME_LENGTH,
   MAX_TEMPLATE_TITLE_LENGTH,
+  TEMPLATE_DETAILS_ERROR,
+  TEMPLATE_DURATION_ERROR,
+  TEMPLATE_TITLE_EMPTY_ERROR,
+  TEMPLATE_TITLE_TOO_LONG_ERROR,
+  createTemplateSchema,
   deleteTemplateSchema,
   freshTemplateBlocks,
   renameTemplateSchema,
@@ -13,6 +18,7 @@ import {
   templateDetails,
   templateDurationMinutes,
   templateEndTime,
+  updateTemplateSchema,
 } from './event-templates'
 
 const ID = '5b0c1f0e-7a55-4b57-9d63-0d3c2a6f1e11'
@@ -172,5 +178,112 @@ describe('templateEndTime', () => {
 
   it('leaves an unreadable start as it is', () => {
     expect(templateEndTime('nope', 30)).toBe('nope')
+  })
+})
+
+describe('createTemplateSchema and updateTemplateSchema', () => {
+  const FIELDS = {
+    name: ' Leg day ',
+    title: ' Gym ',
+    durationMinutes: 90,
+    color: 'green',
+    details: [NOTE, EXERCISE],
+  }
+  const PARSED = {
+    name: 'Leg day',
+    title: 'Gym',
+    durationMinutes: 90,
+    color: 'green',
+    details: [NOTE],
+  }
+
+  it('trims name and title, and keeps details as templateDetails keeps them (no exercise)', () => {
+    expect(createTemplateSchema.parse(FIELDS)).toEqual(PARSED)
+    expect(updateTemplateSchema.parse({ ...FIELDS, id: ID })).toEqual({ ...PARSED, id: ID })
+  })
+
+  it('reads null details as no blocks, and takes a null colour', () => {
+    expect(createTemplateSchema.parse({ ...FIELDS, color: null, details: null })).toMatchObject({
+      color: null,
+      details: [],
+    })
+  })
+
+  it('refuses a missing details key, so a whole-row update never wipes the blocks', () => {
+    const noDetails = Object.fromEntries(
+      Object.entries(FIELDS).filter(([key]) => key !== 'details'),
+    )
+    expect(createTemplateSchema.safeParse(noDetails).success).toBe(false)
+    expect(updateTemplateSchema.safeParse({ ...noDetails, id: ID }).success).toBe(false)
+  })
+
+  it.each([
+    ['createTemplateSchema', createTemplateSchema, FIELDS],
+    ['updateTemplateSchema', updateTemplateSchema, { ...FIELDS, id: ID }],
+  ])('%s is strict: an extra key such as a user id is refused', (_name, schema, input) => {
+    expect(schema.safeParse(input).success).toBe(true)
+    expect(schema.safeParse({ ...input, userId: 'u' }).success).toBe(false)
+  })
+
+  it('needs a uuid id to update', () => {
+    expect(updateTemplateSchema.safeParse(FIELDS).success).toBe(false)
+    expect(updateTemplateSchema.safeParse({ ...FIELDS, id: 'nope' }).success).toBe(false)
+  })
+
+  it('refuses a bad name with the name rule', () => {
+    const result = createTemplateSchema.safeParse({ ...FIELDS, name: 'a\nb' })
+    expect(result.error?.issues[0]?.message).toBe('Remove line breaks and hidden characters')
+  })
+
+  it('refuses an empty title', () => {
+    const result = createTemplateSchema.safeParse({ ...FIELDS, title: '   ' })
+    expect(result.error?.issues[0]?.message).toBe(TEMPLATE_TITLE_EMPTY_ERROR)
+  })
+
+  it('counts the title in code points, up to the title cap', () => {
+    const full = '😀'.repeat(MAX_TEMPLATE_TITLE_LENGTH)
+    expect(createTemplateSchema.safeParse({ ...FIELDS, title: full }).success).toBe(true)
+    const result = createTemplateSchema.safeParse({ ...FIELDS, title: `${full}a` })
+    expect(result.error?.issues[0]?.message).toBe(TEMPLATE_TITLE_TOO_LONG_ERROR)
+    expect(TEMPLATE_TITLE_TOO_LONG_ERROR).toBe('Keep the title to 200 characters or fewer')
+  })
+
+  it('refuses a raw title far past the cap before counting it', () => {
+    const result = createTemplateSchema.safeParse({ ...FIELDS, title: 'a'.repeat(10_000) })
+    expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+      TEMPLATE_TITLE_TOO_LONG_ERROR,
+    ])
+  })
+
+  it.each([
+    [1, true],
+    [MAX_TEMPLATE_DURATION_MINUTES, true],
+    [0, false],
+    [-5, false],
+    [MAX_TEMPLATE_DURATION_MINUTES + 1, false],
+    [1.5, false],
+  ])('a duration of %s minutes is accepted: %s', (durationMinutes, ok) => {
+    const result = createTemplateSchema.safeParse({ ...FIELDS, durationMinutes })
+    expect(result.success).toBe(ok)
+    if (!ok) expect(result.error?.issues[0]?.message).toBe(TEMPLATE_DURATION_ERROR)
+  })
+
+  it('refuses a duration that is not a number', () => {
+    expect(createTemplateSchema.safeParse({ ...FIELDS, durationMinutes: '90' }).success).toBe(false)
+  })
+
+  it('keeps the event colour rule: a string up to the colour cap, or null', () => {
+    const longest = 'a'.repeat(MAX_COLOR_LENGTH)
+    expect(createTemplateSchema.safeParse({ ...FIELDS, color: longest }).success).toBe(true)
+    expect(createTemplateSchema.safeParse({ ...FIELDS, color: `${longest}a` }).success).toBe(false)
+    expect(createTemplateSchema.safeParse({ ...FIELDS, color: 3 }).success).toBe(false)
+  })
+
+  it('refuses details templateDetails refuses (a non-https link, not a list)', () => {
+    const http = { ...LINK, url: 'http://example.com' }
+    for (const details of [[http], 'notes', { kind: 'note' }]) {
+      const result = createTemplateSchema.safeParse({ ...FIELDS, details })
+      expect(result.error?.issues.map((issue) => issue.message)).toEqual([TEMPLATE_DETAILS_ERROR])
+    }
   })
 })

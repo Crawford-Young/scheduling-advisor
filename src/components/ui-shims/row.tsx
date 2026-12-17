@@ -15,6 +15,8 @@ interface RowProps {
   readonly trailing?: React.ReactNode
   /** Renders full width under the label line (e.g. a field or a pill group). */
   readonly children?: React.ReactNode
+  /** Opt-in: below md, `trailing` takes its own full-width line under the label. */
+  readonly stackTrailing?: boolean
   readonly className?: string
 }
 
@@ -30,6 +32,7 @@ export function Row({
   leading,
   trailing,
   children,
+  stackTrailing = false,
   className,
 }: RowProps): React.JSX.Element {
   const labelClass = 'text-foreground text-sm font-medium'
@@ -50,7 +53,7 @@ export function Row({
           </p>
         ) : null}
       </div>
-      {trailing}
+      {stackTrailing && trailing ? <div className="max-md:w-full">{trailing}</div> : trailing}
       {children ? <div className="w-full">{children}</div> : null}
     </div>
   )

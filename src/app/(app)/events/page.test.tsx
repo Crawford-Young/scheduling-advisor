@@ -39,9 +39,9 @@ vi.mock('next/navigation', () => ({
   }),
 }))
 vi.mock('@/server/queries/event-table', () => ({
-  getEventTable: (view: EventsView, now: Date) => {
+  getEventTable: (view: EventsView, now: Date, timeZone: string) => {
     sweepOrder.push('read')
-    return getEventTableMock(view, now)
+    return getEventTableMock(view, now, timeZone)
   },
 }))
 vi.mock('@/server/queries/series', () => ({
@@ -77,29 +77,34 @@ vi.mock('@/components/events/events-toolbar', () => ({
     <div data-testid="toolbar" data-view={JSON.stringify(view)} />
   ),
 }))
-vi.mock('@/components/events/events-table', () => ({
-  EventsTable: ({
-    rows,
+interface MockRow {
+  readonly kind: string
+  readonly series?: { readonly title: string; readonly imported?: boolean }
+  readonly event?: { readonly title: string; readonly imported?: boolean }
+  readonly goals?: readonly { readonly title: string }[]
+}
+vi.mock('@/components/events/events-list', () => ({
+  EventsList: ({
+    groups,
     view,
     ...rest
   }: {
-    rows: readonly {
-      kind: string
-      series?: { title: string; imported?: boolean }
-      event?: { title: string; imported?: boolean }
-      goals?: readonly { title: string }[]
-    }[]
+    groups: Readonly<Record<string, { rows: readonly MockRow[]; count: number }>>
     view: EventsView
   }) => (
-    <div data-testid="table" data-view={JSON.stringify(view)} data-rest={JSON.stringify(rest)}>
-      {rows.map((row) => (
-        <p
-          key={row.series?.title ?? row.event?.title}
-          data-imported={String(row.series?.imported ?? row.event?.imported)}
-        >
-          {`${row.kind}: ${row.series?.title ?? row.event?.title}`}
-          {row.goals !== undefined && ` (for ${row.goals.map((g) => g.title).join(', ')})`}
-        </p>
+    <div data-testid="list" data-view={JSON.stringify(view)} data-rest={JSON.stringify(rest)}>
+      {Object.entries(groups).map(([key, group]) => (
+        <section key={key} data-testid={`group-${key}`} data-count={group.count}>
+          {group.rows.map((row) => (
+            <p
+              key={row.series?.title ?? row.event?.title}
+              data-imported={String(row.series?.imported ?? row.event?.imported)}
+            >
+              {`${row.kind}: ${row.series?.title ?? row.event?.title}`}
+              {row.goals !== undefined && ` (for ${row.goals.map((g) => g.title).join(', ')})`}
+            </p>
+          ))}
+        </section>
       ))}
     </div>
   ),
@@ -136,18 +141,26 @@ vi.mock('@/lib/ui', () => ({
 
 const VALID_UUID = '11111111-1111-4111-8111-111111111111'
 
+const EMPTY_GROUP = { entries: [], count: 0 } as const
+
 function table(patch: Partial<EventTableData> = {}): EventTableData {
   return {
-    entries: [
-      { kind: 'series', series: seriesRowDb({ title: 'Morning run' }) },
-      { kind: 'event', event: eventRowDb({ title: 'Dentist' }) },
-    ],
-    occurrences: [],
-    total: 2,
-    page: 1,
-    pageCount: 1,
+    upcoming: { entries: [{ kind: 'event', event: eventRowDb({ title: 'Dentist' }) }], count: 1 },
+    recurring: {
+      entries: [{ kind: 'series', series: seriesRowDb({ title: 'Morning run' }), nextStart: null }],
+      count: 1,
+    },
+    past: EMPTY_GROUP,
+    weekCounts: [],
+    weekZone: 'UTC',
     ...patch,
   }
+}
+
+function groupText(group: string): string[] {
+  return within(screen.getByTestId(`group-${group}`))
+    .queryAllByText(/: /)
+    .map((row) => row.textContent ?? '')
 }
 
 type Params = Record<string, string | string[]>
@@ -185,7 +198,7 @@ describe('EventsPage: imported from Google', () => {
   const TOMORROW = new Date(Date.now() + MS_PER_DAY)
 
   function importedRows(): Record<string, string | undefined> {
-    const rows = within(screen.getByTestId('table')).getAllByText(/: /)
+    const rows = within(screen.getByTestId('list')).getAllByText(/: /)
     return Object.fromEntries(rows.map((row) => [row.textContent, row.dataset.imported]))
   }
 
@@ -203,34 +216,55 @@ describe('EventsPage: imported from Google', () => {
     })
     getEventTableMock.mockResolvedValue(
       table({
-        entries: [
-          { kind: 'series', series: seriesRowDb({ id: 'ser-g', title: 'Standup' }) },
-          { kind: 'series', series: seriesRowDb({ id: 'ser-own', title: 'Morning run' }) },
-          {
-            kind: 'event',
-            event: eventRowDb({ id: 'evt-g', title: 'Review', startAt: TOMORROW }),
-          },
-          {
-            kind: 'event',
-            event: eventRowDb({ id: 'evt-own', title: 'Dentist', startAt: TOMORROW }),
-          },
-          {
-            kind: 'event',
-            event: eventRowDb({
-              id: 'evt-g-past',
-              title: 'Kickoff',
-              startAt: new Date(Date.now() - MS_PER_DAY),
-            }),
-          },
-        ],
+        upcoming: {
+          entries: [
+            {
+              kind: 'event',
+              event: eventRowDb({ id: 'evt-g', title: 'Review', startAt: TOMORROW }),
+            },
+            {
+              kind: 'event',
+              event: eventRowDb({ id: 'evt-own', title: 'Dentist', startAt: TOMORROW }),
+            },
+          ],
+          count: 2,
+        },
+        recurring: {
+          entries: [
+            {
+              kind: 'series',
+              series: seriesRowDb({ id: 'ser-g', title: 'Standup' }),
+              nextStart: null,
+            },
+            {
+              kind: 'series',
+              series: seriesRowDb({ id: 'ser-own', title: 'Morning run' }),
+              nextStart: null,
+            },
+          ],
+          count: 2,
+        },
+        past: {
+          entries: [
+            {
+              kind: 'event',
+              event: eventRowDb({
+                id: 'evt-g-past',
+                title: 'Kickoff',
+                startAt: new Date(Date.now() - MS_PER_DAY),
+              }),
+            },
+          ],
+          count: 1,
+        },
       }),
     )
     await renderPage()
     expect(importedRows()).toEqual({
-      'series: Standup (for )': 'true',
-      'series: Morning run (for )': 'false',
       'event: Review': 'true',
       'event: Dentist': 'false',
+      'series: Standup (for )': 'true',
+      'series: Morning run (for )': 'false',
       'event: Kickoff': 'false',
     })
   })
@@ -265,37 +299,43 @@ describe('EventsPage', () => {
     expect(sweepOrder).toEqual(['ttl', 'generate', 'read'])
   })
 
-  it('reads the page the URL asks for, and hands that view to the toolbar', async () => {
-    await renderPage({ q: 'run', type: 'repeating', sort: 'when', dir: 'desc', page: '2' })
-    const [view, now] = getEventTableMock.mock.calls[0] as [EventsView, Date]
-    expect(view).toEqual({
-      q: 'run',
-      type: 'repeating',
-      tracking: 'all',
-      sort: 'when',
-      dir: 'desc',
-      page: 2,
-    })
+  it('reads the view the URL asks for in the viewer zone, and hands it to the toolbar', async () => {
+    getViewerTimeZoneMock.mockResolvedValue('America/Chicago')
+    await renderPage({ q: 'run', type: 'repeating', past: '1', sort: 'when', page: '2' })
+    const [view, now, timeZone] = getEventTableMock.mock.calls[0] as [EventsView, Date, string]
+    expect(view).toEqual({ q: 'run', type: 'repeating', tracking: 'all', past: true })
     expect(now).toBeInstanceOf(Date)
-    expect(dataOf('toolbar', 'data-view')).toMatchObject({ q: 'run', sort: 'when' })
+    expect(timeZone).toBe('America/Chicago')
+    expect(dataOf('toolbar', 'data-view')).toEqual(view)
+    expect(dataOf('list', 'data-view')).toEqual(view)
   })
 
-  it("gives the table the page's rows in order, the clamped page and the counts", async () => {
-    getEventTableMock.mockResolvedValue(table({ total: 45, page: 3, pageCount: 3 }))
-    await renderPage({ page: '9' })
-    const rows = within(screen.getByTestId('table')).getAllByText(/: /)
-    expect(rows.map((row) => row.textContent)).toEqual([
-      'series: Morning run (for )',
-      'event: Dentist',
-    ])
-    expect(dataOf('table', 'data-view')).toMatchObject({ page: 3 })
-    expect(dataOf('table', 'data-rest')).toEqual({
-      total: 45,
-      page: 3,
-      pageCount: 3,
-      use24h: false,
-      shareDetailsByDefault: false,
-    })
+  it('gives the list its three groups, rows in order, with their counts', async () => {
+    getEventTableMock.mockResolvedValue(
+      table({
+        upcoming: {
+          entries: [
+            { kind: 'event', event: eventRowDb({ id: 'evt-a', title: 'Dentist' }) },
+            { kind: 'event', event: eventRowDb({ id: 'evt-b', title: 'Haircut' }) },
+          ],
+          count: 250,
+        },
+        past: {
+          entries: [{ kind: 'event', event: eventRowDb({ id: 'evt-c', title: 'Kickoff' }) }],
+          count: 4,
+        },
+      }),
+    )
+    await renderPage({ past: '1' })
+    expect(groupText('upcoming')).toEqual(['event: Dentist', 'event: Haircut'])
+    expect(groupText('recurring')).toEqual(['series: Morning run (for )'])
+    expect(groupText('past')).toEqual(['event: Kickoff'])
+    expect(
+      ['upcoming', 'recurring', 'past'].map((group) =>
+        screen.getByTestId(`group-${group}`).getAttribute('data-count'),
+      ),
+    ).toEqual(['250', '1', '4'])
+    expect(dataOf('list', 'data-rest')).toEqual({ use24h: false, shareDetailsByDefault: false })
   })
 
   it('labels each series row with the goals it works toward', async () => {
@@ -303,22 +343,19 @@ describe('EventsPage', () => {
       'ser-1': [{ id: 'goal-1', title: 'Run a marathon' }],
     })
     await renderPage()
-    expect(within(screen.getByTestId('table')).getByText(/^series:/)).toHaveTextContent(
+    expect(within(screen.getByTestId('list')).getByText(/^series:/)).toHaveTextContent(
       'series: Morning run (for Run a marathon)',
     )
   })
 
-  it('threads the calendar prefs to the table and the New habit button', async () => {
+  it('threads the calendar prefs to the list and the New habit button', async () => {
     getCalendarPrefsMock.mockResolvedValue({
       use24h: true,
       shareDetailsByDefault: true,
       defaultVisibility: 'friends',
     })
     await renderPage()
-    expect(dataOf('table', 'data-rest')).toMatchObject({
-      use24h: true,
-      shareDetailsByDefault: true,
-    })
+    expect(dataOf('list', 'data-rest')).toEqual({ use24h: true, shareDetailsByDefault: true })
     const button = screen.getByRole('button', { name: 'New habit' })
     expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toEqual({
       use24h: true,
@@ -341,14 +378,26 @@ describe('EventsPage', () => {
   })
 
   it('hides the toolbar while there is nothing at all to search', async () => {
-    getEventTableMock.mockResolvedValue(table({ entries: [], total: 0 }))
+    getEventTableMock.mockResolvedValue(
+      table({ upcoming: EMPTY_GROUP, recurring: EMPTY_GROUP, past: EMPTY_GROUP }),
+    )
     await renderPage()
     expect(screen.queryByTestId('toolbar')).toBeNull()
-    expect(screen.getByTestId('table')).toBeInTheDocument()
+    expect(screen.getByTestId('list')).toBeInTheDocument()
+  })
+
+  it('keeps the toolbar when only Past holds events', async () => {
+    getEventTableMock.mockResolvedValue(
+      table({ upcoming: EMPTY_GROUP, recurring: EMPTY_GROUP, past: { entries: [], count: 3 } }),
+    )
+    await renderPage()
+    expect(screen.getByTestId('toolbar')).toBeInTheDocument()
   })
 
   it('keeps the toolbar when a search or filter found nothing', async () => {
-    getEventTableMock.mockResolvedValue(table({ entries: [], total: 0 }))
+    getEventTableMock.mockResolvedValue(
+      table({ upcoming: EMPTY_GROUP, recurring: EMPTY_GROUP, past: EMPTY_GROUP }),
+    )
     await renderPage({ q: 'zzz' })
     expect(screen.getByTestId('toolbar')).toBeInTheDocument()
   })

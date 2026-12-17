@@ -23,6 +23,7 @@ import {
   skippedDays,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import { planSeriesGeneration } from '@/server/generation'
 import {
@@ -94,6 +95,17 @@ function allOf(...conditions: readonly (SQL | undefined)[]): SQL {
 
 type CarriedValues = { [K in keyof EventInsert]?: EventInsert[K] | SQL }
 
+/** A no-rule save's change that `carriedOccurrenceValues` writes onto the upcoming occurrences. */
+interface CarriedChange {
+  readonly fixed?: boolean
+  readonly lead?: { readonly value: number | null }
+}
+
+/** A no-rule save's whole change: the carried one, plus `tracked` (#798, `trackedCarry`). */
+interface OccurrenceChange extends CarriedChange {
+  readonly tracked?: boolean
+}
+
 /**
  * What a reminder-only or fixed-only series save writes onto the upcoming
  * occurrences (#490). A new lead time clears `reminder_sent_at` only on rows
@@ -101,10 +113,7 @@ type CarriedValues = { [K in keyof EventInsert]?: EventInsert[K] | SQL }
  * test the rule-edit path uses: a row already on the new lead time keeps its
  * stamp.
  */
-export function carriedOccurrenceValues(
-  now: Date,
-  change: { readonly fixed?: boolean; readonly lead?: { readonly value: number | null } },
-): CarriedValues {
+export function carriedOccurrenceValues(now: Date, change: CarriedChange): CarriedValues {
   const carried: CarriedValues = { updatedAt: now }
   if (change.fixed !== undefined) carried.fixed = change.fixed
   if (change.lead) {
@@ -123,6 +132,20 @@ function futurePendingOccurrences(seriesId: string, userId: string, now: Date): 
     eq(events.status, 'pending'),
     gt(events.startAt, now),
   )
+}
+
+/**
+ * The statement that carries a series' new `tracked` value to every pending
+ * occurrence of it, past ones too (#798): a pending row earlier today joins or
+ * leaves tonight's check-in. Completed rows keep the value they were done with.
+ * Only rows still on the old value change, so an unchanged row keeps its stamp.
+ */
+function trackedCarry(seriesId: string, userId: string, tracked: boolean, now: Date) {
+  const stillOld = allOf(
+    allOf(eq(events.seriesId, seriesId), eq(events.userId, userId), eq(events.status, 'pending')),
+    eq(events.tracked, !tracked),
+  )
+  return db.update(events).set({ tracked, updatedAt: now }).where(stillOld)
 }
 
 /** This series' fixed occurrences, whatever their status or time. */
@@ -197,7 +220,8 @@ async function newSeriesRow(
     visibility: sharing.visibility,
     locationVisible: sharing.locationVisible,
     descriptionVisible: sharing.descriptionVisible,
-    tracked: data.tracked ?? false,
+    // A series is a habit by default (#798); a one-off is tracked only on request.
+    tracked: data.tracked ?? true,
     weeklyTarget: data.weeklyTarget ?? null,
     fixed: data.fixed ?? false,
     remindMinutesBefore: data.remindMinutesBefore ?? null,
@@ -216,6 +240,9 @@ async function newSeriesRow(
     startsAt: anchor,
     generatedThrough,
     importOffsetMin: 0,
+    // Validated by the schema, but stored only once generation reads them (cybond-specs#46).
+    dayVariants: [],
+    mergedIntoId: null,
   }
 }
 
@@ -339,7 +366,10 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * (`replacing`); the batch then cannot read between its statements. A row
  * fixed after that read and before the batch is still kept by the DELETE's
  * WHERE, but its day was not skipped; one un-fixed in that window is removed
- * by the DELETE though its day was skipped. A failure anywhere writes nothing.
+ * by the DELETE though its day was skipped. Check-ins the same way (#771): one
+ * saved in that window is kept by the DELETE but its slot is not deduplicated,
+ * and one removed in that window leaves its slot empty. A failure anywhere
+ * writes nothing.
  *
  * An imported series keeps what Google holds (#416, docs/agents/google-import.md):
  * the rebuild skips the slots Google does not hold (`importedSkipSlots`, the
@@ -360,11 +390,21 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * its original day. An override Google moved to another day holds only its
  * own instant there (#475), beside that day's own occurrence, as in Google.
  *
- * Every kept row, linked or fixed on its own, still carries the old reminder
+ * An occurrence a check-in names is kept too (#771): the DELETE leaves it out
+ * (`noCheckIn`, src/server/check-in-kept.ts, as the sync's series clear does),
+ * so it keeps its id and the check-in its `event_id`, and the plan's own read
+ * sees it kept and puts no new occurrence on its instant
+ * (`planSeriesGeneration`). Like a linked row it holds no day, so a new time
+ * of day stands beside it, and it takes a new `fixed` or reminder lead time
+ * with the other kept rows (below).
+ *
+ * Every kept row, linked, checked in or fixed on its own, still carries the old reminder
  * lead time when this call changes it: the batch gives it the new one after
  * the DELETE, re-armed, as a reminder change with no rule change reaches every
  * upcoming occurrence (#480, cybond-specs#5). `is distinct from` compares, so a
  * row with no reminder matches a new lead time and one with any matches null.
+ * A `tracked` change reaches every pending occurrence the DELETE leaves, past
+ * ones too (#798, `trackedCarry`); the rebuilt rows take it from the plan.
  */
 async function editRule(
   userId: string,
@@ -383,8 +423,8 @@ async function editRule(
   try {
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
     const removed = current.fixed
-      ? allOf(upcoming, notLinked())
-      : allOf(upcoming, eq(events.fixed, false), notLinked())
+      ? allOf(upcoming, notLinked(), noCheckIn())
+      : allOf(upcoming, eq(events.fixed, false), notLinked(), noCheckIn())
     const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -420,6 +460,9 @@ async function editRule(
               .where(staleLead),
           ]
         : []),
+      ...(next.tracked === current.tracked
+        ? []
+        : [trackedCarry(seriesId, userId, next.tracked, now)]),
       ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
@@ -436,12 +479,13 @@ async function editRule(
 }
 
 /**
- * A save that changes `fixed` or the reminder lead time and no rule (#387).
- * Owner ruling: marking a repeating series Fixed fixes the occurrences already
- * on the calendar too (and un-fixing frees them); a new reminder lead time
- * reaches them the same way and re-arms each one that changes (cybond-specs#5).
- * The only exceptions to the fill-field rule; past and completed rows are
- * untouched. The series row and that carry go in ONE `db.batch`, one
+ * A save that changes `fixed`, the reminder lead time or `tracked` and no rule
+ * (#387). Owner ruling: marking a repeating series Fixed fixes the occurrences
+ * already on the calendar too (and un-fixing frees them); a new reminder lead
+ * time reaches them the same way and re-arms each one that changes
+ * (cybond-specs#5). The only exceptions to the fill-field rule; past and
+ * completed rows are untouched, but for `tracked`, which reaches past pending
+ * rows too (#798, `trackedCarry`). The series row and that carry go in ONE `db.batch`, one
  * transaction on neon-http, as a rule change does (#295): they are never out
  * of step, and a failure writes neither, so nothing is put back and a re-save
  * sees the change again. The batch needs no read between its statements: the
@@ -453,19 +497,23 @@ async function carryToOccurrences(
   seriesId: string,
   values: Partial<SeriesInsert>,
   now: Date,
-  change: Parameters<typeof carriedOccurrenceValues>[1],
+  change: OccurrenceChange,
 ): Promise<SeriesResult> {
   try {
-    // Built before either statement: a missing part throws with nothing sent.
+    // Built before the batch: a missing part throws with nothing sent.
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
-    const [[updated]] = await db.batch([
-      db
-        .update(eventSeries)
-        .set({ ...values, updatedAt: SERIES_STAMP })
-        .where(ownSeriesRow(seriesId, userId))
-        .returning(),
-      db.update(events).set(carriedOccurrenceValues(now, change)).where(upcoming),
-    ])
+    const seriesWrite = db
+      .update(eventSeries)
+      .set({ ...values, updatedAt: SERIES_STAMP })
+      .where(ownSeriesRow(seriesId, userId))
+      .returning()
+    const carried =
+      change.fixed !== undefined || change.lead
+        ? [db.update(events).set(carriedOccurrenceValues(now, change)).where(upcoming)]
+        : []
+    const retracked =
+      change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
+    const [[updated]] = await db.batch([seriesWrite, ...carried, ...retracked])
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
     // The name only: a driver error holds the statement and its bound values.
@@ -482,7 +530,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id, ...fields } = parsed.data
+  const { id, usesGear, ...fields } = parsed.data
 
   const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
@@ -562,6 +610,9 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: fields.durationMin !== undefined ? fields.durationMin : current.durationMin,
     timeZone: fields.timeZone !== undefined ? fields.timeZone : (current.timeZone ?? undefined),
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
+    // Validation only (cybond-specs#46): the merged rule is checked against the
+    // sent or stored variants, which `updateValues` does not write yet.
+    dayVariants: fields.dayVariants ?? current.dayVariants,
   }
 
   // A stored zone from before #299 (a raw offset) may no longer parse; it must
@@ -574,10 +625,11 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // A rule-shape edit (any field that changes what/when the sweep generates)
   // invalidates future not-yet-occurred pending occurrences; a fill-field-only
   // edit (title/description/location/color/visibility/locationVisible/
-  // descriptionVisible/tracked/weeklyTarget/details) never retro-edits existing
+  // descriptionVisible/weeklyTarget/details) never retro-edits existing
   // rows — fill fields apply at generation time only. `fixed` and
   // `remindMinutesBefore` are the exceptions: a change also reaches future
-  // pending occurrences (below).
+  // pending occurrences (below); so is `tracked`, which reaches every pending
+  // occurrence, past ones too (#798, `trackedCarry`).
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
@@ -599,6 +651,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const fixedChanged = merged.fixed !== current.fixed
   const reminderChanged =
     (merged.remindMinutesBefore ?? null) !== (current.remindMinutesBefore ?? null)
+  const trackedChanged = merged.tracked !== current.tracked
 
   const now = new Date()
   // The regeneration window, floored at the series' first day (#202).
@@ -629,16 +682,19 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: merged.durationMin,
     timeZone: merged.timeZone ?? null,
     until: merged.until ?? null,
+    // The series row only: switching it off leaves the person's items where they are (#758).
+    ...(usesGear !== undefined ? { usesGear } : {}),
   }
   let updated: SeriesRow
   if (ruleChanged) {
     const edited = await editRule(userId, current, updateValues, editWindow, now)
     if ('error' in edited) return edited
     updated = edited.data
-  } else if (fixedChanged || reminderChanged) {
+  } else if (fixedChanged || reminderChanged || trackedChanged) {
     const carriedSave = await carryToOccurrences(userId, id, updateValues, now, {
       fixed: fixedChanged ? merged.fixed : undefined,
       lead: reminderChanged ? { value: merged.remindMinutesBefore ?? null } : undefined,
+      tracked: trackedChanged ? merged.tracked : undefined,
     })
     if ('error' in carriedSave) return carriedSave
     updated = carriedSave.data
@@ -665,9 +721,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
  * How many of a series' occurrences a change would keep (#285, #481): its
  * upcoming pending occurrences fixed on their own (none when the series row is
  * fixed itself). The `delete` kind counts exactly that, what `deleteFuture`
- * spares. The `edit` kind adds the rows a Google link points at, which a rule
- * edit also spares (`notLinked` in `editRule`); one WHERE, so a row both fixed
- * and linked counts once. A series `userId` does not own counts zero.
+ * spares. The `edit` kind adds the rows a Google link points at and the rows
+ * a check-in names (#771), which a rule edit also spares (`notLinked` and
+ * `noCheckIn` in `editRule`); one WHERE, so a row that is two of those counts
+ * once. A series `userId` does not own counts zero.
  */
 export async function countKeptFixedOccurrencesFor(
   userId: string,
@@ -684,7 +741,7 @@ export async function countKeptFixedOccurrencesFor(
     .where(
       allOf(
         futurePendingOccurrences(id, userId, new Date()),
-        kind === 'edit' ? or(fixedOnItsOwn, linked()) : fixedOnItsOwn,
+        kind === 'edit' ? or(fixedOnItsOwn, linked(), hasCheckIn()) : fixedOnItsOwn,
       ),
     )
   return { data: { count: row?.count ?? 0 } }

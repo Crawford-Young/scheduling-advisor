@@ -68,6 +68,7 @@ import {
   type SyncState,
   type TargetEvent,
 } from '@/server/google-import/plan'
+import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
@@ -888,7 +889,8 @@ async function readState(userId: string, calendarId: string, now: Date) {
     seriesIds.length === 0
       ? []
       : await db
-          .select(eventColumns)
+          // `checkedIn`: the row a rebuild's series clear keeps (#771), as `noCheckIn()` spares it.
+          .select({ ...eventColumns, checkedIn: hasCheckIn() })
           .from(events)
           .where(
             and(
@@ -1033,14 +1035,22 @@ function batchOf(
         ),
     )
   }
-  if (plan.seriesClears.length > 0) {
+  // A rebuild's clear keeps a row a check-in names (#771): generation's own read
+  // sees it kept and puts no second occurrence on its slot. An end does not:
+  // nothing of an ended series stands past its end, and the check-in outlives it.
+  const ended = plan.seriesEnds.length > 0 ? inArray(events.seriesId, plan.seriesEnds) : undefined
+  const cleared =
+    plan.seriesClears.length > 0
+      ? and(inArray(events.seriesId, plan.seriesClears), noCheckIn())
+      : undefined
+  if (ended !== undefined || cleared !== undefined) {
     writes.push(
       db
         .delete(events)
         .where(
           and(
             eq(events.userId, userId),
-            inArray(events.seriesId, plan.seriesClears),
+            or(ended, cleared),
             eq(events.status, 'pending'),
             gt(events.startAt, now),
             eq(events.fixed, false),

@@ -59,8 +59,11 @@ vi.mock('@/components/layout/time-zone-capture', () => ({
   ),
 }))
 vi.mock('@/components/layout/pwa-bootstrap', () => ({
-  PwaBootstrap: () => <span data-testid="pwa-bootstrap" />,
+  PwaBootstrap: ({ vapidPublicKey }: { readonly vapidPublicKey: string }) => (
+    <span data-testid="pwa-bootstrap" data-vapid-public-key={vapidPublicKey} />
+  ),
 }))
+vi.mock('@/env', () => ({ env: { NEXT_PUBLIC_VAPID_PUBLIC_KEY: 'BAEC_v8' } }))
 vi.mock('@/components/search/global-search', () => ({
   GlobalSearch: () => <input aria-label="Global search" />,
 }))
@@ -106,6 +109,11 @@ describe('AppLayout installable app (cybond-specs#5)', () => {
   it('mounts the service worker and install-prompt bootstrap in the app shell', async () => {
     await renderLayout()
     expect(screen.getByTestId('pwa-bootstrap')).toBeInTheDocument()
+  })
+
+  it('hands the bootstrap the current VAPID public key, to renew a rotated subscription', async () => {
+    await renderLayout()
+    expect(screen.getByTestId('pwa-bootstrap')).toHaveAttribute('data-vapid-public-key', 'BAEC_v8')
   })
 })
 
@@ -305,23 +313,26 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
     ['Me', '/me'],
   ]
 
-  it('lists the five destinations plus Goals in the sidebar, and nothing else', async () => {
+  it('lists the five destinations plus Templates, Goals, Daily check-in and Settings in the sidebar, and nothing else', async () => {
     await renderLayout()
 
     const sidebar = screen.getByLabelText('Main sidebar')
     const links = within(sidebar).getAllByRole('link')
     expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
       ...NAV.slice(0, 2),
+      ['Templates', '/templates'],
       ['Goals', '/goals'],
+      ['Daily check-in', '/check-in'],
       ...NAV.slice(2),
+      ['Settings', '/settings'],
     ])
   })
 
-  it('keeps Me lit on Tokens, Settings and the member’s own profile', async () => {
+  it('keeps the sidebar’s Me lit on Tokens and the member’s own profile, not Settings or the check-in', async () => {
     await renderLayout()
 
     const me = within(screen.getByLabelText('Main sidebar')).getByRole('link', { name: 'Me' })
-    expect(me).toHaveAttribute('data-prefixes', '/me /tokens /settings /u/ada')
+    expect(me).toHaveAttribute('data-prefixes', '/me /tokens /u/ada')
   })
 
   it('shows the five, without Goals, as a tab bar for phones', async () => {

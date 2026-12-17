@@ -107,6 +107,12 @@ vi.mock('@/server/google-import/skip-slots', () => ({
   notLinked: () => ({ op: 'notLinked' }),
   linked: () => ({ op: 'linked' }),
 }))
+// The check-in conditions (#771): pinned in src/server/check-in-kept.test.ts and
+// placed in their statements by the core's own test (src/server/core/series.test.ts).
+vi.mock('@/server/check-in-kept', () => ({
+  noCheckIn: () => ({ op: 'noCheckIn' }),
+  hasCheckIn: () => ({ op: 'hasCheckIn' }),
+}))
 
 import {
   countKeptFixedOccurrences,
@@ -286,7 +292,8 @@ describe('createSeries', () => {
         weekdays: [1, 3, 5],
         generatedThrough: expect.any(Date),
         startsAt: null,
-        tracked: false,
+        // #798: a series is tracked unless the input says otherwise.
+        tracked: true,
         weeklyTarget: null,
       }),
     )
@@ -563,7 +570,8 @@ describe('createDaySeries', () => {
         title: 'Span',
         color: 'violet',
         visibility: 'busy',
-        tracked: false,
+        // #798: a dragged series is tracked, like every new series.
+        tracked: true,
         fixed: false,
         weeklyTarget: null,
         freq: 'weekly',
@@ -681,6 +689,24 @@ describe('updateSeries', () => {
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ title: 'Renamed' }) })
+  })
+
+  it('saves the "Uses gear" switch on the session user’s series, touching nothing else (#758)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ usesGear: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ usesGear: false })])
+
+    // A client-supplied userId is ignored: identity comes from auth() alone.
+    const result = await updateSeries({ id: VALID_ID, usesGear: false, userId: 'someone-else' })
+
+    expect(result).toEqual({ data: seriesRow({ usesGear: false }) })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ usesGear: false }))
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('userId')
+    expect(vi.mocked(eq).mock.calls).toContainEqual([eventSeries.userId, 'user-123'])
+    expect(vi.mocked(eq).mock.calls).not.toContainEqual([eventSeries.userId, 'someone-else'])
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
   })
 
   it('fill-only edit (visibility) updates the row, does not delete events, and does not regenerate (V3)', async () => {

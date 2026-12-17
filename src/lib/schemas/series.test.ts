@@ -543,6 +543,28 @@ describe('updateSeriesSchema', () => {
     const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), visibility: 'secret' })
     expect(r.success).toBe(false)
   })
+
+  // #758: the "Uses gear" switch is an edit of an existing series only.
+  it.each([true, false])('keeps a usesGear %s update', (usesGear) => {
+    const r = updateSeriesSchema.parse({ id: crypto.randomUUID(), usesGear })
+    expect(r.usesGear).toBe(usesGear)
+  })
+
+  it('leaves usesGear out when it is not sent', () => {
+    const r = updateSeriesSchema.parse({ id: crypto.randomUUID(), title: 'Run' })
+    expect(r).not.toHaveProperty('usesGear')
+  })
+
+  it.each(['yes', 1, null])('rejects a usesGear of %j', (usesGear) => {
+    const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), usesGear })
+    expect(r.success).toBe(false)
+  })
+
+  it('is the only series schema that takes usesGear: a new series never sends it', () => {
+    expect(createSeriesSchema.parse({ ...base, freq: 'daily', usesGear: true })).not.toHaveProperty(
+      'usesGear',
+    )
+  })
 })
 
 describe('deleteSeriesSchema', () => {
@@ -649,5 +671,81 @@ describe('wallClockSlotSchema durationMin (#631)', () => {
       createDaySeriesSchema.safeParse({ ...day, timeZone: 'America/New_York', durationMin: 1441 })
         .success,
     ).toBe(true)
+  })
+})
+
+// cybond-specs#46: per-weekday variants ride on weekly and daily rules only,
+// and a weekly variant names one of the rule's own weekdays.
+describe('series schemas — dayVariants', () => {
+  const messages = (input: unknown): string[] => {
+    const r = createSeriesSchema.safeParse(input)
+    return r.success ? [] : r.error.issues.map((issue) => issue.message)
+  }
+
+  it('accepts weekly variants on the rule weekdays', () => {
+    const r = createSeriesSchema.safeParse({
+      ...base,
+      freq: 'weekly',
+      weekdays: [1, 3],
+      dayVariants: [{ weekday: 1 }, { weekday: 3, title: 'Legs', startMinutes: 420 }],
+    })
+    expect(r.success).toBe(true)
+  })
+
+  it('rejects a weekly variant on a day the rule does not run', () => {
+    expect(
+      messages({ ...base, freq: 'weekly', weekdays: [1, 3], dayVariants: [{ weekday: 2 }] }),
+    ).toEqual(['A day variant must be one of the series weekdays'])
+  })
+
+  it('accepts daily variants on any weekday', () => {
+    const r = createSeriesSchema.safeParse({
+      ...base,
+      freq: 'daily',
+      dayVariants: [{ weekday: 0 }, { weekday: 6, durationMin: 90 }],
+    })
+    expect(r.success).toBe(true)
+  })
+
+  it.each([
+    ['monthly', { dayOfMonth: 1 }],
+    ['yearly', { month: 1, dayOfMonth: 1 }],
+  ])('rejects variants on a %s series', (freq, fields) => {
+    expect(messages({ ...base, freq, ...fields, dayVariants: [{ weekday: 1 }] })).toEqual([
+      'Only weekly and daily series take day variants',
+    ])
+  })
+
+  it.each([
+    ['daily', {}],
+    ['weekly', { weekdays: [1] }],
+    ['monthly', { dayOfMonth: 1 }],
+    ['yearly', { month: 1, dayOfMonth: 1 }],
+  ])('accepts an empty variant list on a %s series', (freq, fields) => {
+    expect(
+      createSeriesSchema.safeParse({ ...base, freq, ...fields, dayVariants: [] }).success,
+    ).toBe(true)
+  })
+
+  it('reports only the missing weekdays on a weekly rule with variants but no weekdays', () => {
+    expect(messages({ ...base, freq: 'weekly', dayVariants: [{ weekday: 1 }] })).toEqual([
+      'Weekly series require weekdays',
+    ])
+  })
+
+  it('rejects an invalid variant list', () => {
+    expect(
+      createSeriesSchema.safeParse({
+        ...base,
+        freq: 'daily',
+        dayVariants: [{ weekday: 3 }, { weekday: 1 }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it('takes dayVariants as an optional update field, validated as a list', () => {
+    const id = crypto.randomUUID()
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 2 }] }).success).toBe(true)
+    expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 9 }] }).success).toBe(false)
   })
 })

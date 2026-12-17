@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, Response } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
 import {
@@ -30,6 +30,7 @@ const TITLE_SCOPE = 'E2E scope'
 const DAYS_PER_WEEK = 7
 const WEEK_MS = DAYS_PER_WEEK * DAY_MS
 const DRAG_STEPS = 10
+const FIRST_LOAD_TIMEOUT_MS = 60_000
 // A press this far in from a chip's left edge lands on its title, below the
 // quick-action cluster across the chip's top.
 const CHIP_GRIP_INSET_PX = 12
@@ -53,6 +54,7 @@ const WEEKS = {
   edit: 3,
   oneOff: 4,
   axe: 5,
+  popoverAxe: 7,
 } as const
 
 /** The Sunday (00:00 UTC) of the current week. */
@@ -146,11 +148,35 @@ function shifted(
   )
 }
 
+/**
+ * The refresh that ends a browser's first load: the app shell stores the
+ * browser's zone in the `tz` cookie, then re-reads the page once (#85). Its
+ * reveal is a view transition that starts after hydration, when the network
+ * may already be quiet.
+ */
+function isFirstLoadRefresh(response: Response): boolean {
+  const request = response.request()
+  return (
+    request.method() === 'GET' &&
+    request.resourceType() === 'fetch' &&
+    request.headers()['next-router-prefetch'] === undefined &&
+    new URL(response.url()).pathname === '/calendar' &&
+    response.ok()
+  )
+}
+
 async function openWeek(page: Page, sunday: number, theme?: Theme): Promise<Locator> {
   if (theme !== undefined) {
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
   }
-  await page.goto(`/calendar?view=week&date=${isoDay(sunday + DAY_MS)}`)
+  // A Week URL's date is its rolling window's first day (#754): Sunday to Saturday.
+  // The drag must start after that refresh has landed and its reveal is over:
+  // a press during a view transition hits <html>, and the event never moves (#822).
+  const [refresh] = await Promise.all([
+    page.waitForResponse(isFirstLoadRefresh, { timeout: FIRST_LOAD_TIMEOUT_MS }),
+    page.goto(`/calendar?view=week&date=${isoDay(sunday)}`, { timeout: FIRST_LOAD_TIMEOUT_MS }),
+  ])
+  await refresh.finished()
   if (theme !== undefined) {
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   }
@@ -314,9 +340,16 @@ test.describe('at 1280px', () => {
     // The popover's Edit turns it into the library's short form; its Save opens
     // the app's full edit dialog, seeded from it.
     const popover = page.getByRole('dialog', { name: prefix, exact: true })
+    // cybond-specs#46: the popover and the edit dialog say how it repeats, linked to the series.
+    await expect(popover.getByTestId('series-pattern')).toHaveText(/Repeats · Every Tuesday/)
+    await expect(popover.getByRole('link', { name: 'View series' })).toHaveAttribute(
+      'href',
+      `/events?edit=${seeded.seriesId}`,
+    )
     await popover.getByRole('button', { name: 'Edit', exact: true }).click()
     await popover.getByRole('button', { name: 'Save', exact: true }).click()
     const edit = page.getByRole('dialog', { name: 'Edit event' })
+    await expect(edit.getByTestId('series-pattern')).toHaveText(/Repeats · Every Tuesday/)
     await edit.getByLabel('Title').fill(renamed)
     await edit.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(question(page)).toContainText(`Save the changes to only this "${prefix}"`)
@@ -353,6 +386,25 @@ test.describe('at 1280px', () => {
       .toEqual(shifted(before, Object.keys(before), SHIFT_MS))
     await expect(question(page)).toHaveCount(0)
   })
+
+  // cybond-specs#46: the popover's "Repeats" line and its link, in both themes.
+  for (const [themeIndex, theme] of THEMES.entries()) {
+    test(`the popover's series line has no axe violations in the ${theme} theme`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const prefix = await freshPrefix(TITLE_SCOPE, `popover axe ${theme}`)
+      const sunday = await sundayOf(WEEKS.popoverAxe + themeIndex)
+      await seedTuesdaySeries(prefix, sunday)
+      const region = await openWeek(page, sunday, theme)
+
+      const grip = await gripOf(chip(region, prefix), prefix)
+      await page.mouse.click(grip.x, grip.y)
+      const popover = page.getByRole('dialog', { name: prefix, exact: true })
+      await expect(popover.getByTestId('series-pattern')).toBeVisible()
+      await expectNoAxeViolations(page)
+    })
+  }
 
   for (const [themeIndex, theme] of THEMES.entries()) {
     test(`the question has no axe violations in the ${theme} theme`, async ({ page }) => {

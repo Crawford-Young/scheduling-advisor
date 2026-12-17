@@ -443,8 +443,9 @@ test.describe('goal templates', () => {
       await expect(page).toHaveURL(new RegExp(`/calendar\\?view=day&date=${raceDay}$`))
       await expect(page.getByText('Marathon', { exact: true }).first()).toBeVisible()
 
-      // Completing it (Events, the row's own action) achieves the goal.
-      await page.goto('/events?q=Marathon')
+      // Completing it (Events, the row's own action) achieves the goal. Past
+      // is open: once done, the one-off moves there from Upcoming.
+      await page.goto('/events?q=Marathon&past=1')
       const complete = page.getByRole('button', { name: 'Mark complete: Marathon', exact: true })
       const completed = page.getByRole('button', { name: 'Mark pending: Marathon', exact: true })
       await expect(async () => {

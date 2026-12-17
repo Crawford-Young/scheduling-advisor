@@ -129,6 +129,11 @@ export interface TargetEvent {
    * `updated_at` is later than its link's. Read only for a link's own target.
    */
   readonly editedSinceSync?: boolean
+  /**
+   * A check-in names the row (#771, `hasCheckIn()`): a rebuild's series clear
+   * keeps it. Read only for a linked series' occurrences.
+   */
+  readonly checkedIn?: boolean
 }
 
 /** One fallback master's expansion, fetched by the caller. */
@@ -249,8 +254,18 @@ export interface Adoption {
 export interface SyncPlan {
   readonly seriesInserts: PlannedSeries[]
   readonly seriesUpdates: { readonly id: string; readonly fields: Partial<PlannedSeries> }[]
-  /** Series whose upcoming, pending, unfixed, unlinked occurrences are deleted. */
+  /**
+   * Series rebuilt by this run: their upcoming, pending, unfixed, unlinked
+   * occurrences named by no check-in are deleted (#771); the rest stay.
+   */
   readonly seriesClears: string[]
+  /**
+   * Series this run ends (`endSeries`): their upcoming, pending, unfixed,
+   * unlinked occurrences are deleted, a checked-in one too, since nothing of an
+   * ended series stands past its end (#771). The check-in survives, its
+   * `event_id` set null.
+   */
+  readonly seriesEnds: string[]
   readonly eventDeletes: string[]
   readonly eventInserts: EventInsert[]
   readonly eventUpdates: { readonly id: string; readonly fields: EventFields }[]
@@ -284,7 +299,8 @@ export function matchKey(title: string, startAt: Date): string {
  * The generation options of one planned series. Every import skips a day the
  * person fixed, the slots Google does not hold, and the instants of the
  * series' linked rows (#475). A rebuild plans as the batch's series clear will
- * leave the rows: it reads every loose one as removed, keeps the fixed ones,
+ * leave the rows: it reads every loose one but a checked-in one (#771) as
+ * removed, keeps the fixed ones,
  * and is told where the linked ones the clear spares stand
  * (`replacing.keptStartAtMs`, as a rule edit is, src/server/core/series.ts);
  * it also skips a day already started. A new series has no rows to read: its
@@ -813,6 +829,7 @@ export function planSync(input: SyncState): SyncPlan {
     seriesInserts: [],
     seriesUpdates: [],
     seriesClears: [],
+    seriesEnds: [],
     eventDeletes: [],
     eventInserts: [],
     eventUpdates: [],
@@ -944,7 +961,7 @@ export function planSync(input: SyncState): SyncPlan {
     if (!series) return true
     if (series.fixed) return false
     if (series.until !== null && series.until.getTime() <= now.getTime()) return true
-    clearSeries(series.id)
+    plan.seriesEnds.push(series.id)
     plan.seriesUpdates.push({ id: series.id, fields: { until: now } })
     counts.removed++
     return true
@@ -953,6 +970,29 @@ export function planSync(input: SyncState): SyncPlan {
   const clearSeries = (seriesId: string): void => {
     plan.seriesClears.push(seriesId)
   }
+
+  /**
+   * The instants of the series' rows its clear keeps (#771): upcoming and
+   * pending, named by no link, and either checked in or fixed, which is what
+   * the clear's `noCheckIn()`, `fixed = false` and `notLinked()` spare; not one
+   * this run deletes. The one notion of such a kept row for both `applyRdates`
+   * and `keptStarts`. A completed one is kept too, but the occurrence read
+   * lists pending rows only, so none reaches here.
+   */
+  const clearKeptStarts = (seriesId: string): number[] =>
+    [...state.events.values()]
+      .filter(
+        (row) =>
+          row.seriesId === seriesId &&
+          row.status === 'pending' &&
+          row.startAt !== null &&
+          row.startAt.getTime() > now.getTime() &&
+          (row.checkedIn === true || row.fixed) &&
+          !rowLinks.has(row.id) &&
+          // Matters for `keptStarts` only: `applyRdates` runs before any child deletes a row.
+          !plan.eventDeletes.includes(row.id),
+      )
+      .map((row) => row.startAt!.getTime())
 
   /**
    * Retires a gone master's live child links of `kinds` (bar the ones `keep`
@@ -1012,7 +1052,8 @@ export function planSync(input: SyncState): SyncPlan {
       visibility: 'private',
       locationVisible: false,
       descriptionVisible: false,
-      tracked: false,
+      // A new override or RDATE row joins the check-in of a series the person tracks (#798).
+      tracked: seriesId !== null && (state.series.get(seriesId)?.tracked ?? false),
       weeklyTarget: null,
       createdAt: now,
       updatedAt: now,
@@ -1149,6 +1190,8 @@ export function planSync(input: SyncState): SyncPlan {
       remindMinutesBefore: null,
       usesGear: false,
       generatedThrough: null,
+      dayVariants: [],
+      mergedIntoId: null,
       ...seriesFields(item, mapped),
     }
     if (fallback) adoptRows(item, mapped, row, fallback.etag !== item.etag)
@@ -1277,7 +1320,8 @@ export function planSync(input: SyncState): SyncPlan {
    * in the series with an `override` link under Google's instance id and
    * `RDATE_ETAG`, so generation never fills its slot and a later Google
    * exception of it rewrites it as any override. One a listed child or a stored
-   * exception of the master holds is that item's. A stored RDATE link is
+   * exception of the master holds is that item's; one a row the
+   * rebuild keeps stands on is that row's (`clearKeptStarts`, #771). A stored RDATE link is
    * rewritten from the master (a target-less one marked suppressed, a detached
    * or suppressed one left), and one Google dropped goes with its row, or is
    * detached when the row must stay. A past one is never touched, nor one an
@@ -1285,6 +1329,7 @@ export function planSync(input: SyncState): SyncPlan {
    */
   const applyRdates = (item: Item, mapped: MappedGoogleSeries, seriesId: string): void => {
     const held = instanceSlots(item.id, false)
+    for (const at of clearKeptStarts(seriesId)) held.add(at)
     for (const at of mapped.rdates) {
       if (at.getTime() <= now.getTime() || held.has(at.getTime())) continue
       const id = instanceIdOf(item.id, at)
@@ -1612,7 +1657,8 @@ export function planSync(input: SyncState): SyncPlan {
    * series id, worked out once per plan: every pending row a link of this
    * calendar points at (`state.links`), which the series clear spares (as
    * `notLinked()` does), unless this run deletes it, at the start this run
-   * moves it to; and every override this run inserts into a series. Pending
+   * moves it to; every override this run inserts into a series; and a rebuilt
+   * series' kept rows (`clearKeptStarts`, #771). Pending
    * only, as a rule edit's `linkedStartsAfter` reads them. The plan of a series
    * reads the rows as removed, so it is told these instants and puts no new
    * occurrence on one.
@@ -1633,6 +1679,10 @@ export function planSync(input: SyncState): SyncPlan {
       keep(event.seriesId, moved.get(event.id) ?? event.startAt)
     }
     for (const row of plan.eventInserts) keep(row.seriesId, row.startAt)
+    // A rebuilt series' checked-in and fixed rows, which its clear keeps (#771).
+    for (const seriesId of plan.seriesClears) {
+      for (const at of clearKeptStarts(seriesId)) keep(seriesId, new Date(at))
+    }
     // An adopted row's event still has no series id in `state.events` (#756).
     for (const { eventId, seriesId } of plan.adoptions) {
       const event = state.events.get(eventId)!

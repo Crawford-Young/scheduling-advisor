@@ -476,7 +476,8 @@ test.describe('at 375px', () => {
     await page.keyboard.press('Enter')
 
     await expect(viewRegion(page, 'week')).toBeVisible()
-    await expectUrlAt(page, 'week', date)
+    // Week keeps the day second, and its URL names the window's first day (#754).
+    await expectUrlAt(page, 'week', addDays(date, -1))
     await expect(viewMenu(page)).toBeFocused()
   })
 
@@ -707,9 +708,11 @@ test.describe('the phone default at 375px', () => {
 
     await backToDefault()
     await chooseView(page, 'week')
-    await expectUrlAt(page, 'week', today)
-    await expect(titleButton(page)).toHaveText('Nov 1 – 7, 2026')
-    await expect(dayHeaders(page, 'week').first()).toHaveText(headerDays(today)[0]!)
+    // The rolling week (#754) runs from yesterday, across the month boundary,
+    // and its URL names that first day.
+    await expectUrlAt(page, 'week', addDays(today, -1))
+    await expect(titleButton(page)).toHaveText('Oct 31 – Nov 6, 2026')
+    await expect(dayHeaders(page, 'week').first()).toHaveText(headerDays(addDays(today, -1))[0]!)
 
     await backToDefault()
     await chooseView(page, 'month')
@@ -909,7 +912,10 @@ test.describe('at 1280px', () => {
 
   test('the d/x/w/m view keys, j/k steps and t switch the view and range', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const date = await openView(page, 'week')
+    // A Week URL names its window's first day (#754): opened on yesterday, it
+    // shows today second, and today is the day the other views open on.
+    const start = await openView(page, 'week', { date: addDays(await seededDay(), -1) })
+    const date = addDays(start, 1)
 
     await page.keyboard.press('d')
     await expect(viewRegion(page, 'day')).toBeVisible()
@@ -928,15 +934,15 @@ test.describe('at 1280px', () => {
     await expectUrlAt(page, 'month', date)
     await page.keyboard.press('w')
     await expect(viewRegion(page, 'week')).toBeVisible()
-    await expectUrlAt(page, 'week', date)
+    await expectUrlAt(page, 'week', start)
 
     await page.keyboard.press('j')
-    await expectUrlAt(page, 'week', addDays(date, DAYS_PER_WEEK))
+    await expectUrlAt(page, 'week', addDays(start, DAYS_PER_WEEK))
     await page.keyboard.press('j')
     await page.keyboard.press('k')
-    await expectUrlAt(page, 'week', addDays(date, DAYS_PER_WEEK))
+    await expectUrlAt(page, 'week', addDays(start, DAYS_PER_WEEK))
     await page.keyboard.press('t')
-    await expectUrlAt(page, 'week', date)
+    await expectUrlAt(page, 'week', start)
   })
 
   test('? opens the shortcut sheet, which has no axe violations', async ({ page }) => {
@@ -988,12 +994,24 @@ test.describe('at 800px', () => {
 
 // From md the app sidebar is expanded beside the calendar, so the header has
 // far less room than the viewport suggests (cybond-specs#18 review: the title
-// once wrapped to three lines between 768 and ~900 px).
-for (const width of [768, 800, 900]) {
+// once wrapped to three lines between 768 and ~900 px). Since #803 the header
+// is ONE row at every width: under a 43rem header (768-900 px beside the
+// sidebar) the switcher and the sleeping-hours switch fold into the view menu;
+// from 43rem (1024, 1280, 1440 px) they sit in the row.
+const HEADER_TIERS = [
+  { width: 768, folded: true },
+  { width: 800, folded: true },
+  { width: 900, folded: true },
+  { width: 1024, folded: false },
+  { width: 1280, folded: false },
+  { width: 1440, folded: false },
+] as const
+
+for (const { width, folded } of HEADER_TIERS) {
   test.describe(`at ${width}px with the sidebar expanded`, () => {
     test.use({ viewport: { width, height: TABLET_VIEWPORT.height } })
 
-    test("every view's header keeps the skeleton's height, with nothing overlapping", async ({
+    test(`every view's header is one 44px row, the skeleton's, with nothing overlapping`, async ({
       page,
     }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS * VIEWS.length)
@@ -1004,34 +1022,54 @@ for (const width of [768, 800, 900]) {
         await expect(titleButton(page)).toBeVisible()
         await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
 
-        const header = await boxOf(headerRow(page), 'the header')
-        expect(Math.round(header.height), `${view} header height`).toBe(Math.round(skeleton.height))
+        // From the title: at xl the sidebar mini-month has a Previous of its own.
+        const row = titleButton(page).locator('xpath=../..')
+        const header = await boxOf(row, 'the header')
+        expect(Math.round(header.height), `${view} header height`).toBe(MIN_TAP_TARGET_PX)
+        expect(Math.round(header.height), `${view} skeleton height`).toBe(
+          Math.round(skeleton.height),
+        )
         expect(Math.round(header.y), `${view} header top`).toBe(Math.round(skeleton.y))
 
-        const parts = {
+        const switcher = page.getByRole('radiogroup', { name: 'Calendar view' })
+        const sleep = page.getByRole('switch', { name: 'Show sleeping hours' })
+        if (folded) {
+          await expect(switcher).toBeHidden()
+          await expect(sleep).toBeHidden()
+        } else {
+          await expect(viewMenu(page)).toBeHidden()
+        }
+        const title = await boxOf(titleButton(page), 'the title')
+        const parts: Record<string, Box> = {
           steps: await boxOf(
-            page.getByRole('button', { name: /^Previous / }).locator('..'),
+            row.getByRole('button', { name: /^Previous / }).locator('..'),
             'steps',
           ),
-          title: await boxOf(titleButton(page), 'the title'),
-          switcher: await boxOf(
-            page.getByRole('radiogroup', { name: 'Calendar view' }),
-            'switcher',
-          ),
+          title,
+          ...(folded
+            ? { viewMenu: await boxOf(viewMenu(page), 'the view menu') }
+            : {
+                switcher: await boxOf(switcher, 'switcher'),
+                sleep: await boxOf(sleep.locator('..'), 'the sleeping-hours switch'),
+              }),
+          add: await boxOf(page.getByRole('button', { name: 'Add', exact: true }), 'Add'),
         }
-        for (const [name, box] of Object.entries(parts)) {
+        const entries = Object.entries(parts)
+        for (const [name, box] of entries) {
           expect(contains(header, box), `${view}: ${name} inside the header`).toBe(true)
         }
-        expect(overlaps(parts.steps, parts.title), `${view}: steps vs title`).toBe(false)
-        expect(overlaps(parts.title, parts.switcher), `${view}: title vs switcher`).toBe(false)
-        expect(overlaps(parts.steps, parts.switcher), `${view}: steps vs switcher`).toBe(false)
-        // The title's text stays inside its 44 px button.
+        for (const [i, [name, box]] of entries.entries()) {
+          for (const [other, otherBox] of entries.slice(i + 1)) {
+            expect(overlaps(box, otherBox), `${view}: ${name} vs ${other}`).toBe(false)
+          }
+        }
+        // The title's text stays inside its 44 px button, two lines at most.
         const spill = await titleButton(page).evaluate((el) => [
           el.scrollHeight - el.clientHeight,
           el.scrollWidth - el.clientWidth,
         ])
         expect(spill, `${view}: title text spill`).toEqual([0, 0])
-        expect(parts.title.height, `${view}: title height`).toBe(MIN_TAP_TARGET_PX)
+        expect(title.height, `${view}: title height`).toBe(MIN_TAP_TARGET_PX)
       }
     })
   })

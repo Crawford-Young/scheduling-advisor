@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { eventRowDb, seriesRowDb } from '../../../tests/mocks/events-table-fixtures'
-import { toEventsTableRows, toSeriesActionsRow } from './event-table-rows'
-import type { SeriesOccurrence } from '@/server/queries/event-table'
+import { toEventGroups, toSeriesActionsRow, type EventsListRowData } from './event-table-rows'
+import type { EventTableData, EventTableEntry, SeriesWeekCount } from '@/server/queries/event-table'
 import type { ImportedTargets } from '@/lib/google-import'
 
 // Monday 7 Dec 2026, noon UTC: the week runs Sun 6 Dec – Sat 12 Dec.
@@ -14,13 +14,35 @@ const NO_IMPORT: ImportedTargets = {
   unfixedSeriesIds: new Set(),
 }
 
-function occurrence(
-  id: string,
-  startAt: string | null,
-  status: 'pending' | 'completed',
-  seriesId = 'ser-1',
-): SeriesOccurrence {
-  return { id, seriesId, startAt: startAt === null ? null : new Date(startAt), status }
+function tableData(patch: Partial<EventTableData> = {}): EventTableData {
+  return {
+    upcoming: { entries: [], count: 0 },
+    recurring: { entries: [], count: 0 },
+    past: { entries: [], count: 0 },
+    weekCounts: [],
+    weekZone: 'UTC',
+    ...patch,
+  }
+}
+
+/** Rows of a Past group holding `entries` (Past takes both kinds), built at NOW in UTC. */
+function pastRows(
+  entries: readonly EventTableEntry[],
+  imported: ImportedTargets = NO_IMPORT,
+  labels: Readonly<Record<string, readonly { id: string; title: string }[]>> = {},
+): EventsListRowData[] {
+  const data = tableData({ past: { entries, count: entries.length } })
+  return [...toEventGroups(data, NOW, labels, imported).past.rows]
+}
+
+/** A week's completed sessions; `trackedCount` of them done while tracked (all, by default). */
+function week(
+  seriesId: string,
+  weekKey: string,
+  count: number,
+  trackedCount = count,
+): SeriesWeekCount {
+  return { seriesId, week: weekKey, count, trackedCount }
 }
 
 describe('toSeriesActionsRow', () => {
@@ -47,28 +69,53 @@ describe('toSeriesActionsRow', () => {
     expect(row).not.toHaveProperty('userId')
   })
 
+  // #758: the edit dialog seeds its "Uses gear" switch from the owner's own series row.
+  it('carries the series Uses gear mark', () => {
+    expect(toSeriesActionsRow(seriesRowDb({ usesGear: true }), NO_IMPORT.seriesIds).usesGear).toBe(
+      true,
+    )
+    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT.seriesIds).usesGear).toBe(false)
+  })
+
   it('keeps a series with no end date open-ended', () => {
     expect(toSeriesActionsRow(seriesRowDb({ until: null }), NO_IMPORT.seriesIds).until).toBeNull()
   })
 })
 
-describe('toEventsTableRows', () => {
-  it('keeps the page order and shape of mixed series and one-off rows', () => {
-    const rows = toEventsTableRows(
-      {
-        entries: [
-          { kind: 'event', event: eventRowDb({ id: 'evt-1', tracked: true }) },
-          { kind: 'series', series: seriesRowDb({ id: 'ser-1' }) },
-        ],
-        occurrences: [],
-      },
+describe('toEventGroups', () => {
+  it('keeps each group, its order and its count; a group may hold more than it shows', () => {
+    const groups = toEventGroups(
+      tableData({
+        upcoming: {
+          entries: [
+            { kind: 'event', event: eventRowDb({ id: 'evt-1' }) },
+            { kind: 'event', event: eventRowDb({ id: 'evt-2' }) },
+          ],
+          count: 340,
+        },
+        recurring: {
+          entries: [{ kind: 'series', series: seriesRowDb({ id: 'ser-1' }), nextStart: null }],
+          count: 1,
+        },
+        past: { entries: [], count: 4 },
+      }),
       NOW,
-      'UTC',
       {},
       NO_IMPORT,
     )
-    expect(rows.map((row) => row.kind)).toEqual(['event', 'series'])
-    expect(rows[0]).toMatchObject({
+
+    expect(groups.upcoming.count).toBe(340)
+    expect(groups.upcoming.rows.map((row) => row.kind === 'event' && row.event.id)).toEqual([
+      'evt-1',
+      'evt-2',
+    ])
+    expect(groups.recurring).toMatchObject({ count: 1, rows: [{ kind: 'series' }] })
+    expect(groups.past).toEqual({ rows: [], count: 4 })
+  })
+
+  it('serializes a one-off row', () => {
+    const [row] = pastRows([{ kind: 'event', event: eventRowDb({ id: 'evt-1', tracked: true }) }])
+    expect(row).toMatchObject({
       kind: 'event',
       tracked: true,
       event: {
@@ -82,42 +129,36 @@ describe('toEventsTableRows', () => {
   })
 
   it('gives a one-off with no time null instants', () => {
-    const [row] = toEventsTableRows(
-      {
-        entries: [{ kind: 'event', event: eventRowDb({ startAt: null, endAt: null }) }],
-        occurrences: [],
-      },
-      NOW,
-      'UTC',
-      {},
-      NO_IMPORT,
-    )
+    const [row] = pastRows([{ kind: 'event', event: eventRowDb({ startAt: null, endAt: null }) }])
     expect(row).toMatchObject({ event: { startAt: null, endAt: null } })
   })
 
-  it("counts a series' completed sessions this week, its streak and its next start", () => {
-    const [row] = toEventsTableRows(
-      {
-        entries: [{ kind: 'series', series: seriesRowDb({ weeklyTarget: 2 }) }],
-        occurrences: [
-          // This week: two done, one still to come.
-          occurrence('a', '2026-12-06T07:00:00.000Z', 'completed'),
-          occurrence('b', '2026-12-07T07:00:00.000Z', 'completed'),
-          occurrence('c', '2026-12-09T07:00:00.000Z', 'pending'),
-          occurrence('d', '2026-12-11T07:00:00.000Z', 'pending'),
-          // Last week: target met too, so the streak is two weeks.
-          occurrence('e', '2026-11-30T07:00:00.000Z', 'completed'),
-          occurrence('f', '2026-12-02T07:00:00.000Z', 'completed'),
-          // Another series' session never counts here.
-          occurrence('g', '2026-12-07T08:00:00.000Z', 'completed', 'ser-2'),
+  it("reads a series' sessions this week, its streak and its next start from the query", () => {
+    const groups = toEventGroups(
+      tableData({
+        recurring: {
+          entries: [
+            {
+              kind: 'series',
+              series: seriesRowDb({ weeklyTarget: 2 }),
+              nextStart: new Date('2026-12-09T07:00:00.000Z'),
+            },
+          ],
+          count: 1,
+        },
+        weekCounts: [
+          // This week (Sun 6 Dec) and last week both met two.
+          week('ser-1', '2026-12-06', 2),
+          week('ser-1', '2026-11-29', 2),
+          // Another series' sessions never count here.
+          week('ser-2', '2026-11-22', 5),
         ],
-      },
+      }),
       NOW,
-      'UTC',
       {},
       NO_IMPORT,
     )
-    expect(row).toMatchObject({
+    expect(groups.recurring.rows[0]).toMatchObject({
       kind: 'series',
       completedThisWeek: 2,
       streak: 2,
@@ -125,55 +166,72 @@ describe('toEventsTableRows', () => {
     })
   })
 
-  it('computes progress for an untracked series too, so turning tracking on shows it at once', () => {
-    const [row] = toEventsTableRows(
-      {
-        entries: [{ kind: 'series', series: seriesRowDb({ tracked: false, weeklyTarget: null }) }],
-        occurrences: [occurrence('a', '2026-12-07T07:00:00.000Z', 'completed')],
-      },
+  it('counts this week for an untracked series too, but its streak only from tracked sessions (#798)', () => {
+    const groups = toEventGroups(
+      tableData({
+        past: {
+          entries: [
+            {
+              kind: 'series',
+              series: seriesRowDb({ tracked: false, weeklyTarget: null }),
+              nextStart: null,
+            },
+          ],
+          count: 1,
+        },
+        weekCounts: [
+          // This week's one session was done untracked; last week's two were tracked.
+          week('ser-1', '2026-12-06', 1, 0),
+          week('ser-1', '2026-11-29', 2, 2),
+          // Two weeks back, done untracked only: it ends the streak.
+          week('ser-1', '2026-11-22', 1, 0),
+          week('ser-1', '2026-11-15', 1, 1),
+        ],
+      }),
       NOW,
-      'UTC',
       {},
       NO_IMPORT,
     )
-    expect(row).toMatchObject({ completedThisWeek: 1, streak: 1, nextStartIso: null })
+    expect(groups.past.rows[0]).toMatchObject({
+      completedThisWeek: 1,
+      streak: 1,
+      nextStartIso: null,
+    })
   })
 
   it('gives each series row the goals it works toward, and none to an unlinked one', () => {
     const marathon = { id: 'goal-1', title: 'Run a marathon' }
-    const rows = toEventsTableRows(
-      {
-        entries: [
-          { kind: 'series', series: seriesRowDb({ id: 'ser-1' }) },
-          { kind: 'series', series: seriesRowDb({ id: 'ser-2' }) },
-          { kind: 'event', event: eventRowDb() },
-        ],
-        occurrences: [],
-      },
-      NOW,
-      'UTC',
-      { 'ser-1': [marathon] },
+    const rows = pastRows(
+      [
+        { kind: 'series', series: seriesRowDb({ id: 'ser-1' }), nextStart: null },
+        { kind: 'series', series: seriesRowDb({ id: 'ser-2' }), nextStart: null },
+        { kind: 'event', event: eventRowDb() },
+      ],
       NO_IMPORT,
+      { 'ser-1': [marathon] },
     )
     expect(rows[0]).toMatchObject({ kind: 'series', goals: [marathon] })
     expect(rows[1]).toMatchObject({ kind: 'series', goals: [] })
     expect(rows[2]).not.toHaveProperty('goals')
   })
 
-  it('reads "this week" in the viewer\'s zone, not UTC', () => {
+  it('reads "this week" in the zone the counts were keyed in, not UTC', () => {
     // Sat 12 Dec 23:30 in Los Angeles is already Sunday the 13th in UTC.
     const lateSaturday = new Date('2026-12-13T07:30:00.000Z')
-    const [row] = toEventsTableRows(
-      {
-        entries: [{ kind: 'series', series: seriesRowDb() }],
-        occurrences: [occurrence('a', '2026-12-12T18:00:00.000Z', 'completed')],
-      },
+    const groups = toEventGroups(
+      tableData({
+        recurring: {
+          entries: [{ kind: 'series', series: seriesRowDb(), nextStart: null }],
+          count: 1,
+        },
+        weekCounts: [week('ser-1', '2026-12-06', 1)],
+        weekZone: 'America/Los_Angeles',
+      }),
       lateSaturday,
-      'America/Los_Angeles',
       {},
       NO_IMPORT,
     )
-    expect(row).toMatchObject({ completedThisWeek: 1 })
+    expect(groups.recurring.rows[0]).toMatchObject({ completedThisWeek: 1 })
   })
 })
 
@@ -188,14 +246,7 @@ describe('the imported flag', () => {
   }
 
   function eventRow(event: Parameters<typeof eventRowDb>[0]): unknown {
-    const [row] = toEventsTableRows(
-      { entries: [{ kind: 'event', event: eventRowDb(event) }], occurrences: [] },
-      NOW,
-      'UTC',
-      {},
-      IMPORTED,
-    )
-    return row
+    return pastRows([{ kind: 'event', event: eventRowDb(event) }], IMPORTED)[0]
   }
 
   it('marks an upcoming pending one-off that an active link points at', () => {
@@ -225,18 +276,16 @@ describe('the imported flag', () => {
   })
 
   it('marks an imported series row, fixed or not, and leaves the person’s own unmarked', () => {
-    const rows = toEventsTableRows(
-      {
-        entries: [
-          { kind: 'series', series: seriesRowDb({ id: 'ser-g' }) },
-          { kind: 'series', series: seriesRowDb({ id: 'ser-g-fixed', fixed: true }) },
-          { kind: 'series', series: seriesRowDb({ id: 'ser-own' }) },
-        ],
-        occurrences: [],
-      },
-      NOW,
-      'UTC',
-      {},
+    const rows = pastRows(
+      [
+        { kind: 'series', series: seriesRowDb({ id: 'ser-g' }), nextStart: null },
+        {
+          kind: 'series',
+          series: seriesRowDb({ id: 'ser-g-fixed', fixed: true }),
+          nextStart: null,
+        },
+        { kind: 'series', series: seriesRowDb({ id: 'ser-own' }), nextStart: null },
+      ],
       IMPORTED,
     )
     expect(rows.map((row) => row.kind === 'series' && row.series.imported)).toEqual([

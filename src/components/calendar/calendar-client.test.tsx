@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
@@ -80,28 +80,45 @@ const chipPressShift = vi.hoisted(() => [] as boolean[])
 const nav = vi.hoisted(() => ({
   view: 'week' as 'day' | '3day' | 'week' | 'month',
   picked: null as Date | null,
+  expandedDate: undefined as string | undefined,
   goTo: vi.fn<(date: Date) => void>(),
   openDay: vi.fn<(date: Date) => void>(),
+  onExpandedDayChange: vi.fn<(day: Date | null) => void>(),
   props: null as null | Record<string, unknown>,
 }))
 
 vi.mock('@/components/calendar/calendar-navigator', () => ({
   CalendarNavigator: (props: {
     readonly onCreate: () => void
+    readonly showSleep: boolean
+    readonly onShowSleepChange: (show: boolean) => void
+    readonly addMenu: React.ReactNode
     readonly children: (n: unknown) => React.ReactNode
   }) => {
     nav.props = props
+    // The header's one row (#803): the sleeping-hours switch and the page's
+    // Add menu, both handed in as props.
     return (
       <div data-testid="navigator">
         <button type="button" onClick={props.onCreate}>
           trigger-create-shortcut
         </button>
+        <button
+          type="button"
+          data-enabled={String(props.showSleep)}
+          onClick={() => props.onShowSleepChange(!props.showSleep)}
+        >
+          nav-sleep-switch
+        </button>
+        {props.addMenu}
         {props.children({
           view: nav.view,
           anchor: new Date(2026, 0, 6),
           picked: nav.picked,
+          expandedDate: nav.expandedDate,
           goTo: nav.goTo,
           openDay: nav.openDay,
+          onExpandedDayChange: nav.onExpandedDayChange,
         })}
       </div>
     )
@@ -185,10 +202,13 @@ interface WeekCalendarViewProps {
   readonly date?: Date
   readonly hideNav?: boolean
   readonly onDateChange?: (date: Date, source: string) => void
+  readonly onExpandedDayChange?: (day: Date | null) => void
   readonly resyncToken?: string | number
   readonly hourStart?: number
   readonly hourCount?: number
   readonly sleepEnabled?: boolean
+  readonly fixedWindow?: boolean
+  readonly expandedDate?: string
   readonly sleepStart?: number
   readonly sleepEnd?: number
   readonly dayWindows?: readonly MockDayWindow[]
@@ -249,6 +269,7 @@ interface MockEventFormDialogProps {
   readonly onSaveAsTemplate?: (name: string) => Promise<unknown>
   readonly imported?: boolean
   readonly seriesOccurrence?: boolean
+  readonly seriesLink?: { readonly pattern: string; readonly href: string }
 }
 
 // The library event the popover Edit action delivers; id matches EVENTS[0].
@@ -402,6 +423,8 @@ vi.mock('@/lib/ui', () => {
         data-sleep-enabled={
           props.sleepEnabled !== undefined ? String(props.sleepEnabled) : undefined
         }
+        data-fixed-window={String(props.fixedWindow ?? '')}
+        data-expanded-date={props.expandedDate}
         data-has-event-click={String('onEventClick' in props)}
         // toLibraryEvent mapping assertions (evt-1 = null color → 'default').
         data-evt0-color={props.events?.[0]?.color ?? ''}
@@ -461,10 +484,12 @@ vi.mock('@/lib/ui', () => {
         <button
           type="button"
           onClick={() =>
+            // The library's all-day shape (ui >=0.50.0): local 00:00 to the
+            // next local midnight, exclusive.
             props.onEventCreate?.({
               title: 'Drawn',
-              start: '2026-01-05T09:00:00.000Z',
-              end: '2026-01-06T10:00:00.000Z',
+              start: '2026-01-05T00:00:00',
+              end: '2026-01-06T00:00:00',
               allDay: true,
               color: 'violet',
               location: 'Gym',
@@ -487,6 +512,13 @@ vi.mock('@/lib/ui', () => {
           }
         >
           trigger-create-min
+        </button>
+        {/* A day-header click holding Wed 7 Jan, then its clear (#791). */}
+        <button type="button" onClick={() => props.onExpandedDayChange?.(new Date(2026, 0, 7))}>
+          trigger-header-hold
+        </button>
+        <button type="button" onClick={() => props.onExpandedDayChange?.(null)}>
+          trigger-header-clear
         </button>
         <button type="button" onClick={() => props.onEventDelete?.(STUB_EDIT_LIB_EVENT)}>
           trigger-delete
@@ -743,25 +775,6 @@ vi.mock('@/lib/ui', () => {
         </button>
       </div>
     ),
-    SleepToggle: ({
-      enabled,
-      onToggle,
-      label,
-    }: {
-      enabled: boolean
-      onToggle: (enabled: boolean) => void
-      label?: string
-      className?: string
-    }) => (
-      <button
-        type="button"
-        data-label={label}
-        data-enabled={String(enabled)}
-        onClick={() => onToggle(!enabled)}
-      >
-        sleep-toggle
-      </button>
-    ),
     Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
       <button {...props}>{children}</button>
     ),
@@ -909,6 +922,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
         data-imported={String(props.imported ?? '')}
         data-series-occurrence={String(props.seriesOccurrence ?? '')}
+        data-series-link={JSON.stringify(props.seriesLink ?? null)}
       >
         <button type="button" onClick={() => void props.onSaveAsTemplate?.('Kept name')}>
           event-form-save-as-template
@@ -1077,7 +1091,7 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(cue).toHaveTextContent(/Google Calendar/)
     expect(within(cue).getByRole('link', { name: 'Settings' })).toHaveAttribute(
       'href',
-      '/settings#integrations',
+      '/settings?from=calendar#integrations',
     )
   })
 
@@ -1087,34 +1101,33 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
   })
 
-  // The cue takes the toolbar's empty left side instead of a row of its own,
-  // so the grid sits where it does in a populated week.
-  it('sits in the toolbar row, beside the actions, with a decorative icon', () => {
+  // #803: the header holds every control, so the cue is the only thing above
+  // it: one row, 16px over the header, while the calendar is empty.
+  it('sits in its own row above the header, 16px over it, with a decorative icon', () => {
     renderWith([])
     const cue = screen.getByTestId('calendar-empty-cue')
-    const actions = screen.getByRole('button', { name: 'Add' }).parentElement!
-    expect(cue.parentElement).toBe(actions.parentElement)
-    expect(actions).toHaveClass('ml-auto')
-    expect(cue).toHaveClass('basis-full', 'sm:flex-1')
+    const row = cue.parentElement!
+    expect(row.nextElementSibling).toBe(screen.getByTestId('navigator'))
+    expect(row).toHaveClass('mb-4')
+    expect(row).not.toContainElement(screen.getByRole('button', { name: 'Add' }))
     expect(cue.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('shows no cue once there are events', () => {
-    renderWith(EVENTS)
+  it('shows no cue, and no row above the header, once there are events', () => {
+    const { container } = render(
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
     expect(screen.queryByTestId('calendar-empty-cue')).not.toBeInTheDocument()
-  })
-
-  // Below md the actions live in the navigator's header, so a row with no cue
-  // would only be an empty 16px gap there.
-  it('hides the toolbar row below md once there are events, keeping it for the cue', () => {
-    renderWith(EVENTS)
-    const row = screen.getByRole('button', { name: 'Add' }).parentElement!.parentElement!
-    expect(row).toHaveClass('max-md:hidden')
-
-    cleanup()
-    renderWith([])
-    const emptyRow = screen.getByTestId('calendar-empty-cue').parentElement!
-    expect(emptyRow).not.toHaveClass('max-md:hidden')
+    expect(container.firstElementChild).toBe(screen.getByTestId('navigator'))
   })
 })
 
@@ -1221,10 +1234,11 @@ describe('CalendarClient — create', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-create' }))
 
     await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    // Stored as the day's own local 00:00–23:59 (inlineCreateTimes).
     expect(createEventMock).toHaveBeenCalledWith({
       title: 'Drawn',
-      startAt: '2026-01-05T09:00:00.000Z',
-      endAt: '2026-01-06T10:00:00.000Z',
+      startAt: new Date(2026, 0, 5, 0, 0).toISOString(),
+      endAt: new Date(2026, 0, 5, 23, 59).toISOString(),
       allDay: true,
       color: 'violet',
       location: 'Gym',
@@ -2153,30 +2167,15 @@ describe('CalendarClient — header Add menu', () => {
     expect(items.map((item) => item.textContent)).toEqual(['Event', 'Habit'])
   })
 
-  // Spacing rule (3): the toggle and the menu are unrelated groups, gap-4.
-  it('keeps the sleep toggle and the Add menu in one cluster, 16px apart', () => {
+  // #803: the navigator's one-row header ends with the Add menu at every
+  // width, so the page draws no toolbar of its own.
+  it('hands the navigator its one Add menu and draws no toolbar of its own', () => {
     renderClient()
-    const actions = screen.getByRole('button', { name: 'Add' }).parentElement!
+    const adds = screen.getAllByRole('button', { name: 'Add' })
 
-    expect(actions).toContainElement(screen.getByRole('button', { name: 'sleep-toggle' }))
-    expect(actions).toHaveClass('gap-4')
-  })
-
-  // Below md the navigator's one-row header ends with the same Add menu and
-  // its view menu holds the sleep switch, so this cluster hides there.
-  it('hides the cluster below md and hands the navigator the same Add menu', async () => {
-    const user = userEvent.setup()
-    renderClient()
-    const actions = screen.getByRole('button', { name: 'Add' }).parentElement!
-    expect(actions).toHaveClass('max-md:hidden')
-
-    cleanup()
-    render(<>{nav.props?.addMenu as React.ReactNode}</>)
-    const add = screen.getByRole('button', { name: 'Add' })
-    expect(add).toHaveClass('h-11', 'w-11')
-    await user.click(add)
-    const items = within(screen.getByRole('menu')).getAllByRole('menuitem')
-    expect(items.map((item) => item.textContent)).toEqual(['Event', 'Habit'])
+    expect(adds).toHaveLength(1)
+    expect(screen.getByTestId('navigator')).toContainElement(adds[0]!)
+    expect(screen.queryByRole('button', { name: 'sleep-toggle' })).not.toBeInTheDocument()
   })
 })
 
@@ -2384,7 +2383,8 @@ describe('CalendarClient — Add menu Event recurrence routing', () => {
       location: 'Office',
       color: 'blue',
       visibility: 'busy',
-      tracked: false,
+      // #798: a series with no tracking value from the form is tracked.
+      tracked: true,
       fixed: false,
       weeklyTarget: null,
       details: [
@@ -2636,8 +2636,10 @@ describe('CalendarClient — views', () => {
     resetMocks()
     nav.view = 'week'
     nav.picked = null
+    nav.expandedDate = undefined
     nav.goTo.mockClear()
     nav.openDay.mockClear()
+    nav.onExpandedDayChange.mockClear()
     nav.props = null
   })
 
@@ -2661,12 +2663,13 @@ describe('CalendarClient — views', () => {
     })
   })
 
-  // The library draws dayCount days from `date` (Week: from its Sunday); the
-  // 3-day anchor is the middle day, so the grid starts the day before it.
+  // The library draws dayCount days from `date`; the 3-day anchor is the
+  // middle day and the Week anchor the window's second day (#754), so both
+  // grids start the day before it.
   it.each([
     ['day', '1', 6],
     ['3day', '3', 5],
-    ['week', '7', 6],
+    ['week', '7', 5],
   ] as const)(
     'draws the %s view as a %s-day grid from 2026-01-0%s, with no library nav',
     (v, n, d) => {
@@ -2710,8 +2713,9 @@ describe('CalendarClient — views', () => {
   it('moves the range through the navigator on a library nav or swipe, writing no URL itself', async () => {
     const user = userEvent.setup()
     renderClient()
+    // The mock reports a Week grid start of Sun 7 Jun: the window's second day is 8 Jun.
     await user.click(screen.getByRole('button', { name: 'trigger-date-change' }))
-    expect(nav.goTo).toHaveBeenCalledWith(new Date(2026, 5, 7))
+    expect(nav.goTo).toHaveBeenCalledWith(new Date(2026, 5, 8))
     expect(replaceMock).not.toHaveBeenCalled()
     expect(refreshMock).not.toHaveBeenCalled()
     expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('0')
@@ -2781,9 +2785,11 @@ describe('CalendarClient — views', () => {
   })
 
   it.each([
-    // The mocked anchor is Tue 6 Jan 2026; its week starts on Sun 4 Jan and
-    // its 3 days are Mon 5 – Wed 7 Jan.
-    ['week', new Date(2026, 0, 8), '4'],
+    // The mocked anchor is Tue 6 Jan 2026; its rolling week is Mon 5 – Sun 11
+    // Jan (#754) and its 3 days are Mon 5 – Wed 7 Jan.
+    ['week', new Date(2026, 0, 8), '3'],
+    ['week', new Date(2026, 0, 6), '1'],
+    ['week', new Date(2026, 0, 11), '6'],
     ['3day', new Date(2026, 0, 7), '2'],
     ['3day', new Date(2026, 0, 5), '0'],
     ['day', new Date(2026, 0, 6), '0'],
@@ -2797,8 +2803,12 @@ describe('CalendarClient — views', () => {
     expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('0')
   })
 
-  it('names no column for a picked day outside the drawn range', () => {
-    nav.picked = new Date(2026, 0, 12)
+  it.each([
+    // The day after the rolling week, and its Sunday, which no longer starts it.
+    ['Mon 12 Jan', new Date(2026, 0, 12)],
+    ['Sun 4 Jan', new Date(2026, 0, 4)],
+  ])('names no column for a picked day outside the drawn range (%s)', (_label, picked) => {
+    nav.picked = picked
     renderClient()
     expect(screen.getByTestId('week-calendar')).not.toHaveAttribute('data-picked-column')
   })
@@ -2812,6 +2822,41 @@ describe('CalendarClient — views', () => {
     expect(wrapper).toContainElement(screen.getByTestId('month-calendar-view'))
     expect(wrapper).toHaveAttribute('data-picked-row', '1')
     expect(wrapper).toHaveAttribute('data-picked-column', '4')
+  })
+
+  // #762: Today widens today's column; the navigator names the day and the
+  // library draws it (Week and 3 days only, which the navigator decides).
+  it.each(['week', '3day'] as const)(
+    "hands the navigator's widened day to the %s grid, untouched",
+    (v) => {
+      nav.view = v
+      nav.expandedDate = '2026-01-06'
+      renderClient()
+      const view = screen.getByTestId('week-calendar-view')
+      expect(view).toHaveAttribute('data-expanded-date', '2026-01-06')
+      expect(view.dataset.resyncToken).toBe('0')
+    },
+  )
+
+  // #791: the library reports a day-header click's hold (and its end) through
+  // onExpandedDayChange; the grid hands each report to the navigator as is.
+  it.each(['day', '3day', 'week'] as const)(
+    "hands the %s grid's header holds to the navigator",
+    async (v) => {
+      const user = userEvent.setup()
+      nav.view = v
+      renderClient()
+      await user.click(screen.getByRole('button', { name: 'trigger-header-hold' }))
+      expect(nav.onExpandedDayChange).toHaveBeenLastCalledWith(new Date(2026, 0, 7))
+      await user.click(screen.getByRole('button', { name: 'trigger-header-clear' }))
+      expect(nav.onExpandedDayChange).toHaveBeenLastCalledWith(null)
+      expect(nav.onExpandedDayChange).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it('widens no column while the navigator names no day', () => {
+    renderClient()
+    expect(screen.getByTestId('week-calendar-view')).not.toHaveAttribute('data-expanded-date')
   })
 
   it('names no Month cell while no day is picked', () => {
@@ -2840,14 +2885,19 @@ function cleanupAndRender(view: 'day' | '3day' | 'week' | 'month'): void {
 describe('CalendarClient — sleep toggle', () => {
   beforeEach(resetMocks)
 
-  it('labels the toggle for what it shows, on when sleeping hours are visible', async () => {
+  // #803: the switch lives in the navigator's header (and its view menu); the
+  // page owns the state and hands it down.
+  it('hands the navigator the state, off by default, and takes its changes', async () => {
     const user = userEvent.setup()
     renderClient()
-    const toggle = screen.getByRole('button', { name: 'sleep-toggle' })
-    expect(toggle.dataset.label).toBe('Show sleeping hours')
+    const toggle = screen.getByRole('button', { name: 'nav-sleep-switch' })
+    expect(nav.props?.showSleep).toBe(false)
     expect(toggle.dataset.enabled).toBe('false')
     await user.click(toggle)
+    expect(nav.props?.showSleep).toBe(true)
     expect(toggle.dataset.enabled).toBe('true')
+    await user.click(toggle)
+    expect(nav.props?.showSleep).toBe(false)
   })
 
   it('switches to a full-day grid when sleeping hours are shown', async () => {
@@ -2857,27 +2907,24 @@ describe('CalendarClient — sleep toggle', () => {
     expect(view.dataset.sleepEnabled).toBe('false')
     expect(view.dataset.hourStart).toBe('9')
 
-    await user.click(screen.getByRole('button', { name: 'sleep-toggle' }))
+    await user.click(screen.getByRole('button', { name: 'nav-sleep-switch' }))
 
     expect(view.dataset.sleepEnabled).toBe('true')
     expect(view.dataset.hourStart).toBe('0')
     expect(view.dataset.hourCount).toBe('24')
   })
 
-  // A phone's switch sits in the navigator's view menu (cybond-specs#18).
-  it("shares the state with the navigator's phone switch, both ways", async () => {
+  // #761: hidden sleeping hours hold the grid to wake..bedtime, so an event
+  // in the sleeping hours (Sleep itself included) never stretches it.
+  it('holds the grid to its window while the sleeping hours are hidden, and not once shown', async () => {
     const user = userEvent.setup()
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
-    expect(nav.props?.showSleep).toBe(false)
+    expect(view.dataset.fixedWindow).toBe('true')
 
-    act(() => (nav.props?.onShowSleepChange as (show: boolean) => void)(true))
+    await user.click(screen.getByRole('button', { name: 'nav-sleep-switch' }))
 
-    expect(view.dataset.sleepEnabled).toBe('true')
-    expect(nav.props?.showSleep).toBe(true)
-    expect(screen.getByRole('button', { name: 'sleep-toggle' }).dataset.enabled).toBe('true')
-    await user.click(screen.getByRole('button', { name: 'sleep-toggle' }))
-    expect(nav.props?.showSleep).toBe(false)
+    expect(view.dataset.fixedWindow).toBe('false')
   })
 })
 
@@ -2972,6 +3019,82 @@ describe('CalendarClient — detail blocks in the event popover', () => {
     const extra = screen.getByTestId('popover-extra-evt-1')
     expect(extra).toHaveTextContent('Bring chalk')
     expect(within(extra).queryByRole('link', { name: 'Open session' })).not.toBeInTheDocument()
+  })
+})
+
+// ── The series' pattern in words (cybond-specs#46) ──────────────────────────
+
+describe('CalendarClient — the series line in the popover and the edit dialog', () => {
+  beforeEach(resetMocks)
+
+  // evt-1 and evt-locked are occurrences of series-1; evt-done is a one-off.
+  const OCCURRENCES = EVENTS.map((e) => (e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' }))
+  const SERIES_INFO = {
+    'series-1': { pattern: 'Every weekday', href: '/events?edit=series-1' },
+  }
+
+  function renderWithSeries(
+    seriesInfo?: Readonly<Record<string, { readonly pattern: string; readonly href: string }>>,
+    events: typeof OCCURRENCES = OCCURRENCES,
+  ): void {
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        seriesInfo={seriesInfo}
+      />,
+    )
+  }
+
+  it('says how an occurrence repeats, with a link to its series', () => {
+    renderWithSeries(SERIES_INFO)
+    const extra = screen.getByTestId('popover-extra-evt-1')
+    expect(within(extra).getByTestId('series-pattern')).toHaveTextContent('Repeats · Every weekday')
+    expect(within(extra).getByRole('link', { name: 'View series' })).toHaveAttribute(
+      'href',
+      '/events?edit=series-1',
+    )
+  })
+
+  it('puts the line under Fixed on a fixed occurrence', () => {
+    renderWithSeries(SERIES_INFO)
+    const extra = screen.getByTestId('popover-extra-evt-locked')
+    expect(extra.textContent).toMatch(/Fixed · can.t be moved.*Repeats · Every weekday/)
+  })
+
+  it('adds nothing to a one-off’s popover', () => {
+    renderWithSeries(SERIES_INFO)
+    expect(screen.getByTestId('popover-extra-evt-done')).toBeEmptyDOMElement()
+  })
+
+  it('adds nothing when the series has no words or none are passed', () => {
+    renderWithSeries({ 'series-2': { pattern: 'Weekends', href: '/events?edit=series-2' } })
+    expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
+    cleanup()
+    renderWithSeries()
+    expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
+  })
+
+  it('hands the line to the edit dialog of an occurrence, and none to a one-off’s', async () => {
+    const user = userEvent.setup()
+    renderWithSeries(SERIES_INFO)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    expect(await screen.findByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-series-link',
+      JSON.stringify(SERIES_INFO['series-1']),
+    )
+    cleanup()
+    renderWithSeries(SERIES_INFO, EVENTS)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    expect(await screen.findByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-series-link',
+      'null',
+    )
   })
 })
 

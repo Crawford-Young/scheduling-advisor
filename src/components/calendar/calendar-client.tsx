@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { CalendarPlus, Lock, Plus } from 'lucide-react'
 import {
-  SleepToggle,
   Button,
   toast,
   AlertDialog,
@@ -43,7 +42,6 @@ import {
   anchorFromGridStart,
   gridStart,
   pickedCell,
-  SLEEP_TOGGLE_LABEL,
   VIEW_DAYS,
   type CalendarView,
 } from '@/lib/calendar-view'
@@ -61,6 +59,7 @@ import { createEvents } from '@/server/actions/chat-mutations'
 import { moveEvents, updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { createDaySeries, createSeries } from '@/server/actions/series'
 import { deriveDaySeries } from '@/lib/day-series'
+import { inlineCreateTimes } from '@/lib/inline-create-times'
 import { seriesScopeEdit } from '@/lib/series-scope-edit'
 import {
   SERIES_DAYS_ERROR,
@@ -73,7 +72,9 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
+import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
 
 /** "All in series" refusals toasted as they are, instead of the generic failure. */
 const SERIES_REFUSALS: readonly string[] = [
@@ -226,6 +227,12 @@ interface CalendarClientProps {
    * (built server-side, field by field). Feeds the chip popover's details.
    */
   readonly detailViews?: Readonly<Record<string, readonly DetailView[]>>
+  /**
+   * Series id → the series' pattern in words and its link (`buildSeriesLinks`,
+   * built server-side from the person's own series, cybond-specs#46). Feeds the
+   * "Repeats · …" line of an occurrence's popover and edit dialog.
+   */
+  readonly seriesInfo?: Readonly<Record<string, SeriesPatternLink>>
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
   readonly myTemplates?: readonly EventTemplate[]
   /**
@@ -238,6 +245,7 @@ interface CalendarClientProps {
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
 const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
+const NO_SERIES_INFO: Readonly<Record<string, SeriesPatternLink>> = {}
 // Month is read-only: a controlled, always-empty selection turns its
 // Ctrl/Cmd+click and long-press toggle into a no-op.
 const NO_SELECTION: readonly string[] = []
@@ -299,9 +307,10 @@ function FixedPopoverRow(): React.JSX.Element {
 
 // resyncToken interaction: none needed. The popover reads summaries and detail
 // views from the `sessionSummaries` / `detailViews` PROPS keyed by event id,
-// not from the library's internal `localEvents`, so every router.refresh()
-// delivers fresh plans and blocks without a token bump. An optimistically
-// created event has neither until the refresh lands.
+// and the series line from the `seriesInfo` PROP through the persisted
+// `events`, not from the library's internal `localEvents`, so every
+// router.refresh() delivers fresh plans, blocks and words without a token
+// bump. An optimistically created event has none until the refresh lands.
 function SessionPopoverBlock({
   eventId,
   summary,
@@ -334,6 +343,7 @@ export function CalendarClient({
   shareDetailsByDefault = false,
   sessionSummaries = NO_SESSION_SUMMARIES,
   detailViews = NO_DETAIL_VIEWS,
+  seriesInfo = NO_SERIES_INFO,
   myTemplates,
   saveEventAsTemplate,
 }: CalendarClientProps): React.JSX.Element {
@@ -385,6 +395,16 @@ export function CalendarClient({
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
   const eventStarts = React.useMemo(() => events.map((e) => e.start), [events])
+  // Event id → its series' words and link (cybond-specs#46); a one-off, an
+  // optimistic chip or a series the page has no words for has none.
+  const seriesLinkByEvent = React.useMemo(() => {
+    const byEvent = new Map<string, SeriesPatternLink>()
+    for (const e of events) {
+      const link = e.seriesId == null ? undefined : seriesInfo[e.seriesId]
+      if (link !== undefined) byEvent.set(e.id, link)
+    }
+    return byEvent
+  }, [events, seriesInfo])
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.
@@ -650,9 +670,10 @@ export function CalendarClient({
   // fields, start and length on distinct days spanning under a week) persists
   // as ONE series via createDaySeries (cybond-specs#26); any other batch of
   // several via ONE createEvents call, a single payload via createEvent. No
-  // activity picker is wired, so every row is plain and untracked, carrying
-  // the account default visibility like the "New event" dialog's seeded
-  // Visibility select. resyncToken: refreshAndResync() once per batch, so the
+  // activity picker is wired, so every row is plain: a one-off is untracked,
+  // and the day series is tracked, as every new series is by default (#798).
+  // Each carries the account default visibility like the "New event" dialog's
+  // seeded Visibility select. resyncToken: refreshAndResync() once per batch, so the
   // library's N optimistic chips re-seed from the fresh rows (the series'
   // generated occurrences, or the one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
@@ -674,10 +695,11 @@ export function CalendarClient({
       })
       return
     }
+    // An all-day create is stored as its day's 00:00–23:59, not the grid's
+    // exclusive next-day midnight (inlineCreateTimes).
     const inputs = payloads.map((payload) => ({
       title: payload.title,
-      startAt: new Date(payload.start).toISOString(),
-      endAt: new Date(payload.end).toISOString(),
+      ...inlineCreateTimes(payload),
       allDay: payload.allDay ?? false,
       color: payload.color ?? null,
       location: payload.location ?? null,
@@ -836,8 +858,11 @@ export function CalendarClient({
         <div className={cn(isWeek && 'md:min-w-[640px]')}>
           <ClientWeekCalendar
             dayCount={VIEW_DAYS[columnView]}
-            // The library draws from `date`; 3 days are anchored on their middle day.
+            // The library draws from `date`, the window's first day: 3 days are
+            // anchored on their middle day, Week on its second (#754), and
+            // `weekAlign="date"` keeps 7 days from snapping to a Sunday.
             date={gridStart(columnView, nav.anchor)}
+            weekAlign="date"
             hideNav
             // The library's nav is hidden; this reports a swipe on Day / 3 days
             // as the new grid start, which maps back to the anchor.
@@ -871,6 +896,17 @@ export function CalendarClient({
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}
             hourCount={hourCount}
+            // Hidden sleeping hours hold the grid to wake..bedtime (#761): an
+            // event in them, Sleep included, never stretches it, and one
+            // crossing an edge is drawn cut there. Shown, the whole day is the
+            // window (the library ignores this while sleepEnabled).
+            fixedWindow={!showFullDay}
+            // Today's wider column in Week and 3 days (#762), the navigator's
+            // transient state; the library ignores it at dayCount 1.
+            expandedDate={nav.expandedDate}
+            // A day-header click's own hold (3fr) wins over it; the navigator
+            // hears of it here, so Today reads not pressed meanwhile (#791).
+            onExpandedDayChange={nav.onExpandedDayChange}
             sleepEnabled={sleepEnabled}
             sleepStart={sleepStart}
             sleepEnd={sleepEnd}
@@ -879,11 +915,22 @@ export function CalendarClient({
             renderEventPopover={(e) => {
               const summary = sessionSummaries[e.id]
               const views = detailViews[e.id]
+              const seriesLink = seriesLinkByEvent.get(e.id)
               const fixed = e.locked === true
-              if (!fixed && summary === undefined && views === undefined) return null
+              if (
+                !fixed &&
+                seriesLink === undefined &&
+                summary === undefined &&
+                views === undefined
+              ) {
+                return null
+              }
               return (
                 <>
                   {fixed && <FixedPopoverRow />}
+                  {seriesLink !== undefined && (
+                    <SeriesPopoverRow link={seriesLink} className="px-3 pb-2" />
+                  )}
                   {summary !== undefined && (
                     <SessionPopoverBlock eventId={e.id} summary={summary} />
                   )}
@@ -897,7 +944,7 @@ export function CalendarClient({
     )
   }
 
-  // One Add menu (44px): the toolbar's on desktop, the navigator's phone header's below md.
+  // One Add menu (44px), which ends the navigator's one-row header at every width (#803).
   // Non-modal, so its siblings never sit aria-hidden around focusable controls
   // (axe aria-hidden-focus).
   const addMenu = (
@@ -937,31 +984,21 @@ export function CalendarClient({
 
   return (
     <>
-      {/* Toolbar, one row 16px over the grid (data-surface rhythm). The
-          first-run cue takes the row's otherwise empty left side, so the grid
-          stays where a populated week has it; on phones it takes a full row
-          above the actions. It reads the persisted `events` prop, so an
-          optimistic drag-create keeps it until the refresh lands. */}
-      {/* Below md the navigator's one-row header holds Add and the sleep
-          switch (cybond-specs#18), so this row shows there only for the cue.
-          CSS, not the width hook, so the server render already has the shape. */}
-      <div
-        className={cn(
-          'mb-4 flex flex-wrap items-center gap-x-4 gap-y-3',
-          events.length > 0 && 'max-md:hidden',
-        )}
-      >
-        {events.length === 0 && (
+      {/* The first-run cue: a row of its own, 16px over the header (which
+          holds every control, #803), only while the calendar is empty. It
+          reads the persisted `events` prop, so an optimistic drag-create
+          keeps it until the refresh lands. */}
+      {events.length === 0 && (
+        <div className="mb-4 flex">
           <p
             data-testid="calendar-empty-cue"
-            className="text-muted-foreground flex basis-full items-start gap-2 text-sm sm:flex-1 sm:basis-0"
+            className="text-muted-foreground flex items-start gap-2 text-sm"
           >
             <CalendarPlus className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
-              {/* Short enough for one desktop line beside the actions. */}
               Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
               <Link
-                href="/settings#integrations"
+                href="/settings?from=calendar#integrations"
                 className="text-foreground font-medium underline underline-offset-4"
               >
                 Settings
@@ -969,13 +1006,8 @@ export function CalendarClient({
               .
             </span>
           </p>
-        )}
-        {/* Actions, right-aligned: the sleep toggle and one Add menu (44px). */}
-        <div className="ml-auto flex items-center gap-4 max-md:hidden">
-          <SleepToggle label={SLEEP_TOGGLE_LABEL} enabled={showFullDay} onToggle={setShowFullDay} />
-          {addMenu}
         </div>
-      </div>
+      )}
 
       {isClient ? (
         <CalendarNavigator
@@ -1016,6 +1048,7 @@ export function CalendarClient({
           onSaveAsTemplate={saveEditedAsTemplate}
           imported={editedEvent?.imported}
           seriesOccurrence={editedEvent?.seriesId != null}
+          seriesLink={editedEvent === undefined ? undefined : seriesLinkByEvent.get(editedEvent.id)}
         />
       )}
 

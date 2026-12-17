@@ -1,10 +1,14 @@
 import { z } from 'zod'
 
-// My gear: what a person owns, grouped by the activity it serves. Client-safe:
-// this module must never import `@/db` (the schema imports its constants).
-// Model and rules: docs/agents/gear.md.
+// My gear: what a person owns, filed under the activity (series) it serves.
+// Client-safe: this module must never import `@/db` (the schema imports its
+// constants). Model and rules: docs/agents/gear.md.
 
-/** Where an item is shown. Matching is by name alone, so a name exists once per person. */
+/**
+ * The old fixed groups: still the `activity_group` CHECK until the contract
+ * migration drops the column, and the suggestion sets an activity's title can
+ * match. New rows always store `other`; where an item is shown is its series.
+ */
 export const GEAR_GROUPS = ['workout', 'stretch', 'read', 'code', 'other'] as const
 
 export type GearGroup = (typeof GEAR_GROUPS)[number]
@@ -29,17 +33,43 @@ export const GEAR_NAME_TOO_LONG_ERROR = `Keep it to ${MAX_GEAR_NAME_LENGTH} char
 export const GEAR_NAME_CHARACTERS_ERROR =
   "Use letters, numbers, spaces and - ' & + . / ( ), starting with a letter or number"
 export const GEAR_CAP_ERROR = `You can list up to ${MAX_GEAR_ITEMS} items`
+/** An add to a series that is not the caller's, or not marked as using gear (any of the three). */
+export const GEAR_SERIES_UNAVAILABLE_ERROR = 'That activity no longer takes gear'
+/** The section for items under no marked activity of their owner's. */
+export const GEAR_OTHER_LABEL = GEAR_GROUP_LABELS.other
 
-/** The refusal for a name the person already lists, naming where it is shown. */
-export function duplicateGearError(group: GearGroup): string {
-  return `Already in your gear, under ${GEAR_GROUP_LABELS[group]}`
+/** The refusal for a name the person already lists, naming the section it is shown in. */
+export function duplicateGearError(section: string): string {
+  return `Already in your gear, under ${section}`
 }
 
 /** One owned item as the owner's own views read it. */
 export interface GearItem {
   readonly id: string
   readonly name: string
-  readonly group: GearGroup
+}
+
+/** A saved item and the series it is filed under (null: Other). */
+export interface SavedGearItem extends GearItem {
+  readonly seriesId: string | null
+}
+
+/** One of the owner's series marked as using gear, with the items filed under it. */
+export interface GearSection {
+  readonly seriesId: string
+  readonly title: string
+  /** Oldest first. */
+  readonly items: readonly GearItem[]
+  /** The whole suggestion set for the title (`gearSuggestionsForTitle`), owned ones included. */
+  readonly suggestions: readonly string[]
+}
+
+/** The owner's gear as `/me` shows it: one section per marked series, then Other. */
+export interface MyGearView {
+  /** Ordered by title, case-insensitively. */
+  readonly sections: readonly GearSection[]
+  /** Items under no series, an unmarked one or one that is not the owner's. Oldest first. */
+  readonly other: readonly GearItem[]
 }
 
 export interface NormalisedGearName {
@@ -116,10 +146,17 @@ const gearNameSchema = z
     return cleaned
   })
 
-/** `{ name, group }` in; the cleaned name, its key and the group out. No other key. */
+/**
+ * `{ name, seriesId? }` in; the cleaned name, its key and the series out (null,
+ * or left out, files it under Other). No other key.
+ */
 export const addGearSchema = z
-  .strictObject({ name: gearNameSchema, group: z.enum(GEAR_GROUPS) })
-  .transform(({ name, group }) => ({ name: name.name, nameKey: name.nameKey, group }))
+  .strictObject({ name: gearNameSchema, seriesId: z.uuid().nullable().optional() })
+  .transform(({ name, seriesId }) => ({
+    name: name.name,
+    nameKey: name.nameKey,
+    seriesId: seriesId ?? null,
+  }))
 
 export const removeGearSchema = z.strictObject({ id: z.guid() })
 
@@ -140,28 +177,13 @@ export const GEAR_SUGGESTIONS: Readonly<Record<GearGroup, readonly string[]>> = 
   other: [],
 }
 
-/** A group's suggestions the person does not own yet, in any group. */
-export function suggestionsFor(
-  group: GearGroup,
-  ownedKeys: ReadonlySet<string>,
-): readonly string[] {
-  return GEAR_SUGGESTIONS[group].filter((name) => !ownedKeys.has(gearKey(name)))
-}
-
-export interface GearGroupView {
-  readonly group: GearGroup
-  readonly label: string
-  readonly items: readonly GearItem[]
-  readonly suggestions: readonly string[]
-}
-
-/** Every group in display order with its owned items (in the order given) and open suggestions. */
-export function groupGear(items: readonly GearItem[]): readonly GearGroupView[] {
-  const ownedKeys = new Set(items.map((item) => gearKey(item.name)))
-  return GEAR_GROUPS.map((group) => ({
-    group,
-    label: GEAR_GROUP_LABELS[group],
-    items: items.filter((item) => item.group === group),
-    suggestions: suggestionsFor(group, ownedKeys),
-  }))
+/**
+ * The suggestion set of the old group an activity is titled as (case and outer
+ * whitespace ignored), else none. Owned items are not removed here: the view
+ * hides them, so one comes back when it is removed.
+ */
+export function gearSuggestionsForTitle(title: string): readonly string[] {
+  const key = title.trim().toLowerCase()
+  const group = GEAR_GROUPS.find((known) => GEAR_GROUP_LABELS[known].toLowerCase() === key)
+  return group === undefined ? [] : GEAR_SUGGESTIONS[group]
 }

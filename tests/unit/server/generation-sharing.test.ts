@@ -28,6 +28,8 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 // The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+// The check-in condition (#771) needs the real query builder, which the mocks above leave out.
+vi.mock('@/server/check-in-kept', () => ({ hasCheckIn: () => ({ op: 'hasCheckIn' }) }))
 
 import { planSeriesGeneration } from '@/server/generation'
 

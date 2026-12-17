@@ -78,18 +78,26 @@ vi.mock('@/components/me/friends-see-controls', () => ({
 // covers that); the page only decides which items seed it, so the stub lists them.
 vi.mock('@/components/me/my-gear', () => ({
   MyGear: ({
-    items,
+    gear,
   }: {
-    readonly items: readonly {
-      readonly id: string
-      readonly name: string
-      readonly group: string
-    }[]
+    readonly gear: {
+      readonly sections: readonly {
+        readonly seriesId: string
+        readonly title: string
+        readonly items: readonly { readonly id: string; readonly name: string }[]
+      }[]
+      readonly other: readonly { readonly id: string; readonly name: string }[]
+    }
   }) => (
     <section aria-label="My gear">
       <ul>
-        {items.map((item) => (
-          <li key={item.id}>{`${item.name}|${item.group}|${item.id}`}</li>
+        {gear.sections.flatMap((section) =>
+          section.items.map((item) => (
+            <li key={item.id}>{`${item.name}|${section.title}|${item.id}`}</li>
+          )),
+        )}
+        {gear.other.map((item) => (
+          <li key={item.id}>{`${item.name}|Other|${item.id}`}</li>
         ))}
       </ul>
     </section>
@@ -128,10 +136,17 @@ describe('MePage', () => {
       .mockResolvedValue({ defaultVisibility: 'friends', shareDetailsByDefault: true })
     getFriendCountsMock.mockReset().mockResolvedValue({ friends: 3, requests: 1 })
     findUserMock.mockReset().mockResolvedValue(ADA)
-    getMyGearMock.mockReset().mockResolvedValue([
-      { id: 'gear-1', name: 'Bench', group: 'workout' },
-      { id: 'gear-2', name: 'Yoga mat', group: 'stretch' },
-    ])
+    getMyGearMock.mockReset().mockResolvedValue({
+      sections: [
+        {
+          seriesId: 'series-1',
+          title: 'Leg day',
+          items: [{ id: 'gear-1', name: 'Bench' }],
+          suggestions: [],
+        },
+      ],
+      other: [{ id: 'gear-2', name: 'Yoga mat' }],
+    })
   })
 
   it('redirects to /login when signed out', async () => {
@@ -153,17 +168,17 @@ describe('MePage', () => {
     expect(getMyGearMock).toHaveBeenCalledWith()
   })
 
-  it("seeds My gear with the session user's items, in the order read", async () => {
+  it("seeds My gear with the session user's sections and items, in the order read", async () => {
     await renderMe()
     const items = within(screen.getByRole('region', { name: 'My gear' })).getAllByRole('listitem')
     expect(items.map((item) => item.textContent)).toEqual([
-      'Bench|workout|gear-1',
-      'Yoga mat|stretch|gear-2',
+      'Bench|Leg day|gear-1',
+      'Yoga mat|Other|gear-2',
     ])
   })
 
   it('shows My gear with nothing in it for a member who lists none', async () => {
-    getMyGearMock.mockResolvedValue([])
+    getMyGearMock.mockResolvedValue({ sections: [], other: [] })
     await renderMe()
     const section = screen.getByRole('region', { name: 'My gear' })
     expect(within(section).queryAllByRole('listitem')).toHaveLength(0)
@@ -217,13 +232,15 @@ describe('MePage', () => {
     expect(screen.getByTestId('friends-see-controls')).toHaveTextContent('private|false')
   })
 
-  it('lists Daily check-in, Goals, Settings, Integrations and Tokens, in that order, under Account', async () => {
+  // #828: Templates is sidebar-only, so phones reach it through this row.
+  it('lists Daily check-in, Goals, Templates, Settings, Integrations and Tokens, in that order, under Account', async () => {
     await renderMe()
     const nav = screen.getByRole('navigation', { name: 'Account' })
     const links = within(nav).getAllByRole('link')
     expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
-      ['Daily check-in', '/reflections#day-check-in'],
+      ['Daily check-in', '/check-in?from=me'],
       ['Goals', '/goals'],
+      ['Templates', '/templates'],
       ['Settings', '/settings'],
       ['Integrations', '/settings#integrations'],
       ['Tokens42', '/tokens'],

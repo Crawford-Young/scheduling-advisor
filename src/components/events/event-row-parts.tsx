@@ -1,8 +1,8 @@
 'use client'
-// The pieces both layouts of an Events entry share: the table row (from `sm`)
-// and the phone card. Each entry's state and wiring live in one hook per kind
-// (`useSeriesEntry`, `useOneOffEntry`), and every label, line and control is
-// one component here, so the two layouts differ only in where they put them.
+// The pieces of an Events entry (`event-card.tsx`, one responsive DOM). Each
+// entry's state and wiring live in one hook per kind (`useSeriesEntry`,
+// `useOneOffEntry`), and every label, line and control is one component here,
+// so the card only decides where each one sits.
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, Pencil, Trash2 } from 'lucide-react'
@@ -13,18 +13,19 @@ import {
   type SeriesActionsRow,
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
-import { formatSeriesLabel } from '@/lib/pattern-label'
+import { formatSeriesTiming } from '@/lib/pattern-label'
+import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
-import type { EventTableRowData, SeriesTableRowData } from './event-table-rows'
+import type { EventListRowData, SeriesListRowData } from './event-table-rows'
 
 const PERCENT_MAX = 100
 const NO_TIME_SET = 'No time set'
 const NOT_TRACKED = 'Not tracked'
 const SINGLE_WEEK = 1
 
-export const SERIES_TYPE_LABEL = 'Repeating'
+const SERIES_TYPE_LABEL = 'Repeating'
 export const ONE_OFF_TYPE_LABEL = 'One-off'
 
 // A 44px icon target on every row action: the library's icon Button is
@@ -102,13 +103,15 @@ interface EntryActions {
 export interface SeriesEntry extends EntryActions {
   readonly tracked: boolean
   readonly toggleTracked: (next: boolean) => void
-  /** The repeat pattern (`formatSeriesLabel`). */
+  /** The repeat pattern in words (`describeSeriesPattern`, cybond-specs#46). */
   readonly pattern: string
+  /** Time, length and end after the words (`formatSeriesTiming`). */
+  readonly timing: string
 }
 
 /** A series entry's tracking, pattern and edit/delete wiring. */
 export function useSeriesEntry(
-  row: SeriesTableRowData,
+  row: SeriesListRowData,
   { use24h, shareDetailsByDefault }: EntryDisplayProps,
 ): SeriesEntry {
   const { series } = row
@@ -122,11 +125,18 @@ export function useSeriesEntry(
     use24h,
     shareDetailsByDefault,
   })
-  const pattern = formatSeriesLabel(
-    { ...series, until: series.until === null ? null : new Date(series.until) },
-    use24h,
-  )
-  return { tracked, toggleTracked, pattern, openEdit, openDelete, dialogs }
+  return {
+    tracked,
+    toggleTracked,
+    pattern: describeSeriesPattern(series),
+    timing: formatSeriesTiming(
+      { ...series, until: series.until === null ? null : new Date(series.until) },
+      use24h,
+    ),
+    openEdit,
+    openDelete,
+    dialogs,
+  }
 }
 
 export interface OneOffEntry extends EntryActions {
@@ -142,7 +152,7 @@ export interface OneOffEntry extends EntryActions {
 
 /** A one-off entry's tracking, start and complete/edit/delete wiring. */
 export function useOneOffEntry(
-  row: EventTableRowData,
+  row: EventListRowData,
   { use24h, shareDetailsByDefault }: EntryDisplayProps,
 ): OneOffEntry {
   const { event } = row
@@ -170,32 +180,60 @@ export function nextStartLabel(nextStartIso: string | null, use24h: boolean): st
   return nextStartIso === null ? null : `Next ${formatDateTime(nextStartIso, use24h)}`
 }
 
+interface SeriesPatternLineProps {
+  readonly title: string
+  readonly entry: SeriesEntry
+  readonly className?: string
+}
+
+/**
+ * "Repeating · Every weekday · 9:00 AM · 30m". The words open the series in place, as the
+ * row's Edit does (a link to `/events?edit=` would drop the list's search, filters and
+ * scroll). The name adds the title, so two rows that repeat alike name different buttons.
+ */
+export function SeriesPatternLine({
+  title,
+  entry,
+  className,
+}: SeriesPatternLineProps): React.JSX.Element {
+  return (
+    <p className={className}>
+      {`${SERIES_TYPE_LABEL} · `}
+      {/* The name starts with the visible words (label in name). */}
+      <button
+        type="button"
+        onClick={entry.openEdit}
+        aria-label={`${entry.pattern}: ${title}`}
+        className="cursor-pointer underline underline-offset-4"
+      >
+        {entry.pattern}
+      </button>
+      {` · ${entry.timing}`}
+    </p>
+  )
+}
+
 interface TrackSwitchProps {
   readonly title: string
   readonly checked: boolean
   readonly onCheckedChange: (next: boolean) => void
-  /** Show "Track" beside the switch (the card has no column header to say it). */
-  readonly showLabel?: boolean
 }
 
 export function TrackSwitch({
   title,
   checked,
   onCheckedChange,
-  showLabel = false,
 }: TrackSwitchProps): React.JSX.Element {
   const id = React.useId()
   return (
-    // The 20px switch sits in a 44px label, so the whole square is the target.
+    // The 20px switch sits in a 44px-high label with "Track" beside it (the
+    // list has no column header to say it), so the whole label is the target.
     <label
       htmlFor={id}
-      className={cn(
-        'inline-flex shrink-0 cursor-pointer items-center justify-center',
-        showLabel ? 'min-h-11 gap-2 text-sm' : 'size-11',
-      )}
+      className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 text-sm"
     >
       <span className="sr-only">{`Track ${title}`}</span>
-      {showLabel && <span aria-hidden>Track</span>}
+      <span aria-hidden>Track</span>
       <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
     </label>
   )
@@ -281,7 +319,7 @@ export function SeriesProgress({
 }
 
 interface SeriesTrackingProps {
-  readonly row: SeriesTableRowData
+  readonly row: SeriesListRowData
   readonly tracked: boolean
   readonly className?: string
 }

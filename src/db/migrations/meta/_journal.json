@@ -372,6 +372,27 @@
       "when": 1797105947975,
       "tag": "0052_user_gear_series",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797110535163,
+      "tag": "0053_user_gear_activity_other",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797131468476,
+      "tag": "0054_series_tracked_backfill",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797283193088,
+      "tag": "0055_series_day_variants",
+      "breakpoints": true
     }
   ]
 }
