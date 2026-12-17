@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatSeriesLabel, type SeriesLabelInput } from '@/lib/pattern-label'
+import { formatSeriesLabel, formatSeriesTiming, type SeriesLabelInput } from '@/lib/pattern-label'
 
 const LAST_NTH_ORDINAL = -1
 
@@ -257,5 +257,18 @@ describe('formatSeriesLabel', () => {
       const until = new Date(2026, 0, 5, 23, 30)
       expect(formatSeriesLabel(series({ until }), false)).toContain('ends 1/5/2026')
     })
+  })
+})
+
+// cybond-specs#46: the Events row pairs the pattern words with this tail.
+describe('formatSeriesTiming', () => {
+  it('gives the time and length', () => {
+    expect(formatSeriesTiming(series(), false)).toBe('9:00 AM · 30m')
+  })
+
+  it('honours 24h time and adds the end date when until is set', () => {
+    expect(formatSeriesTiming(series({ until: new Date(2026, 7, 1, 12) }), true)).toBe(
+      '9:00 · 30m · ends 8/1/2026',
+    )
   })
 })

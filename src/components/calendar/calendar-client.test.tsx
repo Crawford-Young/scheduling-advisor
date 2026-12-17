@@ -269,6 +269,7 @@ interface MockEventFormDialogProps {
   readonly onSaveAsTemplate?: (name: string) => Promise<unknown>
   readonly imported?: boolean
   readonly seriesOccurrence?: boolean
+  readonly seriesLink?: { readonly pattern: string; readonly href: string }
 }
 
 // The library event the popover Edit action delivers; id matches EVENTS[0].
@@ -921,6 +922,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
         data-imported={String(props.imported ?? '')}
         data-series-occurrence={String(props.seriesOccurrence ?? '')}
+        data-series-link={JSON.stringify(props.seriesLink ?? null)}
       >
         <button type="button" onClick={() => void props.onSaveAsTemplate?.('Kept name')}>
           event-form-save-as-template
@@ -3017,6 +3019,82 @@ describe('CalendarClient — detail blocks in the event popover', () => {
     const extra = screen.getByTestId('popover-extra-evt-1')
     expect(extra).toHaveTextContent('Bring chalk')
     expect(within(extra).queryByRole('link', { name: 'Open session' })).not.toBeInTheDocument()
+  })
+})
+
+// ── The series' pattern in words (cybond-specs#46) ──────────────────────────
+
+describe('CalendarClient — the series line in the popover and the edit dialog', () => {
+  beforeEach(resetMocks)
+
+  // evt-1 and evt-locked are occurrences of series-1; evt-done is a one-off.
+  const OCCURRENCES = EVENTS.map((e) => (e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' }))
+  const SERIES_INFO = {
+    'series-1': { pattern: 'Every weekday', href: '/events?edit=series-1' },
+  }
+
+  function renderWithSeries(
+    seriesInfo?: Readonly<Record<string, { readonly pattern: string; readonly href: string }>>,
+    events: typeof OCCURRENCES = OCCURRENCES,
+  ): void {
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        seriesInfo={seriesInfo}
+      />,
+    )
+  }
+
+  it('says how an occurrence repeats, with a link to its series', () => {
+    renderWithSeries(SERIES_INFO)
+    const extra = screen.getByTestId('popover-extra-evt-1')
+    expect(within(extra).getByTestId('series-pattern')).toHaveTextContent('Repeats · Every weekday')
+    expect(within(extra).getByRole('link', { name: 'View series' })).toHaveAttribute(
+      'href',
+      '/events?edit=series-1',
+    )
+  })
+
+  it('puts the line under Fixed on a fixed occurrence', () => {
+    renderWithSeries(SERIES_INFO)
+    const extra = screen.getByTestId('popover-extra-evt-locked')
+    expect(extra.textContent).toMatch(/Fixed · can.t be moved.*Repeats · Every weekday/)
+  })
+
+  it('adds nothing to a one-off’s popover', () => {
+    renderWithSeries(SERIES_INFO)
+    expect(screen.getByTestId('popover-extra-evt-done')).toBeEmptyDOMElement()
+  })
+
+  it('adds nothing when the series has no words or none are passed', () => {
+    renderWithSeries({ 'series-2': { pattern: 'Weekends', href: '/events?edit=series-2' } })
+    expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
+    cleanup()
+    renderWithSeries()
+    expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
+  })
+
+  it('hands the line to the edit dialog of an occurrence, and none to a one-off’s', async () => {
+    const user = userEvent.setup()
+    renderWithSeries(SERIES_INFO)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    expect(await screen.findByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-series-link',
+      JSON.stringify(SERIES_INFO['series-1']),
+    )
+    cleanup()
+    renderWithSeries(SERIES_INFO, EVENTS)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    expect(await screen.findByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-series-link',
+      'null',
+    )
   })
 })
 

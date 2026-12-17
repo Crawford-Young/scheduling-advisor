@@ -112,11 +112,15 @@ const PNG_1PX = Buffer.from(
   'base64',
 )
 const DAYS_PER_WEEK = 7
+// Seeding 140 events, a cold compile and a capture of that week all precede the
+// dialog; the default 30 s test budget is shorter than the 60 s wait inside it.
+const DENSE_WEEK_TEST_TIMEOUT_MS = 2 * SUBMIT_TIMEOUT_MS
 
 plain(
   'the admin with a cross-origin avatar captures a dense week under the CSP',
   async ({ page, context, baseURL }) => {
     plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+    plain.setTimeout(DENSE_WEEK_TEST_TIMEOUT_MS)
     await seedFeedbackAdmin()
     await seedFeedbackAdminWeek(
       DENSE_WEEK.prefix,

@@ -72,7 +72,9 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
+import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
+import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
 
 /** "All in series" refusals toasted as they are, instead of the generic failure. */
 const SERIES_REFUSALS: readonly string[] = [
@@ -225,6 +227,12 @@ interface CalendarClientProps {
    * (built server-side, field by field). Feeds the chip popover's details.
    */
   readonly detailViews?: Readonly<Record<string, readonly DetailView[]>>
+  /**
+   * Series id → the series' pattern in words and its link (`buildSeriesLinks`,
+   * built server-side from the person's own series, cybond-specs#46). Feeds the
+   * "Repeats · …" line of an occurrence's popover and edit dialog.
+   */
+  readonly seriesInfo?: Readonly<Record<string, SeriesPatternLink>>
   /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
   readonly myTemplates?: readonly EventTemplate[]
   /**
@@ -237,6 +245,7 @@ interface CalendarClientProps {
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
 const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
+const NO_SERIES_INFO: Readonly<Record<string, SeriesPatternLink>> = {}
 // Month is read-only: a controlled, always-empty selection turns its
 // Ctrl/Cmd+click and long-press toggle into a no-op.
 const NO_SELECTION: readonly string[] = []
@@ -298,9 +307,10 @@ function FixedPopoverRow(): React.JSX.Element {
 
 // resyncToken interaction: none needed. The popover reads summaries and detail
 // views from the `sessionSummaries` / `detailViews` PROPS keyed by event id,
-// not from the library's internal `localEvents`, so every router.refresh()
-// delivers fresh plans and blocks without a token bump. An optimistically
-// created event has neither until the refresh lands.
+// and the series line from the `seriesInfo` PROP through the persisted
+// `events`, not from the library's internal `localEvents`, so every
+// router.refresh() delivers fresh plans, blocks and words without a token
+// bump. An optimistically created event has none until the refresh lands.
 function SessionPopoverBlock({
   eventId,
   summary,
@@ -333,6 +343,7 @@ export function CalendarClient({
   shareDetailsByDefault = false,
   sessionSummaries = NO_SESSION_SUMMARIES,
   detailViews = NO_DETAIL_VIEWS,
+  seriesInfo = NO_SERIES_INFO,
   myTemplates,
   saveEventAsTemplate,
 }: CalendarClientProps): React.JSX.Element {
@@ -384,6 +395,16 @@ export function CalendarClient({
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
   const eventStarts = React.useMemo(() => events.map((e) => e.start), [events])
+  // Event id → its series' words and link (cybond-specs#46); a one-off, an
+  // optimistic chip or a series the page has no words for has none.
+  const seriesLinkByEvent = React.useMemo(() => {
+    const byEvent = new Map<string, SeriesPatternLink>()
+    for (const e of events) {
+      const link = e.seriesId == null ? undefined : seriesInfo[e.seriesId]
+      if (link !== undefined) byEvent.set(e.id, link)
+    }
+    return byEvent
+  }, [events, seriesInfo])
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.
@@ -894,11 +915,22 @@ export function CalendarClient({
             renderEventPopover={(e) => {
               const summary = sessionSummaries[e.id]
               const views = detailViews[e.id]
+              const seriesLink = seriesLinkByEvent.get(e.id)
               const fixed = e.locked === true
-              if (!fixed && summary === undefined && views === undefined) return null
+              if (
+                !fixed &&
+                seriesLink === undefined &&
+                summary === undefined &&
+                views === undefined
+              ) {
+                return null
+              }
               return (
                 <>
                   {fixed && <FixedPopoverRow />}
+                  {seriesLink !== undefined && (
+                    <SeriesPopoverRow link={seriesLink} className="px-3 pb-2" />
+                  )}
                   {summary !== undefined && (
                     <SessionPopoverBlock eventId={e.id} summary={summary} />
                   )}
@@ -1016,6 +1048,7 @@ export function CalendarClient({
           onSaveAsTemplate={saveEditedAsTemplate}
           imported={editedEvent?.imported}
           seriesOccurrence={editedEvent?.seriesId != null}
+          seriesLink={editedEvent === undefined ? undefined : seriesLinkByEvent.get(editedEvent.id)}
         />
       )}
 

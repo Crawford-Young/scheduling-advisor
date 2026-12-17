@@ -1,13 +1,17 @@
 import { z } from 'zod'
 import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
+import {
+  MAX_START_MINUTES,
+  MAX_WEEKDAY,
+  MIN_START_MINUTES,
+  MIN_WEEKDAY,
+  dayVariantsSchema,
+} from '@/lib/schemas/series-variants'
 import { ZONE_NAME_START, resolveTimeZone } from '@/lib/viewer-time-zone'
-
-// Sunday-first weekday index, matching Postgres/JS `Date#getDay()` (0-6).
-const MIN_WEEKDAY = 0
-const MAX_WEEKDAY = 6
 
 // Day-of-month for monthly day-mode and yearly rules; clamped to short months
 // at generation time (31 → 30/28), so the schema only bounds the raw input.
@@ -22,10 +26,6 @@ const LAST_NTH_ORDINAL = -1
 // Calendar month, 1 = January … 12 = December.
 const MIN_MONTH = 1
 const MAX_MONTH = 12
-
-// Minutes-since-midnight, local wall-clock in the series' `timeZone`.
-const MIN_START_MINUTES = 0
-const MAX_START_MINUTES = 1439
 
 // A slot typed on the wall clock (#616) lasts at most one day (#631); the
 // rule's own `durationMin` (createSeries) keeps no upper bound.
@@ -102,7 +102,7 @@ export const seriesFreqSchema = z.enum(['daily', 'weekly', 'monthly', 'yearly'])
 export type SeriesFreq = z.infer<typeof seriesFreqSchema>
 
 const seriesBaseShape = z.object({
-  title: z.string().min(1, 'Title required'),
+  title: z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH),
   description: z.string().nullable().optional(),
   location: z.string().nullable().optional(),
   color: z.string().nullable().optional(),
@@ -127,6 +127,8 @@ const seriesBaseShape = z.object({
     .optional(),
   nthWeekday: z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY).optional(),
   month: z.number().int().min(MIN_MONTH).max(MAX_MONTH).optional(),
+  // Per-weekday overrides (cybond-specs#46): weekly and daily rules only.
+  dayVariants: dayVariantsSchema.optional(),
   startMinutes: z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES),
   durationMin: z.number().int().positive(),
   timeZone: timeZoneSchema.nullable().optional(),
@@ -153,9 +155,22 @@ export const wallClockSlotSchema = seriesBaseShape
 // Enforce per-freq field validity — fields belonging to another frequency are
 // rejected outright, so a stored rule is unambiguous.
 function refineFreqFields(data: SeriesBase, ctx: z.RefinementCtx): void {
-  const { freq, weekdays, dayOfMonth, nthOrdinal, nthWeekday, month } = data
+  const { freq, weekdays, dayOfMonth, nthOrdinal, nthWeekday, month, dayVariants = [] } = data
   const reject = (path: keyof SeriesBase, message: string): void => {
     ctx.addIssue({ code: 'custom', message, path: [path] })
+  }
+
+  // An empty list is every rule's default; entries need a weekly or daily rule,
+  // and a weekly one only on its own weekdays (unchecked while weekdays is
+  // missing, which is reported below on its own).
+  if (dayVariants.length > 0 && freq !== 'weekly' && freq !== 'daily') {
+    reject('dayVariants', 'Only weekly and daily series take day variants')
+  }
+  if (freq === 'weekly' && weekdays !== undefined) {
+    const ruleDays = new Set<number>(weekdays)
+    if (dayVariants.some((variant) => !ruleDays.has(variant.weekday))) {
+      reject('dayVariants', 'A day variant must be one of the series weekdays')
+    }
   }
 
   switch (freq) {
