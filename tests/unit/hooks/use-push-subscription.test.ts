@@ -426,6 +426,78 @@ describe('usePushSubscription', () => {
       },
     )
 
+    it.each(SAVE_FAILURES)(
+      'retries a failed drop once when the server %s, so the next load is not active',
+      async (_label, failSave) => {
+        const { fresh } = statefulBrowser(makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer))
+        vi.mocked(fresh.unsubscribe).mockRejectedValueOnce(new Error('unsubscribe failed'))
+        failSave()
+
+        expect(await readState()).toBe('inactive')
+        expect(fresh.unsubscribe).toHaveBeenCalledTimes(2)
+        expect(await readState()).toBe('inactive')
+      },
+    )
+
+    it('stops after one retry when the drop keeps failing', async () => {
+      const { fresh } = statefulBrowser(makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer))
+      vi.mocked(fresh.unsubscribe).mockRejectedValue(new Error('unsubscribe failed'))
+      mockSubscribeToPush.mockRejectedValueOnce(new Error('Network error'))
+
+      expect(await readState()).toBe('inactive')
+      expect(fresh.unsubscribe).toHaveBeenCalledTimes(2)
+    })
+
+    it('still subscribes and saves when the old row delete is refused', async () => {
+      const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+      const mocks = setupPushManager({ permission: 'granted', subscription: old })!
+      mockUnsubscribeFromPush.mockResolvedValueOnce({ error: 'Too many requests' })
+
+      expect(await readState()).toBe('active')
+      expect(mockUnsubscribeFromPush).toHaveBeenCalledWith(OLD_ENDPOINT)
+      expect(mocks.mockSubscribe).toHaveBeenCalledTimes(1)
+      expect(mockSubscribeToPush).toHaveBeenCalledTimes(1)
+    })
+
+    it('still subscribes and saves when the old row delete rejects', async () => {
+      const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+      const mocks = setupPushManager({ permission: 'granted', subscription: old })!
+      mockUnsubscribeFromPush.mockRejectedValueOnce(new Error('Network error'))
+
+      expect(await readState()).toBe('active')
+      expect(mocks.mockSubscribe).toHaveBeenCalledTimes(1)
+      expect(mockSubscribeToPush).toHaveBeenCalledTimes(1)
+    })
+
+    it('shares one renewal between callers that start together', async () => {
+      const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+      const mocks = setupPushManager({ permission: 'granted', subscription: old })!
+      const first = renderHook(() => usePushSubscription())
+      const second = renderHook(() => usePushSubscription())
+      let states: string[] = []
+      await act(async () => {
+        states = await Promise.all([
+          first.result.current.deviceState(VAPID_KEY),
+          second.result.current.deviceState(VAPID_KEY),
+        ])
+      })
+
+      expect(states).toEqual(['active', 'active'])
+      expect(old.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(mockUnsubscribeFromPush).toHaveBeenCalledTimes(1)
+      expect(mocks.mockSubscribe).toHaveBeenCalledTimes(1)
+      expect(mockSubscribeToPush).toHaveBeenCalledTimes(1)
+    })
+
+    it('runs a fresh renewal once the shared one has settled', async () => {
+      const old = makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer)
+      const mocks = setupPushManager({ permission: 'granted', subscription: old })!
+
+      await readState()
+      await readState()
+      expect(mocks.mockSubscribe).toHaveBeenCalledTimes(2)
+    })
+
     it('reports a state, not a rejection, when the configured key is malformed', async () => {
       const current = makePushSubscription()
       const mocks = setupPushManager({ permission: 'granted', subscription: current })!
