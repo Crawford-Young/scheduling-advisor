@@ -185,8 +185,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   // answering it would ask and charge twice; a reload shows the reply (#48
   // review). Only a Retry is checked, and only the newest rows of the
   // caller's own conversation count, so a typed message, even with the same
-  // text, is always stored. A user turn that fails to store leaves no turn:
-  // only the lock is freed.
+  // text, is always stored. The user row is stored under the client's own id
+  // for the turn, which a Retry resends, so a Retry of an identical question
+  // that was never stored is answered, not refused (#885). A user turn that
+  // fails to store leaves no turn: only the lock is freed.
   try {
     // The balance read above ran before the lock: a turn that ended in
     // between may have spent the last credit, so it is read again under the
@@ -197,14 +199,16 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
     const resent =
       trigger === 'regenerate-message'
-        ? await readResentTurn(userId, conversationId, lastMessage.content)
+        ? await readResentTurn(userId, conversationId, lastMessage.content, lastMessage.id)
         : 'unstored'
     if (resent === 'answered') {
       await lock.release()
       return Response.json(REPLY_ANSWERED_BODY, { status: HTTP_CONFLICT })
     }
     if (resent === 'unstored') {
+      // An absent id takes the column's default.
       await db.insert(messages).values({
+        id: lastMessage.id,
         conversationId,
         role: 'user',
         content: lastMessage.content,
@@ -422,8 +426,8 @@ export async function POST(req: NextRequest): Promise<Response> {
         // The approval card is UI-only and its outcome re-enters as the user's
         // [CONFIRMED]/[DENY] text, so the model needs none of the tool blocks.
         // responseMessages aggregates every step, so multi-step tool turns still
-        // yield their final assistant text. A reply that cannot be read is not
-        // stored, and cannot skip the charge or the bump (#460).
+        // yield their final assistant text. A reply that cannot be read has no
+        // text stored (#886, below), and cannot skip the bump (#460).
         const readAssistantText = (): string | null => {
           try {
             return responseMessages
@@ -437,25 +441,28 @@ export async function POST(req: NextRequest): Promise<Response> {
           }
         }
         const assistantText = readAssistantText()
+        // True when the reply row stored; never throws.
+        const storeReply = async (content: string): Promise<boolean> => {
+          try {
+            await db.insert(messages).values({ conversationId, role: 'assistant', content })
+            return true
+          } catch (err) {
+            // By name only: a failed write's error can carry the reply text.
+            safeLogError('Failed to persist assistant message', err, { conversationId })
+            return false
+          }
+        }
+        const charged = !unanswered && usage !== undefined
         // Empty text (the model only called a tool and said nothing) stores an
         // empty row when the turn is charged (cybond-specs#48): it marks the
         // turn answered, so its Retry is refused as one whose reply landed
         // rather than answered and charged twice. Replay drops it, and the
         // panel draws nothing for it. An uncharged turn stores nothing.
-        const answered =
-          !unanswered && assistantText !== null && (assistantText !== '' || usage !== undefined)
-        if (answered) {
-          try {
-            await db.insert(messages).values({
-              conversationId,
-              role: 'assistant',
-              content: assistantText,
-            })
-          } catch (err) {
-            // By name only: a failed write's error can carry the reply text.
-            safeLogError('Failed to persist assistant message', err, { conversationId })
-          }
-        }
+        const answered = !unanswered && assistantText !== null && (assistantText !== '' || charged)
+        let recorded = answered && (await storeReply(assistantText))
+        // #886: a charged turn whose reply could not be read, or whose row
+        // failed to store, gets that empty row instead, for the same reason.
+        if (charged && !recorded) recorded = await storeReply('')
 
         if (usage) {
           // v7 aggregates usage across ALL steps. Cache weighting × tier
@@ -472,7 +479,13 @@ export async function POST(req: NextRequest): Promise<Response> {
             failed,
             ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
           }))
-          if (!unanswered) await charge(total)
+          // #886: a charged turn with no row at all would be run and charged
+          // again by its Retry, so it is not charged; its usage is logged above.
+          if (recorded) {
+            await charge(total)
+          } else if (!unanswered) {
+            safeLogInfo('chat turn not charged: no reply row stored', () => ({ conversationId }))
+          }
         }
 
         await endTurn()

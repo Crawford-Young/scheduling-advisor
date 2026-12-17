@@ -47,6 +47,24 @@ describe('chatRequestSchema', () => {
       }).success,
     ).toBe(false)
   })
+  // #885: a turn carries the client's own uuid for it, so a Retry can be told
+  // apart from an identical question the server never stored.
+  it('accepts a turn carrying its uuid', () => {
+    const id = crypto.randomUUID()
+    const parsed = chatRequestSchema.safeParse({
+      messages: [{ role: 'user', content: 'hi', id }],
+      conversationId: crypto.randomUUID(),
+    })
+    expect(parsed.success && parsed.data.messages[0]!.id).toBe(id)
+  })
+  it.each(['m1', '', 'not-a-uuid-at-all'])('rejects a turn id that is no uuid (%j)', (id) => {
+    expect(
+      chatRequestSchema.safeParse({
+        messages: [{ role: 'user', content: 'hi', id }],
+        conversationId: crypto.randomUUID(),
+      }).success,
+    ).toBe(false)
+  })
   // #382: the request body is bounded, both in turns and in each turn's length.
   const turns = (count: number): { role: 'user'; content: string }[] =>
     Array.from({ length: count }, () => ({ role: 'user', content: 'hi' }))

@@ -5,12 +5,14 @@
 // user and conversation scoping is held by tests/integration/chat-turns.pg.test.ts.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
+import { randomUUID } from 'node:crypto'
 import type { MockLanguageModelV4 } from 'ai/test'
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4['doStream']>>
 type LanguageModelV4StreamPart = StreamResult['stream'] extends ReadableStream<infer P> ? P : never
 
 interface StoredRow {
+  readonly id: string
   readonly conversationId: string
   readonly role: string
   readonly content: unknown
@@ -18,30 +20,41 @@ interface StoredRow {
 }
 
 const { store, model } = vi.hoisted(() => ({
-  // Rows in insert order; seq stands in for created_at.
-  store: { rows: [] as StoredRow[], seq: 0 },
+  // Rows in insert order; seq stands in for created_at. `failReplyInserts`
+  // assistant inserts throw before the next one stores; `failExtract` makes
+  // reading the reply's text throw (#886).
+  store: { rows: [] as StoredRow[], seq: 0, failReplyInserts: 0, failExtract: false },
   // One entry per provider call: the parts it streams, or an error it throws.
   model: { plan: [] as Array<{ parts?: unknown[]; throws?: Error }>, calls: 0 },
 }))
 
 // An in-memory db: the conversation guard always finds the caller's live
 // conversation; every messages read returns the newest rows first, as the
-// route's `orderBy(desc(createdAt))` asks.
+// route's `orderBy(desc(createdAt))` asks, with the projection's columns. A
+// row stored with no id gets one, as the column's default does.
 vi.mock('@/db', async () => {
   const schema = await import('@/db/schema')
+  const { randomUUID } = await import('node:crypto')
   const newestFirst = (n: number, projection?: Record<string, unknown>): unknown[] =>
     [...store.rows]
       .sort((a, b) => b.seq - a.seq)
       .slice(0, n)
       .map((row) =>
-        projection ? { role: row.role, content: row.content } : { ...row, seq: undefined },
+        projection
+          ? Object.fromEntries(Object.keys(projection).map((key) => [key, row[key as 'id']]))
+          : { ...row, seq: undefined },
       )
   return {
     db: {
       query: { users: { findFirst: vi.fn().mockResolvedValue({ timezone: 'UTC' }) } },
       insert: (table: unknown) => ({
-        values: async (row: Omit<StoredRow, 'seq'>) => {
-          if (table === schema.messages) store.rows.push({ ...row, seq: ++store.seq })
+        values: async (row: Omit<StoredRow, 'seq' | 'id'> & { id?: string }) => {
+          if (table !== schema.messages) return []
+          if (row.role === 'assistant' && store.failReplyInserts > 0) {
+            store.failReplyInserts--
+            throw new Error('insert failed')
+          }
+          store.rows.push({ ...row, id: row.id ?? randomUUID(), seq: ++store.seq })
           return []
         },
       }),
@@ -121,10 +134,23 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
+// #886: reading a finished reply's text (its parts array; stored rows are
+// strings) throws while `failExtract` is set.
+vi.mock('@/lib/chat/message-content', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/chat/message-content')>()
+  return {
+    ...actual,
+    extractText: (content: unknown): string => {
+      if (store.failExtract && Array.isArray(content)) throw new TypeError('unreadable reply')
+      return actual.extractText(content)
+    },
+  }
+})
 
 import { streamText } from 'ai'
 import { auth } from '@/auth'
 import { deductTokens } from '@/server/queries/tokens'
+import { ratelimit } from '@/lib/redis'
 import { POST } from '@/app/api/chat/route'
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
@@ -192,14 +218,17 @@ interface Answer {
   readonly body: string
 }
 
-/** One request, its body drained so onEnd (and its stores) has run. */
-async function send(content: string, trigger?: Trigger): Promise<Answer> {
+/**
+ * One request, its body drained so onEnd (and its stores) has run. `id` is
+ * the client's own uuid for the turn (#885); a Retry resends the same one.
+ */
+async function send(content: string, trigger?: Trigger, id?: string): Promise<Answer> {
   vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
   const res = await POST(
     new NextRequest('http://localhost/api/chat', {
       method: 'POST',
       body: JSON.stringify({
-        messages: [{ role: 'user', content }],
+        messages: [{ role: 'user', content, ...(id ? { id } : {}) }],
         conversationId: CONVO_ID,
         ...(trigger ? { trigger } : {}),
       }),
@@ -223,6 +252,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     vi.clearAllMocks()
     store.rows = []
     store.seq = 0
+    store.failReplyInserts = 0
+    store.failExtract = false
     model.calls = 0
   })
 
@@ -403,4 +434,129 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       expect(stored().filter((row) => row.role === 'user')).toHaveLength(2)
     },
   )
+
+  // #885: each send carries the client's own uuid for its turn, and a Retry
+  // resends it, so an identical question sent again after an answer is told
+  // apart from a Retry of the answered one.
+  describe('a Retry of an identical question that was never stored (#885)', () => {
+    const askedAndAnswered = async (): Promise<string> => {
+      const firstId = randomUUID()
+      await send('yes', 'submit-message', firstId)
+      return firstId
+    }
+
+    it('a second "yes" refused 429 before it was stored: its Retry runs, stores and answers it', async () => {
+      model.plan = [ANSWERED, ANSWERED]
+      await askedAndAnswered()
+      const secondId = randomUUID()
+      vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+      const refused = await send('yes', 'submit-message', secondId)
+      expect(refused.status).toBe(429)
+      const retried = await send('yes', 'regenerate-message', secondId)
+      expect(retried.status).toBe(200)
+      expect(stored()).toEqual([
+        { role: 'user', content: 'yes' },
+        { role: 'assistant', content: 'Here is your plan.' },
+        { role: 'user', content: 'yes' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(store.rows[2]!.id).toBe(secondId)
+      expect(model.calls).toBe(2)
+      expect(deductTokens).toHaveBeenCalledTimes(2)
+    })
+
+    it('a resent identical question whose send never reached the route is answered', async () => {
+      model.plan = [ANSWERED, ANSWERED]
+      await askedAndAnswered()
+      // The second send failed on the way (a proxy, a dropped fetch): no POST.
+      const retried = await send('yes', 'regenerate-message', randomUUID())
+      expect(retried.status).toBe(200)
+      expect(stored().filter((row) => row.role === 'user')).toHaveLength(2)
+      expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Here is your plan.' })
+      expect(deductTokens).toHaveBeenCalledTimes(2)
+    })
+
+    it('a Retry of the answered question itself (its own id) is still refused', async () => {
+      model.plan = [ANSWERED, ANSWERED]
+      const firstId = await askedAndAnswered()
+      vi.clearAllMocks()
+      const retried = await send('yes', 'regenerate-message', firstId)
+      expect(retried.status).toBe(409)
+      expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
+      expect(stored()).toHaveLength(2)
+      expect(streamText).not.toHaveBeenCalled()
+      expect(deductTokens).not.toHaveBeenCalled()
+    })
+
+    // The first "yes" was stored and refused; the second hit a 429. Its Retry
+    // is stored under its own id, so a second Retry of it after the reply
+    // landed is refused, not run and charged again.
+    it('a Retry after an identical, unanswered turn is stored under its id: its second Retry is refused', async () => {
+      model.plan = [REFUSED, ANSWERED, ANSWERED]
+      await send('yes', 'submit-message', randomUUID())
+      const secondId = randomUUID()
+      vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+      await send('yes', 'submit-message', secondId)
+      expect((await send('yes', 'regenerate-message', secondId)).status).toBe(200)
+      const again = await send('yes', 'regenerate-message', secondId)
+      expect(again.status).toBe(409)
+      expect(stored()).toEqual([
+        { role: 'user', content: 'yes' },
+        { role: 'user', content: 'yes' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(model.calls).toBe(2)
+      expect(deductTokens).toHaveBeenCalledOnce()
+    })
+
+    it('a sent turn is stored under its own id', async () => {
+      model.plan = [ANSWERED]
+      const firstId = await askedAndAnswered()
+      expect(store.rows[0]!.id).toBe(firstId)
+    })
+  })
+
+  // #886: a charged turn whose reply row could not be stored as text still
+  // leaves a row marking it answered, so its Retry is refused, not charged twice.
+  describe('a charged turn whose reply could not be stored (#886)', () => {
+    const retryAfter = async (fail: () => void): Promise<Answer> => {
+      model.plan = [ANSWERED, ANSWERED]
+      const id = randomUUID()
+      fail()
+      await send('Plan my week', 'submit-message', id)
+      store.failExtract = false
+      return send('Plan my week', 'regenerate-message', id)
+    }
+
+    it.each([
+      ['its text could not be read', (): void => void (store.failExtract = true)],
+      ['its row failed to store', (): void => void (store.failReplyInserts = 1)],
+    ])(
+      '%s: an empty reply row marks it answered; the Retry is refused, charged once',
+      async (_, fail) => {
+        const retried = await retryAfter(fail)
+        expect(stored()).toEqual([
+          { role: 'user', content: 'Plan my week' },
+          { role: 'assistant', content: '' },
+        ])
+        expect(retried.status).toBe(409)
+        expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
+        expect(model.calls).toBe(1)
+        expect(deductTokens).toHaveBeenCalledOnce()
+        expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+      },
+    )
+
+    it('no reply row at all could be stored: the turn is not charged, its Retry is, once', async () => {
+      const retried = await retryAfter(() => void (store.failReplyInserts = 2))
+      expect(retried.status).toBe(200)
+      expect(stored()).toEqual([
+        { role: 'user', content: 'Plan my week' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(model.calls).toBe(2)
+      expect(deductTokens).toHaveBeenCalledOnce()
+      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+    })
+  })
 })

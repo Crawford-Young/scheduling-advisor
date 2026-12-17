@@ -958,6 +958,54 @@ describe('POST /api/chat', () => {
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
+    // #886: a failed reply row is retried as an empty row, which marks the
+    // turn answered; the charge follows it.
+    it('a failed assistant row stores an empty row in its place, then charges', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const args = await startedTurn()
+      mockInsertValues.mockClear()
+      mockInsertValues.mockRejectedValueOnce(new Error('insert failed'))
+      await args.onEnd!({
+        responseMessages: REPLY,
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
+      const contents = (assistantRows() as Array<[{ readonly content: unknown }]>).map(
+        ([row]) => row.content,
+      )
+      expect(contents).toEqual(['All done.', ''])
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+    })
+
+    // #886: with no row at all a Retry would run and charge again, so this
+    // turn is not charged; the usage is still logged as our cost.
+    it('no reply row stored at all: not charged, logged, usage logged, bumped', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
+      const args = await startedTurn()
+      mockInsertValues.mockClear()
+      mockInsertValues
+        .mockRejectedValueOnce(new Error('insert failed'))
+        .mockRejectedValueOnce(new Error('insert failed'))
+      await args.onEnd!({
+        responseMessages: REPLY,
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(assistantRows()).toHaveLength(2)
+      expect(errorLogs('Failed to persist assistant message')).toHaveLength(2)
+      expect(logger.info).toHaveBeenCalledWith(
+        { conversationId: CONVO_ID },
+        'chat turn not charged: no reply row stored',
+      )
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ weighted: 1200 }),
+        'chat token usage',
+      )
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+    })
+
     it('a failed assistant row is logged by name and the conversation id only', async () => {
       const args = await startedTurn()
       mockInsertValues.mockRejectedValueOnce(new Error('insert failed: All done.'))
@@ -971,7 +1019,9 @@ describe('POST /api/chat', () => {
       ])
     })
 
-    it('a reply that cannot be read is logged by name: nothing stored, charged once, bumped', async () => {
+    // #886: the charged turn still leaves a row, an empty one, so its Retry
+    // reads as answered and is not charged again.
+    it('a reply that cannot be read is logged by name: an empty row, charged once, bumped', async () => {
       const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
@@ -985,7 +1035,9 @@ describe('POST /api/chat', () => {
       expect(errorLogs('Failed to read the assistant reply — not stored')).toEqual([
         { errorName: 'TypeError' },
       ])
-      expect(assistantRows()).toEqual([])
+      expect(assistantRows()).toEqual([
+        [{ conversationId: CONVO_ID, role: 'assistant', content: '' }],
+      ])
       expect(deductTokens).toHaveBeenCalledTimes(1)
       expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
