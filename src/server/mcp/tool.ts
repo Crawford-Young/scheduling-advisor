@@ -289,6 +289,7 @@ export const EVENT_OUTPUT = {
   fixed: z.boolean(),
   tracked: z.boolean(),
   seriesId: z.string().nullable(),
+  seriesPattern: z.string().nullable(),
   description: z.string().nullable(),
   details: z.array(z.string()),
 }

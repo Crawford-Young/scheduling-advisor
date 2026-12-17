@@ -1525,7 +1525,12 @@ describe('another user’s rows, refused by the statement’s own user_id (the c
       error: NOT_FOUND,
     })
     expect(await getWriteTargetFor(OWNER, { id: named.id, scope: 'series' })).toEqual({
-      data: { seriesId, fixed: false },
+      data: { seriesId, fixed: false, seriesPattern: 'Every week' },
+    })
+    // One occurrence of their series: the series read's own user_id keeps
+    // their series' words (and its fixed flag) out of the answer.
+    expect(await getWriteTargetFor(OWNER, { id: inTheirs.id, scope: 'this' })).toEqual({
+      data: { seriesId: theirSeries, fixed: false, seriesPattern: null },
     })
   })
 

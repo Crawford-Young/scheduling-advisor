@@ -17,6 +17,7 @@ import {
   getEventFor,
   getHabitsFor,
   getScheduleFor,
+  listSeriesFor,
   searchEventsFor,
   type McpCheckIn,
   type McpDayRatings,
@@ -25,6 +26,7 @@ import {
   type McpHabits,
   type McpSchedule,
   type McpSearchResults,
+  type McpSeriesList,
   type ReadResult,
 } from '@/server/core/reads'
 import { identityOf, type McpScope } from '@/server/mcp/actor'
@@ -246,6 +248,38 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
           cursor: input.cursor,
         }),
       ),
+  }),
+  defineTool({
+    ...READ_TOOL,
+    name: 'list_series',
+    title: 'List series',
+    description: `Lists the person's series (events that repeat), each with its pattern in words, whether it is tracked as a habit, how many of its events are on the calendar (occurrenceCount), the start of the next one now or later (nextOccurrence, null when none), the series merged into it (mergedFrom) and its per-weekday variants (weekday 0 is Sunday; time is the local start, HH:MM). A series merged into another is listed only in that one's mergedFrom. In a stable order with no meaning. ${PAGE_RULE} ${UNTRUSTED_REMINDER}`,
+    scope: 'cybond.read',
+    inputSchema: z.strictObject({ limit: limitInput, cursor: cursorInput }),
+    outputSchema: z.strictObject({
+      series: z.array(
+        z.strictObject({
+          id: z.string(),
+          name: z.string(),
+          pattern: z.string(),
+          tracked: z.boolean(),
+          nextOccurrence: z.string().nullable(),
+          occurrenceCount: z.number(),
+          mergedFrom: z.array(z.strictObject({ id: z.string(), name: z.string() })),
+          variants: z.array(
+            z.strictObject({
+              weekday: z.number(),
+              title: z.string().nullable(),
+              time: z.string().nullable(),
+            }),
+          ),
+        }),
+      ),
+      nextCursor: nextCursorOutput,
+      untrustedFields: untrustedFieldsOutput,
+    }) satisfies z.ZodType<McpSeriesList>,
+    call: async (actor, input) =>
+      read(await listSeriesFor(identityOf(actor), { limit: input.limit, cursor: input.cursor })),
   }),
   defineTool({
     ...READ_TOOL,

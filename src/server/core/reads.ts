@@ -2,10 +2,12 @@ import { z } from 'zod'
 import {
   and,
   asc,
+  count,
   eq,
   gt,
   gte,
   ilike,
+  inArray,
   isNotNull,
   isNull,
   lt,
@@ -15,7 +17,7 @@ import {
   type SQL,
 } from 'drizzle-orm'
 import { db } from '@/db'
-import { checkIns, dayRatings, events, users } from '@/db/schema'
+import { checkIns, dayRatings, eventSeries, events, users } from '@/db/schema'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { readWholeEventCheckIn, sessionAnswer, type DayAnswer } from '@/lib/day-check-in'
 import { unwrapQueryError } from '@/lib/db-errors'
@@ -38,7 +40,9 @@ import { reportMessage } from '@/lib/report-error'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import { wallClockToUtc } from '@/lib/series-generation'
+import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { escapeLikePattern } from '@/lib/sql-like'
+import { minutesToTimeString } from '@/lib/time-of-day'
 import { resolveTimeZone, resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { zonedWeekBounds } from '@/lib/weekly-fit'
 import { cursorSchema, encodeCursor, fitPage, pageLimitSchema } from '@/server/core/paging'
@@ -110,6 +114,8 @@ export interface McpEvent {
   readonly fixed: boolean
   readonly tracked: boolean
   readonly seriesId: string | null
+  /** The series' pattern in words ("Mon, Wed, Fri"); null for a one-off. */
+  readonly seriesPattern: string | null
   readonly location: string | null
   readonly description: string | null
   /** One-line block summaries, capped, never the raw blocks. */
@@ -169,6 +175,42 @@ export interface McpHabits {
   readonly untrustedFields: readonly string[]
 }
 
+/** One weekday's own take on a series: its title and start time, when set. */
+export interface McpSeriesVariant {
+  /** 0 is Sunday. */
+  readonly weekday: number
+  readonly title: string | null
+  /** Local start time, `HH:MM`. */
+  readonly time: string | null
+}
+
+/** A series another one was merged into: listed only under that one. */
+export interface McpMergedSeries {
+  readonly id: string
+  readonly name: string
+}
+
+/** One series as `list_series` reports it. Sharing and colour fields never leave. */
+export interface McpSeries {
+  readonly id: string
+  readonly name: string
+  /** The pattern in words, as the app shows it: "Mon, Wed, Fri: 2 variants". */
+  readonly pattern: string
+  readonly tracked: boolean
+  /** The start of the series' next occurrence (now or later), or null. */
+  readonly nextOccurrence: string | null
+  /** Every occurrence on the calendar, past and upcoming. */
+  readonly occurrenceCount: number
+  readonly mergedFrom: readonly McpMergedSeries[]
+  readonly variants: readonly McpSeriesVariant[]
+}
+
+export interface McpSeriesList {
+  readonly series: readonly McpSeries[]
+  readonly nextCursor: string | null
+  readonly untrustedFields: readonly string[]
+}
+
 export interface McpDayRatings {
   readonly ratings: readonly McpDayRating[]
   readonly nextCursor: string | null
@@ -189,6 +231,11 @@ export const EVENT_RESULT_UNTRUSTED_FIELDS = Object.freeze([
 ] as const)
 export const SUMMARY_UNTRUSTED_FIELDS = Object.freeze(['title', 'location'] as const)
 export const HABIT_UNTRUSTED_FIELDS = Object.freeze(['title'] as const)
+export const SERIES_UNTRUSTED_FIELDS = Object.freeze([
+  'name',
+  'mergedFrom.name',
+  'variants.title',
+] as const)
 /** A rating is a date and a number: no typed text. */
 export const DAY_RATING_UNTRUSTED_FIELDS = Object.freeze([] as const)
 
@@ -240,6 +287,7 @@ const searchCursor = cursorSchema('search', {
   id: z.guid(),
 })
 const habitsCursor = cursorSchema('habits', { offset: z.int().positive() })
+const seriesCursor = cursorSchema('series', { id: z.guid() })
 const ratingsCursor = cursorSchema('ratings', { date: dateSchema })
 
 const scheduleSchema = z
@@ -274,6 +322,11 @@ const habitsSchema = z.strictObject({
   timeZone: timeZoneSchema.optional(),
   limit: pageLimitSchema,
   cursor: habitsCursor.optional(),
+})
+
+const seriesSchema = z.strictObject({
+  limit: pageLimitSchema,
+  cursor: seriesCursor.optional(),
 })
 
 const dayRatingsSchema = z
@@ -318,16 +371,28 @@ const SUMMARY_COLUMNS = {
   location: events.location,
 }
 
+/** The series columns its pattern words are made from. Exported for the write guard. */
+export const SERIES_PATTERN_COLUMNS = {
+  freq: eventSeries.freq,
+  weekdays: eventSeries.weekdays,
+  dayOfMonth: eventSeries.dayOfMonth,
+  nthOrdinal: eventSeries.nthOrdinal,
+  nthWeekday: eventSeries.nthWeekday,
+  month: eventSeries.month,
+  dayVariants: eventSeries.dayVariants,
+}
+
 type EventRow = (typeof events)['$inferSelect']
 type McpEventRow = Pick<EventRow, keyof typeof EVENT_COLUMNS>
 type McpSummaryRow = Pick<EventRow, keyof typeof SUMMARY_COLUMNS>
 
 /**
  * One stored row as a tool answers it, built key by key with its typed text
- * made safe. Exported for the MCP write tools, which answer the row a write
- * returned without reading it again.
+ * made safe; `seriesPattern` is its series' words, read by the caller (null
+ * for a one-off). Exported for the MCP write tools, which answer the row a
+ * write returned without reading it again.
  */
-export function toMcpEvent(row: McpEventRow): McpEvent {
+export function toMcpEvent(row: McpEventRow, seriesPattern: string | null): McpEvent {
   return {
     id: row.id,
     title: sanitizeUntrusted(row.title, UNTRUSTED_TITLE_MAX),
@@ -338,6 +403,7 @@ export function toMcpEvent(row: McpEventRow): McpEvent {
     fixed: row.fixed,
     tracked: row.tracked,
     seriesId: row.seriesId,
+    seriesPattern,
     location: sanitizeUntrustedOrNull(row.location, UNTRUSTED_LOCATION_MAX),
     description: sanitizeUntrustedMultilineOrNull(row.description, UNTRUSTED_DESCRIPTION_MAX),
     details: summarizeStoredDetails(row.details, MAX_DETAIL_LINES_PER_EVENT).map((line) =>
@@ -399,6 +465,37 @@ async function guarded<T>(
   }
 }
 
+/**
+ * The pattern words of `userId`'s series among `seriesIds`, by id, in one
+ * owner-bound query; none when no id is given. A series that is not theirs
+ * is never read, so an event naming one answers no words.
+ */
+async function seriesPatterns(
+  userId: string,
+  seriesIds: readonly (string | null)[],
+): Promise<ReadonlyMap<string, string>> {
+  const ids = [...new Set(seriesIds.filter((id) => id !== null))]
+  if (ids.length === 0) return new Map()
+  const rows = await db
+    .select({ id: eventSeries.id, ...SERIES_PATTERN_COLUMNS })
+    .from(eventSeries)
+    .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, ids)))
+  return new Map(rows.map((row) => [row.id, describeSeriesPattern(row)]))
+}
+
+/** Each row as a tool answers it, with its series' words read in one query. */
+async function toMcpEvents(userId: string, rows: readonly McpEventRow[]): Promise<McpEvent[]> {
+  const patterns = await seriesPatterns(
+    userId,
+    rows.map((row) => row.seriesId),
+  )
+  return rows.map((row) => toMcpEvent(row, patternOf(patterns, row.seriesId)))
+}
+
+function patternOf(patterns: ReadonlyMap<string, string>, seriesId: string | null): string | null {
+  return seriesId === null ? null : (patterns.get(seriesId) ?? null)
+}
+
 /** The rows after (`startAt`, `id`) in start-then-id order. */
 function afterStart(startAt: Date, id: string): SQL | undefined {
   return or(gt(events.startAt, startAt), and(eq(events.startAt, startAt), gt(events.id, id)))
@@ -435,10 +532,10 @@ export async function getScheduleFor(
       )
       .orderBy(asc(events.startAt), asc(events.id))
       .limit(limit + NEXT_PAGE_PROBE_ROWS)
-    const page = rows.slice(0, limit)
+    const page = await toMcpEvents(userId, rows.slice(0, limit))
     return {
       data: fitPage(
-        page.map(toMcpEvent),
+        page,
         rows.length > limit,
         // Every event in a schedule has a start: the range is on `startAt`.
         (last) => encodeCursor('schedule', { startAt: last.startAt, id: last.id }),
@@ -576,10 +673,11 @@ export async function getEventFor(
       .limit(SINGLE_ROW_LIMIT)
     if (row === undefined) return { error: NOT_FOUND }
 
+    const [event] = await toMcpEvents(userId, [row])
     const checkIn = await checkInFor(userId, id)
     return {
       data: {
-        event: { ...toMcpEvent(row), checkIn },
+        event: { ...event!, checkIn },
         untrustedFields: EVENT_RESULT_UNTRUSTED_FIELDS,
       },
     }
@@ -655,6 +753,114 @@ export async function getHabitsFor(
           habits: kept,
           nextCursor,
           untrustedFields: HABIT_UNTRUSTED_FIELDS,
+        }),
+      ),
+    }
+  })
+}
+
+/** A series' per-weekday takes as a tool answers them, the title made safe. */
+function toMcpSeriesVariants(
+  variants: (typeof eventSeries)['$inferSelect']['dayVariants'],
+): McpSeriesVariant[] {
+  return variants.map((variant) => ({
+    weekday: variant.weekday,
+    title:
+      variant.title === undefined ? null : sanitizeUntrusted(variant.title, UNTRUSTED_TITLE_MAX),
+    time: variant.startMinutes === undefined ? null : minutesToTimeString(variant.startMinutes),
+  }))
+}
+
+/**
+ * `userId`'s series, each with its pattern in words, its occurrence count,
+ * its next occurrence (the first that starts now or later), the series
+ * merged into it and its per-weekday variants. A series merged into another
+ * is listed only under that one, in `mergedFrom`. One page: at most `limit`,
+ * in id order (stable, not meaningful), after `cursor` when given. Three
+ * queries a page whatever it holds: the series, then their occurrences
+ * counted per series and the series merged into them, each owner-bound.
+ */
+export async function listSeriesFor(
+  userId: string,
+  input: unknown = {},
+): Promise<ReadResult<McpSeriesList>> {
+  const parsed = seriesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { limit, cursor } = parsed.data
+
+  return guarded('listSeriesFor', userId, async () => {
+    const rows = await db
+      .select({
+        id: eventSeries.id,
+        title: eventSeries.title,
+        tracked: eventSeries.tracked,
+        ...SERIES_PATTERN_COLUMNS,
+      })
+      .from(eventSeries)
+      .where(
+        and(
+          eq(eventSeries.userId, userId),
+          isNull(eventSeries.mergedIntoId),
+          cursor === undefined ? undefined : gt(eventSeries.id, cursor.id),
+        ),
+      )
+      .orderBy(asc(eventSeries.id))
+      .limit(limit + NEXT_PAGE_PROBE_ROWS)
+    const page = rows.slice(0, limit)
+    const ids = page.map((row) => row.id)
+    const now = new Date()
+    const [occurrences, sources] =
+      ids.length === 0
+        ? [[], []]
+        : await Promise.all([
+            db
+              .select({
+                seriesId: events.seriesId,
+                count: count(),
+                next: sql<Date | null>`min(${events.startAt}) filter (where ${events.startAt} >= ${now})`.mapWith(
+                  events.startAt,
+                ),
+              })
+              .from(events)
+              .where(and(eq(events.userId, userId), inArray(events.seriesId, ids)))
+              .groupBy(events.seriesId),
+            db
+              .select({
+                id: eventSeries.id,
+                title: eventSeries.title,
+                mergedIntoId: eventSeries.mergedIntoId,
+              })
+              .from(eventSeries)
+              .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.mergedIntoId, ids)))
+              .orderBy(asc(eventSeries.id)),
+          ])
+    const series = page.map((row): McpSeries => {
+      const occurrence = occurrences.find((group) => group.seriesId === row.id)
+      return {
+        id: row.id,
+        name: sanitizeUntrusted(row.title, UNTRUSTED_TITLE_MAX),
+        pattern: describeSeriesPattern(row),
+        tracked: row.tracked,
+        nextOccurrence: occurrence?.next?.toISOString() ?? null,
+        occurrenceCount: occurrence?.count ?? 0,
+        mergedFrom: sources
+          .filter((source) => source.mergedIntoId === row.id)
+          .map((source) => ({
+            id: source.id,
+            name: sanitizeUntrusted(source.title, UNTRUSTED_TITLE_MAX),
+          })),
+        variants: toMcpSeriesVariants(row.dayVariants),
+      }
+    })
+    return {
+      data: fitPage(
+        series,
+        rows.length > limit,
+        (last) => encodeCursor('series', { id: last.id }),
+        (kept, nextCursor) => ({
+          series: kept,
+          nextCursor,
+          untrustedFields: SERIES_UNTRUSTED_FIELDS,
         }),
       ),
     }

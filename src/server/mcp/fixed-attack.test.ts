@@ -117,7 +117,10 @@ function statements(start: string): string[] {
 /** The reads every series write makes first, answered for a series with no fixed row in sight. */
 function readsOfAFreeSeries({ sql }: Call): unknown[][] | undefined {
   if (sql.startsWith('select "series_id", "fixed" from "events"')) return [[SERIES, false]]
-  if (sql.startsWith('select "fixed" from "event_series"')) return [[false]]
+  // The guard's read of the series row: its fixed flag, then the rule its words come from.
+  if (sql.startsWith('select "fixed", "freq"')) {
+    return [[false, 'weekly', [2], null, null, null, null, []]]
+  }
   if (sql.startsWith('select "series_id", "start_at"')) {
     return [[SERIES, '2027-01-05 10:00:00+00', '2027-01-05 11:00:00+00', false, false]]
   }
