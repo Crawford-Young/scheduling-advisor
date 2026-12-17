@@ -7,6 +7,9 @@ import { eq, and, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { getNewestTurn } from '@/server/queries/chat-turns'
+import { getChatTurnInFlight } from '@/server/chat-turn-lock'
+import { isReplyPending } from '@/lib/chat/reply-pending'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { buildReflectionPrompt } from '@/lib/day-check-in'
@@ -62,16 +65,32 @@ export default async function ChatPage({
 
   if (!conversation) notFound()
 
-  const [initialMessages, tokenBalance, signupDeal] = await Promise.all([
+  // The lock is read first, on its own (#48 review): a turn that ends between
+  // the two reads then shows its reply in the messages, and is never missed by
+  // a message read that ran before it landed and a lock read that ran after it
+  // was freed. That miss would show a lone user turn with no reply coming.
+  const inFlightConversation = await getChatTurnInFlight(session.user.id)
+  const [initialMessages, tokenBalance, signupDeal, newestTurn] = await Promise.all([
     getConversationMessages(conversationId),
     getTokenBalance(session.user.id),
     getActiveSignupDeal(),
+    getNewestTurn(session.user.id, conversationId),
   ])
+  // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
+  // layout shows Cy still replying and re-reads the page until the reply lands.
+  const replyPending = isReplyPending(
+    newestTurn,
+    inFlightConversation === conversationId,
+    new Date(),
+  )
   const { seed } = await searchParams
   const prefill = await dayPrefill(seed, conversation.type, initialMessages.length)
 
   return (
+    // Keyed by the conversation, so a switch remounts the layout and none of
+    // its state (the reply it awaits, the title, the model) carries over.
     <FullPageChatLayout
+      key={conversation.id}
       conversation={{
         id: conversation.id,
         type: conversation.type,
@@ -85,6 +104,7 @@ export default async function ChatPage({
       tokenBalance={tokenBalance}
       signupDeal={signupDeal}
       prefill={prefill}
+      replyPending={replyPending}
     />
   )
 }

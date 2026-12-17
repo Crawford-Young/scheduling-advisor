@@ -65,7 +65,6 @@ function cancelledTurn(overrides: Partial<CancelledTurn> = {}): TurnSpies {
     tier: 'sonnet',
     multiplier: 1,
     modeName: 'advisor',
-    cancelled: false,
     ...overrides,
   }
   return { turn, charge, bumpExpiry, settle }
@@ -101,7 +100,6 @@ describe('settleCancelledTurn', () => {
       cutStepChars: 25,
       multiplier: 2,
       tier: 'opus',
-      cancelled: true,
     })
     const steps = [step('tool-calls', cached), step('tool-calls', cached)]
     expect(settleCancelledTurn(steps, turn)).toBeUndefined()
@@ -117,7 +115,6 @@ describe('settleCancelledTurn', () => {
       refused: false,
       failed: false,
       aborted: true,
-      cancelled: true,
       estimated: true,
       cutStepChars: 25,
       cutStepOutputTokens: 6,

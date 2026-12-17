@@ -794,6 +794,27 @@ describe('exportChats', () => {
     expect(raw).not.toContain('patfriend')
   })
 
+  // cybond-specs#48: a charged tool-only turn stores an empty reply row. It
+  // carries no text, so it is left out like a tool-only parts row.
+  it('leaves out the empty reply row of a tool-only turn', async () => {
+    const base = { grp: '1', type: 'general', model: 'sonnet' }
+    const h = harness({
+      randomInt: () => FIXED_WEEKS,
+      rows: [
+        { ...base, role: 'user', content: 'Show my week', createdAt: '2026-03-02T09:15:00.000Z' },
+        { ...base, role: 'assistant', content: '', createdAt: '2026-03-02T09:15:04.000Z' },
+      ],
+    })
+    expect(await exportChats(h.deps)).toBe(EXIT_OK)
+    const [conversation] = readExport(h.outFile).conversations
+    expect(conversation!.messages).toEqual([
+      { role: 'user', createdAt: '2026-02-09T09:15:00.000Z', text: 'Show my week' },
+    ])
+    expect(h.lines).toContain(
+      'Messages: 1 (1 left out: no text, or a role other than user or assistant)',
+    )
+  })
+
   it('gives every conversation a different random key and its own 7-day multiple', async () => {
     const h = harness()
     expect(await exportChats(h.deps)).toBe(EXIT_OK)

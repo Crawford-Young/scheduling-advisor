@@ -69,6 +69,10 @@ vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
+// cybond-specs#48: the one-turn lock is the route's own test's concern; held here.
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: vi.fn(async () => ({ status: 'held', release: async () => {} })),
+}))
 vi.mock('@/server/queries/conversation-expiry', () => ({
   bumpConversationExpiryForUser: vi.fn().mockResolvedValue(undefined),
 }))

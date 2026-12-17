@@ -104,29 +104,28 @@ function paidSteps(steps: readonly CompletedStep[]): readonly CompletedStep[] | 
 // What the route hands the cancelled-turn settle: its own settle flag and
 // steps, and the guarded charge and expiry bump it shares with onEnd.
 export interface CancelledTurn {
-  // Marks the turn settled; false when onEnd, onAbort or the cancel already did.
+  // Marks the turn settled; false when onEnd or onAbort already did.
   readonly settle: () => boolean
   // Text characters the cut step had streamed when the turn was cancelled.
   readonly cutStepChars: number
   readonly tier: ModelTierConfig['tier']
   readonly multiplier: number
   readonly modeName: string
-  // Marks the stream-cancel path (#358) in the usage log.
-  readonly cancelled: boolean
   readonly charge: (total: number) => Promise<void>
   readonly bumpExpiry: () => Promise<void>
 }
 
-// #354: the user cancelled. Completed steps are charged their exact
+// #354: a turn cut short. Since #48 only the route's turn deadline cuts one
+// short; a client that leaves does not. Completed steps are charged their exact
 // weighted usage, except a refused or failed one (#275, #335), which is
 // only logged; the cut step has none, so its delivered text is charged
 // as output only, floor(chars / 4) tokens. No input is charged for it, so
 // this may under-charge but never over-charges. Nothing is stored. The
-// response is already cancelled, so a serverless function may freeze: the
+// client may be gone, so a serverless function may freeze: the
 // work goes to after() as a promise, registered before any await.
 export function settleCancelledTurn(steps: readonly CompletedStep[], turn: CancelledTurn): void {
   if (!turn.settle()) return
-  const { cutStepChars, cancelled } = turn
+  const { cutStepChars } = turn
   const cutStepOutputTokens = Math.floor(cutStepChars / CHARS_PER_ESTIMATED_TOKEN)
   const paid = paidSteps(steps)
   const rawWeighted =
@@ -153,7 +152,6 @@ export function settleCancelledTurn(steps: readonly CompletedStep[], turn: Cance
       refused: false,
       failed: false,
       aborted: true,
-      cancelled,
       estimated: true,
       cutStepChars,
       cutStepOutputTokens,

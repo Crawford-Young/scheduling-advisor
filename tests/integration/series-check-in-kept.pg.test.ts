@@ -124,10 +124,20 @@ async function upcomingOf(seriesId: string) {
     .orderBy(asc(events.startAt))
 }
 
+/** Whether the owner's row `id` is fixed. */
+async function fixedOf(id: string): Promise<boolean | undefined> {
+  const [row] = await db
+    .select({ fixed: events.fixed })
+    .from(events)
+    .where(and(eq(events.userId, OWNER), eq(events.id, id)))
+  return row?.fixed
+}
+
 /** A daily 06:00 UTC series through the app's own create, its third upcoming occurrence checked in. */
-async function seedCheckedIn(title: string) {
+async function seedCheckedIn(title: string, extra: { readonly fixed?: boolean } = {}) {
   const created = await createSeriesFor(OWNER, {
     title,
+    ...extra,
     freq: 'daily',
     startMinutes: OLD_START_HOUR * MINUTES_PER_HOUR,
     durationMin: OLD_DURATION_MIN,
@@ -230,6 +240,28 @@ describe('an earlier end detaches a checked-in upcoming occurrence past it (#873
 
     expect(result).toHaveProperty('data')
     expect(await ownRowsAt(seeded.slot)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    // It left before the carry: the series' new `fixed` never reached it.
+    expect(await fixedOf(seeded.checkedIn)).toBe(false)
+    expect(await checkInEventIds()).toEqual([seeded.checkedIn])
+  })
+
+  // A fixed series' rows are fixed by the series alone. The save that un-fixes
+  // it frees the row it detaches too: no fixed one-off is left that no one fixed.
+  it('detaches the checked-in row free when the same save un-fixes the series', async () => {
+    const seeded = await seedCheckedIn('Gym, un-fixed and ended early', { fixed: true })
+    const [first] = await upcomingOf(seeded.id)
+    const end = new Date(first!.startAt!.getTime() + MINUTES_PER_HOUR * MS_PER_MINUTE)
+    expect(await fixedOf(seeded.checkedIn)).toBe(true)
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      fixed: false,
+      until: end.toISOString(),
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await ownRowsAt(seeded.slot)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    expect(await fixedOf(seeded.checkedIn)).toBe(false)
     expect(await checkInEventIds()).toEqual([seeded.checkedIn])
   })
 
@@ -251,6 +283,29 @@ describe('an earlier end detaches a checked-in upcoming occurrence past it (#873
     expect(result).toHaveProperty('data')
     expect(await ownRowsAt(seeded.slot)).toEqual([])
     expect(await ownRowsAt(moved)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    expect(await checkInEventIds()).toEqual([seeded.checkedIn])
+  })
+
+  // The same move on a row no check-in names: past the end it is deleted, as
+  // any such row is, never left in the series nor kept as a one-off.
+  it('moves an edited row with no check-in past the end, then deletes it', async () => {
+    const seeded = await seedCheckedIn('Gym, edited past its end unchecked')
+    const [first, second] = await upcomingOf(seeded.id)
+    const end = new Date(first!.startAt!.getTime() + MINUTES_PER_HOUR * MS_PER_MINUTE)
+    await db.update(eventSeries).set({ until: end }).where(eq(eventSeries.id, seeded.id))
+    const moved = new Date(second!.startAt!.getTime() + MOVE_MS)
+
+    const result = await updateSeriesDayFor(OWNER, {
+      eventId: second!.id,
+      startAt: moved.toISOString(),
+      endAt: new Date(moved.getTime() + OLD_DURATION_MIN * MS_PER_MINUTE).toISOString(),
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await ownRowsAt(second!.startAt!)).toEqual([])
+    expect(await ownRowsAt(moved)).toEqual([])
+    // The checked-in row past the end left the series on the same save.
+    expect(await ownRowsAt(seeded.slot)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
     expect(await checkInEventIds()).toEqual([seeded.checkedIn])
   })
 })
