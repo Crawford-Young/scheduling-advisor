@@ -1653,6 +1653,53 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
     read.listGoogleEventsByUid.mockReset()
   })
 
+  it('lists a calendar holding an item Google sends no iCalUID in full once, so a later move into it is adopted from its token (#736)', async () => {
+    await addCalendar(OTHER_CAL)
+    const conference = { ...FIRST.find((item) => item.id === 'conference0001')!, iCalUID: null }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST], TOKEN_1))
+    await syncGoogleCalendar(OWNER, CAL, NOW)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([conference], TOKEN_1))
+    await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+    expect(await linkOf('conference0001', OTHER_CAL)).toMatchObject({
+      state: 'active',
+      icalUid: null,
+    })
+
+    // Its next run is the backfill list: Google still sends the conference no iCalUID.
+    read.listGoogleEvents.mockResolvedValueOnce(listed([conference], TOKEN_2))
+    await syncGoogleCalendar(OWNER, OTHER_CAL, LATER)
+    expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
+      calendarId: OTHER_CAL,
+      syncToken: null,
+      now: LATER,
+    })
+    expect(await linkOf('conference0001', OTHER_CAL)).toMatchObject({ icalUid: null })
+    expect(await calendarState(OTHER_CAL)).toMatchObject({ syncToken: TOKEN_1 })
+
+    // Google moves the dentist to the second calendar: a cancel in the first one's delta.
+    const moved = { id: 'dentist0001', etag: '"moved"', status: 'cancelled' } as GoogleEvent
+    read.listGoogleEvents.mockResolvedValueOnce(listed([moved], TOKEN_2))
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', releasedAt: LATER })
+
+    // The backfill ran once: the second calendar reads from its token and adopts the move.
+    read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_2))
+    read.listGoogleEventsByUid.mockResolvedValueOnce([DENTIST])
+    await syncGoogleCalendar(OWNER, OTHER_CAL, LATER)
+    expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
+      calendarId: OTHER_CAL,
+      syncToken: TOKEN_1,
+      now: LATER,
+    })
+    expect(lookedUp()).toEqual([DENTIST.iCalUID])
+    expect(await linkOf('dentist0001', OTHER_CAL)).toMatchObject({
+      state: 'active',
+      icalUid: DENTIST.iCalUID,
+    })
+    expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(1)
+    expect(await calendarState(OTHER_CAL)).toMatchObject({ syncToken: TOKEN_2 })
+  })
+
   it('backfills the iCalUID of links written before #377 with one full list, then reads from the token', async () => {
     await firstSync()
     // Every link as it stood before #377, and one left detached by a "keep".

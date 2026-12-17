@@ -947,9 +947,14 @@ function batchOf(
   nextSyncToken: string,
   plan: SyncPlan,
   backgroundColor: string | null,
-  /** The adoption cursor this run moved to, or null to leave the stored one. */
-  adoptCursor: AdoptCursor | null,
+  marks: {
+    /** The adoption cursor this run moved to, or null to leave the stored one. */
+    readonly adoptCursor: AdoptCursor | null
+    /** Whether this calendar's iCalUID backfill list has run, this run or before (#736). */
+    readonly uidBackfilled: boolean
+  },
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
+  const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
   const guard = db.$with('guard').as(
     db
@@ -959,7 +964,12 @@ function batchOf(
         firstSyncedAt: sql`coalesce(${googleImportCalendars.firstSyncedAt}, ${now})`,
         lastSyncedAt: now,
         // The mapper that planned this run (#756): a later raise lists in full once.
-        lastSummary: { ...plan.summary, mapperVersion: MAPPER_VERSION },
+        // The backfill's mark (#736) is carried forward, so it lists in full once too.
+        lastSummary: {
+          ...plan.summary,
+          mapperVersion: MAPPER_VERSION,
+          ...(marks.uidBackfilled ? { uidBackfilled: true } : {}),
+        },
         lastError: null,
         lastErrorAt: null,
         // A backfilled colour lands only with the run that read it, under its lease,
@@ -1248,7 +1258,8 @@ async function run(
   // Read before the list: whether this run must list in full to backfill
   // iCalUIDs (#377) turns on the stored links (`needsUidBackfill` says why it is bounded).
   const stored = await at('read', () => readState(userId, calendarId, now))
-  const uidBackfill = claimed.syncToken !== null && needsUidBackfill(stored, now)
+  const uidBackfilled = claimed.lastSummary?.uidBackfilled
+  const uidBackfill = claimed.syncToken !== null && needsUidBackfill(stored, now, uidBackfilled)
   // A raised mapper (#756) lists in full once, so a fallback master it now repeats
   // is remapped and its rows adopted; its etag is unchanged, so no delta brings it.
   const remap = claimed.syncToken !== null && needsRemap(stored, claimed.lastSummary?.mapperVersion)
@@ -1360,12 +1371,16 @@ async function run(
   // fallback master the delta brought back as a series keeps its prior token, so
   // the next run re-reads the delta since it: a change it holds is never lost to
   // the forced list. That run lists from the token: this list filled or
-  // retired every link `needsUidBackfill` asked about, stored the current mapper
-  // version, and the cursor passed the page.
+  // retired every link `needsUidBackfill` asked about and stored that it ran (an
+  // item Google sends no iCalUID never asks again, #736), stored the current
+  // mapper version, and the cursor passed the page.
   const keptToken = keepToken || adoptionRelist ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
     db.batch(
-      batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor, adoptable.cursor),
+      batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor, {
+        adoptCursor: adoptable.cursor,
+        uidBackfilled: uidBackfill || uidBackfilled === true,
+      }),
     ),
   )
   logger.info(
