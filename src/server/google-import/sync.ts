@@ -743,7 +743,7 @@ async function readDonors(
   const read: DonorRead = { donors, events: [], series: [] }
   for (const chunk of chunks(eventIds)) {
     const rows = await db
-      .select(eventColumns)
+      .select({ ...eventColumns, checkedIn: hasCheckIn() })
       .from(events)
       .where(and(eq(events.userId, userId), inArray(events.id, chunk)))
     read.events.push(...(rows as TargetEvent[]))
@@ -756,7 +756,7 @@ async function readDonors(
         .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, chunk)))),
     )
     const rows = await db
-      .select(eventColumns)
+      .select({ ...eventColumns, checkedIn: hasCheckIn() })
       .from(events)
       .where(
         and(
@@ -865,6 +865,8 @@ async function readState(userId: string, calendarId: string, now: Date) {
   const targets = await db
     .select({
       ...eventColumns,
+      // `checkedIn`: a linked row a check-in names is kept, not removed (#813).
+      checkedIn: hasCheckIn(),
       eventUpdatedAt: events.updatedAt,
       linkUpdatedAt: googleEventLinks.updatedAt,
     })
