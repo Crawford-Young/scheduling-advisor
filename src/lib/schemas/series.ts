@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
@@ -101,7 +102,7 @@ export const seriesFreqSchema = z.enum(['daily', 'weekly', 'monthly', 'yearly'])
 export type SeriesFreq = z.infer<typeof seriesFreqSchema>
 
 const seriesBaseShape = z.object({
-  title: z.string().min(1, 'Title required'),
+  title: z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH),
   description: z.string().nullable().optional(),
   location: z.string().nullable().optional(),
   color: z.string().nullable().optional(),

@@ -9,6 +9,7 @@ import {
   canonicalSeriesTimeZone,
   wallClockSlotSchema,
 } from '@/lib/schemas/series'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 
 const base = {
   title: 'Standup',
@@ -747,5 +748,35 @@ describe('series schemas — dayVariants', () => {
     const id = crypto.randomUUID()
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 2 }] }).success).toBe(true)
     expect(updateSeriesSchema.safeParse({ id, dayVariants: [{ weekday: 9 }] }).success).toBe(false)
+  })
+})
+
+describe('series title cap (#423)', () => {
+  const at = 'a'.repeat(MAX_TITLE_LENGTH)
+  const over = 'a'.repeat(MAX_TITLE_LENGTH + 1)
+  const day = {
+    ...base,
+    weekdays: [1],
+    timeZone: 'UTC',
+    anchorStartAt: '2026-01-05T09:00:00Z',
+    until: '2026-01-05T10:00:00Z',
+  }
+
+  it('createSeriesSchema accepts the cap and rejects one past it', () => {
+    expect(createSeriesSchema.safeParse({ ...base, freq: 'daily', title: at }).success).toBe(true)
+    expect(createSeriesSchema.safeParse({ ...base, freq: 'daily', title: over }).success).toBe(
+      false,
+    )
+  })
+
+  it('updateSeriesSchema accepts the cap and rejects one past it', () => {
+    const id = crypto.randomUUID()
+    expect(updateSeriesSchema.safeParse({ id, title: at }).success).toBe(true)
+    expect(updateSeriesSchema.safeParse({ id, title: over }).success).toBe(false)
+  })
+
+  it('createDaySeriesSchema accepts the cap and rejects one past it', () => {
+    expect(createDaySeriesSchema.safeParse({ ...day, title: at }).success).toBe(true)
+    expect(createDaySeriesSchema.safeParse({ ...day, title: over }).success).toBe(false)
   })
 })
