@@ -188,7 +188,9 @@ describe('ProfilePage', () => {
   it('redirects to /login when unauthenticated', async () => {
     authMock.mockResolvedValue(null)
 
+    const { redirect } = await import('next/navigation')
     await expect(ProfilePage(pageArgs('ada'))).rejects.toThrow('REDIRECT')
+    expect(redirect).toHaveBeenCalledWith('/login?callbackUrl=%2Fu%2Fada')
   })
 
   it('calls notFound() when the identity lookup returns null', async () => {

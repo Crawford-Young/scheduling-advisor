@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import Link from 'next/link'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { Plus, Target } from 'lucide-react'
 import { getArchivedGoals, getGoals } from '@/server/queries/goals'
 import { buildGoalView } from '@/lib/goals/view'
@@ -16,7 +16,7 @@ import { GoalList } from '@/components/goals/goal-list'
  */
 export default async function GoalsPage(): Promise<React.JSX.Element> {
   const [data, archived] = await Promise.all([getGoals(), getArchivedGoals()])
-  if (data === null || archived === null) redirect('/login')
+  if (data === null || archived === null) redirectToLoginAt('/goals')
   const goals = data.goals.map((goal) => buildGoalView(goal, data.measures, data.today, data.prefs))
 
   return (

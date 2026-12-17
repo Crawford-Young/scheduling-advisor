@@ -325,7 +325,7 @@ describe('TokensPage', () => {
     })
     const { default: TokensPage } = await import('./page')
     await expect(TokensPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('NEXT_REDIRECT')
-    expect(redirect).toHaveBeenCalledWith('/login')
+    expect(redirect).toHaveBeenCalledWith('/login?callbackUrl=%2Ftokens')
   })
 
   // Layout (track 1b area 7): the balance is a header line, not a card, and
