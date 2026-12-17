@@ -9,6 +9,7 @@ import {
   type SeriesActionsRow,
 } from './use-row-actions'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 
 const refreshMock = vi.fn()
@@ -72,8 +73,13 @@ interface MockEventValues {
   readonly details?: readonly unknown[]
   readonly remindMinutesBefore?: number | null
   readonly usesGear?: boolean
+  readonly dayVariants?: readonly unknown[]
   readonly wallClockSlot?: { readonly startMinutes: number; readonly durationMin: number }
 }
+
+// cybond-specs#46: a series' per-weekday fields, as stored and as edited under "Per day".
+const STORED_VARIANTS: readonly DayVariant[] = [{ weekday: 1, title: 'Legs', durationMin: 45 }]
+const EDITED_VARIANTS: readonly DayVariant[] = [{ weekday: 1, title: 'Hills', durationMin: 45 }]
 
 const EVENT_DETAILS: readonly DetailBlock[] = [
   { id: 'n1', kind: 'note', text: 'Bring ID', shared: false },
@@ -342,6 +348,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-remind">{String(initialValues?.remindMinutesBefore ?? '')}</span>
         <span data-testid="evt-show-uses-gear">{String(showUsesGear ?? 'default')}</span>
         <span data-testid="evt-uses-gear">{String(initialValues?.usesGear ?? '')}</span>
+        <span data-testid="evt-day-variants">
+          {JSON.stringify(initialValues?.dayVariants ?? null)}
+        </span>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT)}>
           event-save
         </button>
@@ -368,6 +377,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit({ ...SERIES_SUBMIT_WEEKLY, usesGear: true })}>
           series-save-uses-gear
+        </button>
+        <button
+          type="button"
+          onClick={() => onSubmit({ ...SERIES_SUBMIT_WEEKLY, dayVariants: EDITED_VARIANTS })}
+        >
+          series-save-day-variants
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_DAILY_NO_UNTIL)}>
           series-save-daily
@@ -490,6 +505,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     remindMinutesBefore: 60,
     imported: false,
     usesGear: false,
+    dayVariants: [],
     ...over,
   }
 }
@@ -1123,6 +1139,38 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
     expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('usesGear')
+  })
+
+  // cybond-specs#46: the dialog's "Per day" section is seeded from the series and
+  // its edit is saved through updateSeries' dayVariants.
+  it("seeds the dialog with the series' per-day fields", async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ dayVariants: STORED_VARIANTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-day-variants')).toHaveTextContent(
+      JSON.stringify(STORED_VARIANTS),
+    )
+  })
+
+  it('sends dayVariants to updateSeries when the dialog reports them', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ dayVariants: STORED_VARIANTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-day-variants' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+      id: 'series-1',
+      dayVariants: EDITED_VARIANTS,
+    })
+  })
+
+  it('leaves dayVariants out of updateSeries when the dialog does not report them', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ dayVariants: STORED_VARIANTS })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalled())
+    expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('dayVariants')
   })
 
   it('saves a daily edit with no until as until: null', async () => {

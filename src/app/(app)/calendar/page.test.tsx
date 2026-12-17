@@ -612,7 +612,8 @@ describe('CalendarPage', () => {
   })
 
   // cybond-specs#46: the popover and the edit dialog say how a series repeats.
-  // Only the words and the link reach the client, from the session user's own series.
+  // Only the words, the link and whether some weekday has its own title or time
+  // reach the client, from the session user's own series.
   it("gives the calendar each of the session user's series in words, with its link", async () => {
     getSeriesForUserMock.mockResolvedValue([
       {
@@ -624,6 +625,7 @@ describe('CalendarPage', () => {
         nthOrdinal: null,
         nthWeekday: null,
         month: null,
+        dayVariants: [{ weekday: 1, title: 'Long walk' }],
       },
       {
         id: 'series-10',
@@ -634,13 +636,22 @@ describe('CalendarPage', () => {
         nthOrdinal: null,
         nthWeekday: null,
         month: null,
+        dayVariants: [],
       },
     ])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     expect(getSeriesForUserMock).toHaveBeenCalledExactlyOnceWith('user-1')
     expect(JSON.parse(getByTestId('calendar-client').dataset.seriesInfo!)).toEqual({
-      'series-9': { pattern: 'Mon, Wed, Fri', href: '/events?edit=series-9' },
-      'series-10': { pattern: 'Monthly on the 3rd', href: '/events?edit=series-10' },
+      'series-9': {
+        pattern: 'Mon, Wed, Fri: 1 variant',
+        href: '/events?edit=series-9',
+        hasVariants: true,
+      },
+      'series-10': {
+        pattern: 'Monthly on the 3rd',
+        href: '/events?edit=series-10',
+        hasVariants: false,
+      },
     })
   })
 

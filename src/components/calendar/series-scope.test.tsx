@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import { axe } from 'jest-axe'
@@ -8,6 +8,8 @@ import { useSeriesScope, type SeriesScope, type SeriesScopeContext } from './ser
 // cybond-specs#26 part 2: changing one occurrence of a series asks whether the
 // change is for "This event" or "All in series". `ask` resolves 'one', 'all',
 // or null for any other close (Cancel, Escape, a newer question, unmount).
+// cybond-specs#46: a series with per-day variants also offers "Every <Weekday>"
+// (the occurrence's weekday, named by the caller), which resolves 'day'.
 
 afterEach(cleanup)
 
@@ -108,6 +110,59 @@ describe('useSeriesScope', () => {
     for (const name of ['Cancel', 'This event', 'All in series']) {
       expect(screen.getByRole('button', { name })).toHaveClass('h-11')
     }
+  })
+
+  it('offers no "Every <Weekday>" when no weekday is named', async () => {
+    const user = userEvent.setup()
+    setup({ title: 'Run', action: 'move' })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    expect(screen.queryByRole('button', { name: /^Every / })).not.toBeInTheDocument()
+  })
+
+  describe('on a series with per-day variants', () => {
+    it('offers "Every <Weekday>" between the two, and it resolves "day"', async () => {
+      const user = userEvent.setup()
+      const { results } = setup({ title: 'Run', action: 'move', weekday: 'Monday' })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+
+      const dialog = await screen.findByRole('alertdialog')
+      expect(dialog).toHaveAccessibleDescription(
+        'Move only this "Run", this one and every upcoming one on a Monday, or this one and every upcoming one in its series?',
+      )
+      expect(
+        within(dialog)
+          .getAllByRole('button')
+          .map((b) => b.textContent),
+      ).toEqual(['Cancel', 'This event', 'Every Monday', 'All in series'])
+      expect(screen.getByRole('button', { name: 'Every Monday' })).toHaveClass('h-11')
+      await user.click(screen.getByRole('button', { name: 'Every Monday' }))
+
+      await waitFor(() => expect(results).toEqual(['day']))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    })
+
+    it('asks about an edit for the weekday too', async () => {
+      const user = userEvent.setup()
+      const { results } = setup({ title: 'Run', action: 'edit', weekday: 'Thursday' })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+
+      expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
+        'Save the changes to only this "Run", to this one and every upcoming one on a Thursday, or to this one and every upcoming one in its series?',
+      )
+      await user.click(screen.getByRole('button', { name: 'All in series' }))
+      await waitFor(() => expect(results).toEqual(['all']))
+    })
+
+    it('has no axe violations while open', async () => {
+      const user = userEvent.setup()
+      setup({ title: 'Run', action: 'edit', weekday: 'Monday' })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+      await screen.findByRole('alertdialog')
+      expect(
+        await axe(document.body, { rules: { 'aria-hidden-focus': { enabled: false } } }),
+      ).toHaveNoViolations()
+    })
   })
 
   it('declines a pending question when a new one replaces it', async () => {

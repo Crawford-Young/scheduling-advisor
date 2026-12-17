@@ -76,6 +76,13 @@ export interface SeriesPatternInput {
 export interface SeriesPatternLink {
   readonly pattern: string
   readonly href: string
+  /** Some weekday has its own title or time, so "Every <Weekday>" is offered. */
+  readonly hasVariants: boolean
+}
+
+/** A Sunday-first weekday (0-6, as `Date#getDay()` gives it) in full: "Monday". */
+export function weekdayName(day: number): string {
+  return DAY_NAMES[day]!
 }
 
 /** "1st", "2nd", "3rd", "11th", "22nd". */
@@ -147,6 +154,13 @@ export function buildSeriesLinks(
   series: readonly (SeriesPatternInput & { readonly id: string })[],
 ): Readonly<Record<string, SeriesPatternLink>> {
   return Object.fromEntries(
-    series.map((s) => [s.id, { pattern: describeSeriesPattern(s), href: seriesHref(s.id) }]),
+    series.map((s) => [
+      s.id,
+      {
+        pattern: describeSeriesPattern(s),
+        href: seriesHref(s.id),
+        hasVariants: (s.dayVariants?.length ?? 0) > 0,
+      },
+    ]),
   )
 }

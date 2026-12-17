@@ -15,6 +15,8 @@ import {
   SERIES_DAYS_ERROR,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
+  SERIES_VARIANT_DAYS_ERROR,
+  SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
 import {
@@ -156,6 +158,8 @@ const WRITE_REFUSALS: readonly string[] = Object.freeze([
   NOT_IN_SERIES,
   NO_TIME,
   SERIES_DAYS_ERROR,
+  SERIES_VARIANT_DAYS_ERROR,
+  SERIES_VARIANT_SLOT_ERROR,
   EVENT_NOT_FOUND,
   EVENT_HAS_NO_TIME,
   SESSION_CHECK_IN_ERROR,

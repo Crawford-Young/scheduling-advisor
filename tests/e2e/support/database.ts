@@ -11,6 +11,7 @@ import {
   MAX_DISPLAY_MINUTES,
 } from '@/lib/calendar-windows'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
@@ -831,6 +832,8 @@ export interface SeriesSeed {
    */
   readonly generatedThrough: Date
   readonly occurrences: readonly SeriesOccurrenceSeed[]
+  /** Per-weekday fields (cybond-specs#46); none when absent. */
+  readonly dayVariants?: readonly DayVariant[]
 }
 
 /** The series row as `seriesRow` reads it back. */
@@ -882,6 +885,17 @@ export async function seriesRow(seriesId: string): Promise<StoredSeries | undefi
     .from(schema.eventSeries)
     .where(and(eq(schema.eventSeries.id, seriesId), eq(schema.eventSeries.userId, SEEDED_USER.id)))
   return row
+}
+
+/** The seeded user's series `seriesId`'s per-weekday fields, or undefined when it is gone. */
+export async function seriesDayVariants(
+  seriesId: string,
+): Promise<readonly DayVariant[] | undefined> {
+  const [row] = await db
+    .select({ dayVariants: schema.eventSeries.dayVariants })
+    .from(schema.eventSeries)
+    .where(and(eq(schema.eventSeries.id, seriesId), eq(schema.eventSeries.userId, SEEDED_USER.id)))
+  return row?.dayVariants
 }
 
 /** Titles seeded by `seedEventsTableUser`. */

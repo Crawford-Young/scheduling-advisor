@@ -29,6 +29,7 @@ import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 
@@ -387,6 +388,8 @@ export interface SeriesActionsRow {
   readonly imported: boolean
   /** "Uses gear" (#758): the series gets its own section in My gear on /me. */
   readonly usesGear: boolean
+  /** Per-weekday title, start and length (cybond-specs#46): the dialog's "Per day". */
+  readonly dayVariants: readonly DayVariant[]
 }
 
 export interface UseSeriesActionsArgs {
@@ -661,6 +664,8 @@ export function useSeriesActions({
         ...reminderField(values),
         // Present only when the switch changed: a switch-only save touches no occurrence.
         ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
+        // Present only when "Per day" changed: absent keeps the stored list.
+        ...(values.dayVariants !== undefined ? { dayVariants: values.dayVariants } : {}),
       })
       if ('error' in result) {
         toast.error('Could not save series')
@@ -717,6 +722,7 @@ export function useSeriesActions({
             details: series.details,
             remindMinutesBefore: series.remindMinutesBefore,
             usesGear: series.usesGear,
+            dayVariants: series.dayVariants,
           }}
         />
       )}

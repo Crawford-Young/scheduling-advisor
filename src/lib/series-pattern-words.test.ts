@@ -3,6 +3,7 @@ import {
   buildSeriesLinks,
   describeSeriesPattern,
   seriesHref,
+  weekdayName,
   type SeriesPatternInput,
 } from './series-pattern-words'
 
@@ -156,12 +157,38 @@ describe('buildSeriesLinks', () => {
         { ...BASE, freq: 'daily', id: 's-2' },
       ]),
     ).toEqual({
-      's-1': { pattern: 'Mon, Wed, Fri', href: '/events?edit=s-1' },
-      's-2': { pattern: 'Every day', href: '/events?edit=s-2' },
+      's-1': { pattern: 'Mon, Wed, Fri', href: '/events?edit=s-1', hasVariants: false },
+      's-2': { pattern: 'Every day', href: '/events?edit=s-2', hasVariants: false },
+    })
+  })
+
+  it('says whether a series has per-day variants, read from the list it already has', () => {
+    expect(
+      buildSeriesLinks([
+        { ...weekly([MON, TUE]), dayVariants: [{ weekday: MON }], id: 's-1' },
+        { ...weekly([MON, TUE]), dayVariants: [], id: 's-2' },
+      ]),
+    ).toEqual({
+      's-1': { pattern: 'Mon, Tue: 1 variant', href: '/events?edit=s-1', hasVariants: true },
+      's-2': { pattern: 'Mon, Tue', href: '/events?edit=s-2', hasVariants: false },
     })
   })
 
   it('is empty for no series', () => {
     expect(buildSeriesLinks([])).toEqual({})
+  })
+})
+
+describe('weekdayName', () => {
+  it('names a Sunday-first weekday in full', () => {
+    expect([SUN, MON, TUE, WED, THU, FRI, SAT].map(weekdayName)).toEqual([
+      'Sunday',
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+    ])
   })
 })

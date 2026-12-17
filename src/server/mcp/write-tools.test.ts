@@ -46,6 +46,8 @@ import {
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
+  SERIES_VARIANT_DAYS_ERROR,
+  SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import {
   CHECK_IN_WINDOW_ERROR,
@@ -460,17 +462,20 @@ describe('update_event', () => {
     },
   )
 
-  it.each([NOT_FOUND, NO_TIME, SERIES_DAYS_ERROR])(
-    'passes on the core refusal it knows: %s',
-    async (sentence) => {
-      target(A_SERIES)
-      cores.updateSeriesOccurrencesFor.mockResolvedValue({ error: sentence })
+  it.each([
+    NOT_FOUND,
+    NO_TIME,
+    SERIES_DAYS_ERROR,
+    SERIES_VARIANT_DAYS_ERROR,
+    SERIES_VARIANT_SLOT_ERROR,
+  ])('passes on the core refusal it knows: %s', async (sentence) => {
+    target(A_SERIES)
+    cores.updateSeriesOccurrencesFor.mockResolvedValue({ error: sentence })
 
-      const answer = await run('update_event', { id: A_EVENT, scope: 'series', title: 'x' })
+    const answer = await run('update_event', { id: A_EVENT, scope: 'series', title: 'x' })
 
-      expect(answer).toEqual({ outcome: 'refused', message: sentence })
-    },
-  )
+    expect(answer).toEqual({ outcome: 'refused', message: sentence })
+  })
 
   it('says so, as a failure, when the occurrences changed but the series row did not', async () => {
     target(A_SERIES)

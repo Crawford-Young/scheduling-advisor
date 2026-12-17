@@ -56,23 +56,28 @@ import {
 } from '@/components/forms/event-form-submit'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
-import { moveEvents, updateSeriesOccurrences } from '@/server/actions/event-bulk'
+import { moveEvents, updateSeriesDay, updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { createDaySeries, createSeries } from '@/server/actions/series'
 import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
-import { seriesScopeEdit } from '@/lib/series-scope-edit'
+import { seriesScopeEdit, type SeriesScopeEdit } from '@/lib/series-scope-edit'
 import {
+  NOT_ON_SERIES_DAY,
+  SERIES_DAY_CROSSING_ERROR,
+  SERIES_DAY_FREQ_ERROR,
   SERIES_DAYS_ERROR,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
+  SERIES_VARIANT_DAYS_ERROR,
+  SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
-import type { SeriesPatternLink } from '@/lib/series-pattern-words'
+import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
 
@@ -80,9 +85,34 @@ import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
 const SERIES_REFUSALS: readonly string[] = [
   SERIES_FIXED_ERROR,
   SERIES_DAYS_ERROR,
+  SERIES_VARIANT_DAYS_ERROR,
+  SERIES_VARIANT_SLOT_ERROR,
   SERIES_UPDATE_ERROR,
   SERIES_EDIT_FAILED,
 ]
+
+/** "Every <Weekday>" refusals toasted as they are, instead of the generic failure. */
+const SERIES_DAY_REFUSALS: readonly string[] = [
+  SERIES_DAY_FREQ_ERROR,
+  SERIES_DAY_CROSSING_ERROR,
+  NOT_ON_SERIES_DAY,
+  SERIES_VARIANT_DAYS_ERROR,
+  SERIES_VARIANT_SLOT_ERROR,
+  SERIES_EDIT_FAILED,
+]
+
+/** The fill fields a weekday's own write holds (`updateSeriesDaySchema`). */
+const DAY_FILL_FIELDS: ReadonlySet<string> = new Set(['title', 'description'])
+
+/**
+ * Whether "Every <Weekday>" can hold the whole edit: a title, a description
+ * and a timed start and end. Anything more (colour, details, all-day, ...)
+ * leaves the choice out rather than dropping part of the edit.
+ */
+function fitsOneWeekday(edit: SeriesScopeEdit, rowAllDay: boolean): boolean {
+  const timeFits = edit.startAt === undefined || (edit.allDay !== true && !rowAllDay)
+  return timeFits && Object.keys(edit.fields).every((key) => DAY_FILL_FIELDS.has(key))
+}
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -464,6 +494,30 @@ export function CalendarClient({
     })
   }
 
+  // "Every <Weekday>" (cybond-specs#46): the edited occurrence and its series'
+  // upcoming ones on that weekday in ONE updateSeriesDay call, which also
+  // writes the weekday's own title or time. Ends in refreshAndResync() too.
+  function saveSeriesDay(input: Readonly<Record<string, unknown>>, failure: string): void {
+    startTransition(async () => {
+      const result = await updateSeriesDay(input)
+      if ('error' in result) {
+        const { error } = result
+        toast.error(
+          typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error) ? error : failure,
+        )
+      }
+      refreshAndResync()
+    })
+  }
+
+  // The occurrence's local weekday when its series has per-day variants
+  // (it adds "Every <Weekday>" to the question), else undefined.
+  function variantWeekday(eventId: string, start: string): string | undefined {
+    return seriesLinkByEvent.get(eventId)?.hasVariants === true
+      ? weekdayName(new Date(start).getDay())
+      : undefined
+  }
+
   // Persists the finished edit. A save that changes a series occurrence asks
   // "This event / All in series" first; an unchanged one (or a one-off) saves
   // as before. resyncToken interaction: while the question is open the grid
@@ -483,21 +537,32 @@ export function CalendarClient({
       saveEdit(target, values)
       return
     }
-    void seriesScope.ask({ title: target.title, action: 'edit' }).then((scope) => {
+    const weekday = fitsOneWeekday(seriesEdit, persisted!.allDay === true)
+      ? variantWeekday(target.id, persisted!.start)
+      : undefined
+    // The library asked "Edit anyway?" before opening a locked event.
+    const allowFixed = target.locked === true ? { allowFixed: true } : {}
+    void seriesScope.ask({ title: target.title, action: 'edit', weekday }).then((scope) => {
       if (scope === null) resyncNow()
       else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
         toast.error(TIME_GAP_ERROR)
         resyncNow()
       } else if (scope === 'one') saveEdit(target, values)
-      else {
+      else if (scope === 'day') {
+        // No allDay: the weekday's write keeps the timed row timed.
+        const { startAt, endAt, wallClockSlot, fields } = seriesEdit
+        saveSeriesDay(
+          { eventId: target.id, ...fields, startAt, endAt, wallClockSlot, ...allowFixed },
+          EDIT_FAILED,
+        )
+      } else {
         const { fields, ...time } = seriesEdit
         saveAllInSeries(
           {
             eventId: target.id,
             ...time,
             ...(Object.keys(fields).length > 0 ? { fields } : {}),
-            // The library asked "Edit anyway?" before opening a locked event.
-            ...(target.locked === true ? { allowFixed: true } : {}),
+            ...allowFixed,
           },
           EDIT_FAILED,
         )
@@ -622,9 +687,15 @@ export function CalendarClient({
       saveMoves()
       return
     }
-    void seriesScope.ask({ title: persisted.title, action: 'move' }).then((scope) => {
+    const weekday = variantWeekday(persisted.id, persisted.start)
+    void seriesScope.ask({ title: persisted.title, action: 'move', weekday }).then((scope) => {
       if (scope === null) resyncNow()
       else if (scope === 'one') saveMoves()
+      else if (scope === 'day')
+        saveSeriesDay(
+          { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
+          MOVE_FAILED,
+        )
       else
         saveAllInSeries(
           { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
