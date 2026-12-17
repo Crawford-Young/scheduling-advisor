@@ -17,7 +17,14 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import {
+  checkIns,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
 import {
   disconnectImport,
   listImportCalendars,
@@ -97,6 +104,11 @@ async function linkOf(googleEventId: string, calendarId = CAL) {
 
 async function eventExists(id: string): Promise<boolean> {
   return (await db.select({ id: events.id }).from(events).where(eq(events.id, id))).length === 1
+}
+
+async function seriesOf(id: string): Promise<string | null> {
+  const [row] = await db.select({ seriesId: events.seriesId }).from(events).where(eq(events.id, id))
+  return row!.seriesId
 }
 
 async function seriesUntil(id: string): Promise<Date | null> {
@@ -273,6 +285,70 @@ describe('disconnectImport', () => {
     expect(await linkOf(FALLBACK)).toBeNull()
     // The person's own event, never linked, is untouched.
     expect(await eventExists(ids.mine)).toBe(true)
+  })
+
+  // #876 (owner ruling "Detach and keep"): a lost check-in is worse than a
+  // visible duplicate. A checked-in row the sync could delete stays: its own
+  // link detached when it has one, out of its series when it is a plain occurrence.
+  it('remove: keeps every checked-in row, a plain occurrence detached from its series', async () => {
+    const ids = await seedImport()
+    const unchecked = await newEvent({ seriesId: ids.series, startAt: SOON })
+    for (const eventId of [ids.upcoming, ids.occurrences.upcoming, ids.occurrences.override]) {
+      await db.insert(checkIns).values({ userId: OWNER, eventId, occurredAt: SOON, results: [] })
+    }
+
+    await disconnectImport(OWNER, 'remove', NOW)
+
+    expect(await seriesOf(ids.occurrences.upcoming)).toBeNull()
+    expect(await eventExists(unchecked)).toBe(false)
+    // A linked one keeps its link, detached, as a fixed row does.
+    expect(await linkOf('upcoming')).toMatchObject({ state: 'detached', eventId: ids.upcoming })
+    expect(await seriesOf(ids.occurrences.override)).toBe(ids.series)
+    expect(await linkOf(`${MASTER}_1`)).toMatchObject({
+      state: 'detached',
+      eventId: ids.occurrences.override,
+    })
+    // No kept row of the series stands without a link: its master is freed.
+    expect(await seriesUntil(ids.series)).toEqual(NOW)
+    expect(await linkOf(MASTER)).toBeNull()
+    const named = await db
+      .select({ eventId: checkIns.eventId })
+      .from(checkIns)
+      .where(eq(checkIns.userId, OWNER))
+    expect(named.map((row) => row.eventId).sort()).toEqual(
+      [ids.upcoming, ids.occurrences.upcoming, ids.occurrences.override].sort(),
+    )
+  })
+
+  it("remove: never detaches another person's checked-in occurrence", async () => {
+    await seedImport()
+    const [theirSeries] = await db
+      .insert(eventSeries)
+      .values({
+        userId: STRANGER,
+        title: 'Their run',
+        freq: 'weekly',
+        weekdays: [1],
+        startMinutes: START_MINUTES,
+        durationMin: DURATION_MIN,
+        timeZone: 'UTC',
+        startsAt: PAST,
+      })
+      .returning({ id: eventSeries.id })
+    const theirs = await newEvent({ seriesId: theirSeries!.id, startAt: LATER }, STRANGER)
+    await db
+      .insert(checkIns)
+      .values({ userId: STRANGER, eventId: theirs, occurredAt: LATER, results: [] })
+    // Planted: the owner's own held link names their series, so only the
+    // statement's owner condition keeps their row out.
+    await db
+      .insert(googleEventLinks)
+      .values(link({ googleEventId: 'planted', kind: 'series', seriesId: theirSeries!.id }))
+
+    await disconnectImport(OWNER, 'remove', NOW)
+
+    expect(await eventExists(theirs)).toBe(true)
+    expect(await seriesOf(theirs)).toBe(theirSeries!.id)
   })
 
   // #473: the sweep's guard compares `updated_at` to the millisecond, so the

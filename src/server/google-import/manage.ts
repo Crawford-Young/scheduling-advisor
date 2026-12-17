@@ -34,6 +34,8 @@ import {
   type ImportCalendarView,
   type ImportDisconnectMode,
 } from '@/lib/google-import'
+import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { notLinked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   listGoogleCalendars,
@@ -276,46 +278,89 @@ export async function listImportCalendars(userId: string): Promise<ImportCalenda
     )
 }
 
+/** The held `series` links' series: the series "remove" ends. */
+function heldSeriesIds(userId: string) {
+  return db
+    .select({ id: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(
+      and(
+        and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES)),
+        eq(googleEventLinks.kind, 'series'),
+      ),
+    )
+}
+
+/** The condition that leaves out a fixed series' rows: "remove" never touches one. */
+function notInFixedSeries(): SQL {
+  return notExists(
+    db
+      .select({ id: eventSeries.id })
+      .from(eventSeries)
+      .where(
+        and(
+          eq(eventSeries.id, events.seriesId),
+          eq(eventSeries.userId, events.userId),
+          eq(eventSeries.fixed, true),
+        ),
+      ),
+  )
+}
+
 /**
  * The rows "remove" deletes, exactly the ones the sync itself may delete:
  * pending, unfixed and strictly after `now`, reached through a held link (its
- * own event, or an occurrence of its series), and never a fixed series' row.
+ * own event, or an occurrence of its series), never a fixed series' row, and
+ * never a row a check-in names (#876, `detachCheckedIn` below).
  */
 function deleteRemovableRows(userId: string, now: Date): BatchItem<'pg'> {
   const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
-  return db.delete(events).where(
-    and(
-      eq(events.userId, userId),
-      eq(events.status, 'pending'),
-      eq(events.fixed, false),
-      gt(events.startAt, now),
-      or(
-        inArray(
-          events.id,
-          db.select({ id: googleEventLinks.eventId }).from(googleEventLinks).where(heldLinks),
-        ),
-        inArray(
-          events.seriesId,
-          db
-            .select({ id: googleEventLinks.seriesId })
-            .from(googleEventLinks)
-            .where(and(heldLinks, eq(googleEventLinks.kind, 'series'))),
-        ),
-      ),
-      notExists(
-        db
-          .select({ id: eventSeries.id })
-          .from(eventSeries)
-          .where(
-            and(
-              eq(eventSeries.id, events.seriesId),
-              eq(eventSeries.userId, events.userId),
-              eq(eventSeries.fixed, true),
-            ),
+  return db
+    .delete(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        eq(events.status, 'pending'),
+        eq(events.fixed, false),
+        gt(events.startAt, now),
+        or(
+          inArray(
+            events.id,
+            db.select({ id: googleEventLinks.eventId }).from(googleEventLinks).where(heldLinks),
           ),
+          inArray(events.seriesId, heldSeriesIds(userId)),
+        ),
+        notInFixedSeries(),
+        noCheckIn(),
       ),
-    ),
-  )
+    )
+}
+
+/**
+ * The rows the delete above kept for their check-in alone (#876, owner ruling
+ * "Detach and keep": a lost check-in is worse than a visible duplicate). A
+ * plain occurrence of a series "remove" ends, named by no link, leaves that
+ * series as a one-off with its id, as the sync's series end does: no row of the
+ * series then holds its master link, so `freeMasters` frees it and a reselect
+ * imports the series afresh beside the kept row. A linked one keeps its link,
+ * detached, as a fixed row does, and a reselect leaves it alone.
+ */
+function detachCheckedIn(userId: string, now: Date): BatchItem<'pg'> {
+  return db
+    .update(events)
+    .set({ seriesId: null, updatedAt: now })
+    .where(
+      and(
+        eq(events.userId, userId),
+        eq(events.status, 'pending'),
+        eq(events.fixed, false),
+        gt(events.startAt, now),
+        inArray(events.seriesId, heldSeriesIds(userId)),
+        notInFixedSeries(),
+        hasCheckIn(),
+        notLinked(),
+      ),
+    )
 }
 
 /**
@@ -382,8 +427,10 @@ function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
  * lost its target (the person deleted its row in Cybond) is marked `suppressed`
  * first, so the link delete after the row delete finds only the links whose
  * rows this batch deleted. Suppressions stay: a reselect never brings back what
- * the person deleted or what the first sync matched to their own event. The
- * masters are freed last, once their series are ended and their rows deleted.
+ * the person deleted or what the first sync matched to their own event. A row
+ * a check-in names is detached right after the row delete (#876), before
+ * `freeMasters` reads which series still hold a row. The masters are freed
+ * last, once their series are ended and their rows deleted.
  */
 function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
   const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
@@ -400,6 +447,7 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
         ),
       ),
     deleteRemovableRows(userId, now),
+    detachCheckedIn(userId, now),
     db
       .delete(googleEventLinks)
       .where(
@@ -418,13 +466,7 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
           eq(eventSeries.userId, userId),
           eq(eventSeries.fixed, false),
           or(isNull(eventSeries.until), gt(eventSeries.until, now)),
-          inArray(
-            eventSeries.id,
-            db
-              .select({ id: googleEventLinks.seriesId })
-              .from(googleEventLinks)
-              .where(and(heldLinks, eq(googleEventLinks.kind, 'series'))),
-          ),
+          inArray(eventSeries.id, heldSeriesIds(userId)),
         ),
       ),
     freeMasters(userId, now),
@@ -438,8 +480,8 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
  * detach the active links and reset each fallback master's `expanded_through`.
  * `remove` first deletes the imported rows the sync could delete and their
  * links, and the master links of the fallback masters and of the series it
- * ends, so a reselect imports them again; fixed, past and completed rows stay,
- * their links detached.
+ * ends, so a reselect imports them again; fixed, past, completed and checked-in
+ * rows stay, their links detached (a checked-in plain occurrence leaves its series, #876).
  */
 export async function disconnectImport(
   userId: string,
