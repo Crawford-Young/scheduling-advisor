@@ -27,6 +27,11 @@ function ownLiveConversation(userId: string, conversationId: string): SQL | unde
  * - `answered`: the newest row is a reply, right after this user turn. Its
  *   turn has ended answered (one reply row per turn), so a Retry would ask
  *   the same question twice and charge twice.
+ * "This user turn" is its text and, when the client sent the turn's own id
+ * (`turnId`, #885), the row's id too: an identical, earlier question leaves
+ * this one `unstored` (its own send failed before it was stored), so it is
+ * stored under its own id and its reply follows it. With no id (a tab from
+ * before #885) the text alone decides, as before: never charged twice.
  * - `unstored`: anything else; the turn is new.
  * Newest by created_at, as the route's history read and the replay order both
  * take it. Plain server module: the caller passes the userId it got from auth().
@@ -35,17 +40,20 @@ export async function readResentTurn(
   userId: string,
   conversationId: string,
   content: string,
+  turnId?: string,
 ): Promise<ResentTurn> {
   const [newest, before] = await db
-    .select({ role: messages.role, content: messages.content })
+    .select({ id: messages.id, role: messages.role, content: messages.content })
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
     .where(ownLiveConversation(userId, conversationId))
     .orderBy(desc(messages.createdAt))
     .limit(RESENT_TURN_ROWS)
-  if (newest?.role === 'user') return newest.content === content ? 'stored' : 'unstored'
-  const answered =
-    newest?.role === 'assistant' && before?.role === 'user' && before.content === content
+  // Text alone with no id; with one, the row must be stored under it too.
+  const isThisTurn = (row: { readonly id: string; readonly content: unknown }): boolean =>
+    row.content === content && (turnId === undefined || row.id === turnId)
+  if (newest?.role === 'user') return isThisTurn(newest) ? 'stored' : 'unstored'
+  const answered = newest?.role === 'assistant' && before?.role === 'user' && isThisTurn(before)
   return answered ? 'answered' : 'unstored'
 }
 

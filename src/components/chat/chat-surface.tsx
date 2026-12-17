@@ -11,6 +11,7 @@ import type { ConversationMessage } from '@/server/queries/conversations'
 import { extractText } from '@/lib/chat/message-content'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
+import { chatTurnIdSchema } from '@/lib/schemas/chat'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
@@ -102,12 +103,17 @@ export function ChatSurface({
         // Only the newest turn (the user's) goes on the wire: the route keeps the
         // history itself and refuses any role but user (#332, #274). The
         // trigger tells a Retry, whose resent turn is stored once (#334, #353).
+        // The turn's own uuid goes too: the route stores it under that id, so
+        // a Retry of an identical question that was never stored is answered
+        // (#885). An id that is no uuid is left off, never sent to be refused.
         prepareSendMessagesRequest: ({ messages: outgoing, body, trigger }) => ({
           body: {
             ...body,
-            messages: outgoing
-              .slice(-1)
-              .map((m) => ({ role: m.role, content: extractText(m.parts) })),
+            messages: outgoing.slice(-1).map((m) => ({
+              role: m.role,
+              content: extractText(m.parts),
+              ...(chatTurnIdSchema.safeParse(m.id).success && { id: m.id }),
+            })),
             trigger,
           },
         }),
@@ -140,6 +146,8 @@ export function ChatSurface({
   const { messages, sendMessage, regenerate, setMessages, status, error } = useChat<UIMessage>({
     transport,
     messages: replayedMessages,
+    // A uuid per message, so a sent turn's id is one the route can store (#885).
+    generateId: () => crypto.randomUUID(),
     // #48 review: a 409 stored nothing, so the send's user turn leaves the
     // screen and its text goes back in the composer (unless something newer
     // was typed), to send again once the turn in flight ends. A connection

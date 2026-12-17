@@ -94,10 +94,50 @@ describe('readResentTurn (#48)', () => {
     await expect(readResentTurn(OWNER, CONVO, TEXT)).resolves.toBe(expected)
   })
 
+  // #885: the resent turn's own id tells its answered turn apart from an
+  // identical question whose send was never stored.
+  describe('with the resent turn’s id', () => {
+    const SENT_ID = '5e000000-0000-4000-8000-00000000005e'
+    const OTHER_ID = '5f000000-0000-4000-8000-00000000005f'
+    const userRow = (id: string): { id: string; role: string; content: unknown } => ({
+      id,
+      ...user(TEXT),
+    })
+
+    it.each([
+      ['answered: the reply follows this very turn', [reply, userRow(SENT_ID)], 'answered'],
+      [
+        'unstored: the reply follows an identical, earlier turn',
+        [reply, userRow(OTHER_ID)],
+        'unstored',
+      ],
+      ['stored: the newest row is this turn', [userRow(SENT_ID), reply], 'stored'],
+      // Run unstored, so its reply follows this very row: a second Retry of it
+      // then reads as answered, never as another identical question.
+      [
+        'unstored: the newest row is an identical turn stored under another id',
+        [userRow(OTHER_ID), reply],
+        'unstored',
+      ],
+    ])('%s', async (_, newestFirst, expected) => {
+      chain.limit.mockResolvedValueOnce(newestFirst)
+      await expect(readResentTurn(OWNER, CONVO, TEXT, SENT_ID)).resolves.toBe(expected)
+    })
+
+    it('without an id (an older tab), an identical answered turn still reads as answered', async () => {
+      chain.limit.mockResolvedValueOnce([reply, userRow(OTHER_ID)])
+      await expect(readResentTurn(OWNER, CONVO, TEXT)).resolves.toBe('answered')
+    })
+  })
+
   it('reads the two newest rows of the caller’s own live conversation', async () => {
     chain.limit.mockResolvedValueOnce([])
     await readResentTurn(OWNER, CONVO, TEXT)
-    expect(chain.select).toHaveBeenCalledWith({ role: messages.role, content: messages.content })
+    expect(chain.select).toHaveBeenCalledWith({
+      id: messages.id,
+      role: messages.role,
+      content: messages.content,
+    })
     expect(chain.limit).toHaveBeenCalledWith(2)
     const where = query((chain.where.mock.calls[0] as unknown[])[0])
     expect(where.params).toEqual([CONVO, OWNER])

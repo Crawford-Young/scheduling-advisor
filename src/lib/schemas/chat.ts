@@ -10,11 +10,23 @@ export const MAX_CHAT_REQUEST_MESSAGES = 10
 // stays well under it (held by a test).
 export const MAX_CHAT_MESSAGE_LENGTH = 50_000
 
+// #885: the client's own uuid for a turn. The route stores the user row under
+// it, and a Retry resends it, so a Retry of an answered question is told apart
+// from an identical question sent again whose own send was never stored.
+// Optional, so a tab from before it was sent still works.
+export const chatTurnIdSchema = z.uuid()
+
 // A client sends user turns only: assistant turns come from the server's own
 // stored history, so any other role is refused (#332, #274).
 export const chatRequestSchema = z.object({
   messages: z
-    .array(z.object({ role: z.literal('user'), content: z.string().max(MAX_CHAT_MESSAGE_LENGTH) }))
+    .array(
+      z.object({
+        role: z.literal('user'),
+        content: z.string().max(MAX_CHAT_MESSAGE_LENGTH),
+        id: chatTurnIdSchema.optional(),
+      }),
+    )
     .min(1)
     .max(MAX_CHAT_REQUEST_MESSAGES),
   conversationId: z.uuid(),
