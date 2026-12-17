@@ -32,7 +32,11 @@ interface RecordedQuery {
   readonly where: Condition | undefined
   readonly orderBy: readonly OrderTerm[]
   readonly limit: number | undefined
+  /** The columns a grouped (aggregate) query groups by; empty for any other query. */
+  readonly groupBy: readonly Column[]
 }
+/** A select shape's value: a column, or an aggregate the fake knows how to apply. */
+type Selected = Column | Condition
 
 const fake = vi.hoisted(() => {
   const tables: Record<string, Row[]> = {}
@@ -89,22 +93,57 @@ const fake = vi.hoisted(() => {
         return value === null
       case 'ilike':
         return typeof value === 'string' && likeToRegExp(operand).test(value)
+      case 'inArray':
+        return (operand as readonly unknown[]).includes(value)
       default:
         throw new Error(`fake db: unsupported operator ${condition.op}`)
     }
   }
 
-  const select = (shape?: Record<string, Column>) => ({
+  // The aggregates a grouped query may select: a count of the group's rows,
+  // and the earliest instant at or after a bound (`min(col) filter (where col >= now)`,
+  // the same column in both places).
+  const aggregate = (group: readonly Row[], selected: Condition): unknown => {
+    if (selected.op === 'count') return group.length
+    const term = selected as OrderTerm
+    if (term.op === 'sql' && term.text === 'min(?) filter (where ? >= ?)') {
+      const [col, , from] = term.values as [Column, Column, Date]
+      const times = group
+        .map((row) => row[col.name])
+        .filter((start): start is Date => start instanceof Date && start >= from)
+        .map((start) => start.getTime())
+      return times.length === 0 ? null : new Date(Math.min(...times))
+    }
+    throw new Error(`fake db: unsupported aggregate ${JSON.stringify(selected)}`)
+  }
+
+  const select = (shape?: Record<string, Selected>) => ({
     from: (source: { readonly tableName: string }) => {
       let where: Condition | undefined
       let order: readonly Column[] = []
       let orderBy: readonly OrderTerm[] = []
       let limit: number | undefined
+      let groupBy: readonly Column[] = []
       const run = (): Row[] => {
         const columns = shape === undefined ? undefined : Object.keys(shape)
-        queries.push({ table: source.tableName, columns, where, orderBy, limit })
+        queries.push({ table: source.tableName, columns, where, orderBy, limit, groupBy })
         if ('error' in failure) throw failure.error
         let rows = (tables[source.tableName] ?? []).filter((row) => matches(row, where))
+        if (groupBy.length > 0) {
+          const groups = new Map<string, Row[]>()
+          for (const row of rows) {
+            const key = JSON.stringify(groupBy.map(({ name }) => row[name]))
+            groups.set(key, [...(groups.get(key) ?? []), row])
+          }
+          return [...groups.values()].map((group) =>
+            Object.fromEntries(
+              Object.entries(shape!).map(([key, selected]) => [
+                key,
+                'table' in selected ? group[0]![selected.name] : aggregate(group, selected),
+              ]),
+            ),
+          )
+        }
         // Each column term in turn (a raw sql term is recorded, not applied).
         if (order.length > 0) {
           const compare = (a: Row, b: Row): number => {
@@ -119,12 +158,18 @@ const fake = vi.hoisted(() => {
         if (limit !== undefined) rows = rows.slice(0, limit)
         if (shape === undefined) return rows.map((row) => ({ ...row }))
         return rows.map((row) =>
-          Object.fromEntries(Object.entries(shape).map(([key, col]) => [key, row[col.name]])),
+          Object.fromEntries(
+            Object.entries(shape).map(([key, col]) => [key, row[(col as Column).name]]),
+          ),
         )
       }
       const query = {
         where: (condition: Condition) => {
           where = condition
+          return query
+        },
+        groupBy: (...cols: Column[]) => {
+          groupBy = cols
           return query
         },
         orderBy: (...terms: (Column | Condition)[]) => {
@@ -167,11 +212,12 @@ vi.mock('drizzle-orm', () => {
     (op: string) =>
     (...args: unknown[]) => ({ op, args })
   // A tagged template is recorded as its text, each interpolation a `?`.
-  const sql = (strings: readonly string[], ...values: unknown[]) => ({
-    op: 'sql',
-    text: strings.join('?'),
-    values,
-  })
+  // `mapWith` only says how the driver's value is read back: the fake has none
+  // to read. It is not enumerable, so a term still equals its recorded shape.
+  const sql = (strings: readonly string[], ...values: unknown[]) => {
+    const term = { op: 'sql', text: strings.join('?'), values }
+    return Object.defineProperty(term, 'mapWith', { value: () => term })
+  }
   return {
     and: group('and'),
     or: group('or'),
@@ -182,6 +228,8 @@ vi.mock('drizzle-orm', () => {
     lte: compare('lte'),
     lt: compare('lt'),
     ilike: compare('ilike'),
+    inArray: compare('inArray'),
+    count: () => ({ op: 'count' }),
     isNotNull: (col: Column) => ({ op: 'isNotNull', col }),
     isNull: (col: Column) => ({ op: 'isNull', col }),
     asc: (col: Column) => ({ op: 'asc', col }),
@@ -208,6 +256,7 @@ import {
   getEventFor,
   getHabitsFor,
   getScheduleFor,
+  listSeriesFor,
   searchEventsFor,
 } from '@/server/core/reads'
 
@@ -240,6 +289,7 @@ const EVENT_KEYS = [
   'id',
   'location',
   'seriesId',
+  'seriesPattern',
   'startAt',
   'status',
   'title',
@@ -307,6 +357,8 @@ function seriesRow(overrides: Row): Row {
     until: null,
     visibility: 'private',
     color: '#00ff00',
+    dayVariants: [],
+    mergedIntoId: null,
     ...overrides,
   }
 }
@@ -456,13 +508,14 @@ const BAD_LIMITS: readonly unknown[] = [0, MAX_PAGE_LIMIT + 1, 1.5, '5', -1]
 // What a driver error carries: the statement and its bound values.
 const DB_SECRET = 'select "title" from "events" where "user_id" = $1 -- params: secret-param'
 
-/** The five reads, each with an input that reaches the database. */
+/** The six reads, each with an input that reaches the database. */
 const READS = [
   ['getScheduleFor', () => getScheduleFor(USER_A, { from: '2026-12-07', to: '2026-12-07' })],
   ['searchEventsFor', () => searchEventsFor(USER_A, { query: 'dentist' })],
   ['getEventFor', () => getEventFor(USER_A, { id: A_EVENT })],
   ['getHabitsFor', () => getHabitsFor(USER_A)],
   ['getDayRatingsFor', () => getDayRatingsFor(USER_A, { from: '2026-12-01', to: '2026-12-07' })],
+  ['listSeriesFor', () => listSeriesFor(USER_A, {})],
 ] as const
 
 beforeEach(() => {
@@ -546,6 +599,7 @@ describe('getScheduleFor', () => {
       fixed: false,
       tracked: false,
       seriesId: null,
+      seriesPattern: null,
       location: 'Main St',
       description: 'Bring the form',
       details: [],
@@ -566,7 +620,39 @@ describe('getScheduleFor', () => {
     const result = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC' }))
     expect(result.timeZone).toBe('UTC')
     expect(result.events.map((e) => e.id)).toEqual([A_SERIES_EVENT, A_EVENT])
+    expect(fake.queries.map((q) => q.table)).toEqual(['events', 'eventSeries'])
+  })
+
+  it('names a series event’s pattern in words, read in one owner-bound query', async () => {
+    const result = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC' }))
+    expect(result.events.map((e) => [e.id, e.seriesPattern])).toEqual([
+      [A_SERIES_EVENT, 'Mon, Wed, Fri'],
+      [A_EVENT, null],
+    ])
+    expect(boundValue('eventSeries', 'inArray', 'id')).toEqual([A_SERIES])
+    expectEveryQueryBound(USER_A)
+  })
+
+  it('reads each series once, however many of its events the page holds', async () => {
+    const week = { from: '2026-12-07', to: '2026-12-09', timeZone: 'UTC' }
+    const result = data(await getScheduleFor(USER_A, week))
+    expect(result.events.filter((e) => e.seriesPattern === 'Mon, Wed, Fri')).toHaveLength(2)
+    expect(fake.queries.map((q) => q.table)).toEqual(['events', 'eventSeries'])
+    expect(boundValue('eventSeries', 'inArray', 'id')).toEqual([A_SERIES])
+  })
+
+  it('makes no series read for a page that holds no series event', async () => {
+    const day = { from: '2026-12-08', to: '2026-12-08', timeZone: 'UTC' }
+    const result = data(await getScheduleFor(USER_A, day))
+    expect(result.events.map((e) => [e.id, e.seriesPattern])).toEqual([[A_LATE_EVENT, null]])
     expect(fake.queries.map((q) => q.table)).toEqual(['events'])
+  })
+
+  it('never reads another user’s series words: B’s row naming A’s series answers null', async () => {
+    const day = { from: '2026-12-08', to: '2026-12-08', timeZone: 'UTC' }
+    const asB = data(await getScheduleFor(USER_B, day))
+    expect(asB.events.map((e) => [e.id, e.seriesPattern])).toEqual([[B_SERIES_EVENT, null]])
+    expectEveryQueryBound(USER_B)
   })
 
   it.each([
@@ -995,6 +1081,14 @@ describe('getEventFor', () => {
     expect(mockAuth).not.toHaveBeenCalled()
   })
 
+  it('names the pattern of the event’s series, and null for a one-off', async () => {
+    const { event } = data(await getEventFor(USER_A, { id: A_NEXT_EVENT }))
+    expect(event.seriesPattern).toBe('Mon, Wed, Fri')
+    expect(fake.queries.map((q) => q.table)).toEqual(['events', 'eventSeries', 'checkIns'])
+    expectEveryQueryBound(USER_A)
+    expect(data(await getEventFor(USER_A, { id: A_EVENT })).event.seriesPattern).toBeNull()
+  })
+
   it('returns an event with no time, its start and end null', async () => {
     const { event } = data(await getEventFor(USER_A, { id: A_UNTIMED }))
     expect(event).toMatchObject({ id: A_UNTIMED, startAt: null, endAt: null })
@@ -1365,4 +1459,177 @@ describe('getDayRatingsFor', () => {
     }
     expect(fake.queries).toEqual([])
   })
+})
+
+describe('listSeriesFor', () => {
+  const A_JOG = '11111111-1111-4111-8111-bbbbbbbbbbbb'
+  const A_SWIM = '11111111-1111-4111-8111-cccccccccccc'
+  const B_JOG = '22222222-2222-4222-8222-bbbbbbbbbbbb'
+  const SERIES_KEYS = [
+    'id',
+    'mergedFrom',
+    'name',
+    'nextOccurrence',
+    'occurrenceCount',
+    'pattern',
+    'tracked',
+    'variants',
+  ]
+
+  beforeEach(() => {
+    // Tuesday 8 Dec 2026, 14:00 UTC: A's run on the 7th is past, the one on the 9th is next.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T14:00:00Z'))
+    fake.tables.eventSeries = [
+      seriesRow({
+        dayVariants: [{ weekday: 1, title: `Long${RLO} run`, startMinutes: 545 }, { weekday: 5 }],
+      }),
+      // Merged into A's run: shown only under it.
+      seriesRow({ id: A_JOG, title: `Jog\nnow`, mergedIntoId: A_SERIES }),
+      seriesRow({
+        id: A_SWIM,
+        title: 'Swim',
+        tracked: false,
+        freq: 'monthly',
+        weekdays: null,
+        dayOfMonth: 3,
+        dayVariants: [],
+      }),
+      seriesRow({ id: B_SERIES, userId: USER_B, title: 'B secret habit' }),
+      // A corrupt row: B's series naming A's as its merge target must never show for A.
+      seriesRow({ id: B_JOG, userId: USER_B, title: 'B secret jog', mergedIntoId: A_SERIES }),
+    ]
+  })
+
+  it('lists the caller’s series, each with its words, count, next start, sources and variants', async () => {
+    const result = data(await listSeriesFor(USER_A, {}))
+    expect(result).toEqual({
+      series: [
+        {
+          id: A_SERIES,
+          name: 'Run',
+          pattern: 'Mon, Wed, Fri: 2 variants',
+          tracked: true,
+          nextOccurrence: '2026-12-09T12:00:00.000Z',
+          occurrenceCount: 2,
+          mergedFrom: [{ id: A_JOG, name: 'Jog now' }],
+          variants: [
+            { weekday: 1, title: 'Long run', time: '09:05' },
+            { weekday: 5, title: null, time: null },
+          ],
+        },
+        {
+          id: A_SWIM,
+          name: 'Swim',
+          pattern: 'Monthly on the 3rd',
+          tracked: false,
+          nextOccurrence: null,
+          occurrenceCount: 0,
+          mergedFrom: [],
+          variants: [],
+        },
+      ],
+      nextCursor: null,
+      untrustedFields: ['name', 'mergedFrom.name', 'variants.title'],
+    })
+    for (const series of result.series) expect(Object.keys(series).sort()).toEqual(SERIES_KEYS)
+    expectEveryQueryBound(USER_A)
+    expectNothingOfB(result)
+    expectNoForbiddenKeys(result)
+    expect(mockAuth).not.toHaveBeenCalled()
+  })
+
+  it('reads in three queries whatever the page holds: never one per series', async () => {
+    await listSeriesFor(USER_A, {})
+    expect(fake.queries.map((q) => [q.table, q.groupBy.map((col) => col.name)])).toEqual([
+      ['eventSeries', []],
+      ['events', ['seriesId']],
+      ['eventSeries', []],
+    ])
+    const [page, counts, sources] = fake.queries
+    expect(page!.where?.args).toContainEqual({
+      op: 'isNull',
+      col: { table: 'eventSeries', name: 'mergedIntoId' },
+    })
+    expect(page!.orderBy).toEqual([{ op: 'asc', col: { table: 'eventSeries', name: 'id' } }])
+    expect(page!.limit).toBe(DEFAULT_PAGE_LIMIT + 1)
+    expect(counts!.where?.args).toContainEqual({
+      op: 'inArray',
+      col: { table: 'events', name: 'seriesId' },
+      val: [A_SERIES, A_SWIM],
+    })
+    expect(sources!.where?.args).toContainEqual({
+      op: 'inArray',
+      col: { table: 'eventSeries', name: 'mergedIntoId' },
+      val: [A_SERIES, A_SWIM],
+    })
+  })
+
+  it('never counts another user’s event, even one naming the caller’s series', async () => {
+    // B_SERIES_EVENT is B's and names A_SERIES: A's count stays at its own two.
+    const [run] = data(await listSeriesFor(USER_A, {})).series
+    expect(run!.occurrenceCount).toBe(2)
+  })
+
+  it('answers B only B’s own series, and none of A’s merged sources', async () => {
+    const asB = data(await listSeriesFor(USER_B, {}))
+    expect(asB.series.map((series) => [series.id, series.mergedFrom])).toEqual([[B_SERIES, []]])
+    expect(JSON.stringify(asB)).not.toMatch(/Run|Jog|Swim/)
+    expectEveryQueryBound(USER_B)
+  })
+
+  it('answers an empty list from one query when the caller has no series', async () => {
+    fake.tables.eventSeries = []
+    expect(data(await listSeriesFor(USER_A))).toEqual({
+      series: [],
+      nextCursor: null,
+      untrustedFields: ['name', 'mergedFrom.name', 'variants.title'],
+    })
+    expect(fake.queries.map((q) => q.table)).toEqual(['eventSeries'])
+  })
+
+  it('counts an occurrence that starts right now as the next one', async () => {
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'))
+    const [run] = data(await listSeriesFor(USER_A, {})).series
+    expect(run!.nextOccurrence).toBe('2026-12-09T12:00:00.000Z')
+  })
+
+  it('pages by id, each series once, following each nextCursor', async () => {
+    fake.tables.eventSeries = [4, 3, 2, 1, 0].map((n) => seriesRow({ id: idOf(n) }))
+    const pages = await allPages(async (cursor) => {
+      const input = { limit: 2, ...(cursor === undefined ? {} : { cursor }) }
+      const result = data(await listSeriesFor(USER_A, input))
+      return { items: result.series, nextCursor: result.nextCursor }
+    })
+    expect(pages.map((page) => page.items.map((series) => series.id))).toEqual([
+      [idOf(0), idOf(1)],
+      [idOf(2), idOf(3)],
+      [idOf(4)],
+    ])
+    expect(pages.at(-1)!.nextCursor).toBeNull()
+    expectEveryQueryBound(USER_A)
+  })
+
+  it('takes a cursor as a position only: the owner bind stays', async () => {
+    const cursor = encodeCursor('series', { id: '00000000-0000-4000-8000-000000000000' })
+    const asB = data(await listSeriesFor(USER_B, { cursor }))
+    expect(asB.series.map((series) => series.id)).toEqual([B_SERIES])
+    expectEveryQueryBound(USER_B)
+  })
+
+  it.each(BAD_CURSORS)('refuses the cursor %j before any query', async (cursor) => {
+    expect(await listSeriesFor(USER_A, { cursor })).toHaveProperty('error')
+    expect(await listSeriesFor(USER_A, { cursor: encodeCursor('habits', { offset: 1 }) })).toEqual({
+      error: expect.objectContaining({ fieldErrors: { cursor: [INVALID_CURSOR] } }),
+    })
+    expect(fake.queries).toEqual([])
+  })
+
+  it.each([...BAD_LIMITS.map((limit) => ({ limit })), { userId: USER_B }, { name: 'Run' }])(
+    'refuses %j before any query',
+    async (input) => {
+      expect(await listSeriesFor(USER_A, input)).toHaveProperty('error')
+      expect(fake.queries).toEqual([])
+    },
+  )
 })
