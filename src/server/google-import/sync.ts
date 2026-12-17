@@ -695,7 +695,8 @@ async function readSlotRows(
   for (const [seriesId, own] of starts) {
     for (const chunk of chunks([...own])) {
       const found = await db
-        .select(eventColumns)
+        // `checkedIn`: a checked-in row holds its slot like a completed one (#813).
+        .select({ ...eventColumns, checkedIn: hasCheckIn() })
         .from(events)
         .where(
           and(
@@ -1065,6 +1066,8 @@ function batchOf(
         and(
           eq(events.userId, userId),
           inArray(events.id, plan.eventDeletes),
+          // A checked-in row stays (#813), whatever the plan names.
+          noCheckIn(),
           eq(events.fixed, false),
           eq(events.status, 'pending'),
           gt(events.startAt, now),

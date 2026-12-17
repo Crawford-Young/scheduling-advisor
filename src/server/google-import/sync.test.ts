@@ -2436,6 +2436,7 @@ describe('the batch', () => {
     // its stamp is judged against the run's own `now`, never the database's clock.
     expect(statements[4]).toBe(
       'delete from "events" where ("events"."user_id" = ? and "events"."id" in (?)' +
+        ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")' +
         ' and "events"."fixed" = ? and "events"."status" = ? and "events"."start_at" > ?' +
         ' and "events"."updated_at" <= ?)',
     )

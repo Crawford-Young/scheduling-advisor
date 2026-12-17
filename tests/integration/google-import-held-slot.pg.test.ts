@@ -20,7 +20,14 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
-import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import {
+  checkIns,
+  eventSeries,
+  events,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
 import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
@@ -333,5 +340,62 @@ describe('a Google override of an occurrence the sync may not replace (#420)', (
 
     expect(await rowsOnDayOf(seriesId, completed.startAt)).toEqual([completed, pending])
     expect(await linkOf(childId)).toMatchObject({ kind: 'cancelled', state: 'active', seriesId })
+  })
+})
+
+describe('a Google override of a checked-in occurrence (#813)', () => {
+  /** A check-in naming the series' upcoming occurrence of week `CHANGED_WEEK`. */
+  async function checkInUpcoming(seriesId: string): Promise<{ row: Row; checkInId: string }> {
+    const slot = new Date(nextMondaySlot().getTime() + CHANGED_WEEK * MS_PER_WEEK)
+    const [row] = await rowsOnDayOf(seriesId, slot)
+    expect(row).toMatchObject({ startAt: slot, status: 'pending' })
+    const [checkIn] = await db
+      .insert(checkIns)
+      .values({ userId: OWNER, eventId: row!.id, seriesId, occurredAt: slot, results: [] })
+      .returning({ id: checkIns.id })
+    return { row: row!, checkInId: checkIn!.id }
+  }
+
+  async function eventIdOf(checkInId: string): Promise<string | null> {
+    const [row] = await db
+      .select({ eventId: checkIns.eventId })
+      .from(checkIns)
+      .where(eq(checkIns.id, checkInId))
+    return row!.eventId
+  }
+
+  it('an override on its slot leaves the row and its check-in in place', async () => {
+    const calendarId = 'checked-in-override@example.com'
+    const master = 'gym0813o'
+    const seriesId = await importSeries(calendarId, master)
+    const { row, checkInId } = await checkInUpcoming(seriesId)
+
+    await syncChange(calendarId, overrideOf(master, row.startAt, '"o1"'), `${master}-t2`)
+
+    expect(await rowsOnDayOf(seriesId, row.startAt)).toEqual([row])
+    expect(await eventIdOf(checkInId)).toBe(row.id)
+    await expectSuppressed(master, row.startAt)
+  })
+
+  it('a cancellation of its slot leaves the row and its check-in in place', async () => {
+    const calendarId = 'checked-in-cancel@example.com'
+    const master = 'gym0813c'
+    const seriesId = await importSeries(calendarId, master)
+    const { row, checkInId } = await checkInUpcoming(seriesId)
+
+    await syncChange(
+      calendarId,
+      {
+        id: `${master}_${icalUtc(row.startAt)}`,
+        etag: '"c1"',
+        status: 'cancelled',
+        recurringEventId: master,
+        originalStartTime: utc(row.startAt),
+      },
+      `${master}-t2`,
+    )
+
+    expect(await rowsOnDayOf(seriesId, row.startAt)).toEqual([row])
+    expect(await eventIdOf(checkInId)).toBe(row.id)
   })
 })
