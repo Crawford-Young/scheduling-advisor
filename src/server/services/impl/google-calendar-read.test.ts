@@ -12,6 +12,7 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: 
 const mockEventsList = vi.hoisted(() => vi.fn())
 const mockCalendarListList = vi.hoisted(() => vi.fn())
 const mockEventsInstances = vi.hoisted(() => vi.fn())
+const mockEventsGet = vi.hoisted(() => vi.fn())
 
 vi.mock('googleapis', () => {
   function MockOAuth2() {}
@@ -21,7 +22,7 @@ vi.mock('googleapis', () => {
     google: {
       auth: { OAuth2: MockOAuth2 },
       calendar: vi.fn().mockReturnValue({
-        events: { list: mockEventsList, instances: mockEventsInstances },
+        events: { list: mockEventsList, instances: mockEventsInstances, get: mockEventsGet },
         calendarList: { list: mockCalendarListList },
       }),
     },
@@ -42,6 +43,7 @@ vi.mock('@/db', () => ({
 import {
   EVENTS_PAGE_SIZE,
   MAX_LIST_PAGES,
+  getGoogleEvent,
   listGoogleCalendars,
   listGoogleEvents,
   listGoogleEventsByUid,
@@ -341,6 +343,37 @@ describe('google-calendar-read', () => {
         scope: `openid ${OWNED}`,
       })
       await expect(listGoogleEventsByUid(userId, { calendarId, iCalUID })).rejects.toBeInstanceOf(
+        CalendarNotConnectedError,
+      )
+    })
+  })
+
+  describe('getGoogleEvent (#740 adoption by Google id)', () => {
+    const eventId = 'dentist0001'
+
+    it('reads one item of the calendar by its Google id', async () => {
+      const item = { id: eventId, status: 'confirmed' }
+      mockEventsGet.mockResolvedValueOnce({ data: item })
+
+      expect(await getGoogleEvent(userId, { calendarId, eventId })).toEqual(item)
+      expect(mockEventsGet).toHaveBeenCalledWith({ calendarId, eventId })
+    })
+
+    it.each([404, 410])('reads a %i as no such item in the calendar', async (status) => {
+      mockEventsGet.mockRejectedValueOnce(gaxiosError(status, {}))
+      expect(await getGoogleEvent(userId, { calendarId, eventId })).toBeNull()
+    })
+
+    it('rethrows any other Google error, and refuses a connection without the import scopes', async () => {
+      mockEventsGet.mockRejectedValueOnce(gaxiosError(500, {}))
+      await expect(getGoogleEvent(userId, { calendarId, eventId })).rejects.toThrow()
+
+      mockFindFirst.mockResolvedValueOnce({
+        access_token: 'at',
+        refresh_token: 'rt',
+        scope: `openid ${OWNED}`,
+      })
+      await expect(getGoogleEvent(userId, { calendarId, eventId })).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
     })

@@ -72,6 +72,7 @@ import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
+  getGoogleEvent,
   listGoogleCalendars,
   listGoogleEvents,
   listGoogleEventsByUid,
@@ -395,8 +396,10 @@ interface AdoptCursor {
 /** A released link of another calendar, as the adoption read returns it. */
 interface ReleasedLink {
   readonly id: string
-  readonly icalUid: string
+  /** Null for a link released before its iCalUID was backfilled (#740). */
+  readonly icalUid: string | null
   readonly releasedAt: Date
+  readonly googleEventId: string
 }
 
 /** The calendar's columns `adoptStart` reads. */
@@ -409,6 +412,8 @@ interface AdoptStartFields {
 /** The meetings a run looks up, and where the next run reads from (null: where this one did). */
 interface Adoptable {
   readonly uids: readonly string[]
+  /** The Google ids of released links with no iCalUID, read one by one (#740). */
+  readonly ids: readonly string[]
   readonly cursor: AdoptCursor | null
 }
 
@@ -437,6 +442,8 @@ function adoptStart(claimed: AdoptStartFields): AdoptCursor {
  * The compound keyset pages through links released at one instant (one run
  * releases many at its `now`) without skipping or repeating one. Rows are links,
  * not meetings: `adoptionPage` dedupes the iCalUIDs and picks the next cursor.
+ * A link released before its iCalUID was backfilled (#740) is read too, and is
+ * held by an owner with its Google id, since that is all it can be looked up by.
  */
 async function readAdoptable(
   userId: string,
@@ -449,6 +456,7 @@ async function readAdoptable(
       id: googleEventLinks.id,
       icalUid: googleEventLinks.icalUid,
       releasedAt: googleEventLinks.releasedAt,
+      googleEventId: googleEventLinks.googleEventId,
     })
     .from(googleEventLinks)
     .where(
@@ -457,7 +465,6 @@ async function readAdoptable(
         ne(googleEventLinks.calendarId, calendarId),
         // A null `released_at` compares as null, so only released links pass.
         sql`(${googleEventLinks.releasedAt}, ${googleEventLinks.id}) > (${start.releasedAt.toISOString()}::timestamptz, ${start.linkId}::uuid)`,
-        isNotNull(googleEventLinks.icalUid),
         isNull(googleEventLinks.recurringEventId),
         notExists(
           db
@@ -466,7 +473,13 @@ async function readAdoptable(
             .where(
               and(
                 eq(owner.userId, googleEventLinks.userId),
-                eq(owner.icalUid, googleEventLinks.icalUid),
+                or(
+                  eq(owner.icalUid, googleEventLinks.icalUid),
+                  and(
+                    isNull(googleEventLinks.icalUid),
+                    eq(owner.googleEventId, googleEventLinks.googleEventId),
+                  ),
+                ),
                 isNull(owner.recurringEventId),
                 inArray(owner.state, OWNING_STATES),
                 isNull(owner.releasedAt),
@@ -477,13 +490,14 @@ async function readAdoptable(
     )
     .orderBy(googleEventLinks.releasedAt, googleEventLinks.id)
     .limit(ADOPT_ROWS_PER_READ)
-  // The WHERE holds both non-null.
-  return rows.map((row) => ({ id: row.id, icalUid: row.icalUid!, releasedAt: row.releasedAt! }))
+  // The WHERE holds `released_at` non-null.
+  return rows.map((row) => ({ ...row, releasedAt: row.releasedAt! }))
 }
 
 /**
  * One read of the released links, in order: its distinct iCalUIDs (a later link
- * of a meeting already taken is consumed with it), looked up one by one unless
+ * of a meeting already taken is consumed with it) and the distinct Google ids of
+ * those with none (#740), looked up one by one unless together
  * they reach `MAX_ADOPTIONS_PER_RUN`, when the run lists in full instead. Either
  * way every row is consumed, and the cursor passes only those released at or
  * before `settled` (`now - ADOPT_SETTLE_MS`): a newer one is looked up now but
@@ -497,7 +511,13 @@ function adoptionPage(rows: readonly ReleasedLink[], settled: number): Adoptable
   for (const row of rows) {
     if (row.releasedAt.getTime() <= settled) cursor = { releasedAt: row.releasedAt, linkId: row.id }
   }
-  return { uids: [...new Set(rows.map((row) => row.icalUid))], cursor }
+  const uids = new Set<string>()
+  const ids = new Set<string>()
+  for (const row of rows) {
+    if (row.icalUid === null) ids.add(row.googleEventId)
+    else uids.add(row.icalUid)
+  }
+  return { uids: [...uids], ids: [...ids], cursor }
 }
 
 /** The listed items, then each looked-up item whose Google id none before it has. */
@@ -545,21 +565,22 @@ interface AdoptedLookups {
 /** A 5xx lookup is tried this many times in a run before it may be skipped (#744). */
 const OUTAGE_ATTEMPTS = 2
 
-/** One uid's adoption lookup, once it no longer throws. */
-type UidLookup =
-  | { readonly kind: 'found'; readonly items: readonly GoogleEvent[] }
+/** One adoption lookup (by iCalUID or by Google id), once it no longer throws. */
+type Lookup<T> =
+  | { readonly kind: 'found'; readonly value: T }
   | { readonly kind: 'skip' }
   | { readonly kind: 'outage'; readonly error: unknown }
 
 /**
- * One uid's lookup: its items, `skip` for a 4xx Google gives that uid alone, or
- * the last 5xx once `OUTAGE_ATTEMPTS` all failed with one. A `fail` rethrows.
+ * One lookup: Google's answer, `skip` for a 4xx Google gives that uid or id
+ * alone, or the last 5xx once `OUTAGE_ATTEMPTS` all failed with one. A `fail`
+ * rethrows.
  */
-async function lookUpUid(userId: string, calendarId: string, iCalUID: string): Promise<UidLookup> {
+async function lookUp<T>(read: () => Promise<T>): Promise<Lookup<T>> {
   let error: unknown
   for (let attempt = 0; attempt < OUTAGE_ATTEMPTS; attempt += 1) {
     try {
-      return { kind: 'found', items: await listGoogleEventsByUid(userId, { calendarId, iCalUID }) }
+      return { kind: 'found', value: await read() }
     } catch (err) {
       const failure = lookupFailure(err)
       if (failure === 'fail') throw err
@@ -572,33 +593,50 @@ async function lookUpUid(userId: string, calendarId: string, iCalUID: string): P
 
 /**
  * Each adoptable meeting looked up in this calendar by iCalUID, one Google list
- * each, with the count of lookups skipped. A uid Google refuses on its own (a
+ * each, with the count of lookups skipped. A released link with no iCalUID
+ * (#740) is read by its Google id first (Google gives an event the same id in
+ * every calendar it sits in): an item that has an iCalUID now has its meeting
+ * listed whole by it, one with none still is taken as it is, and an absent or
+ * cancelled one adds nothing. A uid or id Google refuses on its own (a
  * 4xx other than auth or rate limits, or a 5xx on every attempt while another
  * lookup of the page answered) contributes no items and the cursor still passes
  * it, so one bad uid never stops the calendar's sync for good. If no lookup
  * answered, the first 5xx is rethrown: an outage must not skip a whole page.
- * Nothing of a uid is logged.
+ * Nothing of a uid or id is logged.
  */
 async function lookUpAdoptable(
   userId: string,
   calendarId: string,
-  uids: readonly string[],
+  adoptable: Pick<Adoptable, 'uids' | 'ids'>,
 ): Promise<AdoptedLookups> {
   const items: GoogleEvent[] = []
   const found: string[] = []
   const outages: unknown[] = []
   let skipped = 0
   let answered = false
-  for (const iCalUID of uids) {
-    const looked = await lookUpUid(userId, calendarId, iCalUID)
+  const answer = <T>(looked: Lookup<T>): T | undefined => {
     if (looked.kind === 'found') {
-      items.push(...looked.items)
-      found.push(iCalUID)
       answered = true
-      continue
+      return looked.value
     }
     if (looked.kind === 'outage') outages.push(looked.error)
     skipped += 1
+    return undefined
+  }
+  const uids = [...adoptable.uids]
+  for (const eventId of adoptable.ids) {
+    const item = answer(await lookUp(() => getGoogleEvent(userId, { calendarId, eventId })))
+    if (!item || item.status === 'cancelled') continue
+    if (!item.iCalUID) items.push(item)
+    else if (!uids.includes(item.iCalUID)) uids.push(item.iCalUID)
+  }
+  for (const iCalUID of uids) {
+    const meeting = answer(
+      await lookUp(() => listGoogleEventsByUid(userId, { calendarId, iCalUID })),
+    )
+    if (meeting === undefined) continue
+    items.push(...meeting)
+    found.push(iCalUID)
   }
   if (!answered && outages.length > 0) throw outages[0]
   return { items, found, skipped }
@@ -1265,7 +1303,8 @@ async function run(
   const remap = claimed.syncToken !== null && needsRemap(stored, claimed.lastSummary?.mapperVersion)
   // Adoption (#377): a copy this calendar skipped while another calendar owned
   // its meeting is never in its delta again, so each meeting released past its
-  // cursor is looked up by iCalUID. Its page is read before the list: a page that
+  // cursor is looked up by iCalUID (by Google id when it has none, #740). Its
+  // page is read before the list: a page that
   // reaches `MAX_ADOPTIONS_PER_RUN` lists in full instead (keeping the token, as
   // the backfill list does), which holds every copy and moves every deselected
   // link through the donor read in one run. A run that lists in full anyway (no
@@ -1280,7 +1319,7 @@ async function run(
           ),
           now.getTime() - ADOPT_SETTLE_MS,
         )
-  const adoptionList = page !== null && page.uids.length >= MAX_ADOPTIONS_PER_RUN
+  const adoptionList = page !== null && page.uids.length + page.ids.length >= MAX_ADOPTIONS_PER_RUN
   const keepToken = uidBackfill || remap || adoptionList
   const delta = await listChanges(userId, calendarId, keepToken ? null : claimed.syncToken, now)
   // A delta listing a fallback master that now maps (#756), its own or one it
@@ -1298,9 +1337,11 @@ async function run(
   // a 410's leaves the cursor where it was.
   const adoptable: Adoptable =
     page === null || (fullList && !adoptionList)
-      ? { uids: [], cursor: null }
-      : { uids: adoptionList ? [] : page.uids, cursor: page.cursor }
-  const lookedUp = await at('list', () => lookUpAdoptable(userId, calendarId, adoptable.uids))
+      ? { uids: [], ids: [], cursor: null }
+      : adoptionList
+        ? { uids: [], ids: [], cursor: page.cursor }
+        : page
+  const lookedUp = await at('list', () => lookUpAdoptable(userId, calendarId, adoptable))
   const listedItems = withAdopted(listedChanges.items, lookedUp.items)
   // Each meeting Google answered for is listed whole: an unlisted child of it is
   // no exception. A skipped lookup listed nothing, so it proves nothing (#744).
@@ -1388,6 +1429,7 @@ async function run(
       userId,
       items: listedChanges.items.length,
       adoptLookups: adoptable.uids.length,
+      adoptIdLookups: adoptable.ids.length,
       adoptLookupsSkipped: lookedUp.skipped,
       adoptionList,
       adoptionRelist,
