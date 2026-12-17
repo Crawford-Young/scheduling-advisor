@@ -43,11 +43,11 @@ const monthYearFormat = new Intl.DateTimeFormat('en-US', { month: 'long', year: 
 /**
  * The library's FOCUS_BANDS (`@crawfordyoung/ui`, `src/lib/focus.ts`, not
  * exported): a transparent outline that forced-colors mode repaints, plus inset
- * bands inside the control, so focus stays visible in High Contrast and a
- * neighbouring cell never paints over it.
+ * bands inside the control (`shadow-focus-bands`, tailwind.config.ts), so focus
+ * stays visible in High Contrast and a neighbouring cell never paints over it.
  */
 const FOCUS_RING =
-  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-transparent focus-visible:-outline-offset-2 focus-visible:shadow-[inset_0_0_0_1px_rgb(var(--ring)),inset_0_0_0_3px_currentColor]'
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-transparent focus-visible:-outline-offset-2 focus-visible:shadow-focus-bands'
 const STEP_BUTTON = `inline-flex size-11 shrink-0 items-center justify-center rounded-md hover:bg-muted ${FOCUS_RING}`
 
 function startOfDay(date: Date): Date {
