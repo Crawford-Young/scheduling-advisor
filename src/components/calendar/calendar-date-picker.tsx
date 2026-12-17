@@ -67,14 +67,36 @@ function addDays(date: Date, count: number): Date {
 }
 
 /**
- * The years the year select offers: ten either side of the current year,
- * widened to include `shownYear` (the displayed month's), so the select always
- * holds the value it shows.
+ * The years the year select offers: ten either side of the current year, plus
+ * `shownYear` (the displayed month's) as ONE extra option when it lies outside
+ * that window, so the select always holds the value it shows yet a far
+ * `?date=` can never make the list long.
  */
 export function yearOptions(currentYear: number, shownYear: number): readonly number[] {
-  const first = Math.min(currentYear - YEAR_SPAN, shownYear)
-  const last = Math.max(currentYear + YEAR_SPAN, shownYear)
-  return Array.from({ length: last - first + 1 }, (_, i) => first + i)
+  const first = currentYear - YEAR_SPAN
+  const last = currentYear + YEAR_SPAN
+  const window = Array.from({ length: last - first + 1 }, (_, i) => first + i)
+  if (shownYear < first) return [shownYear, ...window]
+  if (shownYear > last) return [...window, shownYear]
+  return window
+}
+
+/** The day `count` months from `date`, the day-of-month clamped to the target month's length. */
+function addMonths(date: Date, count: number): Date {
+  const target = new Date(date.getFullYear(), date.getMonth() + count, 1)
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate()
+  return new Date(target.getFullYear(), target.getMonth(), Math.min(date.getDate(), lastDay))
+}
+
+/** Where a navigation key moves focus from `day`, or null for a key the grid ignores. */
+function keyTarget(key: string, day: Date): Date | null {
+  const step = ARROW_STEP[key]
+  if (step !== undefined) return addDays(day, step)
+  if (key === 'Home') return addDays(day, -day.getDay())
+  if (key === 'End') return addDays(day, DAYS_PER_WEEK - 1 - day.getDay())
+  if (key === 'PageUp') return addMonths(day, -1)
+  if (key === 'PageDown') return addMonths(day, 1)
+  return null
 }
 
 interface CalendarDatePickerProps {
@@ -92,7 +114,7 @@ interface CalendarDatePickerProps {
  * grid, names and attributes with 44 px controls, plus month and year selects
  * between the month arrows so a far date is two picks, not many arrow presses.
  * A select or arrow only changes the month DISPLAYED; only a day pick reports.
- * Sunday-first, six weeks, arrow keys move between days.
+ * Sunday-first, six weeks; arrows move between days, Home/End to the row's ends, PageUp/PageDown a month.
  */
 export function CalendarDatePicker({
   value,
@@ -142,10 +164,9 @@ export function CalendarDatePicker({
   }
 
   function onDayKeyDown(event: React.KeyboardEvent, day: Date): void {
-    const step = ARROW_STEP[event.key]
-    if (step === undefined) return
+    const next = keyTarget(event.key, day)
+    if (!next) return
     event.preventDefault()
-    const next = addDays(day, step)
     focusRequested.current = true
     setFocused(next)
     setDisplayed(monthStart(next))

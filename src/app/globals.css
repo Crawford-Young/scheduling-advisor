@@ -246,7 +246,7 @@ html[data-intro='pending'] [data-intro-cover] {
   }
 }
 
-/* The day a mini-month pick jumped to (cybond-specs#27). CalendarClient's
+/* The day a date-picker pick jumped to (cybond-specs#27). CalendarClient's
    wrapper names its column (and, in Month, its week row); the library takes no
    prop for it, so these rules reach its cells by structure: in Day / 3 days /
    Week the region's grids (day header, all-day row, body) each hold a gutter
