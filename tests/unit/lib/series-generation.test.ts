@@ -57,6 +57,7 @@ function makeSeries(overrides: Partial<GenerationSeries> = {}): GenerationSeries
     timeZone: null,
     until: null,
     generatedThrough: null,
+    dayVariants: [],
     ...overrides,
   }
 }
@@ -1449,5 +1450,153 @@ describe('rule-edit mark floor keeps a midnight first slot', () => {
     })
     const seeds = generateSeriesSeeds({ series, window })
     expect(seeds[0]!.startAt.toISOString()).toBe('2026-01-05T05:00:00.000Z')
+  })
+})
+
+// cybond-specs#46: one weekday's overrides. Fill fields fall back to the
+// series; a variant's own time resolves per day, DST included.
+describe('generateSeriesSeeds — day variants', () => {
+  const blocks: DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Warm up', shared: false }]
+
+  it('takes title, description, details and time from the weekday variant, the series elsewhere', () => {
+    const series = makeSeries({
+      freq: 'weekly',
+      weekdays: [1, 3],
+      description: 'Series notes',
+      dayVariants: [
+        {
+          weekday: 1,
+          title: 'Morning A',
+          description: 'Notes A',
+          details: blocks,
+          startMinutes: 7 * 60,
+          durationMin: 45,
+        },
+      ],
+    })
+    const window: GenerationWindow = {
+      from: new Date('2026-01-05T00:00:00.000Z'), // Monday
+      to: new Date('2026-01-08T00:00:00.000Z'),
+    }
+    const seeds = generateSeriesSeeds({ series, window })
+    expect(seeds.map((s) => [s.title, s.description, s.details, s.startAt, s.endAt])).toEqual([
+      [
+        'Morning A',
+        'Notes A',
+        blocks,
+        new Date('2026-01-05T07:00:00.000Z'),
+        new Date('2026-01-05T07:45:00.000Z'),
+      ],
+      [
+        'Gym',
+        'Series notes',
+        [],
+        new Date('2026-01-07T10:00:00.000Z'),
+        new Date('2026-01-07T11:00:00.000Z'),
+      ],
+    ])
+  })
+
+  it('a variant that names only some fields keeps the series value for the rest', () => {
+    const series = makeSeries({
+      freq: 'daily',
+      description: 'Series notes',
+      details: blocks,
+      dayVariants: [
+        { weekday: 2, description: null },
+        { weekday: 3, durationMin: 15 },
+      ],
+    })
+    const window: GenerationWindow = {
+      from: new Date('2026-01-06T00:00:00.000Z'), // Tuesday
+      to: new Date('2026-01-08T00:00:00.000Z'),
+    }
+    const [tuesday, wednesday] = generateSeriesSeeds({ series, window })
+    expect(tuesday).toMatchObject({ title: 'Gym', description: null, details: blocks })
+    expect(tuesday!.endAt).toEqual(new Date('2026-01-06T11:00:00.000Z'))
+    expect(wednesday).toMatchObject({ title: 'Gym', description: 'Series notes' })
+    expect(wednesday!.startAt).toEqual(new Date('2026-01-07T10:00:00.000Z'))
+    expect(wednesday!.endAt).toEqual(new Date('2026-01-07T10:15:00.000Z'))
+  })
+
+  it('onlyWeekday keeps the seeds of that weekday alone', () => {
+    const series = makeSeries({ freq: 'daily', dayVariants: [{ weekday: 1, startMinutes: 60 }] })
+    const window: GenerationWindow = {
+      from: new Date('2026-01-05T00:00:00.000Z'),
+      to: new Date('2026-01-19T00:00:00.000Z'),
+    }
+    expect(starts(generateSeriesSeeds({ series, window, onlyWeekday: 1 }))).toEqual([
+      iso('2026-01-05T01:00:00.000Z'),
+      iso('2026-01-12T01:00:00.000Z'),
+    ])
+  })
+
+  it('a variant start before the anchor mark on the anchor day is skipped, as the base is (R1)', () => {
+    const series = makeSeries({
+      freq: 'daily',
+      startMinutes: 12 * 60,
+      generatedThrough: new Date('2026-01-05T08:59:00.000Z'), // anchor Monday 09:00 less 1 min
+      dayVariants: [{ weekday: 1, startMinutes: 8 * 60 }],
+    })
+    const window: GenerationWindow = {
+      from: new Date('2026-01-05T00:00:00.000Z'),
+      to: new Date('2026-01-07T00:00:00.000Z'),
+    }
+    expect(starts(generateSeriesSeeds({ series, window }))).toEqual([
+      iso('2026-01-06T12:00:00.000Z'),
+    ])
+  })
+
+  it('resolves each variant time per day across spring forward (America/New_York)', () => {
+    const series = makeSeries({
+      freq: 'daily',
+      timeZone: NY,
+      startMinutes: 10 * 60,
+      dayVariants: [
+        { weekday: 0, startMinutes: 2 * 60 + 30, durationMin: 60 },
+        { weekday: 1, startMinutes: 7 * 60 + 30 },
+      ],
+    })
+    const window: GenerationWindow = {
+      from: new Date('2026-03-01T05:00:00.000Z'), // Sun 00:00 EST
+      to: new Date('2026-03-10T04:00:00.000Z'), // Tue 00:00 EDT
+    }
+    const seeds = generateSeriesSeeds({ series, window })
+    const at = (day: string): [string, string] => {
+      const seed = seeds.find((s) => s.startAt.toISOString().startsWith(day))!
+      return [seed.startAt.toISOString(), seed.endAt.toISOString()]
+    }
+    // Sunday 02:30 EST; a week later 02:30 is skipped, so 03:00 EDT, ending 04:00.
+    expect(at('2026-03-01T07')).toEqual([iso('2026-03-01T07:30:00Z'), iso('2026-03-01T08:30:00Z')])
+    expect(at('2026-03-08T07')).toEqual([iso('2026-03-08T07:00:00Z'), iso('2026-03-08T08:00:00Z')])
+    // Monday 07:30 on both offsets.
+    expect(at('2026-03-02T12')).toEqual([iso('2026-03-02T12:30:00Z'), iso('2026-03-02T13:30:00Z')])
+    expect(at('2026-03-09T11')).toEqual([iso('2026-03-09T11:30:00Z'), iso('2026-03-09T12:30:00Z')])
+    // The base time on the other days, both offsets.
+    expect(at('2026-03-03T15')).toEqual([iso('2026-03-03T15:00:00Z'), iso('2026-03-03T16:00:00Z')])
+    expect(seeds).toHaveLength(9)
+  })
+
+  it('resolves a variant time in the repeated fall-back hour to its first reading', () => {
+    const series = makeSeries({
+      freq: 'weekly',
+      weekdays: [0, 1],
+      timeZone: NY,
+      dayVariants: [{ weekday: 0, startMinutes: 90, durationMin: 30 }],
+    })
+    const window: GenerationWindow = {
+      from: new Date('2026-11-01T04:00:00.000Z'), // Sun 00:00 EDT
+      to: new Date('2026-11-03T05:00:00.000Z'),
+    }
+    expect(
+      generateSeriesSeeds({ series, window }).map((s) => [
+        s.startAt.toISOString(),
+        s.endAt.toISOString(),
+      ]),
+    ).toEqual([
+      // 01:30 EDT, the first of the two; 30 minutes later the wall clock reads 02:00 EST.
+      [iso('2026-11-01T05:30:00Z'), iso('2026-11-01T07:00:00Z')],
+      [iso('2026-11-02T15:00:00Z'), iso('2026-11-02T16:00:00Z')],
+    ])
   })
 })

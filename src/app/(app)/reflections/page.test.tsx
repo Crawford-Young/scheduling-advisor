@@ -28,6 +28,9 @@ vi.mock('@/server/queries/day-ratings', () => ({
   getYourDays: () => getYourDaysMock(),
   getAllDayRatings: () => getAllDayRatingsMock(),
 }))
+vi.mock('@/components/reflections/check-in-hash-redirect', () => ({
+  CheckInHashRedirect: () => <span data-testid="hash-redirect" />,
+}))
 vi.mock('@/components/day-ratings/your-days', () => ({
   YourDays: ({
     today,
@@ -102,6 +105,8 @@ describe('ReflectionsPage', () => {
   it('redirects to /login when unauthenticated', async () => {
     authMock.mockResolvedValueOnce(null as never)
     await expect(ReflectionsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Freflections')
   })
 
   // axe page-has-heading-one (#104). Outside the stagger: StaggerReveal wraps
@@ -142,6 +147,12 @@ describe('ReflectionsPage', () => {
       screen.getByText('New conversation').compareDocumentPosition(list) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+  })
+
+  // #818: old /reflections#day-check-in bookmarks land on /check-in.
+  it('mounts the hash redirect for old day-check-in bookmarks', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('hash-redirect')).toBeInTheDocument()
   })
 
   // cybond-specs#34: "Your days" closes the page's stagger, under the table.

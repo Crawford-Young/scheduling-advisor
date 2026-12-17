@@ -227,7 +227,9 @@ describe('SessionPage', () => {
 
   it('redirects to /login when unauthenticated', async () => {
     authMock.mockResolvedValueOnce(null)
+    const { redirect } = await import('next/navigation')
     await expect(renderPage()).rejects.toThrow('REDIRECT')
+    expect(redirect).toHaveBeenCalledWith('/login?callbackUrl=%2Fsessions%2F' + EVENT_ID)
     expect(getSessionForEventMock).not.toHaveBeenCalled()
   })
 

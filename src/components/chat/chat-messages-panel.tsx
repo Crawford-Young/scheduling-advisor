@@ -344,6 +344,9 @@ export function ChatMessagesPanel({
                   recurrence: p.recurrence,
                   recurrenceDays: p.recurrenceDays,
                   recurrenceCount: p.recurrenceCount,
+                  details: p.details,
+                  color: p.color,
+                  templateName: p.templateName,
                 }}
                 append={append}
                 onEventProposed={onEventProposed}

@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { visibilitySchema } from '@/lib/schemas/visibility'
-import { updateEventSchema } from '@/lib/schemas/event'
+import { MAX_DESCRIPTION_LENGTH, updateEventSchema } from '@/lib/schemas/event'
 import { wallClockSlotSchema } from '@/lib/schemas/series'
+import { dayVariantSchema } from '@/lib/schemas/series-variants'
 
 // Calendar multi-select actions (cybond-specs#19). Client-safe: the selection
 // toolbar and the server actions share these shapes.
@@ -138,6 +139,49 @@ export const updateSeriesOccurrencesSchema = z
 
 export type UpdateSeriesOccurrences = z.infer<typeof updateSeriesOccurrencesSchema>
 
+/**
+ * "Every <Weekday>" (cybond-specs#46): one occurrence's title, description
+ * and/or time, applied to its weekday alone. `wallClockSlot` (#616) is the
+ * slot a time typed in a spring-forward gap stands for, as "All in series"
+ * takes it; it needs the new `startAt` and `endAt`.
+ */
+export const updateSeriesDaySchema = z
+  .strictObject({
+    eventId: z.uuid(),
+    title: dayVariantSchema.shape.title,
+    description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
+    startAt: z.iso.datetime().optional(),
+    endAt: z.iso.datetime().optional(),
+    wallClockSlot: wallClockSlotSchema.optional(),
+    allowFixed,
+  })
+  .refine((u) => (u.startAt === undefined) === (u.endAt === undefined), {
+    message: 'startAt and endAt go together',
+    path: ['endAt'],
+  })
+  .refine((u) => u.wallClockSlot === undefined || u.startAt !== undefined, {
+    message: 'wallClockSlot needs startAt and endAt',
+    path: ['wallClockSlot'],
+  })
+  .refine(
+    (u) =>
+      u.startAt === undefined ||
+      u.endAt === undefined ||
+      new Date(u.endAt).getTime() > new Date(u.startAt).getTime(),
+    { message: 'endAt must be after startAt', path: ['endAt'] },
+  )
+  .refine((u) => u.title !== undefined || u.description !== undefined || u.startAt !== undefined, {
+    message: 'Nothing to change',
+  })
+
+/** "Every <Weekday>" refused: a monthly or yearly series has no weekday of its own. */
+export const SERIES_DAY_FREQ_ERROR = 'Only a weekly or daily series can change one weekday'
+/** "Every <Weekday>" refused: a new time on another local date than the edited event's. */
+export const SERIES_DAY_CROSSING_ERROR =
+  "A weekday's events stay on that day. Move this one on its own, or change the repeat days on the Events page."
+/** "Every <Weekday>" refused: the event was moved on its own to a day the series skips. */
+export const NOT_ON_SERIES_DAY = "This event isn't on one of its series' days"
+
 /** "All in series" refused: an occurrence other than the edited one is fixed. */
 export const SERIES_FIXED_ERROR =
   'A fixed event in this series would move — change it individually or unfix it first'
@@ -148,6 +192,21 @@ export const SERIES_FIXED_ERROR =
  */
 export const SERIES_DAYS_ERROR =
   'This series repeats monthly or yearly — change its repeat rule on the Events page to move it to another day'
+
+/**
+ * "All in series" refused: an event of a series with day variants
+ * (cybond-specs#46) moved to another day.
+ */
+export const SERIES_VARIANT_DAYS_ERROR =
+  "Some days of this series have their own time or title, so its events can't move to another day together. Move them one at a time, or change the repeat days on the Events page."
+
+/**
+ * "All in series" refused: the event stays on its day, but the same shift
+ * would take one weekday's own time, or the series', past midnight
+ * (cybond-specs#46).
+ */
+export const SERIES_VARIANT_SLOT_ERROR =
+  "This move would push some of this series' events past midnight onto another day. Move them one at a time, or change their times on the Events page."
 
 /** "All in series" write batch threw: neither the series row nor its occurrences changed. */
 export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save again to retry."

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { dayOfWeekSchema, recurrenceFrequencySchema } from '@/lib/chat/weekdays'
+import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 
 // One-shot sessionStorage handoff for pending event proposals across the chat
@@ -22,6 +23,11 @@ const pendingProposalSchema = z.object({
   recurrence: recurrenceFrequencySchema.optional(),
   recurrenceDays: z.array(dayOfWeekSchema).readonly().optional(),
   recurrenceCount: z.number().optional(),
+  // A proposal built from a template (cybond-specs#45): the same strict list the
+  // actions take, so a tampered block fails the read whole.
+  details: detailBlocksSchema.optional(),
+  color: z.string().nullable().optional(),
+  templateName: z.string().optional(),
 })
 
 const pendingProposalsSchema = z.array(pendingProposalSchema).readonly()

@@ -1,6 +1,6 @@
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
@@ -39,7 +39,7 @@ export default async function SettingsPage({
   searchParams,
 }: SettingsPageProps): Promise<React.JSX.Element> {
   const session = await auth()
-  if (!session?.user?.id) redirect('/login')
+  if (!session?.user?.id) redirectToLoginAt('/settings')
   // #804: back to Me, the hub Settings' rows live on, unless a link said otherwise.
   const back = backTargetFor((await searchParams).from, BACK_TO_ME)
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })

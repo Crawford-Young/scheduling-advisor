@@ -10,7 +10,7 @@ export default function GlobalError({
 }: {
   error: Error & { digest?: string }
   reset: () => void
-}) {
+}): React.JSX.Element {
   useReportBoundaryError(error)
   return (
     <html lang="en" className="dark">

@@ -2,7 +2,12 @@ import * as React from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CalendarNavigator, type CalendarNav } from './calendar-navigator'
+import {
+  CalendarNavigator,
+  HOVER_CLOSE_DELAY_MS,
+  HOVER_OPEN_DELAY_MS,
+  type CalendarNav,
+} from './calendar-navigator'
 import { calendarViewStorageKey } from '@/lib/calendar-view'
 
 const PHONE_KEY = calendarViewStorageKey(true)
@@ -295,7 +300,10 @@ describe('CalendarNavigator — height', () => {
     renderNavigator()
     const column = grid().parentElement!
     expect(column).toHaveClass('@container', 'flex', 'grow', 'flex-col')
-    expect(column.parentElement).toHaveClass('flex', 'grow', 'flex-col', 'xl:grid')
+    expect(column.parentElement).toHaveClass('flex', 'grow', 'flex-col')
+    // cybond-specs#47: no sidebar month-calendar column any more; the grid takes its width.
+    expect(column.parentElement).not.toHaveClass('xl:grid')
+    expect(screen.queryByRole('complementary', { name: 'Mini calendar' })).not.toBeInTheDocument()
   })
 })
 
@@ -453,7 +461,7 @@ describe('CalendarNavigator — header', () => {
   })
 
   // Under 53rem the label folds to a moon (the switch keeps its name) and the
-  // switcher's options pad tighter, so a 1280px window keeps them in the row.
+  // switcher's options pad tighter, so a 1024px window keeps them in the row.
   it("folds the switch's label to a moon under a 53rem header, keeping its name", () => {
     stubPhone(false)
     renderNavigator({ view: 'week', date: '2026-12-09', showSleep: true })
@@ -510,7 +518,7 @@ describe('CalendarNavigator — header', () => {
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
   })
 
-  it('centres 3 days on a day picked in the title mini-month, and Day opens it', async () => {
+  it('centres 3 days on a day picked in the title date picker, and Day opens it', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({ view: '3day', date: '2026-12-09' })
     await user.click(screen.getByRole('button', { name: /^Choose date/ }))
@@ -530,10 +538,8 @@ describe('CalendarNavigator — header', () => {
     act(() => {
       fireEvent.click(screen.getByRole('radio', { name: 'Month' }))
     })
-    // The sidebar mini-month's own month step shares the name, inside its landmark.
-    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
-    const steps = screen.getAllByRole('button', { name: 'Previous month' })
-    expect(steps.filter((b) => !aside.contains(b))).toHaveLength(1)
+    // The month step is the header's own (the picker's, closed, has none).
+    expect(screen.getAllByRole('button', { name: 'Previous month' })).toHaveLength(1)
   })
 
   it('returns to today', async () => {
@@ -543,7 +549,7 @@ describe('CalendarNavigator — header', () => {
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
   })
 
-  it('opens a mini-month from the title and jumps to the picked day', async () => {
+  it('opens the month calendar from the title and jumps to the picked day', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({ view: 'week', date: '2026-12-09' })
     await user.click(screen.getByRole('button', { name: /^Choose date/ }))
@@ -681,10 +687,22 @@ describe('CalendarNavigator — rolling week', () => {
     return screen.getByRole('button', { name: /^Choose date/ })
   }
 
-  /** The days the sidebar mini-month highlights, by their day of the month. */
+  /** Opens the title's month calendar. */
+  async function openPicker(
+    user: ReturnType<typeof userEvent.setup> = userEvent.setup({
+      advanceTimers: vi.advanceTimersByTime,
+    }),
+  ): Promise<HTMLElement> {
+    if (screen.queryByRole('dialog', { name: 'Choose date' }) === null) {
+      await user.click(title())
+    }
+    return screen.findByRole('dialog', { name: 'Choose date' })
+  }
+
+  /** The days the open month calendar highlights, by their day of the month. */
   function highlightedDays(): string[] {
-    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
-    return Array.from(aside.querySelectorAll('[data-in-range="true"]'), (el) =>
+    const picker = screen.getByRole('dialog', { name: 'Choose date' })
+    return Array.from(picker.querySelectorAll('[data-in-range="true"]'), (el) =>
       (el.getAttribute('aria-label') ?? '').replace(/^\w+, \w+ (\d+), \d+$/, '$1'),
     )
   }
@@ -693,11 +711,12 @@ describe('CalendarNavigator — rolling week', () => {
     vi.setSystemTime(SATURDAY)
   })
 
-  it('opens on yesterday to today + 5 on a Saturday, highlighting those days', () => {
+  it('opens on yesterday to today + 5 on a Saturday, highlighting those days', async () => {
     renderNavigator()
     expect(grid()).toHaveAttribute('data-view', 'week')
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
     expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    await openPicker()
     expect(highlightedDays()).toEqual(['11', '12', '13', '14', '15', '16', '17'])
   })
 
@@ -710,6 +729,7 @@ describe('CalendarNavigator — rolling week', () => {
     await user.click(screen.getByRole('button', { name: 'Previous week' }))
     await user.click(screen.getByRole('button', { name: 'Previous week' }))
     expect(title()).toHaveTextContent('Dec 4 – 10, 2026')
+    await openPicker(user)
     expect(highlightedDays()).toEqual(['4', '5', '6', '7', '8', '9', '10'])
     expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-04', { scroll: false })
     await user.click(screen.getByRole('button', { name: 'Today' }))
@@ -729,22 +749,24 @@ describe('CalendarNavigator — rolling week', () => {
     expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-11', { scroll: false })
   })
 
-  it("makes a mini-month pick the window's second day, and marks it", async () => {
+  it("makes a date-picker pick the window's second day, and marks it", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({ view: 'week' })
-    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
-    await user.click(within(aside).getByRole('button', { name: /December 20/ }))
+    const picker = await openPicker(user)
+    await user.click(within(picker).getByRole('button', { name: /December 20/ }))
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
     expect(grid()).toHaveAttribute('data-picked', '2026-12-20')
     expect(title()).toHaveTextContent('Dec 19 – 25, 2026')
+    await openPicker(user)
     expect(highlightedDays()).toEqual(['19', '20', '21', '22', '23', '24', '25'])
     expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-19', { scroll: false })
   })
 
-  it('opens a Week URL on the window starting at its date, a Friday included', () => {
+  it('opens a Week URL on the window starting at its date, a Friday included', async () => {
     renderNavigator({ view: 'week', date: '2026-12-11' })
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
     expect(title()).toHaveTextContent('Dec 11 – 17, 2026')
+    await openPicker()
     expect(highlightedDays()).toEqual(['11', '12', '13', '14', '15', '16', '17'])
   })
 
@@ -798,25 +820,29 @@ describe('CalendarNavigator — rolling week', () => {
 
     // 8 Mar 2026 is 23 hours long and 1 Nov 2026 is 25: each window is still
     // seven local days, and stepping across the change lands on its local midnight.
-    // The mini-month shows the anchor's month, so 31 Oct is not on it.
+    // The month calendar shows the anchor's month, so 31 Oct is not on it.
     it.each([
       ['2026-03-07', 'Mar 7 – 13, 2026', '7 8 9 10 11 12 13', '2026-03-14', 'Mar 14 – 20, 2026'],
       ['2026-10-31', 'Oct 31 – Nov 6, 2026', '1 2 3 4 5 6', '2026-11-07', 'Nov 7 – 13, 2026'],
-    ])('opens the window starting %s and steps it 7 days', (date, shown, lit, next, nextShown) => {
-      renderNavigator({ view: 'week', date })
-      expect(title()).toHaveTextContent(shown)
-      expect(highlightedDays()).toEqual(lit.split(' '))
-      press('j')
-      expect(title()).toHaveTextContent(nextShown)
-      expect(replaceMock).toHaveBeenLastCalledWith(`?view=week&date=${next}`, { scroll: false })
-      press('k')
-      expect(title()).toHaveTextContent(shown)
-      expect(replaceMock).toHaveBeenLastCalledWith(`?view=week&date=${date}`, { scroll: false })
-    })
+    ])(
+      'opens the window starting %s and steps it 7 days',
+      async (date, shown, lit, next, nextShown) => {
+        renderNavigator({ view: 'week', date })
+        expect(title()).toHaveTextContent(shown)
+        await openPicker()
+        expect(highlightedDays()).toEqual(lit.split(' '))
+        press('j')
+        expect(title()).toHaveTextContent(nextShown)
+        expect(replaceMock).toHaveBeenLastCalledWith(`?view=week&date=${next}`, { scroll: false })
+        press('k')
+        expect(title()).toHaveTextContent(shown)
+        expect(replaceMock).toHaveBeenLastCalledWith(`?view=week&date=${date}`, { scroll: false })
+      },
+    )
   })
 })
 
-describe('CalendarNavigator — sidebar mini-month', () => {
+describe('CalendarNavigator — title month calendar', () => {
   it('jumps to the picked day and dots days with events', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({
@@ -824,26 +850,28 @@ describe('CalendarNavigator — sidebar mini-month', () => {
       date: '2026-12-09',
       eventStarts: [new Date(2026, 11, 17, 9).toISOString()],
     })
-    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
-    expect(within(aside).getByRole('button', { name: /December 17/ })).toHaveAttribute(
+    await user.click(screen.getByRole('button', { name: /^Choose date/ }))
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    expect(within(picker).getByRole('button', { name: /December 17/ })).toHaveAttribute(
       'data-marked',
       'true',
     )
-    expect(within(aside).getByRole('button', { name: /December 16/ })).not.toHaveAttribute(
+    expect(within(picker).getByRole('button', { name: /December 16/ })).not.toHaveAttribute(
       'data-marked',
     )
-    await user.click(within(aside).getByRole('button', { name: /December 17/ }))
+    await user.click(within(picker).getByRole('button', { name: /December 17/ }))
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-17')
   })
 })
 
-// cybond-specs#27: a mini-month pick keeps the view, jumps there and marks the
+// cybond-specs#27: a date-picker pick keeps the view, jumps there and marks the
 // picked day for the grid; any other move clears the mark.
 describe('CalendarNavigator — picked day', () => {
-  async function pickInSidebar(dayName: RegExp): Promise<void> {
+  async function pickInTitle(dayName: RegExp): Promise<void> {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
-    await user.click(within(aside).getByRole('button', { name: dayName }))
+    await user.click(screen.getByRole('button', { name: /^Choose date/ }))
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.click(within(picker).getByRole('button', { name: dayName }))
   }
 
   it('marks no day on open', () => {
@@ -852,15 +880,15 @@ describe('CalendarNavigator — picked day', () => {
     expect(lastNav!.picked).toBeNull()
   })
 
-  it('marks a day picked in the sidebar mini-month, inside the week already shown', async () => {
+  it('marks a day picked in the title month calendar, inside the week already shown', async () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    await pickInSidebar(/December 11/)
+    await pickInTitle(/December 11/)
     expect(grid()).toHaveAttribute('data-view', 'week')
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
     expect(grid()).toHaveAttribute('data-picked', '2026-12-11')
   })
 
-  it('marks a day picked in the title mini-month, keeping Month view', async () => {
+  it('marks a day picked in the title date picker, keeping Month view', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({ view: 'month', date: '2026-12-09' })
     await user.click(screen.getByRole('button', { name: /^Choose date/ }))
@@ -872,8 +900,8 @@ describe('CalendarNavigator — picked day', () => {
 
   it('moves the mark to the next picked day', async () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    await pickInSidebar(/December 11/)
-    await pickInSidebar(/December 7/)
+    await pickInTitle(/December 11/)
+    await pickInTitle(/December 7/)
     expect(grid()).toHaveAttribute('data-picked', '2026-12-7')
   })
 
@@ -884,7 +912,7 @@ describe('CalendarNavigator — picked day', () => {
   ])('clears the mark on %s', async (_label, name) => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    await pickInSidebar(/December 11/)
+    await pickInTitle(/December 11/)
     await user.click(screen.getByRole('button', { name }))
     expect(grid()).toHaveAttribute('data-picked', 'none')
   })
@@ -892,7 +920,7 @@ describe('CalendarNavigator — picked day', () => {
   it('clears the mark on a view switch, even though the day stays in range', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    await pickInSidebar(/December 11/)
+    await pickInTitle(/December 11/)
     await user.click(screen.getByRole('radio', { name: 'Day' }))
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
     expect(grid()).toHaveAttribute('data-picked', 'none')
@@ -900,24 +928,24 @@ describe('CalendarNavigator — picked day', () => {
 
   it.each(['j', 'k', 't', 'm'])('clears the mark on the %s shortcut', async (key) => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    await pickInSidebar(/December 11/)
+    await pickInTitle(/December 11/)
     press(key)
     expect(grid()).toHaveAttribute('data-picked', 'none')
   })
 
   it('clears the mark on a library swipe (goTo) and on openDay', async () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    await pickInSidebar(/December 11/)
+    await pickInTitle(/December 11/)
     act(() => lastNav!.goTo(new Date(2026, 11, 16)))
     expect(grid()).toHaveAttribute('data-picked', 'none')
-    await pickInSidebar(/December 11/)
+    await pickInTitle(/December 11/)
     act(() => lastNav!.openDay(new Date(2026, 11, 11)))
     expect(grid()).toHaveAttribute('data-picked', 'none')
   })
 
   it('keeps the mark while a shortcut that does not navigate runs', async () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
-    await pickInSidebar(/December 11/)
+    await pickInTitle(/December 11/)
     press('c')
     expect(grid()).toHaveAttribute('data-picked', '2026-12-11')
   })
@@ -1288,8 +1316,9 @@ describe('CalendarNavigator — Today widens today', () => {
   it('restores equal widths on a picked date, even today itself', async () => {
     const user = setup({ view: 'week' })
     await widen(user)
-    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
-    await user.click(within(aside).getByRole('button', { name: /December 12/ }))
+    await user.click(screen.getByRole('button', { name: /^Choose date/ }))
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.click(within(picker).getByRole('button', { name: /December 12/ }))
     expect(grid()).toHaveAttribute('data-expanded', 'none')
   })
 
@@ -1490,5 +1519,204 @@ describe('CalendarNavigator — Today widens today', () => {
       expect(grid()).toHaveAttribute('data-expanded', '2026-12-12')
       expect(today()).toHaveAttribute('aria-pressed', 'true')
     })
+  })
+})
+
+// cybond-specs#47: the header's date range IS the month calendar's trigger:
+// a real button that opens on click, Enter or Space and, for a mouse, on hover
+// after a short delay; month and year are selects inside it.
+describe('CalendarNavigator — date range picker', () => {
+  /** Real time past both hover delays, so a timer that was due has fired. */
+  function pastHoverDelays(): Promise<void> {
+    return new Promise((resolve) =>
+      setTimeout(resolve, HOVER_OPEN_DELAY_MS + HOVER_CLOSE_DELAY_MS + 100),
+    )
+  }
+
+  function trigger(): HTMLElement {
+    return screen.getByRole('button', { name: /^Choose date/ })
+  }
+
+  it('has no sidebar month calendar: the picker is the only month calendar', () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    expect(screen.queryByRole('complementary', { name: 'Mini calendar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument()
+  })
+
+  it('opens with month and year selects and the arrows, picking a day navigates', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    expect(within(picker).getByRole('combobox', { name: 'Month' })).toBeInTheDocument()
+    expect(within(picker).getByRole('combobox', { name: 'Year' })).toBeInTheDocument()
+    expect(within(picker).getByRole('button', { name: 'Previous month' })).toBeInTheDocument()
+    expect(within(picker).getByRole('button', { name: 'Next month' })).toBeInTheDocument()
+    await user.click(within(picker).getByRole('button', { name: /December 20/ }))
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-19', { scroll: false })
+  })
+
+  it.each(['{Enter}', ' '])(
+    'opens from the keyboard (%j), Escape closes it and refocuses',
+    async (key) => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderNavigator({ view: 'week', date: '2026-12-09' })
+      trigger().focus()
+      await user.keyboard(key)
+      await screen.findByRole('dialog', { name: 'Choose date' })
+      await user.keyboard('{Escape}')
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument(),
+      )
+      expect(trigger()).toHaveFocus()
+    },
+  )
+
+  it('closes on an outside click', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(trigger())
+    await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.click(document.body)
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument(),
+    )
+  })
+
+  // The hover open leaves focus alone, so a press on the open title must pull
+  // it into the picker as an ordinary open does (the selected day).
+  it.each(['click', '{Enter}', ' '])(
+    'a %j on the title of a hover-opened picker moves focus into it',
+    async (how) => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderNavigator({ view: 'week', date: '2026-12-09' })
+      await user.hover(trigger())
+      const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+      expect(picker).not.toContainElement(document.activeElement as HTMLElement)
+      if (how === 'click') await user.click(trigger())
+      else {
+        trigger().focus()
+        await user.keyboard(how)
+      }
+      expect(screen.getByRole('dialog', { name: 'Choose date' })).toBeInTheDocument()
+      await waitFor(() => expect(picker).toContainElement(document.activeElement as HTMLElement))
+      expect(document.activeElement).toHaveAttribute('data-date')
+    },
+  )
+
+  it('opens on a mouse hover after a short delay, without taking focus', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument()
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    expect(picker).not.toContainElement(document.activeElement as HTMLElement)
+    expect(trigger()).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('never opens when the pointer leaves before the delay', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    await user.unhover(trigger())
+    await pastHoverDelays()
+    expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument()
+  })
+
+  it('closes a hover-opened picker when the pointer leaves, after a short delay', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.unhover(trigger())
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument(),
+    )
+  })
+
+  it('keeps a hover-opened picker while the pointer moves onto it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.unhover(trigger())
+    await user.hover(picker)
+    await pastHoverDelays()
+    expect(screen.getByRole('dialog', { name: 'Choose date' })).toBeInTheDocument()
+  })
+
+  it('a click on the trigger after a hover keeps it open, and then it stays on leave', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.click(trigger())
+    await user.unhover(trigger())
+    await pastHoverDelays()
+    expect(screen.getByRole('dialog', { name: 'Choose date' })).toBeInTheDocument()
+  })
+
+  it('a click-opened picker stays open when the pointer leaves', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(trigger())
+    await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.unhover(trigger())
+    await pastHoverDelays()
+    expect(screen.getByRole('dialog', { name: 'Choose date' })).toBeInTheDocument()
+  })
+
+  it('does not hover-open for a touch or pen pointer', async () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    fireEvent.pointerEnter(trigger(), { pointerType: 'touch' })
+    await pastHoverDelays()
+    expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument()
+  })
+
+  it('a pen leaving a click-opened picker changes nothing', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    fireEvent.pointerLeave(picker, { pointerType: 'pen' })
+    await pastHoverDelays()
+    expect(screen.getByRole('dialog', { name: 'Choose date' })).toBeInTheDocument()
+  })
+
+  it('keeps a hover-opened picker open once focus moves into it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.click(within(picker).getByRole('button', { name: 'Next month' }))
+    await user.unhover(picker)
+    await pastHoverDelays()
+    expect(screen.getByRole('dialog', { name: 'Choose date' })).toBeInTheDocument()
+  })
+
+  // The keyboard path to the same "ordinary open": focus lands in the picker
+  // (Tab or a screen reader's cursor) with no pointer press at all.
+  it('keeps a hover-opened picker open once keyboard focus moves into it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    act(() => within(picker).getByRole('button', { name: 'Next month' }).focus())
+    await user.unhover(trigger())
+    await pastHoverDelays()
+    expect(screen.getByRole('dialog', { name: 'Choose date' })).toBeInTheDocument()
+  })
+
+  it('leaves focus alone when a hover-opened picker closes by itself', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    await screen.findByRole('dialog', { name: 'Choose date' })
+    screen.getByRole('button', { name: 'Today' }).focus()
+    await user.unhover(trigger())
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
   })
 })

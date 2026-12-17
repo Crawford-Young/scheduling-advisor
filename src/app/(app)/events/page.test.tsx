@@ -292,6 +292,8 @@ describe('EventsPage', () => {
   it('redirects to /login when signed out', async () => {
     authMock.mockResolvedValue(null)
     await expect(EventsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fevents')
   })
 
   it('sweeps TTL, then generation, then reads the table', async () => {

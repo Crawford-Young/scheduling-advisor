@@ -91,7 +91,7 @@ describe('updateSeriesOccurrencesFor', () => {
           fixed: false,
         },
       ])
-      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC' }])
+      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [] }])
     mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }, { id: 'later' }])
 
     const result = await updateSeriesOccurrencesFor(USER_B, {
@@ -212,7 +212,9 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     }))
     mockSelectLimit
       .mockResolvedValueOnce([edited])
-      .mockResolvedValueOnce([{ freq: 'weekly', weekdays: [1], timeZone: 'UTC', until: null }])
+      .mockResolvedValueOnce([
+        { freq: 'weekly', weekdays: [1], timeZone: 'UTC', until: null, dayVariants: [] },
+      ])
   }
 
   it('refuses to move a fixed occurrence without allowFixed', async () => {

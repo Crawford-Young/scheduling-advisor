@@ -3,7 +3,7 @@ import { Skeleton } from '@/lib/ui'
 
 const TARGET_SKELETONS = 2
 
-export default function GoalLoading() {
+export default function GoalLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-5xl space-y-6">

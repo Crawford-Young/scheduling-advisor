@@ -19,6 +19,7 @@ import {
 } from '@/components/chat/drawn-tool-results'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { ActivityCard, type CalendarEvent as LibraryCalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 
@@ -159,6 +160,11 @@ export interface EventProposal {
   readonly recurrence?: RecurrenceFrequency
   readonly recurrenceDays?: readonly DayOfWeek[]
   readonly recurrenceCount?: number
+  // Present when Cy built the proposal from one of the person's templates
+  // (cybond-specs#45): its blocks (fresh ids), colour and name ride the card.
+  readonly details?: readonly DetailBlock[]
+  readonly color?: string | null
+  readonly templateName?: string
 }
 
 /** The calendar row created when an event proposal is confirmed. */
@@ -180,6 +186,9 @@ interface ProposeEventResultProps {
     readonly recurrence?: RecurrenceFrequency
     readonly recurrenceDays?: readonly DayOfWeek[]
     readonly recurrenceCount?: number
+    readonly details?: readonly DetailBlock[]
+    readonly color?: string | null
+    readonly templateName?: string
   }
   readonly append?: (message: ChatAppendMessage) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
@@ -213,8 +222,19 @@ export function ProposeEventResult({
   onEventResolved,
   inlineDayPreview,
 }: ProposeEventResultProps): React.JSX.Element {
-  const { title, date, start, end, description, recurrence, recurrenceDays, recurrenceCount } =
-    result
+  const {
+    title,
+    date,
+    start,
+    end,
+    description,
+    recurrence,
+    recurrenceDays,
+    recurrenceCount,
+    details,
+    color,
+    templateName,
+  } = result
   const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>('ghost')
   const { range: dayRange, lookup: dayLookup } = useDayEvents(date)
   React.useEffect(() => {
@@ -228,6 +248,9 @@ export function ProposeEventResult({
       recurrence,
       recurrenceDays,
       recurrenceCount,
+      details,
+      color,
+      templateName,
     })
     // Fire once on mount with the proposal identity; deps intentionally omitted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -242,6 +265,9 @@ export function ProposeEventResult({
       recurrence={recurrence}
       recurrenceDays={recurrenceDays}
       recurrenceCount={recurrenceCount}
+      details={details}
+      color={color}
+      templateName={templateName}
       append={append}
       dayRange={dayRange}
       dayLookup={dayLookup}
@@ -316,7 +342,7 @@ export function ToolResultRenderer({
   }
 
   // The message list hides a row by the same predicate, so it gates here too.
-  if (!rendersToolResult(toolInvocation.toolName)) return null
+  if (!rendersToolResult(toolInvocation.toolName, toolInvocation.result)) return null
 
   if (toolInvocation.toolName === 'showWeekCalendar') {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

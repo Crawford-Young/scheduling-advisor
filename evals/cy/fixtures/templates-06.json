@@ -1,0 +1,31 @@
+{
+  "id": "templates-06",
+  "notes": "Names a saved template by what it is for; its id and length come from getTemplates, so that is the first call (system-prompt.ts §'event templates (a name, a title, a length and saved detail blocks) are read with'; system-prompt.ts §'never invent a template id'; tool-definitions.ts §'getTemplates: {').",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Add my piano practice template tomorrow at 7pm please.",
+  "context": {
+    "now": "2032-03-09T05:30:00.000Z",
+    "timeZone": "Pacific/Auckland",
+    "credits": 210,
+    "events": [
+      {
+        "id": "3a02ff3d-2a84-46f1-911c-602b0eb9721a",
+        "title": "Piano lesson",
+        "startAt": "2032-03-11T05:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getTemplates"],
+    "args": {
+      "getTemplates": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "updateEvent", "deleteEvent"]
+  }
+}

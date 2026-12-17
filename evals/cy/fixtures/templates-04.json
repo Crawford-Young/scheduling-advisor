@@ -1,0 +1,31 @@
+{
+  "id": "templates-04",
+  "notes": "Asks for an event from a saved template; the template's id comes only from getTemplates, so that is the first call (system-prompt.ts §'event templates (a name, a title, a length and saved detail blocks) are read with'; system-prompt.ts §'never invent a template id'; tool-definitions.ts §'getTemplates: {').",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Set up a reading session from my template for Sunday morning, 9 to 10.",
+  "context": {
+    "now": "2032-02-04T12:00:00.000Z",
+    "timeZone": "Asia/Kolkata",
+    "credits": 180,
+    "events": [
+      {
+        "id": "66cbf642-34a9-4250-bbd3-7ad7d0803a57",
+        "title": "Yoga",
+        "startAt": "2032-02-05T01:30:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getTemplates"],
+    "args": {
+      "getTemplates": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "updateEvent", "deleteEvent"]
+  }
+}

@@ -53,7 +53,10 @@ export function YourDays({
       {birthYear === null && (
         <p className="text-muted-foreground text-sm">
           Add your birth year in{' '}
-          <Link href="/settings#profile" className="text-foreground underline underline-offset-4">
+          <Link
+            href="/settings?from=reflections#profile"
+            className="text-foreground underline underline-offset-4"
+          >
             Settings
           </Link>{' '}
           to see your life in weeks.

@@ -495,7 +495,7 @@ describe('CalendarPage', () => {
     render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     const page = screen.getByRole('heading', { level: 1 }).parentElement
     expect(page).toHaveClass('flex', 'min-h-full', 'flex-col')
-    // #760: no width cap, the grid takes all the room beside the mini month.
+    // #760: no width cap, the grid takes the whole content width (no mini-month column since #47).
     expect(page).not.toHaveClass('max-w-5xl')
     expect(page).not.toHaveClass('mx-auto')
   })
@@ -503,6 +503,8 @@ describe('CalendarPage', () => {
   it('redirects to /login when unauthenticated', async () => {
     authMock.mockResolvedValueOnce(null as never)
     await expect(CalendarPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fcalendar')
   })
 
   it('passes a valid ?view= and ?date= through unchanged', async () => {

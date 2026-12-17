@@ -151,6 +151,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
   return {
     id: VALID_ID,
     userId: 'user-123',
+    dayVariants: [],
     title: 'Standup',
     description: null,
     location: null,

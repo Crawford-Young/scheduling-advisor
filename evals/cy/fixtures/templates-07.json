@@ -1,0 +1,41 @@
+{
+  "id": "templates-07",
+  "notes": "Wants an existing event made actionable from a saved format. Changing it is an update, so it is proposed first (system-prompt.ts §'## Event details': 'adding blocks is an update: first call'); the swap is never a rename or a rewritten description (system-prompt.ts §'Never rename the event or rewrite its description to do this.'), and never a second event (tool-definitions.ts §'proposeEvent'). Reading the templates first is allowed. The grader cannot check the proposeAction text for a rename, so only the tools are forbidden.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Please make my Cello practice on Friday actionable using one of my saved templates.",
+  "context": {
+    "now": "2032-01-14T09:00:00.000Z",
+    "timeZone": "Europe/Dublin",
+    "credits": 190,
+    "events": [
+      {
+        "id": "7d3c1b52-8e04-4f6a-9a1d-2b5e60c4f713",
+        "title": "Cello practice",
+        "startAt": "2032-01-16T18:00:00.000Z",
+        "endAt": "2032-01-16T19:00:00.000Z"
+      },
+      {
+        "id": "c40e9a17-35b8-4d2f-b6a3-71f8d0e92c45",
+        "title": "Dentist",
+        "startAt": "2032-01-15T10:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": { "required": ["proposeAction"], "allowed": ["getTemplates"] },
+    "args": {
+      "proposeAction": {
+        "calls": 1,
+        "assert": [
+          { "path": "entityType", "equals": "event" },
+          { "path": "entityId", "eventId": "7d3c1b52-8e04-4f6a-9a1d-2b5e60c4f713" }
+        ]
+      }
+    },
+    "forbiddenTools": ["proposeEvent", "updateEvent", "deleteEvent"]
+  }
+}

@@ -784,7 +784,7 @@ test.describe('the birth year', () => {
     await expect(yourDays(page).getByRole('tab')).toHaveCount(0)
     await expect(yourDays(page).getByRole('link', { name: 'Settings' })).toHaveAttribute(
       'href',
-      '/settings#profile',
+      '/settings?from=reflections#profile',
     )
 
     await page.goto('/settings')

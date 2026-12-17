@@ -4,7 +4,7 @@ import { axeViolations } from '../support/axe'
 import { seededEventStart } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
 
-// cybond-specs#27 "Jump + highlight": a day picked in a mini-month keeps the
+// cybond-specs#27 "Jump + highlight": a day picked in the title's date picker keeps the
 // view, jumps there and marks that day in the grid, even inside the range
 // already shown. The mark is app CSS over the library's cells (globals.css),
 // so only a real browser can show it lands on the right cell and reads in both
@@ -44,7 +44,7 @@ function addDays(day: string, days: number): string {
 
 /**
  * A day in the rolling week anchored on `day` (the day before it to five days
- * after) and in its month, other than `day` itself (both mini-months show one
+ * after) and in its month, other than `day` itself (the picker shows one
  * month), or `day` when the window holds no other.
  */
 function otherDayThisWeek(day: string): string {
@@ -114,9 +114,11 @@ function monthCells(page: Page): Locator {
   return viewRegion(page, 'month').getByRole('gridcell')
 }
 
-async function pickInSidebar(page: Page, day: string): Promise<void> {
+/** Picks `day` in the month calendar the header's title opens (cybond-specs#47). */
+async function pickInPicker(page: Page, day: string): Promise<void> {
+  await page.getByRole('button', { name: /^Choose date, / }).click()
   await page
-    .getByRole('complementary', { name: 'Mini calendar' })
+    .getByRole('dialog', { name: 'Choose date' })
     .getByRole('button', { name: miniMonthDayName(day), exact: true })
     .click()
 }
@@ -182,7 +184,7 @@ test.describe('at 1280px', () => {
       await expect(headers).toHaveCount(DAYS_PER_WEEK)
       expect(await marks(headers)).toEqual(Array(DAYS_PER_WEEK).fill(false))
 
-      await pickInSidebar(page, target)
+      await pickInPicker(page, target)
 
       await expect(page).toHaveURL(
         new RegExp(`[?&]view=week&date=${weekUrlDate('week', target)}(&|$)`),
@@ -213,7 +215,7 @@ test.describe('at 1280px', () => {
       const cells = monthCells(page)
       expect((await marks(cells)).some(Boolean)).toBe(false)
 
-      await pickInSidebar(page, target)
+      await pickInPicker(page, target)
 
       await expect(page).toHaveURL(new RegExp(`[?&]view=month&date=${target}(&|$)`))
       const cell = cells.filter({
@@ -230,14 +232,14 @@ test.describe('at 1280px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await openView(page, 'week')
     const headers = dayHeaders(page, 'week')
-    await pickInSidebar(page, otherDayThisWeek(today))
+    await pickInPicker(page, otherDayThisWeek(today))
     await expect.poll(async () => (await marks(headers)).filter(Boolean).length).toBe(1)
 
     await page.getByRole('button', { name: 'Today', exact: true }).click()
     await expect(page).toHaveURL(new RegExp(`[?&]date=${weekUrlDate('week', today)}(&|$)`))
     await expect.poll(async () => (await marks(headers)).some(Boolean)).toBe(false)
 
-    await pickInSidebar(page, otherDayThisWeek(today))
+    await pickInPicker(page, otherDayThisWeek(today))
     await expect.poll(async () => (await marks(headers)).filter(Boolean).length).toBe(1)
     await page.keyboard.press('d')
     await expect(viewRegion(page, 'day')).toBeVisible()
@@ -249,7 +251,7 @@ test.describe('at 375px', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
   // 3 days centre on the picked day, so it is the middle column.
-  test('a day picked in the title mini-month marks the middle 3-day column', async ({ page }) => {
+  test('a day picked in the title date picker marks the middle 3-day column', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await openView(page, '3day')
     const target = otherDayThisWeek(today)

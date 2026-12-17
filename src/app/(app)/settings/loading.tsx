@@ -6,7 +6,7 @@ import { Skeleton } from '@/lib/ui'
 // (Import from Google Calendar joins only while connected, so it is left out.)
 const SECTION_ROWS = [7, 6, 1, 1, 3, 1] as const
 
-export default function SettingsLoading() {
+export default function SettingsLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-2xl">

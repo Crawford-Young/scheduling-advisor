@@ -6,7 +6,12 @@ import { db } from '@/db'
 import { events } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { deleteEventsSchema, editEventsSchema, moveEventsSchema } from '@/lib/schemas/event-bulk'
-import { updateSeriesOccurrencesFor, type SeriesEditResult } from '@/server/core/series-edit'
+import {
+  updateSeriesDayFor,
+  updateSeriesOccurrencesFor,
+  type SeriesDayResult,
+  type SeriesEditResult,
+} from '@/server/core/series-edit'
 import { moveEventRows } from '@/server/event-moves'
 import { sessionUserId } from '@/server/session-user'
 
@@ -14,8 +19,9 @@ import { sessionUserId } from '@/server/session-user'
 // is a client-callable POST: identity comes only from auth() inside (through
 // sessionUserId), and every read and write is scoped to the session user. Cy
 // never calls these: its update and delete go through
-// src/server/chat-event-writes.ts, guarded in the write. "All in series" is a thin wrapper over the shared core
-// (src/server/core/series-edit.ts, cybond-specs#37).
+// src/server/chat-event-writes.ts, guarded in the write. "All in series" and
+// "Every <Weekday>" are thin wrappers over the shared core
+// (src/server/core/series-edit.ts, cybond-specs#37 and #46).
 
 type EventRow = (typeof events)['$inferSelect']
 interface Ok<T> {
@@ -115,6 +121,13 @@ export async function updateSeriesOccurrences(input: unknown): Promise<SeriesEdi
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
   return updateSeriesOccurrencesFor(userId, input)
+}
+
+/** "Every <Weekday>": the wrapper over updateSeriesDayFor (src/server/core/series-edit.ts, cybond-specs#46). */
+export async function updateSeriesDay(input: unknown): Promise<SeriesDayResult> {
+  const userId = await sessionUserId()
+  if (typeof userId !== 'string') return userId
+  return updateSeriesDayFor(userId, input)
 }
 
 /** Applies the same colour / visibility / fixed patch to every selected event. */

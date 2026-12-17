@@ -119,4 +119,36 @@ describe('buildSystemPrompt', () => {
       expect(buildSystemPrompt()).toBe(sys)
     })
   })
+
+  // cybond-specs#45: Cy knows the detail-block formats and the person's own
+  // templates, and gives an event structure instead of renaming it.
+  describe('event details and templates', () => {
+    const sys = buildSystemPrompt()
+
+    it('names every detail block kind an event can carry', () => {
+      expect(sys).toMatch(/## Event details/)
+      for (const kind of ['checklist', 'note', 'link', 'exercise']) {
+        expect(sys).toMatch(new RegExp(`\\*\\*${kind}\\*\\*`))
+      }
+      expect(sys).toMatch(/https only/i)
+    })
+
+    it('says structured details, not a new title or description, make an event trackable', () => {
+      expect(sys).toMatch(/structured details[^.]*actionable/i)
+      expect(sys).toMatch(/never rename[^.]*or rewrite its description/i)
+      expect(sys).toMatch(/`updateEvent`[^.]*`addDetails`/)
+      expect(sys).toMatch(/`proposeAction`[^.]*`\[CONFIRM\]`[^.]*`updateEvent`[^.]*`addDetails`/)
+      expect(sys).toMatch(/never call `updateEvent` as the proposal/i)
+    })
+
+    it("reads the user's own templates with getTemplates and applies one through proposeEvent", () => {
+      expect(sys).toMatch(/`getTemplates\(\)`/)
+      expect(sys).toMatch(/`templateId`[^.]*`proposeEvent`|`proposeEvent`[^.]*`templateId`/)
+      expect(sys).toMatch(/never (?:invent|guess) a template id/i)
+    })
+
+    it('says Cy cannot create, edit or delete templates', () => {
+      expect(sys).toMatch(/cannot create, edit or delete templates/i)
+    })
+  })
 })

@@ -3,13 +3,24 @@
 // the series' RULE the same way, so occurrences generated later (the 8-week
 // window slides on every load) land where the moved ones did. No auth, no db:
 // `updateSeriesOccurrences` (src/server/actions/event-bulk.ts) calls it.
-import { addCalendarDays, wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
+import {
+  MAX_START_MINUTES,
+  MIN_START_MINUTES,
+  type DayVariant,
+} from '@/lib/schemas/series-variants'
+import {
+  DEFAULT_TIME_ZONE,
+  addCalendarDays,
+  wallClockToUtc,
+  zonedWallClock,
+} from '@/lib/series-generation'
 
 const SECONDS_PER_MINUTE = 60
 const MINUTES_PER_DAY = 24 * 60
 const DAYS_PER_WEEK = 7
 const MIN_DURATION_MIN = 1
-const DEFAULT_TIME_ZONE = 'UTC'
+/** A variant's keys when it names its weekday and nothing else: it overrides nothing. */
+export const WEEKDAY_ONLY_KEYS = 1
 
 /** The rule fields of an `event_series` row. */
 export interface SeriesRule {
@@ -89,5 +100,57 @@ export function shiftSeriesRule(rule: SeriesRule, move: OccurrenceMove): SeriesR
     ...(rule.until !== null
       ? { until: shiftedUntil(rule.until, days, rule.timeZone ?? DEFAULT_TIME_ZONE) }
       : {}),
+  }
+}
+
+/** A series rule with its per-weekday variants (cybond-specs#46). */
+export interface VariantRule extends SeriesRule {
+  readonly dayVariants: readonly DayVariant[]
+}
+
+/** A variant series' rule fields to write: never its days, which a move here cannot change. */
+export interface VariantRulePatch {
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly dayVariants: readonly DayVariant[]
+}
+
+function onItsDay(startMinutes: number): boolean {
+  return startMinutes >= MIN_START_MINUTES && startMinutes <= MAX_START_MINUTES
+}
+
+/**
+ * The rule of a series with day variants after "All in series" shifts its
+ * occurrences (cybond-specs#46): the series' start and every variant's own
+ * start move by the same minutes. With `keepLengths` (a plain move: the edited
+ * occurrence kept its length) every row keeps its own length, so the series'
+ * and the variants' lengths stay; otherwise the new length is the series' and
+ * every variant's own length goes (a variant left naming only its weekday goes
+ * too). A move that takes the series' start or any variant's to another day is
+ * `null`: each weekday's rows would land on another weekday, under another
+ * weekday's variant, so the caller refuses it.
+ */
+export function shiftVariantRule(
+  rule: VariantRule,
+  move: OccurrenceMove,
+  keepLengths: boolean,
+): VariantRulePatch | null {
+  const minutes = Math.round(move.shiftSeconds / SECONDS_PER_MINUTE)
+  const starts = [rule.startMinutes, ...rule.dayVariants.flatMap((v) => v.startMinutes ?? [])]
+  if (!starts.every((start) => onItsDay(start + minutes))) return null
+  const dayVariants = rule.dayVariants.flatMap((stored) => {
+    const variant: DayVariant = { ...stored }
+    if (stored.startMinutes !== undefined) variant.startMinutes = stored.startMinutes + minutes
+    if (keepLengths) return [variant]
+    delete variant.durationMin
+    // Only its weekday left: it overrides nothing.
+    return Object.keys(variant).length > WEEKDAY_ONLY_KEYS ? [variant] : []
+  })
+  return {
+    startMinutes: rule.startMinutes + minutes,
+    durationMin: keepLengths
+      ? rule.durationMin
+      : Math.max(MIN_DURATION_MIN, Math.round(move.lengthSeconds / SECONDS_PER_MINUTE)),
+    dayVariants,
   }
 }

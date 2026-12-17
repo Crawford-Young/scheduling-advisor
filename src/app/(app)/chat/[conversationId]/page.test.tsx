@@ -125,7 +125,9 @@ describe('ChatPage', () => {
 
   it('redirects to /login when signed out', async () => {
     authMock.mockResolvedValueOnce(null as never)
+    const { redirect } = await import('next/navigation')
     await expect(renderPage()).rejects.toThrow('REDIRECT')
+    expect(redirect).toHaveBeenCalledWith('/login?callbackUrl=%2Fchat%2F' + CONVO_ID)
   })
 
   it('is not found when the conversation is not the caller’s', async () => {

@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
 import AppLayout from './layout'
 
+const redirectMock = vi.hoisted(() =>
+  vi.fn((url: string): never => {
+    throw new Error(`NEXT_REDIRECT:${url}`)
+  }),
+)
 const toasterProps: { mobileOffset?: unknown } = {}
 const avatarImageProps = vi.hoisted(() => ({ latest: null as Record<string, unknown> | null }))
 vi.mock('@/lib/ui', async (importOriginal) => ({
@@ -19,14 +24,16 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
     return null
   },
 }))
-vi.mock('@/auth', () => ({
-  auth: async () => ({ user: { id: 'user-1', name: 'Ada Lovelace', image: null } }),
-  signOut: vi.fn(),
+const SIGNED_IN = { user: { id: 'user-1', name: 'Ada Lovelace', image: null } }
+const authMock = vi.hoisted(() => vi.fn())
+vi.mock('@/auth', () => ({ auth: () => authMock(), signOut: vi.fn() }))
+const pathnameHeader = vi.hoisted(() => ({ value: null as string | null }))
+vi.mock('next/headers', () => ({
+  headers: async () =>
+    new Headers(pathnameHeader.value === null ? {} : { 'x-pathname': pathnameHeader.value }),
 }))
 vi.mock('next/navigation', () => ({
-  redirect: vi.fn(() => {
-    throw new Error('REDIRECT')
-  }),
+  redirect: (url: string) => redirectMock(url),
   usePathname: () => '/calendar',
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
 }))
@@ -97,6 +104,9 @@ async function renderLayout(): Promise<void> {
 }
 
 beforeEach(() => {
+  authMock.mockReset().mockResolvedValue(SIGNED_IN)
+  pathnameHeader.value = null
+  redirectMock.mockClear()
   dealMock.mockReset().mockResolvedValue(null)
   storedZoneMock.mockReset().mockResolvedValue('UTC')
   document.documentElement.removeAttribute('data-intro')
@@ -104,6 +114,30 @@ beforeEach(() => {
   resetResponsiveSidebarForTests()
 })
 afterEach(() => vi.restoreAllMocks())
+
+describe('AppLayout signed out (#483)', () => {
+  beforeEach(() => authMock.mockResolvedValue(null))
+
+  it('sends the person to /login to come back to the page the proxy saw', async () => {
+    pathnameHeader.value = '/calendar?view=week&date=2026-12-10'
+    await expect(renderLayout()).rejects.toThrow('NEXT_REDIRECT')
+    const url = new URL(redirectMock.mock.calls[0]?.[0] as string, 'https://x.test')
+    expect(url.pathname).toBe('/login')
+    expect(url.searchParams.get('callbackUrl')).toBe('/calendar?view=week&date=2026-12-10')
+  })
+
+  it.each(['//evil.test', 'https://evil.test', '/api/health'])(
+    'falls back to bare /login for an unsafe address: %s',
+    async (unsafe) => {
+      pathnameHeader.value = unsafe
+      await expect(renderLayout()).rejects.toThrow('NEXT_REDIRECT:/login')
+    },
+  )
+
+  it('falls back to bare /login when there is no address header', async () => {
+    await expect(renderLayout()).rejects.toThrow('NEXT_REDIRECT:/login')
+  })
+})
 
 describe('AppLayout installable app (cybond-specs#5)', () => {
   it('mounts the service worker and install-prompt bootstrap in the app shell', async () => {

@@ -9,7 +9,7 @@ const NO_EVENTS: readonly never[] = []
 // control since #803, over a nav-less grid), at the default 07:00–23:00
 // windows. A user whose saved hours (or an all-day event) differ from that
 // still sees the grid resize once when the page streams in.
-export default function CalendarLoading() {
+export default function CalendarLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="flex min-h-full flex-col space-y-6">

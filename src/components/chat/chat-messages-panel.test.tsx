@@ -6,6 +6,7 @@ import { ChatMessagesPanel } from './chat-messages-panel'
 import { APICallError, type UIMessage } from 'ai'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import type { EventProposal } from '@/components/chat/tool-result-renderer'
 
 // What useChat holds after the route streamed an error: the turn ended on the
 // server, so a Retry starts the only turn (#335).
@@ -56,6 +57,9 @@ interface MockProposeEventResultProps {
     readonly title: string
     readonly recurrence?: string
     readonly recurrenceCount?: number
+    readonly details?: unknown
+    readonly color?: string | null
+    readonly templateName?: string
   }
   readonly inlineDayPreview?: boolean
 }
@@ -71,6 +75,9 @@ vi.mock('@/components/chat/tool-result-renderer', () => ({
       data-recurrence={result.recurrence ?? 'none'}
       data-recurrence-count={result.recurrenceCount ?? 'none'}
       data-inline-preview={String(inlineDayPreview)}
+      data-details={JSON.stringify(result.details ?? null)}
+      data-color={JSON.stringify(result.color)}
+      data-template-name={result.templateName ?? 'none'}
     >
       {result.title}
     </div>
@@ -664,6 +671,25 @@ describe('ChatMessagesPanel', () => {
       const standup = cards.find((c) => c.getAttribute('data-tool-call-id') === 'call-2')
       expect(standup).toHaveAttribute('data-recurrence', 'weekly')
       expect(standup).toHaveAttribute('data-recurrence-count', '8')
+    })
+
+    it('carries the template blocks, colour and name into the card (cybond-specs#45)', () => {
+      const details = [
+        {
+          id: 'b6a1e3f0-1c2d-4e5f-8a9b-0c1d2e3f4a5b',
+          kind: 'note' as const,
+          text: 'Rest',
+          shared: false,
+        },
+      ]
+      const templated: readonly EventProposal[] = [
+        { ...carried[0]!, details, color: 'blue', templateName: 'Leg day' },
+      ]
+      render(<ChatMessagesPanel messages={[]} {...noopFns} carriedProposals={templated} />)
+      const card = screen.getByTestId('carried-proposal')
+      expect(card).toHaveAttribute('data-details', JSON.stringify(details))
+      expect(card).toHaveAttribute('data-color', '"blue"')
+      expect(card).toHaveAttribute('data-template-name', 'Leg day')
     })
 
     it('leaves the inline day preview unset on carried cards', () => {

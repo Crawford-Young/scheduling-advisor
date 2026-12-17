@@ -29,6 +29,10 @@ vi.mock('drizzle-orm', () => ({
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
+vi.mock('@/server/queries/cy-templates', () => ({
+  getCyTemplates: vi.fn(),
+  applyCyTemplate: vi.fn(),
+}))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
@@ -50,6 +54,7 @@ describe('mode registry (habits model)', () => {
     expect([...m.toolNames].sort()).toEqual([...expectedTools].sort())
     expect(m.toolNames).toContain('proposeEvent')
     expect(m.toolNames).toContain('getGoals')
+    expect(m.toolNames).toContain('getTemplates')
     expect(m.toolNames).toContain('proposeMeasureEntry')
     expect(m.toolNames).not.toContain('createEvent')
     expect(m.toolNames).not.toContain('createEvents')

@@ -33,6 +33,10 @@ vi.mock('drizzle-orm', () => ({
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
+vi.mock('@/server/queries/cy-templates', () => ({
+  getCyTemplates: vi.fn(),
+  applyCyTemplate: vi.fn(),
+}))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
@@ -62,6 +66,7 @@ import { createEvents } from '@/server/actions/chat-mutations'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { buildChatTools, pickTools, CHAT_TOOL_NAMES, type ChatToolSet } from '@/lib/chat/tools'
 import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
+import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
 import { logMeasureEntry } from '@/server/actions/measures'
 
 const FIXED_EVENT_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
@@ -101,11 +106,12 @@ describe('buildChatTools (habits model)', () => {
     mockLimit.mockResolvedValue([{ fixed: false, details: [] }])
   })
 
-  it('exposes exactly the 13 tools, getHabits, getGoals and proposeMeasureEntry included and no habit create tool', () => {
+  it('exposes exactly the 14 tools, getHabits, getGoals, getTemplates and proposeMeasureEntry included and no habit create tool', () => {
     expect(Object.keys(buildChatTools('u1', 'UTC')).sort()).toEqual([...CHAT_TOOL_NAMES].sort())
-    expect(CHAT_TOOL_NAMES).toHaveLength(13)
+    expect(CHAT_TOOL_NAMES).toHaveLength(14)
     expect(CHAT_TOOL_NAMES).toContain('getHabits')
     expect(CHAT_TOOL_NAMES).toContain('getGoals')
+    expect(CHAT_TOOL_NAMES).toContain('getTemplates')
     expect(CHAT_TOOL_NAMES).toContain('proposeMeasureEntry')
   })
 
@@ -1209,6 +1215,134 @@ describe('buildChatTools (habits model)', () => {
     const all = buildChatTools('u1', 'UTC')
     const props = { title: 'Standup', date: '2026-01-01', start: '09:00', end: '09:15' }
     await expect(execute(all, 'proposeEvent', props)).resolves.toEqual(props)
+  })
+
+  // cybond-specs#45: Cy reads the session user's own templates and can build a
+  // proposal from one; the card still writes nothing until the person approves.
+  describe('templates', () => {
+    const TEMPLATE_ID = '6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b'
+    const OWN_TEMPLATES = [
+      {
+        id: TEMPLATE_ID,
+        name: 'Leg day',
+        title: 'Legs',
+        durationMinutes: 90,
+        details: ['checklist: Warm-up (2 items)'],
+      },
+    ]
+    const FRESH_BLOCKS = [
+      {
+        id: 'fresh-1',
+        kind: 'checklist' as const,
+        label: 'Warm-up',
+        items: [{ id: 'fresh-2', text: 'Bike 5 min', done: false }],
+        shared: false,
+      },
+    ]
+    const props = { title: 'Legs', date: '2026-01-01', start: '18:00', end: '19:30' }
+
+    beforeEach(() => {
+      vi.mocked(getCyTemplates).mockReset()
+      vi.mocked(applyCyTemplate).mockReset()
+    })
+
+    it("getTemplates answers the session user's own templates and takes no input", async () => {
+      vi.mocked(getCyTemplates).mockResolvedValueOnce(OWN_TEMPLATES)
+      // A model-sent user id is not an input: the read binds the session user itself.
+      const result = await execute(buildChatTools('u1', 'UTC'), 'getTemplates', { userId: 'u2' })
+      expect(result).toEqual({ templates: OWN_TEMPLATES })
+      expect(getCyTemplates).toHaveBeenCalledWith()
+    })
+
+    it('getTemplates takes an empty object only', () => {
+      const schema = buildChatTools('u1', 'UTC').getTemplates.inputSchema as z.ZodTypeAny
+      expect(toJSONSchema(schema)).toMatchObject({ type: 'object', properties: {} })
+    })
+
+    it("proposeEvent with a templateId carries the template's fresh blocks, colour and name, never the id", async () => {
+      vi.mocked(applyCyTemplate).mockResolvedValueOnce({
+        name: 'Leg day',
+        color: 'blue',
+        details: FRESH_BLOCKS,
+      })
+      const result = await execute(buildChatTools('u1', 'UTC'), 'proposeEvent', {
+        ...props,
+        templateId: TEMPLATE_ID,
+      })
+      expect(result).toEqual({
+        ...props,
+        color: 'blue',
+        details: FRESH_BLOCKS,
+        templateName: 'Leg day',
+      })
+      expect(applyCyTemplate).toHaveBeenCalledWith(TEMPLATE_ID)
+    })
+
+    it("proposeEvent answers an error (no card) for a template that is not the caller's", async () => {
+      vi.mocked(applyCyTemplate).mockResolvedValueOnce(null)
+      const result = await execute(buildChatTools('u1', 'UTC'), 'proposeEvent', {
+        ...props,
+        templateId: TEMPLATE_ID,
+      })
+      expect(result).toEqual({ error: 'Template not found' })
+    })
+
+    it('proposeEvent without a templateId never reads templates', async () => {
+      await execute(buildChatTools('u1', 'UTC'), 'proposeEvent', props)
+      expect(applyCyTemplate).not.toHaveBeenCalled()
+    })
+
+    it('proposeEvent sends the model a slim shape: no blocks, colour or ids, only a block count', () => {
+      const { toModelOutput } = buildChatTools('u1', 'UTC').proposeEvent
+      const full = { ...props, color: 'blue', details: FRESH_BLOCKS, templateName: 'Leg day' }
+      const out = toModelOutput?.({ toolCallId: 'c1', input: props, output: full })
+      expect(out).toEqual({
+        type: 'json',
+        value: { ...props, templateName: 'Leg day', blockCount: FRESH_BLOCKS.length },
+      })
+      expect(JSON.stringify(out)).not.toContain('Warm-up')
+      expect(JSON.stringify(out)).not.toContain('fresh-1')
+    })
+
+    it('proposeEvent sends the model a plain echo or an error unchanged', () => {
+      const { toModelOutput } = buildChatTools('u1', 'UTC').proposeEvent
+      expect(toModelOutput?.({ toolCallId: 'c1', input: props, output: props })).toEqual({
+        type: 'json',
+        value: props,
+      })
+      const error = { error: 'Template not found' }
+      expect(toModelOutput?.({ toolCallId: 'c1', input: props, output: error })).toEqual({
+        type: 'json',
+        value: error,
+      })
+    })
+
+    it('proposeEvent counts no blocks when a malformed output carries a non-list details', () => {
+      const { toModelOutput } = buildChatTools('u1', 'UTC').proposeEvent
+      const out = toModelOutput?.({
+        toolCallId: 'c1',
+        input: props,
+        output: { ...props, details: 'x' },
+      })
+      expect(out).toEqual({ type: 'json', value: { ...props, blockCount: 0 } })
+    })
+
+    it('proposeEvent input strips model-supplied details, color and templateName', () => {
+      const schema = buildChatTools('u1', 'UTC').proposeEvent.inputSchema as z.ZodTypeAny
+      const parsed = schema.parse({
+        ...props,
+        details: FRESH_BLOCKS,
+        color: 'red',
+        templateName: 'Forged',
+      })
+      expect(parsed).toEqual(props)
+    })
+
+    it('proposeEvent takes an optional templateId', () => {
+      const schema = buildChatTools('u1', 'UTC').proposeEvent.inputSchema as z.ZodTypeAny
+      expect(schema.safeParse({ ...props, templateId: TEMPLATE_ID }).success).toBe(true)
+      expect(schema.safeParse({ ...props, templateId: 7 }).success).toBe(false)
+    })
   })
 
   describe('proposeEvent schema', () => {

@@ -2,7 +2,7 @@ import { ViewTransition } from 'react'
 import { Skeleton } from '@/lib/ui'
 
 // Mirrors the page: the back link and title, then the Today check-in.
-export default function CheckInLoading() {
+export default function CheckInLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-2xl space-y-6">

@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import Link from 'next/link'
-import { redirect } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
 import { ArrowLeft } from 'lucide-react'
 import { auth } from '@/auth'
 import { localDateKey } from '@/lib/check-in-prompt'
@@ -13,7 +13,7 @@ import { GoalBuilder } from '@/components/goals/goal-builder'
 /** The goal builder (cybond-specs#39): an ongoing goal or a milestone, by hand or from templates. */
 export default async function NewGoalPage(): Promise<React.JSX.Element> {
   const session = await auth()
-  if (!session?.user?.id) redirect('/login')
+  if (!session?.user?.id) redirectToLoginAt('/goals/new')
   const [measures, prefs, zone] = await Promise.all([
     getMeasureList(),
     getUnitPrefs(),

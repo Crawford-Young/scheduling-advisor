@@ -1,5 +1,6 @@
 import { auth } from '@/auth'
-import { redirect, notFound } from 'next/navigation'
+import { redirectToLoginAt } from '@/server/login-redirect'
+import { notFound } from 'next/navigation'
 import { db } from '@/db'
 import { conversations } from '@/db/schema'
 import { eq, and, isNull } from 'drizzle-orm'
@@ -45,10 +46,10 @@ export default async function ChatPage({
   params,
   searchParams,
 }: PageProps): Promise<React.JSX.Element> {
-  const session = await auth()
-  if (!session?.user?.id) redirect('/login')
-
   const { conversationId } = await params
+  const session = await auth()
+  if (!session?.user?.id) redirectToLoginAt(`/chat/${conversationId}`)
+
   if (!conversationIdSchema.safeParse(conversationId).success) notFound()
 
   const [conversation] = await db
