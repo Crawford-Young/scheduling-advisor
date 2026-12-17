@@ -54,6 +54,7 @@ const WEEKS = {
   edit: 3,
   oneOff: 4,
   axe: 5,
+  popoverAxe: 7,
 } as const
 
 /** The Sunday (00:00 UTC) of the current week. */
@@ -339,9 +340,16 @@ test.describe('at 1280px', () => {
     // The popover's Edit turns it into the library's short form; its Save opens
     // the app's full edit dialog, seeded from it.
     const popover = page.getByRole('dialog', { name: prefix, exact: true })
+    // cybond-specs#46: the popover and the edit dialog say how it repeats, linked to the series.
+    await expect(popover.getByTestId('series-pattern')).toHaveText(/Repeats · Every Tuesday/)
+    await expect(popover.getByRole('link', { name: 'View series' })).toHaveAttribute(
+      'href',
+      `/events?edit=${seeded.seriesId}`,
+    )
     await popover.getByRole('button', { name: 'Edit', exact: true }).click()
     await popover.getByRole('button', { name: 'Save', exact: true }).click()
     const edit = page.getByRole('dialog', { name: 'Edit event' })
+    await expect(edit.getByTestId('series-pattern')).toHaveText(/Repeats · Every Tuesday/)
     await edit.getByLabel('Title').fill(renamed)
     await edit.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(question(page)).toContainText(`Save the changes to only this "${prefix}"`)
@@ -378,6 +386,25 @@ test.describe('at 1280px', () => {
       .toEqual(shifted(before, Object.keys(before), SHIFT_MS))
     await expect(question(page)).toHaveCount(0)
   })
+
+  // cybond-specs#46: the popover's "Repeats" line and its link, in both themes.
+  for (const [themeIndex, theme] of THEMES.entries()) {
+    test(`the popover's series line has no axe violations in the ${theme} theme`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const prefix = await freshPrefix(TITLE_SCOPE, `popover axe ${theme}`)
+      const sunday = await sundayOf(WEEKS.popoverAxe + themeIndex)
+      await seedTuesdaySeries(prefix, sunday)
+      const region = await openWeek(page, sunday, theme)
+
+      const grip = await gripOf(chip(region, prefix), prefix)
+      await page.mouse.click(grip.x, grip.y)
+      const popover = page.getByRole('dialog', { name: prefix, exact: true })
+      await expect(popover.getByTestId('series-pattern')).toBeVisible()
+      await expectNoAxeViolations(page)
+    })
+  }
 
   for (const [themeIndex, theme] of THEMES.entries()) {
     test(`the question has no axe violations in the ${theme} theme`, async ({ page }) => {

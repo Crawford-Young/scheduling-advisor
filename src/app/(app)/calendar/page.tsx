@@ -11,6 +11,7 @@ import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
+import { getSeriesForUser } from '@/server/queries/series'
 import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
@@ -31,6 +32,7 @@ import { parseWeekParam } from '@/lib/calendar-week-param'
 import { parseViewParam } from '@/lib/calendar-view'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
 import { buildDetailViews } from '@/lib/detail-views'
+import { buildSeriesLinks } from '@/lib/series-pattern-words'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
@@ -106,16 +108,22 @@ export default async function CalendarPage({
   // My templates (cybond-specs#31) feed both calendar dialogs; slice 1 offers
   // them nowhere else, the first run included. The session user's import
   // links (#444) stay here: each event gets one boolean from them, and its
-  // Google calendar's colour (#674 C), the owner's own page only.
+  // Google calendar's colour (#674 C), the owner's own page only. The
+  // session user's own series give each occurrence its "Repeats · …" line
+  // (cybond-specs#46): only the words and the link reach the client.
   const now = new Date()
-  const [dbEvents, reflection, timeZone, myTemplates, imported, colors] = await Promise.all([
-    getUserEvents(),
-    getDayReflection(),
-    getViewerTimeZone(),
-    getMyTemplates(),
-    importedTargets(userId, now),
-    importedColors(userId),
-  ])
+  const [dbEvents, reflection, timeZone, myTemplates, imported, colors, series] = await Promise.all(
+    [
+      getUserEvents(),
+      getDayReflection(),
+      getViewerTimeZone(),
+      getMyTemplates(),
+      importedTargets(userId, now),
+      importedColors(userId),
+      getSeriesForUser(userId),
+    ],
+  )
+  const seriesInfo = buildSeriesLinks(series)
   const answerable = reflection === null ? [] : answerableEvents(reflection)
   const dayEventIds = new Set(reflection?.events.map((e) => e.id))
   // The evening card mounts only with an event to answer; the day's private
@@ -205,6 +213,7 @@ export default async function CalendarPage({
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
           sessionSummaries={sessionSummaries}
           detailViews={detailViews}
+          seriesInfo={seriesInfo}
           myTemplates={myTemplates}
           saveEventAsTemplate={saveEventAsTemplate}
         />

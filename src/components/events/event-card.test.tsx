@@ -85,9 +85,34 @@ describe('EventCard — a series', () => {
   it('heads the card with the title and stacks its type, pattern and next start', () => {
     renderCard(seriesTableRow())
     expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
-    expect(card()).toHaveTextContent('Repeating')
-    expect(card()).toHaveTextContent(/Mon\/Wed\/Fri/)
+    expect(card()).toHaveTextContent('Repeating · Mon, Wed, Fri · 7:00 AM · 30m')
     expect(card()).toHaveTextContent(/Next Dec 9/)
+  })
+
+  // cybond-specs#46: the pattern in words, linked to the series.
+  // In place, like the row's Edit: a link to /events?edit= would drop the list's view.
+  it('opens the series from its pattern words, named with its title', async () => {
+    renderCard(seriesTableRow())
+    const words = within(card()).getByRole('button', { name: 'Mon, Wed, Fri: Morning run' })
+    expect(words).toHaveTextContent('Mon, Wed, Fri')
+    expect(within(card()).queryByRole('link', { name: /Mon, Wed, Fri/ })).toBeNull()
+    await userEvent.click(words)
+    expect(seriesActions.openEdit).toHaveBeenCalled()
+  })
+
+  it('ends the pattern line with the end date when the series has one', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ until: '2026-08-01T12:00:00.000Z' }) }))
+    expect(card()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · ends 8/1/2026')
+  })
+
+  it('says "Every weekday" for a Monday-to-Friday series', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ weekdays: [1, 2, 3, 4, 5] }) }))
+    expect(card()).toHaveTextContent('Repeating · Every weekday')
+  })
+
+  it('says "Every day" for a daily series', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ freq: 'daily', weekdays: null }) }))
+    expect(card()).toHaveTextContent('Repeating · Every day')
   })
 
   it('names the goal the series works toward in its meta lines, linked to the goal', () => {
