@@ -20,6 +20,7 @@ interface FinishOptions {
 }
 let capturedOnFinish: ((options: FinishOptions) => Promise<void>) | undefined
 let capturedOnError: ((error: Error) => void) | undefined
+let capturedGenerateId: (() => string) | undefined
 const sendMessageMock = vi.fn().mockResolvedValue(undefined)
 const regenerateMock = vi.fn().mockResolvedValue(undefined)
 const setMessagesMock = vi.fn()
@@ -29,12 +30,14 @@ interface UseChatConfig {
   readonly onError?: (error: Error) => void
   readonly transport?: unknown
   readonly messages?: UIMessage[]
+  readonly generateId?: () => string
 }
 
 vi.mock('@ai-sdk/react', () => ({
-  useChat: ({ onFinish, onError }: UseChatConfig) => {
+  useChat: ({ onFinish, onError, generateId }: UseChatConfig) => {
     capturedOnFinish = onFinish
     capturedOnError = onError
+    capturedGenerateId = generateId
     return {
       messages: useChatMessages,
       sendMessage: sendMessageMock,
@@ -70,6 +73,8 @@ vi.mock('ai', async (importOriginal) => ({
     }
   },
 }))
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 function messageText(message: UIMessage): string {
   return message.parts
@@ -212,6 +217,7 @@ describe('ChatSurface', () => {
     useChatStatus = 'ready'
     capturedOnFinish = undefined
     capturedOnError = undefined
+    capturedGenerateId = undefined
     capturedTransportOptions = undefined
     capturedInlineDayPreview = undefined
     capturedCarriedProposals = undefined
@@ -294,6 +300,35 @@ describe('ChatSurface', () => {
       expect(prepared?.body).toEqual({
         conversationId: 'c1',
         messages: [{ role: 'user', content: 'hi' }],
+        trigger,
+      })
+    },
+  )
+
+  // #885: each turn's id is a uuid the route stores it under, so a Retry
+  // (which resends the same turn) is told apart from an identical new question.
+  it('gives every message a fresh uuid', () => {
+    renderSurface()
+    const first = capturedGenerateId?.()
+    const second = capturedGenerateId?.()
+    expect(first).toMatch(UUID_PATTERN)
+    expect(second).toMatch(UUID_PATTERN)
+    expect(first).not.toBe(second)
+  })
+
+  it.each(['submit-message', 'regenerate-message'] as const)(
+    'sends the turn’s uuid with its %s',
+    (trigger) => {
+      renderSurface()
+      const id = crypto.randomUUID()
+      const prepared = capturedTransportOptions?.prepareSendMessagesRequest({
+        messages: [{ id, role: 'user', parts: [{ type: 'text', text: 'yes' }] }],
+        body: { conversationId: 'c1' },
+        trigger,
+      })
+      expect(prepared?.body).toEqual({
+        conversationId: 'c1',
+        messages: [{ role: 'user', content: 'yes', id }],
         trigger,
       })
     },

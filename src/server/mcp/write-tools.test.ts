@@ -129,6 +129,7 @@ const EVENT = {
   fixed: false,
   tracked: false,
   seriesId: null,
+  seriesPattern: null,
   location: 'Main St',
   description: 'Bring the form',
   details: [],
@@ -157,8 +158,12 @@ function run(name: string, args: unknown, actor: McpActor = ACTOR): Promise<Tool
 function expectNoWrite(): void {
   for (const core of Object.values(cores)) expect(core).not.toHaveBeenCalled()
 }
-function target(seriesId: string | null = null, fixed = false): void {
-  guard.mockResolvedValue({ data: { seriesId, fixed } })
+function target(
+  seriesId: string | null = null,
+  fixed = false,
+  seriesPattern: string | null = null,
+): void {
+  guard.mockResolvedValue({ data: { seriesId, fixed, seriesPattern } })
 }
 
 /** Arguments each tool accepts, for the cases that hold for all five. */
@@ -384,6 +389,22 @@ describe('update_event', () => {
     expect(answer).toEqual({
       outcome: 'ok',
       data: { updated: 1, event: EVENT, untrustedFields: EVENT_FIELDS },
+    })
+  })
+
+  it('answers one updated series occurrence with the series’ words the guard read', async () => {
+    target(A_SERIES, false, 'Mon, Wed, Fri')
+    cores.updateEventFor.mockResolvedValue({ data: { ...ROW, seriesId: A_SERIES } } as never)
+
+    const answer = await run('update_event', { id: A_EVENT, scope: 'this', title: 'Dentist' })
+
+    expect(answer).toEqual({
+      outcome: 'ok',
+      data: {
+        updated: 1,
+        event: { ...EVENT, seriesId: A_SERIES, seriesPattern: 'Mon, Wed, Fri' },
+        untrustedFields: EVENT_FIELDS,
+      },
     })
   })
 

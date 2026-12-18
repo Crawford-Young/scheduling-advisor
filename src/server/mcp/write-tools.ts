@@ -426,7 +426,8 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
         await createEventFor(identityOf(actor), { ...textFields(input), ...instants(input) }),
       )
       if ('outcome' in reply) return reply
-      return { data: writtenEvent(actor, toMcpEvent(reply.data), input) }
+      // A new event is a one-off: it belongs to no series.
+      return { data: writtenEvent(actor, toMcpEvent(reply.data, null), input) }
     },
     target: (_input, data) => data?.event.id,
   }),
@@ -470,7 +471,8 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
           ),
         )
         if ('outcome' in reply) return reply
-        return { data: { updated: 1, ...writtenEvent(actor, toMcpEvent(reply.data), input) } }
+        const stored = toMcpEvent(reply.data, target.data.seriesPattern)
+        return { data: { updated: 1, ...writtenEvent(actor, stored, input) } }
       }
       if (target.data.seriesId === null) return { outcome: 'refused', message: NOT_IN_SERIES }
       const reply = write(

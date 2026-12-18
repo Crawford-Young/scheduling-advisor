@@ -83,6 +83,29 @@ describe('readResentTurn on Postgres', () => {
     expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('answered')
   })
 
+  // #885: the resent turn's own id is the stored user row's id.
+  it('with its id: answered when the reply follows the user row stored under it', async () => {
+    const turnId = randomUUID()
+    await db.insert(messages).values([
+      { id: turnId, conversationId, role: 'user', content: TEXT, createdAt: new Date(BASE) },
+      {
+        conversationId,
+        role: 'assistant',
+        content: 'Here is your plan.',
+        createdAt: new Date(BASE + SECOND_MS),
+      },
+    ])
+    expect(await readResentTurn(OWNER, conversationId, TEXT, turnId)).toBe('answered')
+  })
+
+  it('with another id: unstored when the reply follows an identical, earlier question', async () => {
+    await storeRows(conversationId, [
+      ['user', TEXT],
+      ['assistant', 'Here is your plan.'],
+    ])
+    expect(await readResentTurn(OWNER, conversationId, TEXT, randomUUID())).toBe('unstored')
+  })
+
   it('unstored when the newest reply answers another question, though an older row matches', async () => {
     await storeRows(conversationId, [
       ['user', TEXT],

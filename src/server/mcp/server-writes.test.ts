@@ -124,6 +124,7 @@ const EVENT = {
   fixed: false,
   tracked: false,
   seriesId: null,
+  seriesPattern: null,
   location: 'Main St',
   description: 'Bring the form',
   details: [],
@@ -317,7 +318,7 @@ afterEach(() => {
 
 /** Sets what the first read of an update or a delete finds. */
 function target(seriesId: string | null, fixed = false): void {
-  guard.mockResolvedValue({ data: { seriesId, fixed } })
+  guard.mockResolvedValue({ data: { seriesId, fixed, seriesPattern: null } })
 }
 
 describe('a write with a hook that allows it', () => {

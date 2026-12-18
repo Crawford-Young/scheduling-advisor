@@ -25,6 +25,7 @@ import {
   getEventFor,
   getHabitsFor,
   getScheduleFor,
+  listSeriesFor,
   searchEventsFor,
 } from '@/server/core/reads'
 import type { McpActorClaims, McpScope } from '@/server/mcp/actor'
@@ -90,6 +91,24 @@ async function seedTrackedSeries(userId: string, title: string): Promise<string>
   const [row] = await db
     .insert(eventSeries)
     .values({ userId, title, freq: 'weekly', startMinutes: 600, durationMin: 60, tracked: true })
+    .returning({ id: eventSeries.id })
+  return row!.id
+}
+
+type NewSeries = Partial<typeof eventSeries.$inferInsert>
+
+/** A weekly series that is not a habit, so the habits cases above never see it. */
+async function seedSeries(userId: string, values: NewSeries = {}): Promise<string> {
+  const [row] = await db
+    .insert(eventSeries)
+    .values({
+      userId,
+      title: 'Series',
+      freq: 'weekly',
+      startMinutes: 600,
+      durationMin: 60,
+      ...values,
+    })
     .returning({ id: eventSeries.id })
   return row!.id
 }
@@ -382,5 +401,106 @@ describe('paging (the cursor is a position, never an identity, and ties resume b
       earlierPast.id,
       ...byId(undated),
     ])
+  })
+})
+
+describe('series reads (cybond-specs#46): own series only, merged sources under their target', () => {
+  // The person's Tuesday run, with a Tuesday variant, and the jog merged into
+  // it; the other user's series, one of them planted as merged into the
+  // person's run. Only each query's owner condition keeps theirs out.
+  const RUN_WORDS = 'Every Tuesday: 1 variant'
+  const seedRun = (): Promise<string> =>
+    seedSeries(OWNER, {
+      title: 'Robin run',
+      weekdays: [2],
+      dayVariants: [{ weekday: 2, title: 'Long run', startMinutes: 420 }],
+    })
+
+  it('list_series answers the person’s series with counts, next start, sources and variants', async () => {
+    const now = Date.now()
+    const run = await seedRun()
+    const jog = await seedSeries(OWNER, { title: 'Robin jog', weekdays: [4], mergedIntoId: run })
+    const theirs = await seedSeries(OTHER, { title: 'Their series', weekdays: [1] })
+    const theirSource = await seedSeries(OTHER, {
+      title: 'Their source',
+      weekdays: [3],
+      mergedIntoId: run,
+    })
+    const next = new Date(now + MS_PER_DAY)
+    await seedEvent(OWNER, { seriesId: run, startAt: new Date(now - MS_PER_DAY), endAt: null })
+    await seedEvent(OWNER, { seriesId: run, startAt: next, endAt: null })
+    await seedEvent(OWNER, { seriesId: run, startAt: new Date(now + 2 * MS_PER_DAY), endAt: null })
+    // Their occurrence in the person's run, sooner than any of the person's.
+    await seedEvent(OTHER, { seriesId: run, startAt: new Date(now + MS_PER_MINUTE), endAt: null })
+
+    const core = dataOf(await listSeriesFor(OWNER, { limit: MAX_PAGE_LIMIT }))
+    const tool = await call('list_series', { limit: MAX_PAGE_LIMIT })
+
+    for (const list of [core.series, tool.structuredContent!.series]) {
+      const ids = idsOf(list)
+      expect(ids).toContain(run)
+      expect(ids).not.toContain(jog)
+      expect(ids).not.toContain(theirs)
+      expect(ids).not.toContain(theirSource)
+      expect((list as readonly { readonly id: string }[]).find((s) => s.id === run)).toEqual({
+        id: run,
+        name: 'Robin run',
+        pattern: RUN_WORDS,
+        tracked: false,
+        nextOccurrence: next.toISOString(),
+        occurrenceCount: 3,
+        mergedFrom: [{ id: jog, name: 'Robin jog' }],
+        variants: [{ weekday: 2, title: 'Long run', time: '07:00' }],
+      })
+    }
+    expect(core.nextCursor).toBeNull()
+    const theirList = dataOf(await listSeriesFor(OTHER, { limit: MAX_PAGE_LIMIT })).series
+    expect(theirList.find((series) => series.id === theirs)).toMatchObject({
+      mergedFrom: [],
+      occurrenceCount: 0,
+    })
+    expect(idsOf(theirList)).not.toContain(theirSource)
+    expect(idsOf(theirList)).not.toContain(run)
+  })
+
+  it('list_series answers no next start when every occurrence is past', async () => {
+    const past = await seedSeries(OWNER, { title: 'Robin past', weekdays: [5] })
+    await seedEvent(OWNER, { seriesId: past, startAt: new Date('2020-01-03T09:00:00Z') })
+
+    const core = dataOf(await listSeriesFor(OWNER, { limit: MAX_PAGE_LIMIT }))
+
+    expect(core.series.find((series) => series.id === past)).toMatchObject({
+      pattern: 'Every Friday',
+      nextOccurrence: null,
+      occurrenceCount: 1,
+    })
+  })
+
+  it('get_schedule and get_event name the series’ pattern, and none for their series', async () => {
+    const run = await seedRun()
+    const theirs = await seedSeries(OTHER, { title: 'Their series', weekdays: [1] })
+    const SERIES_DAY = '2027-05-11'
+    const start = new Date(`${SERIES_DAY}T09:00:00Z`)
+    const inRun = await seedEvent(OWNER, { seriesId: run, startAt: start, endAt: null })
+    // Planted: the person's event naming their series. Only the series read's
+    // owner condition keeps their series' words out.
+    const inTheirs = await seedEvent(OWNER, { seriesId: theirs, startAt: start, endAt: null })
+    const oneOff = await seedEvent(OWNER, { startAt: start, endAt: null })
+    const range = { from: SERIES_DAY, to: SERIES_DAY, timeZone: 'UTC' }
+
+    const core = dataOf(await getScheduleFor(OWNER, range))
+    const tool = await call('get_schedule', range)
+
+    for (const list of [core.events, tool.structuredContent!.events]) {
+      const patterns = Object.fromEntries(
+        (list as readonly { readonly id: string; readonly seriesPattern: string | null }[]).map(
+          (event) => [event.id, event.seriesPattern],
+        ),
+      )
+      expect(patterns).toEqual({ [inRun.id]: RUN_WORDS, [inTheirs.id]: null, [oneOff.id]: null })
+    }
+    expect(dataOf(await getEventFor(OWNER, { id: inRun.id })).event.seriesPattern).toBe(RUN_WORDS)
+    const event = (await call('get_event', { id: inRun.id })).structuredContent!.event
+    expect((event as { seriesPattern: unknown }).seriesPattern).toBe(RUN_WORDS)
   })
 })

@@ -18,6 +18,7 @@ vi.mock('@/server/core/reads', async (importOriginal) => ({
   getEventFor: vi.fn(),
   getHabitsFor: vi.fn(),
   getDayRatingsFor: vi.fn(),
+  listSeriesFor: vi.fn(),
 }))
 vi.mock('@/server/core/events', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/core/events')>()),
@@ -51,6 +52,7 @@ import {
   getEventFor,
   getHabitsFor,
   getScheduleFor,
+  listSeriesFor,
   searchEventsFor,
 } from '@/server/core/reads'
 import { deleteSeriesFor } from '@/server/core/series'
@@ -85,6 +87,7 @@ const CORES = [
   getEventFor,
   getHabitsFor,
   getDayRatingsFor,
+  listSeriesFor,
   getWriteTargetFor,
   createEventFor,
   updateEventFor,
@@ -101,6 +104,7 @@ const VALID_ARGS: Readonly<Record<string, unknown>> = {
   search_events: { query: 'dentist' },
   get_event: { id: EVENT_ID },
   get_habits: {},
+  list_series: {},
   get_day_ratings: { from: '2026-12-01', to: '2026-12-07' },
   create_event: { title: 'Run' },
   update_event: { id: EVENT_ID, scope: 'this', title: 'Run' },

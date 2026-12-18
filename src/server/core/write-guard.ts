@@ -5,7 +5,13 @@ import { events, eventSeries } from '@/db/schema'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { logger } from '@/lib/logger'
 import { errorName } from '@/lib/log-error'
-import { NOT_FOUND, READ_FAILED, type ReadResult } from '@/server/core/reads'
+import { describeSeriesPattern } from '@/lib/series-pattern-words'
+import {
+  NOT_FOUND,
+  READ_FAILED,
+  SERIES_PATTERN_COLUMNS,
+  type ReadResult,
+} from '@/server/core/reads'
 
 // What an MCP write tool reads before it changes or deletes an event
 // (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN module, never
@@ -29,6 +35,13 @@ export interface WriteTarget {
    * occurrence of the series is, whatever its status or time.
    */
   readonly fixed: boolean
+  /**
+   * The series' pattern in words, so an update of one occurrence answers the
+   * event as `get_event` would. Null for a one-off, for a fixed event (the
+   * write is refused, so its series is never read) and for a series row that
+   * is not the caller's.
+   */
+  readonly seriesPattern: string | null
 }
 
 const targetSchema = z.strictObject({ id: z.guid(), scope: z.enum(['this', 'series']) })
@@ -56,17 +69,20 @@ export async function getWriteTargetFor(
       .limit(SINGLE_ROW_LIMIT)
     if (event === undefined) return { error: NOT_FOUND }
     const { seriesId } = event
-    if (scope === 'this' || event.fixed || seriesId === null) {
-      return { data: { seriesId, fixed: event.fixed } }
+    if (event.fixed || seriesId === null) {
+      return { data: { seriesId, fixed: event.fixed, seriesPattern: null } }
     }
 
     const [series] = await db
-      .select({ fixed: eventSeries.fixed })
+      .select({ fixed: eventSeries.fixed, ...SERIES_PATTERN_COLUMNS })
       .from(eventSeries)
       .where(and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId)))
       .limit(SINGLE_ROW_LIMIT)
+    const seriesPattern = series === undefined ? null : describeSeriesPattern(series)
+    // One event is changed alone: its series row and its other occurrences are not.
+    if (scope === 'this') return { data: { seriesId, fixed: false, seriesPattern } }
     if (series === undefined) return { error: NOT_FOUND }
-    if (series.fixed) return { data: { seriesId, fixed: true } }
+    if (series.fixed) return { data: { seriesId, fixed: true, seriesPattern } }
 
     // Any occurrence, not only the upcoming pending ones a series write
     // reaches: a check-in can complete a fixed upcoming occurrence, and a rule
@@ -76,7 +92,7 @@ export async function getWriteTargetFor(
       .from(events)
       .where(and(eq(events.userId, userId), eq(events.seriesId, seriesId), eq(events.fixed, true)))
       .limit(SINGLE_ROW_LIMIT)
-    return { data: { seriesId, fixed: fixedOccurrence !== undefined } }
+    return { data: { seriesId, fixed: fixedOccurrence !== undefined, seriesPattern } }
   } catch (error) {
     logger.error(
       { userId, read: 'getWriteTargetFor', errorName: errorName(unwrapQueryError(error)) },
