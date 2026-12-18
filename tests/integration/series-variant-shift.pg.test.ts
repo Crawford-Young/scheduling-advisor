@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// "All in series" on a series with day variants, against a real Postgres
-// (cybond-specs#46, docs/agents/series-and-habits.md): `updateSeriesOccurrencesFor`
-// shifts each variant's own time with the series', keeps each row's own length
-// on a plain move, sets one length on a length change, leaves a variant's own
-// title on its weekday, and refuses a move to another day. The rows and the
-// series row are read back after every call. Only `next/cache` and
-// `server-only` are mocked.
+// "All in series" against a real Postgres, on series with and without day
+// variants (cybond-specs#46, #853, docs/agents/series-and-habits.md):
+// `updateSeriesOccurrencesFor` shifts each variant's own time with the series',
+// keeps each row's own length on a plain move (a row generation ended at a
+// spring-forward gap's end keeps its rule's length), sets one length on a
+// length change, leaves a variant's own title on its weekday, and refuses a
+// variant series' move to another day. The rows and the series row are read
+// back after every call. Only `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -15,6 +16,7 @@ import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
 import { SERIES_VARIANT_DAYS_ERROR, SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
+import type { DayVariant } from '@/lib/schemas/series-variants'
 import { localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -381,6 +383,137 @@ describe('"All in series" on a series with no variants keeps each row its own le
     const rows = await rowsOf(seriesId)
     expect(lengthOf(rows.find((r) => r.id === other!.id)!)).toBe(DURATION_MIN)
     expect(lengthOf(rows.find((r) => r.id === edited!.id)!)).toBe(MONDAY_DURATION_MIN)
+  })
+})
+
+describe('"All in series" keeps a skipped end where generation puts it on a plain move (#853)', () => {
+  // New York skips 02:00-03:00 on Sunday 2026-03-08. A row whose end the gap
+  // swallows is stored ending at the gap's end, 03:00 EDT, so its wall-clock
+  // span is longer than the rule's length; a plain move keeps the rule's.
+  const NY = 'America/New_York'
+  /** The week of New York's spring-forward Sunday: the app's clock, a Wednesday. */
+  const NY_GAP_WEEK_NOW = '2026-03-04T12:00:00.000Z'
+  /** Sunday 2026-03-08 at 01:30 and 01:00 EST. */
+  const NY_GAP_0130 = '2026-03-08T06:30:00.000Z'
+  const NY_GAP_0100 = '2026-03-08T06:00:00.000Z'
+  /** The gap's end, 03:00 EDT: where generation stores an end the skipped hour swallows. */
+  const NY_GAP_END = '2026-03-08T07:00:00.000Z'
+  const HALF_PAST_ONE = MINUTES_PER_HOUR + DURATION_MIN
+  const TWO_HOURS_MIN = 2 * MINUTES_PER_HOUR
+
+  /** A weekly New York series through the app's own create, with any day variants. */
+  async function seedNewYork(
+    weekdays: number[],
+    startMinutes: number,
+    durationMin: number,
+    dayVariants: DayVariant[] = [],
+  ): Promise<string> {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(NY_GAP_WEEK_NOW) })
+    const created = await createSeriesFor(OWNER, {
+      title: 'Night shift',
+      freq: 'weekly',
+      weekdays,
+      startMinutes,
+      durationMin,
+      timeZone: NY,
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    if (dayVariants.length > 0) {
+      const stored = await updateSeriesFor(OWNER, { id: created.data.id, dayVariants })
+      if (!('data' in stored)) throw new Error('the variant was not stored')
+    }
+    return created.data.id
+  }
+
+  async function rowAt(seriesId: string, startAt: string): Promise<Row> {
+    const row = (await rowsOf(seriesId)).find((r) => r.startAt.toISOString() === startAt)
+    if (!row) throw new Error(`no row at ${startAt}`)
+    return row
+  }
+
+  /** The first upcoming row after `after`, on the wall clock of New York's `weekday`. */
+  async function nextOn(seriesId: string, weekday: number, after: string): Promise<Row> {
+    const row = (await rowsOf(seriesId)).find((r) => {
+      const wc = zonedWallClock(NY, r.startAt)
+      return r.startAt > new Date(after) && localWeekday(wc.year, wc.month, wc.day) === weekday
+    })
+    if (!row) throw new Error('no later row on that weekday')
+    return row
+  }
+
+  function span(row: Row): readonly [string, string] {
+    return [row.startAt.toISOString(), row.endAt.toISOString()]
+  }
+
+  it.each([
+    [
+      '+1 h, to 03:00-03:30 EDT',
+      MS_PER_HOUR,
+      ['2026-03-08T07:00:00.000Z', '2026-03-08T07:30:00.000Z'],
+    ],
+    [
+      '-1 h, to 00:30-01:00 EST',
+      -MS_PER_HOUR,
+      ['2026-03-08T05:30:00.000Z', '2026-03-08T06:00:00.000Z'],
+    ],
+  ] as const)(
+    'moves the 01:30 30-minute row, stored to the gap end, %s',
+    async (_name, shiftMs, expected) => {
+      const seriesId = await seedNewYork([SUNDAY], HALF_PAST_ONE, DURATION_MIN)
+      const gapRow = await rowAt(seriesId, NY_GAP_0130)
+      expect(gapRow.endAt.toISOString()).toBe(NY_GAP_END)
+      const edited = await nextOn(seriesId, SUNDAY, NY_GAP_0130)
+
+      const result = await updateSeriesOccurrencesFor(OWNER, {
+        eventId: edited.id,
+        ...moved(edited, shiftMs, DURATION_MIN),
+      })
+
+      expect(result).toHaveProperty('data')
+      const after = (await rowsOf(seriesId)).find((r) => r.id === gapRow.id)!
+      expect(span(after)).toEqual(expected)
+      expect((await seriesRow(seriesId)).durationMin).toBe(DURATION_MIN)
+    },
+  )
+
+  it('keeps the 01:00 120-minute row 120 wall-clock minutes, not its 60 real ones', async () => {
+    const seriesId = await seedNewYork([SUNDAY], MINUTES_PER_HOUR, TWO_HOURS_MIN)
+    const gapRow = await rowAt(seriesId, NY_GAP_0100)
+    expect(gapRow.endAt.toISOString()).toBe(NY_GAP_END)
+    const edited = await nextOn(seriesId, SUNDAY, NY_GAP_0100)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited.id,
+      ...moved(edited, MS_PER_HOUR, TWO_HOURS_MIN),
+    })
+
+    // 02:00 is skipped, so it starts at 03:00 EDT and ends 120 minutes on, 05:00 EDT.
+    expect(result).toHaveProperty('data')
+    const after = (await rowsOf(seriesId)).find((r) => r.id === gapRow.id)!
+    expect(span(after)).toEqual(['2026-03-08T07:00:00.000Z', '2026-03-08T09:00:00.000Z'])
+    expect((await seriesRow(seriesId)).durationMin).toBe(TWO_HOURS_MIN)
+  })
+
+  it("keeps a Sunday variant's own 45 minutes on its gap row when a Wednesday row moves", async () => {
+    const seriesId = await seedNewYork(
+      [SUNDAY, WEDNESDAY],
+      START_HOUR * MINUTES_PER_HOUR,
+      DURATION_MIN,
+      [{ weekday: SUNDAY, startMinutes: HALF_PAST_ONE, durationMin: MONDAY_DURATION_MIN }],
+    )
+    const gapRow = await rowAt(seriesId, NY_GAP_0130)
+    expect(gapRow.endAt.toISOString()).toBe(NY_GAP_END)
+    const edited = await nextOn(seriesId, WEDNESDAY, NY_GAP_WEEK_NOW)
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited.id,
+      ...moved(edited, MS_PER_HOUR, DURATION_MIN),
+    })
+
+    // Sunday's 02:30 is skipped: 03:00 EDT, and the variant's 45 minutes on.
+    expect(result).toHaveProperty('data')
+    const after = (await rowsOf(seriesId)).find((r) => r.id === gapRow.id)!
+    expect(span(after)).toEqual(['2026-03-08T07:00:00.000Z', '2026-03-08T07:45:00.000Z'])
   })
 })
 

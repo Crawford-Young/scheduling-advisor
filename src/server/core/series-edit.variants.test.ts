@@ -180,6 +180,34 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
   })
 
   it.each([
+    ['without variants', [] as DayVariant[], '1800'],
+    [
+      "with a variant's own length",
+      [{ weekday: MONDAY, durationMin: 45 }] as DayVariant[],
+      '(CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN 2700::int ELSE 1800::int END)',
+    ],
+  ])(
+    "keeps a row its weekday's rule length on a plain move when its end is generation's, %s",
+    async (_name, dayVariants, ruleSeconds) => {
+      reads(dayVariants)
+
+      await updateSeriesOccurrencesFor(USER, {
+        eventId: EVENT_ID,
+        startAt: '2026-01-07T10:00:00.000Z',
+        endAt: '2026-01-07T10:30:00.000Z',
+      })
+
+      // A row whose end is where generation ends its weekday's rule length
+      // (a spring-forward gap stores a swallowed end at the gap's end, #853)
+      // keeps that length, not its longer wall-clock span.
+      const end = render(occurrenceSet().endAt)
+      expect(end).toContain(`(CASE WHEN events.endAt = (SELECT CASE`)
+      expect(end).toContain(`make_interval(secs => ${ruleSeconds})`)
+      expect(end).toContain(`THEN ${ruleSeconds} WHEN extract(epoch from`)
+    },
+  )
+
+  it.each([
     ['without variants', [] as DayVariant[]],
     ['with a variant', [{ weekday: MONDAY, startMinutes: 600 }] as DayVariant[]],
   ])(

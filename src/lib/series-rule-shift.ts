@@ -40,7 +40,7 @@ export interface SeriesRule {
 export interface OccurrenceMove {
   /** The wall-clock shift in the series' zone (`wallClockShiftSeconds`). */
   readonly shiftSeconds: number
-  /** Every target's new length. */
+  /** The edited occurrence's new length: every target's on a length change, not a plain move. */
   readonly lengthSeconds: number
 }
 
@@ -81,19 +81,19 @@ function shiftedUntil(until: Date, days: number, zone: string): Date {
  * nothing, and `until` moves by the same days. A monthly or yearly rule
  * cannot follow a move to another day (the nth ordinal, month lengths and
  * leap years make any moved rule disagree with the moved occurrences), so
- * that returns `null` and the caller refuses the move. With `keepLength` (a
+ * that returns `null` and the caller refuses the move. With `keepLengths` (a
  * plain move: every row keeps its own length) the rule's length stays too.
  */
 export function shiftSeriesRule(
   rule: SeriesRule,
   move: OccurrenceMove,
-  keepLength = false,
+  keepLengths: boolean,
 ): SeriesRulePatch | null {
   const total = rule.startMinutes + Math.round(move.shiftSeconds / SECONDS_PER_MINUTE)
   const days = Math.floor(total / MINUTES_PER_DAY)
   const patch = {
     startMinutes: total - days * MINUTES_PER_DAY,
-    durationMin: keepLength
+    durationMin: keepLengths
       ? rule.durationMin
       : Math.max(MIN_DURATION_MIN, Math.round(move.lengthSeconds / SECONDS_PER_MINUTE)),
   }

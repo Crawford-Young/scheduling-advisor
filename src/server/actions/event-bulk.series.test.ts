@@ -534,10 +534,34 @@ describe('updateSeriesOccurrences — time', () => {
         ['2026-03-07T07:30:00.000Z', '2026-03-07T08:00:00.000Z'],
       )
       // A plain move: each row ends its own length after its new start (#853).
-      const ownLength = expect.objectContaining({
+      // A row whose end is where generation ends the rule's hour (a gap
+      // stores a swallowed end at the gap's end) keeps that hour; any other
+      // keeps its wall-clock span from its rule time, or real time where that
+      // reads at or before it (a repeated hour).
+      const ruleFrom = ruleWall('events.startAt', ZONE, RULE_MINUTES)
+      const wallSpan = expect.objectContaining({
         op: 'sql',
-        text: '(CASE WHEN ? > 0 THEN ? ELSE extract(epoch from (? - ?)) END)::float8',
+        values: [
+          ownWall('events.endAt', ZONE),
+          expect.objectContaining({
+            text: 'GREATEST(?, ?)',
+            values: [ruleFrom, ownWall('events.startAt', ZONE)],
+          }),
+        ],
       })
+      const ownLength = {
+        op: 'sql',
+        text: '(CASE WHEN ? = ? THEN ? WHEN ? > 0 THEN ? ELSE extract(epoch from (? - ?)) END)::float8',
+        values: [
+          'events.endAt',
+          generationEndAt(ruleFrom, 'events.startAt', ZONE, HOUR_S),
+          HOUR_S,
+          wallSpan,
+          wallSpan,
+          'events.endAt',
+          'events.startAt',
+        ],
+      }
       expect(set.endAt).toEqual(movedEnd(ZONE, HOUR_S, ownLength, RULE_MINUTES))
     })
 
