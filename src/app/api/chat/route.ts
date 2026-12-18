@@ -2,7 +2,7 @@ import { after, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
-import { eq, desc, and, isNull } from 'drizzle-orm'
+import { eq, ne, desc, and, isNull } from 'drizzle-orm'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import {
   APICallError,
@@ -24,6 +24,7 @@ import { extractText } from '@/lib/chat/message-content'
 import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
+import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -229,7 +230,8 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   // Every end of a turn bumps the conversation's expiry, then frees the lock
   // the chat page reads to tell a reply still in flight (#48): a settle does,
-  // after its charge, and so does any end without one, below. The release
+  // after its charge or its cut-off marker, and so does any end without one,
+  // below. The release
   // never throws either. turnEnded resolves once the lock is free; the
   // browser's error part waits for it (#883, below).
   let markTurnEnded!: () => void
@@ -253,10 +255,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
   const readTurnInputs = async (): Promise<TurnInputs> => {
+    // A cut-off marker (#894) is no turn: it is never sent to the model and
+    // takes no slot of the history limit.
     const history = await db
       .select()
       .from(messages)
-      .where(eq(messages.conversationId, conversationId))
+      .where(and(eq(messages.conversationId, conversationId), ne(messages.role, CUT_OFF_ROLE)))
       .orderBy(desc(messages.createdAt))
       .limit(mode.historyLimit)
     // The viewer's zone (tz cookie, UTC fallback) dates the context block and
@@ -368,9 +372,18 @@ export async function POST(req: NextRequest): Promise<Response> {
       return false
     }
   }
-  // A turn cut short by its deadline (src/server/chat-settle.ts). The cut
-  // step's text count is read here, as the turn settles; a charged one
-  // stores the empty reply row (#894).
+  // Stores a cut turn's marker row (#894). Never throws: a failure costs
+  // only the marker, and a reload shows the question with Retry instead.
+  const storeCutOff = async (): Promise<void> => {
+    try {
+      await db.insert(messages).values({ conversationId, role: CUT_OFF_ROLE, content: '' })
+    } catch (err) {
+      safeLogError('Failed to store the cut-off marker', err, { conversationId })
+    }
+  }
+  // A turn cut short by its deadline (src/server/chat-settle.ts): never
+  // charged, it stores its cut-off marker (#894). The cut step's text count
+  // is read here, as the turn settles, for the usage log.
   const settleCancelled = (steps: readonly CompletedStep[]): void => {
     settleCancelledTurn(steps, {
       settle,
@@ -378,9 +391,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       tier: tierConfig.tier,
       multiplier: tierConfig.multiplier,
       modeName: mode.name,
-      conversationId,
-      storeEmptyReply: () => storeReply(''),
-      charge,
+      storeCutOff,
       bumpExpiry: endTurn,
     })
   }

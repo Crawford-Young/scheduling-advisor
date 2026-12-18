@@ -1218,6 +1218,25 @@ describe('ChatSurface', () => {
       expect(regenerateMock).toHaveBeenCalledTimes(1)
     })
 
+    // #894 ruling: a turn its deadline cut short stores a cut-off marker. It is
+    // replayed as an assistant message with no parts and cut-off metadata (the
+    // panel shows it as "Cy was cut off" with Retry), never as the error row,
+    // and Retry's regenerate drops it as the trailing assistant message.
+    it('a turn its deadline cut short lands as its cut-off row, not the error row', async () => {
+      const cut: ConversationMessage[] = [
+        ...initialMessages,
+        { id: 'cut-1', role: 'cut_off', content: '' },
+      ]
+      const view = render(surface(true))
+      view.rerender(surface(false, cut))
+      await vi.waitFor(() => expect(setMessagesMock).toHaveBeenCalledTimes(1))
+      expect(setMessagesMock.mock.calls[0]![0]).toEqual([
+        uiMessage('seed-1', 'user', 'Previously said'),
+        { id: 'cut-1', role: 'assistant', parts: [], metadata: { cutOff: true } },
+      ])
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+    })
+
     it('a reply that landed gets no error row', async () => {
       useChatMessages = [
         uiMessage('seed-1', 'user', 'Previously said'),

@@ -1,6 +1,7 @@
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { and, desc, eq, isNull, type SQL } from 'drizzle-orm'
+import { and, desc, eq, isNull, ne, type SQL } from 'drizzle-orm'
+import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import type { NewestTurn } from '@/lib/chat/reply-pending'
 
 /** What a resent user turn finds stored: see `readResentTurn`. */
@@ -34,7 +35,8 @@ function ownLiveConversation(userId: string, conversationId: string): SQL | unde
  * before #885) the text alone decides, as before: never charged twice.
  * - `unstored`: anything else; the turn is new.
  * Newest by created_at, as the route's history read and the replay order both
- * take it. Plain server module: the caller passes the userId it got from auth().
+ * take it. Cut-off markers are skipped as the history read skips them (#894):
+ * a cut turn's Retry finds its question `stored` and runs it. Plain server module: the caller passes the userId it got from auth().
  */
 export async function readResentTurn(
   userId: string,
@@ -46,7 +48,7 @@ export async function readResentTurn(
     .select({ id: messages.id, role: messages.role, content: messages.content })
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-    .where(ownLiveConversation(userId, conversationId))
+    .where(and(ownLiveConversation(userId, conversationId), ne(messages.role, CUT_OFF_ROLE)))
     .orderBy(desc(messages.createdAt))
     .limit(RESENT_TURN_ROWS)
   // Text alone with no id; with one, the row must be stored under it too.

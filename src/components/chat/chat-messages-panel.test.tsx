@@ -403,6 +403,60 @@ describe('ChatMessagesPanel', () => {
     expect(screen.queryByTestId('tool-result')).not.toBeInTheDocument()
   })
 
+  // #894 ruling: a turn its deadline cut short is replayed after a reload as a
+  // cut-off message (no parts, cut-off metadata): "Cy was cut off" under the
+  // question, in plain text, with Retry to run the turn again.
+  describe('a cut-off row (#894)', () => {
+    const asked = textMessage('u1', 'user', 'Plan my week')
+    const cutOff: UIMessage = { id: 'c1', role: 'assistant', parts: [], metadata: { cutOff: true } }
+
+    it('says Cy was cut off under the question, from Cy, with Retry', async () => {
+      const { container } = render(<ChatMessagesPanel messages={[asked, cutOff]} {...noopFns} />)
+      const note = screen.getByText('Cy was cut off.')
+      const row = note.closest('.justify-start') as HTMLElement
+      expect(cyAvatars(row)).toHaveLength(1)
+      expect(within(row).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+      // History, not a fresh failure: no alert.
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('its Retry calls onRetry once, bare', () => {
+      const onRetry = vi.fn()
+      render(<ChatMessagesPanel messages={[asked, cutOff]} {...noopFns} onRetry={onRetry} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(onRetry).toHaveBeenCalledTimes(1)
+      expect(onRetry).toHaveBeenCalledWith()
+    })
+
+    it('offers no Retry once a newer question follows it', () => {
+      const next = textMessage('u2', 'user', 'Just Monday then')
+      render(<ChatMessagesPanel messages={[asked, cutOff, next]} {...noopFns} />)
+      expect(screen.getByText('Cy was cut off.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    })
+
+    it('offers no Retry while a turn is loading', () => {
+      render(<ChatMessagesPanel messages={[asked, cutOff]} {...noopFns} isLoading />)
+      expect(screen.getByText('Cy was cut off.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    })
+
+    it('leaves Retry to the error row when there is one', () => {
+      render(<ChatMessagesPanel messages={[asked, cutOff]} {...noopFns} error={serverError()} />)
+      expect(screen.getByText('Cy was cut off.')).toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1)
+      expect(screen.getByRole('alert')).toHaveTextContent(CHAT_STREAM_ERROR_MESSAGE)
+    })
+
+    it('an assistant message with no parts and no cut-off metadata still shows nothing', () => {
+      const empty: UIMessage = { id: 'e1', role: 'assistant', parts: [] }
+      render(<ChatMessagesPanel messages={[asked, empty]} {...noopFns} />)
+      expect(screen.queryByText('Cy was cut off.')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    })
+  })
+
   describe('error state', () => {
     it('renders the error message and a Retry button when an error is present', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} error={serverError()} />)

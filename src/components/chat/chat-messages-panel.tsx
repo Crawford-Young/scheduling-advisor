@@ -14,6 +14,7 @@ import type {
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
+import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT, turnInFlightPlace } from '@/lib/chat/turn-in-flight'
@@ -301,7 +302,26 @@ export function ChatMessagesPanel({
             </p>
           </div>
         )}
-        {messages.map((message) => {
+        {messages.map((message, index) => {
+          if (isCutOffMessage(message)) {
+            // #894: a turn its deadline cut short, replayed after a reload. Only
+            // the newest one, with nothing running and no error row, offers Retry.
+            const retryable = index === messages.length - 1 && !isLoading && !recovery
+            return (
+              <div key={message.id} className="flex justify-start gap-2">
+                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+                  <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
+                  {retryable && (
+                    // A bare call: the click event must never reach regenerate (#486).
+                    <Button type="button" variant="ghost" size="sm" onClick={() => onRetry?.()}>
+                      {RETRY_LABEL}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )
+          }
           const text = extractText(message.parts)
           if (message.role !== 'user' && !text && !message.parts.some(drawsSomething)) return null
           return message.role === 'user' ? (

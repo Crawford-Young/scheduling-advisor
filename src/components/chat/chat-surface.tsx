@@ -8,6 +8,7 @@ import { ChatMessagesPanel } from '@/components/chat/chat-messages-panel'
 import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import type { ConversationMessage } from '@/server/queries/conversations'
+import { CUT_OFF_METADATA, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
@@ -123,14 +124,17 @@ export function ChatSurface({
   )
 
   // Replayed history is text-only (proposeEvent tool blocks are never
-  // persisted), mapped into the ai@7 UIMessage shape ({ parts: [text] }).
+  // persisted), mapped into the ai@7 UIMessage shape ({ parts: [text] }). A
+  // cut-off marker (#894) becomes an assistant message with no parts, which the
+  // panel shows as "Cy was cut off": Retry's regenerate drops it as the
+  // trailing assistant message and resends the question.
   const replayedMessages = React.useMemo<UIMessage[]>(
     () =>
-      initialMessages.map((m) => ({
-        id: m.id,
-        role: m.role,
-        parts: [{ type: 'text' as const, text: m.content }],
-      })),
+      initialMessages.map((m) =>
+        m.role === CUT_OFF_ROLE
+          ? { id: m.id, role: 'assistant', parts: [], metadata: CUT_OFF_METADATA }
+          : { id: m.id, role: m.role, parts: [{ type: 'text' as const, text: m.content }] },
+      ),
     [initialMessages],
   )
 

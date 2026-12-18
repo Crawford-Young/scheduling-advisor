@@ -22,8 +22,17 @@ interface StoredRow {
 const { store, model, afterTasks } = vi.hoisted(() => ({
   // Rows in insert order; seq stands in for created_at. `failReplyInserts`
   // assistant inserts throw before the next one stores; `failExtract` makes
-  // reading the reply's text throw (#886).
-  store: { rows: [] as StoredRow[], seq: 0, failReplyInserts: 0, failExtract: false },
+  // reading the reply's text throw (#886); `failCutOffInserts` cut-off marker
+  // inserts throw (#894).
+  store: {
+    rows: [] as StoredRow[],
+    seq: 0,
+    failReplyInserts: 0,
+    failExtract: false,
+    failCutOffInserts: 0,
+    // One entry per full-row (history) read: whether it left markers out.
+    historyReads: [] as Array<{ readonly skipCutOffs: boolean }>,
+  },
   // One entry per provider call: the parts it streams, or an error it throws.
   // An ABORT entry in parts is the turn's deadline passing there (#894): the
   // parts before it stream, then `deadline` aborts the turn.
@@ -40,12 +49,23 @@ const ABORT = 'ABORT'
 // An in-memory db: the conversation guard always finds the caller's live
 // conversation; every messages read returns the newest rows first, as the
 // route's `orderBy(desc(createdAt))` asks, with the projection's columns. A
-// row stored with no id gets one, as the column's default does.
+// read whose condition names the cut-off role (#894) leaves those rows out,
+// as its SQL does; no other condition is applied. A row stored with no id
+// gets one, as the column's default does.
 vi.mock('@/db', async () => {
   const schema = await import('@/db/schema')
   const { randomUUID } = await import('node:crypto')
-  const newestFirst = (n: number, projection?: Record<string, unknown>): unknown[] =>
+  const { PgDialect } = await import('drizzle-orm/pg-core')
+  const { CUT_OFF_ROLE } = await import('@/lib/chat/cut-off')
+  const skipsCutOffs = (condition: unknown): boolean =>
+    new PgDialect().sqlToQuery(condition as never).params.includes(CUT_OFF_ROLE)
+  const newestFirst = (
+    n: number,
+    projection: Record<string, unknown> | undefined,
+    skipCutOffs: boolean,
+  ): unknown[] =>
     [...store.rows]
+      .filter((row) => !skipCutOffs || row.role !== CUT_OFF_ROLE)
       .sort((a, b) => b.seq - a.seq)
       .slice(0, n)
       .map((row) =>
@@ -63,6 +83,10 @@ vi.mock('@/db', async () => {
             store.failReplyInserts--
             throw new Error('insert failed')
           }
+          if (row.role === CUT_OFF_ROLE && store.failCutOffInserts > 0) {
+            store.failCutOffInserts--
+            throw new Error('insert failed')
+          }
           store.rows.push({ ...row, id: row.id ?? randomUUID(), seq: ++store.seq })
           return []
         },
@@ -72,11 +96,18 @@ vi.mock('@/db', async () => {
           if (table === schema.conversations) {
             return { where: async () => [{ model: 'sonnet' }] }
           }
+          let skipCutOffs = false
           const query = {
             innerJoin: () => query,
-            where: () => query,
+            where: (condition: unknown) => {
+              skipCutOffs = skipsCutOffs(condition)
+              return query
+            },
             orderBy: () => query,
-            limit: async (n: number) => newestFirst(n, projection),
+            limit: async (n: number) => {
+              if (projection === undefined) store.historyReads.push({ skipCutOffs })
+              return newestFirst(n, projection, skipCutOffs)
+            },
           }
           return query
         },
@@ -292,6 +323,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     store.seq = 0
     store.failReplyInserts = 0
     store.failExtract = false
+    store.failCutOffInserts = 0
+    store.historyReads = []
     model.calls = 0
   })
 
@@ -598,13 +631,11 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     })
   })
 
-  // #894: a turn its deadline cuts short is charged for what it delivered, so
-  // it stores the same empty reply row a charged tool-only turn does (#886):
-  // its Retry reads as answered and is refused, not run and charged again.
+  // #894 ruling: a turn its deadline cuts short is not charged. It stores a
+  // cut-off marker row, which a reload shows as "Cy was cut off" under the
+  // question; its Retry runs the turn again and is charged normally, once.
   describe('a Retry after a turn its deadline cut short (#894)', () => {
     const CUT_TEXT = 'Sure, here is the first part of your plan'
-    // The cut step's delivered text, charged as output at 4 characters a token.
-    const CUT_CHARGE = Math.floor(CUT_TEXT.length / 4)
     const DEADLINE_CUT = {
       parts: [
         { type: 'stream-start', warnings: [] },
@@ -614,28 +645,75 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       ],
     }
     const DEADLINE_CUT_EMPTY = { parts: [{ type: 'stream-start', warnings: [] }, ABORT] }
+    const MARKER = { role: 'cut_off', content: '' }
 
-    it('a charged cut turn stores an empty reply row; its Retry is refused, charged once in total', async () => {
+    it.each([
+      ['after part of a reply', DEADLINE_CUT],
+      ['before any output', DEADLINE_CUT_EMPTY],
+    ])('a turn cut %s stores its marker and is not charged', async (_name, cut) => {
+      model.plan = [cut]
+      await send('Plan my week', 'submit-message', randomUUID())
+      expect(stored()).toEqual([{ role: 'user', content: 'Plan my week' }, MARKER])
+      expect(deductTokens).not.toHaveBeenCalled()
+    })
+
+    it('its Retry runs the turn and is charged once; a second Retry is refused', async () => {
       model.plan = [DEADLINE_CUT, ANSWERED]
       const id = randomUUID()
       await send('Plan my week', 'submit-message', id)
+      const retried = await send('Plan my week', 'regenerate-message', id)
+      expect(retried.status).toBe(200)
+      expect(retried.body).toContain('Here is your plan.')
       expect(stored()).toEqual([
         { role: 'user', content: 'Plan my week' },
-        { role: 'assistant', content: '' },
+        MARKER,
+        { role: 'assistant', content: 'Here is your plan.' },
       ])
-      const retried = await send('Plan my week', 'regenerate-message', id)
-      expect(retried.status).toBe(409)
-      expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
-      expect(stored()).toHaveLength(2)
-      expect(model.calls).toBe(1)
+      expect(model.calls).toBe(2)
       expect(deductTokens).toHaveBeenCalledOnce()
-      expect(deductTokens).toHaveBeenCalledWith('u1', CUT_CHARGE)
+      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+
+      // A second Retry, or the same Retry from another tab: already answered.
+      const again = await send('Plan my week', 'regenerate-message', id)
+      expect(again.status).toBe(409)
+      expect(JSON.parse(again.body)).toEqual(REPLY_ANSWERED)
+      expect(stored()).toHaveLength(3)
+      expect(model.calls).toBe(2)
+      expect(deductTokens).toHaveBeenCalledOnce()
     })
 
-    it('a cut turn whose empty row fails to store is not charged; its Retry is, once', async () => {
+    it('the marker is never sent to the model', async () => {
       model.plan = [DEADLINE_CUT, ANSWERED]
       const id = randomUUID()
-      store.failReplyInserts = 1
+      await send('Plan my week', 'submit-message', id)
+      await send('Plan my week', 'regenerate-message', id)
+      expect(lastModelTurns()).toEqual([{ role: 'user', content: 'Plan my week' }])
+      // The history read leaves markers out in its SQL, so none takes a slot.
+      expect(store.historyReads.at(-1)).toEqual({ skipCutOffs: true })
+    })
+
+    it('a turn cut twice keeps both markers; its next Retry is still answered, charged once', async () => {
+      model.plan = [DEADLINE_CUT, DEADLINE_CUT_EMPTY, ANSWERED]
+      const id = randomUUID()
+      await send('Plan my week', 'submit-message', id)
+      await send('Plan my week', 'regenerate-message', id)
+      expect(deductTokens).not.toHaveBeenCalled()
+      const retried = await send('Plan my week', 'regenerate-message', id)
+      expect(retried.status).toBe(200)
+      expect(stored()).toEqual([
+        { role: 'user', content: 'Plan my week' },
+        MARKER,
+        MARKER,
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(deductTokens).toHaveBeenCalledOnce()
+      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+    })
+
+    it('a cut turn whose marker fails to store is still not charged; its Retry is, once', async () => {
+      model.plan = [DEADLINE_CUT, ANSWERED]
+      const id = randomUUID()
+      store.failCutOffInserts = 1
       await send('Plan my week', 'submit-message', id)
       expect(stored()).toEqual([{ role: 'user', content: 'Plan my week' }])
       expect(deductTokens).not.toHaveBeenCalled()
@@ -645,20 +723,25 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         { role: 'user', content: 'Plan my week' },
         { role: 'assistant', content: 'Here is your plan.' },
       ])
-      expect(model.calls).toBe(2)
       expect(deductTokens).toHaveBeenCalledOnce()
       expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
     })
 
-    it('a cut turn worth nothing stores no row and is not charged; its Retry is answered', async () => {
-      model.plan = [DEADLINE_CUT_EMPTY, ANSWERED]
-      const id = randomUUID()
-      await send('Plan my week', 'submit-message', id)
-      expect(stored()).toEqual([{ role: 'user', content: 'Plan my week' }])
-      const retried = await send('Plan my week', 'regenerate-message', id)
-      expect(retried.status).toBe(200)
-      expect(deductTokens).toHaveBeenCalledOnce()
-      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+    // A new question after a cut: the marker stays in the table but takes no
+    // history slot, and the model gets both questions.
+    it('a new question after a cut sends the model the earlier question, not the marker', async () => {
+      model.plan = [DEADLINE_CUT, ANSWERED]
+      await send('Plan my week', 'submit-message', randomUUID())
+      await send('Just Monday then', 'submit-message', randomUUID())
+      expect(stored()).toEqual([
+        { role: 'user', content: 'Plan my week' },
+        MARKER,
+        { role: 'user', content: 'Just Monday then' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(lastModelTurns()).toEqual([
+        { role: 'user', content: 'Plan my week\nJust Monday then' },
+      ])
     })
   })
 })

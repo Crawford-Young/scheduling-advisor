@@ -113,7 +113,13 @@ vi.mock('@/server/queries/cy-goals', () => ({
   getCyMeasure: vi.fn().mockResolvedValue(null),
 }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
-vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
+vi.mock('drizzle-orm', () => ({
+  eq: vi.fn(),
+  ne: vi.fn(),
+  desc: vi.fn(),
+  and: vi.fn(),
+  isNull: vi.fn(),
+}))
 
 import { auth } from '@/auth'
 import { buildContextBlock } from '@/lib/chat/context-builder'

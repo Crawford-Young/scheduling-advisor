@@ -85,13 +85,12 @@ export function weighStep(step: CompletedStep, failureMessage: string): number {
   }
 }
 
-// #530: the steps a cancelled turn pays for, or null when any step's finish
-// reason cannot be read. That read runs after the turn is marked settled, so
-// it is guarded: before #530 its throw escaped the settle and left the whole
-// turn uncharged, and the charge stays exactly that (nothing for the turn,
-// the cut step's text included), logged by error name only. The usage log
-// and the expiry bump still run. A turn whose every reason reads is judged
-// as before.
+// #530: the steps a cancelled turn's logged weight counts, or null when any
+// step's finish reason cannot be read. That read runs after the turn is
+// marked settled, so it is guarded: the turn then weighs nothing (the cut
+// step's text included), logged by error name only. The marker, the usage
+// log and the expiry bump still run. A cancelled turn is never charged
+// (#894), so this weight is the logged cost only.
 function paidSteps(steps: readonly CompletedStep[]): readonly CompletedStep[] | null {
   try {
     return steps.filter((step) => !unpaidFinish(step.finishReason))
@@ -105,7 +104,8 @@ function paidSteps(steps: readonly CompletedStep[]): readonly CompletedStep[] | 
 export const NOT_CHARGED_NO_ROW = 'chat turn not charged: no reply row stored'
 
 // What the route hands the cancelled-turn settle: its own settle flag and
-// steps, and the guarded store, charge and expiry bump it shares with onEnd.
+// steps, the guarded cut-off marker store, and the expiry bump it shares
+// with onEnd.
 export interface CancelledTurn {
   // Marks the turn settled; false when onEnd or onAbort already did.
   readonly settle: () => boolean
@@ -114,26 +114,24 @@ export interface CancelledTurn {
   readonly tier: ModelTierConfig['tier']
   readonly multiplier: number
   readonly modeName: string
-  // For the not-charged log line only.
-  readonly conversationId: string
-  // Stores the turn's empty '' reply row; true when it stored. Never throws.
-  readonly storeEmptyReply: () => Promise<boolean>
-  readonly charge: (total: number) => Promise<void>
+  // Stores the turn's cut-off marker row. Never throws.
+  readonly storeCutOff: () => Promise<void>
   readonly bumpExpiry: () => Promise<void>
 }
 
 // #354: a turn cut short. Since #48 only the route's turn deadline cuts one
-// short; a client that leaves does not. Completed steps are charged their exact
-// weighted usage, except a refused or failed one (#275, #335), which is
-// only logged; the cut step has none, so its delivered text is charged
-// as output only, floor(chars / 4) tokens. No input is charged for it, so
-// this may under-charge but never over-charges. A turn charged anything
-// first stores the empty '' reply row a charged tool-only turn does (#886,
-// #894): it marks the turn answered, so its Retry is refused rather than run
-// and charged again. When that row cannot be stored the turn is not charged,
-// as its Retry will be. A turn worth nothing stores nothing. The
-// client may be gone, so a serverless function may freeze: the
-// work goes to after() as a promise, registered before any await.
+// short; a client that leaves does not. #894 ruling: such a turn is never
+// charged. It stores a cut-off marker row (src/lib/chat/cut-off.ts), which a
+// reload shows as "Cy was cut off" under the question, and its Retry runs the
+// turn again, charged normally. Nothing is charged, so no retry or second tab
+// can double-charge or double-refund it. The usage is still weighed and
+// logged as what the turn cost (charged: false): completed steps at their
+// exact weighted usage, except a refused or failed one (#275, #335), and the
+// cut step, which has no usage, as floor(chars / 4) output tokens. The
+// marker is stored before the bump ends the turn, so the client's error part,
+// sent once the turn has ended, never beats it. The client may be gone, so a
+// serverless function may freeze: the work goes to after() as a promise,
+// registered before any await.
 export function settleCancelledTurn(steps: readonly CompletedStep[], turn: CancelledTurn): void {
   if (!turn.settle()) return
   const { cutStepChars } = turn
@@ -158,6 +156,7 @@ export function settleCancelledTurn(steps: readonly CompletedStep[], turn: Cance
     safeLogInfo('chat token usage', () => ({
       completedStepUsage: steps.map((step) => step.usage),
       weighted: total,
+      charged: false,
       tier: turn.tier,
       mode: turn.modeName,
       refused: false,
@@ -167,21 +166,15 @@ export function settleCancelledTurn(steps: readonly CompletedStep[], turn: Cance
       cutStepChars,
       cutStepOutputTokens,
     }))
-    if (total > 0) {
-      if (await turn.storeEmptyReply()) {
-        await turn.charge(total)
-      } else {
-        safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId: turn.conversationId }))
-      }
-    }
+    await turn.storeCutOff()
     await turn.bumpExpiry()
   }
   // The work starts here, so it runs whether or not after() takes it; a
   // throw from after() costs only the freeze protection (#390). Nothing
   // holds the promise then, so its rejection is handled here (#433), before
-  // anything else in this catch can throw. The route's store, charge and bump
+  // anything else in this catch can throw. The route's marker store and bump
   // are guarded, so no known fault rejects it (#523): this is a backstop, driven
-  // in tests/unit/server/chat-settle.test.ts by a charge or bump that rejects.
+  // in tests/unit/server/chat-settle.test.ts by a store or bump that rejects.
   const work = settleAbort()
   try {
     after(work)

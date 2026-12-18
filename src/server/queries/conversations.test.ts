@@ -96,4 +96,50 @@ describe('getConversationMessages', () => {
     expect(result[0]!.content).toBe('')
     expect(result[1]!.content).toBe('')
   })
+
+  // #894 ruling: a turn cut by its deadline stores a cut-off marker row; a
+  // reload shows it under the question until a Retry answers the question.
+  describe('cut-off markers (#894)', () => {
+    const row = (id: string, role: string, content: unknown = '') => ({
+      id,
+      conversationId: 'conv-1',
+      role,
+      content,
+      createdAt: new Date(),
+    })
+
+    it('keeps the marker of an unanswered cut turn, as a cut_off row with no text', async () => {
+      mockOrderBy.mockResolvedValueOnce([row('u1', 'user', 'Plan my week'), row('c1', 'cut_off')])
+      const { getConversationMessages } = await import('./conversations')
+      await expect(getConversationMessages('conv-1')).resolves.toEqual([
+        { id: 'u1', role: 'user', content: 'Plan my week' },
+        { id: 'c1', role: 'cut_off', content: '' },
+      ])
+    })
+
+    it('keeps a marker followed by a new question', async () => {
+      mockOrderBy.mockResolvedValueOnce([
+        row('u1', 'user', 'Plan my week'),
+        row('c1', 'cut_off'),
+        row('u2', 'user', 'Just Monday then'),
+      ])
+      const { getConversationMessages } = await import('./conversations')
+      const result = await getConversationMessages('conv-1')
+      expect(result.map(({ id }) => id)).toEqual(['u1', 'c1', 'u2'])
+    })
+
+    it('drops a marker its Retry answered, and all but the newest of a turn cut twice', async () => {
+      mockOrderBy.mockResolvedValueOnce([
+        row('u1', 'user', 'Plan my week'),
+        row('c1', 'cut_off'),
+        row('a1', 'assistant', 'Here is your plan.'),
+        row('u2', 'user', 'And Tuesday?'),
+        row('c2', 'cut_off'),
+        row('c3', 'cut_off'),
+      ])
+      const { getConversationMessages } = await import('./conversations')
+      const result = await getConversationMessages('conv-1')
+      expect(result.map(({ id }) => id)).toEqual(['u1', 'a1', 'u2', 'c3'])
+    })
+  })
 })
