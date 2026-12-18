@@ -22,6 +22,7 @@ import { editTimeFields } from '@/components/forms/event-form-submit'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
+import { sameDetails } from '@/lib/detail-blocks-draft'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
@@ -121,6 +122,39 @@ function changedSeriesFlags(values: EventFormValues, seeded: SeriesFlags): Parti
     ...(tracked !== undefined && tracked !== seeded.tracked ? { tracked } : {}),
     ...(tracked !== undefined && weeklyTarget !== seeded.weeklyTarget ? { weeklyTarget } : {}),
   }
+}
+
+/** The fields a weekday's variant may hold besides its weekday and details. */
+const VARIANT_VALUE_KEYS = ['title', 'description', 'startMinutes', 'durationMin'] as const
+
+/** Whether two weekdays' variants (either absent) hold the same fields, key order ignored. */
+function sameVariant(a: DayVariant | undefined, b: DayVariant | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b
+  if (!VARIANT_VALUE_KEYS.every((key) => a[key] === b[key])) return false
+  if (a.details === undefined || b.details === undefined) return a.details === b.details
+  return sameDetails(a.details, b.details)
+}
+
+/**
+ * The Per day weekdays a series save changed (#932), compared with the list
+ * the dialog opened with, in weekday order: each changed or added weekday's
+ * variant whole, and a weekday cleared in the dialog as the bare weekday.
+ * updateSeries merges them over the variants as stored, so another weekday's
+ * variant written since the dialog opened (an "Every <Weekday>" edit) stands.
+ */
+function changedDayVariants(
+  edited: readonly DayVariant[],
+  seeded: readonly DayVariant[],
+): DayVariant[] {
+  const on = (variants: readonly DayVariant[], weekday: number): DayVariant | undefined =>
+    variants.find((variant) => variant.weekday === weekday)
+  const weekdays = new Set([...seeded, ...edited].map((variant) => variant.weekday))
+  return [...weekdays]
+    .sort((a, b) => a - b)
+    .flatMap((weekday) => {
+      const after = on(edited, weekday)
+      return sameVariant(on(seeded, weekday), after) ? [] : [after ?? { weekday }]
+    })
 }
 
 interface ReminderField {
@@ -624,6 +658,9 @@ export function useSeriesActions({
   // Fixed and tracking as seeded, taken with the seed: a save sends only the
   // ones the person changed, never a value from before a switch elsewhere (#933).
   const [seededFlags, setSeededFlags] = useState(() => seriesFlags(series))
+  // "Per day" as seeded, taken with the seed: a save sends only the weekdays
+  // the person changed, never another weekday's variant from before (#932).
+  const [seededVariants, setSeededVariants] = useState(() => series.dayVariants)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   // Asked each time either dialog opens; zero until the answer lands (#285).
@@ -700,6 +737,8 @@ export function useSeriesActions({
         ? {}
         : { until: untilStringToDate(recurrence.until) }
     const rule = { ...pattern, ...time, ...ending }
+    const dayVariants =
+      values.dayVariants === undefined ? [] : changedDayVariants(values.dayVariants, seededVariants)
 
     startTransition(async () => {
       const result = await updateSeries({
@@ -717,8 +756,8 @@ export function useSeriesActions({
         ...reminderField(values),
         // Present only when the switch changed: a switch-only save touches no occurrence.
         ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
-        // Present only when "Per day" changed: absent keeps the stored list.
-        ...(values.dayVariants !== undefined ? { dayVariants: values.dayVariants } : {}),
+        // The weekdays "Per day" changed alone: absent keeps the stored list.
+        ...(dayVariants.length > 0 ? { dayVariants } : {}),
       })
       if ('error' in result) {
         // A rule change (a Per day start or length included) on a fixed series.
@@ -773,7 +812,7 @@ export function useSeriesActions({
             details: series.details,
             remindMinutesBefore: series.remindMinutesBefore,
             usesGear: series.usesGear,
-            dayVariants: series.dayVariants,
+            dayVariants: seededVariants,
           }}
         />
       )}
@@ -793,6 +832,7 @@ export function useSeriesActions({
     openEdit: () => {
       setSeed(buildSeriesSeed(series))
       setSeededFlags(seriesFlags(series))
+      setSeededVariants(series.dayVariants)
       setEditOpen(true)
     },
     openDelete: () => setDeleteOpen(true),

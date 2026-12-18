@@ -281,6 +281,11 @@ function untouchedSubmit(initial: Partial<MockEventValues> | undefined): MockEve
 
 const MS_PER_HOUR = 60 * 60 * 1000
 
+// #932: what the dialog's "Per day" reports on a save, made from the list it
+// was seeded with at mount (the real dialog reports the whole list for the
+// rule's days whenever it changed). Set by each test that presses the button.
+let perDayEdit: (seeded: readonly DayVariant[]) => readonly DayVariant[] = (seeded) => seeded
+
 // The rule fields updateSeries takes: a save that leaves Repeat and the time as
 // seeded sends none of them, so a rule changed elsewhere since stands (#927).
 const RULE_KEYS = [
@@ -449,6 +454,17 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
           onClick={() => onSubmit({ ...SERIES_SUBMIT_WEEKLY, dayVariants: EDITED_VARIANTS })}
         >
           series-save-day-variants
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSubmit({
+              ...untouchedSubmit(seeded),
+              dayVariants: perDayEdit((seeded?.dayVariants ?? []) as readonly DayVariant[]),
+            })
+          }
+        >
+          series-save-per-day
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_DAILY_NO_UNTIL)}>
           series-save-daily
@@ -1162,6 +1178,86 @@ describe('useSeriesActions — tracking from a stale dialog (#933)', () => {
     const payload = await saveAfterUntrackedElsewhere('series-save-new-target')
     expect(payload).toMatchObject({ weeklyTarget: 5 })
     expect(payload).not.toHaveProperty('tracked')
+  })
+})
+
+// #932: "Per day" sends only the weekdays the person changed in the dialog,
+// compared with what it opened with, a cleared weekday as the bare weekday:
+// updateSeries merges them over the stored variants, so another weekday's
+// variant written since the dialog opened (an "Every <Weekday>" edit) stands.
+describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
+  const NOTE: DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Chalk', shared: false }]
+  const OPENED: readonly DayVariant[] = [
+    { weekday: 1, title: 'Legs', durationMin: 45 },
+    { weekday: 3, title: 'Arms', details: NOTE },
+  ]
+
+  beforeEach(() => {
+    updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
+  })
+
+  afterEach(() => {
+    perDayEdit = (seeded) => seeded
+  })
+
+  async function savePerDay(
+    edit: (seeded: readonly DayVariant[]) => readonly DayVariant[],
+    newer?: readonly DayVariant[],
+  ): Promise<Record<string, unknown>> {
+    perDayEdit = edit
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries({ dayVariants: OPENED })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    if (newer) view.rerender(<SeriesHarness series={makeSeries({ dayVariants: newer })} />)
+    await user.click(screen.getByRole('button', { name: 'series-save-per-day' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    return updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  const renameMonday = (seeded: readonly DayVariant[]): readonly DayVariant[] =>
+    seeded.map((v) => (v.weekday === 1 ? { ...v, title: 'Hills' } : v))
+
+  it('sends the weekday it changed alone, not another as the dialog opened with it', async () => {
+    const payload = await savePerDay(renameMonday, [
+      { weekday: 1, title: 'Legs', durationMin: 45 },
+      { weekday: 3, title: 'Core' },
+    ])
+    expect(payload.dayVariants).toEqual([{ weekday: 1, title: 'Hills', durationMin: 45 }])
+  })
+
+  it('sends a weekday cleared in the dialog as the bare weekday', async () => {
+    const payload = await savePerDay((seeded) => seeded.filter((v) => v.weekday !== 1))
+    expect(payload.dayVariants).toEqual([{ weekday: 1 }])
+  })
+
+  it('a fresh dialog sends every weekday it changed or added, in weekday order', async () => {
+    const payload = await savePerDay((seeded) => [
+      { weekday: 5, title: 'Run' },
+      ...renameMonday(seeded),
+    ])
+    expect(payload.dayVariants).toEqual([
+      { weekday: 1, title: 'Hills', durationMin: 45 },
+      { weekday: 5, title: 'Run' },
+    ])
+  })
+
+  it('reads a variant rebuilt with the same fields, in another key order, as unchanged', async () => {
+    const payload = await savePerDay(() => [
+      { durationMin: 45, title: 'Legs', weekday: 1 },
+      { details: NOTE.map((block) => ({ ...block })), title: 'Arms', weekday: 3 },
+    ])
+    expect(payload).not.toHaveProperty('dayVariants')
+  })
+
+  it('sends a weekday whose details alone changed, or that gained some', async () => {
+    const payload = await savePerDay(() => [
+      { weekday: 1, title: 'Legs', durationMin: 45, details: NOTE },
+      { weekday: 3, title: 'Arms', details: [] },
+    ])
+    expect(payload.dayVariants).toEqual([
+      { weekday: 1, title: 'Legs', durationMin: 45, details: NOTE },
+      { weekday: 3, title: 'Arms', details: [] },
+    ])
   })
 })
 

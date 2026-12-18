@@ -315,6 +315,27 @@ function variantsOnRuleDays(
 }
 
 /**
+ * The variants a save leaves (#932): each weekday the save names takes its
+ * sent variant, or none when sent bare (the weekday alone, so its fields are
+ * the series' own again); every other weekday keeps its stored one. The
+ * Events row's edit dialog sends only the weekdays the person changed, so a
+ * dialog opened before another weekday's variant changed puts no old one back.
+ */
+function mergeSentVariants(
+  stored: readonly DayVariant[],
+  sent: readonly DayVariant[] | undefined,
+): DayVariant[] {
+  if (sent === undefined) return [...stored]
+  const named = new Set(sent.map((variant) => variant.weekday))
+  const ownsAField = (variant: DayVariant): boolean =>
+    Object.entries(variant).some(([key, value]) => key !== 'weekday' && value !== undefined)
+  return [
+    ...stored.filter((variant) => !named.has(variant.weekday)),
+    ...sent.filter(ownsAField),
+  ].sort((a, b) => a.weekday - b.weekday)
+}
+
+/**
  * The weekdays a rule runs on: every one for a daily rule, its own for a
  * weekly one (every one while it has none, so validation reports the missing
  * weekdays), none for any other, whose rows a weekday names nothing of.
@@ -1202,15 +1223,17 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: fields.durationMin !== undefined ? fields.durationMin : current.durationMin,
     timeZone: fields.timeZone !== undefined ? fields.timeZone : (current.timeZone ?? undefined),
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
-    // Sent variants are checked as sent; stored ones on a day the merged rule
-    // no longer runs are dropped (cybond-specs#46, `variantsOnRuleDays`).
-    dayVariants:
-      fields.dayVariants ??
+    // Sent variants are merged by weekday over the stored ones (#932,
+    // `mergeSentVariants`) and checked as sent; stored ones on a day the merged
+    // rule no longer runs are dropped (cybond-specs#46, `variantsOnRuleDays`).
+    dayVariants: mergeSentVariants(
       variantsOnRuleDays(
         current.dayVariants,
         fields.freq ?? current.freq,
         fields.weekdays ?? (freqChanging ? undefined : (current.weekdays ?? undefined)),
       ),
+      fields.dayVariants,
+    ),
   }
 
   // A stored zone from before #299 (a raw offset) may no longer parse; it must
