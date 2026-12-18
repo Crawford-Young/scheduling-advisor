@@ -123,18 +123,6 @@ function changedSeriesFlags(values: EventFormValues, seeded: SeriesFlags): Parti
   }
 }
 
-interface FixedField {
-  readonly fixed?: boolean
-}
-
-/**
- * The Fixed flag of a submit, present only when the dialog emitted it (it
- * always does) — so a save never clears it by omission (cybond-specs#9).
- */
-function fixedField(values: EventFormValues): FixedField {
-  return values.fixed !== undefined ? { fixed: values.fixed } : {}
-}
-
 interface ReminderField {
   readonly remindMinutesBefore?: RemindMinutesBefore | null
 }
@@ -212,6 +200,10 @@ export function useEventActions({
 }: UseEventActionsArgs): UseEventActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(false)
+  // Fixed as the dialog was seeded with it, taken when it opens: a save sends
+  // `fixed` only when the person changed it, so a stale `fixed: false` never
+  // lifts updateEvent's fixed guard on an event fixed since then (#943).
+  const [seededFixed, setSeededFixed] = useState(event.fixed)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
@@ -236,8 +228,9 @@ export function useEventActions({
       const result = await updateEvent({
         id: event.id,
         title: values.title,
-        // No time while the event stays fixed; the new time with fixed:false otherwise.
-        ...editTimeFields(values, event.fixed),
+        // No time while the event stays fixed as the dialog showed it (its time
+        // read-only); the new time with fixed:false otherwise.
+        ...editTimeFields(values, seededFixed),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,
@@ -245,7 +238,10 @@ export function useEventActions({
         ...sharingFields(values),
         // Turning Fixed off and moving the event saves both in this ONE call,
         // which is what lets updateEvent's fixed guard accept the time change.
-        ...fixedField(values),
+        // A Fixed left as seeded is not sent, so a lock set elsewhere stands.
+        ...(values.fixed !== undefined && values.fixed !== seededFixed
+          ? { fixed: values.fixed }
+          : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
         ...reminderField(values),
@@ -312,7 +308,7 @@ export function useEventActions({
             description: event.description ?? undefined,
             locationVisible: event.locationVisible,
             descriptionVisible: event.descriptionVisible,
-            fixed: event.fixed,
+            fixed: seededFixed,
             details: event.details,
             remindMinutesBefore: event.remindMinutesBefore,
           }}
@@ -334,7 +330,10 @@ export function useEventActions({
     isComplete,
     completeLabel,
     handleComplete,
-    openEdit: () => setEditOpen(true),
+    openEdit: () => {
+      setSeededFixed(event.fixed)
+      setEditOpen(true)
+    },
     openDelete,
     dialogs,
   }

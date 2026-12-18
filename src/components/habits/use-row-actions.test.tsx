@@ -827,7 +827,9 @@ describe('useEventActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
     const payload = updateEventMock.mock.calls[0]![0]
-    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist', fixed: true })
+    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist' })
+    // Fixed was left as seeded, so the save sends no `fixed` either (#943).
+    expect(payload).not.toHaveProperty('fixed')
     expect(payload).not.toHaveProperty('startAt')
     expect(payload).not.toHaveProperty('endAt')
     expect(payload).not.toHaveProperty('allDay')
@@ -849,7 +851,8 @@ describe('useEventActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
     const payload = updateEventMock.mock.calls[0]![0]
-    expect(payload).toMatchObject({ id: 'evt-1', fixed: true })
+    expect(payload).toMatchObject({ id: 'evt-1' })
+    expect(payload).not.toHaveProperty('fixed')
     expect(payload).not.toHaveProperty('startAt')
     expect(payload).not.toHaveProperty('endAt')
     expect(payload).not.toHaveProperty('allDay')
@@ -866,6 +869,81 @@ describe('useEventActions — fixed (cybond-specs#9)', () => {
       endAt: '2026-07-02T10:00:00.000Z',
       allDay: false,
     })
+  })
+
+  it('switching Fixed on in the dialog sends fixed:true', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ fixed: false })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-fixed' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({ id: 'evt-1', fixed: true })
+  })
+})
+
+// #943: Fixed was switched elsewhere (the calendar chip's lock) while the
+// dialog was open, and a refresh re-rendered the row. A save that leaves the
+// dialog's Fixed as seeded must not put the old value back.
+describe('useEventActions — Fixed from a stale dialog (#943)', () => {
+  beforeEach(() => {
+    updateEventMock.mockClear().mockResolvedValue({ data: {} })
+    refreshMock.mockClear()
+  })
+
+  async function saveAfterFixedElsewhere(
+    opened: boolean,
+    now: boolean,
+    button: string,
+  ): Promise<Record<string, unknown>> {
+    const user = userEvent.setup()
+    const view = render(<EventHarness event={makeEvent({ fixed: opened })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    view.rerender(<EventHarness event={makeEvent({ fixed: now })} />)
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    return updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  // A stale fixed:false beside the new time would lift updateEventFor's fixed
+  // guard. With no `fixed` key the guard holds and the move is refused
+  // ('refuses to move a fixed event unless the same call un-fixes it',
+  // src/server/core/events.test.ts), so the event is never unfixed unasked.
+  it('a move from a dialog opened before the event was fixed sends no fixed', async () => {
+    const payload = await saveAfterFixedElsewhere(false, true, 'series-save-new-time')
+    expect(payload).toMatchObject({ id: 'evt-1', startAt: '2026-07-02T10:00:00.000Z' })
+    expect(payload).not.toHaveProperty('fixed')
+  })
+
+  it('a colour-only save from a dialog opened before the event was fixed sends no fixed', async () => {
+    const payload = await saveAfterFixedElsewhere(false, true, 'series-save-colour-only')
+    expect(payload).toMatchObject({ id: 'evt-1', color: 'green' })
+    expect(payload).not.toHaveProperty('fixed')
+  })
+
+  // The dialog showed the time read-only, so it has no time to send, and the
+  // Fixed it left on does not fix the event again.
+  it('an untouched save from a dialog opened before the event was unfixed sends no fixed or time', async () => {
+    const payload = await saveAfterFixedElsewhere(true, false, 'event-save-untouched')
+    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist' })
+    expect(payload).not.toHaveProperty('fixed')
+    expect(payload).not.toHaveProperty('startAt')
+    expect(payload).not.toHaveProperty('endAt')
+    expect(payload).not.toHaveProperty('allDay')
+  })
+
+  it('turning Fixed off and moving still sends fixed:false with the time after a refresh', async () => {
+    const payload = await saveAfterFixedElsewhere(true, true, 'event-save-unfixed-moved')
+    expect(payload).toMatchObject({
+      id: 'evt-1',
+      startAt: '2026-07-02T11:00:00.000Z',
+      endAt: '2026-07-02T12:00:00.000Z',
+      fixed: false,
+    })
+  })
+
+  it('switching Fixed on sends fixed:true after a refresh', async () => {
+    const payload = await saveAfterFixedElsewhere(false, false, 'series-save-fixed')
+    expect(payload).toMatchObject({ id: 'evt-1', fixed: true })
   })
 })
 
