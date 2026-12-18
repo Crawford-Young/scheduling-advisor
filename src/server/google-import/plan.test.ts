@@ -4302,6 +4302,38 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
     expect(seeds).toContain(feb(9).getTime())
   })
 
+  it('holds the start of an off-rule row it keeps, so no twin is generated beside it (#904)', () => {
+    // Both rows sit at an EXDATE; the person moved each onto a rule slot in
+    // Cybond: the edited one to Tuesday Feb 9, the fixed one to Thursday Feb 11.
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        items: [TWICE],
+        links,
+        events: new Map([
+          ...events,
+          row('e_exheld', feb(9), { editedSinceSync: true }),
+          row('e_ex', feb(11), { fixed: true }),
+        ]),
+      }),
+    )
+    expect(p.eventDeletes).not.toContain('e_ex')
+    expect(p.adoptions.map((a) => a.eventId)).not.toContain('e_exheld')
+    expect(p.adoptions.map((a) => a.eventId)).not.toContain('e_ex')
+    expect(linkOf(p, 'tw_exheld')).toMatchObject({ state: 'detached', eventId: 'e_exheld' })
+    expect(linkOf(p, 'tw_ex')).toMatchObject({ state: 'detached', eventId: 'e_ex' })
+    const g = p.generations[0]!
+    const seeds = generateSeriesSeeds({
+      series: g.series,
+      window: g.window,
+      existingStartAtMs: generationOptions(g, NOW).skipStartAtMs,
+    }).map((seed) => seed.startAt.getTime())
+    expect(seeds).not.toContain(feb(9).getTime())
+    expect(seeds).not.toContain(feb(11).getTime())
+    expect(seeds).toContain(feb(2).getTime())
+  })
+
   it('keeps the iCalUID on the series and override links, so #377 still dedupes them', () => {
     const p = remap([TWICE])
     const master = linkOf(p, 'twice0001')!
@@ -4473,6 +4505,28 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
         eventId: 'e_ex',
       })
       expect(p.moves.map((m) => m.linkId)).toContain('d-tw_ex')
+    })
+
+    it('holds the start of an off-rule donor row moved onto a rule slot: no twin (#904)', () => {
+      // Google excludes Jan 19; the person moved that row to Thursday Feb 11.
+      const moved = event('e_ex', {
+        startAt: feb(11),
+        endAt: new Date(feb(11).getTime() + HALF),
+      })
+      const p = moveIn({ events: new Map([...donorEvents, ['e_ex', moved]]) })
+      expect(p.eventDeletes).not.toContain('e_ex')
+      expect(linkOf(p, here('20270119T150000Z'))).toMatchObject({
+        state: 'detached',
+        eventId: 'e_ex',
+      })
+      const g = p.generations[0]!
+      const seeds = generateSeriesSeeds({
+        series: g.series,
+        window: g.window,
+        existingStartAtMs: generationOptions(g, NOW).skipStartAtMs,
+      }).map((seed) => seed.startAt.getTime())
+      expect(seeds).not.toContain(feb(11).getTime())
+      expect(seeds).toContain(feb(9).getTime())
     })
 
     it('makes a delta listing the moved-in master list in full first', () => {

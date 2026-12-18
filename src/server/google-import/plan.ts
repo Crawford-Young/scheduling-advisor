@@ -1127,7 +1127,8 @@ export function planSync(input: SyncState): SyncPlan {
   /**
    * The slots an old fallback master's `instance` links hold once it becomes a
    * series (#756), by master id: each adopted row's original slot and start,
-   * and the original slot of an instance link with no live row.
+   * the start of an off-rule row that stays (#904), and the original slot of an
+   * instance link with no live row.
    */
   const heldSlots = new Map<string, Set<number>>()
   /** Instance links this run retags as overrides (#756): the same run's children read these. */
@@ -1281,9 +1282,10 @@ export function planSync(input: SyncState): SyncPlan {
    * to adopt is listed again in full first (`needsAdoptionList`). A row off
    * the rule goes as a gone master's instance does, or stays with its link
    * detached when it must (`changeable`), the person edited it, or it is a
-   * donor's (#773). Every adopted row's original slot and start, and the
-   * original slot of a link with no live row, are held (`heldSlots`), so
-   * neither generation nor `applyRdates` fills them.
+   * donor's (#773). Every adopted row's original slot and start, the start of
+   * an off-rule row that stays (#904), and the original slot of a link with no
+   * live row, are held (`heldSlots`), so neither generation nor `applyRdates`
+   * fills them.
    */
   const adoptRows = (
     item: Item,
@@ -1321,11 +1323,14 @@ export function planSync(input: SyncState): SyncPlan {
         // A donor's row (#773) is never deleted: `readDonors` cannot tell
         // whether the person edited it, so it stays with its link detached.
         const keepRow = row.editedSinceSync || merge.donated.has(link.googleEventId)
-        write(
-          !keepRow && removeEvent(row.id)
-            ? linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now })
-            : linkWrite(link, { state: 'detached' }),
-        )
+        if (!keepRow && removeEvent(row.id)) {
+          write(linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now }))
+          continue
+        }
+        // A kept row has no series id, so `keptStarts` never reads it: its
+        // start is held here, or the person's move onto a rule slot gets a twin (#904).
+        hold(row.startAt)
+        write(linkWrite(link, { state: 'detached' }))
         continue
       }
       hold(at)

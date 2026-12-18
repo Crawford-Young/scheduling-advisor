@@ -371,6 +371,61 @@ describe('a fallback master the raised mapper repeats (#756)', () => {
 })
 
 /** The owner's row titles, by id. */
+describe('an off-rule row the person moved onto a rule slot (#904)', () => {
+  it('stays theirs, its link detached, and the new series puts no twin beside it', async () => {
+    await seedFallback()
+    // Google now excludes this Monday; the person had moved its row a week
+    // earlier, onto a slot the rule holds, after the older run stored it.
+    const excluded = later(next, 4 * MS_PER_WEEK)
+    const onRule = later(next, 3 * MS_PER_WEEK)
+    const offRuleId = `${MASTER}_${icalUtc(excluded)}`
+    const stamp = new Date(Date.now() - SEEDED_AGO_MS)
+    const [row] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        title: 'Team sync',
+        startAt: onRule,
+        endAt: later(onRule, DURATION_MS),
+        createdAt: stamp,
+        updatedAt: new Date(),
+      })
+      .returning({ id: events.id })
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CALENDAR,
+      googleEventId: offRuleId,
+      kind: 'instance',
+      eventId: row!.id,
+      recurringEventId: MASTER,
+      originalStartAt: excluded,
+      etag: '"i1"',
+      icalUid: UID,
+      createdAt: stamp,
+      updatedAt: stamp,
+    })
+    const excluding: GoogleEvent = {
+      ...master,
+      etag: '"m2"',
+      recurrence: [...master.recurrence!, `EXDATE:${icalUtc(excluded)}`],
+    }
+
+    await sync([excluding, movedChild], 'token-904-full')
+
+    const rows = await ownRows()
+    expect(rows.find((r) => r.id === row!.id)).toMatchObject({ seriesId: null, startAt: onRule })
+    expect(rows.filter((r) => r.startAt!.getTime() === onRule.getTime())).toHaveLength(1)
+    expect(rows.filter((r) => r.startAt!.getTime() === excluded.getTime())).toEqual([])
+    const starts = rows.map((r) => r.startAt!.getTime())
+    expect(new Set(starts).size).toBe(starts.length)
+    expect((await ownLinks()).find((l) => l.googleEventId === offRuleId)).toMatchObject({
+      kind: 'instance',
+      state: 'detached',
+      eventId: row!.id,
+    })
+  })
+})
+
 async function titlesById(): Promise<Map<string, string>> {
   const rows = await db
     .select({ id: events.id, title: events.title })
