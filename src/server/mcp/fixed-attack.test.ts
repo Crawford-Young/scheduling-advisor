@@ -243,6 +243,24 @@ describe('each series write carries the rule itself (a row fixed after the read)
     ])
   })
 
+  /** The series row still holds the rule `readsOfAFreeSeries` answered (#851). */
+  const RULE_AS_READ = [
+    '("event_series"."freq" = ? and "event_series"."weekdays" = ?',
+    ' and "event_series"."day_of_month" is null and "event_series"."nth_ordinal" is null',
+    ' and "event_series"."nth_weekday" is null and "event_series"."month" is null',
+    ' and "event_series"."start_minutes" = ? and "event_series"."duration_min" = ?',
+    ' and "event_series"."time_zone" = ? and "event_series"."until" is null',
+    ' and "event_series"."day_variants" = ?)',
+  ].join('')
+  /** The series write as MCP sends it: unfixed, no fixed occurrence, the rule as read. */
+  const GUARDED_SERIES_WRITE = `update "event_series" set "title" = ?, "updated_at" = ${SERIES_STAMP_SQL} where ((("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) and ${RULE_AS_READ}) returning "id"`
+  /**
+   * The batch's commit point (#851): a row this transaction did not write
+   * passes only while it holds the rule as read, as one the fixed condition
+   * refused does, so the fixed refusals stand.
+   */
+  const GUARDED_COMMIT_POINT = `select 1 / (("event_series".xmin = pg_current_xact_id()::xid or ${RULE_AS_READ}))::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
+
   it('edit: both UPDATEs refuse when any occurrence or the series row is fixed', async () => {
     proxy.respond = fixedAfterTheRead
 
@@ -255,7 +273,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     // One batch, the series row's first (#446); each carries the condition.
     expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     expect(statements('update')).toEqual([
-      `update "event_series" set "title" = ?, "updated_at" = ${SERIES_STAMP_SQL} where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
+      GUARDED_SERIES_WRITE,
       `update "events" set "title" = ?, "updated_at" = ? where (${EDIT_TARGETS} and "events"."fixed" = ? and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
     ])
   })
@@ -275,9 +293,8 @@ describe('each series write carries the rule itself (a row fixed after the read)
     })
 
     expect(answer).toEqual({ outcome: 'error', message: SERIES_UPDATE_ERROR })
-    expect(statements('update "event_series"')).toEqual([
-      `update "event_series" set "title" = ?, "updated_at" = ${SERIES_STAMP_SQL} where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
-    ])
+    expect(statements('update "event_series"')).toEqual([GUARDED_SERIES_WRITE])
+    expect(statements('select 1')).toEqual([GUARDED_COMMIT_POINT])
   })
 })
 

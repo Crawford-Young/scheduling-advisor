@@ -109,7 +109,22 @@ vi.mock('@/db/schema', () => ({
     remindMinutesBefore: 'events.remindMinutesBefore',
     tracked: 'events.tracked',
   },
-  eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', fixed: 'eventSeries.fixed' },
+  eventSeries: {
+    id: 'eventSeries.id',
+    userId: 'eventSeries.userId',
+    fixed: 'eventSeries.fixed',
+    freq: 'eventSeries.freq',
+    weekdays: 'eventSeries.weekdays',
+    dayOfMonth: 'eventSeries.dayOfMonth',
+    nthOrdinal: 'eventSeries.nthOrdinal',
+    nthWeekday: 'eventSeries.nthWeekday',
+    month: 'eventSeries.month',
+    startMinutes: 'eventSeries.startMinutes',
+    durationMin: 'eventSeries.durationMin',
+    timeZone: 'eventSeries.timeZone',
+    until: 'eventSeries.until',
+    dayVariants: 'eventSeries.dayVariants',
+  },
 }))
 
 vi.mock('drizzle-orm', () => ({
@@ -583,8 +598,10 @@ describe('updateSeriesFor', () => {
       op: 'and',
       args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
     })
-    // Nothing is read here to decide which rows stay: the one read is the series row.
-    expect(mockSelect).toHaveBeenCalledTimes(1)
+    // Nothing is read here to decide which rows stay: the one read is the
+    // series row, and the other select is the batch's commit point (#851).
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+    expect(mockSelect).toHaveBeenNthCalledWith(2, { held: expect.objectContaining({ op: 'sql' }) })
     // The rebuild is planned before the write, against the rows the DELETE
     // leaves, and leaves a kept occurrence's day alone.
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
@@ -613,9 +630,10 @@ describe('updateSeriesFor', () => {
       expect.objectContaining({ startMinutes: 600, generatedThrough: PLANNED_MARK }),
     )
     expect(mockInsertValues).toHaveBeenCalledWith(rows)
-    // The plan's reads come first; then one batch: series row, DELETE, INSERT.
+    // The plan's reads come first; then one batch: series row, its commit
+    // point (#851), DELETE, INSERT.
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
     const order = [
       mockPlanSeriesGeneration,
       mockUpdateReturning,
@@ -624,6 +642,71 @@ describe('updateSeriesFor', () => {
       mockBatch,
     ].map((mock) => mock.mock.invocationCallOrder[0]!)
     expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('writes the rule only while the series holds the rule it read, its commit point next (#851)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ until: new Date('2026-06-01') })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+
+    // Every rule column as read, a NULL one by `is null`; never the sweep's
+    // `generatedThrough` or `updatedAt` (#446).
+    const isNull = (column: string) => ({ op: 'sql', text: '? is null', values: [column] })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, {
+      op: 'and',
+      args: [
+        SERIES_OWNED_BY_B,
+        {
+          op: 'and',
+          args: [
+            { op: 'eq', col: 'eventSeries.freq', val: 'weekly' },
+            { op: 'eq', col: 'eventSeries.weekdays', val: [1, 3, 5] },
+            isNull('eventSeries.dayOfMonth'),
+            isNull('eventSeries.nthOrdinal'),
+            isNull('eventSeries.nthWeekday'),
+            isNull('eventSeries.month'),
+            { op: 'eq', col: 'eventSeries.startMinutes', val: 540 },
+            { op: 'eq', col: 'eventSeries.durationMin', val: 30 },
+            isNull('eventSeries.timeZone'),
+            { op: 'eq', col: 'eventSeries.until', val: new Date('2026-06-01') },
+            { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+          ],
+        },
+      ],
+    })
+    // Right after the series row, before any occurrence write: the series row
+    // read by id and owner, dividing by zero unless this transaction wrote it.
+    const [sent] = mockBatch.mock.calls[0]!
+    expect(sent[1]).toBe(mockSelectWhere.mock.results[1]!.value)
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockSelectFrom).toHaveBeenNthCalledWith(2, eventSeries)
+    expect(mockSelect).toHaveBeenNthCalledWith(2, {
+      held: {
+        op: 'sql',
+        text: '1 / (?)::int',
+        values: [{ op: 'sql', text: '?.xmin = pg_current_xact_id()::xid', values: [eventSeries] }],
+      },
+    })
+  })
+
+  it('answers a rule changed since the read as the retry error, logged as such (#851)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockBatch.mockRejectedValueOnce(
+      new DrizzleQueryError(
+        'select 1',
+        [],
+        Object.assign(new Error('division by zero'), { name: 'NeonDbError', code: '22012' }),
+      ),
+    )
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'NeonDbError', ruleChanged: true },
+      'Series rule edit failed',
+    )
   })
 
   it('answers Not found when the batch’s series write matched no row', async () => {
@@ -1683,7 +1766,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(mockBatch).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledWith(
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError', ruleChanged: false },
       'Series rule edit failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('example.com')
@@ -1702,7 +1785,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(mockBatch).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledWith(
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError', ruleChanged: false },
       'Series rule edit failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('example.com')
@@ -1750,7 +1833,7 @@ describe('updateSeriesFor: a rule change that un-fixes the series frees its kept
     await unfixingRuleEdit()
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
     const order = [
       mockDeleteWhere.mock.invocationCallOrder[0]!,
       mockUpdateWhere.mock.invocationCallOrder[1]!,
@@ -1776,8 +1859,8 @@ describe('updateSeriesFor: a rule change that un-fixes the series frees its kept
       op: 'and',
       args: [FUTURE_PENDING_OF_B, { op: 'eq', col: 'events.fixed', val: false }],
     })
-    // In the one batch, after the DELETE: series row, DELETE, the flag.
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    // In the one batch, after the DELETE: series row, commit point, DELETE, the flag.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
     expect(mockDeleteWhere.mock.invocationCallOrder[0]!).toBeLessThan(
       mockUpdateWhere.mock.invocationCallOrder[1]!,
     )
@@ -1800,7 +1883,7 @@ describe('updateSeriesFor: a rule change that un-fixes the series frees its kept
 
     expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
   })
 })
 
@@ -1858,8 +1941,8 @@ describe('updateSeriesFor: an earlier end detaches the checked-in rows past it (
     await endEarlier({}, { remindMinutesBefore: 10 })
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    // Series row, DELETE, the detach, the lead time's carry, INSERT.
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
+    // Series row, commit point, DELETE, the detach, the lead time's carry, INSERT.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(6)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       seriesId: null,
       updatedAt: expect.any(Date),
@@ -1929,7 +2012,7 @@ describe('updateSeriesFor: an earlier end detaches the checked-in rows past it (
 
     expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
   })
 })
 
@@ -2001,7 +2084,7 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
     await reminderRuleEdit(null, 10)
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
     const order = [
       mockDeleteWhere.mock.invocationCallOrder[0]!,
       mockUpdateWhere.mock.invocationCallOrder[1]!,
@@ -2014,7 +2097,7 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
   it('carries the reminder and the fixed flag in statements of their own when both change', async () => {
     await reminderRuleEdit(null, 10, { fixed: true })
 
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
     expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
       remindMinutesBefore: 10,
@@ -2028,7 +2111,7 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
     await reminderRuleEdit(30, 30)
 
     expect(mockUpdate).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
   })
 
   it('writes no occurrence reminder when the call leaves the reminder out', async () => {
@@ -2038,7 +2121,7 @@ describe('updateSeriesFor: a rule change that changes the reminder carries it to
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
     expect(mockUpdate).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
   })
 })
 
@@ -2133,7 +2216,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
     })
 
     expect(result).toHaveProperty('data')
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(5)
     expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { tracked: true, updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_ON(false))
@@ -2254,7 +2337,7 @@ describe('updateSeriesFor when a rule change fails (#295)', () => {
     expect(mockUpdateSet).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledWith(
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError', ruleChanged: false },
       'Series rule edit failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')

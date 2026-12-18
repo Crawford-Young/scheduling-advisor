@@ -3,8 +3,6 @@ import { z } from 'zod'
 import { and, eq, gt, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { unwrapQueryError } from '@/lib/db-errors'
-import { errorName } from '@/lib/log-error'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import {
@@ -34,7 +32,15 @@ import {
 import { WEEKDAY_ONLY_KEYS, shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
-import { onWeekday, rebuildSeriesWeekday, type DayFill, type SeriesRow } from '@/server/core/series'
+import {
+  onWeekday,
+  rebuildSeriesWeekday,
+  ruleAsRead,
+  ruleWriteHeld,
+  seriesWriteFailure,
+  type DayFill,
+  type SeriesRow,
+} from '@/server/core/series'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -580,27 +586,31 @@ export async function updateSeriesOccurrencesFor(
       // ONE batch (one transaction), the series row FIRST (#446): a sweep that
       // read the old row before it fails its guarded claim on the new
       // `updated_at`, and one that claimed it first has committed its rows
-      // before the occurrences' UPDATE reads, so they move with the rest.
-      const write = db.update(eventSeries).set({ ...seriesValues, updatedAt: SERIES_STAMP })
+      // before the occurrences' UPDATE reads, so they move with the rest. The
+      // row is written only while it holds the rule as read (#851), and
+      // `ruleWriteHeld` fails the batch before the occurrences' UPDATE when a
+      // rule edited since then refused it.
+      const write = db
+        .update(eventSeries)
+        .set({ ...seriesValues, updatedAt: SERIES_STAMP })
+        .where(and(seriesWritable, ruleAsRead(series)))
       if (guarded) {
-        const [written, moved] = await db.batch([
-          write.where(seriesWritable).returning({ id: eventSeries.id }),
+        const [written, , moved] = await db.batch([
+          write.returning({ id: eventSeries.id }),
+          // A row the fixed condition refused still holds the rule as read.
+          ruleWriteHeld(seriesId, userId, ruleAsRead(series)),
           occurrences,
         ])
         updated = moved
         seriesWritten = written.length > 0
       } else {
-        ;[, updated] = await db.batch([write.where(seriesWritable), occurrences])
+        ;[, , updated] = await db.batch([write, ruleWriteHeld(seriesId, userId), occurrences])
       }
     } else {
       updated = await occurrences
     }
   } catch (err) {
-    // The name only: a driver error holds the statement and its bound values, the title included.
-    logger.error(
-      { userId, seriesId, errorName: errorName(unwrapQueryError(err)) },
-      'All in series update failed',
-    )
+    logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'All in series update failed')
     return { error: SERIES_EDIT_FAILED }
   }
   // The edited row was read above and is always a target, so with the
@@ -813,12 +823,15 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       // ONE batch, the series row FIRST (#446): a sweep that read the old row
       // fails its guarded claim, and one that claimed it first has committed
       // its rows before the occurrences' UPDATE reads, so they take the fill.
+      // Written only while it holds the rule as read (#851): `ruleWriteHeld`
+      // fails the batch before the fill when another edit changed it.
       const [written] = await db.batch([
         db
           .update(eventSeries)
           .set({ dayVariants, updatedAt: SERIES_STAMP })
-          .where(seriesWhere)
+          .where(and(seriesWhere, ruleAsRead(series)))
           .returning({ id: eventSeries.id }),
+        ruleWriteHeld(seriesId, userId),
         db
           .update(events)
           .set({ ...fill, updatedAt: now })
@@ -828,11 +841,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       // Gone since the read: its delete took or unlinked its rows, so nothing changed.
       if (written.length === 0) return { error: NOT_FOUND }
     } catch (err) {
-      // The name only: a driver error holds the statement and its bound values, the title included.
-      logger.error(
-        { userId, seriesId, errorName: errorName(unwrapQueryError(err)) },
-        'Series day update failed',
-      )
+      logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'Series day update failed')
       return { error: SERIES_EDIT_FAILED }
     }
   }

@@ -166,6 +166,30 @@ function reads(
 
 const USER = { op: 'eq', col: 'events.userId', val: 'user-123' }
 
+/** The batch's commit point (#851): a select after the reads, failing it when the rule changed. */
+const COMMIT_POINT = { held: expect.objectContaining({ op: 'sql', text: '1 / (?)::int' }) }
+
+/** The series row still holds `storedRule(timeZone)`, as `reads()` answers it (#851). */
+function ruleAsRead(timeZone: string): unknown {
+  const isNull = (column: string) => ({ op: 'sql', text: '? is null', values: [column] })
+  return {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'eventSeries.freq', val: 'weekly' },
+      { op: 'eq', col: 'eventSeries.weekdays', val: [1] },
+      isNull('eventSeries.dayOfMonth'),
+      isNull('eventSeries.nthOrdinal'),
+      isNull('eventSeries.nthWeekday'),
+      isNull('eventSeries.month'),
+      { op: 'eq', col: 'eventSeries.startMinutes', val: STORED_START_MINUTES },
+      { op: 'eq', col: 'eventSeries.durationMin', val: 60 },
+      { op: 'eq', col: 'eventSeries.timeZone', val: timeZone },
+      isNull('eventSeries.until'),
+      { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+    ],
+  }
+}
+
 /** The rows "All in series" may touch: the edited one, or this series' future pending ones. */
 const TARGETS = {
   op: 'and',
@@ -596,8 +620,10 @@ describe('updateSeriesOccurrences — time', () => {
     expect(set).not.toHaveProperty('startAt')
     expect(set).not.toHaveProperty('endAt')
     expect(set).not.toHaveProperty('allDay')
-    // No time change: no fixed probe (only the edited row and series reads ran).
-    expect(mockSelect).toHaveBeenCalledTimes(2)
+    // No time change: no fixed probe (only the edited row and series reads
+    // ran, then the batch's commit point).
+    expect(mockSelect).toHaveBeenCalledTimes(3)
+    expect(mockSelect).toHaveBeenLastCalledWith(COMMIT_POINT)
     // ...and the series row gets the fields, never its rule.
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { color: 'blue', updatedAt: SERIES_STAMP })
   })
@@ -634,7 +660,11 @@ describe('updateSeriesOccurrences — the series rule', () => {
       importOffsetMin: offsetAdded(60),
       updatedAt: SERIES_STAMP,
     })
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_WHERE)
+    // Only while it holds the rule it was read with (#851).
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [SERIES_WHERE, ruleAsRead('America/New_York')],
+    })
   })
 
   it('moves the mark and the start with the same SQL as the occurrences', async () => {
@@ -715,7 +745,12 @@ describe('updateSeriesOccurrences — the series rule', () => {
     expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: SERIES_EDIT_FAILED })
     // The class name only, never the error: its message can carry the title.
     expect(logger.error).toHaveBeenCalledWith(
-      { userId: expect.any(String), seriesId: expect.any(String), errorName: 'Error' },
+      {
+        userId: expect.any(String),
+        seriesId: expect.any(String),
+        errorName: 'Error',
+        ruleChanged: false,
+      },
       'All in series update failed',
     )
     expect(reportError).not.toHaveBeenCalled()
@@ -818,7 +853,9 @@ describe('updateSeriesOccurrences — fixed', () => {
     expect(await updateSeriesOccurrences({ ...MOVE, allowFixed: true })).toEqual({
       data: { count: 2 },
     })
-    expect(mockSelect).toHaveBeenCalledTimes(2)
+    // No fixed probe: the two reads, then the batch's commit point.
+    expect(mockSelect).toHaveBeenCalledTimes(3)
+    expect(mockSelect).toHaveBeenLastCalledWith(COMMIT_POINT)
   })
 
   it('moves fixed rows when the same call un-fixes them', async () => {
@@ -826,14 +863,16 @@ describe('updateSeriesOccurrences — fixed', () => {
     const result = await updateSeriesOccurrences({ ...MOVE, fields: { fixed: false } })
     expect(result).toEqual({ data: { count: 2 } })
     expect(mockUpdateSet.mock.calls[0]![0]).toMatchObject({ fixed: false })
-    expect(mockSelect).toHaveBeenCalledTimes(2)
+    expect(mockSelect).toHaveBeenCalledTimes(3)
+    expect(mockSelect).toHaveBeenLastCalledWith(COMMIT_POINT)
   })
 
   it('lets a non-time edit through on fixed rows, as updateEvent does', async () => {
     reads(edited(), 'UTC', [{ id: 'fixed-one' }])
     const result = await updateSeriesOccurrences({ eventId: EVENT, fields: { title: 'Gym' } })
     expect(result).toEqual({ data: { count: 2 } })
-    expect(mockSelect).toHaveBeenCalledTimes(2)
+    expect(mockSelect).toHaveBeenCalledTimes(3)
+    expect(mockSelect).toHaveBeenLastCalledWith(COMMIT_POINT)
   })
 })
 
@@ -864,8 +903,14 @@ describe('updateSeriesOccurrences — fields', () => {
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [
-        { op: 'eq', col: 'eventSeries.id', val: SERIES },
-        { op: 'eq', col: 'eventSeries.userId', val: 'user-123' },
+        {
+          op: 'and',
+          args: [
+            { op: 'eq', col: 'eventSeries.id', val: SERIES },
+            { op: 'eq', col: 'eventSeries.userId', val: 'user-123' },
+          ],
+        },
+        ruleAsRead('America/New_York'),
       ],
     })
   })

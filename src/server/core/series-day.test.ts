@@ -89,6 +89,18 @@ const SLOT_MS = 30 * 60_000
 const MONOTONIC_STAMP =
   '"updated_at" = greatest(now() at time zone \'utc\', "event_series"."updated_at" + interval \'1 millisecond\')'
 const OWN_SERIES_ROW = '("event_series"."id" = ? and "event_series"."user_id" = ?)'
+/** The series row still holds the rule it was read with (#851): `seriesAnswer`'s. */
+const RULE_AS_READ = [
+  '("event_series"."freq" = ? and "event_series"."weekdays" = ?',
+  ' and "event_series"."day_of_month" is null and "event_series"."nth_ordinal" is null',
+  ' and "event_series"."nth_weekday" is null and "event_series"."month" is null',
+  ' and "event_series"."start_minutes" = ? and "event_series"."duration_min" = ?',
+  ' and "event_series"."time_zone" = ? and "event_series"."until" is null',
+  ' and "event_series"."day_variants" = ?)',
+].join('')
+const RULE_AS_READ_PARAMS = ['weekly', '[1,3]', 540, 30, ZONE, '[]']
+/** The batch's commit point (#851): fails it when another transaction wrote the series row. */
+const RULE_WRITE_HELD = `select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ${OWN_SERIES_ROW}`
 const ON_WEEKDAY = 'extract(dow from ("events"."start_at" at time zone ?)) = ?'
 /** The edited row, or a future pending row on its weekday in the series' zone. */
 const DAY_TARGETS = [
@@ -211,7 +223,7 @@ describe('updateSeriesDayFor: a fill-only change', () => {
 
     expect(result).toEqual({ data: { weekday: MONDAY } })
     const statements = sent()
-    expect(statements).toHaveLength(5)
+    expect(statements).toHaveLength(6)
     expect(statements[0]).toMatch(
       /^select .* from "events" where \("events"\."id" = \? and "events"\."user_id" = \?\)/,
     )
@@ -219,13 +231,16 @@ describe('updateSeriesDayFor: a fill-only change', () => {
     expect(statements[1]).toMatch(new RegExp(`^select .* from "event_series" where `))
     expect(statements[2]).toBe(BATCH)
     expect(statements[3]).toBe(
-      `update "event_series" set ${MONOTONIC_STAMP}, "day_variants" = ? where ${OWN_SERIES_ROW} returning "id"`,
+      `update "event_series" set ${MONOTONIC_STAMP}, "day_variants" = ? where (${OWN_SERIES_ROW} and ${RULE_AS_READ}) returning "id"`,
     )
-    expect(proxy.calls[3]!.params.slice(1)).toEqual([SERIES, USER])
-    expect(statements[4]).toBe(
+    expect(proxy.calls[3]!.params.slice(1)).toEqual([SERIES, USER, ...RULE_AS_READ_PARAMS])
+    // Before the fill: a rule changed since the read fails the batch here.
+    expect(statements[4]).toBe(RULE_WRITE_HELD)
+    expect(proxy.calls[4]!.params).toEqual([SERIES, USER])
+    expect(statements[5]).toBe(
       `update "events" set "title" = ?, "updated_at" = ? where ${DAY_TARGETS} returning "id"`,
     )
-    expect(proxy.calls[4]!.params).toEqual(['Legs', NOW.toISOString(), ...DAY_TARGET_PARAMS])
+    expect(proxy.calls[5]!.params).toEqual(['Legs', NOW.toISOString(), ...DAY_TARGET_PARAMS])
     expect(writtenVariants()).toEqual([{ weekday: MONDAY, title: 'Legs' }])
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
@@ -383,7 +398,7 @@ describe('updateSeriesDayFor: a fill-only change', () => {
 
     expect(result).toEqual({ error: SERIES_EDIT_FAILED })
     expect(logger.error).toHaveBeenCalledWith(
-      { userId: USER, seriesId: SERIES, errorName: 'TypeError' },
+      { userId: USER, seriesId: SERIES, errorName: 'TypeError', ruleChanged: false },
       'Series day update failed',
     )
   })
