@@ -31,17 +31,20 @@ const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } 
   // entry in parts is the turn's deadline passing there (#48): the route's
   // own timeout signal aborts and the provider stream stays open, as a live
   // one would. `client` is the request's own signal (the browser leaving).
+  // `maxOutputTokens` records the cap each provider call was sent.
   const ABORT = 'ABORT'
   const model: {
     plan: Array<{ parts?: unknown[]; throws?: Error; hold?: Promise<void> }>
     calls: number
     client: AbortController
     deadline: AbortController
+    maxOutputTokens: Array<number | undefined>
   } = {
     plan: [],
     calls: 0,
     client: new AbortController(),
     deadline: new AbortController(),
+    maxOutputTokens: [],
   }
   return { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT }
 })
@@ -109,7 +112,8 @@ vi.mock('@/lib/ai', () => ({ tierModels: { sonnet: 'unused', opus: 'unused' } })
 vi.mock('@/lib/chat/model-tiers', async () => {
   const { MockLanguageModelV4, convertArrayToReadableStream } = await import('ai/test')
   const mockModel = new MockLanguageModelV4({
-    doStream: async () => {
+    doStream: async (options) => {
+      model.maxOutputTokens.push(options.maxOutputTokens)
       const step = model.plan[Math.min(model.calls++, model.plan.length - 1)]!
       if (step.throws) {
         await step.hold
@@ -297,6 +301,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     model.calls = 0
+    model.maxOutputTokens = []
     afterTasks.length = 0
     turnLock.holder = null
     turnLock.taken = 0
@@ -839,6 +844,61 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(body).toContain(
         JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
       )
+    })
+  })
+
+  // #894 owner ruling, "cap reply length": a step that hits the per-step cap
+  // ends with a proper finish part, reason 'length'. That is an answered turn,
+  // not a cut-off one: stored, charged in full, and the browser gets no error.
+  describe("a reply that hit the per-step cap (finish 'length')", () => {
+    const toolStep = {
+      parts: [
+        { type: 'stream-start', warnings: [] },
+        {
+          type: 'tool-call',
+          toolCallId: 'c1',
+          toolName: 'showLifeBalance',
+          input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60 }] }),
+        },
+        { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_use' }, usage: USAGE },
+      ],
+    }
+    const cappedStep = {
+      parts: [
+        { type: 'stream-start', warnings: [] },
+        { type: 'text-start', id: 't1' },
+        { type: 'text-delta', id: 't1', delta: 'Here is your week: Mon' },
+        { type: 'text-end', id: 't1' },
+        { type: 'finish', finishReason: { unified: 'length', raw: 'max_tokens' }, usage: USAGE },
+      ],
+    }
+
+    it('every step is sent the cap, and the capped step ends the turn', async () => {
+      model.plan = [toolStep, cappedStep, cappedStep]
+      await runTurn()
+      expect(model.maxOutputTokens).toEqual([4096, 4096])
+    })
+
+    it('is stored as a normal reply and charged in full, with no cut-off marker', async () => {
+      model.plan = [toolStep, cappedStep]
+      await runTurn()
+      expect(assistantInserts()).toEqual([
+        [{ conversationId: CONVO_ID, role: 'assistant', content: 'Here is your week: Mon' }],
+      ])
+      expect(cutOffInserts()).toEqual([])
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 2400)
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: false, refused: false }),
+        'chat token usage',
+      )
+    })
+
+    it('the browser gets the finish, and no error chunk', async () => {
+      model.plan = [cappedStep]
+      const body = await runTurn()
+      expect(body).not.toContain('"type":"error"')
+      expect(body).toContain('"type":"finish"')
     })
   })
 

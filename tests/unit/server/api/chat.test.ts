@@ -270,6 +270,63 @@ describe('POST /api/chat', () => {
     expect(args.stopWhen).toEqual({ __stepCount: 5 })
   })
 
+  // #894 owner ruling, "cap reply length": every provider call (one per step)
+  // is capped, so no single step can run the turn into its deadline. The cap
+  // math is in the route's comment and the commit that set it.
+  it('caps each step at 4096 output tokens', async () => {
+    mockAuthed()
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+    )
+    expect(vi.mocked(streamText).mock.calls[0]![0].maxOutputTokens).toBe(4096)
+  })
+
+  // #894 owner ruling: a reply that hit the cap is an answered turn, charged
+  // like any other; it is neither failed nor cut off, so no marker either.
+  describe("a reply that hit the per-step cap (finish 'length')", () => {
+    async function endAtCap(): Promise<void> {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls.at(-1)![0]
+      mockInsertValues.mockClear()
+      await args.onEnd!({
+        finishReason: 'length',
+        responseMessages: [
+          { role: 'assistant', content: [{ type: 'text', text: 'Here is your week: Mon' }] },
+        ],
+        usage: {
+          inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
+          outputTokens: 200,
+        },
+      } as never)
+    }
+
+    it('stores its text as a normal assistant row and no cut-off marker', async () => {
+      await endAtCap()
+      expect(mockInsertValues.mock.calls).toEqual([
+        [{ conversationId: CONVO_ID, role: 'assistant', content: 'Here is your week: Mon' }],
+      ])
+    })
+
+    it('is charged once, in full, like a normal answer', async () => {
+      await endAtCap()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1280)
+    })
+
+    it('logs its usage as neither failed nor refused, and ends the turn', async () => {
+      await endAtCap()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ weighted: 1280, failed: false, refused: false }),
+        'chat token usage',
+      )
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it("builds the context block and the tools in the viewer's cookie zone", async () => {
     mockAuthed()
     await POST(

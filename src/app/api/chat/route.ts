@@ -58,6 +58,14 @@ const HTTP_PAYMENT_REQUIRED = 402
 type StreamPart = TextStreamPart<ToolSet>
 // The AI SDK's finish reason for a provider stream cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
+// #894 owner ruling, "cap reply length": the output cap of each provider call
+// (one per step; adaptive thinking counts toward it). A scheduling reply runs
+// a few hundred tokens. A step that hits the cap finishes 'length', which ends
+// the turn (the SDK starts no step after it) and is an answered turn, charged
+// like any other, never cut off. Sized so a capped turn ends inside the turn
+// deadline: four short tool steps (~1,000 tokens each) plus one capped step is
+// ~8,100 tokens, ~205 s at a conservative 40 tokens/s (Opus; Sonnet is faster).
+const MAX_OUTPUT_TOKENS_PER_STEP = 4096
 
 // The stream error types @ai-sdk/anthropic maps to a status, plus Anthropic's
 // documented `timeout_error` (504), which the SDK does not map (#540, #547). A
@@ -400,6 +408,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       model: tierConfig.model,
       // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
       stopWhen: isStepCount(mode.maxSteps),
+      maxOutputTokens: MAX_OUTPUT_TOKENS_PER_STEP,
       tools: inputs.tools,
       instructions: inputs.instructions,
       messages: inputs.turns,
@@ -448,6 +457,8 @@ export async function POST(req: NextRequest): Promise<Response> {
         // as our cost. When the FIRST call fails before any output, onEnd never
         // runs; a later step failing that way reaches onEnd via streamErrored.
         // A stream cut off with no error (#352) is the same: a turn not given.
+        // A reply that hit the step cap (finish 'length', #894) is none of
+        // these: its finish part arrived, so it is stored and charged.
         const failed =
           finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason)
         const unanswered = refused || failed
