@@ -74,6 +74,7 @@ import {
   syncGoogleCalendar,
 } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import { GoogleTokenRefreshError } from '@/server/services/errors'
 
 const USER = 'user-a'
 const CAL = 'person@example.com'
@@ -2543,6 +2544,24 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
       })
       expect(batchCalls()).toEqual([])
     })
+
+    it.each([400, 404, 503])(
+      'fails the run at list on a token-refresh failure (cause status %i), never skipping the uid (#753)',
+      async (status) => {
+        play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })
+        read.listGoogleEventsByUid
+          .mockResolvedValueOnce([OTHER_COPY])
+          .mockRejectedValue(new GoogleTokenRefreshError(refusal(status)))
+
+        expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+          kind: 'failed',
+          error: 'list:GoogleTokenRefreshError',
+        })
+        expect(batchCalls()).toEqual([])
+        // Not retried as an outage: one attempt per lookup.
+        expect(read.listGoogleEventsByUid).toHaveBeenCalledTimes(2)
+      },
+    )
 
     it('logs the count of skipped lookups only: never the uid, the calendar or the error body', async () => {
       play({ claimed: WITH_CURSOR, adoptable: TWO_RELEASES })

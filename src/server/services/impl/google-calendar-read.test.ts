@@ -49,8 +49,9 @@ import {
   listGoogleEventsByUid,
   listGoogleInstances,
 } from '@/server/services/impl/google-calendar-read'
-import { CalendarNotConnectedError } from '@/server/services/errors'
+import { CalendarNotConnectedError, GoogleTokenRefreshError } from '@/server/services/errors'
 import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import { googleErrorFields } from '@/lib/google-error'
 import { encryptToken } from '@/lib/token-crypto'
 import { logger } from '@/lib/logger'
 
@@ -118,6 +119,56 @@ describe('google-calendar-read', () => {
           refresh_token: null,
           scope: 'openid email profile',
         }),
+      )
+    })
+  })
+
+  describe('a token refresh Google refuses without invalid_grant (#753)', () => {
+    /** A Gaxios-shaped failure of the OAuth token endpoint: its status is not a Calendar status. */
+    const refreshFailure = (status: number): Error =>
+      Object.assign(new Error('token endpoint refused'), {
+        config: { url: 'https://oauth2.googleapis.com/token' },
+        response: { status, data: { error: 'temporarily_unavailable' } },
+      })
+
+    it.each([400, 404, 503])(
+      'a %i from the token endpoint surfaces as a GoogleTokenRefreshError with no status of its own',
+      async (status) => {
+        const cause = refreshFailure(status)
+        mockEventsList.mockRejectedValueOnce(cause)
+
+        const err: unknown = await listGoogleEvents(userId, {
+          calendarId,
+          syncToken: null,
+          now,
+        }).catch((e: unknown) => e)
+
+        expect(err).toBeInstanceOf(GoogleTokenRefreshError)
+        expect((err as GoogleTokenRefreshError).cause).toBe(cause)
+        expect(googleErrorFields(err).httpStatus).toBeUndefined()
+        // Not a revoked grant: the stored connection stays.
+        expect(mockSet).not.toHaveBeenCalled()
+      },
+    )
+
+    it('reads the token endpoint from a URL object too', async () => {
+      const cause = Object.assign(refreshFailure(400), {
+        config: { url: new URL('https://oauth2.googleapis.com/token') },
+      })
+      mockEventsList.mockRejectedValueOnce(cause)
+
+      await expect(
+        listGoogleEvents(userId, { calendarId, syncToken: null, now }),
+      ).rejects.toBeInstanceOf(GoogleTokenRefreshError)
+    })
+
+    it('an events.list status with the same code is passed through untouched', async () => {
+      const refusal = gaxiosError(503, {})
+      Object.assign(refusal, { config: { url: 'https://www.googleapis.com/calendar/v3/x' } })
+      mockEventsList.mockRejectedValueOnce(refusal)
+
+      await expect(listGoogleEvents(userId, { calendarId, syncToken: null, now })).rejects.toBe(
+        refusal,
       )
     })
   })
