@@ -1060,6 +1060,7 @@ async function readState(userId: string, calendarId: string, now: Date) {
       exdates: googleEventLinks.exdates,
       expandedThrough: googleEventLinks.expandedThrough,
       icalUid: googleEventLinks.icalUid,
+      releasedAt: googleEventLinks.releasedAt,
     })
     .from(googleEventLinks)
     .where(ownLinks(userId, calendarId))
@@ -1339,6 +1340,27 @@ function batchOf(
             inArray(googleEventLinks.googleEventId, ids),
             inArray(googleEventLinks.kind, ['instance', 'override']),
             eq(googleEventLinks.state, 'active'),
+          ),
+        ),
+    )
+  }
+  // A deleted row's slot outlives its fallback master's conversion (#765): the
+  // upsert below never writes a link no longer active, so this UPDATE retags a
+  // suppressed or detached instance link the person's delete left target-less,
+  // never one a Google delete released (that one follows Google).
+  for (const ids of chunks(plan.instanceRetags)) {
+    writes.push(
+      db
+        .update(googleEventLinks)
+        .set({ kind: 'override', state: 'suppressed', updatedAt: now })
+        .where(
+          and(
+            ownLinks(userId, calendarId),
+            inArray(googleEventLinks.googleEventId, ids),
+            eq(googleEventLinks.kind, 'instance'),
+            inArray(googleEventLinks.state, ['suppressed', 'detached']),
+            isNull(googleEventLinks.eventId),
+            isNull(googleEventLinks.releasedAt),
           ),
         ),
     )

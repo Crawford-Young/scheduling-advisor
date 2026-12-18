@@ -497,6 +497,112 @@ describe('an off-rule row the person moved onto a rule slot (#904)', () => {
   })
 })
 
+describe('a slot whose row the person deleted, once its fallback master maps (#765)', () => {
+  /** A Monday whose row the person deleted; a run marked its link suppressed. */
+  const marked = later(next, 3 * MS_PER_WEEK)
+  /** A Monday Google dropped: the sync deleted its row and released its link. */
+  const dropped = later(next, 4 * MS_PER_WEEK)
+  /** A Monday whose row the person deleted since the last run: its link is still active. */
+  const unmarked = later(next, 5 * MS_PER_WEEK)
+  const WEDNESDAY = 3
+
+  /** The older run's fallback rows, plus the three slots above; then the run that adopts. */
+  async function adoptWithDeletedSlots(): Promise<void> {
+    await seedFallback()
+    const stamp = new Date(Date.now() - SEEDED_AGO_MS)
+    const instance = (at: Date) => ({
+      userId: OWNER,
+      calendarId: CALENDAR,
+      googleEventId: `${MASTER}_${icalUtc(at)}`,
+      kind: 'instance' as const,
+      recurringEventId: MASTER,
+      originalStartAt: at,
+      etag: '"i1"',
+      icalUid: UID,
+      createdAt: stamp,
+      updatedAt: stamp,
+    })
+    await db.insert(googleEventLinks).values([
+      { ...instance(marked), state: 'suppressed' },
+      { ...instance(dropped), state: 'suppressed', releasedAt: stamp },
+    ])
+    const [row] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        title: 'Team sync',
+        startAt: unmarked,
+        endAt: later(unmarked, DURATION_MS),
+        createdAt: stamp,
+        updatedAt: stamp,
+      })
+      .returning({ id: events.id })
+    await db.insert(googleEventLinks).values({ ...instance(unmarked), eventId: row!.id })
+    // The person deletes the row: its link's `event_id` goes null with it.
+    await db.delete(events).where(eq(events.id, row!.id))
+    await sync([master, movedChild], 'token-765-full')
+  }
+
+  /** The owner's rows that start at `at`. */
+  async function startingAt(at: Date) {
+    return (await ownRows()).filter((r) => r.startAt!.getTime() === at.getTime())
+  }
+
+  it('keeps each deleted slot as a suppressed override, and the series fills none', async () => {
+    await adoptWithDeletedSlots()
+
+    const linkOf = new Map((await ownLinks()).map((link) => [link.googleEventId, link]))
+    for (const at of [marked, unmarked]) {
+      expect(await startingAt(at)).toEqual([])
+      expect(linkOf.get(`${MASTER}_${icalUtc(at)}`)).toMatchObject({
+        kind: 'override',
+        state: 'suppressed',
+        eventId: null,
+        originalStartAt: at,
+      })
+    }
+    // Google's own drop is left as it is.
+    expect(linkOf.get(`${MASTER}_${icalUtc(dropped)}`)).toMatchObject({
+      kind: 'instance',
+      state: 'suppressed',
+    })
+  })
+
+  it('leaves them empty when Google later changes the rule and the series is rebuilt', async () => {
+    await adoptWithDeletedSlots()
+    const wednesdays: GoogleEvent = {
+      ...master,
+      etag: '"m3"',
+      recurrence: master.recurrence!.map((line) =>
+        line.startsWith('RRULE:') ? 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE' : line,
+      ),
+    }
+
+    await sync([wednesdays], 'token-765-delta')
+
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+    expect(series!.weekdays).toEqual([MONDAY, WEDNESDAY])
+    expect(await startingAt(marked)).toEqual([])
+    expect(await startingAt(unmarked)).toEqual([])
+    // The rebuild did run: the new Wednesday after a deleted Monday has its
+    // occurrence, and so does the Monday Google dropped, which nobody deleted.
+    expect(await startingAt(later(marked, 2 * MS_PER_DAY))).toHaveLength(1)
+    expect(await startingAt(dropped)).toHaveLength(1)
+  })
+
+  it('leaves them empty when the person edits the rule in Cybond', async () => {
+    await adoptWithDeletedSlots()
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+
+    const edited = await updateSeriesFor(OWNER, { id: series!.id, weekdays: [MONDAY, WEDNESDAY] })
+
+    expect(edited).toHaveProperty('data')
+    expect(await startingAt(marked)).toEqual([])
+    expect(await startingAt(unmarked)).toEqual([])
+    expect(await startingAt(later(marked, 2 * MS_PER_DAY))).toHaveLength(1)
+  })
+})
+
 /** The owner's row titles, by id. */
 async function titlesById(): Promise<Map<string, string>> {
   const rows = await db
