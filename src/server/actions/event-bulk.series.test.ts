@@ -227,7 +227,7 @@ function generationAt(base: unknown, zone: string, secs: number): unknown {
  * moved it later (#584, generation's `slotEnd`), and resolved as generation
  * resolves an end (#579).
  */
-function generationEndAt(asked: unknown, start: unknown, zone: string, secs: number): unknown {
+function generationEndAt(asked: unknown, start: unknown, zone: string, secs: unknown): unknown {
   const from = expect.objectContaining({
     op: 'sql',
     text: 'GREATEST(?, ?)',
@@ -275,7 +275,7 @@ function endAfter(start: unknown, end: unknown, length: number): unknown {
 function movedEnd(
   zone: string,
   shift: number,
-  length: number,
+  length: unknown,
   ruleMinutes = STORED_START_MINUTES,
 ): unknown {
   const asked = expect.objectContaining({
@@ -533,7 +533,12 @@ describe('updateSeriesOccurrences — time', () => {
         ['2026-03-07T06:30:00.000Z', '2026-03-07T07:00:00.000Z'],
         ['2026-03-07T07:30:00.000Z', '2026-03-07T08:00:00.000Z'],
       )
-      expect(set.endAt).toEqual(movedEnd(ZONE, HOUR_S, HOUR_S / 2, RULE_MINUTES))
+      // A plain move: each row ends its own length after its new start (#853).
+      const ownLength = expect.objectContaining({
+        op: 'sql',
+        text: '(CASE WHEN ? > 0 THEN ? ELSE extract(epoch from (? - ?)) END)::float8',
+      })
+      expect(set.endAt).toEqual(movedEnd(ZONE, HOUR_S, ownLength, RULE_MINUTES))
     })
 
     it('keeps the real length when the repeated hour makes the wall clock run backwards', async () => {

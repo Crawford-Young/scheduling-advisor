@@ -179,6 +179,26 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
     )
   })
 
+  it('keeps a row its exact own length on a plain move, seconds included, with or without variants', async () => {
+    const seconds20 = '2026-01-07T09:30:20.000Z'
+    for (const dayVariants of [[], [{ weekday: MONDAY, startMinutes: 600 }]] as DayVariant[][]) {
+      vi.clearAllMocks()
+      reads(dayVariants, {}, { endAt: new Date(seconds20) })
+
+      await updateSeriesOccurrencesFor(USER, {
+        eventId: EVENT_ID,
+        startAt: '2026-01-07T10:00:00.000Z',
+        endAt: '2026-01-07T10:30:20.000Z',
+      })
+
+      // Each row's end is its own stored length after its new start, never one
+      // whole-minute length for all: a 30 min 20 s row stays 30 min 20 s.
+      expect(render(occurrenceSet().endAt)).toContain(
+        'extract(epoch from ((events.endAt AT TIME ZONE UTC) - GREATEST(',
+      )
+    }
+  })
+
   it('reads every row at the series slot when no variant has a start of its own', async () => {
     reads([{ weekday: MONDAY, title: 'Legs' }])
 

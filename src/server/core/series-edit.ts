@@ -341,14 +341,15 @@ export async function updateSeriesOccurrencesFor(
       // ends at the same wall-clock time on a DST night too.
       const length = typed?.lengthSeconds ?? wallLength(zone, start, end)
       const move = { shiftSeconds: shift, lengthSeconds: length }
-      // A series with day variants (cybond-specs#46): a plain move keeps every
-      // row its own length (a weekday's variant may have its own), and the
-      // rule never moves to another day.
-      const keepLengths =
-        variants.length > 0 &&
+      // A plain move keeps every row its own exact length (#853: a row's seconds
+      // survive, a weekday's variant may have its own), not the edited row's
+      // length in whole minutes; with day variants (cybond-specs#46) the rule
+      // never moves to another day.
+      const plainMove =
         edited.endAt !== null &&
         Math.round(wallLength(zone, edited.startAt, edited.endAt) / SECONDS_PER_MINUTE) ===
           Math.round(length / SECONDS_PER_MINUTE)
+      const keepLengths = variants.length > 0 && plainMove
       const rulePatch =
         variants.length > 0
           ? shiftVariantRule(series, move, keepLengths)
@@ -379,7 +380,7 @@ export async function updateSeriesOccurrencesFor(
       // Each row's own weekday's slot: a variant's start where it names one.
       const ruleMinutes = ruleMinutesOf(events.startAt, zone, series.startMinutes, variants)
       const ruleFrom = ruleWallClock(events.startAt, zone, ruleMinutes)
-      const rowLength = keepLengths ? ownLength(zone, ruleMinutes) : length
+      const rowLength = plainMove ? ownLength(zone, ruleMinutes) : length
       const from =
         typed !== null
           ? ruleFrom
