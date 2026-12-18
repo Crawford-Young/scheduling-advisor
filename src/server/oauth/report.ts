@@ -1,3 +1,4 @@
+import { sqlStateOf } from '@/lib/db-errors'
 import { reportError } from '@/lib/report-error'
 
 // Store failures at the OAuth endpoints, reported without what the query
@@ -15,9 +16,10 @@ function nameOf(value: unknown): string {
   return PLAIN_NAME.test(value.name) ? value.name : 'Error'
 }
 
-function sqlStateOf(value: unknown): string | null {
-  const code = (value as { readonly code?: unknown } | null)?.code
-  return typeof code === 'string' && SQLSTATE.test(code) ? code : null
+/** A SQLSTATE worth reporting: the shared reader's code, only when it has the five-character shape. */
+function reportableState(value: unknown): string | null {
+  const code = sqlStateOf(value)
+  return code !== undefined && SQLSTATE.test(code) ? code : null
 }
 
 /**
@@ -27,7 +29,7 @@ function sqlStateOf(value: unknown): string | null {
 export function redactedError(error: unknown, context: string): Error {
   const cause = error instanceof Error ? error.cause : undefined
   const names = cause === undefined ? nameOf(error) : `${nameOf(error)} < ${nameOf(cause)}`
-  const state = sqlStateOf(error) ?? sqlStateOf(cause)
+  const state = reportableState(error) ?? reportableState(cause)
   return new Error(`OAuth ${context} failed: ${names}${state ? ` (SQLSTATE ${state})` : ''}`)
 }
 

@@ -22,17 +22,18 @@ vi.mock('@/env', () => ({
   env: { UPSTASH_REDIS_REST_URL: 'https://redis.test', UPSTASH_REDIS_REST_TOKEN: 'token' },
 }))
 
-// Limiters whose identifier carries a client IP (`ip:` keys), so Upstash
-// analytics must never record them (issue #844; the privacy page covers only
-// host request logs).
-const IP_KEYED_PREFIXES = [
-  'ratelimit:oauth-token',
-  'ratelimit:oauth-revoke',
-  'ratelimit:oauth-register',
-  'ratelimit:cimd-fetch',
-  'ratelimit:oauth-authorize-page',
-  'ratelimit:mcp-ip',
-  'ratelimit:client-errors',
+// The ONLY limiters allowed analytics: their identifier is a user id or a
+// client id, never a client IP (issue #844; the privacy page covers only host
+// request logs). Every other limiter, so any new IP-keyed one, must have
+// analytics off. 'default' is the shared limiter, which has no prefix.
+const ANALYTICS_ALLOWED = [
+  'default',
+  'ratelimit:promo-redeem',
+  'ratelimit:oauth-authorize',
+  'ratelimit:mcp-client',
+  'ratelimit:mcp-read',
+  'ratelimit:mcp-token',
+  'ratelimit:mcp-write',
 ]
 
 describe('rate limiter analytics', () => {
@@ -40,7 +41,15 @@ describe('rate limiter analytics', () => {
     await import('@/lib/redis')
   })
 
-  it.each(IP_KEYED_PREFIXES)('%s keeps analytics off', (prefix) => {
-    expect(configs.get(prefix)?.analytics).toBe(false)
+  it('finds every allowlisted limiter, so the list cannot go stale', () => {
+    expect([...configs.keys()]).toEqual(expect.arrayContaining(ANALYTICS_ALLOWED))
+  })
+
+  it('keeps analytics off for every limiter outside the allowlist', () => {
+    const offenders = [...configs.entries()]
+      .filter(([prefix]) => !ANALYTICS_ALLOWED.includes(prefix))
+      .filter(([, config]) => config.analytics !== false)
+      .map(([prefix]) => prefix)
+    expect(offenders).toEqual([])
   })
 })
