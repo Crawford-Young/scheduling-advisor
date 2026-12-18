@@ -1141,6 +1141,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // never re-validates or rewrites the stored list, so a stored list that no
   // longer parses cannot block saving the series' other fields.
   const freqChanging = fields.freq !== undefined && fields.freq !== current.freq
+  // A monthly mode switch with freq unchanged (#934): a patch that sets one
+  // mode (day of month, or the nth weekday) drops the stored other mode's
+  // fields, since the merged rule may carry only one. A patch setting both
+  // keeps both, and validation refuses it.
+  const setsDayOfMonth = fields.dayOfMonth !== undefined
+  const setsNthWeekday = fields.nthOrdinal !== undefined || fields.nthWeekday !== undefined
   const merged = {
     title: fields.title !== undefined ? fields.title : current.title,
     description: fields.description !== undefined ? fields.description : current.description,
@@ -1171,19 +1177,19 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     dayOfMonth:
       fields.dayOfMonth !== undefined
         ? fields.dayOfMonth
-        : freqChanging
+        : freqChanging || setsNthWeekday
           ? undefined
           : (current.dayOfMonth ?? undefined),
     nthOrdinal:
       fields.nthOrdinal !== undefined
         ? fields.nthOrdinal
-        : freqChanging
+        : freqChanging || setsDayOfMonth
           ? undefined
           : (current.nthOrdinal ?? undefined),
     nthWeekday:
       fields.nthWeekday !== undefined
         ? fields.nthWeekday
-        : freqChanging
+        : freqChanging || setsDayOfMonth
           ? undefined
           : (current.nthWeekday ?? undefined),
     month:
