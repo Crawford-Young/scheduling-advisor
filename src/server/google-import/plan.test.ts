@@ -3174,6 +3174,110 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
     expect(linkOf(free, 'gym0001')).toMatchObject({ state: 'active', seriesId: 's1' })
   })
 
+  describe('a donor series Google still holds as the deselected calendar imported it (#909)', () => {
+    // The series and its link as a first sync of GYM stored them.
+    const first = planSync(state({ items: [GYM] }))
+    const imported = first.seriesInserts[0]!
+    const importedExdates = linkOf(first, 'gym0001')!.exdates
+    const stored = (fields: Partial<SeriesRow> = {}): SeriesRow =>
+      seriesRow('s1', { ...imported, id: 's1', title: 'Gym (mine)', ...fields })
+    const occurrence = event('e-occ', {
+      seriesId: 's1',
+      startAt: new Date('2027-01-08T13:00:00Z'),
+      endAt: new Date('2027-01-08T14:30:00Z'),
+    })
+    const moved = (series: SeriesRow, exdates: unknown = importedExdates, item = GYM) =>
+      planSync(
+        later({
+          items: [item],
+          donors: [gymDonor({ exdates })],
+          series: map([['s1', series]]),
+          events: map([['e-occ', occurrence]]),
+        }),
+      )
+
+    it('moves it whole: no clear, no rebuild, its Cybond title and occurrences kept', () => {
+      // A deselect's etag never matches Google's, but a rule, times and
+      // EXDATEs equal to the stored ones say Google's series is the one this
+      // series was imported from: it stays as the person left it, as this
+      // calendar's own series does while its etag is unchanged.
+      for (const item of [GYM, { ...GYM, id: 'gym-b', etag: '"b1"', summary: 'Gym (Google)' }]) {
+        const p = moved(stored(), importedExdates, item)
+        expect(p.moves).toEqual([moveOf('l-gym', item.id!)])
+        expect(p.seriesClears).toEqual([])
+        expect(p.seriesUpdates).toEqual([])
+        expect(p.seriesInserts).toEqual([])
+        expect(p.generations).toEqual([])
+        expect(p.eventDeletes).toEqual([])
+        expect(p.eventUpdates).toEqual([])
+        expect(linkOf(p, item.id!)).toMatchObject({
+          state: 'active',
+          seriesId: 's1',
+          etag: item.etag,
+          exdates: importedExdates,
+        })
+        expect(linkOf(p, item.id!)).not.toHaveProperty('releasedAt')
+        expect(p.summary).toMatchObject({ created: 0, updated: 0, removed: 0 })
+      }
+      // A daily series (no weekdays) reads the same way.
+      const daily: GoogleEvent = { ...GYM, recurrence: ['RRULE:FREQ=DAILY'] }
+      const dailyFirst = planSync(state({ items: [daily] }))
+      const p = moved(
+        seriesRow('s1', { ...dailyFirst.seriesInserts[0]!, id: 's1' }),
+        linkOf(dailyFirst, 'gym0001')!.exdates,
+        daily,
+      )
+      expect(p.seriesClears).toEqual([])
+      expect(p.seriesUpdates).toEqual([])
+      expect(linkOf(p, 'gym0001')).toMatchObject({ state: 'active', seriesId: 's1' })
+    })
+
+    it('rebuilds it from Google when its schedule differs, as an own series’ changed master is', () => {
+      const cases: [string, SeriesRow, unknown][] = [
+        ['weekdays', stored({ weekdays: [1, 3] }), importedExdates],
+        ['start time', stored({ startMinutes: 480 }), importedExdates],
+        ['length', stored({ durationMin: 90 }), importedExdates],
+        ['zone', stored({ timeZone: 'Europe/London' }), importedExdates],
+        ['first start', stored({ startsAt: new Date('2026-11-04T12:00:00Z') }), importedExdates],
+        ['end', stored({ until: new Date('2027-06-01T00:00:00Z') }), importedExdates],
+        ['frequency', stored({ freq: 'daily', weekdays: null }), importedExdates],
+        ['a Cybond "All in series" move', stored({ importOffsetMin: 60 }), importedExdates],
+        ['EXDATEs', stored(), []],
+        ['legacy EXDATEs', stored(), null],
+      ]
+      for (const [label, series, exdates] of cases) {
+        const p = moved(series, exdates)
+        expect(p.seriesClears, label).toEqual(['s1'])
+        expect(p.seriesUpdates, label).toEqual([
+          { id: 's1', fields: expect.objectContaining({ title: 'Gym' }) },
+        ])
+        expect(
+          p.generations.map((g) => g.series.id),
+          label,
+        ).toEqual(['s1'])
+        expect(p.summary, label).toMatchObject({ updated: 1 })
+      }
+    })
+
+    it('rebuilds this calendar’s own series from a changed master whatever its schedule (#909 is donors only)', () => {
+      const p = planSync(
+        later({
+          items: [GYM],
+          links: map([
+            [
+              'gym0001',
+              link('gym0001', { kind: 'series', seriesId: 's1', exdates: importedExdates }),
+            ],
+          ]),
+          series: map([['s1', stored()]]),
+          events: map([['e-occ', occurrence]]),
+        }),
+      )
+      expect(p.seriesClears).toEqual(['s1'])
+      expect(p.seriesUpdates.map((u) => u.id)).toEqual(['s1'])
+    })
+  })
+
   it('moves a child with its master, matched by iCalUID and original start', () => {
     const base = {
       items: [GYM, OVERRIDE],

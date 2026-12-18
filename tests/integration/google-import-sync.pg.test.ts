@@ -2651,6 +2651,57 @@ describe('#377 deselect moves the link', () => {
     expect(await counts()).toEqual(total)
   })
 
+  it('a series Google left unchanged moves whole: its Cybond title and an edited occurrence stay, on later runs too (#909)', async () => {
+    const gym = WITH_UIDS.filter(
+      (item) => item.id === 'gym0001' || item.recurringEventId === 'gym0001',
+    )
+    await setUp(gym)
+    const seriesId = (await linkOf('gym0001'))!.seriesId!
+    // In Cybond: the series renamed, and one loose occurrence edited in place.
+    const OCCURRENCE_START = new Date('2027-01-06T12:00:00Z')
+    const OCCURRENCE_END = new Date('2027-01-06T13:30:00Z')
+    const occurrences = await eventsOf()
+    const occurrence = occurrences.find(
+      (row) => row.seriesId === seriesId && row.startAt?.getTime() === OCCURRENCE_START.getTime(),
+    )!
+    await db
+      .update(eventSeries)
+      .set({ title: 'Gym (mine)', updatedAt: EDITED_AT })
+      .where(eq(eventSeries.id, seriesId))
+    await db
+      .update(events)
+      .set({ title: 'Gym (mine)', endAt: OCCURRENCE_END, updatedAt: EDITED_AT })
+      .where(eq(events.id, occurrence.id))
+    const kept = async () => ({
+      series: await eventSeriesById(seriesId),
+      occurrence: await eventById(occurrence.id),
+      rows: (await eventsOf()).map((row) => row.id).sort(),
+    })
+    const before = await kept()
+    const total = await counts()
+    await setImportCalendarSelected(OWNER, CAL, false, LATER)
+    lookups(gym)
+
+    expect(await deltaRun(OTHER_CAL, MOVE_AT)).toMatchObject({ kind: 'synced' })
+
+    expect(await linkOf('gym0001', OTHER_CAL)).toMatchObject({
+      kind: 'series',
+      state: 'active',
+      seriesId,
+      releasedAt: null,
+    })
+    expect(await kept()).toEqual(before)
+    expect(before.series).toMatchObject({ title: 'Gym (mine)' })
+    expect(before.occurrence).toMatchObject({ title: 'Gym (mine)', endAt: OCCURRENCE_END })
+    expect(await counts()).toEqual(total)
+
+    // A later run listing the same items changes nothing either.
+    read.listGoogleEvents.mockResolvedValueOnce(listed(gym, 'token-3'))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, AFTER)).toMatchObject({ kind: 'synced' })
+    expect(await kept()).toEqual(before)
+    expect(await counts()).toEqual(total)
+  })
+
   it('a fallback master moves with its instances', async () => {
     const team = WITH_UIDS.filter((item) => item.id === 'teamsync0001')
     await setUp(team)

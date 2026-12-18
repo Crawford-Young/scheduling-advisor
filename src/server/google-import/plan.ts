@@ -619,6 +619,52 @@ function changeable(event: TargetEvent, now: Date): boolean {
   )
 }
 
+/** The columns of a series' schedule a master sets (`seriesFields`): all but its text. */
+const SCHEDULE_COLUMNS = [
+  'freq',
+  'dayOfMonth',
+  'nthOrdinal',
+  'nthWeekday',
+  'month',
+  'startMinutes',
+  'durationMin',
+  'timeZone',
+  'importOffsetMin',
+] as const satisfies readonly (keyof SeriesFields)[]
+
+const sameInstant = (a: Date | null, b: Date | null): boolean => a?.getTime() === b?.getTime()
+
+/** A list as an order-free key: the same members (null for none) read the same. */
+const listKey = (list: readonly unknown[] | null): string =>
+  JSON.stringify(list === null ? null : [...list].sort())
+
+const sameList = (a: readonly unknown[] | null, b: readonly unknown[] | null): boolean =>
+  listKey(a) === listKey(b)
+
+/**
+ * Whether a stored series still stands as a master with these fields and
+ * EXDATEs (ISO) would import it (#909): the same schedule, start, end and
+ * EXDATEs (the link's, as the sync last wrote them), its text aside. A
+ * schedule the person changed in Cybond (a rule edit, an "All in series"
+ * move: `importOffsetMin`) reads as a Google change, as it cannot be told
+ * apart from one without the etag a deselect drops.
+ */
+function importedAs(
+  series: SeriesRow,
+  fields: SeriesFields,
+  storedExdates: unknown,
+  exdates: readonly string[],
+): boolean {
+  return (
+    SCHEDULE_COLUMNS.every((column) => series[column] === fields[column]) &&
+    sameList(series.weekdays, fields.weekdays) &&
+    sameInstant(series.until, fields.until) &&
+    sameInstant(series.startsAt, fields.startsAt) &&
+    Array.isArray(storedExdates) &&
+    sameList(storedExdates, exdates)
+  )
+}
+
 /**
  * Whether sync.ts must read the rows of any status and age at this child's slot
  * (#420), read conservatively from `applyItem` and `applyChild` below: every
@@ -1430,22 +1476,32 @@ export function planSync(input: SyncState): SyncPlan {
   /** The series this run rewrites from Google: `state.series` still holds their old rule. */
   const rewrittenSeries = new Set<string>()
 
+  /**
+   * Rewrites a linked series from its master: clears its upcoming loose
+   * occurrences, rebuilds it and takes Google's text, or detaches the link of
+   * a fixed one. A donor series (#909) whose schedule and EXDATEs are still
+   * the ones it was imported with (`importedAs`) is Google's unchanged series,
+   * as far as the move can tell (a deselect drops the etag): it stays as the
+   * person left it, title and edited occurrences included, as this calendar's
+   * own series does while its etag is unchanged; only its link and RDATEs move.
+   */
   const updateSeries = (link: LinkRow, item: Item, mapped: MappedGoogleSeries): void => {
     const current = state.series.get(link.seriesId!)
     if (!current || current.fixed) {
       write(linkWrite(link, { state: current ? 'detached' : 'suppressed' }, item.etag))
       return
     }
-    const updated: PlannedSeries = { ...current, ...seriesFields(item, mapped) }
-    rewrittenSeries.add(current.id)
-    clearSeries(current.id)
-    generate(updated, item, mapped, true)
-    plan.seriesUpdates.push({
-      id: current.id,
-      fields: seriesFields(item, mapped),
-    })
-    counts.updated++
-    write(linkWrite(link, { exdates: mapped.exdates.map((d) => d.toISOString()) }, item.etag))
+    const fields = seriesFields(item, mapped)
+    const exdates = mapped.exdates.map((d) => d.toISOString())
+    const donated = merge.donated.has(link.googleEventId)
+    if (!donated || !importedAs(current, fields, link.exdates, exdates)) {
+      rewrittenSeries.add(current.id)
+      clearSeries(current.id)
+      generate({ ...current, ...fields }, item, mapped, true)
+      plan.seriesUpdates.push({ id: current.id, fields })
+      counts.updated++
+    }
+    write(linkWrite(link, { exdates }, item.etag))
     applyRdates(item, mapped, current.id)
   }
 
