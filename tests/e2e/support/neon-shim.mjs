@@ -42,7 +42,10 @@ if (!Number.isInteger(PORT) || PORT <= 0) {
   process.exit(1)
 }
 
-const pool = new pg.Pool({ connectionString: PG_URL, max: 10 })
+// JIT off on every connection: the "All in series" occurrences UPDATE plans at a
+// cost in the millions, so Postgres JIT-compiles ~3,300 functions for it, 20 s or
+// more on a CI runner, and only while the table statistics say so (#936).
+const pool = new pg.Pool({ connectionString: PG_URL, max: 10, options: '-c jit=off' })
 // Keep Postgres text output: the driver does its own type parsing.
 const rawTypes = { getTypeParser: () => (value) => value }
 
