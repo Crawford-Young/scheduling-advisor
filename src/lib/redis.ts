@@ -32,7 +32,8 @@ export const oauthTokenRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(30, '1 m'),
   prefix: 'ratelimit:oauth-token',
-  analytics: true,
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
 })
 
 /** Revocation endpoint, per IP. */
@@ -40,7 +41,8 @@ export const oauthRevokeRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(30, '1 m'),
   prefix: 'ratelimit:oauth-revoke',
-  analytics: true,
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
 })
 
 /** Dynamic client registration, per IP. */
@@ -48,7 +50,8 @@ export const oauthRegisterRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(10, '1 h'),
   prefix: 'ratelimit:oauth-register',
-  analytics: true,
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
 })
 
 /** Outbound client metadata document fetches, per caller IP and per client id. */
@@ -56,7 +59,8 @@ export const cimdFetchRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(30, '1 h'),
   prefix: 'ratelimit:cimd-fetch',
-  analytics: true,
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
 })
 
 /** The consent decision (approve or deny), per user (fails closed in its seam). */
@@ -75,7 +79,8 @@ export const oauthAuthorizePageRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(60, '10 m'),
   prefix: 'ratelimit:oauth-authorize-page',
-  analytics: true,
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
 })
 
 /** Generous for one network of honest clients, tight for a bearer-guessing loop. */
@@ -89,7 +94,8 @@ export const mcpIpRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(MCP_IP_REQUESTS_PER_MINUTE, '1 m'),
   prefix: 'ratelimit:mcp-ip',
-  analytics: true,
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
 })
 
 /**
