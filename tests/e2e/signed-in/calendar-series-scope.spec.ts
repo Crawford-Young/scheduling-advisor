@@ -6,11 +6,12 @@ import {
   seededEventStart,
   seedSeries,
   seedUserEvents,
+  seriesDayVariants,
   seriesRow,
   type StoredUserEvent,
   freshPrefix,
 } from '../support/database'
-import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
+import { E2E_TIMEZONE, SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
 import { recordServerActions } from '../support/server-actions'
 
 // "This event / All in series" (cybond-specs#26 part 2). Happy-dom has no
@@ -39,6 +40,7 @@ const FIRST_FREE_WEEK = 30
 const PAST_WEEKS_BACK = 3
 // Mid-morning UTC, inside the default 9-17 window.
 const MORNING_HOUR_UTC = 10
+const MONDAY = 1
 const TUESDAY = 2
 const WEDNESDAY = 3
 const THEMES = ['light', 'dark'] as const
@@ -55,6 +57,7 @@ const WEEKS = {
   oneOff: 4,
   axe: 5,
   popoverAxe: 7,
+  everyDay: 9,
 } as const
 
 /** The Sunday (00:00 UTC) of the current week. */
@@ -246,6 +249,39 @@ async function dragOneDayOneHourLater(page: Page, region: Locator, title: string
 
 const SHIFT_MS = DAY_MS + HOUR_MS
 
+/** Drags `title`'s chip on `day` one hour row down: the same day, an hour later. */
+async function dragOneHourLater(
+  page: Page,
+  region: Locator,
+  title: string,
+  day: number,
+): Promise<void> {
+  const from = await gripOf(chip(region, title), title)
+  const cell = await cellCentre(region, day, 1)
+  const cellBelow = await cellCentre(region, day, 2)
+  const to = { x: from.x + (cellBelow.x - cell.x), y: from.y + (cellBelow.y - cell.y) }
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  for (let step = 1; step <= DRAG_STEPS; step++) {
+    await page.mouse.move(
+      from.x + ((to.x - from.x) * step) / DRAG_STEPS,
+      from.y + ((to.y - from.y) * step) / DRAG_STEPS,
+    )
+  }
+  await page.mouse.up()
+}
+
+/** Each stored row's UTC weekday and start hour, with whether it is still ahead. */
+async function slotsOf(
+  prefix: string,
+): Promise<readonly { readonly day: number; readonly hour: number; readonly ahead: boolean }[]> {
+  const now = Date.now()
+  return (await eventsTitled(prefix)).map((e) => {
+    const start = new Date(startOf(e))
+    return { day: start.getUTCDay(), hour: start.getUTCHours(), ahead: start.getTime() > now }
+  })
+}
+
 async function expectNoAxeViolations(page: Page): Promise<void> {
   await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
     timeout: SETTLE_TIMEOUT_MS,
@@ -385,6 +421,62 @@ test.describe('at 1280px', () => {
       .poll(() => timesById(prefix), { timeout: SETTLE_TIMEOUT_MS })
       .toEqual(shifted(before, Object.keys(before), SHIFT_MS))
     await expect(question(page)).toHaveCount(0)
+  })
+
+  // cybond-specs#46: a series with a day of its own offers that day as a third
+  // choice, which moves only the upcoming occurrences on that weekday.
+  test.describe('a series with per-day fields', () => {
+    test.use({ timezoneId: E2E_TIMEZONE })
+
+    test('"Every Monday" on a drag moves the upcoming Mondays only', async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const prefix = await freshPrefix(TITLE_SCOPE, 'every day')
+      const sunday = await sundayOf(WEEKS.everyDay)
+      const on = (weekStart: number, day: number): { startAt: Date; endAt: Date } => {
+        const start = weekStart + day * DAY_MS + MORNING_HOUR_UTC * HOUR_MS
+        return { startAt: new Date(start), endAt: new Date(start + HOUR_MS) }
+      }
+      const past = (await thisSunday()) - PAST_WEEKS_BACK * WEEK_MS
+      const { seriesId } = await seedSeries({
+        title: prefix,
+        weekdays: [MONDAY, WEDNESDAY],
+        startMinutes: MORNING_HOUR_UTC * MINUTES_PER_HOUR,
+        durationMin: MINUTES_PER_HOUR,
+        generatedThrough: new Date(sunday + 4 * WEEK_MS),
+        dayVariants: [{ weekday: MONDAY, title: `${prefix} legs` }],
+        occurrences: [
+          // The test's week shows only its Monday: one chip to drag.
+          on(past, MONDAY),
+          on(sunday, MONDAY),
+          on(sunday + WEEK_MS, MONDAY),
+          on(sunday + WEEK_MS, WEDNESDAY),
+        ],
+      })
+      const region = await openWeek(page, sunday)
+
+      await dragOneHourLater(page, region, prefix, MONDAY)
+      await expect(question(page)).toContainText('every upcoming one on a Monday')
+      await question(page).getByRole('button', { name: 'Every Monday' }).click()
+
+      await expect
+        .poll(() => seriesDayVariants(seriesId), { timeout: SETTLE_TIMEOUT_MS })
+        .toEqual([
+          expect.objectContaining({
+            weekday: MONDAY,
+            startMinutes: (MORNING_HOUR_UTC + 1) * MINUTES_PER_HOUR,
+          }),
+        ])
+      const slots = await slotsOf(prefix)
+      // Every upcoming Monday an hour later; the past one and every Wednesday as they were.
+      for (const slot of slots) {
+        const moved = slot.day === MONDAY && slot.ahead
+        expect(slot.hour).toBe(moved ? MORNING_HOUR_UTC + 1 : MORNING_HOUR_UTC)
+      }
+      expect(slots.filter((slot) => slot.day === WEDNESDAY)).not.toHaveLength(0)
+      // The series' own rule is unchanged.
+      expect((await seriesRow(seriesId))?.startMinutes).toBe(MORNING_HOUR_UTC * MINUTES_PER_HOUR)
+      await expect(question(page)).toHaveCount(0)
+    })
   })
 
   // cybond-specs#46: the popover's "Repeats" line and its link, in both themes.
