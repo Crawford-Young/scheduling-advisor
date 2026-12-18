@@ -2806,6 +2806,66 @@ describe('#377 deselect moves the link', () => {
     expect(await eventById(offRule.id)).toMatchObject({ title: 'Planning (mine)' })
   })
 
+  it('an off-rule donor row the person moved onto a rule slot gets no twin there (#904)', async () => {
+    const team = WITH_UIDS.find((item) => item.id === 'teamsync0001')!
+    /** An instance the second calendar's rule excludes (an EXDATE). */
+    const OFF_RULE_ID = 'teamsync0001_20270209T150000Z'
+    read.listGoogleInstances.mockImplementation(
+      async (_userId: string, args: { eventId: string }) =>
+        args.eventId === 'teamsync0001'
+          ? [
+              ...TEAM_WITH_UID,
+              {
+                ...TEAM_WITH_UID[0]!,
+                id: OFF_RULE_ID,
+                originalStartTime: { dateTime: '2027-02-09T10:00:00-05:00' },
+                start: { dateTime: '2027-02-09T10:00:00-05:00' },
+                end: { dateTime: '2027-02-09T10:30:00-05:00' },
+              },
+            ]
+          : [],
+    )
+    read.listGoogleEvents.mockResolvedValueOnce(listed([team], TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    await addCalendar(OTHER_CAL)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)).toMatchObject({ kind: 'synced' })
+    // The person moves the off-rule row a week on, onto a Tuesday the weekly rule holds.
+    const offRule = (await eventById((await linkOf(OFF_RULE_ID))!.eventId))!
+    const ON_RULE = new Date('2027-02-16T15:00:00Z')
+    await db
+      .update(events)
+      .set({ startAt: ON_RULE, endAt: new Date(ON_RULE.getTime() + HOUR_MS / 2) })
+      .where(eq(events.id, offRule.id))
+    await setImportCalendarSelected(OWNER, CAL, false, LATER)
+
+    const weekly: GoogleEvent = {
+      ...team,
+      id: 'team-b',
+      etag: '"b1"',
+      recurrence: ['EXDATE;TZID=America/New_York:20270209T100000', 'RRULE:FREQ=WEEKLY;BYDAY=TU'],
+    }
+    read.listGoogleEvents
+      .mockResolvedValueOnce(listed([weekly], TOKEN_2))
+      .mockResolvedValueOnce(listed([weekly], 'token-full'))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, MOVE_AT)).toMatchObject({
+      kind: 'synced',
+    })
+
+    expect(await linkOf('team-b', OTHER_CAL)).toMatchObject({ kind: 'series', state: 'active' })
+    expect(await linkOf('team-b_20270209T150000Z', OTHER_CAL)).toMatchObject({
+      kind: 'instance',
+      state: 'detached',
+      eventId: offRule.id,
+    })
+    const rows = (await eventsOf()).filter((row) => row.title.startsWith('Team sync'))
+    expect(rows.filter((row) => row.startAt?.getTime() === ON_RULE.getTime())).toEqual([
+      expect.objectContaining({ id: offRule.id, seriesId: null }),
+    ])
+    const starts = rows.map((row) => row.startAt!.toISOString())
+    expect(new Set(starts).size).toBe(starts.length)
+  })
+
   it('never rewrites a fixed or a completed row: its link moves and is detached, owning it', async () => {
     const report = WITH_UIDS.find((item) => item.id === 'cybondinsert0001')!
     await setUp([DENTIST, report])

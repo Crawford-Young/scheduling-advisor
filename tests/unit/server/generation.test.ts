@@ -48,7 +48,11 @@ vi.mock('@/server/guarded-generation', () => ({ writeGuardedGeneration: mockWrit
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
-vi.mock('@/server/google-import/skip-slots', () => ({ importedSkipSlots: mockImportedSkipSlots }))
+const mockKeptInstanceStarts = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
+vi.mock('@/server/google-import/skip-slots', () => ({
+  importedSkipSlots: mockImportedSkipSlots,
+  keptInstanceStarts: mockKeptInstanceStarts,
+}))
 // The check-in condition is pinned as text in its own test (src/server/check-in-kept.test.ts).
 vi.mock('@/server/check-in-kept', () => ({ hasCheckIn: () => 'hasCheckIn' }))
 
@@ -1058,6 +1062,31 @@ describe('imported series skip slots', () => {
     await generateEvents('user-123')
     expect(guardedPlan(0).rows.map((r) => r.startAt)).not.toContainEqual(newSlot)
     expect(guardedPlan(1).rows.map((r) => r.startAt)).toContainEqual(newSlot)
+    vi.useRealTimers()
+  })
+
+  // #904: an off-rule row an adoption kept stands outside the series; the
+  // sweep puts no occurrence on its instant, yet skips no day for it.
+  it('the sweep skips a kept off-rule row by instant, never by day', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    const onRule = new Date('2026-01-12T10:00:00.000Z')
+    const otherTime = new Date('2026-01-19T15:00:00.000Z')
+    const sameDay = new Date('2026-01-19T10:00:00.000Z')
+    mockKeptInstanceStarts.mockResolvedValueOnce(
+      new Map([['s1', new Set([onRule.getTime(), otherTime.getTime()])]]),
+    )
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow({ id: 's1' }),
+      makeSeriesRow({ id: 's2' }),
+    ])
+    await generateEvents('user-123')
+    expect(mockKeptInstanceStarts).toHaveBeenCalledTimes(1)
+    expect(mockKeptInstanceStarts).toHaveBeenCalledWith('user-123')
+    const first = guardedPlan(0).rows.map((r) => r.startAt)
+    expect(first).not.toContainEqual(onRule)
+    expect(first).toContainEqual(sameDay)
+    expect(guardedPlan(1).rows.map((r) => r.startAt)).toContainEqual(onRule)
     vi.useRealTimers()
   })
 })
