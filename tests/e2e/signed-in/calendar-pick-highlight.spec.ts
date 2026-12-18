@@ -163,6 +163,53 @@ function ringContrast(target: Locator): Promise<number> {
   })
 }
 
+const MAX_TABS_TO_SELECTED_DAY = 60
+
+/**
+ * Tabs through the open date picker until the selected day (the one pressed)
+ * holds keyboard focus, so `:focus-visible` applies as it does for a keyboard
+ * user. Fails if it is not reached within the bound.
+ */
+async function tabToSelectedDay(page: Page): Promise<Locator> {
+  const dialog = page.getByRole('dialog', { name: 'Choose date' })
+  const selected = dialog.locator('button[aria-pressed="true"]')
+  for (let i = 0; i < MAX_TABS_TO_SELECTED_DAY; i++) {
+    if (await selected.evaluate((el) => el === document.activeElement)) return selected
+    await page.keyboard.press('Tab')
+  }
+  throw new Error('the selected day never took keyboard focus')
+}
+
+/**
+ * The inner focus band's contrast against the day's fill, and whether the day
+ * draws inset bands at all. The bands are `inset 0 0 0 1px ring, inset 0 0 0
+ * 3px currentColor`; the 3px band is the one painted on the fill.
+ */
+function focusBands(
+  target: Locator,
+): Promise<{ readonly inset: boolean; readonly contrast: number }> {
+  return target.evaluate((el) => {
+    const channels = (color: string): number[] => (color.match(/[\d.]+/g) ?? []).map(Number)
+    const luminance = ([r, g, b]: number[]): number => {
+      const lin = (c: number): number => {
+        const s = c / 255
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+      }
+      return 0.2126 * lin(r!) + 0.7152 * lin(g!) + 0.0722 * lin(b!)
+    }
+    const style = getComputedStyle(el)
+    const layers = style.boxShadow.split(/\)\s*,\s*/)
+    const inner = layers[layers.length - 1] ?? ''
+    const [hi, lo] = [luminance(channels(inner)), luminance(channels(style.backgroundColor))].sort(
+      (a, b) => b - a,
+    )
+    return {
+      inset: style.boxShadow.includes('inset'),
+      contrast: (hi! + 0.05) / (lo! + 0.05),
+    }
+  })
+}
+
 async function expectNoAxeViolations(page: Page): Promise<void> {
   await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
     timeout: SETTLE_TIMEOUT_MS,
@@ -225,6 +272,26 @@ test.describe('at 1280px', () => {
       expect((await marks(cells)).filter(Boolean)).toHaveLength(1)
       expect(await ringContrast(cell)).toBeGreaterThanOrEqual(MIN_NON_TEXT_CONTRAST)
       await expectNoAxeViolations(page)
+    })
+  }
+
+  for (const theme of THEMES) {
+    test(`keyboard focus on the picker's selected day is visible, in the ${theme} theme`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await openView(page, 'week', theme)
+      await page.getByRole('button', { name: /^Choose date, / }).click()
+      await expect(page.getByRole('dialog', { name: 'Choose date' })).toBeVisible()
+
+      const day = await tabToSelectedDay(page)
+
+      // The selected day is filled, so a ring the colour of that fill (the old
+      // `ring-ring` on `bg-primary`) would vanish: the band must read against it.
+      await expect(day).toBeFocused()
+      const { inset, contrast } = await focusBands(day)
+      expect(inset).toBe(true)
+      expect(contrast).toBeGreaterThanOrEqual(MIN_NON_TEXT_CONTRAST)
     })
   }
 
