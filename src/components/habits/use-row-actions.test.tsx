@@ -281,6 +281,10 @@ function untouchedSubmit(initial: Partial<MockEventValues> | undefined): MockEve
 
 const MS_PER_HOUR = 60 * 60 * 1000
 
+// #944: the weekly target the real dialog shows (and emits) for a tracked series
+// stored with none: the rule's sessions per week. Set by each test that needs it.
+let shownTarget = 3
+
 // #932: what the dialog's "Per day" reports on a save, made from the list it
 // was seeded with at mount (the real dialog reports the whole list for the
 // rule's days whenever it changed). Set by each test that presses the button.
@@ -430,6 +434,22 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
           onClick={() => onSubmit({ ...untouchedSubmit(seeded), weeklyTarget: 5 })}
         >
           series-save-new-target
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSubmit({ ...untouchedSubmit(seeded), tracked: true, weeklyTarget: shownTarget })
+          }
+        >
+          series-save-shown-target
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSubmit({ ...untouchedSubmit(seeded), tracked: false, weeklyTarget: null })
+          }
+        >
+          series-save-untrack-only
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_FIXED)}>
           series-save-fixed
@@ -1178,6 +1198,54 @@ describe('useSeriesActions — tracking from a stale dialog (#933)', () => {
     const payload = await saveAfterUntrackedElsewhere('series-save-new-target')
     expect(payload).toMatchObject({ weeklyTarget: 5 })
     expect(payload).not.toHaveProperty('tracked')
+  })
+})
+
+// #944: a series stored with no weekly target (Google-imported, or tracked from
+// the Events row switch) opens showing the rule's sessions per week; a save that
+// leaves that field alone must not freeze the number as the person's goal.
+describe('useSeriesActions weekly target left as shown (#944)', () => {
+  beforeEach(() => {
+    updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
+  })
+
+  async function save(series: SeriesActionsRow, button: string): Promise<Record<string, unknown>> {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={series} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    return updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  it.each([
+    ['weekly on three days', { freq: 'weekly' as const, weekdays: [1, 3, 5] }, 3],
+    ['daily', { freq: 'daily' as const, weekdays: [] }, 7],
+    ['monthly', { freq: 'monthly' as const, weekdays: null, dayOfMonth: 4 }, 1],
+  ])('sends no target for a null-target series on a %s rule', async (_name, rule, shown) => {
+    shownTarget = shown
+    const payload = await save(
+      makeSeries({ tracked: true, weeklyTarget: null, ...rule }),
+      'series-save-shown-target',
+    )
+    expect(payload).not.toHaveProperty('weeklyTarget')
+    expect(payload).not.toHaveProperty('tracked')
+  })
+
+  it('still sends a target the person typed over the shown one', async () => {
+    const payload = await save(
+      makeSeries({ tracked: true, weeklyTarget: null }),
+      'series-save-new-target',
+    )
+    expect(payload).toMatchObject({ weeklyTarget: 5 })
+  })
+
+  it('still sends a null target when tracking is turned off', async () => {
+    const payload = await save(
+      makeSeries({ tracked: true, weeklyTarget: null }),
+      'series-save-untrack-only',
+    )
+    expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
   })
 })
 

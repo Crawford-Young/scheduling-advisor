@@ -24,6 +24,7 @@ import {
   type CalendarEventColor,
 } from '@/lib/ui'
 import type { SeriesFreq } from '@/lib/schemas/series'
+import { sessionsPerWeek } from '@/lib/weekly-target'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -327,10 +328,6 @@ const MAX_NORMAL_ORDINAL = 4
 const DAYS_PER_WEEK = 7
 /** Convert a 0-based `Date#getMonth()` to a 1-based calendar month. */
 const MONTH_OFFSET = 1
-/** Sessions a daily rule schedules per week (the migration 0028 split rule). */
-const DAILY_SESSIONS_PER_WEEK = 7
-/** Sessions a one-off, monthly or yearly rule counts per week. */
-const SINGLE_SESSION_PER_WEEK = 1
 
 // ─── Recurrence helpers ─────────────────────────────────────────────────────
 
@@ -352,16 +349,6 @@ function toLocalDateString(date: Date): string {
 function parseLocalDateString(value: string): Date {
   const [year, month, day] = value.split('-').map(Number)
   return new Date(year!, month! - MONTH_OFFSET, day!)
-}
-
-/**
- * Sessions per week the chosen rule schedules — the default weekly target until
- * the user types one. Same rule as migration 0028's per-series split.
- */
-function sessionsPerWeek(freq: SeriesFreq | 'none', weekdays: readonly number[]): number {
-  if (freq === 'daily') return DAILY_SESSIONS_PER_WEEK
-  if (freq === 'weekly') return Math.max(SINGLE_SESSION_PER_WEEK, weekdays.length)
-  return SINGLE_SESSION_PER_WEEK
 }
 
 // ─── Save-blocking reasons ──────────────────────────────────────────────────

@@ -25,6 +25,7 @@ import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { sameDetails } from '@/lib/detail-blocks-draft'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
+import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import type { SeriesFreq } from '@/lib/schemas/series'
@@ -105,22 +106,39 @@ function seriesFlags(series: SeriesActionsRow): SeriesFlags {
 }
 
 /**
+ * The weekly target the dialog SHOWS when it opens: the stored one, or for a
+ * tracked series stored with none (Google-imported, or tracked from the Events
+ * row switch) the rule's sessions per week, which is all the field can show.
+ * A save compares the submitted target with this, not the stored null (#944).
+ */
+function shownWeeklyTarget(series: SeriesActionsRow): number | null {
+  if (series.weeklyTarget !== null || !series.tracked) return series.weeklyTarget
+  return sessionsPerWeek(series.freq, series.weekdays ?? [])
+}
+
+/**
  * The Fixed and tracking keys of a series save, each present only when the
  * person changed it in the dialog (#933); the tracking keys only when the
  * dialog emitted them (it does whenever it shows the tracking fields), so an
  * edit never clears them by omission. A key left as seeded is not sent, so
  * a Fixed or Tracked switch flipped elsewhere since the dialog opened (the
  * Events row's tracked switch) stands, and a stale `fixed: false` never lifts
- * updateSeries' guard on a rule change to a series fixed since then.
+ * updateSeries' guard on a rule change to a series fixed since then. The
+ * target is compared with what the dialog showed (`shownWeeklyTarget`), so a
+ * derived number the person left alone is never frozen as their goal (#944).
  */
-function changedSeriesFlags(values: EventFormValues, seeded: SeriesFlags): Partial<SeriesFlags> {
+function changedSeriesFlags(
+  values: EventFormValues,
+  seeded: SeriesFlags,
+  seededTarget: number | null,
+): Partial<SeriesFlags> {
   const { fixed, tracked } = values
   // The dialog emits the target beside `tracked`, null when it is not a habit.
   const weeklyTarget = values.weeklyTarget ?? null
   return {
     ...(fixed !== undefined && fixed !== seeded.fixed ? { fixed } : {}),
     ...(tracked !== undefined && tracked !== seeded.tracked ? { tracked } : {}),
-    ...(tracked !== undefined && weeklyTarget !== seeded.weeklyTarget ? { weeklyTarget } : {}),
+    ...(tracked !== undefined && weeklyTarget !== seededTarget ? { weeklyTarget } : {}),
   }
 }
 
@@ -661,6 +679,8 @@ export function useSeriesActions({
   // "Per day" as seeded, taken with the seed: a save sends only the weekdays
   // the person changed, never another weekday's variant from before (#932).
   const [seededVariants, setSeededVariants] = useState(() => series.dayVariants)
+  // The weekly target as the dialog showed it when it opened (#944).
+  const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   // Asked each time either dialog opens; zero until the answer lands (#285).
@@ -752,7 +772,7 @@ export function useSeriesActions({
         ...sharingFields(values),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
-        ...changedSeriesFlags(values, seededFlags),
+        ...changedSeriesFlags(values, seededFlags, seededTarget),
         ...reminderField(values),
         // Present only when the switch changed: a switch-only save touches no occurrence.
         ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
@@ -833,6 +853,7 @@ export function useSeriesActions({
       setSeed(buildSeriesSeed(series))
       setSeededFlags(seriesFlags(series))
       setSeededVariants(series.dayVariants)
+      setSeededTarget(shownWeeklyTarget(series))
       setEditOpen(true)
     },
     openDelete: () => setDeleteOpen(true),
