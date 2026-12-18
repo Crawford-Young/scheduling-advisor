@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { NeonDbError } from '@neondatabase/serverless'
-import { isUniqueViolation, unwrapQueryError } from '@/lib/db-errors'
+import { isUniqueViolation, sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 
 describe('isUniqueViolation', () => {
   it('matches the real DrizzleQueryError(NeonDbError) the UPDATE path throws', () => {
@@ -56,5 +56,20 @@ describe('unwrapQueryError', () => {
     const other = new Error('outer', { cause: new Error('inner') })
     expect(unwrapQueryError(other)).toBe(other)
     expect(unwrapQueryError('not an error')).toBe('not an error')
+  })
+})
+
+describe('sqlStateOf', () => {
+  it('reads the SQLSTATE a driver error carries', () => {
+    const driverError = new NeonDbError('division by zero')
+    driverError.code = '22012'
+    expect(sqlStateOf(driverError)).toBe('22012')
+  })
+
+  it('reads nothing from a numeric code, a codeless error, null or a string', () => {
+    expect(sqlStateOf({ code: 22012 })).toBeUndefined()
+    expect(sqlStateOf(new Error('connection lost'))).toBeUndefined()
+    expect(sqlStateOf(null)).toBeUndefined()
+    expect(sqlStateOf('22012')).toBeUndefined()
   })
 })

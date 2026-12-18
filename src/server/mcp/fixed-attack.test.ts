@@ -257,9 +257,10 @@ describe('each series write carries the rule itself (a row fixed after the read)
   /**
    * The batch's commit point (#851): a row this transaction did not write
    * passes only while it holds the rule as read, as one the fixed condition
-   * refused does, so the fixed refusals stand.
+   * refused does, so the fixed refusals stand. A rule column cleared since
+   * the read makes that comparison unknown, which counts as changed (#921).
    */
-  const GUARDED_COMMIT_POINT = `select 1 / (("event_series".xmin = pg_current_xact_id()::xid or ${RULE_AS_READ}))::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
+  const GUARDED_COMMIT_POINT = `select 1 / (coalesce("event_series".xmin = pg_current_xact_id()::xid or ${RULE_AS_READ}, false))::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)`
 
   it('edit: both UPDATEs refuse when any occurrence or the series row is fixed', async () => {
     proxy.respond = fixedAfterTheRead
