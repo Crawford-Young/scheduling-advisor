@@ -56,10 +56,14 @@ const HTTP_FORBIDDEN = 403
 // Out of tokens: the balance gate answers this until the balance changes (#464).
 const HTTP_PAYMENT_REQUIRED = 402
 
-/** The one way on an error row offers in place of Retry: a click handler or a link. */
+/**
+ * The one way on an error row offers in place of Retry: a click handler, a
+ * reload of the page (the surface's own when it gives one, #883) or a link.
+ */
 interface RecoveryAction {
   readonly label: string
   readonly run?: () => void
+  readonly reload?: true
   readonly href?: string
 }
 
@@ -87,7 +91,7 @@ const RETRY_RECOVERY: ErrorRecovery = { message: "Cy couldn't respond. Try again
 /** A refused request: only a reload (fresh history and conversation) can move on. */
 const REFUSED_RECOVERY: ErrorRecovery = {
   message: "Cy can't continue this chat.",
-  action: { label: 'Reload to continue', run: reloadPage },
+  action: { label: 'Reload to continue', reload: true },
 }
 const SIGNED_OUT_RECOVERY: ErrorRecovery = {
   message: 'You are signed out.',
@@ -95,7 +99,7 @@ const SIGNED_OUT_RECOVERY: ErrorRecovery = {
 }
 
 /** A reload shows the reply still in flight, or the one that landed. */
-const RELOAD_TO_SEE_REPLY: RecoveryAction = { label: 'Reload to see the reply', run: reloadPage }
+const RELOAD_TO_SEE_REPLY: RecoveryAction = { label: 'Reload to see the reply', reload: true }
 const STILL_ANSWERING_RECOVERY: ErrorRecovery = {
   message: 'Cy is still answering.',
   action: RELOAD_TO_SEE_REPLY,
@@ -229,6 +233,11 @@ export interface ChatMessagesPanelProps {
   readonly inputReplacement?: React.ReactNode
   readonly error?: Error
   readonly onRetry?: () => void
+  /**
+   * The error row's reload: ChatSurface's keeps the composer's text across it
+   * (#883). Without one, the page simply reloads.
+   */
+  readonly onReload?: () => void
 }
 
 export function ChatMessagesPanel({
@@ -248,6 +257,7 @@ export function ChatMessagesPanel({
   inputReplacement,
   error,
   onRetry,
+  onReload = reloadPage,
 }: ChatMessagesPanelProps): React.JSX.Element {
   const bottomRef = React.useRef<HTMLDivElement>(null)
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
@@ -376,7 +386,9 @@ export function ChatMessagesPanel({
                   variant="ghost"
                   size="sm"
                   // Bare calls: the click event must never reach regenerate (#486).
-                  onClick={() => (recovery.action?.run ?? onRetry)?.()}
+                  onClick={() =>
+                    (recovery.action?.reload ? onReload : (recovery.action?.run ?? onRetry))?.()
+                  }
                 >
                   {recovery.action?.label ?? RETRY_LABEL}
                 </Button>

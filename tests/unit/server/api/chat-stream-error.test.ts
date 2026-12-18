@@ -206,10 +206,15 @@ import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 
 // The SDK turns the route's `timeout` into AbortSignal.timeout(ms); the turn's
-// deadline is handed model.deadline's signal instead, which ABORT fires.
+// deadline is handed model.deadline's signal instead, which ABORT fires. The
+// route passes what is left of the deadline after its setup (#883), a few ms
+// short of the whole in a test run, so any value in that last stretch counts.
+const SETUP_SLACK_MS = 60_000
 const realTimeout = AbortSignal.timeout.bind(AbortSignal)
 vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
-  ms === CHAT_TURN_DEADLINE_MS ? model.deadline.signal : realTimeout(ms),
+  ms > CHAT_TURN_DEADLINE_MS - SETUP_SLACK_MS && ms <= CHAT_TURN_DEADLINE_MS
+    ? model.deadline.signal
+    : realTimeout(ms),
 )
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
@@ -1445,12 +1450,24 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
     }
 
-    it('streamText gets the turn deadline, not the request signal', async () => {
+    // #883: the deadline runs from the start of the request, as maxDuration
+    // does, so a slow setup can't leave the settle after it too little time.
+    it('streamText gets the turn deadline less the setup time, not the request signal', async () => {
+      const SETUP_MS = 40_000
+      const startedAt = Date.now()
+      const now = vi
+        .spyOn(Date, 'now')
+        .mockReturnValueOnce(startedAt)
+        .mockReturnValue(startedAt + SETUP_MS)
       model.plan = [{ parts: finishedInPlace() }]
-      await runTurn()
+      try {
+        await runTurn()
+      } finally {
+        now.mockRestore()
+      }
       const options = vi.mocked(streamText).mock.calls[0]![0]
       expect(options.abortSignal).toBeUndefined()
-      expect(options.timeout).toBe(CHAT_TURN_DEADLINE_MS)
+      expect(options.timeout).toBe(CHAT_TURN_DEADLINE_MS - SETUP_MS)
     })
 
     it('hands the generation to after() before the response is read', async () => {
@@ -1719,6 +1736,96 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(await runTurn()).toContain('Hi.')
       expect(model.calls).toBe(2)
       expect(deductTokens).toHaveBeenCalledTimes(1)
+    })
+
+    // #883: the browser offers Retry as soon as an error chunk arrives. Sent
+    // before the turn's end has freed the lock, that Retry would meet the
+    // lock's own 409 ("Cy is still answering"), a dead end for a turn that is
+    // over. So every streamed error waits for the lock's release. The bump
+    // before the release is slowed here, so an early error chunk would show.
+    describe('a streamed error reaches the browser only once the lock is free (#883)', () => {
+      const SLOW_BUMP_MS = 50
+      const textSoFar = [
+        { type: 'stream-start', warnings: [] },
+        { type: 'text-start', id: 't1' },
+        { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+      ]
+      const cases = [
+        {
+          name: 'a provider error after some text',
+          first: {
+            parts: [...textSoFar, { type: 'error', error: new Error(PROVIDER_ERROR_TEXT) }],
+          },
+        },
+        { name: 'a first call that fails before any output', first: { throws: new Error('down') } },
+        {
+          name: "a stream cut off by finish 'interrupted'",
+          first: {
+            parts: [
+              ...textSoFar,
+              {
+                type: 'finish',
+                finishReason: { unified: 'interrupted', raw: undefined },
+                usage: USAGE,
+              },
+            ],
+          },
+        },
+        { name: 'a stream cut off with no finish part', first: { parts: textSoFar } },
+        { name: 'a turn its deadline cut short', first: { parts: [...textSoFar, ABORT] } },
+      ]
+
+      // Reads the body until its error chunk arrives, then stops reading.
+      const readUntilError = async (res: Response): Promise<void> => {
+        const reader = res.body!.getReader()
+        const decoder = new TextDecoder()
+        let text = ''
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) throw new Error('the stream ended with no error chunk')
+          text += decoder.decode(value, { stream: true })
+          if (text.includes('"type":"error"')) break
+        }
+        await reader.cancel()
+      }
+
+      it.each(cases)('$name: a Retry sent on its error chunk is answered', async ({ first }) => {
+        vi.mocked(bumpConversationExpiryForUser).mockImplementationOnce(
+          () => new Promise((resolve) => setTimeout(resolve, SLOW_BUMP_MS)),
+        )
+        model.plan = [first, { parts: reply('Hi.') }]
+        await readUntilError(await startTurn())
+        expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+        const retried = await startTurn()
+        expect(retried.status).toBe(200)
+        expect(await retried.text()).toContain('Hi.')
+        await Promise.all(afterTasks)
+        expect(model.calls).toBe(2)
+      })
+
+      it("a reply's text is not held back while its turn is still ending", async () => {
+        let bumped!: () => void
+        vi.mocked(bumpConversationExpiryForUser).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              bumped = () => resolve(undefined)
+            }),
+        )
+        model.plan = [{ parts: reply('All done.') }]
+        const reader = (await startTurn()).body!.getReader()
+        const decoder = new TextDecoder()
+        let text = ''
+        while (!text.includes('All done.')) {
+          const { value } = await reader.read()
+          text += decoder.decode(value, { stream: true })
+        }
+        await vi.waitFor(() => expect(bumped).toBeDefined())
+        expect(releaseTurn).not.toHaveBeenCalled()
+        bumped()
+        while (!(await reader.read()).done);
+        await Promise.all(afterTasks)
+        expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      })
     })
   })
 })

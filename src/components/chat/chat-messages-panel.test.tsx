@@ -524,6 +524,36 @@ describe('ChatMessagesPanel', () => {
       }
     })
 
+    // #883: a reload from the error row goes through the surface's onReload,
+    // which keeps the composer's text across it; the bare reload is only for a
+    // panel given none.
+    it.each([
+      ['a 409 for this chat', httpError(409, '{"error":"turn_in_flight","here":true}')],
+      ['a lost connection', new TypeError('Failed to fetch')],
+      ['a refused request', httpError(400)],
+    ])('after %s, its reload is the one the surface gives', (_, error) => {
+      const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+      const onReload = vi.fn()
+      const onRetry = vi.fn()
+      try {
+        render(
+          <ChatMessagesPanel
+            messages={[]}
+            {...noopFns}
+            error={error}
+            onRetry={onRetry}
+            onReload={onReload}
+          />,
+        )
+        fireEvent.click(screen.getByRole('button', { name: /^Reload/ }))
+        expect(onReload).toHaveBeenCalledTimes(1)
+        expect(reload).not.toHaveBeenCalled()
+        expect(onRetry).not.toHaveBeenCalled()
+      } finally {
+        reload.mockRestore()
+      }
+    })
+
     // #48 review: the lock is per user. A turn in another chat brings no reply
     // to this page, so nothing here promises one, and no Retry or reload is
     // offered: the unsent text waits in the composer for a second try.

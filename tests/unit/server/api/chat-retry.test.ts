@@ -175,10 +175,15 @@ import { POST } from '@/app/api/chat/route'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 
 // The SDK turns the route's `timeout` into AbortSignal.timeout(ms); the turn's
-// deadline is handed model.deadline's signal instead, which ABORT fires.
+// deadline is handed model.deadline's signal instead, which ABORT fires. The
+// route passes what is left of the deadline after its setup (#883), a few ms
+// short of the whole in a test run, so any value in that last stretch counts.
+const SETUP_SLACK_MS = 60_000
 const realTimeout = AbortSignal.timeout.bind(AbortSignal)
 vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
-  ms === CHAT_TURN_DEADLINE_MS ? model.deadline.signal : realTimeout(ms),
+  ms > CHAT_TURN_DEADLINE_MS - SETUP_SLACK_MS && ms <= CHAT_TURN_DEADLINE_MS
+    ? model.deadline.signal
+    : realTimeout(ms),
 )
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
