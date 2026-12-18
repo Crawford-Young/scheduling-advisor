@@ -51,6 +51,18 @@ const OWN_SERIES = [`id = ${SERIES}`, `user_id = ${USER}`]
 // Any fixed occurrence counts, whatever its status or time: a check-in can
 // complete a fixed upcoming one, and that must not switch the rule off.
 const ANY_FIXED_OCCURRENCE = [`user_id = ${USER}`, `series_id = ${SERIES}`, 'fixed = true']
+/** A series row as the guard reads it: its fixed flag and the rule its words come from. */
+const SERIES_ROW = {
+  fixed: false,
+  freq: 'weekly',
+  weekdays: [1, 3, 5],
+  dayOfMonth: null,
+  nthOrdinal: null,
+  nthWeekday: null,
+  month: null,
+  dayVariants: [],
+}
+const RUN_WORDS = 'Mon, Wed, Fri'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -78,52 +90,62 @@ describe('getWriteTargetFor', () => {
     expect(wheres).toEqual([OWN_EVENT])
   })
 
-  it.each([
-    [false, null],
-    [true, null],
-    [false, SERIES],
-    [true, SERIES],
-  ])('reads one event alone: fixed %s, series %s', async (fixed, seriesId) => {
-    answers.push([{ fixed, seriesId }])
+  it.each(['this', 'series'] as const)(
+    'asks nothing more when the named event is fixed or in no series (scope %s)',
+    async (scope) => {
+      answers.push([{ fixed: true, seriesId: SERIES }])
+      expect(await getWriteTargetFor(USER, { id: EVENT, scope })).toEqual({
+        data: { seriesId: SERIES, fixed: true, seriesPattern: null },
+      })
+      answers.push([{ fixed: false, seriesId: null }])
+      expect(await getWriteTargetFor(USER, { id: EVENT, scope })).toEqual({
+        data: { seriesId: null, fixed: false, seriesPattern: null },
+      })
+      answers.push([{ fixed: true, seriesId: null }])
+      expect(await getWriteTargetFor(USER, { id: EVENT, scope })).toEqual({
+        data: { seriesId: null, fixed: true, seriesPattern: null },
+      })
+      expect(wheres).toEqual([OWN_EVENT, OWN_EVENT, OWN_EVENT])
+    },
+  )
+
+  it('reads one series event with its series’ words, and asks nothing of its occurrences', async () => {
+    // Its series row is fixed: that does not stop a write to this one event.
+    answers.push([{ fixed: false, seriesId: SERIES }], [{ ...SERIES_ROW, fixed: true }])
     expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'this' })).toEqual({
-      data: { seriesId, fixed },
+      data: { seriesId: SERIES, fixed: false, seriesPattern: RUN_WORDS },
     })
-    expect(wheres).toEqual([OWN_EVENT])
+    expect(wheres).toEqual([OWN_EVENT, OWN_SERIES])
   })
 
-  it('asks nothing more when the named event is fixed or in no series', async () => {
-    answers.push([{ fixed: true, seriesId: SERIES }])
-    expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'series' })).toEqual({
-      data: { seriesId: SERIES, fixed: true },
+  it('answers no words for one event whose series row is not the caller’s', async () => {
+    answers.push([{ fixed: false, seriesId: SERIES }], [])
+    expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'this' })).toEqual({
+      data: { seriesId: SERIES, fixed: false, seriesPattern: null },
     })
-    answers.push([{ fixed: false, seriesId: null }])
-    expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'series' })).toEqual({
-      data: { seriesId: null, fixed: false },
-    })
-    expect(wheres).toEqual([OWN_EVENT, OWN_EVENT])
   })
 
   it('calls a series fixed when its own row is', async () => {
-    answers.push([{ fixed: false, seriesId: SERIES }], [{ fixed: true }])
+    answers.push([{ fixed: false, seriesId: SERIES }], [{ ...SERIES_ROW, fixed: true }])
     expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'series' })).toEqual({
-      data: { seriesId: SERIES, fixed: true },
+      data: { seriesId: SERIES, fixed: true, seriesPattern: RUN_WORDS },
     })
     expect(wheres).toEqual([OWN_EVENT, OWN_SERIES])
   })
 
   it('calls a series fixed when any occurrence is, whatever its status or time', async () => {
-    answers.push([{ fixed: false, seriesId: SERIES }], [{ fixed: false }], [{ id: 'other' }])
+    answers.push([{ fixed: false, seriesId: SERIES }], [SERIES_ROW], [{ id: 'other' }])
     expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'series' })).toEqual({
-      data: { seriesId: SERIES, fixed: true },
+      data: { seriesId: SERIES, fixed: true, seriesPattern: RUN_WORDS },
     })
     // No status and no start time in the condition: a completed or past fixed row is found.
     expect(wheres).toEqual([OWN_EVENT, OWN_SERIES, ANY_FIXED_OCCURRENCE])
   })
 
   it('answers not fixed when the series and every occurrence are free', async () => {
-    answers.push([{ fixed: false, seriesId: SERIES }], [{ fixed: false }], [])
+    answers.push([{ fixed: false, seriesId: SERIES }], [SERIES_ROW], [])
     expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'series' })).toEqual({
-      data: { seriesId: SERIES, fixed: false },
+      data: { seriesId: SERIES, fixed: false, seriesPattern: RUN_WORDS },
     })
   })
 

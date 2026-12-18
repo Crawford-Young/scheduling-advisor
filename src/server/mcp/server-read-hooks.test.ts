@@ -18,6 +18,7 @@ vi.mock('@/server/core/reads', async (importOriginal) => ({
   getEventFor: vi.fn(),
   getHabitsFor: vi.fn(),
   getDayRatingsFor: vi.fn(),
+  listSeriesFor: vi.fn(),
 }))
 
 import { logger } from '@/lib/logger'
@@ -27,6 +28,7 @@ import {
   getEventFor,
   getHabitsFor,
   getScheduleFor,
+  listSeriesFor,
   searchEventsFor,
 } from '@/server/core/reads'
 import type { McpActorClaims } from '@/server/mcp/actor'
@@ -67,6 +69,7 @@ const EVENT_RESULT = {
     fixed: false,
     tracked: false,
     seriesId: null,
+    seriesPattern: null,
     location: null,
     description: null,
     details: [],
@@ -76,6 +79,7 @@ const EVENT_RESULT = {
 }
 const HABITS = { timeZone: A_ZONE, habits: [], nextCursor: null, untrustedFields: [] }
 const RATINGS = { ratings: [], nextCursor: null, untrustedFields: [] }
+const SERIES_LIST = { series: [], nextCursor: null, untrustedFields: [] }
 
 interface ReadCase {
   readonly core: ReturnType<typeof vi.fn>
@@ -92,6 +96,7 @@ const SCHEDULE_READS: Readonly<Record<string, ReadCase>> = {
 const OTHER_READS: Readonly<Record<string, ReadCase>> = {
   get_event: { core: vi.mocked(getEventFor), args: { id: A_EVENT }, data: EVENT_RESULT },
   get_habits: { core: vi.mocked(getHabitsFor), args: {}, data: HABITS },
+  list_series: { core: vi.mocked(listSeriesFor), args: {}, data: SERIES_LIST },
   get_day_ratings: { core: vi.mocked(getDayRatingsFor), args: RANGE, data: RATINGS },
 }
 const SCHEDULE_READ_NAMES = Object.keys(SCHEDULE_READS)

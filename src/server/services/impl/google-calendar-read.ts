@@ -16,6 +16,7 @@ export const EVENTS_PAGE_SIZE = 2500
 /** A list that pages more than this is treated as a fault, not followed forever. */
 export const MAX_LIST_PAGES = 100
 
+const HTTP_NOT_FOUND = 404
 const HTTP_GONE = 410
 const MS_PER_DAY = 86_400_000
 
@@ -69,11 +70,13 @@ async function allPages<T>(
   throw new Error(`Google list ran to more than ${MAX_LIST_PAGES} pages`)
 }
 
-function isGone(err: unknown): boolean {
+function hasStatus(err: unknown, status: number): boolean {
   const e = err as { status?: number; code?: number | string; response?: { status?: number } }
-  return (
-    e?.response?.status === HTTP_GONE || e?.status === HTTP_GONE || Number(e?.code) === HTTP_GONE
-  )
+  return e?.response?.status === status || e?.status === status || Number(e?.code) === status
+}
+
+function isGone(err: unknown): boolean {
+  return hasStatus(err, HTTP_GONE)
 }
 
 /** Every calendar on the person's list (owned, shared and subscribed), all pages. */
@@ -172,6 +175,36 @@ export async function listGoogleEventsByUid(
         return { items: res.data.items ?? [], nextPageToken: res.data.nextPageToken }
       })
       return items
+    },
+    hasImportScopes,
+  )
+}
+
+export interface GetGoogleEventArgs {
+  readonly calendarId: string
+  /** The item's Google id: never logged. */
+  readonly eventId: string
+}
+
+/**
+ * One item of one calendar by its Google id (`events.get`), or null when the
+ * calendar holds no such item (404, or 410 for one deleted). The import's
+ * adoption (#740) uses it for a released link that has no iCalUID to look up:
+ * Google gives an event the same id in every calendar it sits in.
+ */
+export async function getGoogleEvent(
+  userId: string,
+  { calendarId, eventId }: GetGoogleEventArgs,
+): Promise<GoogleEvent | null> {
+  return callCalendar(
+    userId,
+    async (calendar) => {
+      try {
+        return (await calendar.events.get({ calendarId, eventId })).data
+      } catch (err) {
+        if (hasStatus(err, HTTP_NOT_FOUND) || isGone(err)) return null
+        throw err
+      }
     },
     hasImportScopes,
   )

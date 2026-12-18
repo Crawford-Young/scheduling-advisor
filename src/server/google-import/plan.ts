@@ -177,7 +177,7 @@ export interface SyncState {
    */
   readonly wholeUids?: ReadonlySet<string>
   /**
-   * Link targets, the pending occurrences of linked series, and the series'
+   * Link targets, the occurrences of linked series (any status, #880), and the series'
    * rows of any status and age at a listed override's slot (#420), by id.
    */
   readonly events: ReadonlyMap<string, TargetEvent>
@@ -670,12 +670,15 @@ function inListedWindow(link: LinkRow, state: StoredState, from: Date): boolean 
  * list retires by (`inListedWindow`): after one full list each such link was
  * either listed, so the plan fills its iCalUID (`uidFills`), or missing, so the
  * plan retires it and it is no longer live. Only Google listing a live event
- * with no iCalUID (its API always sends one) would ask again. A link outside
+ * with no iCalUID would ask again, so a calendar whose backfill list already ran
+ * (`backfilled`, stored in its summary) never asks again (#736): otherwise every
+ * run would list in full and read no adoption page. A link outside
  * the window, a child (it retires with its master) and a detached or suppressed
  * link never ask: no full list would fill or retire them, so asking would
  * repeat forever. They are still filled whenever a run lists their item.
  */
-export function needsUidBackfill(state: StoredState, now: Date): boolean {
+export function needsUidBackfill(state: StoredState, now: Date, backfilled?: boolean): boolean {
+  if (backfilled === true) return false
   const { from } = expansionWindow(now)
   return [...state.links.values()].some(
     (link) => !link.icalUid && isLive(link) && inListedWindow(link, state, from),
@@ -977,22 +980,21 @@ export function planSync(input: SyncState): SyncPlan {
   }
 
   /**
-   * The instants of the series' rows its clear keeps (#771): upcoming and
-   * pending, named by no link, and either checked in or fixed, which is what
-   * the clear's `noCheckIn()`, `fixed = false` and `notLinked()` spare; not one
-   * this run deletes. The one notion of such a kept row for both `applyRdates`
-   * and `keptStarts`. A completed one is kept too, but the occurrence read
-   * lists pending rows only, so none reaches here.
+   * The instants of the series' upcoming rows its clear keeps (#771, #880):
+   * named by no link, and completed, checked in or fixed, which is what the
+   * clear's `status = 'pending'`, `noCheckIn()`, `fixed = false` and
+   * `notLinked()` spare; not one this run deletes. The one notion of such a
+   * kept row for both `applyRdates` and `keptStarts`; the occurrence read
+   * lists every status, so a completed row holds its instant.
    */
   const clearKeptStarts = (seriesId: string): number[] =>
     [...state.events.values()]
       .filter(
         (row) =>
           row.seriesId === seriesId &&
-          row.status === 'pending' &&
           row.startAt !== null &&
           row.startAt.getTime() > now.getTime() &&
-          (row.checkedIn === true || row.fixed) &&
+          (row.status === 'completed' || row.checkedIn === true || row.fixed) &&
           !rowLinks.has(row.id) &&
           // Matters for `keptStarts` only: `applyRdates` runs before any child deletes a row.
           !plan.eventDeletes.includes(row.id),

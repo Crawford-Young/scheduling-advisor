@@ -151,7 +151,8 @@ describe('day ratings privacy', () => {
     // "no raw SQL" rule cannot hold for the file. Each of its templates is
     // checked instead: none may name this table or a note.
     const RAW_SQL_FILE = 'src/server/core/reads.ts'
-    const SQL_TEMPLATE = /\bsql`[^`]*`/g
+    // A typed template (sql<T>`...`) is a template too.
+    const SQL_TEMPLATE = /\bsql(?:<[^>`]*>)?`[^`]*`/g
     const NOTE_IN_SQL = /note|day_?ratings/i
 
     it.each(TABLE_USERS)('%s uses the table only field by field', (relative) => {
@@ -171,6 +172,7 @@ describe('day ratings privacy', () => {
       expect(NOTE_IN_SQL.test('sql`select note from day_ratings`')).toBe(true)
       expect(NOTE_IN_SQL.test('sql`${dayRatings}.*`')).toBe(true)
       expect(NOTE_IN_SQL.test('sql`${events.startAt} IS NULL`')).toBe(false)
+      expect('sql<Date | null>`min(${events.startAt})`'.match(SQL_TEMPLATE)).toHaveLength(1)
     })
 
     it('the unsafe-use patterns catch each way round the note’s name', () => {

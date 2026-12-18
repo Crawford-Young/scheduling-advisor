@@ -1179,6 +1179,7 @@ describe('the fixed rule in src/server/mcp', () => {
       'getHabitsFor',
       'getScheduleFor',
       'getWriteTargetFor',
+      'listSeriesFor',
       'saveDayCheckInFor',
       'searchEventsFor',
       'setDayRatingFor',
@@ -2107,7 +2108,7 @@ const REFLECT = 'Reflect'
 const OBJECT = 'Object'
 const ACTOR_FILE = 'src/server/mcp/actor.ts'
 /** The core calls the MCP files make today that take an identity: a new one is counted here. */
-const CORE_IDENTITY_CALL_SITES = 14
+const CORE_IDENTITY_CALL_SITES = 15
 /**
  * The top-level functions, by file, whose first parameter may be `actor`
  * besides a tool's entry. Each is only ever called by name with the bare
@@ -3168,6 +3169,7 @@ const FROZEN_CONSTANTS: Readonly<Record<string, readonly string[]>> = {
     'EVENT_RESULT_UNTRUSTED_FIELDS',
     'SUMMARY_UNTRUSTED_FIELDS',
     'HABIT_UNTRUSTED_FIELDS',
+    'SERIES_UNTRUSTED_FIELDS',
     'DAY_RATING_UNTRUSTED_FIELDS',
   ],
   'src/server/mcp/read-tools.ts': ['READ_ANNOTATIONS', 'READ_TOOL', 'READ_REFUSALS', 'READ_TOOLS'],
