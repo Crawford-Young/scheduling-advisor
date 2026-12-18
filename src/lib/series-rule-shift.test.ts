@@ -42,6 +42,12 @@ describe('shiftSeriesRule — time of day and length', () => {
     })
   })
 
+  it('keeps the rule length when told every row keeps its own', () => {
+    expect(
+      shiftSeriesRule(rule(), { shiftSeconds: HOUR_S, lengthSeconds: 1.5 * HOUR_S }, true),
+    ).toEqual({ startMinutes: 660, durationMin: 60 })
+  })
+
   it('moves the start earlier within the day', () => {
     expect(
       shiftSeriesRule(rule(), {

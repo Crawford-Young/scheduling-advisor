@@ -349,11 +349,10 @@ export async function updateSeriesOccurrencesFor(
         edited.endAt !== null &&
         Math.round(wallLength(zone, edited.startAt, edited.endAt) / SECONDS_PER_MINUTE) ===
           Math.round(length / SECONDS_PER_MINUTE)
-      const keepLengths = variants.length > 0 && plainMove
       const rulePatch =
         variants.length > 0
-          ? shiftVariantRule(series, move, keepLengths)
-          : shiftSeriesRule(series, move)
+          ? shiftVariantRule(series, move, plainMove)
+          : shiftSeriesRule(series, move, plainMove)
       // A monthly or yearly rule cannot follow a move to another day, nor can
       // a weekday's variant: the edited event moved to another day, or it
       // stays on its own and the shift takes another weekday's time (or the

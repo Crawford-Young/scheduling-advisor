@@ -179,11 +179,13 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
     )
   })
 
-  it('keeps a row its exact own length on a plain move, seconds included, with or without variants', async () => {
-    const seconds20 = '2026-01-07T09:30:20.000Z'
-    for (const dayVariants of [[], [{ weekday: MONDAY, startMinutes: 600 }]] as DayVariant[][]) {
-      vi.clearAllMocks()
-      reads(dayVariants, {}, { endAt: new Date(seconds20) })
+  it.each([
+    ['without variants', [] as DayVariant[]],
+    ['with a variant', [{ weekday: MONDAY, startMinutes: 600 }] as DayVariant[]],
+  ])(
+    'keeps a row its exact own length on a plain move, seconds included, %s',
+    async (_name, dayVariants) => {
+      reads(dayVariants, {}, { endAt: new Date('2026-01-07T09:30:20.000Z') })
 
       await updateSeriesOccurrencesFor(USER, {
         eventId: EVENT_ID,
@@ -196,7 +198,33 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
       expect(render(occurrenceSet().endAt)).toContain(
         'extract(epoch from ((events.endAt AT TIME ZONE UTC) - GREATEST(',
       )
-    }
+    },
+  )
+
+  it('keeps the series length when one resized row is moved alone, without variants', async () => {
+    // The rule says 30 minutes; this one row was resized to 45 and is moved a
+    // plain hour: the other rows stay 30, so the rule must stay 30 too.
+    reads([], {}, { endAt: new Date('2026-01-07T09:45:00.000Z') })
+
+    await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T10:45:00.000Z',
+    })
+
+    expect(seriesSet()).toMatchObject({ startMinutes: 600, durationMin: 30 })
+  })
+
+  it('sets the new length on the series without variants when the length changes', async () => {
+    reads([])
+
+    await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-07T10:00:00.000Z',
+      endAt: '2026-01-07T11:00:00.000Z',
+    })
+
+    expect(seriesSet()).toMatchObject({ startMinutes: 600, durationMin: 60 })
   })
 
   it('reads every row at the series slot when no variant has a start of its own', async () => {
