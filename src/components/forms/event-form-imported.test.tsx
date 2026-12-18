@@ -25,6 +25,10 @@ afterEach(() => {
 const NOTE_TEST_ID = 'google-import-note'
 const NOTE =
   'Imported from Google Calendar. A change to it there replaces the title, time, location and description here.'
+const SERIES_NOTE =
+  'Imported from Google Calendar. A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
+const OCCURRENCE_NOTE =
+  'Imported from Google Calendar. A change to its series there regenerates this event, so colour, details and reminder edits are lost.'
 const FIXED_LABEL = FIXED_SWITCH_LABEL
 const TIMED = {
   title: 'Standup',
@@ -133,7 +137,12 @@ describe('EventFormDialog: the imported-from-Google note (issue #444)', () => {
         {...editProps({ imported: true, initialValues: { ...TIMED, recurrence: WEEKLY } })}
       />,
     )
-    expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(NOTE)
+    expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(SERIES_NOTE)
+  })
+
+  it('says a Google change regenerates an occurrence, losing colour, details and reminder edits', () => {
+    render(<EventFormDialog {...editProps({ imported: true, seriesOccurrence: true })} />)
+    expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(OCCURRENCE_NOTE)
   })
 
   it('shows nothing when creating an event, whatever is passed', () => {
