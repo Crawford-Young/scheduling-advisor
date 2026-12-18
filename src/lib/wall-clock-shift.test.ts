@@ -139,6 +139,21 @@ describe('movedSeriesSlot', () => {
       ).toEqual(new Date('2027-01-07T04:00:00Z'))
     })
 
+    it('maps a series never moved to the variant start too, and keeps a slot with no variant start', () => {
+      const unmoved = { ...moved('UTC', 7 * HOUR_MIN, 0), dayVariants: wednesdayAt9 }
+      expect(movedSeriesSlot(unmoved, new Date('2027-01-06T07:00:00Z'))).toEqual(
+        new Date('2027-01-06T09:00:00Z'),
+      )
+      expect(movedSeriesStarts(unmoved, new Date('2027-01-06T07:00:00Z'))).toEqual([
+        new Date('2027-01-06T09:00:00Z'),
+      ])
+      const thursday = new Date('2027-01-07T07:00:00Z')
+      expect(movedSeriesSlot(unmoved, thursday)).toEqual(thursday)
+      // Off the rule's time: left where it is.
+      const off = new Date('2027-01-06T05:00:00Z')
+      expect(movedSeriesSlot(unmoved, off)).toEqual(off)
+    })
+
     it('reads the weekday the moved slot lands on when the move crosses midnight', () => {
       // Google's Tue 23:00 moved +2h is Wed 01:00 in the Cybond rule; Wednesday's variant is 09:00.
       const crossing = { ...moved('UTC', HOUR_MIN, 2 * HOUR_MIN), dayVariants: wednesdayAt9 }
