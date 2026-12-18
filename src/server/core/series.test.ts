@@ -766,6 +766,67 @@ describe('updateSeriesFor', () => {
     expect(result).toHaveProperty('error')
     expect(mockUpdate).not.toHaveBeenCalled()
   })
+
+  // #934: a monthly series stays monthly while its mode switches, so `freq` is
+  // unchanged and the stored mode's fields must not leak into the merged rule.
+  describe('a monthly series switching mode, same freq (#934)', () => {
+    const MONTHLY_BASE = {
+      freq: 'monthly',
+      weekdays: null,
+      dayOfMonth: null,
+      nthOrdinal: null,
+      nthWeekday: null,
+    }
+    const THIRD_FRIDAY = { nthOrdinal: 3, nthWeekday: 5 }
+
+    it('saves "on day N" -> "on the Nth weekday", clearing the day of month', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ ...MONTHLY_BASE, dayOfMonth: 15 })])
+      const updated = seriesRow({ ...MONTHLY_BASE, ...THIRD_FRIDAY })
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        freq: 'monthly',
+        ...THIRD_FRIDAY,
+      })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ dayOfMonth: null, ...THIRD_FRIDAY }),
+      )
+    })
+
+    it('saves "on the Nth weekday" -> "on day N", clearing the nth fields', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ ...MONTHLY_BASE, ...THIRD_FRIDAY })])
+      const updated = seriesRow({ ...MONTHLY_BASE, dayOfMonth: 15 })
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        freq: 'monthly',
+        dayOfMonth: 15,
+      })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ dayOfMonth: 15, nthOrdinal: null, nthWeekday: null }),
+      )
+    })
+
+    it('still refuses a patch that sends both modes', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ ...MONTHLY_BASE, dayOfMonth: 15 })])
+
+      const result = await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        freq: 'monthly',
+        dayOfMonth: 20,
+        ...THIRD_FRIDAY,
+      })
+
+      expect(result).toHaveProperty('error')
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+  })
 })
 
 // cybond-specs#46: day variants are validated against the merged rule, but not
