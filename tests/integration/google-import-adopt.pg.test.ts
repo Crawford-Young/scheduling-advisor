@@ -93,9 +93,12 @@ afterEach(() => {
   read.listGoogleInstances.mockReset()
 })
 
+/** One reference instant for the file, so every slot is computed from the same day. */
+const REFERENCE_NOW = Date.now()
+
 /** The first Monday 09:00 UTC at least a day from now. */
 function nextMondaySlot(): Date {
-  const midnight = Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY
+  const midnight = Math.floor(REFERENCE_NOW / MS_PER_DAY) * MS_PER_DAY
   let at = midnight + MS_PER_DAY + START_MINUTES * MS_PER_MINUTE
   while (new Date(at).getUTCDay() !== MONDAY) at += MS_PER_DAY
   return new Date(at)
@@ -568,7 +571,7 @@ describe('the sweep past an RDATE on a rule day (#756)', () => {
   const RDATE_HOUR = 15
 
   it("keeps that day's rule occurrence beside the RDATE's", async () => {
-    const day = (Math.floor(Date.now() / MS_PER_DAY) + RDATE_DAYS_AHEAD) * MS_PER_DAY
+    const day = (Math.floor(REFERENCE_NOW / MS_PER_DAY) + RDATE_DAYS_AHEAD) * MS_PER_DAY
     const ruleSlot = new Date(day + START_MINUTES * MS_PER_MINUTE)
     const rdateSlot = new Date(day + RDATE_HOUR * MS_PER_HOUR)
     const daily: GoogleEvent = {
