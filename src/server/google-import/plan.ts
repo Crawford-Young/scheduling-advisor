@@ -177,6 +177,13 @@ export interface SyncState {
    */
   readonly wholeUids?: ReadonlySet<string>
   /**
+   * The instants a series Google's delete released still fills, by iCalUID
+   * (#735): its kept upcoming rows (fixed, completed or checked in, the last as
+   * one-offs since) and its kept overrides' original slots. A series of the
+   * same meeting this run generates or rebuilds, and its RDATEs, leave them.
+   */
+  readonly releasedKept?: ReadonlyMap<string, ReadonlySet<number>>
+  /**
    * Link targets, the occurrences of linked series (any status, #880), and the series'
    * rows of any status and age at a listed override's slot (#420), by id.
    */
@@ -281,7 +288,10 @@ export interface SyncPlan {
   readonly uidFills: UidFill[]
   /** Rows of a fallback master's instances that join the series it now maps to (#756). */
   readonly adoptions: Adoption[]
-  /** Donor links the batch moves here before its other writes, each one the plan writes. */
+  /**
+   * Donor links the batch moves here before its other writes, each one the
+   * plan writes or drops (`linkDeletes`, #773).
+   */
   readonly moves: LinkMove[]
   readonly generations: SeriesGeneration[]
   readonly summary: GoogleImportSummary
@@ -747,7 +757,8 @@ export function withDonors(
   const merged = new Map(links)
   const donated = new Map<string, DonorLink>()
   const byKey = new Map<string, DonorLink[]>()
-  for (const donor of donors.filter(isDonor).sort(byAge)) {
+  const ordered = donors.filter(isDonor).sort(byAge)
+  for (const donor of ordered) {
     const key = uidKeyOf(donor)
     if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), donor])
   }
@@ -801,6 +812,22 @@ export function withDonors(
       if (taken?.kind === 'override' && whole(item)) {
         merged.set(rdate.id, { ...taken, etag: RDATE_ETAG })
       }
+    }
+    // A moved-in fallback master that now maps takes its unlisted `instance`
+    // links too (#773), each under this calendar's instance id, so `adoptRows`
+    // adopts their rows instead of leaving them beside the series' own.
+    const master = donated.get(item.id)
+    if (master?.kind !== 'fallback') continue
+    for (const donor of ordered) {
+      const at = donor.originalStartAt
+      if (used.has(donor.id) || donor.kind !== 'instance' || !at) continue
+      if (donor.calendarId !== master.calendarId) continue
+      if (donor.recurringEventId !== master.googleEventId) continue
+      const id = instanceIdOf(item.id, at)
+      if (merged.has(id)) continue
+      used.add(donor.id)
+      donated.set(id, donor)
+      merged.set(id, { ...donor, googleEventId: id, recurringEventId: item.id, state: 'active' })
     }
   }
   return { links: merged, donated }
@@ -1125,10 +1152,18 @@ export function planSync(input: SyncState): SyncPlan {
     return slots
   }
 
-  /** Slots of a series master that Google does not hold: EXDATEs, cancelled and moved instances. */
-  const skipSlots = (masterId: string, mapped: MappedGoogleSeries): Set<number> => {
-    const slots = instanceSlots(masterId, true)
+  /** The instants a released series of the master's meeting still fills (`releasedKept`, #735). */
+  const releasedStarts = (item: Item): Iterable<number> =>
+    (item.iCalUID && state.releasedKept?.get(item.iCalUID)) || []
+
+  /**
+   * Slots of a series master that Google does not hold (EXDATEs, cancelled and
+   * moved instances), and the ones a released series' kept rows fill (#735).
+   */
+  const skipSlots = (item: Item, mapped: MappedGoogleSeries): Set<number> => {
+    const slots = instanceSlots(item.id, true)
     for (const exdate of mapped.exdates) slots.add(exdate.getTime())
+    for (const at of releasedStarts(item)) slots.add(at)
     return slots
   }
 
@@ -1169,14 +1204,14 @@ export function planSync(input: SyncState): SyncPlan {
   /** Asks sync.ts for a series' occurrences over the rule-edit window, skipping Google's missing slots. */
   const generate = (
     series: PlannedSeries,
-    masterId: string,
+    item: Item,
     mapped: MappedGoogleSeries,
     rebuild: boolean,
   ): void => {
     generations.push({
       series: { ...series, generatedThrough: null },
       window: ruleEditWindow(now, series),
-      skipStartAtMs: skipSlots(masterId, mapped),
+      skipStartAtMs: skipSlots(item, mapped),
       rebuild,
     })
   }
@@ -1202,7 +1237,7 @@ export function planSync(input: SyncState): SyncPlan {
       ...seriesFields(item, mapped),
     }
     if (fallback) adoptRows(item, mapped, row, fallback.etag !== item.etag)
-    generate(row, item.id, mapped, false)
+    generate(row, item, mapped, false)
     plan.seriesInserts.push(row)
     counts.created++
     write(
@@ -1245,10 +1280,10 @@ export function planSync(input: SyncState): SyncPlan {
    * row, original start and etag). A delta that lists such a master with a row
    * to adopt is listed again in full first (`needsAdoptionList`). A row off
    * the rule goes as a gone master's instance does, or stays with its link
-   * detached when it must (`changeable`) or the person edited it. Every adopted
-   * row's original slot and start, and the original slot of a link with no live
-   * row, are held (`heldSlots`), so neither generation nor `applyRdates` fills
-   * them.
+   * detached when it must (`changeable`), the person edited it, or it is a
+   * donor's (#773). Every adopted row's original slot and start, and the
+   * original slot of a link with no live row, are held (`heldSlots`), so
+   * neither generation nor `applyRdates` fills them.
    */
   const adoptRows = (
     item: Item,
@@ -1283,8 +1318,11 @@ export function planSync(input: SyncState): SyncPlan {
       }
       const end = at && slotEndAt(at)
       if (!at || !end) {
+        // A donor's row (#773) is never deleted: `readDonors` cannot tell
+        // whether the person edited it, so it stays with its link detached.
+        const keepRow = row.editedSinceSync || merge.donated.has(link.googleEventId)
         write(
-          !row.editedSinceSync && removeEvent(row.id)
+          !keepRow && removeEvent(row.id)
             ? linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now })
             : linkWrite(link, { state: 'detached' }),
         )
@@ -1328,7 +1366,8 @@ export function planSync(input: SyncState): SyncPlan {
    * `RDATE_ETAG`, so generation never fills its slot and a later Google
    * exception of it rewrites it as any override. One a listed child or a stored
    * exception of the master holds is that item's; one a row the
-   * rebuild keeps stands on is that row's (`clearKeptStarts`, #771). A stored RDATE link is
+   * rebuild keeps stands on is that row's (`clearKeptStarts`, #771), as is one a
+   * released series' kept row fills (`releasedStarts`, #735). A stored RDATE link is
    * rewritten from the master (a target-less one marked suppressed, a detached
    * or suppressed one left), and one Google dropped goes with its row, or is
    * detached when the row must stay. A past one is never touched, nor one an
@@ -1337,6 +1376,7 @@ export function planSync(input: SyncState): SyncPlan {
   const applyRdates = (item: Item, mapped: MappedGoogleSeries, seriesId: string): void => {
     const held = instanceSlots(item.id, false)
     for (const at of clearKeptStarts(seriesId)) held.add(at)
+    for (const at of releasedStarts(item)) held.add(at)
     for (const at of mapped.rdates) {
       if (at.getTime() <= now.getTime() || held.has(at.getTime())) continue
       const id = instanceIdOf(item.id, at)
@@ -1374,7 +1414,7 @@ export function planSync(input: SyncState): SyncPlan {
     const updated: PlannedSeries = { ...current, ...seriesFields(item, mapped) }
     rewrittenSeries.add(current.id)
     clearSeries(current.id)
-    generate(updated, item.id, mapped, true)
+    generate(updated, item, mapped, true)
     plan.seriesUpdates.push({
       id: current.id,
       fields: seriesFields(item, mapped),
@@ -1701,8 +1741,10 @@ export function planSync(input: SyncState): SyncPlan {
 
   const kept = keptStarts()
   plan.links.push(...written.values())
+  // A donor link the plan drops moves here first too (#773): the batch's drop
+  // and adoption read this calendar's links only.
   for (const [googleEventId, donor] of merge.donated) {
-    if (!written.has(googleEventId)) continue
+    if (!written.has(googleEventId) && !plan.linkDeletes.includes(googleEventId)) continue
     const recurringEventId = state.links.get(googleEventId)!.recurringEventId
     plan.moves.push({
       linkId: donor.id,

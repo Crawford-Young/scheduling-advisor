@@ -18,7 +18,14 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import {
+  checkIns,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
 import { DESELECTED_ETAG, FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
 import {
   disconnectImport,
@@ -1859,6 +1866,103 @@ describe('#377 import once: one Cybond event per meeting, keyed by iCalUID', () 
       })
     }
 
+    describe('the new series leaves the slots the ended one’s kept rows fill (#735)', () => {
+      const FIXED_SLOT = '2027-01-08T12:00:00Z'
+      const CHECKED_IN_SLOT = '2027-01-15T12:00:00Z'
+      const FREE_SLOT = '2027-01-22T12:00:00Z'
+      /** Every row at `iso`, of any title and series. */
+      const allAt = async (iso: string) =>
+        (await eventsOf()).filter((e) => e.startAt?.getTime() === Date.parse(iso))
+      /** The upcoming Gym rows stand one per slot, whichever series holds each. */
+      const expectOnePerSlot = async (): Promise<void> => {
+        const upcoming = (await eventsOf()).filter(
+          (e) => e.title === 'Gym' && e.startAt !== null && e.startAt > LATEST,
+        )
+        expect(upcoming.length).toBeGreaterThan(0)
+        expect(new Set(upcoming.map((e) => e.startAt!.getTime())).size).toBe(upcoming.length)
+      }
+      /** Google deletes the Gym series here at LATER; the other calendar then lists `copy` at LATEST. */
+      const endThenImport = async (copy: readonly GoogleEvent[]): Promise<void> => {
+        read.listGoogleEvents.mockResolvedValueOnce(listed([cancelledGym], TOKEN_2))
+        await syncGoogleCalendar(OWNER, CAL, LATER)
+        await addCalendar(OTHER_CAL)
+        read.listGoogleEvents.mockResolvedValueOnce(listed(copy, TOKEN_1))
+        await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)
+      }
+
+      for (const [label, otherId] of [
+        ['under another Google id (P1)', 'gym-b'],
+        ['under the same Google id (P2)', 'gym0001'],
+      ] as const) {
+        const master = shared(GYM, otherId)
+
+        it(`${label}: a kept fixed and a kept checked-in occurrence each stand alone at their slot`, async () => {
+          await firstSync()
+          const [fixed] = await allAt(FIXED_SLOT)
+          await db.update(events).set({ fixed: true }).where(eq(events.id, fixed!.id))
+          const [checkedIn] = await allAt(CHECKED_IN_SLOT)
+          await db.insert(checkIns).values({
+            userId: OWNER,
+            eventId: checkedIn!.id,
+            seriesId: checkedIn!.seriesId,
+            occurredAt: checkedIn!.startAt!,
+            results: [],
+          })
+
+          await endThenImport([master])
+
+          const other = await linkOf(otherId, OTHER_CAL)
+          expect(other).toMatchObject({ kind: 'series', state: 'active', icalUid: GYM.iCalUID })
+          // Both kept rows stay as the end left them, and nothing lands beside them.
+          expect(await allAt(FIXED_SLOT)).toEqual([
+            expect.objectContaining({ id: fixed!.id, seriesId: fixed!.seriesId, fixed: true }),
+          ])
+          expect(await allAt(CHECKED_IN_SLOT)).toEqual([
+            expect.objectContaining({ id: checkedIn!.id, seriesId: null }),
+          ])
+          expect(await rowsAt(other!.seriesId, FREE_SLOT)).toBe(1)
+          await expectOnePerSlot()
+        })
+
+        it(`${label}: a kept override holds its original slot and stays the one row at its own, through a rebuild`, async () => {
+          await firstSync()
+          const override = await linkOf(OVERRIDE_ID)
+          await db.update(events).set({ fixed: true }).where(eq(events.id, override!.eventId!))
+          const child =
+            otherId === 'gym0001'
+              ? OVERRIDE
+              : shared(OVERRIDE, `${otherId}_20270113T120000Z`, { recurringEventId: otherId })
+
+          await endThenImport([master, child])
+
+          // The kept override's link still owns its slot: detached, never released.
+          expect(await linkOf(OVERRIDE_ID)).toMatchObject({
+            state: 'detached',
+            releasedAt: null,
+            eventId: override!.eventId,
+          })
+          const other = await linkOf(otherId, OTHER_CAL)
+          expect(await rowsAt(other!.seriesId, FREE_SLOT)).toBe(1)
+          const held = async (): Promise<void> => {
+            expect(await allAt(MOVED_SLOT)).toEqual([
+              expect.objectContaining({ id: override!.eventId }),
+            ])
+            expect(await allAt(ORIGINAL_SLOT)).toEqual([])
+            await expectOnePerSlot()
+          }
+          await held()
+
+          // A Google edit of the master rebuilds the new series around them too.
+          read.listGoogleEvents.mockResolvedValueOnce(
+            listed([{ ...master, etag: '"edited"' }, child], 'token-3'),
+          )
+          await syncGoogleCalendar(OWNER, OTHER_CAL, LATEST)
+          expect(await linkOf(otherId, OTHER_CAL)).toMatchObject({ etag: '"edited"' })
+          await held()
+        })
+      }
+    })
+
     describe('a Google delete in one calendar lets the other calendars adopt a copy they skipped (review 4 and 6 Major)', () => {
       /** The other calendar's next run: from its own token, plus a lookup of the released meeting. */
       const adopted = async (copy: GoogleEvent): Promise<void> => {
@@ -2566,6 +2670,140 @@ describe('#377 deselect moves the link', () => {
       })
     }
     expect(await counts()).toEqual(total)
+  })
+
+  it('a fallback master that maps in the second calendar adopts its rows there, and a reselect adds none (#773)', async () => {
+    const team = WITH_UIDS.find((item) => item.id === 'teamsync0001')!
+    const MOVED_ID = 'teamsync0001_20270126T150000Z'
+    /** An instance the second calendar's rule excludes (an EXDATE). */
+    const OFF_RULE_ID = 'teamsync0001_20270209T150000Z'
+    const instances: GoogleEvent[] = [
+      ...TEAM_WITH_UID,
+      {
+        ...TEAM_WITH_UID[0]!,
+        id: MOVED_ID,
+        originalStartTime: { dateTime: '2027-01-26T10:00:00-05:00' },
+        start: { dateTime: '2027-01-26T10:00:00-05:00' },
+        end: { dateTime: '2027-01-26T10:30:00-05:00' },
+      },
+      {
+        ...TEAM_WITH_UID[0]!,
+        id: OFF_RULE_ID,
+        originalStartTime: { dateTime: '2027-02-09T10:00:00-05:00' },
+        start: { dateTime: '2027-02-09T10:00:00-05:00' },
+        end: { dateTime: '2027-02-09T10:30:00-05:00' },
+      },
+    ]
+    read.listGoogleInstances.mockImplementation(
+      async (_userId: string, args: { eventId: string }) =>
+        args.eventId === 'teamsync0001' ? instances : [],
+    )
+    read.listGoogleEvents.mockResolvedValueOnce(listed([team], TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    await addCalendar(OTHER_CAL)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)).toMatchObject({ kind: 'synced' })
+    expect((await linksIn(CAL)).map((link) => link.kind).sort()).toEqual([
+      'fallback',
+      'instance',
+      'instance',
+      'instance',
+    ])
+    // The person's data: a check-in on one row, the others moved later that day,
+    // the off-rule one renamed too.
+    const checkedIn = (await eventById((await linkOf(TEAM_INSTANCE_ID))!.eventId))!
+    const movedRow = (await eventById((await linkOf(MOVED_ID))!.eventId))!
+    await db.insert(checkIns).values({
+      userId: OWNER,
+      eventId: checkedIn.id,
+      seriesId: null,
+      occurredAt: checkedIn.startAt!,
+      results: [],
+    })
+    const MOVED_START = new Date('2027-01-26T17:00:00Z')
+    await db
+      .update(events)
+      .set({ startAt: MOVED_START, endAt: new Date(MOVED_START.getTime() + HOUR_MS / 2) })
+      .where(eq(events.id, movedRow.id))
+    const offRule = (await eventById((await linkOf(OFF_RULE_ID))!.eventId))!
+    const OFF_RULE_START = new Date('2027-02-09T18:00:00Z')
+    await db
+      .update(events)
+      .set({
+        title: 'Planning (mine)',
+        startAt: OFF_RULE_START,
+        endAt: new Date(OFF_RULE_START.getTime() + HOUR_MS / 2),
+      })
+      .where(eq(events.id, offRule.id))
+    await setImportCalendarSelected(OWNER, CAL, false, LATER)
+
+    // The second calendar holds the meeting under its own id, now weekly, so it maps.
+    const weekly: GoogleEvent = {
+      ...team,
+      id: 'team-b',
+      etag: '"b1"',
+      recurrence: ['EXDATE;TZID=America/New_York:20270209T100000', 'RRULE:FREQ=WEEKLY;BYDAY=TU'],
+    }
+    read.listGoogleEvents
+      .mockResolvedValueOnce(listed([weekly], TOKEN_2))
+      .mockResolvedValueOnce(listed([weekly], 'token-full'))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, MOVE_AT)).toMatchObject({
+      kind: 'synced',
+    })
+
+    const noDuplicates = async (seriesId: string) => {
+      const rows = (await eventsOf()).filter((row) => row.title.startsWith('Team sync'))
+      const starts = rows.map((row) => row.startAt!.toISOString())
+      expect(new Set(starts).size).toBe(starts.length)
+      expect(rows.every((row) => row.seriesId === seriesId)).toBe(true)
+      expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining([checkedIn.id, movedRow.id]))
+    }
+    const series = (await linkOf('team-b', OTHER_CAL))!
+    expect(series).toMatchObject({ kind: 'series', state: 'active' })
+    await noDuplicates(series.seriesId!)
+    expect(await eventById(movedRow.id)).toMatchObject({ startAt: MOVED_START })
+    // The slot the moved row left stays empty, as Google shows the meeting moved.
+    const slot = new Date('2027-01-26T15:00:00Z').getTime()
+    expect((await eventsOf()).filter((row) => row.startAt?.getTime() === slot)).toEqual([])
+    expect(await db.select().from(checkIns).where(eq(checkIns.eventId, checkedIn.id))).toHaveLength(
+      1,
+    )
+    // Every link moved: the untouched row is a plain occurrence, the moved one an override.
+    expect(await linksIn(CAL)).toEqual([])
+    expect(await linkOf('team-b_20270112T150000Z', OTHER_CAL)).toBeUndefined()
+    expect(await linkOf('team-b_20270126T150000Z', OTHER_CAL)).toMatchObject({
+      kind: 'override',
+      state: 'active',
+      eventId: movedRow.id,
+    })
+    // The off-rule row the person moved and renamed stays, as theirs: its link
+    // detached, the slot Google excludes left empty.
+    expect(await eventById(offRule.id)).toMatchObject({
+      title: 'Planning (mine)',
+      startAt: OFF_RULE_START,
+      seriesId: null,
+    })
+    expect(await linkOf('team-b_20270209T150000Z', OTHER_CAL)).toMatchObject({
+      kind: 'instance',
+      state: 'detached',
+      eventId: offRule.id,
+    })
+    const excluded = new Date('2027-02-09T15:00:00Z').getTime()
+    expect((await eventsOf()).filter((row) => row.startAt?.getTime() === excluded)).toEqual([])
+
+    // A reselect lists the first calendar's copy: the second calendar owns it.
+    await setImportCalendarSelected(OWNER, CAL, true, AFTER)
+    const total = await counts()
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ ...weekly, id: 'teamsync0001' }], 'token-3'),
+    )
+    expect(await syncGoogleCalendar(OWNER, CAL, AFTER)).toMatchObject({ kind: 'synced' })
+    expect(await counts()).toEqual(total)
+    await noDuplicates(series.seriesId!)
+    expect(await db.select().from(checkIns).where(eq(checkIns.eventId, checkedIn.id))).toHaveLength(
+      1,
+    )
+    expect(await eventById(offRule.id)).toMatchObject({ title: 'Planning (mine)' })
   })
 
   it('never rewrites a fixed or a completed row: its link moves and is detached, owning it', async () => {
