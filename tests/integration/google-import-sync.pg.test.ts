@@ -2672,6 +2672,104 @@ describe('#377 deselect moves the link', () => {
     expect(await counts()).toEqual(total)
   })
 
+  it('a fallback master that maps in the second calendar adopts its rows there, and a reselect adds none (#773)', async () => {
+    const team = WITH_UIDS.find((item) => item.id === 'teamsync0001')!
+    const MOVED_ID = 'teamsync0001_20270126T150000Z'
+    const instances: GoogleEvent[] = [
+      ...TEAM_WITH_UID,
+      {
+        ...TEAM_WITH_UID[0]!,
+        id: MOVED_ID,
+        originalStartTime: { dateTime: '2027-01-26T10:00:00-05:00' },
+        start: { dateTime: '2027-01-26T10:00:00-05:00' },
+        end: { dateTime: '2027-01-26T10:30:00-05:00' },
+      },
+    ]
+    read.listGoogleInstances.mockImplementation(
+      async (_userId: string, args: { eventId: string }) =>
+        args.eventId === 'teamsync0001' ? instances : [],
+    )
+    read.listGoogleEvents.mockResolvedValueOnce(listed([team], TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    await addCalendar(OTHER_CAL)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)).toMatchObject({ kind: 'synced' })
+    expect((await linksIn(CAL)).map((link) => link.kind).sort()).toEqual([
+      'fallback',
+      'instance',
+      'instance',
+    ])
+    // The person's data: a check-in on one row, the other moved later that day.
+    const checkedIn = (await eventById((await linkOf(TEAM_INSTANCE_ID))!.eventId))!
+    const movedRow = (await eventById((await linkOf(MOVED_ID))!.eventId))!
+    await db.insert(checkIns).values({
+      userId: OWNER,
+      eventId: checkedIn.id,
+      seriesId: null,
+      occurredAt: checkedIn.startAt!,
+      results: [],
+    })
+    const MOVED_START = new Date('2027-01-26T17:00:00Z')
+    await db
+      .update(events)
+      .set({ startAt: MOVED_START, endAt: new Date(MOVED_START.getTime() + HOUR_MS / 2) })
+      .where(eq(events.id, movedRow.id))
+    await setImportCalendarSelected(OWNER, CAL, false, LATER)
+
+    // The second calendar holds the meeting under its own id, now weekly, so it maps.
+    const weekly: GoogleEvent = {
+      ...team,
+      id: 'team-b',
+      etag: '"b1"',
+      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=TU'],
+    }
+    read.listGoogleEvents
+      .mockResolvedValueOnce(listed([weekly], TOKEN_2))
+      .mockResolvedValueOnce(listed([weekly], 'token-full'))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, MOVE_AT)).toMatchObject({
+      kind: 'synced',
+    })
+
+    const noDuplicates = async (seriesId: string) => {
+      const rows = (await eventsOf()).filter((row) => row.title.startsWith('Team sync'))
+      const starts = rows.map((row) => row.startAt!.toISOString())
+      expect(new Set(starts).size).toBe(starts.length)
+      expect(rows.every((row) => row.seriesId === seriesId)).toBe(true)
+      expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining([checkedIn.id, movedRow.id]))
+    }
+    const series = (await linkOf('team-b', OTHER_CAL))!
+    expect(series).toMatchObject({ kind: 'series', state: 'active' })
+    await noDuplicates(series.seriesId!)
+    expect(await eventById(movedRow.id)).toMatchObject({ startAt: MOVED_START })
+    // The slot the moved row left stays empty, as Google shows the meeting moved.
+    const slot = new Date('2027-01-26T15:00:00Z').getTime()
+    expect((await eventsOf()).filter((row) => row.startAt?.getTime() === slot)).toEqual([])
+    expect(await db.select().from(checkIns).where(eq(checkIns.eventId, checkedIn.id))).toHaveLength(
+      1,
+    )
+    // Every link moved: the untouched row is a plain occurrence, the moved one an override.
+    expect(await linksIn(CAL)).toEqual([])
+    expect(await linkOf('team-b_20270112T150000Z', OTHER_CAL)).toBeUndefined()
+    expect(await linkOf('team-b_20270126T150000Z', OTHER_CAL)).toMatchObject({
+      kind: 'override',
+      state: 'active',
+      eventId: movedRow.id,
+    })
+
+    // A reselect lists the first calendar's copy: the second calendar owns it.
+    await setImportCalendarSelected(OWNER, CAL, true, AFTER)
+    const total = await counts()
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ ...weekly, id: 'teamsync0001' }], 'token-3'),
+    )
+    expect(await syncGoogleCalendar(OWNER, CAL, AFTER)).toMatchObject({ kind: 'synced' })
+    expect(await counts()).toEqual(total)
+    await noDuplicates(series.seriesId!)
+    expect(await db.select().from(checkIns).where(eq(checkIns.eventId, checkedIn.id))).toHaveLength(
+      1,
+    )
+  })
+
   it('never rewrites a fixed or a completed row: its link moves and is detached, owning it', async () => {
     const report = WITH_UIDS.find((item) => item.id === 'cybondinsert0001')!
     await setUp([DENTIST, report])

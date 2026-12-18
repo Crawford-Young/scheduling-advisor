@@ -1960,6 +1960,54 @@ describe('a delta that brings a fallback master back as a series (#756)', () => 
       expect(batchCalls()[0]!.params).toContain(NEW_TOKEN)
     })
 
+    it('moves an adopted instance link here before it adopts the row and drops the link (#773)', async () => {
+      const TUESDAY = 'team-b_20260113T140000Z'
+      const tuesdayDonor = donor('d-tue', 'team-a_20260113T140000Z', [
+        'instance',
+        'detached',
+        EVENT,
+        null,
+        'team-a',
+        '2026-01-13 14:00:00+00',
+      ])
+      const row = [
+        EVENT,
+        null,
+        '2026-01-13 14:00:00+00',
+        '2026-01-13 14:30:00+00',
+        false,
+        'pending',
+        false,
+      ]
+      play({ donors: [masterDonor, tuesdayDonor], donorTargets: [row] })
+      read.listGoogleEvents
+        .mockResolvedValueOnce(listed([MOVED]))
+        .mockResolvedValueOnce(listed([MOVED], 'token-full'))
+
+      await syncGoogleCalendar(USER, CAL, NOW)
+
+      const batch = batchCalls()
+      const at = (match: (call: (typeof batch)[number]) => boolean): number => {
+        const index = batch.findIndex(match)
+        expect(index).toBeGreaterThan(0)
+        return index
+      }
+      const move = at((c) => c.sql.startsWith('with "moved"') && c.params.includes('d-tue'))
+      expect(batch[move]!.params.slice(0, 3)).toEqual([CAL, TUESDAY, 'team-b'])
+      const adopt = at(
+        (c) => /^update "events" set "series_id"/.test(c.sql) && c.params.includes(EVENT),
+      )
+      const drop = at(
+        (c) => c.sql.startsWith('delete from "google_event_links"') && c.params.includes(TUESDAY),
+      )
+      expect(move).toBeLessThan(adopt)
+      expect(adopt).toBeLessThan(drop)
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ moved: 2 }),
+        'Google calendar synced',
+      )
+    })
+
     it('plans the delta as it is when the moving master holds no instance', async () => {
       play({ donors: [masterDonor] })
       read.listGoogleEvents.mockResolvedValueOnce(listed([MOVED]))

@@ -24,6 +24,7 @@ import {
   planSync,
   uidKey,
   uidKeyOf,
+  withDonors,
   withGenerations,
   type DonorLink,
   type FetchedExpansion,
@@ -4338,6 +4339,154 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
     })
     expect(p.linkDeletes).not.toContain('tw_plain')
     expect(p.linkDeletes).not.toContain('tw_fixed')
+  })
+
+  describe('moved in from a deselected calendar (#773)', () => {
+    // The same fallback master and instance links, released by a deselect of
+    // calendar FROM under its own Google ids; this calendar lists the master.
+    const FROM = 'a@example.com'
+    const here = (stamp: string): string => `twice0001_${stamp}`
+    const donors: DonorLink[] = [...links.values()]
+      .filter((l) => l.state === 'active')
+      .map((l) => ({
+        ...l,
+        googleEventId: `a-${l.googleEventId}`,
+        recurringEventId: l.recurringEventId === null ? null : 'a-twice0001',
+        state: 'detached',
+        etag: DESELECTED_ETAG,
+        icalUid: 'twice0001@google.com',
+        id: `d-${l.googleEventId}`,
+        calendarId: FROM,
+        createdAt: NOW,
+      }))
+    const donorOf = (id: string): DonorLink => donors.find((d) => d.id === `d-${id}`)!
+    const moveIn = (extra: Partial<SyncState> = {}) =>
+      planSync(
+        state({ firstSync: false, fullList: true, items: [TWICE], donors, events, ...extra }),
+      )
+    const byLink = (a: { linkId: string }, b: { linkId: string }): number =>
+      a.linkId < b.linkId ? -1 : 1
+
+    it('adopts its instance rows into the new series, moving each link it keeps or drops', () => {
+      const p = moveIn()
+      const seriesId = p.seriesInserts[0]!.id
+      expect(linkOf(p, 'twice0001')).toMatchObject({ kind: 'series', seriesId })
+      expect(p.adoptions).toHaveLength(6)
+      expect(p.adoptions).toEqual(
+        expect.arrayContaining(
+          ['e_plain', 'e_past', 'e_done', 'e_fixed', 'e_moved', 'e_edit'].map((eventId) => ({
+            eventId,
+            seriesId,
+          })),
+        ),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(p.eventDeletes).toEqual(['e_ex'])
+      // A deselect's etag is never the master's: the move counts as an edit.
+      expect(p.eventUpdates.map((u) => u.id)).toEqual(['e_plain'])
+      expect([...p.linkDeletes].sort()).toEqual([
+        here('20261229T150000Z'),
+        here('20261231T150000Z'),
+        here('20270107T150000Z'),
+        here('20270112T150000Z'),
+      ])
+      // Every donor link the plan writes or drops moves here first, so the
+      // batch adopts its row and then drops or rewrites it as this calendar's.
+      const move = (id: string, googleEventId: string, recurringEventId: string | null) => ({
+        linkId: `d-${id}`,
+        fromCalendarId: FROM,
+        googleEventId,
+        recurringEventId,
+      })
+      expect([...p.moves].sort(byLink)).toEqual(
+        [
+          move('twice0001', 'twice0001', null),
+          move('tw_done', here('20261231T150000Z'), 'twice0001'),
+          move('tw_edit', here('20270121T150000Z'), 'twice0001'),
+          move('tw_ex', here('20270119T150000Z'), 'twice0001'),
+          move('tw_exheld', here('20270204T150000Z'), 'twice0001'),
+          move('tw_fixed', here('20270112T150000Z'), 'twice0001'),
+          move('tw_moved', here('20270114T150000Z'), 'twice0001'),
+          move('tw_past', here('20261229T150000Z'), 'twice0001'),
+          move('tw_plain', here('20270107T150000Z'), 'twice0001'),
+        ].sort(byLink),
+      )
+      expect(linkOf(p, here('20270114T150000Z'))).toMatchObject({
+        kind: 'override',
+        state: 'active',
+        eventId: 'e_moved',
+        recurringEventId: 'twice0001',
+        originalStartAt: jan(14),
+        icalUid: 'twice0001@google.com',
+      })
+      expect(linkOf(p, here('20270119T150000Z'))).toMatchObject({
+        state: 'suppressed',
+        eventId: null,
+      })
+      expect(linkOf(p, here('20270204T150000Z'))).toMatchObject({
+        state: 'detached',
+        eventId: 'e_exheld',
+      })
+
+      const g = p.generations[0]!
+      const seeds = generateSeriesSeeds({
+        series: g.series,
+        window: g.window,
+        existingStartAtMs: generationOptions(g, NOW).skipStartAtMs,
+      }).map((seed) => seed.startAt.getTime())
+      for (const held of [jan(7), jan(12), jan(14), jan(14, 17), jan(19), jan(21)])
+        expect(seeds).not.toContain(held.getTime())
+      expect(seeds).toContain(feb(2).getTime())
+    })
+
+    it('makes a delta listing the moved-in master list in full first', () => {
+      const merged = withDonors(
+        [TWICE],
+        [],
+        new Map(),
+        donors,
+        TZ,
+        listedWhole({ fullList: false }),
+      )
+      expect(needsAdoptionList([TWICE], merged.links, TZ, NOW)).toBe(true)
+      expect(merged.links.get(here('20270107T150000Z'))).toMatchObject({
+        kind: 'instance',
+        state: 'active',
+        recurringEventId: 'twice0001',
+        eventId: 'e_plain',
+      })
+    })
+
+    it('takes only its master’s instance links from its calendar, never over a link held here', () => {
+      const plain = donorOf('tw_plain')
+      const p = moveIn({
+        donors: [
+          ...donors,
+          { ...plain, id: 'd-other-calendar', calendarId: 'b@example.com', eventId: 'e_x1' },
+          { ...plain, id: 'd-other-master', recurringEventId: 'a-other', eventId: 'e_x2' },
+          { ...plain, id: 'd-not-instance', kind: 'override', eventId: 'e_x3' },
+        ],
+        links: map<LinkRow>([
+          [
+            here('20270107T150000Z'),
+            link(here('20270107T150000Z'), {
+              kind: 'instance',
+              state: 'suppressed',
+              recurringEventId: 'twice0001',
+              originalStartAt: jan(7),
+            }),
+          ],
+        ]),
+      })
+      const moved = p.moves.map((m) => m.linkId)
+      for (const id of ['d-tw_plain', 'd-other-calendar', 'd-other-master', 'd-not-instance'])
+        expect(moved).not.toContain(id)
+      // No original start, or no row read: nothing to adopt, the donor stays.
+      expect(moved).not.toContain('d-tw_nostart')
+      expect(moved).not.toContain('d-tw_missing')
+      expect(p.adoptions.map((a) => a.eventId)).not.toContain('e_plain')
+      expect(moved).toContain('d-tw_done')
+    })
   })
 })
 

@@ -288,7 +288,10 @@ export interface SyncPlan {
   readonly uidFills: UidFill[]
   /** Rows of a fallback master's instances that join the series it now maps to (#756). */
   readonly adoptions: Adoption[]
-  /** Donor links the batch moves here before its other writes, each one the plan writes. */
+  /**
+   * Donor links the batch moves here before its other writes, each one the
+   * plan writes or drops (`linkDeletes`, #773).
+   */
   readonly moves: LinkMove[]
   readonly generations: SeriesGeneration[]
   readonly summary: GoogleImportSummary
@@ -754,7 +757,8 @@ export function withDonors(
   const merged = new Map(links)
   const donated = new Map<string, DonorLink>()
   const byKey = new Map<string, DonorLink[]>()
-  for (const donor of donors.filter(isDonor).sort(byAge)) {
+  const ordered = donors.filter(isDonor).sort(byAge)
+  for (const donor of ordered) {
     const key = uidKeyOf(donor)
     if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), donor])
   }
@@ -808,6 +812,22 @@ export function withDonors(
       if (taken?.kind === 'override' && whole(item)) {
         merged.set(rdate.id, { ...taken, etag: RDATE_ETAG })
       }
+    }
+    // A moved-in fallback master that now maps takes its unlisted `instance`
+    // links too (#773), each under this calendar's instance id, so `adoptRows`
+    // adopts their rows instead of leaving them beside the series' own.
+    const master = donated.get(item.id)
+    if (master?.kind !== 'fallback') continue
+    for (const donor of ordered) {
+      const at = donor.originalStartAt
+      if (used.has(donor.id) || donor.kind !== 'instance' || !at) continue
+      if (donor.calendarId !== master.calendarId) continue
+      if (donor.recurringEventId !== master.googleEventId) continue
+      const id = instanceIdOf(item.id, at)
+      if (merged.has(id)) continue
+      used.add(donor.id)
+      donated.set(id, donor)
+      merged.set(id, { ...donor, googleEventId: id, recurringEventId: item.id, state: 'active' })
     }
   }
   return { links: merged, donated }
@@ -1718,8 +1738,10 @@ export function planSync(input: SyncState): SyncPlan {
 
   const kept = keptStarts()
   plan.links.push(...written.values())
+  // A donor link the plan drops moves here first too (#773): the batch's drop
+  // and adoption read this calendar's links only.
   for (const [googleEventId, donor] of merge.donated) {
-    if (!written.has(googleEventId)) continue
+    if (!written.has(googleEventId) && !plan.linkDeletes.includes(googleEventId)) continue
     const recurringEventId = state.links.get(googleEventId)!.recurringEventId
     plan.moves.push({
       linkId: donor.id,
