@@ -104,11 +104,6 @@ export async function POST(req: NextRequest): Promise<Response> {
     return Response.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const balance = await getTokenBalance(session.user.id)
-  if (balance < MIN_CREDITS) {
-    return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
-  }
-
   // Fail CLOSED: this route spends model credits, so no limiter means no run.
   // Checked BEFORE the body parse on purpose (#383): a malformed body still pays a slot.
   const limit = await checkRateLimit(session.user.id, { failClosed: true })
@@ -191,9 +186,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   // that was never stored is answered, not refused (#885). A user turn that
   // fails to store leaves no turn: only the lock is freed.
   try {
-    // The balance read above ran before the lock: a turn that ended in
-    // between may have spent the last credit, so it is read again under the
-    // lock (#48 review). A read that throws refuses the turn, as above.
+    // The balance is read once, under the lock (#877): a read before it could
+    // miss a turn that ended in between and spent the last credit. It still
+    // runs before anything is stored or run. A read that throws refuses the
+    // turn, like a store that fails below.
     if ((await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })

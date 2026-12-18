@@ -624,12 +624,18 @@ export const CHAT_FIXTURE_ID = '00000000-0000-4000-8000-00000000c001'
 /** Short enough for the 375px header's two title lines beside Reflections, avatar and menu. */
 export const CHAT_FIXTURE_TITLE = 'Planning my calmer week'
 
+// How long after its user turn a stored reply is dated. Rows are read newest
+// first by created_at, so a turn and its reply never share one (#877).
+const REPLY_AFTER_MS = 1
+
 /**
  * A general conversation with a short, fixed title and one exchange, plus a token
  * grant so the composer shows (an empty balance swaps it for a top-up card),
- * for the chat layout specs. Idempotent: fixed ids.
+ * for the chat layout specs. Idempotent: fixed ids. The reply is dated after
+ * its user turn, as `/api/chat` stores them, so row order never rests on a tie.
  */
 export async function seedChatFixtures(): Promise<void> {
+  const seededAt = Date.now()
   await db
     .insert(schema.tokenLedger)
     .values({
@@ -656,12 +662,14 @@ export async function seedChatFixtures(): Promise<void> {
         conversationId: CHAT_FIXTURE_ID,
         role: 'user',
         content: 'Can you look at my week?',
+        createdAt: new Date(seededAt),
       },
       {
         id: '00000000-0000-4000-8000-00000000c003',
         conversationId: CHAT_FIXTURE_ID,
         role: 'assistant',
         content: 'Your week has room on Thursday afternoon.',
+        createdAt: new Date(seededAt + REPLY_AFTER_MS),
       },
     ])
     .onConflictDoNothing()
@@ -679,7 +687,12 @@ export async function recordChatExchange(
   const now = Date.now()
   await db.insert(schema.messages).values([
     { conversationId, role: 'user', content: userText, createdAt: new Date(now) },
-    { conversationId, role: 'assistant', content: replyText, createdAt: new Date(now + 1) },
+    {
+      conversationId,
+      role: 'assistant',
+      content: replyText,
+      createdAt: new Date(now + REPLY_AFTER_MS),
+    },
   ])
 }
 

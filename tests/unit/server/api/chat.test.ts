@@ -165,7 +165,7 @@ describe('POST /api/chat', () => {
   })
 
   it('returns 402 when token balance is insufficient', async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', plan: 'pro' } } as never)
+    mockAuthed()
     vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
     const res = await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: VALID_UUID }),
@@ -411,17 +411,19 @@ describe('POST /api/chat', () => {
       expect(await res.json()).toEqual({ error: 'turn_in_flight' })
     })
 
-    // #48 review round 2: the balance read before the limiter can be stale by
-    // the time the lock is taken (another turn's charge may land between), so
-    // it is read again under the lock; an empty balance frees it and stops.
-    it('reads the balance again under the lock: empty now means 402, lock freed', async () => {
+    // #877: a balance read before the lock can be stale by the time the lock
+    // is taken (another turn's charge may land between), so it is read once,
+    // under the lock, before anything is stored or run; an empty balance frees
+    // the lock and stops.
+    it('reads the balance once, under the lock: empty means 402, lock freed', async () => {
       mockAuthed()
-      vi.mocked(getTokenBalance).mockResolvedValueOnce(10).mockResolvedValueOnce(0)
+      vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
       const res = await send()
       expect(res.status).toBe(402)
       expect(await res.json()).toEqual({ error: 'insufficient_tokens' })
-      expect(getTokenBalance).toHaveBeenCalledTimes(2)
-      expect(vi.mocked(getTokenBalance).mock.invocationCallOrder[1]).toBeGreaterThan(
+      expect(getTokenBalance).toHaveBeenCalledTimes(1)
+      expect(getTokenBalance).toHaveBeenCalledWith('u1')
+      expect(vi.mocked(getTokenBalance).mock.invocationCallOrder[0]).toBeGreaterThan(
         acquireTurnLock.mock.invocationCallOrder[0]!,
       )
       expect(releaseTurnLock).toHaveBeenCalledTimes(1)
@@ -431,11 +433,9 @@ describe('POST /api/chat', () => {
     })
 
     // A money path fails CLOSED: a balance that cannot be read refuses the turn.
-    it('a balance re-read that throws: refused, lock freed, nothing stored', async () => {
+    it('a balance read that throws: refused, lock freed, nothing stored', async () => {
       mockAuthed()
-      vi.mocked(getTokenBalance)
-        .mockResolvedValueOnce(10)
-        .mockRejectedValueOnce(new Error('db down'))
+      vi.mocked(getTokenBalance).mockRejectedValueOnce(new Error('db down'))
       await expect(send()).rejects.toThrow('db down')
       expect(releaseTurnLock).toHaveBeenCalledTimes(1)
       expect(mockInsert).not.toHaveBeenCalled()
@@ -1313,9 +1313,10 @@ describe('POST /api/chat', () => {
         makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
       )
       expect(limited.status).toBe(429)
-      // The first send reads it twice: before the limiter and under the lock.
-      expect(getTokenBalance).toHaveBeenCalledTimes(4)
-      expect(ratelimit.limit).toHaveBeenCalledTimes(2)
+      // Read once per send that takes the lock (#877); the limited one never
+      // does. The balance is read after the limiter now, so every send pays a slot.
+      expect(getTokenBalance).toHaveBeenCalledTimes(2)
+      expect(ratelimit.limit).toHaveBeenCalledTimes(3)
       expect(streamText).toHaveBeenCalledTimes(1)
     })
   })
