@@ -431,3 +431,51 @@ describe('a save that changes no rule (`updateSeriesFor`) against a rule write (
     expect((await seriesOf(id)).dayVariants).toEqual(MONDAY_DETAILS)
   })
 })
+
+// #930: the Events row's edit dialog sends only the parts of the rule the
+// person changed (here the Repeat end), so a dialog opened before another rule
+// write merges its part over that write's rule rather than putting its own back.
+describe('a save that changes the Repeat end alone (`updateSeriesFor`) after a rule write (#930)', () => {
+  /** Another rule write since the dialog opened: Wednesdays at 08:00. */
+  const NEWER_RULE = { weekdays: [WEDNESDAY], startMinutes: OTHER_HOUR * MINUTES_PER_HOUR }
+
+  function untilAhead(): Date {
+    return new Date(Date.now() + UNTIL_DAYS_AHEAD * MS_PER_DAY)
+  }
+
+  async function expectNewerRuleEnding(seriesId: string, until: Date): Promise<void> {
+    const stored = await seriesOf(seriesId)
+    expect(stored).toMatchObject({ ...NEWER_RULE, durationMin: DURATION_MIN })
+    expect(stored.until?.getTime()).toBe(until.getTime())
+    const upcoming = await upcomingOf(seriesId)
+    expect(upcoming.length).toBeGreaterThan(0)
+    expect(new Set(upcoming.map((row) => row.startAt.getUTCDay()))).toEqual(new Set([WEDNESDAY]))
+    expect(new Set(upcoming.map((row) => row.startAt.getUTCHours()))).toEqual(new Set([OTHER_HOUR]))
+    expect(upcoming.every((row) => row.startAt <= until)).toBe(true)
+  }
+
+  it('keeps the weekdays and time written since, and sets the end', async () => {
+    const id = await seedSeries([MONDAY])
+    expect(await updateSeriesFor(OWNER, { id, ...NEWER_RULE })).toHaveProperty('data')
+    const until = untilAhead()
+
+    const result = await updateSeriesFor(OWNER, { id, until })
+
+    expect(result).toHaveProperty('data')
+    await expectNewerRuleEnding(id, until)
+  })
+
+  it('refuses when the rule write lands between its read and write, and its retry merges', async () => {
+    const id = await seedSeries([MONDAY])
+    const other = landsFirst(() => updateSeriesFor(OWNER, { id, ...NEWER_RULE }))
+    const until = untilAhead()
+
+    const refused = await updateSeriesFor(OWNER, { id, until })
+
+    expect(other()).toBe(true)
+    expect(refused).toEqual({ error: RULE_EDIT_FAILED })
+    expect((await seriesOf(id)).until).toBeNull()
+    expect(await updateSeriesFor(OWNER, { id, until })).toHaveProperty('data')
+    await expectNewerRuleEnding(id, until)
+  })
+})

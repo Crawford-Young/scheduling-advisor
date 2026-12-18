@@ -279,6 +279,8 @@ function untouchedSubmit(initial: Partial<MockEventValues> | undefined): MockEve
   }
 }
 
+const MS_PER_HOUR = 60 * 60 * 1000
+
 // The rule fields updateSeries takes: a save that leaves Repeat and the time as
 // seeded sends none of them, so a rule changed elsewhere since stands (#927).
 const RULE_KEYS = [
@@ -391,6 +393,32 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
           }
         >
           series-save-new-until
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSubmit({
+              ...untouchedSubmit(seeded),
+              recurrence: { ...seeded!.recurrence!, weekdays: [0, 6] },
+            })
+          }
+        >
+          series-save-new-weekdays
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const untouched = untouchedSubmit(seeded)
+            const later = (iso: string | null | undefined): string =>
+              new Date(new Date(iso!).getTime() + MS_PER_HOUR).toISOString()
+            onSubmit({
+              ...untouched,
+              startAt: later(untouched.startAt),
+              endAt: later(untouched.endAt),
+            })
+          }}
+        >
+          series-save-new-time
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_FIXED)}>
           series-save-fixed
@@ -883,20 +911,17 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
   })
 
-  it('a save that changes Repeat alone sends the whole rule, at the time as stored', async () => {
+  it('a save that changes the Repeat end alone sends the end alone (#930)', async () => {
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-new-until' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
-    expect(payload).toMatchObject({
-      freq: 'weekly',
-      weekdays: [1, 3, 5],
-      startMinutes: 540,
-      durationMin: 30,
-    })
     expect((payload.until as Date).getFullYear()).toBe(2026)
+    for (const key of RULE_KEYS.filter((key) => key !== 'until')) {
+      expect(payload).not.toHaveProperty(key)
+    }
   })
 
   // #927: the dialog was opened before an "All in series" move or an "Every
@@ -917,6 +942,49 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     const payload = updateSeriesMock.mock.calls[0]![0]
     expect(payload).toMatchObject({ id: 'series-1', color: 'green' })
     for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
+  })
+
+  // #930: the dialog was opened before a rule change elsewhere, and the person
+  // changes one part of the rule. Only that part is sent: the server merges it
+  // over the stored rule, so the newer weekdays, time or end stand.
+  const PATTERN_KEYS = ['freq', 'weekdays', 'dayOfMonth', 'nthOrdinal', 'nthWeekday', 'month']
+  const TIME_KEYS = ['startMinutes', 'durationMin']
+
+  async function saveStale(button: string): Promise<Record<string, unknown>> {
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    view.rerender(
+      <SeriesHarness
+        series={makeSeries({
+          weekdays: [2, 4],
+          startMinutes: 600,
+          durationMin: 45,
+          until: '2027-03-01T04:59:59.999Z',
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    return updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  it('a Repeat end-only save from a stale dialog sends the end alone (#930)', async () => {
+    const payload = await saveStale('series-save-new-until')
+    expect((payload.until as Date).getFullYear()).toBe(2026)
+    for (const key of [...PATTERN_KEYS, ...TIME_KEYS]) expect(payload).not.toHaveProperty(key)
+  })
+
+  it('a weekdays-only save from a stale dialog sends the pattern, not the time or end (#930)', async () => {
+    const payload = await saveStale('series-save-new-weekdays')
+    expect(payload).toMatchObject({ freq: 'weekly', weekdays: [0, 6] })
+    for (const key of [...TIME_KEYS, 'until']) expect(payload).not.toHaveProperty(key)
+  })
+
+  it('a time-only save from a stale dialog sends the start and length alone (#930)', async () => {
+    const payload = await saveStale('series-save-new-time')
+    expect(payload).toMatchObject({ startMinutes: 600, durationMin: 30 })
+    for (const key of [...PATTERN_KEYS, 'until']) expect(payload).not.toHaveProperty(key)
   })
 
   it('passes fixed through to updateSeries', async () => {
@@ -1087,7 +1155,10 @@ describe('useSeriesActions', () => {
 
   it('saves a weekly edit via updateSeries with mapped startMinutes/durationMin/rule fields', async () => {
     const user = userEvent.setup()
-    render(<SeriesHarness series={makeSeries()} />)
+    // Every part of the rule differs from the fixture's, so each one is sent.
+    render(
+      <SeriesHarness series={makeSeries({ weekdays: [2], startMinutes: 480, durationMin: 60 })} />,
+    )
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
 
@@ -1228,7 +1299,8 @@ describe('useSeriesActions', () => {
 
   it('saves a daily edit with no until as until: null', async () => {
     const user = userEvent.setup()
-    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+    // Weekly with an end: the daily pattern and the cleared end are both changes.
+    render(<SeriesHarness series={makeSeries({ until: '2027-03-01T04:59:59.999Z' })} />)
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-daily' }))
 
@@ -1449,7 +1521,13 @@ describe('useSeriesActions across a DST change (#393)', () => {
     vi.useRealTimers()
   })
 
-  /** Opens on `now` and saves the time as seeded with a new Repeat end, so the rule is sent. */
+  /** The time as seeded is never sent back, so the rule keeps its own start and length (#930). */
+  function expectTimeKept(payload: Record<string, unknown>): void {
+    expect(payload).not.toHaveProperty('startMinutes')
+    expect(payload).not.toHaveProperty('durationMin')
+  }
+
+  /** Opens on `now` and saves the time as seeded with a new Repeat end: the end alone is sent. */
   async function seedAndSave(
     now: string,
     durationMin: number,
@@ -1466,22 +1544,22 @@ describe('useSeriesActions across a DST change (#393)', () => {
     return { start, end, payload: updateSeriesMock.mock.calls[0]![0] as Record<string, unknown> }
   }
 
-  it('seeds 01:00 + 120 min as 01:00–03:00 on the spring-forward day and stores 120', async () => {
+  it('seeds 01:00 + 120 min as 01:00–03:00 on the spring-forward day and keeps 120', async () => {
     // Sunday 2026-03-08, 10:00 local. 01:00–03:00 is only 60 real minutes.
     const { start, end, payload } = await seedAndSave('2026-03-08T14:00:00.000Z', 120)
     expect(start.toISOString()).toBe('2026-03-08T06:00:00.000Z')
     expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([8, 3, 0])
     expect(end.toISOString()).toBe('2026-03-08T07:00:00.000Z')
-    expect(payload).toMatchObject({ startMinutes: 60, durationMin: 120 })
+    expectTimeKept(payload)
   })
 
-  it('seeds 01:00 + 60 min as 01:00–02:00 on the fall-back day and stores 60', async () => {
+  it('seeds 01:00 + 60 min as 01:00–02:00 on the fall-back day and keeps 60', async () => {
     // Sunday 2026-11-01, 10:00 local. 01:00–02:00 is 120 real minutes.
     const { start, end, payload } = await seedAndSave('2026-11-01T15:00:00.000Z', 60)
     expect(start.toISOString()).toBe('2026-11-01T05:00:00.000Z')
     expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([1, 2, 0])
     expect(end.toISOString()).toBe('2026-11-01T07:00:00.000Z')
-    expect(payload).toMatchObject({ startMinutes: 60, durationMin: 60 })
+    expectTimeKept(payload)
   })
 
   it('keeps the length of a slot that starts in the skipped hour (02:30 + 30 min)', async () => {
@@ -1490,14 +1568,14 @@ describe('useSeriesActions across a DST change (#393)', () => {
     const { start, end, payload } = await seedAndSave('2026-03-08T14:00:00.000Z', 30, 150)
     expect(start.toISOString()).toBe('2026-03-08T07:00:00.000Z')
     expect(end.toISOString()).toBe('2026-03-08T07:30:00.000Z')
-    expect(payload).toMatchObject({ durationMin: 30 })
+    expectTimeKept(payload)
   })
 
   it('keeps the length of a slot that starts as the skipped hour does (02:00 + 60 min)', async () => {
     const { start, end, payload } = await seedAndSave('2026-03-08T14:00:00.000Z', 60, 120)
     expect(start.toISOString()).toBe('2026-03-08T07:00:00.000Z')
     expect(end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
-    expect(payload).toMatchObject({ durationMin: 60 })
+    expectTimeKept(payload)
   })
 
   // #589: the seed ends where generation's `slotEnd` does (#584): `durationMin`
@@ -1536,15 +1614,15 @@ describe('useSeriesActions across a DST change (#393)', () => {
 
   // The anchor is today, so on a change day a slot that starts or ends in the
   // skipped hour is SHOWN up to an hour off. A save that changes Repeat but not
-  // the time must still store the rule's start and length as they were (a save
-  // that changes neither sends no rule at all, #927). 88 renders and saves per
+  // the time must still keep the rule's start and length as they were: it
+  // sends no time at all (#930). 88 renders and saves per
   // day: past the default 5 s when the full suite runs files in parallel.
   const DST_SWEEP_TIMEOUT_MS = 20_000
   it.each([
     ['spring-forward', '2026-03-08T14:00:00.000Z'],
     ['fall-back', '2026-11-01T15:00:00.000Z'],
   ])(
-    'a Repeat-only save on the %s day stores the start and length unchanged',
+    'a Repeat-only save on the %s day sends no start or length',
     async (_name, now) => {
       vi.setSystemTime(new Date(now))
       const user = userEvent.setup()
@@ -1563,9 +1641,9 @@ describe('useSeriesActions across a DST change (#393)', () => {
           await user.click(screen.getByRole('button', { name: 'series-save-new-until' }))
           await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
           const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
-          if (payload.startMinutes !== startMinutes || payload.durationMin !== durationMin) {
+          if ('startMinutes' in payload || 'durationMin' in payload) {
             drifted.push(
-              `${startMinutes}+${durationMin} stored ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
+              `${startMinutes}+${durationMin} sent ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
             )
           }
           view.unmount()
@@ -1579,7 +1657,7 @@ describe('useSeriesActions across a DST change (#393)', () => {
   // #436: the dialog is seeded from the day it opened on. A save that crosses
   // midnight must still compare against that seed, not one re-derived on the
   // next day, or an untouched spring-forward slot is stored longer or later
-  // (saved with a new Repeat end, so the rule is sent, #927).
+  // (saved with a new Repeat end, so a time read off a later seed would be sent, #930).
   it.each([
     // 23:50 local the night of the change, saved at 00:10 the next day.
     ['spring-forward', '2026-03-09T03:50:00.000Z', '2026-03-09T04:10:00.000Z'],
@@ -1607,9 +1685,9 @@ describe('useSeriesActions across a DST change (#393)', () => {
         await user.click(screen.getByRole('button', { name: 'series-save-new-until' }))
         await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
         const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
-        if (payload.startMinutes !== startMinutes || payload.durationMin !== durationMin) {
+        if ('startMinutes' in payload || 'durationMin' in payload) {
           drifted.push(
-            `${startMinutes}+${durationMin} stored ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
+            `${startMinutes}+${durationMin} sent ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
           )
         }
         view.unmount()

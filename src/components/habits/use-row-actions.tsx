@@ -501,16 +501,15 @@ function sortedDays(days: readonly number[] | undefined): string {
   return [...(days ?? [])].sort((a, b) => a - b).join()
 }
 
-/** Whether the dialog's Repeat reads as it was seeded: its absent fields are unset. */
-function sameRecurrence(a: EventFormRecurrence, b: EventFormRecurrence): boolean {
+/** Whether the dialog's Repeat pattern (all but its end) reads as seeded: absent fields are unset. */
+function samePattern(a: EventFormRecurrence, b: EventFormRecurrence): boolean {
   return (
     a.freq === b.freq &&
     sortedDays(a.weekdays) === sortedDays(b.weekdays) &&
     a.dayOfMonth === b.dayOfMonth &&
     a.nthOrdinal === b.nthOrdinal &&
     a.nthWeekday === b.nthWeekday &&
-    a.month === b.month &&
-    (a.until ?? null) === (b.until ?? null)
+    a.month === b.month
   )
 }
 
@@ -640,31 +639,25 @@ export function useSeriesActions({
       ? ALL_DAY_DURATION_MIN
       : (values.wallClockSlot?.durationMin ??
         localWallClockMinutes(start.toISOString(), end.toISOString()))
-    // A save that left the time as seeded stores the rule's own start and
-    // length: on a DST change day the seed is shown up to an hour off wherever it
-    // meets the skipped hour, and reading it back would rewrite the rule.
+    // A save that left the time as seeded sends no time, so the rule keeps its
+    // own start and length: on a DST change day the seed is shown up to an hour
+    // off wherever it meets the skipped hour, and reading it back would rewrite the rule.
     const timeUntouched =
       shownStartMinutes === localMinutesOfDay(new Date(seed.startAt)) &&
       wallMinutes === localWallClockMinutes(seed.startAt, seed.endAt)
-    const startMinutes = timeUntouched ? series.startMinutes : shownStartMinutes
-    // An end in a fall-back's repeated hour can read at or before its start;
-    // that keeps the real length.
-    const durationMin = timeUntouched
-      ? series.durationMin
-      : Math.round(
-          wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
-        )
-    // A save that leaves Repeat and the time as seeded sends no rule, so a rule
-    // changed elsewhere since the dialog opened (an "All in series" move, an
-    // "Every <Weekday>" edit) stands rather than being put back (#927).
-    // While a fixed series STAYS fixed its Repeat and time are read-only, so the
-    // rule is not sent (updateSeries refuses a rule change on a fixed series) —
-    // and nothing is lost: switching Fixed back on in the dialog restores the
-    // seeded rule and time. Turning Fixed off sends it with fixed:false in this
-    // one call (cybond-specs#9).
-    const ruleUntouched = timeUntouched && sameRecurrence(recurrence, seed.recurrence)
-    const rule =
-      ruleUntouched || (series.fixed && values.fixed === true)
+    // Only the parts of the rule the person changed are sent: the pattern
+    // (freq and its days), the time (start with length) and the end, each
+    // compared with the seed. updateSeries merges them over the rule as stored,
+    // so a rule changed elsewhere since the dialog opened (an "All in series"
+    // move, an "Every <Weekday>" edit) keeps every part this save left alone
+    // (#927, #930). While a fixed series STAYS fixed its Repeat and time are
+    // read-only, so no rule is sent (updateSeries refuses a rule change on a
+    // fixed series) — and nothing is lost: switching Fixed back on in the
+    // dialog restores the seeded rule and time. Turning Fixed off sends the
+    // changed parts with fixed:false in this one call (cybond-specs#9).
+    const readOnly = series.fixed && values.fixed === true
+    const pattern =
+      readOnly || samePattern(recurrence, seed.recurrence)
         ? {}
         : {
             freq: recurrence.freq,
@@ -673,10 +666,23 @@ export function useSeriesActions({
             nthOrdinal: recurrence.nthOrdinal,
             nthWeekday: recurrence.nthWeekday,
             month: recurrence.month,
-            startMinutes,
-            durationMin,
-            until: untilStringToDate(recurrence.until),
           }
+    // An end in a fall-back's repeated hour can read at or before its start;
+    // that keeps the real length.
+    const time =
+      readOnly || timeUntouched
+        ? {}
+        : {
+            startMinutes: shownStartMinutes,
+            durationMin: Math.round(
+              wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
+            ),
+          }
+    const ending =
+      readOnly || (recurrence.until ?? null) === (seed.recurrence.until ?? null)
+        ? {}
+        : { until: untilStringToDate(recurrence.until) }
+    const rule = { ...pattern, ...time, ...ending }
 
     startTransition(async () => {
       const result = await updateSeries({
