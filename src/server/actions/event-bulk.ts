@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
+import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { deleteEventsSchema, editEventsSchema, moveEventsSchema } from '@/lib/schemas/event-bulk'
 import {
@@ -41,7 +42,6 @@ interface StoredRow {
 }
 
 const NOT_FOUND = 'Not found'
-const FIXED_EVENT_ERROR = 'This event is fixed'
 
 // Reads the rows by id AND user. Every id must be the caller's (all or
 // nothing), and a fixed row needs `allowFixed`: the person confirmed it.

@@ -5,15 +5,14 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
-  FIXED_EVENT_REFUSAL,
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
   SERIES_DAY_FREQ_ERROR,
   SERIES_EDIT_FAILED,
-  SERIES_FIXED_REFUSAL,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
+import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 
 // ── shared mock functions ──────────────────────────────────────────────────
@@ -3907,8 +3906,8 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     NOT_ON_SERIES_DAY,
     SERIES_VARIANT_DAYS_ERROR,
     SERIES_VARIANT_SLOT_ERROR,
-    SERIES_FIXED_REFUSAL,
-    FIXED_EVENT_REFUSAL,
+    SERIES_FIXED,
+    FIXED_EVENT_ERROR,
     SERIES_EDIT_FAILED,
   ])('toasts the weekday refusal "%s" as it is', async (refusal) => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: refusal })

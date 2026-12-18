@@ -817,9 +817,9 @@ describe('updateSeries', () => {
     })
 
     it.each([
-      ['unchanged (true → true)', true, { fixed: true, title: 'Work' }],
-      ['unchanged (false → false)', false, { fixed: false, title: 'Work' }],
-      ['omitted', true, { title: 'Work' }],
+      ['unchanged (true → true)', true, { fixed: true, location: 'Gym' }],
+      ['unchanged (false → false)', false, { fixed: false, location: 'Gym' }],
+      ['omitted', true, { location: 'Gym' }],
     ])('leaves occurrences untouched when fixed is %s', async (_name, stored, change) => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: stored })])
 
@@ -953,9 +953,9 @@ describe('updateSeries', () => {
     })
 
     it.each([
-      ['unchanged', 30, { remindMinutesBefore: 30, title: 'Run' }],
+      ['unchanged', 30, { remindMinutesBefore: 30, location: 'Gym' }],
       ['unchanged null (stored row predates the column)', undefined, { remindMinutesBefore: null }],
-      ['omitted', 30, { title: 'Run' }],
+      ['omitted', 30, { location: 'Gym' }],
     ])('leaves occurrences untouched when the lead time is %s', async (_name, stored, change) => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: stored })])
 
@@ -1466,7 +1466,7 @@ describe('updateSeries', () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([])
 
-    const result = await updateSeries({ id: VALID_ID, title: 'New' })
+    const result = await updateSeries({ id: VALID_ID, location: 'Gym' })
 
     expect(result).toEqual({ error: 'Not found' })
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()

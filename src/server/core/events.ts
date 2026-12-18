@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, goals } from '@/db/schema'
+import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
 import { resolveSharingFor } from '@/server/sharing-defaults'
@@ -30,7 +31,8 @@ export type EventResult = EventSaved | Failure
 export type DeleteEventResult = EventDeleted | Failure
 
 export const NOT_FOUND = 'Not found'
-export const FIXED_EVENT_ERROR = 'This event is fixed'
+/** Lives in the pure `src/lib/fixed-refusals.ts`, so the client can toast it (#888). */
+export { FIXED_EVENT_ERROR }
 /** A delete with `unlessFixed` left the event alone: a goal of the caller's names it as its done event. */
 export const GOAL_DONE_EVENT_ERROR = 'This event marks a goal as done'
 export const INSERT_FAILED = 'Insert failed'

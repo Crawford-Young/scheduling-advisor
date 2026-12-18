@@ -693,6 +693,14 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
   }
   /** A stored mark: a weekday-scoped rebuild stops there. */
   const STORED = new Date('2026-02-01T00:00:00.000Z')
+  /** The `extract(dow …) <> w` condition that leaves a weekday out, in the series' zone (#888). */
+  function offWeekday(zone: string, weekday: number): unknown {
+    return {
+      op: 'sql',
+      text: expect.stringMatching(/extract\(dow from.*<>/),
+      values: ['events.startAt', zone, weekday],
+    }
+  }
 
   it('a create plans and stores the variants it validates, with no merge target', async () => {
     mockInsertReturning.mockResolvedValueOnce([seriesRow()])
@@ -947,6 +955,61 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [] })
 
     expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toHaveProperty('onlyWeekday', 3)
+  })
+
+  // #888 (debt from #882): the scoped DELETE takes one weekday's rows, but a
+  // mid-day `until` can leave another weekday's unchecked row past the end;
+  // the whole rule's DELETE would take it, so the scoped one does too.
+  it('a weekday-scoped rebuild also removes the unkept rows past the end on every weekday', async () => {
+    const until = new Date('2026-03-04T12:00:00.000Z')
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ until, generatedThrough: STORED })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [{ weekday: 1, startMinutes: 420 }],
+    })
+
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toHaveProperty('onlyWeekday', 1)
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        FUTURE_PENDING_OF_B,
+        NOT_FIXED_ITSELF,
+        NOT_LINKED,
+        NO_CHECK_IN,
+        {
+          op: 'or',
+          args: [onWeekday('UTC', 1), { op: 'gt', col: 'events.startAt', val: until }],
+        },
+      ],
+    })
+  })
+
+  // #888: the DELETE's weekday and the kept rows' fill are read in one zone,
+  // the one the rebuild plans in.
+  it('a weekday-scoped rebuild reads its weekday and fills it in the same zone', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({
+        timeZone: 'America/Chicago',
+        dayVariants: [{ weekday: 1, title: 'Legs' }],
+        generatedThrough: STORED,
+      }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [{ weekday: 1, title: 'Arms', startMinutes: 420 }],
+    })
+
+    expect(mockDeleteWhere).toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.arrayContaining([onWeekday('America/Chicago', 1)]) }),
+    )
+    expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, onWeekday('America/Chicago', 1)],
+    })
   })
 
   it('refuses a variant time change on a fixed series unless the same save un-fixes it', async () => {
@@ -1216,16 +1279,169 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       expect(mockUpdate).toHaveBeenCalledTimes(1)
     })
 
-    it('the series’ own new title alone reaches no row: a fill at generation only', async () => {
+    // #888, owner ruling: "an Events-page base title/description edit fills
+    // upcoming pending rows of the series, like Per day; past and checked-in
+    // rows stay unchanged." A weekday whose variant names its own keeps it.
+    it('the series’ own new title fills the upcoming rows with no check-in, less own-titled weekdays', async () => {
       mockSelectLimit.mockResolvedValueOnce([
-        seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs' }] }),
+        seriesRow({ timeZone: 'Europe/Berlin', dayVariants: [{ weekday: 1, title: 'Legs' }] }),
       ])
       mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
-      await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training' })
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training' })
+
+      expect(result).toHaveProperty('data')
+      expect(batched()).toHaveLength(2)
+      expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ title: 'Training', updatedAt: SERIES_STAMP }),
+      )
+      expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        title: 'Training',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, offWeekday('Europe/Berlin', 1)],
+      })
+      expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+      expect(mockDelete).not.toHaveBeenCalled()
+    })
+
+    it('the series’ own new description, with no variants: every upcoming row with no check-in', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ description: 'Old' })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, { id: SERIES_ID, description: null })
+
+      expect(batched()).toHaveLength(2)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        description: null,
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN],
+      })
+    })
+
+    it('a new title and description, the same weekdays their own: one statement', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training', description: 'Warm up' })
+
+      expect(batched()).toHaveLength(2)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        title: 'Training',
+        description: 'Warm up',
+        updatedAt: expect.any(Date),
+      })
+    })
+
+    it('a new title and description, other weekdays their own: one statement each', async () => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({
+          dayVariants: [
+            { weekday: 1, title: 'Legs' },
+            { weekday: 3, description: 'Curls' },
+          ],
+        }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training', description: 'Warm up' })
+
+      expect(batched()).toHaveLength(3)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        title: 'Training',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, offWeekday('UTC', 1)],
+      })
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
+        description: 'Warm up',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, offWeekday('UTC', 3)],
+      })
+    })
+
+    it('a new title beside a weekday that gains its own: the weekday takes its own, the rest the series’', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        title: 'Training',
+        dayVariants: [{ weekday: 5, title: 'Long' }],
+      })
+
+      expect(batched()).toHaveLength(3)
+      expect(mockUpdateSet).toHaveBeenCalledWith({ title: 'Long', updatedAt: expect.any(Date) })
+      expect(mockUpdateSet).toHaveBeenCalledWith({ title: 'Training', updatedAt: expect.any(Date) })
+      expect(mockUpdateWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, offWeekday('UTC', 5)],
+      })
+    })
+
+    it('a series title written again unchanged fills no row', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Standup', description: null })
 
       expect(mockBatch).not.toHaveBeenCalled()
       expect(mockUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('a whole rebuild with a new series title: the kept rows with no check-in take it, last', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ generatedThrough: STORED })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training', startMinutes: 600 })
+
+      expect(mockUpdateSet).toHaveBeenLastCalledWith({
+        title: 'Training',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN],
+      })
+    })
+
+    // #888: a weekday the save drops from Repeat leaves the rule, and its
+    // variant goes with it (`variantsOnRuleDays`), but the rows kept on it
+    // (fixed, linked, checked in) keep the title they have.
+    it.each([
+      ['a weekday dropped from Repeat', { weekdays: [3, 5] }],
+      ['a change to monthly', { freq: 'monthly', dayOfMonth: 3 }],
+    ] as const)('%s retitles none of that day’s kept rows', async (_, edit) => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({
+          dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }],
+          generatedThrough: STORED,
+        }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...edit })
+
+      expect(result).toHaveProperty('data')
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Standup', updatedAt: expect.any(Date) }),
+      )
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(
+        expect.objectContaining({ description: null, updatedAt: expect.any(Date) }),
+      )
     })
 
     it('with a fixed change: the carry and the fill in the same batch', async () => {
@@ -1898,7 +2114,7 @@ describe('updateSeriesFor: a tracked change carries to every pending occurrence 
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true })])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ tracked: true })])
 
-    await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true, title: 'Renamed' })
+    await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true, location: 'Gym' })
 
     expect(mockBatch).not.toHaveBeenCalled()
     expect(mockUpdate).toHaveBeenCalledTimes(1)

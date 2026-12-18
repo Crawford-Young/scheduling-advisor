@@ -49,7 +49,13 @@ import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
 import type { DayVariant } from '@/lib/schemas/series-variants'
-import { PerDayFields, variantsOnRuleDays, withSeededTimes } from './per-day-fields'
+import {
+  isValidDayLength,
+  PerDayFields,
+  ruleDaysOf,
+  variantsOnRuleDays,
+  withSeededTimes,
+} from './per-day-fields'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -367,6 +373,7 @@ const BLOCKED_REASON = {
   timeGap: 'Fix the time to save.',
   repeatOnGap: 'Fix the time or the days to save.',
   weekdays: 'Pick at least one repeat day.',
+  dayLength: "Fix a day's length to save.",
   weeklyTarget: `Set a weekly target from ${MIN_WEEKLY_TARGET} to ${MAX_WEEKLY_TARGET}.`,
 } as const
 
@@ -377,6 +384,7 @@ interface SaveBlockers {
   readonly timeInGap: boolean
   readonly repeatOnInGap: boolean
   readonly weekdaysMissing: boolean
+  readonly dayLengthInvalid: boolean
   readonly weeklyTargetInvalid: boolean
 }
 
@@ -388,6 +396,7 @@ function saveBlockedReason(blockers: SaveBlockers): string | null {
   if (blockers.timeInGap) return BLOCKED_REASON.timeGap
   if (blockers.repeatOnInGap) return BLOCKED_REASON.repeatOnGap
   if (blockers.weekdaysMissing) return BLOCKED_REASON.weekdays
+  if (blockers.dayLengthInvalid) return BLOCKED_REASON.dayLength
   if (blockers.weeklyTargetInvalid) return BLOCKED_REASON.weeklyTarget
   return null
 }
@@ -928,6 +937,23 @@ export function EventFormDialog({
       ? repeatOnGapError(repeatOnGapDay)
       : null
   const timeError = timeOrderInvalid ? TIME_ORDER_ERROR : timeInGap ? TIME_GAP_ERROR : repeatOnError
+  // "Per day" (cybond-specs#46): a series edit lists the days of its rule that
+  // have their own title, start or length, and offers the rest to add (#888).
+  // What a day leaves empty is the series'.
+  const ruleDays = ruleDaysOf(freq, weekdays)
+  const ruleVariants = variantsOnRuleDays(dayVariants, freq, weekdays)
+  const perDayShown = isSeriesEdit && showRecurrence && ruleDays.length > 0
+  const savedVariants = ruleVariants.filter((v) => Object.keys(v).length > 1)
+  const variantsChanged =
+    perDayShown &&
+    JSON.stringify(savedVariants) !==
+      JSON.stringify(variantsOnRuleDays(seededVariants, freq, weekdays))
+  // A listed day's typed length must be whole minutes in range (#888); an
+  // all-day series shows no length, so its stored one blocks nothing.
+  const dayLengthInvalid =
+    perDayShown &&
+    !allDay &&
+    ruleVariants.some((v) => v.durationMin !== undefined && !isValidDayLength(v.durationMin))
   const blockedReason = saveBlockedReason({
     titleMissing: title.trim() === '',
     dateMissing: !taskDate,
@@ -935,24 +961,22 @@ export function EventFormDialog({
     timeInGap,
     repeatOnInGap: repeatOnGapDay !== null,
     weekdaysMissing: freq === 'weekly' && weekdays.length === 0,
+    dayLengthInvalid,
     weeklyTargetInvalid: isHabit && !isValidWeeklyTarget(weeklyTarget),
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
   const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount, 'edit') : null
 
-  // "Per day" (cybond-specs#46): a series edit lists the days of its rule that
-  // have their own title, start or length. What a day leaves empty is the series'.
-  const ruleVariants = variantsOnRuleDays(dayVariants, freq, weekdays)
-  const perDayShown = isSeriesEdit && showRecurrence && ruleVariants.length > 0
-  const savedVariants = ruleVariants.filter((v) => Object.keys(v).length > 1)
-  const variantsChanged =
-    perDayShown &&
-    JSON.stringify(savedVariants) !==
-      JSON.stringify(variantsOnRuleDays(seededVariants, freq, weekdays))
-
-  /** The listed days' edits into the full list: a day off the rule now keeps its fields. */
+  /**
+   * The listed days' edits into the full list, in weekday order: a day off the
+   * rule now keeps its fields, and a day added (#888) joins it.
+   */
   function handleDayVariantsChange(next: readonly DayVariant[]): void {
-    setDayVariants((all) => all.map((v) => next.find((n) => n.weekday === v.weekday) ?? v))
+    setDayVariants((all) =>
+      [...all.filter((v) => !next.some((n) => n.weekday === v.weekday)), ...next].sort(
+        (a, b) => a.weekday - b.weekday,
+      ),
+    )
   }
   // The footer notes Save is described by: the kept line, then the blocking reason.
   const footerNoteIds =
@@ -1426,6 +1450,7 @@ export function EventFormDialog({
         {perDayShown && (
           <PerDayFields
             variants={ruleVariants}
+            ruleDays={ruleDays}
             onChange={handleDayVariantsChange}
             baseTitle={title}
             baseStartMinutes={timeStringToMinutes(startTime)}

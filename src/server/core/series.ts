@@ -17,6 +17,7 @@ import {
   keptFixedOccurrencesSchema,
   type CreateSeries,
 } from '@/lib/schemas/series'
+import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
@@ -87,7 +88,8 @@ const MARK_INCLUSIVE_OFFSET_MS = 1
 const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 
 export const NOT_FOUND = 'Not found'
-export const SERIES_FIXED = 'This series is fixed'
+/** Lives in the pure `src/lib/fixed-refusals.ts`, so the client can toast it (#888). */
+export { SERIES_FIXED }
 export const CREATE_FAILED = "Couldn't create this series. Try again."
 
 const OCCURRENCES_UPDATE_ERROR =
@@ -121,7 +123,7 @@ interface CarriedChange {
  */
 interface OccurrenceChange extends CarriedChange {
   readonly tracked?: boolean
-  readonly fills: readonly WeekdayFill[]
+  readonly fills: SaveFills
   readonly zone: string
 }
 
@@ -222,9 +224,22 @@ function variantsOnRuleDays(
   freq: SeriesRow['freq'],
   weekdays: readonly number[] | undefined,
 ): DayVariant[] {
-  if (freq === 'daily') return [...variants]
+  const days = ruleDaysOf(freq, weekdays)
+  return variants.filter((variant) => days.includes(variant.weekday))
+}
+
+/**
+ * The weekdays a rule runs on: every one for a daily rule, its own for a
+ * weekly one (every one while it has none, so validation reports the missing
+ * weekdays), none for any other, whose rows a weekday names nothing of.
+ */
+function ruleDaysOf(
+  freq: SeriesRow['freq'],
+  weekdays: readonly number[] | undefined,
+): readonly number[] {
+  if (freq === 'daily') return WEEKDAYS
   if (freq !== 'weekly') return []
-  return variants.filter((variant) => weekdays?.includes(variant.weekday) ?? true)
+  return weekdays ?? WEEKDAYS
 }
 
 /** The fill fields an "Every <Weekday>" edit gives that weekday's upcoming rows (cybond-specs#46). */
@@ -244,6 +259,22 @@ export interface EditedOccurrence {
 export interface WeekdayFill {
   readonly weekday: number
   readonly fill: DayFill
+}
+
+/**
+ * The series' own new title or description (#888) and the weekdays that keep
+ * their own instead: each one whose variant names that field, before or after
+ * the save.
+ */
+interface BaseFill {
+  readonly fill: DayFill
+  readonly besides: readonly number[]
+}
+
+/** Every fill a save writes onto the upcoming rows: by weekday, then the series' own. */
+interface SaveFills {
+  readonly days: readonly WeekdayFill[]
+  readonly base: readonly BaseFill[]
 }
 
 /**
@@ -347,8 +378,8 @@ interface FillSource {
  * What `weekday`'s upcoming rows take from a save (cybond-specs#46, #887): each
  * title or description whose variant key the save adds, changes or drops,
  * as the weekday now shows it (its variant's, else the series'), when that
- * differs from what it showed. The series' own title or description alone
- * stays a fill applied at generation only.
+ * differs from what it showed. The series' own new title or description is
+ * `baseFills`'.
  */
 function variantFill(before: FillSource, after: FillSource, weekday: number): DayFill {
   const stored = before.dayVariants.find((variant) => variant.weekday === weekday)
@@ -368,12 +399,56 @@ function variantFill(before: FillSource, after: FillSource, weekday: number): Da
   }
 }
 
-/** Every weekday a save gives a fill (`variantFill`), Sunday first. */
-function variantFills(before: FillSource, after: FillSource): WeekdayFill[] {
-  return WEEKDAYS.flatMap((weekday) => {
+/**
+ * Every weekday of the saved rule (`ruleDays`) a save gives a fill
+ * (`variantFill`), Sunday first. A weekday the save drops from the rule takes
+ * none (#888): its variant goes with it, but the rows it keeps there (fixed,
+ * linked, checked in) keep the title they have.
+ */
+function variantFills(
+  before: FillSource,
+  after: FillSource,
+  ruleDays: readonly number[],
+): WeekdayFill[] {
+  return WEEKDAYS.filter((weekday) => ruleDays.includes(weekday)).flatMap((weekday) => {
     const fill = variantFill(before, after, weekday)
     return Object.keys(fill).length > 0 ? [{ weekday, fill }] : []
   })
+}
+
+/** The weekdays whose variant names `key`, before or after a save. */
+function ownedDays(before: FillSource, after: FillSource, key: keyof DayFill): number[] {
+  const owns = (variants: readonly DayVariant[], weekday: number): boolean =>
+    variants.some((variant) => variant.weekday === weekday && variant[key] !== undefined)
+  return WEEKDAYS.filter(
+    (weekday) => owns(before.dayVariants, weekday) || owns(after.dayVariants, weekday),
+  )
+}
+
+/**
+ * The series' own new title or description (#888). Owner ruling: "an
+ * Events-page base title/description edit fills upcoming pending rows of the
+ * series, like Per day; past and checked-in rows stay unchanged. (Completed
+ * rows also unchanged.)" A weekday whose variant names that field, before or
+ * after the save, keeps its own (`variantFill` covers it). One fill when both
+ * fields change and the same weekdays keep their own, else one each.
+ */
+function baseFills(before: FillSource, after: FillSource): BaseFill[] {
+  const title =
+    after.title === before.title
+      ? []
+      : [{ fill: { title: after.title }, besides: ownedDays(before, after, 'title') }]
+  const shown = after.description ?? null
+  const description =
+    shown === (before.description ?? null)
+      ? []
+      : [{ fill: { description: shown }, besides: ownedDays(before, after, 'description') }]
+  const [titled] = title
+  const [described] = description
+  if (titled && described && isDeepStrictEqual(titled.besides, described.besides)) {
+    return [{ fill: { ...titled.fill, ...described.fill }, besides: titled.besides }]
+  }
+  return [...title, ...description]
 }
 
 /**
@@ -429,14 +504,21 @@ export function onWeekday(zone: string, weekday: number): SQL {
   return sql`extract(dow from (${events.startAt} at time zone ${zone})) = ${weekday}`
 }
 
+/** The row's start falls on any day but `weekday` on the wall clock of `zone` (#888). */
+function offWeekday(zone: string, weekday: number): SQL {
+  return sql`extract(dow from (${events.startAt} at time zone ${zone})) <> ${weekday}`
+}
+
 /**
- * One UPDATE per weekday fill (cybond-specs#46, #887): the `upcoming` rows
- * standing on that weekday on the wall clock of `zone` take its title or
- * description. Fixed and linked rows too, as "Every <Weekday>" fills them: a
- * fill moves nothing.
+ * The UPDATEs a save's fills make, read on the wall clock of `zone`. One per
+ * weekday fill (cybond-specs#46, #887): the `upcoming` rows on that weekday
+ * take its title or description. Fixed and linked rows too, as "Every
+ * <Weekday>" fills them: a fill moves nothing. Then one per base fill (#888):
+ * the `upcoming` rows no check-in names, on every weekday but those that keep
+ * their own, take the series' new title or description.
  */
-function weekdayFillWrites(upcoming: SQL, zone: string, fills: readonly WeekdayFill[], now: Date) {
-  return fills
+function fillWrites(upcoming: SQL, zone: string, fills: SaveFills, now: Date) {
+  const days = fills.days
     .filter(({ fill }) => Object.keys(fill).length > 0)
     .map(({ weekday, fill }) =>
       db
@@ -444,6 +526,13 @@ function weekdayFillWrites(upcoming: SQL, zone: string, fills: readonly WeekdayF
         .set({ ...fill, updatedAt: now })
         .where(allOf(upcoming, onWeekday(zone, weekday))),
     )
+  const base = fills.base.map(({ fill, besides }) =>
+    db
+      .update(events)
+      .set({ ...fill, updatedAt: now })
+      .where(allOf(upcoming, noCheckIn(), ...besides.map((day) => offWeekday(zone, day)))),
+  )
+  return [...days, ...base]
 }
 
 /**
@@ -676,8 +765,11 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * ones too (#798, `trackedCarry`); the rebuilt rows take it from the plan.
  * Each of `fills` (cybond-specs#46: the weekday-scoped rebuild's own `fill`,
  * or every weekday whose variant names a new title or description, #887)
- * reaches that weekday's upcoming rows last, so the kept ones match the
- * rebuilt ones.
+ * reaches that weekday's upcoming rows last, and the series' own new title or
+ * description its upcoming rows no check-in names (#888), so the kept ones
+ * match the rebuilt ones. A weekday-scoped rebuild also removes the rows past
+ * the series' end on every weekday (#888), as the whole rule's would: a
+ * mid-day `until` can leave one there.
  */
 async function editRule(
   userId: string,
@@ -686,7 +778,7 @@ async function editRule(
   editWindow: GenerationWindow,
   now: Date,
   day: DayEdit | undefined,
-  fills: readonly WeekdayFill[],
+  fills: SaveFills,
 ): Promise<SeriesResult> {
   const seriesId = current.id
   // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
@@ -698,13 +790,23 @@ async function editRule(
   try {
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
     const edited = day?.edited
-    // A weekday-scoped rebuild removes that weekday's rows alone, read on the
-    // wall clock of the series' zone (unchanged by such an edit), unless a row
-    // was moved on its own or the series has no stored mark to stop at: then
-    // the whole rule is rebuilt.
+    const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
+    // The zone the rebuild plans in: the scoped DELETE's weekday and every
+    // fill are read on its wall clock (#888).
+    const zone = next.timeZone ?? DEFAULT_TIME_ZONE
+    const end = next.until
+    // A weekday-scoped rebuild removes that weekday's rows alone, and every
+    // weekday's past the end (#888), unless a row was moved on its own or the
+    // series has no stored mark to stop at: then the whole rule is rebuilt.
     const weekday = day?.weekday
     const dayScope =
-      weekday === undefined ? [] : [onWeekday(current.timeZone ?? DEFAULT_TIME_ZONE, weekday)]
+      weekday === undefined
+        ? []
+        : [
+            end === null
+              ? onWeekday(zone, weekday)
+              : or(onWeekday(zone, weekday), gt(events.startAt, end)),
+          ]
     // The edited row is moved by its own statement below, never removed.
     const spared = edited === undefined ? [] : [ne(events.id, edited.id)]
     // Kept on every rebuild: linked and checked-in rows, and fixed ones unless the series is.
@@ -716,7 +818,6 @@ async function editRule(
       (await upcomingOnPattern(current, userId, allOf(upcoming, ...unkept, ...spared), edited))
     const scope = scoped ? dayScope : []
     const removed = allOf(upcoming, ...unkept, ...scope, ...spared)
-    const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
     const lead = next.remindMinutesBefore ?? null
@@ -763,7 +864,6 @@ async function editRule(
     const fill = day?.fill ?? {}
     // Past the series' end, a row kept only for its check-in leaves the series
     // (#873). The edited row is detached only after its own move, by its new start.
-    const end = next.until
     const detachable = [...unlocked, hasCheckIn()]
     const detached =
       end === null ? null : allOf(upcoming, ...detachable, gt(events.startAt, end), ...spared)
@@ -844,8 +944,8 @@ async function editRule(
       // Last, so the rows the DELETE kept on each filled weekday take a new
       // title or description as the rebuilt ones did from the plan
       // (cybond-specs#46), on that weekday alone even when the whole rule was
-      // rebuilt, read in the zone the rows were planned in.
-      ...weekdayFillWrites(upcoming, next.timeZone ?? DEFAULT_TIME_ZONE, fills, now),
+      // rebuilt, and the series' own new one on the rest (#888).
+      ...fillWrites(upcoming, zone, fills, now),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
     // nothing. With rows, the series FK refuses the INSERT and the batch throws.
@@ -866,8 +966,8 @@ async function editRule(
  * already on the calendar too (and un-fixing frees them); a new reminder lead
  * time reaches them the same way and re-arms each one that changes
  * (cybond-specs#5). A variant's new title or description reaches its
- * weekday's upcoming rows (#887, `weekdayFillWrites`). The only exceptions to
- * the fill-field rule; past and completed rows are untouched, but for
+ * weekday's upcoming rows (#887), and the series' own its upcoming rows no
+ * check-in names (#888, `fillWrites`). The only exceptions to the fill-field rule; past and completed rows are untouched, but for
  * `tracked`, which reaches past pending rows too (#798, `trackedCarry`). The
  * series row (first, #446) and that carry go in ONE `db.batch`, one
  * transaction on neon-http, as a rule change does (#295): they are never out
@@ -897,7 +997,7 @@ async function carryToOccurrences(
         : []
     const retracked =
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
-    const filled = weekdayFillWrites(upcoming, change.zone, change.fills, now)
+    const filled = fillWrites(upcoming, change.zone, change.fills, now)
     const [[updated]] = await db.batch([seriesWrite, ...carried, ...retracked, ...filled])
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
@@ -1020,8 +1120,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // rows — fill fields apply at generation time only. `fixed` and
   // `remindMinutesBefore` are the exceptions: a change also reaches future
   // pending occurrences (below); so is `tracked`, which reaches every pending
-  // occurrence, past ones too (#798, `trackedCarry`); and a variant's new
-  // title or description, which reaches its weekday's upcoming rows (#887).
+  // occurrence, past ones too (#798, `trackedCarry`); a variant's new title or
+  // description, which reaches its weekday's upcoming rows (#887); and the
+  // series' own title or description, which reaches its upcoming rows no
+  // check-in names (#888, `baseFills`).
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
@@ -1085,8 +1187,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   }
   // One weekday's new slot and nothing else carried or filled: that weekday
   // alone is rebuilt. Anything more takes the whole rule's rebuild.
-  // A variant's new title or description reaches its weekday's upcoming rows (#887).
-  const fills = variantFills(current, merged)
+  // A variant's new title or description reaches its weekday's upcoming rows
+  // (#887), on the saved rule's days alone (#888); the series' own reaches the rest.
+  const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays))
+  const fills = { days: dayFills, base: baseFills(current, merged) }
   const [weekday] = newSlotDays
   const scoped =
     weekday !== undefined &&
@@ -1100,12 +1204,18 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   if (rebuild) {
     // Scoped, no other weekday's variant changed: `fills` names this one at most.
     const day = scoped
-      ? { weekday, fill: fills.find((dayFill) => dayFill.weekday === weekday)?.fill ?? {} }
+      ? { weekday, fill: dayFills.find((dayFill) => dayFill.weekday === weekday)?.fill ?? {} }
       : undefined
     const edited = await editRule(userId, current, updateValues, editWindow, now, day, fills)
     if ('error' in edited) return edited
     updated = edited.data
-  } else if (fixedChanged || reminderChanged || trackedChanged || fills.length > 0) {
+  } else if (
+    fixedChanged ||
+    reminderChanged ||
+    trackedChanged ||
+    dayFills.length > 0 ||
+    fills.base.length > 0
+  ) {
     const carriedSave = await carryToOccurrences(userId, id, updateValues, now, {
       fixed: fixedChanged ? merged.fixed : undefined,
       lead: reminderChanged ? { value: merged.remindMinutesBefore ?? null } : undefined,
@@ -1155,7 +1265,7 @@ export async function rebuildSeriesWeekday(
     timeZone: current.timeZone,
   })
   const values = { dayVariants: [...change.dayVariants] }
-  return editRule(userId, current, values, editWindow, now, change, [change])
+  return editRule(userId, current, values, editWindow, now, change, { days: [change], base: [] })
 }
 
 /**
