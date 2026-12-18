@@ -2,7 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockWhere = vi.hoisted(() => vi.fn())
 const mockLeftJoin = vi.hoisted(() => vi.fn(() => ({ where: mockWhere })))
-const mockInnerJoin = vi.hoisted(() => vi.fn(() => ({ leftJoin: mockLeftJoin })))
+/** The kept instance rows' read (#904): its second join, then its WHERE. */
+const mockKeptWhere = vi.hoisted(() =>
+  vi.fn<(where: unknown) => Promise<unknown[]>>(async () => []),
+)
+const mockKeptJoin = vi.hoisted(() => vi.fn(() => ({ where: mockKeptWhere })))
+const mockInnerJoin = vi.hoisted(() =>
+  vi.fn(() => ({ leftJoin: mockLeftJoin, innerJoin: mockKeptJoin })),
+)
 const mockLinkWhere = vi.hoisted(() => vi.fn())
 const mockFrom = vi.hoisted(() =>
   vi.fn(() => ({ innerJoin: mockInnerJoin, leftJoin: mockLeftJoin, where: mockLinkWhere })),
@@ -17,6 +24,7 @@ import { generateSeriesSeeds, skippedDays, type GenerationSeries } from '@/lib/s
 import {
   foldSkipSlots,
   importedSkipSlots,
+  keptInstanceStarts,
   linked,
   linkedStartsAfter,
   notLinked,
@@ -345,6 +353,55 @@ describe('importedSkipSlots', () => {
   })
 })
 
+describe('keptInstanceStarts', () => {
+  it('folds the rows by their master’s series, skipping a row with no start or series', async () => {
+    mockKeptWhere.mockResolvedValueOnce([
+      { seriesId: 's1', startAt: A },
+      { seriesId: 's1', startAt: B },
+      { seriesId: 's2', startAt: A },
+      { seriesId: 's2', startAt: null },
+      { seriesId: null, startAt: B },
+    ])
+
+    const starts = await keptInstanceStarts('user-1')
+
+    expect(starts).toEqual(
+      new Map([
+        ['s1', new Set([A.getTime(), B.getTime()])],
+        ['s2', new Set([A.getTime()])],
+      ]),
+    )
+  })
+
+  it("reads the user's instance links of a series master, each joined on id AND user_id", async () => {
+    await keptInstanceStarts('user-1')
+
+    expect(mockFrom).toHaveBeenCalledWith(googleEventLinks)
+    const master = rendered((mockInnerJoin.mock.calls[0] as unknown as [unknown, SQL])[1])
+    expect(master).toBe(
+      [
+        '("master"."user_id" = "google_event_links"."user_id"',
+        ' and "master"."calendar_id" = "google_event_links"."calendar_id"',
+        ' and "master"."google_event_id" = "google_event_links"."recurring_event_id"',
+        ' and "master"."kind" = $1)',
+      ].join(''),
+    )
+    expect(mockKeptJoin).toHaveBeenCalledWith(events, expect.anything())
+    const row = rendered((mockKeptJoin.mock.calls[0] as unknown as [unknown, SQL])[1])
+    expect(row).toBe(
+      [
+        '("events"."id" = "google_event_links"."event_id"',
+        ' and "events"."user_id" = "google_event_links"."user_id")',
+      ].join(''),
+    )
+    const where = new PgDialect().sqlToQuery(mockKeptWhere.mock.calls[0]![0] as SQL)
+    expect(where.sql).toBe(
+      '("google_event_links"."user_id" = $1 and "google_event_links"."kind" = $2)',
+    )
+    expect(where.params).toEqual(['user-1', 'instance'])
+  })
+})
+
 describe('notLinked', () => {
   it('is NOT EXISTS a link whose event is the row of the statement it sits in', () => {
     mockLinkWhere.mockReturnValueOnce(sql.raw('(the link subquery)'))
@@ -382,8 +439,20 @@ describe('linkedStartsAfter', () => {
     const starts = await linkedStartsAfter('user-1', 'series-1', AFTER)
 
     expect(starts).toEqual(new Set([A.getTime(), B.getTime()]))
-    expect(mockFrom.mock.calls).toEqual([[events], [googleEventLinks]])
+    expect(mockFrom.mock.calls).toEqual([[events], [googleEventLinks], [googleEventLinks]])
     expect(mockLinkWhere).toHaveBeenCalledTimes(2)
+  })
+
+  it('adds where the series’ kept off-rule rows stand after `after`, of any status (#904)', async () => {
+    const before = new Date(AFTER.getTime() - 1)
+    mockLinkWhere.mockReturnValueOnce(sql.raw('(the link subquery)')).mockResolvedValueOnce([])
+    mockKeptWhere.mockResolvedValueOnce([
+      { seriesId: 'series-1', startAt: B },
+      { seriesId: 'series-1', startAt: before },
+      { seriesId: 'series-2', startAt: A },
+    ])
+
+    expect(await linkedStartsAfter('user-1', 'series-1', AFTER)).toEqual(new Set([B.getTime()]))
   })
 
   it('reads exactly the rows a rule edit’s DELETE keeps for their link: the user’s, this series’', async () => {

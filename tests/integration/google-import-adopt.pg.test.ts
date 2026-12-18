@@ -10,8 +10,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 // is named by one link at most (`event_id` is unique). Then a delta that lists
 // the master once it maps (listed again in full, its rows taking the new text),
 // the adoption UPDATE's own guards against a race, an RDATE series that moves to
-// another calendar, and the sweep past an RDATE on a rule day. Only `next/cache`,
-// `server-only` and the Google read client are mocked.
+// another calendar, the sweep past an RDATE on a rule day, and an off-rule row
+// the person moved onto a rule slot, which gets no twin then or after a later
+// Google or Cybond rule edit or sweep (#904). Only `next/cache`, `server-only`
+// and the Google read client are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -34,6 +36,7 @@ import {
   users,
 } from '@/db/schema'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
+import { updateSeriesFor } from '@/server/core/series'
 import { generateEvents } from '@/server/generation'
 import { setImportCalendarSelected } from '@/server/google-import/manage'
 import { RDATE_ETAG } from '@/server/google-import/plan'
@@ -370,6 +373,127 @@ describe('a fallback master the raised mapper repeats (#756)', () => {
     expect(await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))).toHaveLength(1)
     expect(await ownRows()).toEqual(rows)
     expect(await ownLinks()).toEqual(links)
+  })
+})
+
+describe('an off-rule row the person moved onto a rule slot (#904)', () => {
+  /** The Monday Google now excludes: its instance's row had been moved by the person. */
+  const excluded = later(next, 4 * MS_PER_WEEK)
+  const offRuleId = `${MASTER}_${icalUtc(excluded)}`
+  const excluding: GoogleEvent = {
+    ...master,
+    etag: '"m2"',
+    recurrence: [...master.recurrence!, `EXDATE:${icalUtc(excluded)}`],
+  }
+  /** Weeks past `next` of a kept row beyond the import's window, inside a later sweep's. */
+  const BEYOND_WEEKS = 10
+  /** How long after the import the sweep runs. */
+  const SWEEP_WEEKS_LATER = 4
+  const WEDNESDAY = 3
+
+  /**
+   * The older run's fallback rows, plus the excluded Monday's row the person
+   * moved onto `onRule` after that run stored it; then the run that adopts.
+   */
+  async function adoptWithKeptRow(onRule: Date): Promise<string> {
+    await seedFallback()
+    const stamp = new Date(Date.now() - SEEDED_AGO_MS)
+    const [row] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        title: 'Team sync',
+        startAt: onRule,
+        endAt: later(onRule, DURATION_MS),
+        createdAt: stamp,
+        updatedAt: new Date(),
+      })
+      .returning({ id: events.id })
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CALENDAR,
+      googleEventId: offRuleId,
+      kind: 'instance',
+      eventId: row!.id,
+      recurringEventId: MASTER,
+      originalStartAt: excluded,
+      etag: '"i1"',
+      icalUid: UID,
+      createdAt: stamp,
+      updatedAt: stamp,
+    })
+    await sync([excluding, movedChild], 'token-904-full')
+    return row!.id
+  }
+
+  /** The owner's rows that start at `at`. */
+  async function startingAt(at: Date) {
+    return (await ownRows()).filter((r) => r.startAt!.getTime() === at.getTime())
+  }
+
+  it('stays theirs, its link detached, and the new series puts no twin beside it', async () => {
+    // A week before its old slot, on a Monday the rule holds.
+    const onRule = later(next, 3 * MS_PER_WEEK)
+    const id = await adoptWithKeptRow(onRule)
+
+    const rows = await ownRows()
+    expect(rows.find((r) => r.id === id)).toMatchObject({ seriesId: null, startAt: onRule })
+    expect(await startingAt(onRule)).toHaveLength(1)
+    expect(await startingAt(excluded)).toEqual([])
+    const starts = rows.map((r) => r.startAt!.getTime())
+    expect(new Set(starts).size).toBe(starts.length)
+    expect((await ownLinks()).find((l) => l.googleEventId === offRuleId)).toMatchObject({
+      kind: 'instance',
+      state: 'detached',
+      eventId: id,
+    })
+  })
+
+  it('gets no twin when Google later changes the rule and the series is rebuilt', async () => {
+    const onRule = later(next, 3 * MS_PER_WEEK)
+    const id = await adoptWithKeptRow(onRule)
+    const wednesdays: GoogleEvent = {
+      ...excluding,
+      etag: '"m3"',
+      recurrence: excluding.recurrence!.map((line) =>
+        line.startsWith('RRULE:') ? 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE' : line,
+      ),
+    }
+
+    await sync([wednesdays], 'token-904-delta')
+
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+    expect(series!.weekdays).toEqual([MONDAY, WEDNESDAY])
+    expect(await startingAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
+    // The rebuild did run: the new Wednesday after the row has its occurrence.
+    expect(await startingAt(later(onRule, 2 * MS_PER_DAY))).toHaveLength(1)
+  })
+
+  it('gets no twin when the person edits the rule in Cybond', async () => {
+    const onRule = later(next, 3 * MS_PER_WEEK)
+    const id = await adoptWithKeptRow(onRule)
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+
+    const edited = await updateSeriesFor(OWNER, { id: series!.id, weekdays: [MONDAY, WEDNESDAY] })
+
+    expect(edited).toHaveProperty('data')
+    expect(await startingAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
+    expect(await startingAt(later(onRule, 2 * MS_PER_DAY))).toHaveLength(1)
+  })
+
+  it('gets no twin from a later sweep past the import’s window', async () => {
+    const onRule = later(next, BEYOND_WEEKS * MS_PER_WEEK)
+    const id = await adoptWithKeptRow(onRule)
+    // The import's window stops before the row's Monday.
+    expect(await startingAt(later(onRule, -MS_PER_WEEK))).toHaveLength(0)
+
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + SWEEP_WEEKS_LATER * MS_PER_WEEK })
+    await generateEvents(OWNER)
+    vi.useRealTimers()
+
+    // The sweep reached the row's week: the Monday before it has its occurrence.
+    expect(await startingAt(later(onRule, -MS_PER_WEEK))).toHaveLength(1)
+    expect(await startingAt(onRule)).toEqual([expect.objectContaining({ id, seriesId: null })])
   })
 })
 

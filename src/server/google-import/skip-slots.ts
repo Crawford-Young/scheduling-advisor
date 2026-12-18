@@ -126,6 +126,46 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
 }
 
 /**
+ * Where the rows a series master's `instance` links still point at stand
+ * (#904), by the master's series id, `userId`'s only: the off-rule rows a
+ * fallback master's adoption kept (#756), their links left `instance` links,
+ * detached. Such a row never joins the series, so the series' own read never
+ * sees it, and a row the person moved onto a slot of the rule would get a twin
+ * beside it from every later generation. Each holds its own instant, never
+ * its day (as Google, which shows the rule's own instance on that day when the
+ * row stands at another time), whatever its status. Every join is on id AND
+ * user_id, the master's in its own calendar.
+ */
+export async function keptInstanceStarts(userId: string): Promise<Map<string, Set<number>>> {
+  const master = alias(googleEventLinks, 'master')
+  const rows = await db
+    .select({ seriesId: master.seriesId, startAt: events.startAt })
+    .from(googleEventLinks)
+    .innerJoin(
+      master,
+      and(
+        eq(master.userId, googleEventLinks.userId),
+        eq(master.calendarId, googleEventLinks.calendarId),
+        eq(master.googleEventId, googleEventLinks.recurringEventId),
+        eq(master.kind, 'series'),
+      ),
+    )
+    .innerJoin(
+      events,
+      and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
+    )
+    .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'instance')))
+  const starts = new Map<string, Set<number>>()
+  for (const row of rows) {
+    if (row.seriesId === null || row.startAt === null) continue
+    const set = starts.get(row.seriesId) ?? new Set<number>()
+    set.add(row.startAt.getTime())
+    starts.set(row.seriesId, set)
+  }
+  return starts
+}
+
+/**
  * A link to the row of the `events` statement it sits in, whatever the link's
  * kind, state or calendar: the subquery of an EXISTS or NOT EXISTS. It names
  * the row's own user too, as `freeMasters` does (manage.ts): a link and its
@@ -164,28 +204,36 @@ export function linked(): SQL {
  * start instants (epoch ms) of `seriesId`'s pending events after `after` that
  * a link points at, `userId`'s only. The edit's plan reads those rows as
  * removed, so it is told their instants and puts no new occurrence on one
- * (`replacing.keptStartAtMs`, src/server/generation.ts).
+ * (`replacing.keptStartAtMs`, src/server/generation.ts). The series' kept
+ * off-rule rows after `after` are added (`keptInstanceStarts`, #904): outside
+ * the series, they are never read by the plan at all.
  */
 export async function linkedStartsAfter(
   userId: string,
   seriesId: string,
   after: Date,
 ): Promise<Set<number>> {
-  const rows = await db
-    .select({ startAt: events.startAt })
-    .from(events)
-    .where(
-      and(
-        eq(events.userId, userId),
-        eq(events.seriesId, seriesId),
-        eq(events.status, 'pending'),
-        gt(events.startAt, after),
-        exists(linkToEvent()),
+  const [rows, kept] = await Promise.all([
+    db
+      .select({ startAt: events.startAt })
+      .from(events)
+      .where(
+        and(
+          eq(events.userId, userId),
+          eq(events.seriesId, seriesId),
+          eq(events.status, 'pending'),
+          gt(events.startAt, after),
+          exists(linkToEvent()),
+        ),
       ),
-    )
+    keptInstanceStarts(userId),
+  ])
   const starts = new Set<number>()
   for (const row of rows) {
     if (row.startAt !== null) starts.add(row.startAt.getTime())
+  }
+  for (const at of kept.get(seriesId) ?? []) {
+    if (at > after.getTime()) starts.add(at)
   }
   return starts
 }
