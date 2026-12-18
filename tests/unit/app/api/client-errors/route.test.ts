@@ -183,6 +183,15 @@ describe('POST /api/client-errors', () => {
     expect(mockReportError).not.toHaveBeenCalled()
   })
 
+  it('fails open when the limiter throws: reports it and still logs the report', async () => {
+    const outage = new Error('upstash down')
+    mockRatelimit.limit.mockRejectedValue(outage)
+    const res = await POST(request(JSON.stringify(report)))
+    expect(res.status).toBe(204)
+    expect(mockReportError).toHaveBeenCalledWith(outage)
+    expect(mockReportError).toHaveBeenCalledWith('BrowserError [error] on /calendar: boom')
+  })
+
   it('returns 403 for a cross-site request, before the limiter', async () => {
     // Sec-* is a forbidden request header in fetch, so a real Request drops it.
     const stub = {

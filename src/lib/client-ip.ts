@@ -7,6 +7,7 @@ const MAPPED_ZERO_GROUPS = 5
 const MAPPED_MARKER_GROUP = 0xffff
 const HEX_BASE = 16
 const BYTE_BITS = 8
+const MIN_FILL_GROUPS = 1
 const IPV4_PART = /^\d{1,3}$/
 const IPV6_GROUP = /^[0-9a-f]{1,4}$/
 
@@ -29,13 +30,14 @@ function ipv4ToGroups(text: string): readonly number[] | null {
 function ipv6ToGroups(text: string): readonly number[] | null {
   const halves = text.split('::')
   if (halves.length > 2) return null
-  const parse = (half: string | undefined): number[] | null => {
+  // A dotted IPv4 tail is valid only as the last token of the text's last half.
+  const parse = (half: string | undefined, isLastHalf: boolean): number[] | null => {
     if (!half) return []
     const tokens = half.split(':')
     const groups: number[] = []
     for (const [i, token] of tokens.entries()) {
       if (token.includes('.')) {
-        if (i !== tokens.length - 1 || half !== halves.at(-1)) return null
+        if (!isLastHalf || i !== tokens.length - 1) return null
         const tail = ipv4ToGroups(token)
         if (!tail) return null
         groups.push(...tail)
@@ -47,12 +49,12 @@ function ipv6ToGroups(text: string): readonly number[] | null {
     }
     return groups
   }
-  const head = parse(halves[0])
-  const tail = halves.length === 2 ? parse(halves[1]) : []
+  const head = parse(halves[0], halves.length === 1)
+  const tail = halves.length === 2 ? parse(halves[1], true) : []
   if (!head || !tail) return null
   if (halves.length === 1) return head.length === IPV6_GROUPS ? head : null
   const fill = IPV6_GROUPS - head.length - tail.length
-  if (fill < 1) return null
+  if (fill < MIN_FILL_GROUPS) return null
   return [...head, ...Array<number>(fill).fill(0), ...tail]
 }
 
@@ -73,7 +75,7 @@ export function ipBucket(raw: string): string {
     groups[MAPPED_ZERO_GROUPS] === MAPPED_MARKER_GROUP
   if (mapped) {
     const [hi = 0, lo = 0] = groups.slice(IPV6_GROUPS - 2)
-    return [hi >> BYTE_BITS, hi & 0xff, lo >> BYTE_BITS, lo & 0xff].join('.')
+    return [hi >> BYTE_BITS, hi & IPV4_MAX_OCTET, lo >> BYTE_BITS, lo & IPV4_MAX_OCTET].join('.')
   }
   return `${groups
     .slice(0, IPV6_PREFIX_GROUPS)
