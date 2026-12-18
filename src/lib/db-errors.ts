@@ -20,7 +20,8 @@ export function unwrapQueryError(err: unknown): unknown {
   return err instanceof DrizzleQueryError && err.cause ? err.cause : err
 }
 
-function sqlStateOf(value: unknown): string | undefined {
+/** A driver error's SQLSTATE, when it carries one as a string. */
+export function sqlStateOf(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const { code } = value as { readonly code?: unknown }
   return typeof code === 'string' ? code : undefined

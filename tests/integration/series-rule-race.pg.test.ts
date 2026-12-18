@@ -29,6 +29,9 @@ const MOVED_HOUR = 7
 const OTHER_HOUR = 8
 const DURATION_MIN = 30
 const MS_PER_HOUR = 60 * 60 * 1000
+const MS_PER_DAY = 24 * MS_PER_HOUR
+/** How far ahead an ending series' `until` lies: past its first weeks' occurrences. */
+const UNTIL_DAYS_AHEAD = 60
 /** Every series writer's first write: the series row, at the head of its batch. */
 const SERIES_ROW_UPDATE = 'update "event_series"'
 /** A rule edit's failure (`editRule`), the text the Events page shows. */
@@ -47,14 +50,18 @@ afterEach(async () => {
   await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
 })
 
-/** A 06:00 UTC series through the app's own create, its occurrences generated with it. */
-async function seedSeries(weekdays?: number[]): Promise<string> {
+/**
+ * A 06:00 UTC series through the app's own create, its occurrences generated
+ * with it; daily unless `weekdays` are given, and ending on `until` when given.
+ */
+async function seedSeries(weekdays?: number[], until?: Date): Promise<string> {
   const created = await createSeriesFor(OWNER, {
     title: 'Gym',
     ...(weekdays === undefined ? { freq: 'daily' } : { freq: 'weekly', weekdays }),
     startMinutes: START_HOUR * MINUTES_PER_HOUR,
     durationMin: DURATION_MIN,
     timeZone: 'UTC',
+    ...(until === undefined ? {} : { until }),
   })
   if (!('data' in created)) throw new Error('the series was not created')
   return created.data.id
@@ -135,6 +142,30 @@ describe('"All in series" (`updateSeriesOccurrencesFor`) against a rule edit', (
     )
     expect(result).toEqual({ error: SERIES_EDIT_FAILED })
   })
+
+  // A rule column cleared since the read (#921): the read's value no longer
+  // equals NULL, so the comparison is unknown, not false, and must still refuse.
+  it.each([
+    ['plain', {}],
+    ['MCP', { unlessFixed: true }],
+  ])(
+    'refuses a %s move whose end date was cleared since its read, and moves no row',
+    async (_mode, options) => {
+      const id = await seedSeries(undefined, new Date(Date.now() + UNTIL_DAYS_AHEAD * MS_PER_DAY))
+      const edit = landsFirst(() => updateSeriesFor(OWNER, { id, until: null }))
+
+      const result = await moveAnHourLater(id, options)
+
+      expect(edit()).toBe(true)
+      const stored = await seriesOf(id)
+      expect(stored.until).toBeNull()
+      expect(stored.startMinutes).toBe(START_HOUR * MINUTES_PER_HOUR)
+      const hours = (await upcomingOf(id)).map((row) => row.startAt.getUTCHours())
+      expect(hours.length).toBeGreaterThan(0)
+      expect(new Set(hours)).toEqual(new Set([START_HOUR]))
+      expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+    },
+  )
 
   it('moves the series when nothing changed its rule', async () => {
     const id = await seedSeries()

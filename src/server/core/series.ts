@@ -6,7 +6,8 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, count, eq, exists, gt, ne, notExists, or, sql } from 'drizzle-orm'
 import type { Column, SQL } from 'drizzle-orm'
-import { unwrapQueryError } from '@/lib/db-errors'
+import type { BatchItem } from 'drizzle-orm/batch'
+import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
@@ -235,11 +236,14 @@ export function ruleAsRead(read: SeriesRule): SQL {
  * read, and `1 / 0` raises 22012. A series gone since the read selects no
  * row and raises nothing, so each writer's not-found path stands. `orHeld` is
  * the MCP mode's own refusal (`unlessFixed`): a series it left unwritten for
- * being fixed still holds the rule as read and passes.
+ * being fixed still holds the rule as read and passes. That comparison is
+ * three-valued: a rule column cleared since the read compares as unknown, and
+ * `1 / null` raises nothing, so it is coalesced to false and refuses (#921).
+ * `ours` alone needs no coalesce: an existing row's `xmin` is never null.
  */
-export function ruleWriteHeld(seriesId: string, userId: string, orHeld?: SQL) {
+export function ruleWriteHeld(seriesId: string, userId: string, orHeld?: SQL): BatchItem<'pg'> {
   const ours = sql`${eventSeries}.xmin = pg_current_xact_id()::xid`
-  const held = orHeld === undefined ? ours : sql`(${ours} or ${orHeld})`
+  const held = orHeld === undefined ? ours : sql`coalesce(${ours} or ${orHeld}, false)`
   return db
     .select({ held: sql<number>`1 / (${held})::int` })
     .from(eventSeries)
@@ -258,8 +262,7 @@ interface SeriesWriteFailure {
  */
 export function seriesWriteFailure(err: unknown): SeriesWriteFailure {
   const cause = unwrapQueryError(err)
-  const code = (cause as { readonly code?: unknown } | null)?.code
-  return { errorName: errorName(cause), ruleChanged: code === RULE_CHANGED_SQLSTATE }
+  return { errorName: errorName(cause), ruleChanged: sqlStateOf(cause) === RULE_CHANGED_SQLSTATE }
 }
 
 /** This series' row when it is fixed itself: the subquery of an EXISTS or NOT EXISTS. */
