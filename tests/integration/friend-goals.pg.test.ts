@@ -46,8 +46,11 @@ const FOREIGN_RACE = 'Race on borrowed proof'
 const VISIBILITIES = ['public', 'friends', 'busy', 'private'] as const
 let raceEventId = ''
 
+/** One reference instant for the file, so seed and expectation never straddle 00:00 UTC. */
+const REFERENCE_NOW = Date.now()
+
 function dateIn(days: number): string {
-  return new Date(Date.now() + days * DAY_MS).toISOString().slice(0, ISO_DATE_LENGTH)
+  return new Date(REFERENCE_NOW + days * DAY_MS).toISOString().slice(0, ISO_DATE_LENGTH)
 }
 
 function signedInAs(userId: string | null): void {
@@ -91,7 +94,7 @@ async function seedGoal(userId: string, seed: GoalSeed): Promise<string> {
         dueOn: null,
       },
     ],
-    now: new Date(),
+    now: new Date(REFERENCE_NOW),
   })
   await db.insert(measureEntries).values(
     [-3, -1].map((days) => ({
@@ -164,8 +167,8 @@ beforeAll(async () => {
     .values({
       userId: OWNER,
       title: 'Half marathon',
-      startAt: new Date(Date.now() - DAY_MS),
-      endAt: new Date(Date.now() - DAY_MS / 2),
+      startAt: new Date(REFERENCE_NOW - DAY_MS),
+      endAt: new Date(REFERENCE_NOW - DAY_MS / 2),
       status: 'completed',
     })
     .returning({ id: events.id })
@@ -185,8 +188,8 @@ beforeAll(async () => {
     .values({
       userId: STRANGER,
       title: 'Someone else’s race',
-      startAt: new Date(Date.now() - DAY_MS),
-      endAt: new Date(Date.now() - DAY_MS / 2),
+      startAt: new Date(REFERENCE_NOW - DAY_MS),
+      endAt: new Date(REFERENCE_NOW - DAY_MS / 2),
       status: 'completed',
     })
     .returning({ id: events.id })

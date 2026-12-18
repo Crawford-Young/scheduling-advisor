@@ -112,9 +112,12 @@ async function rowsOnDayOf(seriesId: string, slot: Date): Promise<Row[]> {
   return rows.map((row) => ({ id: row.id, startAt: row.startAt!, status: row.status }))
 }
 
+/** One reference instant for the file, so every slot is computed from the same day. */
+const REFERENCE_NOW = Date.now()
+
 /** The first Monday 09:00 UTC at least a day from now. */
 function nextMondaySlot(): Date {
-  const midnight = Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY
+  const midnight = Math.floor(REFERENCE_NOW / MS_PER_DAY) * MS_PER_DAY
   let at = midnight + MS_PER_DAY + START_MINUTES * MS_PER_MINUTE
   while (new Date(at).getUTCDay() !== MONDAY) at += MS_PER_DAY
   return new Date(at)
