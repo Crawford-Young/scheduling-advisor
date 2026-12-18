@@ -941,6 +941,20 @@ describe('useEventActions — Fixed from a stale dialog (#943)', () => {
     })
   })
 
+  // The row was fixed after it mounted but before Edit was clicked: the dialog
+  // must open on the current value, so the time stays read-only and is not sent.
+  it('opening after the row was fixed seeds the current fixed value', async () => {
+    const user = userEvent.setup()
+    const view = render(<EventHarness event={makeEvent({ fixed: false })} />)
+    view.rerender(<EventHarness event={makeEvent({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    const payload = updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).not.toHaveProperty('fixed')
+    expect(payload).not.toHaveProperty('startAt')
+  })
+
   it('switching Fixed on sends fixed:true after a refresh', async () => {
     const payload = await saveAfterFixedElsewhere(false, false, 'series-save-fixed')
     expect(payload).toMatchObject({ id: 'evt-1', fixed: true })
