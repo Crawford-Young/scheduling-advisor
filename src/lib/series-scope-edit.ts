@@ -24,7 +24,6 @@ export interface SeriesScopeRow {
   readonly visibility: Visibility
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
-  readonly fixed?: boolean
   readonly remindMinutesBefore?: RemindMinutesBefore | null
 }
 
@@ -94,7 +93,11 @@ function slotTimes(startAt: string, slot: WallClockSlot): SlotTimes {
   return { startAt: start, endAt: end.toISOString() }
 }
 
-function changedFields(values: EventFormValues, row: SeriesScopeRow): SeriesScopeFields {
+function changedFields(
+  values: EventFormValues,
+  row: SeriesScopeRow,
+  seededFixed: boolean,
+): SeriesScopeFields {
   const fields: { -readonly [K in keyof SeriesScopeFields]: SeriesScopeFields[K] } = {}
   if (values.title !== row.title) fields.title = values.title
   const description = values.description ?? null
@@ -115,7 +118,8 @@ function changedFields(values: EventFormValues, row: SeriesScopeRow): SeriesScop
   ) {
     fields.descriptionVisible = values.descriptionVisible
   }
-  if (values.fixed !== undefined && values.fixed !== (row.fixed ?? false)) {
+  // Against the dialog's seed, not the row: a lock set since it opened stands (#945).
+  if (values.fixed !== undefined && values.fixed !== seededFixed) {
     fields.fixed = values.fixed
   }
   // The dialog emits `details` only when the list changed.
@@ -132,7 +136,10 @@ function changedFields(values: EventFormValues, row: SeriesScopeRow): SeriesScop
 /**
  * The save's changes against the persisted row: only the changed fields, plus
  * the time only when it changed (and only when `editTimeFields` would send it:
- * a stored fixed event that stays fixed sends none). A time typed in a
+ * an event the dialog opened fixed that stays fixed sends none). `seededFixed`
+ * is the Fixed the dialog opened with, never the live row's, so `fixed` goes
+ * only when the person changed it and a stale `fixed: false` never lifts the
+ * server's fixed guard on a row fixed since then (#945). A time typed in a
  * spring-forward gap (#616) always changed (no row shows one) and goes with
  * its typed `wallClockSlot`, at the instants generation puts that slot. Null
  * when nothing changed, so the calendar asks no question and saves as for any event.
@@ -140,9 +147,10 @@ function changedFields(values: EventFormValues, row: SeriesScopeRow): SeriesScop
 export function seriesScopeEdit(
   values: EventFormValues,
   row: SeriesScopeRow,
+  seededFixed: boolean,
 ): SeriesScopeEdit | null {
-  const fields = changedFields(values, row)
-  const { startAt, endAt, allDay = false } = editTimeFields(values, row.fixed ?? false)
+  const fields = changedFields(values, row, seededFixed)
+  const { startAt, endAt, allDay = false } = editTimeFields(values, seededFixed)
   const slot = values.wallClockSlot
   let time: Omit<SeriesScopeEdit, 'fields'> | null = null
   if (typeof startAt === 'string' && typeof endAt === 'string') {

@@ -1003,6 +1003,20 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         <button type="button" onClick={() => props.onSubmit(STUB_RETIMED_VALUES)}>
           event-form-save-retimed
         </button>
+        {/* #945: the retime as the real dialog emits it, Fixed switch off. */}
+        <button
+          type="button"
+          onClick={() => props.onSubmit({ ...STUB_RETIMED_VALUES, fixed: false })}
+        >
+          event-form-save-retimed-unfixed
+        </button>
+        {/* #945: an untouched save with the Fixed switch turned on. */}
+        <button
+          type="button"
+          onClick={() => props.onSubmit({ ...untouchedSubmit(props.initialValues), fixed: true })}
+        >
+          event-form-save-fixed
+        </button>
         <button type="button" onClick={() => props.onSubmit(STUB_REDATED_VALUES)}>
           event-form-save-redated
         </button>
@@ -2001,7 +2015,9 @@ describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
       fixed: true,
     })
     const payload = await saveUntouched()
-    expect(payload).toMatchObject({ id: 'evt-locked', title: 'Work', fixed: true })
+    expect(payload).toMatchObject({ id: 'evt-locked', title: 'Work' })
+    // Fixed left as seeded is not sent (#945).
+    expect(payload).not.toHaveProperty('fixed')
     expect(payload).not.toHaveProperty('startAt')
     expect(payload).not.toHaveProperty('endAt')
     expect(payload).not.toHaveProperty('allDay')
@@ -2015,7 +2031,8 @@ describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
       fixed: true,
     })
     const payload = await saveUntouched()
-    expect(payload).toMatchObject({ id: 'evt-locked', fixed: true })
+    expect(payload).toMatchObject({ id: 'evt-locked' })
+    expect(payload).not.toHaveProperty('fixed')
     expect(payload).not.toHaveProperty('startAt')
     expect(payload).not.toHaveProperty('endAt')
     expect(payload).not.toHaveProperty('allDay')
@@ -2033,6 +2050,116 @@ describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
       endAt: '2026-01-06T21:00:00.000Z',
       allDay: false,
     })
+  })
+})
+
+// #945: the edit dialog records the `fixed` it opened with. The live row can
+// change while it is open (a chip lock landing, another tab), and a save sends
+// `fixed` only when the person changed the switch, so a stale `fixed: false`
+// never lifts updateEvent's fixed guard.
+describe('CalendarClient — a stale edit dialog and Fixed (#945)', () => {
+  beforeEach(resetMocks)
+
+  type ClientEvents = React.ComponentProps<typeof CalendarClient>['events']
+
+  function withFixed(id: string, fixed: boolean): ClientEvents {
+    return EVENTS.map((e) => (e.id === id ? { ...e, fixed } : e))
+  }
+
+  function client(events: ClientEvents): React.JSX.Element {
+    return (
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />
+    )
+  }
+
+  async function savedPayload(): Promise<Record<string, unknown>> {
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    return updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  it("sends a stale dialog's move with no fixed, so a lock set meanwhile refuses it", async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(withFixed('evt-1', false)))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(withFixed('evt-1', true)))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialFixed).toBe('false')
+    await user.click(screen.getByRole('button', { name: 'event-form-save-retimed-unfixed' }))
+
+    const payload = await savedPayload()
+    expect(payload).toMatchObject({
+      id: 'evt-1',
+      startAt: '2026-01-06T09:30:00.000Z',
+      endAt: '2026-01-06T10:30:00.000Z',
+      allDay: false,
+    })
+    expect(payload).not.toHaveProperty('fixed')
+  })
+
+  it('sends a deliberate unfix plus a move as fixed:false with the time', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(EVENTS))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    rerender(client(withFixed('evt-locked', false)))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-unfixed-moved' }))
+
+    expect(await savedPayload()).toMatchObject({
+      id: 'evt-locked',
+      startAt: '2026-01-06T22:00:00.000Z',
+      endAt: '2026-01-06T23:00:00.000Z',
+      fixed: false,
+    })
+  })
+
+  it('sends a deliberate fix as fixed:true', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(withFixed('evt-1', false)))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(withFixed('evt-1', true)))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-fixed' }))
+
+    expect(await savedPayload()).toMatchObject({ id: 'evt-1', fixed: true })
+  })
+
+  it('sends no time and no fixed when a dialog opened fixed is saved untouched', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(EVENTS))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed-mapped' }))
+    // Unfixed in another tab while the dialog showed it fixed.
+    rerender(client(withFixed('evt-locked', false)))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialFixed).toBe('true')
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+
+    const payload = await savedPayload()
+    expect(payload).toMatchObject({ id: 'evt-locked' })
+    for (const key of ['startAt', 'endAt', 'allDay', 'fixed']) {
+      expect(payload).not.toHaveProperty(key)
+    }
+  })
+
+  it('seeds the current value when opened after the row was fixed', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(client(withFixed('evt-1', false)))
+    rerender(client(withFixed('evt-1', true)))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialFixed).toBe('true')
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+
+    const payload = await savedPayload()
+    for (const key of ['startAt', 'endAt', 'allDay', 'fixed']) {
+      expect(payload).not.toHaveProperty(key)
+    }
   })
 })
 
@@ -3630,6 +3757,58 @@ describe('CalendarClient — This event / All in series', () => {
     )
   })
 
+  // #945: evt-1 fixed (chip lock, another tab) while its dialog showed it unfixed.
+  describe('from a dialog opened before the occurrence was fixed', () => {
+    function client(fixed: boolean): React.JSX.Element {
+      return (
+        <CalendarClient
+          date={WEEK_START}
+          events={SERIES_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, fixed } : e))}
+          wakeHour={9}
+          sleepHour={17}
+          dayWindows={DAY_WINDOWS}
+          use24h={false}
+          defaultVisibility="busy"
+          shareDetailsByDefault
+        />
+      )
+    }
+
+    async function saveStaleMove(scope: string): Promise<void> {
+      const user = userEvent.setup()
+      const { rerender } = render(client(false))
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      rerender(client(true))
+      await user.click(
+        await screen.findByRole('button', { name: 'event-form-save-retimed-unfixed' }),
+      )
+      await screen.findByText(EDIT_QUESTION)
+      await user.click(screen.getByRole('button', { name: scope }))
+    }
+
+    it('"All in series" sends the move with no fixed', async () => {
+      await saveStaleMove('All in series')
+
+      await waitFor(() =>
+        expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          startAt: '2026-01-06T09:30:00.000Z',
+          endAt: '2026-01-06T10:30:00.000Z',
+          allDay: false,
+        }),
+      )
+    })
+
+    it('"This event" sends the move with no fixed', async () => {
+      await saveStaleMove('This event')
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      const payload = updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+      expect(payload).toMatchObject({ id: 'evt-1', startAt: '2026-01-06T09:30:00.000Z' })
+      expect(payload).not.toHaveProperty('fixed')
+    })
+  })
+
   it('saves an unchanged edit as before, asking nothing', async () => {
     const user = userEvent.setup()
     renderSeries()
@@ -3893,6 +4072,39 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
       }),
     )
     expect(updateSeriesDayMock.mock.calls[0]![0]).not.toHaveProperty('allDay')
+  })
+
+  // #945: evt-1 fixed (chip lock, another tab) while its dialog showed it unfixed.
+  it('sends a stale dialog\'s retime to "Every Tuesday" with no fixed', async () => {
+    const user = userEvent.setup()
+    const timed = (fixed: boolean): React.ComponentProps<typeof CalendarClient>['events'] =>
+      TIMED_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, fixed } : e))
+    const client = (fixed: boolean): React.JSX.Element => (
+      <CalendarClient
+        date={WEEK_START}
+        events={timed(fixed)}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        seriesInfo={WITH_VARIANTS}
+      />
+    )
+    const { rerender } = render(client(false))
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(true))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-retimed-unfixed' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await waitFor(() =>
+      expect(updateSeriesDayMock).toHaveBeenCalledWith({
+        eventId: 'evt-1',
+        startAt: '2026-01-06T09:30:00.000Z',
+        endAt: '2026-01-06T10:30:00.000Z',
+      }),
+    )
   })
 
   it('leaves it out when an all-day occurrence is retimed', async () => {
