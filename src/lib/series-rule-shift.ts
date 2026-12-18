@@ -119,6 +119,15 @@ function onItsDay(startMinutes: number): boolean {
   return startMinutes >= MIN_START_MINUTES && startMinutes <= MAX_START_MINUTES
 }
 
+// Whether some weekday the rule runs on has no start of its own, so reads the series'.
+function readsSeriesStart(rule: VariantRule): boolean {
+  const own = new Set(
+    rule.dayVariants.filter((v) => v.startMinutes !== undefined).map((v) => v.weekday),
+  )
+  const days = rule.weekdays ?? Array.from({ length: DAYS_PER_WEEK }, (_, d) => d)
+  return days.some((day) => !own.has(day))
+}
+
 /**
  * The rule of a series with day variants after "All in series" shifts its
  * occurrences (cybond-specs#46): the series' start and every variant's own
@@ -126,9 +135,13 @@ function onItsDay(startMinutes: number): boolean {
  * occurrence kept its length) every row keeps its own length, so the series'
  * and the variants' lengths stay; otherwise the new length is the series' and
  * every variant's own length goes (a variant left naming only its weekday goes
- * too). A move that takes the series' start or any variant's to another day is
- * `null`: each weekday's rows would land on another weekday, under another
- * weekday's variant, so the caller refuses it.
+ * too). A move that takes any variant's start, or the series' while some rule
+ * weekday reads it, to another day is `null`: each weekday's rows would land
+ * on another weekday, under another weekday's variant, so the caller refuses
+ * it. When every rule weekday has its own start the series' start is read by
+ * no row, so it never blocks; it still moves with the shift but clamps to the
+ * day, which keeps it a valid fallback for a weekday added later and for
+ * generation (the schema bounds it to the day).
  */
 export function shiftVariantRule(
   rule: VariantRule,
@@ -136,8 +149,10 @@ export function shiftVariantRule(
   keepLengths: boolean,
 ): VariantRulePatch | null {
   const minutes = Math.round(move.shiftSeconds / SECONDS_PER_MINUTE)
-  const starts = [rule.startMinutes, ...rule.dayVariants.flatMap((v) => v.startMinutes ?? [])]
-  if (!starts.every((start) => onItsDay(start + minutes))) return null
+  const variantStarts = rule.dayVariants.flatMap((v) => v.startMinutes ?? [])
+  if (!variantStarts.every((start) => onItsDay(start + minutes))) return null
+  const seriesStart = rule.startMinutes + minutes
+  if (!onItsDay(seriesStart) && readsSeriesStart(rule)) return null
   const dayVariants = rule.dayVariants.flatMap((stored) => {
     const variant: DayVariant = { ...stored }
     if (stored.startMinutes !== undefined) variant.startMinutes = stored.startMinutes + minutes
@@ -147,7 +162,7 @@ export function shiftVariantRule(
     return Object.keys(variant).length > WEEKDAY_ONLY_KEYS ? [variant] : []
   })
   return {
-    startMinutes: rule.startMinutes + minutes,
+    startMinutes: Math.min(MAX_START_MINUTES, Math.max(MIN_START_MINUTES, seriesStart)),
     durationMin: keepLengths
       ? rule.durationMin
       : Math.max(MIN_DURATION_MIN, Math.round(move.lengthSeconds / SECONDS_PER_MINUTE)),
