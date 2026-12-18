@@ -90,31 +90,67 @@ function dayOfWeek(column: Column, zone: string): SQL {
   return sql`extract(dow from ${ownWallClock(column, zone)})::int`
 }
 
-// The minutes after midnight generation puts `column`'s weekday's slot at
-// (cybond-specs#46): its day variant's own start, else the series'. A plain
-// number when no variant has a start of its own.
+// `column`'s weekday's own value (cybond-specs#46): its day variant's, where
+// `own` reads one, else `base`. A plain number when no variant has one.
+function onRowWeekday(
+  column: Column,
+  zone: string,
+  base: number,
+  own: (variant: DayVariant) => number | undefined,
+  variants: readonly DayVariant[],
+): number | SQL {
+  const named = variants.flatMap((variant) => {
+    const value = own(variant)
+    return value === undefined ? [] : [sql` WHEN ${variant.weekday}::int THEN ${value}::int`]
+  })
+  if (named.length === 0) return base
+  const whens = named.reduce((all, when) => sql`${all}${when}`)
+  return sql`(CASE ${dayOfWeek(column, zone)}${whens} ELSE ${base}::int END)`
+}
+
+// The minutes after midnight generation puts `column`'s weekday's slot at:
+// its day variant's own start, else the series'.
 function ruleMinutesOf(
   column: Column,
   zone: string,
   startMinutes: number,
   variants: readonly DayVariant[],
 ): number | SQL {
-  const timed = variants.flatMap(({ weekday, startMinutes: own }) =>
-    own === undefined ? [] : [sql` WHEN ${weekday}::int THEN ${own}::int`],
-  )
-  if (timed.length === 0) return startMinutes
-  const whens = timed.reduce((all, when) => sql`${all}${when}`)
-  return sql`(CASE ${dayOfWeek(column, zone)}${whens} ELSE ${startMinutes}::int END)`
+  return onRowWeekday(column, zone, startMinutes, (variant) => variant.startMinutes, variants)
 }
 
-// A row's own length in seconds, read as a move's end is measured (#584): on
-// the wall clock of `zone`, from the later of its rule time and its own start;
-// real time where its end reads at or before that (a repeated hour). NULL for
-// a row with no end, which keeps none.
-function ownLength(zone: string, ruleMinutes: number | SQL): SQL {
-  const from = sql`GREATEST(${ruleWallClock(events.startAt, zone, ruleMinutes)}, ${ownWallClock(events.startAt, zone)})`
+// How long, in seconds, generation makes a row's weekday's slot: its day
+// variant's own length, else the series'.
+function ruleSecondsOf(
+  zone: string,
+  durationMin: number,
+  variants: readonly DayVariant[],
+): number | SQL {
+  return onRowWeekday(
+    events.startAt,
+    zone,
+    durationMin * SECONDS_PER_MINUTE,
+    (variant) =>
+      variant.durationMin === undefined ? undefined : variant.durationMin * SECONDS_PER_MINUTE,
+    variants,
+  )
+}
+
+// A row's own length in seconds, as a plain move keeps it (#853). A row whose
+// end is where generation ends its weekday's rule length from its start (#584,
+// `slotEnd`) keeps that length: a spring-forward gap that swallows an end
+// stores it at the gap's end, a longer wall-clock span (a 01:30 30-minute row
+// ends 03:00 EDT), and moved off the gap it ends where the moved rule does.
+// Any other row keeps its span on the wall clock of `zone`, from the later of
+// its rule time and its own start (seconds included), or real time where its
+// end reads at or before that (a repeated hour). NULL for a row with no end,
+// which keeps none.
+function ownLength(zone: string, ruleMinutes: number | SQL, ruleSeconds: number | SQL): SQL {
+  const ruleFrom = ruleWallClock(events.startAt, zone, ruleMinutes)
+  const generatedEnd = wallClockEnd(ruleFrom, events.startAt, zone, ruleSeconds)
+  const from = sql`GREATEST(${ruleFrom}, ${ownWallClock(events.startAt, zone)})`
   const wall = sql`extract(epoch from (${ownWallClock(events.endAt, zone)} - ${from}))`
-  return sql`(CASE WHEN ${wall} > 0 THEN ${wall} ELSE extract(epoch from (${events.endAt} - ${events.startAt})) END)::float8`
+  return sql`(CASE WHEN ${events.endAt} = ${generatedEnd} THEN ${ruleSeconds} WHEN ${wall} > 0 THEN ${wall} ELSE extract(epoch from (${events.endAt} - ${events.startAt})) END)::float8`
 }
 
 // `fields` as the occurrences take them (cybond-specs#46): on a weekday whose
@@ -220,27 +256,34 @@ function revalidateCalendar(): void {
  * edit applied to it AND its series' future pending occurrences (`start_at >
  * now`, not completed), for the session user only; past and completed
  * occurrences and other series are never touched. A new time travels as a
- * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
- * plus the edited event's new wall-clock length in that zone (#393: each end
- * is the row's wall-clock start plus shift plus length, a gap row's start read
- * at the rule's own wall clock, #561 moves, #563 resizes; measured from the
- * start's own wall clock where a gap moved it later, #584), each start and end
- * resolved as generation resolves a slot (ends #435, starts #555), in ONE
- * statement; a resize with no shift leaves each start as stored. `fields` are
- * written as given, to those rows and to the series row, and a time change moves the series' rule
- * the same way (`shiftSeriesRule`), so occurrences generated later match, and
- * its `startsAt` and `generatedThrough` by the same wall-clock shift, so no
- * slot between the new time and the old mark is lost and a later rule edit is
- * not floored after the first occurrence. A monthly or yearly series moved to
- * another day is refused (`SERIES_DAYS_ERROR`) before anything is written.
+ * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST),
+ * in ONE statement: each end is the row's wall-clock start plus shift plus a
+ * length (#393, a gap row's start read at the rule's own wall clock, #561
+ * moves, #563 resizes; measured from the start's own wall clock where a gap
+ * moved it later, #584), each start and end resolved as generation resolves a
+ * slot (ends #435, starts #555); a resize with no shift leaves each start as
+ * stored. The length, with or without day variants: a PLAIN move (the edited
+ * row's wall-clock length unchanged in whole minutes) keeps every row its own
+ * (#853, `ownLength`: its wall-clock span, seconds included, except that a row
+ * whose end is where generation ends its weekday's rule length keeps that
+ * length, so an end a spring-forward gap stored at the gap's end follows the
+ * rule) and keeps the rule's and every variant's length; a LENGTH CHANGE gives
+ * every row and the rule the edited row's new wall-clock length. `fields` are
+ * written as given, to those rows and to the series row, and a time change
+ * moves the series' rule the same way (`shiftSeriesRule`), so occurrences
+ * generated later match, and its `startsAt` and `generatedThrough` by the same
+ * wall-clock shift, so no slot between the new time and the old mark is lost
+ * and a later rule edit is not floored after the first occurrence. A monthly
+ * or yearly series moved to another day is refused (`SERIES_DAYS_ERROR`)
+ * before anything is written.
  * With day variants (cybond-specs#46) each row is read at its own weekday's
  * slot, every variant's start moves with the series' (`shiftVariantRule`), a
- * plain move keeps every row its own length, a length change clears the
- * variants' lengths, a title, description or details leaves the rows of a
- * weekday whose variant names its own, and a move is refused before anything
- * is written: to another day (`SERIES_VARIANT_DAYS_ERROR`), or, the edited row
- * staying on its day, one that would take another weekday's own start, or the
- * series', past midnight (`SERIES_VARIANT_SLOT_ERROR`).
+ * length change clears the variants' lengths, a title, description or details
+ * leaves the rows of a weekday whose variant names its own, and a move is
+ * refused before anything is written: to another day
+ * (`SERIES_VARIANT_DAYS_ERROR`), or, the edited row staying on its day, one
+ * that would take another weekday's own start, or the series', past midnight
+ * (`SERIES_VARIANT_SLOT_ERROR`).
  * The series row's UPDATE and the occurrences' go in ONE `db.batch` (one
  * transaction: all or nothing), the series row first, so a generation sweep
  * cannot put old-time occurrences beside the moved ones (#446). A batch that
@@ -341,10 +384,11 @@ export async function updateSeriesOccurrencesFor(
       // ends at the same wall-clock time on a DST night too.
       const length = typed?.lengthSeconds ?? wallLength(zone, start, end)
       const move = { shiftSeconds: shift, lengthSeconds: length }
-      // A plain move keeps every row its own exact length (#853: a row's seconds
-      // survive, a weekday's variant may have its own), not the edited row's
-      // length in whole minutes; with day variants (cybond-specs#46) the rule
-      // never moves to another day.
+      // A plain move (the edited row's length unchanged in whole minutes) keeps
+      // every row its own length (#853, `ownLength`: a row's seconds survive, a
+      // weekday's variant may have its own) and the rule's lengths; a length
+      // change sets the new one on every row and the rule. With day variants
+      // (cybond-specs#46) the rule never moves to another day.
       const plainMove =
         edited.endAt !== null &&
         Math.round(wallLength(zone, edited.startAt, edited.endAt) / SECONDS_PER_MINUTE) ===
@@ -379,7 +423,9 @@ export async function updateSeriesOccurrencesFor(
       // Each row's own weekday's slot: a variant's start where it names one.
       const ruleMinutes = ruleMinutesOf(events.startAt, zone, series.startMinutes, variants)
       const ruleFrom = ruleWallClock(events.startAt, zone, ruleMinutes)
-      const rowLength = plainMove ? ownLength(zone, ruleMinutes) : length
+      const rowLength = plainMove
+        ? ownLength(zone, ruleMinutes, ruleSecondsOf(zone, series.durationMin, variants))
+        : length
       const from =
         typed !== null
           ? ruleFrom

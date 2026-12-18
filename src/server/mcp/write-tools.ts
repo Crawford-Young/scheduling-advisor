@@ -435,7 +435,7 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
     ...WRITE_TOOL,
     name: 'update_event',
     title: 'Update event',
-    description: `Changes one of the person's events (scope this), or that event and its series' upcoming occurrences that are not completed (scope series). Give only what changes. startAt and endAt are each ${INSTANT_RULE}; for scope series give both, and every upcoming occurrence moves by the same amount and takes the same length. A key left out is unchanged. null clears location or description; title, startAt and endAt refuse null. ${FIXED_RULE} An id that is not theirs answers Not found. updated counts the events changed; event is the one event as stored (scope this only), or only its id and what this call changed when the connection lacks the cybond.read permission. ${UNTRUSTED_REMINDER}`,
+    description: `Changes one of the person's events (scope this), or that event and its series' upcoming occurrences that are not completed (scope series). Give only what changes. startAt and endAt are each ${INSTANT_RULE}; for scope series give both, and every upcoming occurrence moves by the same amount: a time-only move keeps each occurrence its own length, and a length change sets the new length on all of them. A key left out is unchanged. null clears location or description; title, startAt and endAt refuse null. ${FIXED_RULE} An id that is not theirs answers Not found. updated counts the events changed; event is the one event as stored (scope this only), or only its id and what this call changed when the connection lacks the cybond.read permission. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.write',
     annotations: annotations(true, true),
     inputSchema: z
