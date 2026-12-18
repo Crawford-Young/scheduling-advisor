@@ -551,9 +551,14 @@ describe('a fixed or reminder save is one batch (#387)', () => {
   })
 
   it('a save that changes neither sends the series row alone, with no batch', async () => {
-    proxy.respond = carryOf({ fixed: true, remindMinutesBefore: 30 }, { title: 'Run' })
+    proxy.respond = carryOf({ fixed: true, remindMinutesBefore: 30 }, { location: 'Gym' })
 
-    await updateSeriesFor(USER, { id: SERIES, title: 'Run', fixed: true, remindMinutesBefore: 30 })
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      location: 'Gym',
+      fixed: true,
+      remindMinutesBefore: 30,
+    })
 
     expect(statements()).toEqual(['select "id",', 'update "event_series"'])
   })

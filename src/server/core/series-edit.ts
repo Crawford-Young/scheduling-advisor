@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
+import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import {
   NOT_ON_SERIES_DAY,
@@ -31,13 +32,7 @@ import {
 import { WEEKDAY_ONLY_KEYS, shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
-import {
-  SERIES_FIXED,
-  onWeekday,
-  rebuildSeriesWeekday,
-  type DayFill,
-  type SeriesRow,
-} from '@/server/core/series'
+import { onWeekday, rebuildSeriesWeekday, type DayFill, type SeriesRow } from '@/server/core/series'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -58,11 +53,12 @@ interface Failure {
 export type SeriesEditResult = SeriesEdited | Failure
 
 export const NOT_FOUND = 'Not found'
-export const FIXED_EVENT_ERROR = 'This event is fixed'
 export const NOT_IN_SERIES = 'This event is not in a series'
 export const NO_TIME = 'This event has no time'
 /** Lives in the pure schemas module so the calendar client can toast it. */
 export { SERIES_EDIT_FAILED }
+/** Live in the pure `src/lib/fixed-refusals.ts`, so the client can toast them (#888). */
+export { FIXED_EVENT_ERROR, SERIES_FIXED }
 const MS_PER_SECOND = 1000
 const SECONDS_PER_MINUTE = 60
 

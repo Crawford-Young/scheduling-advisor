@@ -62,18 +62,17 @@ import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
 import { seriesScopeEdit, type SeriesScopeEdit } from '@/lib/series-scope-edit'
 import {
-  FIXED_EVENT_REFUSAL,
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
   SERIES_DAY_FREQ_ERROR,
   SERIES_DAYS_ERROR,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
-  SERIES_FIXED_REFUSAL,
   SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
+import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -101,8 +100,8 @@ const SERIES_DAY_REFUSALS: readonly string[] = [
   NOT_ON_SERIES_DAY,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
-  SERIES_FIXED_REFUSAL,
-  FIXED_EVENT_REFUSAL,
+  SERIES_FIXED,
+  FIXED_EVENT_ERROR,
   SERIES_EDIT_FAILED,
 ]
 

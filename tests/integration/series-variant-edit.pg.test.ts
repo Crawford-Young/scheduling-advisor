@@ -338,6 +338,38 @@ describe('updateSeriesFor: a Per day title alone fills its weekday (#887, cybond
   })
 })
 
+// #888, owner ruling: "an Events-page base title/description edit fills
+// upcoming pending rows of the series, like Per day; past and checked-in rows
+// stay unchanged. (Completed rows also unchanged.)"
+describe('updateSeriesFor: the series’ own new title fills its upcoming rows (#888)', () => {
+  it('renames the upcoming rows in place; own-titled, checked-in, past and completed keep theirs', async () => {
+    const seriesId = await seedSeries()
+    const [edited] = await upcomingOn(seriesId, MONDAY)
+    await updateSeriesDayFor(OWNER, { eventId: edited!.id, title: 'Legs' })
+    const { past, completed } = await seedPastAndCompleted(seriesId)
+    const [checked, ...others] = await upcomingOn(seriesId, WEDNESDAY)
+    await checkIn(seriesId, checked!)
+    const pastBefore = await rowById(past)
+    const completedBefore = await rowById(completed)
+    const checkedBefore = await rowById(checked!.id)
+    const mondaysBefore = await upcomingOn(seriesId, MONDAY)
+
+    const result = await updateSeriesFor(OWNER, { id: seriesId, title: 'Training' })
+
+    expect(result).toHaveProperty('data')
+    const wednesdays = await upcomingOn(seriesId, WEDNESDAY)
+    // Filled in place, nothing rebuilt: the same rows.
+    expect(wednesdays.map((row) => row.id)).toEqual([checked!.id, ...others.map((row) => row.id)])
+    expect(others.length).toBeGreaterThan(0)
+    expect(wednesdays.slice(1).every((row) => row.title === 'Training')).toBe(true)
+    expect(await rowById(checked!.id)).toEqual(checkedBefore)
+    expect(await upcomingOn(seriesId, MONDAY)).toEqual(mondaysBefore)
+    expect(mondaysBefore.every((row) => row.title === 'Legs')).toBe(true)
+    expect(await rowById(past)).toEqual(pastBefore)
+    expect(await rowById(completed)).toEqual(completedBefore)
+  })
+})
+
 /** `row`'s time moved an hour on, as the edit sends it. */
 function movedTimes(row: Row): { startAt: string; endAt: string } {
   const start = row.startAt.getTime() + MOVE_MS

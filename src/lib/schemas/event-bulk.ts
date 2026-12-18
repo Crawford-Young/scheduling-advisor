@@ -181,14 +181,6 @@ export const SERIES_DAY_CROSSING_ERROR =
   "A weekday's events stay on that day. Move this one on its own, or change the repeat days on the Events page."
 /** "Every <Weekday>" refused: the event was moved on its own to a day the series skips. */
 export const NOT_ON_SERIES_DAY = "This event isn't on one of its series' days"
-/**
- * "Every <Weekday>" refused: the series is fixed. Core's `SERIES_FIXED`
- * (`src/server/core/series.ts`), copied for the client, which cannot import
- * server core; `tests/unit/fixed-refusals.test.ts` holds the two equal.
- */
-export const SERIES_FIXED_REFUSAL = 'This series is fixed'
-/** "Every <Weekday>" refused: the event is fixed. Core's `FIXED_EVENT_ERROR`, copied likewise. */
-export const FIXED_EVENT_REFUSAL = 'This event is fixed'
 
 /** "All in series" refused: an occurrence other than the edited one is fixed. */
 export const SERIES_FIXED_ERROR =

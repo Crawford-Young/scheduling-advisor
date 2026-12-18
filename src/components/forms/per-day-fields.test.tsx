@@ -3,7 +3,13 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import type { DayVariant } from '@/lib/schemas/series-variants'
-import { PerDayFields, variantsOnRuleDays, withSeededTimes } from './per-day-fields'
+import {
+  DAY_LENGTH_ERROR,
+  isValidDayLength,
+  PerDayFields,
+  variantsOnRuleDays,
+  withSeededTimes,
+} from './per-day-fields'
 
 // cybond-specs#46: the series edit dialog lists each weekday that has its own
 // title, start or length, and edits them in place.
@@ -34,6 +40,7 @@ function renderFields(over: Partial<React.ComponentProps<typeof PerDayFields>> =
       baseTitle="Run"
       baseStartMinutes={6 * 60}
       baseDurationMin={30}
+      ruleDays={[MON, WED]}
       showTime
       timeDisabled={false}
       use24h
@@ -153,8 +160,89 @@ describe('PerDayFields', () => {
     expect(screen.queryByRole('spinbutton', { name: 'Monday length' })).not.toBeInTheDocument()
   })
 
+  // #888: a day's own start can be cleared, as its title and length can.
+  it("clears a day's own start, so the day takes the series' start again", async () => {
+    const user = userEvent.setup()
+    const { onChange } = renderFields()
+    await user.click(within(day('Monday')).getByRole('button', { name: 'Clear Monday start' }))
+    expect(onChange).toHaveBeenLastCalledWith([
+      { weekday: MON, title: 'Legs', durationMin: 45 },
+      VARIANTS[1],
+    ])
+  })
+
+  it('offers no clear for a day with no start of its own, nor while the time is read-only', () => {
+    renderFields()
+    expect(screen.queryByRole('button', { name: 'Clear Wednesday start' })).toBeNull()
+    cleanup()
+    renderFields({ timeDisabled: true })
+    expect(screen.queryByRole('button', { name: 'Clear Monday start' })).toBeNull()
+  })
+
+  // #888: a rule day with no variant can be given one.
+  it("offers each of the rule's days with nothing of its own to add, in weekday order", () => {
+    renderFields({ ruleDays: [FRI, MON, 0, WED] })
+    const add = screen.getByRole('group', { name: 'Add a day' })
+    expect(
+      within(add)
+        .getAllByRole('button')
+        .map((b) => b.textContent),
+    ).toEqual(['Sunday', 'Friday'])
+    expect(within(add).getByRole('button', { name: 'Add Friday' })).toBeInTheDocument()
+  })
+
+  it('adds a day with nothing of its own yet, the list in weekday order', async () => {
+    const user = userEvent.setup()
+    const { onChange } = renderFields({ variants: [VARIANTS[1]!], ruleDays: [MON, WED] })
+    await user.click(screen.getByRole('button', { name: 'Add Monday' }))
+    expect(onChange).toHaveBeenLastCalledWith([{ weekday: MON }, VARIANTS[1]])
+  })
+
+  it('offers no day to add when every rule day has its own', () => {
+    renderFields()
+    expect(screen.queryByRole('group', { name: 'Add a day' })).toBeNull()
+  })
+
+  // #888: a typed 0 or fraction is refused in place, with a field message.
+  it.each([
+    ['0', 0],
+    ['a fraction', 1.5],
+    ['more than a day', 24 * 60 + 1],
+  ])('marks a length of %s invalid, with a message the field names', (_, durationMin) => {
+    renderFields({ variants: [{ weekday: MON, durationMin }] })
+    const length = screen.getByRole('spinbutton', { name: 'Monday length' })
+    expect(length).toHaveAttribute('aria-invalid', 'true')
+    expect(length).toHaveAccessibleDescription(DAY_LENGTH_ERROR)
+    expect(within(day('Monday')).getByText(DAY_LENGTH_ERROR)).toBeInTheDocument()
+  })
+
+  it('keeps a read-only hint beside the length message', () => {
+    renderFields({
+      variants: [{ weekday: MON, durationMin: 0 }],
+      timeDisabled: true,
+      timeDescribedBy: 'fixed-hint',
+    })
+    const length = screen.getByRole('spinbutton', { name: 'Monday length' })
+    expect(length.getAttribute('aria-describedby')).toMatch(/^fixed-hint \S+$/)
+  })
+
+  it('shows no message for a whole length in range', () => {
+    renderFields()
+    const length = screen.getByRole('spinbutton', { name: 'Monday length' })
+    expect(length).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText(DAY_LENGTH_ERROR)).toBeNull()
+  })
+
   it('has no axe violations', async () => {
     const { container } = renderFields()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('has no axe violations with a day to add and a length message', async () => {
+    const { container } = renderFields({
+      variants: [{ weekday: MON, durationMin: 0 }],
+      ruleDays: [MON, WED],
+    })
     expect(await axe(container)).toHaveNoViolations()
   })
 
@@ -176,6 +264,16 @@ describe('variantsOnRuleDays', () => {
   it('keeps none on a monthly, yearly or one-off rule', () => {
     expect(variantsOnRuleDays(VARIANTS, 'monthly', [MON])).toEqual([])
     expect(variantsOnRuleDays(VARIANTS, 'none', [MON])).toEqual([])
+  })
+})
+
+describe('isValidDayLength', () => {
+  it('takes a whole number of minutes from 1 to a whole day', () => {
+    expect([1, 45, 24 * 60].every(isValidDayLength)).toBe(true)
+  })
+
+  it('refuses 0, a fraction, a negative or more than a day', () => {
+    expect([0, 1.5, -5, 24 * 60 + 1].some(isValidDayLength)).toBe(false)
   })
 })
 
