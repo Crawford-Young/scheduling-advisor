@@ -93,6 +93,11 @@ export interface LinkRow {
   readonly expandedThrough: Date | null
   /** Google's iCalUID; null on a link written before #377 or for an item Google sent none. */
   readonly icalUid: string | null
+  /**
+   * Set when a Google delete or a deselect freed the link (`LinkWrite.releasedAt`);
+   * read for this calendar's own links, absent elsewhere (read as unreleased).
+   */
+  readonly releasedAt?: Date | null
 }
 
 /**
@@ -290,6 +295,13 @@ export interface SyncPlan {
   readonly uidFills: UidFill[]
   /** Rows of a fallback master's instances that join the series it now maps to (#756). */
   readonly adoptions: Adoption[]
+  /**
+   * Google ids of stored suppressed or detached `instance` links with no row
+   * (the person deleted it) of a fallback master that becomes a series (#765):
+   * the batch retags each a suppressed `override`, which the upsert, acting on
+   * active links only, cannot, so its original slot stays held on later runs.
+   */
+  readonly instanceRetags: string[]
   /**
    * Donor links the batch moves here before its other writes, each one the
    * plan writes or drops (`linkDeletes`, #773).
@@ -916,6 +928,7 @@ export function planSync(input: SyncState): SyncPlan {
     linkDeletes: [],
     uidFills: [],
     adoptions: [],
+    instanceRetags: [],
     moves: [],
     generations: [],
     summary: { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
@@ -1190,6 +1203,27 @@ export function planSync(input: SyncState): SyncPlan {
   const retagged = new Map<string, LinkWrite>()
 
   /**
+   * Carries the slot of a converting fallback master's instance whose row the
+   * person deleted (the link has an original start, its `event_id` went null
+   * with the row, and no Google delete released it: an instance Google dropped
+   * follows Google) into the series as a suppressed `override` (#765), which
+   * every later run and a rule edit in Cybond hold (`instanceSlots`,
+   * `importedSkipSlots`), so a rebuild never fills it again. An active link
+   * goes through the upsert, the same run's children reading it; a suppressed
+   * or detached one through its own UPDATE (`instanceRetags`), since the upsert
+   * never writes a link no longer active.
+   */
+  const keepDeleted = (link: LinkRow): void => {
+    if (link.state !== 'active') {
+      plan.instanceRetags.push(link.googleEventId)
+      return
+    }
+    const suppressed = linkWrite(link, { kind: 'override', state: 'suppressed' })
+    retagged.set(link.googleEventId, suppressed)
+    write(suppressed)
+  }
+
+  /**
    * The rows a master's stored `instance` links point at, none this run has
    * deleted so far (#756, #904): on the adoption run, the rows it adopts and
    * the off-rule ones it keeps; on every later run, the kept ones, whose links
@@ -1387,6 +1421,7 @@ export function planSync(input: SyncState): SyncPlan {
       const row = link.eventId === null ? undefined : state.events.get(link.eventId)
       if (link.state !== 'active' || !row) {
         hold(at)
+        if (at && link.eventId === null && !link.releasedAt) keepDeleted(link)
         continue
       }
       const end = at && slotEndAt(at)

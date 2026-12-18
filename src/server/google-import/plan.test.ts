@@ -4538,8 +4538,12 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
     })
     expect(linkOf(p, 'tw_nostart')).toMatchObject({ state: 'suppressed', eventId: null })
     expect(linkOf(p, 'tw_exheld')).toMatchObject({ state: 'detached', eventId: 'e_exheld' })
+    // A row the person deleted keeps its slot as a suppressed override, through
+    // the retag UPDATE (#765); a link whose row is only unread is left as it is.
     expect(linkOf(p, 'tw_gone')).toBeUndefined()
+    expect(p.instanceRetags).toEqual(['tw_gone'])
     expect(linkOf(p, 'tw_missing')).toBeUndefined()
+    expect(linkOf(p, 'tw_lost')).toBeUndefined()
 
     const g = p.generations[0]!
     expect(g.keptStartAtMs.has(jan(7).getTime())).toBe(true)
@@ -4639,6 +4643,102 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       expect(seeds).not.toContain(feb(9).getTime())
       expect(seeds).not.toContain(feb(11).getTime())
       expect(seeds).toContain(feb(12).getTime())
+    })
+  })
+
+  describe('a slot whose row the person deleted (#765)', () => {
+    // Beside `tw_gone` (suppressed): a kept row the person deleted later (its
+    // detached link lost its target), a row deleted since the last run, whose
+    // link no run has marked yet, and an instance Google dropped: the sync
+    // deleted its row and released its link, so it is not the person's delete.
+    const withKeptGone = new Map([
+      ...links,
+      ['tw_kept_gone', inst('tw_kept_gone', feb(16), null, { state: 'detached' })],
+      ['tw_unmarked', inst('tw_unmarked', feb(25), null)],
+      ['tw_dropped', inst('tw_dropped', feb(23), null, { state: 'suppressed', releasedAt: NOW })],
+    ])
+    const convert = (items: GoogleEvent[]) =>
+      planSync(state({ firstSync: false, fullList: true, items, links: withKeptGone, events }))
+
+    it('retags each link whose row the person deleted as a suppressed override, holding its slot', () => {
+      const p = convert([TWICE])
+      // `tw_lost` has no original start: nothing to hold, so it is left as it is;
+      // `tw_dropped` was released by a Google delete: it follows Google.
+      expect(p.instanceRetags).toEqual(['tw_gone', 'tw_kept_gone'])
+      expect(linkOf(p, 'tw_dropped')).toBeUndefined()
+      expect(linkOf(p, 'tw_unmarked')).toMatchObject({
+        kind: 'override',
+        state: 'suppressed',
+        eventId: null,
+        recurringEventId: 'twice0001',
+        originalStartAt: feb(25),
+      })
+      const g = p.generations[0]!
+      const seeds = generateSeriesSeeds({
+        series: g.series,
+        window: g.window,
+        existingStartAtMs: generationOptions(g, NOW).skipStartAtMs,
+      }).map((seed) => seed.startAt.getTime())
+      expect(seeds).not.toContain(feb(16).getTime())
+      expect(seeds).toContain(feb(18).getTime())
+    })
+
+    it('lets a same-run child of a target-less link read the suppressed override', () => {
+      const p = convert([TWICE, child('tw_unmarked', feb(25), { etag: '"c3"' })])
+      expect(linkOf(p, 'tw_unmarked')).toMatchObject({ kind: 'override', state: 'suppressed' })
+      expect(p.eventInserts).toEqual([])
+    })
+
+    it('leaves every such slot empty when Google later changes the rule', () => {
+      const first = convert([TWICE])
+      const series = first.seriesInserts[0]!
+      // The batch as sync.ts runs it: deletes, the retag UPDATE, then the upsert.
+      const stored = new Map([...withKeptGone].filter(([id]) => !first.linkDeletes.includes(id)))
+      for (const id of first.instanceRetags) {
+        stored.set(id, { ...stored.get(id)!, kind: 'override', state: 'suppressed' })
+      }
+      for (const write of first.links) stored.set(write.googleEventId, write)
+      const adopted = new Set(first.adoptions.map((a) => a.eventId))
+      const rows = new Map<string, TargetEvent>()
+      for (const [id, row] of events) {
+        if (first.eventDeletes.includes(id)) continue
+        rows.set(id, { ...row, seriesId: adopted.has(id) ? series.id : null })
+      }
+      // Google adds Fridays (etag t2): the series is rebuilt from the new rule.
+      const fridays: GoogleEvent = {
+        ...TWICE,
+        etag: '"t2"',
+        recurrence: [TWICE.recurrence![0]!, 'RRULE:FREQ=WEEKLY;BYDAY=TU,TH,FR'],
+      }
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: [fridays],
+          links: stored,
+          events: rows,
+          series: new Map([
+            [series.id, { ...series, createdAt: NOW, updatedAt: NOW } as SeriesRow],
+          ]),
+        }),
+      )
+      const g = p.generations[0]!
+      expect(g.rebuild).toBe(true)
+      const seeds = generateSeriesSeeds({
+        series: g.series,
+        window: g.window,
+        existingStartAtMs: new Set([...g.skipStartAtMs, ...g.keptStartAtMs]),
+      }).map((seed) => seed.startAt.getTime())
+      for (const deleted of [jan(26), feb(16), feb(25)]) {
+        expect(seeds).not.toContain(deleted.getTime())
+      }
+      // The rebuild did run: a new Friday is generated, and the Tuesday Google
+      // dropped then brought back, which the person never deleted.
+      expect(seeds).toContain(feb(12).getTime())
+      expect(seeds).toContain(feb(23).getTime())
+      // A later run writes none of those links: suppressed, they stay as they are.
+      for (const id of ['tw_gone', 'tw_kept_gone', 'tw_unmarked'])
+        expect(linkOf(p, id)).toBeUndefined()
+      expect(p.instanceRetags).toEqual([])
     })
   })
 

@@ -2774,6 +2774,7 @@ describe('the batch', () => {
       linkDeletes: [],
       uidFills: [{ googleEventId: 'gym', icalUid: 'gym@example.test' }],
       adoptions: [],
+      instanceRetags: [],
       moves: [],
       generations: [],
       summary: EMPTY_SUMMARY,
@@ -2951,6 +2952,43 @@ describe('the batch', () => {
       'active',
     ])
     expect(statements[10]).toMatch(/^insert into "google_event_links"/)
+  })
+
+  it('retags the deleted rows’ instance links after the drops, before the upsert (#765)', async () => {
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...everyWrite(),
+      linkDeletes: ['weekly_20260106T140000Z'],
+      instanceRetags: ['weekly_20260113T140000Z'],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    expect(statements[9]).toMatch(/^delete from "google_event_links"/)
+    // Only this calendar's target-less instance links the person's delete left:
+    // a link Google's delete released follows Google, and an active one is the upsert's.
+    expect(statements[10]).toBe(
+      'update "google_event_links" set "kind" = ?, "state" = ?, "updated_at" = ?' +
+        ' where (("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."calendar_id" = ?)' +
+        ' and "google_event_links"."google_event_id" in (?)' +
+        ' and "google_event_links"."kind" = ?' +
+        ' and "google_event_links"."state" in (?, ?)' +
+        ' and "google_event_links"."event_id" is null' +
+        ' and "google_event_links"."released_at" is null)',
+    )
+    expect(batchCalls()[10]!.params).toEqual([
+      'override',
+      'suppressed',
+      NOW.toISOString(),
+      USER,
+      CAL,
+      'weekly_20260113T140000Z',
+      'instance',
+      'suppressed',
+      'detached',
+    ])
+    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('moves adopted rows into their series after the series, before the link writes (#756)', async () => {
