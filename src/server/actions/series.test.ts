@@ -134,6 +134,20 @@ const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
 const VALID_ID = '550e8400-e29b-41d4-a716-446655440000'
 const OTHER_SERIES_ID = '770e8400-e29b-41d4-a716-446655440002'
+/** The series' rule columns: only a rule edit writes them (#922). */
+const RULE_COLUMNS: readonly string[] = [
+  'freq',
+  'weekdays',
+  'dayOfMonth',
+  'nthOrdinal',
+  'nthWeekday',
+  'month',
+  'startMinutes',
+  'durationMin',
+  'timeZone',
+  'until',
+  'dayVariants',
+]
 
 const VALID_WEEKLY_CREATE = {
   title: 'Standup',
@@ -881,7 +895,7 @@ describe('updateSeries', () => {
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
       expect(logger.error).toHaveBeenCalledTimes(1)
       expect(logger.error).toHaveBeenCalledWith(
-        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
+        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error', ruleChanged: false },
         'Series occurrences update failed',
       )
       expect(reportError).not.toHaveBeenCalled()
@@ -1013,7 +1027,7 @@ describe('updateSeries', () => {
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
       expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
       expect(logger.error).toHaveBeenCalledWith(
-        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
+        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error', ruleChanged: false },
         'Series occurrences update failed',
       )
       expect(reportError).not.toHaveBeenCalled()
@@ -1286,20 +1300,11 @@ describe('updateSeries', () => {
     const result = await updateSeries({ id: VALID_ID, location: 'Room 2' })
 
     expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        location: 'Room 2',
-        description: null,
-        color: null,
-        weekdays: null,
-        dayOfMonth: null,
-        nthOrdinal: null,
-        nthWeekday: null,
-        month: null,
-        durationMin: current.durationMin,
-        timeZone: null,
-        until: null,
-      }),
+      expect.objectContaining({ location: 'Room 2', description: null, color: null }),
     )
+    // A save that changes no rule writes no rule column, so the row's own stand (#922).
+    const written = Object.keys(mockUpdateSet.mock.calls[0]![0] as object)
+    expect(written.filter((key) => RULE_COLUMNS.includes(key))).toEqual([])
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ location: 'Room 2' }) })
@@ -1445,9 +1450,11 @@ describe('updateSeries', () => {
 
       const result = await updateSeries({ id: VALID_ID, title: 'Rent (updated)' })
 
+      // The unsupplied dayOfMonth is not nulled: no rule column is written at all (#922).
       expect(mockUpdateSet).toHaveBeenCalledWith(
-        expect.objectContaining({ dayOfMonth: 15, title: 'Rent (updated)' }),
+        expect.objectContaining({ title: 'Rent (updated)' }),
       )
+      expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('dayOfMonth')
       expect(mockDelete).not.toHaveBeenCalled()
       expect(result).toEqual({ data: updatedRow })
     })
