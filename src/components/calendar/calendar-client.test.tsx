@@ -281,6 +281,7 @@ interface MockEventFormDialogProps {
   readonly onSaveAsTemplate?: (name: string) => Promise<unknown>
   readonly imported?: boolean
   readonly seriesOccurrence?: boolean
+  readonly importLinked?: boolean
   readonly seriesLink?: { readonly pattern: string; readonly href: string }
 }
 
@@ -975,6 +976,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
         data-imported={String(props.imported ?? '')}
         data-series-occurrence={String(props.seriesOccurrence ?? '')}
+        data-import-linked={String(props.importLinked ?? '')}
         data-series-link={JSON.stringify(props.seriesLink ?? null)}
       >
         <button type="button" onClick={() => void props.onSaveAsTemplate?.('Kept name')}>
@@ -1894,6 +1896,34 @@ describe('CalendarClient — imported from Google (issue #444)', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     const dialog = await screen.findByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.imported).not.toBe('true')
+  })
+
+  it('passes whether the edited event is written through its own link', async () => {
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS.map((event) =>
+          event.id === 'evt-1' ? { ...event, imported: true, importLinked: true } : event,
+        )}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.importLinked).toBe('true')
+  })
+
+  it('leaves the own-link flag unset when the event has none', async () => {
+    const user = userEvent.setup()
+    renderWith(true)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.importLinked).not.toBe('true')
   })
 
   it('reads the flag of the edited event, not of another one', async () => {
