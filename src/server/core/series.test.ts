@@ -758,11 +758,11 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     },
   )
 
-  it('a fill-only variant change is a plain update: written, nothing rebuilt', async () => {
+  it('a variant’s details alone is a plain update: written, nothing rebuilt or filled', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ dayVariants: [{ weekday: 1 }] })])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
     const dayVariants = [
-      { weekday: 1, title: 'Legs', description: 'Squats', details: [] },
+      { weekday: 1, details: [] },
       // The base time, said outright, changes no day's slot.
       { weekday: 3, startMinutes: 540, durationMin: 30 },
     ]
@@ -1100,6 +1100,191 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         })
       },
     )
+  })
+
+  // A Per day title or description with no new time (#887 review): the
+  // weekday's upcoming pending rows take it, as "Every <Weekday>" fills them,
+  // in ONE batch with the series row first. The series' own title stays a
+  // fill applied at generation only (docs/agents/series-and-habits.md).
+  describe('a variant’s new title or description fills its weekday’s upcoming rows', () => {
+    /** The batch's statements, in order. */
+    function batched(): unknown[] {
+      expect(mockBatch).toHaveBeenCalledTimes(1)
+      return mockBatch.mock.calls[0]![0] as unknown[]
+    }
+
+    it('a title-only variant edit: the series row, then that weekday’s upcoming rows, one batch', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'Europe/Berlin' })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+      const dayVariants = [{ weekday: 1, title: 'Legs' }]
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants })
+
+      expect(result).toHaveProperty('data')
+      expect(batched()).toHaveLength(2)
+      expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(1, expect.objectContaining({ dayVariants }))
+      expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        title: 'Legs',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, onWeekday('Europe/Berlin', 1)],
+      })
+      expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+      expect(mockDelete).not.toHaveBeenCalled()
+    })
+
+    it('a description-only variant edit fills the description alone', async () => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({ dayVariants: [{ weekday: 3, title: 'Arms' }] }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        dayVariants: [{ weekday: 3, title: 'Arms', description: 'Curls' }],
+      })
+
+      expect(batched()).toHaveLength(2)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        description: 'Curls',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 3)],
+      })
+    })
+
+    it('a variant title removed: the weekday’s rows take the series’ own title back', async () => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }] }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        dayVariants: [{ weekday: 1, description: 'Squats' }],
+      })
+
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        title: 'Standup',
+        updatedAt: expect.any(Date),
+      })
+    })
+
+    it('two weekdays’ new titles: one statement each, every other weekday untouched', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        dayVariants: [
+          { weekday: 1, title: 'Legs' },
+          { weekday: 5, title: 'Arms' },
+        ],
+      })
+
+      expect(batched()).toHaveLength(3)
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 1)],
+      })
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
+        title: 'Arms',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 5)],
+      })
+    })
+
+    it('a variant naming the series’ own title again changes no row', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        dayVariants: [{ weekday: 1, title: 'Standup' }],
+      })
+
+      expect(mockBatch).not.toHaveBeenCalled()
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('the series’ own new title alone reaches no row: a fill at generation only', async () => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs' }] }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, { id: SERIES_ID, title: 'Training' })
+
+      expect(mockBatch).not.toHaveBeenCalled()
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('with a fixed change: the carry and the fill in the same batch', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        fixed: true,
+        dayVariants: [{ weekday: 1, title: 'Legs' }],
+      })
+
+      expect(batched()).toHaveLength(3)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
+        title: 'Legs',
+        updatedAt: expect.any(Date),
+      })
+    })
+
+    it('a whole rebuild gives every weekday’s kept rows its variant’s new title, last', async () => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs' }], generatedThrough: STORED }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        dayVariants: [
+          { weekday: 1, title: 'Legs', startMinutes: 420 },
+          { weekday: 3, title: 'Arms' },
+        ],
+      })
+
+      expect(mockPlanSeriesGeneration.mock.calls[0]![3]).not.toHaveProperty('onlyWeekday', 1)
+      expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Arms', updatedAt: expect.any(Date) })
+      expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 3)],
+      })
+    })
+
+    it('a weekday-scoped rebuild that drops the variant’s title gives the kept rows the series’', async () => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs' }], generatedThrough: STORED }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        dayVariants: [{ weekday: 1, startMinutes: 420 }],
+      })
+
+      expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toHaveProperty('onlyWeekday', 1)
+      expect(mockUpdateSet).toHaveBeenLastCalledWith({
+        title: 'Standup',
+        updatedAt: expect.any(Date),
+      })
+    })
   })
 })
 

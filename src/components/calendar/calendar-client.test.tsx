@@ -4,6 +4,17 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import {
+  FIXED_EVENT_REFUSAL,
+  NOT_ON_SERIES_DAY,
+  SERIES_DAY_CROSSING_ERROR,
+  SERIES_DAY_FREQ_ERROR,
+  SERIES_EDIT_FAILED,
+  SERIES_FIXED_REFUSAL,
+  SERIES_VARIANT_DAYS_ERROR,
+  SERIES_VARIANT_SLOT_ERROR,
+} from '@/lib/schemas/event-bulk'
+import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 
 // ── shared mock functions ──────────────────────────────────────────────────
 
@@ -18,6 +29,7 @@ const createDaySeriesMock = vi.fn()
 const createEventsMock = vi.fn()
 const moveEventsMock = vi.fn()
 const updateSeriesOccurrencesMock = vi.fn()
+const updateSeriesDayMock = vi.fn()
 const toastErrorMock = vi.fn()
 
 const onOpenChangeSpy = vi.fn<(open: boolean) => void>()
@@ -46,6 +58,7 @@ vi.mock('@/server/actions/chat-mutations', () => ({
 vi.mock('@/server/actions/event-bulk', () => ({
   moveEvents: (input: unknown) => moveEventsMock(input),
   updateSeriesOccurrences: (input: unknown) => updateSeriesOccurrencesMock(input),
+  updateSeriesDay: (input: unknown) => updateSeriesDayMock(input),
 }))
 
 // The props CalendarClient hands SelectionToolbar (rendered by the grid mock).
@@ -355,6 +368,34 @@ function gapSubmit(): MockEventFormValues {
 // A minimal edit (all optional fields omitted) → exercises the ?? fallbacks.
 const STUB_EDIT_VALUES_MIN: MockEventFormValues = { title: 'Minimal edit' }
 
+// evt-1 renamed and nothing else changed: the edit a weekday's own write can hold.
+const STUB_RENAMED_VALUES: MockEventFormValues = {
+  title: 'Long run',
+  color: null,
+  location: 'Gym',
+  description: 'leg day',
+  visibility: 'public',
+  locationVisible: true,
+  descriptionVisible: false,
+  remindMinutesBefore: 10,
+}
+
+// A timed evt-1 moved half an hour in the dialog, nothing else changed.
+const STUB_RETIMED_VALUES: MockEventFormValues = {
+  ...STUB_RENAMED_VALUES,
+  title: 'Test event',
+  startAt: '2026-01-06T09:30:00.000Z',
+  endAt: '2026-01-06T10:30:00.000Z',
+  allDay: false,
+}
+
+// The same retime a whole day later: another local date in every zone.
+const STUB_REDATED_VALUES: MockEventFormValues = {
+  ...STUB_RETIMED_VALUES,
+  startAt: '2026-01-07T09:30:00.000Z',
+  endAt: '2026-01-07T10:30:00.000Z',
+}
+
 // The days of January 2026 a Shift drag-create spans: Monday 5 to Wednesday 7.
 const SPAN_DAYS = [5, 6, 7] as const
 
@@ -525,6 +566,19 @@ vi.mock('@/lib/ui', () => {
         </button>
         <button type="button" onClick={() => props.onEventMove?.(STUB_EDIT_LIB_EVENT)}>
           trigger-move
+        </button>
+        {/* evt-1 dropped on the next day, a whole day later: another local date in every zone. */}
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventMove?.({
+              ...STUB_EDIT_LIB_EVENT,
+              start: '2026-01-07T09:00:00.000Z',
+              end: '2026-01-07T10:00:00.000Z',
+            })
+          }
+        >
+          trigger-move-next-day
         </button>
         <button type="button" onClick={() => props.onEventResize?.(STUB_EDIT_LIB_EVENT)}>
           trigger-resize
@@ -942,6 +996,15 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         <button type="button" onClick={() => props.onSubmit(STUB_EDIT_VALUES_MIN)}>
           event-form-save-min
         </button>
+        <button type="button" onClick={() => props.onSubmit(STUB_RENAMED_VALUES)}>
+          event-form-save-renamed
+        </button>
+        <button type="button" onClick={() => props.onSubmit(STUB_RETIMED_VALUES)}>
+          event-form-save-retimed
+        </button>
+        <button type="button" onClick={() => props.onSubmit(STUB_REDATED_VALUES)}>
+          event-form-save-redated
+        </button>
         <button type="button" onClick={() => props.onSubmit(STUB_RECURRING_VALUES)}>
           event-form-save-recurring
         </button>
@@ -1057,6 +1120,8 @@ function resetMocks(): void {
   moveEventsMock.mockResolvedValue({ data: [] })
   updateSeriesOccurrencesMock.mockClear()
   updateSeriesOccurrencesMock.mockResolvedValue({ data: { count: 3 } })
+  updateSeriesDayMock.mockClear()
+  updateSeriesDayMock.mockResolvedValue({ data: { weekday: 2 } })
   toastErrorMock.mockClear()
   onOpenChangeSpy.mockClear()
   lockedAnswers.length = 0
@@ -3030,11 +3095,17 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
   // evt-1 and evt-locked are occurrences of series-1; evt-done is a one-off.
   const OCCURRENCES = EVENTS.map((e) => (e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' }))
   const SERIES_INFO = {
-    'series-1': { pattern: 'Every weekday', href: '/events?edit=series-1' },
+    'series-1': {
+      pattern: 'Every weekday',
+      href: '/events?edit=series-1',
+      hasVariants: false,
+      timeZone: 'UTC',
+      ruleDays: [1, 2, 3, 4, 5],
+    },
   }
 
   function renderWithSeries(
-    seriesInfo?: Readonly<Record<string, { readonly pattern: string; readonly href: string }>>,
+    seriesInfo?: Readonly<Record<string, SeriesPatternLink>>,
     events: typeof OCCURRENCES = OCCURRENCES,
   ): void {
     render(
@@ -3073,7 +3144,15 @@ describe('CalendarClient — the series line in the popover and the edit dialog'
   })
 
   it('adds nothing when the series has no words or none are passed', () => {
-    renderWithSeries({ 'series-2': { pattern: 'Weekends', href: '/events?edit=series-2' } })
+    renderWithSeries({
+      'series-2': {
+        pattern: 'Weekends',
+        href: '/events?edit=series-2',
+        hasVariants: false,
+        timeZone: 'UTC',
+        ruleDays: [0, 6],
+      },
+    })
     expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
     cleanup()
     renderWithSeries()
@@ -3591,6 +3670,367 @@ describe('CalendarClient — This event / All in series', () => {
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(token()).toBe('1'))
   })
+})
+
+// ── Every <Weekday> (cybond-specs#46) ────────────────────────────────────────
+
+describe('CalendarClient — Every <Weekday> on a series with per-day variants', () => {
+  beforeEach(resetMocks)
+
+  // evt-1 (Tue 6 Jan, 09:00Z: a Tuesday in every zone from UTC-9 to UTC+14)
+  // and evt-locked are occurrences of series-1; evt-done is a one-off.
+  const SERIES_EVENTS = EVENTS.map((e) =>
+    e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' },
+  )
+  // evt-1 is all-day in EVENTS; a weekday's time needs a timed one.
+  const TIMED_EVENTS = SERIES_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, allDay: false } : e))
+  // A Tuesday and Thursday series kept in UTC.
+  const TUE_THU: SeriesPatternLink = {
+    pattern: 'Tue, Thu: 1 variant',
+    href: '/events?edit=series-1',
+    hasVariants: true,
+    timeZone: 'UTC',
+    ruleDays: [2, 4],
+  }
+  const WITH_VARIANTS = { 'series-1': TUE_THU }
+  const WITHOUT_VARIANTS = {
+    'series-1': { ...TUE_THU, pattern: 'Tue, Thu', hasVariants: false },
+  }
+
+  const MOVE_DAY_QUESTION =
+    'Move only this "Test event", this one and every upcoming one on a Tuesday, or this one and every upcoming one in its series?'
+  const EDIT_DAY_QUESTION =
+    'Save the changes to only this "Test event", to this one and every upcoming one on a Tuesday, or to this one and every upcoming one in its series?'
+  const EDIT_QUESTION =
+    'Save the changes to only this "Test event", or to this one and every upcoming one in its series?'
+
+  function renderSeries(
+    seriesInfo: Readonly<Record<string, SeriesPatternLink>>,
+    events: React.ComponentProps<typeof CalendarClient>['events'] = SERIES_EVENTS,
+  ): void {
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        seriesInfo={seriesInfo}
+      />,
+    )
+  }
+
+  function token(): string | undefined {
+    return screen.getByTestId('week-calendar-view').dataset.resyncToken
+  }
+
+  function choices(): string[] {
+    const dialog = screen.getByRole('alertdialog')
+    return within(dialog)
+      .getAllByRole('button')
+      .map((b) => b.textContent ?? '')
+  }
+
+  it('offers "Every Tuesday" on a move, and it moves that weekday in one call', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    expect(await screen.findByText(MOVE_DAY_QUESTION)).toBeInTheDocument()
+    expect(choices()).toEqual(['Cancel', 'This event', 'Every Tuesday', 'All in series'])
+    await user.click(screen.getByRole('button', { name: 'Every Tuesday' }))
+
+    await waitFor(() =>
+      expect(updateSeriesDayMock).toHaveBeenCalledWith({
+        eventId: 'evt-1',
+        startAt: '2026-01-06T09:00:00.000Z',
+        endAt: '2026-01-06T10:00:00.000Z',
+      }),
+    )
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+    expect(moveEventsMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  // Core refuses both with SERIES_DAY_CROSSING_ERROR or by keeping the row
+  // timed, so the choice is never offered for them.
+  it('leaves it out when the drop lands on another day', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move-next-day' }))
+    await screen.findByText(
+      'Move only this "Test event", or this one and every upcoming one in its series?',
+    )
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  it('leaves it out when the moved occurrence is all-day', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(
+      'Move only this "Test event", or this one and every upcoming one in its series?',
+    )
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  it('leaves it out when the dialog moves a timed occurrence to another day', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-redated' }))
+    await screen.findByText(EDIT_QUESTION)
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  it('keeps the two choices when the series has no variants', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITHOUT_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(
+      'Move only this "Test event", or this one and every upcoming one in its series?',
+    )
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  it('"This event" and "All in series" still save as before', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_DAY_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+    await waitFor(() => expect(updateSeriesOccurrencesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesDayMock).not.toHaveBeenCalled()
+  })
+
+  it('sends allowFixed for an occurrence the library confirmed as fixed', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move-fixed' }))
+    await user.click(await screen.findByRole('button', { name: /^Every / }))
+
+    await waitFor(() =>
+      expect(updateSeriesDayMock).toHaveBeenCalledWith({
+        eventId: 'evt-locked',
+        startAt: '2026-01-06T20:00:00.000Z',
+        endAt: '2026-01-06T21:00:00.000Z',
+        allowFixed: true,
+      }),
+    )
+  })
+
+  it('offers it on a rename, and sends only the new title', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+    expect(await screen.findByText(EDIT_DAY_QUESTION)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Every Tuesday' }))
+
+    await waitFor(() =>
+      expect(updateSeriesDayMock).toHaveBeenCalledWith({ eventId: 'evt-1', title: 'Long run' }),
+    )
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+    expect(updateEventMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('offers it on a timed occurrence retimed in the dialog, and sends the new time', async () => {
+    const user = userEvent.setup()
+    renderSeries(
+      WITH_VARIANTS,
+      SERIES_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, allDay: false } : e)),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-retimed' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await waitFor(() =>
+      expect(updateSeriesDayMock).toHaveBeenCalledWith({
+        eventId: 'evt-1',
+        startAt: '2026-01-06T09:30:00.000Z',
+        endAt: '2026-01-06T10:30:00.000Z',
+      }),
+    )
+    expect(updateSeriesDayMock.mock.calls[0]![0]).not.toHaveProperty('allDay')
+  })
+
+  it('leaves it out when an all-day occurrence is retimed', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-retimed' }))
+    await screen.findByText(EDIT_QUESTION)
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  // A weekday holds only a title, description and time: an edit changing more
+  // (here colour, location, details, reminder, all-day) is never cut down to fit.
+  it('keeps the two choices for an edit a weekday cannot hold', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await screen.findByText(EDIT_QUESTION)
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  it('Cancel saves nothing and re-seeds the grid at once', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_DAY_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(token()).toBe('1'))
+    expect(updateSeriesDayMock).not.toHaveBeenCalled()
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    SERIES_DAY_FREQ_ERROR,
+    SERIES_DAY_CROSSING_ERROR,
+    NOT_ON_SERIES_DAY,
+    SERIES_VARIANT_DAYS_ERROR,
+    SERIES_VARIANT_SLOT_ERROR,
+    SERIES_FIXED_REFUSAL,
+    FIXED_EVENT_REFUSAL,
+    SERIES_EDIT_FAILED,
+  ])('toasts the weekday refusal "%s" as it is', async (refusal) => {
+    updateSeriesDayMock.mockResolvedValueOnce({ error: refusal })
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(refusal))
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('toasts the generic failure for any other weekday refusal', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not save event — calendar restored'),
+    )
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  /** evt-1, timed, at `start` and an hour long. */
+  function timedAt(start: string, end: string): typeof TIMED_EVENTS {
+    return TIMED_EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, start, end } : e))
+  }
+
+  function editDayQuestion(day: string): string {
+    return `Save the changes to only this "Test event", to this one and every upcoming one on a ${day}, or to this one and every upcoming one in its series?`
+  }
+
+  // Core reads the weekday and the local date on the series' wall clock (UTC
+  // when it has none), so the client asks in that zone, not the browser's.
+  describe("read on the series' wall clock, not the browser's", () => {
+    const ORIGINAL_TZ = process.env['TZ']
+    beforeEach(() => {
+      process.env['TZ'] = 'America/Los_Angeles'
+    })
+    afterEach(() => {
+      if (ORIGINAL_TZ === undefined) delete process.env['TZ']
+      else process.env['TZ'] = ORIGINAL_TZ
+    })
+
+    const IN_TOKYO = { 'series-1': { ...TUE_THU, timeZone: 'Asia/Tokyo', ruleDays: [2, 3, 4] } }
+    // Tue 6 Jan 20:00Z: Tuesday noon in Los Angeles, Wednesday 05:00 in Tokyo.
+    const LATE_TUESDAY = timedAt('2026-01-06T20:00:00.000Z', '2026-01-06T21:00:00.000Z')
+
+    it('names the weekday the series keeps', async () => {
+      const user = userEvent.setup()
+      renderSeries(IN_TOKYO, LATE_TUESDAY)
+
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+      expect(await screen.findByText(editDayQuestion('Wednesday'))).toBeInTheDocument()
+      expect(choices()).toEqual(['Cancel', 'This event', 'Every Wednesday', 'All in series'])
+    })
+
+    // The drop at Tue 09:00Z stays on Tuesday in Los Angeles but leaves
+    // Wednesday for Tuesday in Tokyo: core's SERIES_DAY_CROSSING_ERROR.
+    it("leaves it out for a drop on the browser's day but another day of the series", async () => {
+      const user = userEvent.setup()
+      renderSeries(IN_TOKYO, LATE_TUESDAY)
+
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await screen.findByText(
+        'Move only this "Test event", or this one and every upcoming one in its series?',
+      )
+      expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+    })
+
+    // Tue 07:00Z is Monday 23:00 in Los Angeles: the drop at 09:00Z crosses
+    // the browser's midnight but stays on Tuesday in UTC, the series' zone.
+    it("offers it for a drop on another browser day but the series' same day", async () => {
+      const user = userEvent.setup()
+      renderSeries(WITH_VARIANTS, timedAt('2026-01-06T07:00:00.000Z', '2026-01-06T08:00:00.000Z'))
+
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+      await waitFor(() =>
+        expect(updateSeriesDayMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          startAt: '2026-01-06T09:00:00.000Z',
+          endAt: '2026-01-06T10:00:00.000Z',
+        }),
+      )
+    })
+  })
+
+  // Core refuses NOT_ON_SERIES_DAY for a row moved on its own to a day its
+  // weekly rule skips, so the choice is not offered there.
+  it('leaves it out on an occurrence moved on its own to a day the rule skips', async () => {
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, timedAt('2026-01-07T09:00:00.000Z', '2026-01-07T10:00:00.000Z'))
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+    await screen.findByText(EDIT_QUESTION)
+    expect(choices()).toEqual(['Cancel', 'This event', 'All in series'])
+  })
+
+  it.each([SERIES_VARIANT_DAYS_ERROR, SERIES_VARIANT_SLOT_ERROR])(
+    'toasts the "All in series" variant refusal "%s" as it is',
+    async (refusal) => {
+      updateSeriesOccurrencesMock.mockResolvedValueOnce({ error: refusal })
+      const user = userEvent.setup()
+      renderSeries(WITH_VARIANTS)
+
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(refusal))
+      expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    },
+  )
 })
 
 // ── My templates (cybond-specs#31 slice 1) ────────────────────────────────────

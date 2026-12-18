@@ -110,7 +110,8 @@ export default async function CalendarPage({
   // links (#444) stay here: each event gets one boolean from them, and its
   // Google calendar's colour (#674 C), the owner's own page only. The
   // session user's own series give each occurrence its "Repeats · …" line
-  // (cybond-specs#46): only the words and the link reach the client.
+  // (cybond-specs#46): only the words, the link, whether a weekday has its
+  // own fields, the series' zone and its rule days reach the client.
   const now = new Date()
   const [dbEvents, reflection, timeZone, myTemplates, imported, colors, series] = await Promise.all(
     [

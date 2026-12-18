@@ -77,6 +77,7 @@ export function toSeriesActionsRow(
     remindMinutesBefore: toRemindMinutes(series.remindMinutesBefore),
     imported: importedSeriesIds.has(series.id),
     usesGear: series.usesGear,
+    dayVariants: series.dayVariants,
   }
 }
 

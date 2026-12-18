@@ -99,6 +99,7 @@ export function seriesActionsRow(overrides: Partial<SeriesActionsRow> = {}): Ser
     remindMinutesBefore: null,
     imported: false,
     usesGear: false,
+    dayVariants: [],
     ...overrides,
   }
 }

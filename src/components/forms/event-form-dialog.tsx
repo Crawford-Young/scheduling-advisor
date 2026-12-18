@@ -48,6 +48,8 @@ import { timeStringToMinutes } from '@/lib/time-of-day'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
+import type { DayVariant } from '@/lib/schemas/series-variants'
+import { PerDayFields, variantsOnRuleDays, withSeededTimes } from './per-day-fields'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -152,6 +154,14 @@ export interface EventFormValues {
    * untouched save never writes it.
    */
   readonly usesGear?: boolean
+  /**
+   * A series' per-weekday title, start and length (cybond-specs#46), listed
+   * under "Per day" in a series edit. Emitted only while that section is shown
+   * and only when it differs from `initialValues.dayVariants`, as the full list
+   * for the rule's days, a day left with nothing of its own dropped. Absent,
+   * `updateSeries` keeps the stored list (less any day the rule no longer runs).
+   */
+  readonly dayVariants?: readonly DayVariant[]
 }
 
 export interface EventFormDialogProps {
@@ -256,6 +266,8 @@ const DEFAULT_END_TIME = '10:00'
 const ALL_DAY_START_TIME = '00:00'
 const ALL_DAY_END_TIME = '23:59'
 const DEFAULT_COLOR: CalendarEventColor = 'default'
+// The shortest length "Per day" shows as the series' own while the times are out of order.
+const MIN_DAY_LENGTH_MIN = 1
 const DEFAULT_VISIBILITY: Visibility = 'private'
 // Per-detail sharing applies only where a viewer can see the event in full.
 const SHARING_VISIBILITIES: ReadonlySet<Visibility> = new Set(['public', 'friends'])
@@ -724,6 +736,9 @@ export function EventFormDialog({
   const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(seeded.nthOrdinal)
   const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(seeded.nthWeekday)
   const [untilDate, setUntilDate] = React.useState<Date | undefined>(seeded.untilDate)
+  // "Per day" (cybond-specs#46): the series' own days, kept as the full stored list.
+  const seededVariants = initialValues?.dayVariants ?? []
+  const [dayVariants, setDayVariants] = React.useState<readonly DayVariant[]>(seededVariants)
   // "Repeat on…" extra weekdays (cybond-specs#19); kept while hidden, sent only while shown.
   const [repeatOn, setRepeatOn] = React.useState<number[]>([])
 
@@ -857,6 +872,8 @@ export function EventFormDialog({
     setFixed(next)
     setTimeRestored(false)
     if (!next || !storedFixed) return
+    // The days' own starts and lengths are time too: back as stored, titles kept.
+    setDayVariants((draft) => withSeededTimes(draft, seededVariants))
     const current: SeededTime = {
       taskDate,
       startTime,
@@ -922,6 +939,21 @@ export function EventFormDialog({
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
   const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount, 'edit') : null
+
+  // "Per day" (cybond-specs#46): a series edit lists the days of its rule that
+  // have their own title, start or length. What a day leaves empty is the series'.
+  const ruleVariants = variantsOnRuleDays(dayVariants, freq, weekdays)
+  const perDayShown = isSeriesEdit && showRecurrence && ruleVariants.length > 0
+  const savedVariants = ruleVariants.filter((v) => Object.keys(v).length > 1)
+  const variantsChanged =
+    perDayShown &&
+    JSON.stringify(savedVariants) !==
+      JSON.stringify(variantsOnRuleDays(seededVariants, freq, weekdays))
+
+  /** The listed days' edits into the full list: a day off the rule now keeps its fields. */
+  function handleDayVariantsChange(next: readonly DayVariant[]): void {
+    setDayVariants((all) => all.map((v) => next.find((n) => n.weekday === v.weekday) ?? v))
+  }
   // The footer notes Save is described by: the kept line, then the blocking reason.
   const footerNoteIds =
     [keptLine !== null ? keptFixedLineId : null, blockedReason !== null ? blockedReasonId : null]
@@ -1030,6 +1062,7 @@ export function EventFormDialog({
       ...(repeatOnShown && repeatOn.length > 0 ? { repeatOn } : {}),
       ...tracking,
       ...(usesGearShown && usesGear !== seededUsesGear ? { usesGear } : {}),
+      ...(variantsChanged ? { dayVariants: savedVariants } : {}),
       ...(showReminder ? { remindMinutesBefore } : {}),
       ...(isEdit && sameDetails(savedDetails, initialValues?.details ?? [])
         ? {}
@@ -1388,6 +1421,23 @@ export function EventFormDialog({
               />
             )}
           </div>
+        )}
+
+        {perDayShown && (
+          <PerDayFields
+            variants={ruleVariants}
+            onChange={handleDayVariantsChange}
+            baseTitle={title}
+            baseStartMinutes={timeStringToMinutes(startTime)}
+            baseDurationMin={Math.max(
+              MIN_DAY_LENGTH_MIN,
+              timeStringToMinutes(endTime) - timeStringToMinutes(startTime),
+            )}
+            showTime={!allDay}
+            timeDisabled={fixed}
+            timeDescribedBy={fixed ? fixedHintId : undefined}
+            use24h={use24h}
+          />
         )}
 
         {/* Tracking (#798) — a tracked series is a habit, with a weekly target. */}

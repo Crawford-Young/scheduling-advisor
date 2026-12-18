@@ -296,6 +296,48 @@ describe('updateSeriesDayFor on Postgres (cybond-specs#46)', () => {
   })
 })
 
+describe('updateSeriesFor: a Per day title alone fills its weekday (#887, cybond-specs#46)', () => {
+  it('changes only the upcoming Mondays; past, completed and other weekdays keep theirs', async () => {
+    const seriesId = await seedSeries()
+    const { past, completed } = await seedPastAndCompleted(seriesId)
+    // A check-in on the past Monday: a kept row, and not upcoming.
+    const pastRow = (await rowById(past))!
+    await checkIn(seriesId, pastRow)
+    const pastBefore = await rowById(past)
+    const completedBefore = await rowById(completed)
+    const mondayIdsBefore = (await upcomingOn(seriesId, MONDAY)).map((row) => row.id)
+    const wednesdaysBefore = await upcomingOn(seriesId, WEDNESDAY)
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seriesId,
+      dayVariants: [{ weekday: MONDAY, title: 'Legs' }],
+    })
+
+    expect(result).toHaveProperty('data')
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    // Filled in place, nothing rebuilt: the same rows, all renamed.
+    expect(mondays.map((row) => row.id)).toEqual(mondayIdsBefore)
+    expect(mondays.length).toBeGreaterThan(1)
+    expect(mondays.every((row) => row.title === 'Legs')).toBe(true)
+    expect(await upcomingOn(seriesId, WEDNESDAY)).toEqual(wednesdaysBefore)
+    expect(await rowById(past)).toEqual(pastBefore)
+    expect(await rowById(completed)).toEqual(completedBefore)
+    expect(await storedVariants(seriesId)).toEqual([{ weekday: MONDAY, title: 'Legs' }])
+  })
+
+  it('dropping the title again gives the upcoming Mondays the series’ own title back', async () => {
+    const seriesId = await seedSeries()
+    const [edited] = await upcomingOn(seriesId, MONDAY)
+    await updateSeriesDayFor(OWNER, { eventId: edited!.id, title: 'Legs' })
+
+    await updateSeriesFor(OWNER, { id: seriesId, dayVariants: [] })
+
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    expect(mondays.length).toBeGreaterThan(0)
+    expect(mondays.every((row) => row.title === 'Gym')).toBe(true)
+  })
+})
+
 /** `row`'s time moved an hour on, as the edit sends it. */
 function movedTimes(row: Row): { startAt: string; endAt: string } {
   const start = row.startAt.getTime() + MOVE_MS
