@@ -4360,9 +4360,25 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
         createdAt: NOW,
       }))
     const donorOf = (id: string): DonorLink => donors.find((d) => d.id === `d-${id}`)!
+    /** The rows as `readDonors` reads them: it never sets `editedSinceSync`. */
+    const donorEvents = new Map(
+      [...events].map(([id, row]) => [
+        id,
+        Object.fromEntries(
+          Object.entries(row).filter(([key]) => key !== 'editedSinceSync'),
+        ) as unknown as TargetEvent,
+      ]),
+    )
     const moveIn = (extra: Partial<SyncState> = {}) =>
       planSync(
-        state({ firstSync: false, fullList: true, items: [TWICE], donors, events, ...extra }),
+        state({
+          firstSync: false,
+          fullList: true,
+          items: [TWICE],
+          donors,
+          events: donorEvents,
+          ...extra,
+        }),
       )
     const byLink = (a: { linkId: string }, b: { linkId: string }): number =>
       a.linkId < b.linkId ? -1 : 1
@@ -4381,14 +4397,16 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
         ),
       )
       expect(p.eventInserts).toEqual([])
-      expect(p.eventDeletes).toEqual(['e_ex'])
+      // No donor row is deleted: whether the person edited it is unknown.
+      expect(p.eventDeletes).toEqual([])
       // A deselect's etag is never the master's: the move counts as an edit.
-      expect(p.eventUpdates.map((u) => u.id)).toEqual(['e_plain'])
+      expect(p.eventUpdates.map((u) => u.id).sort()).toEqual(['e_edit', 'e_plain'])
       expect([...p.linkDeletes].sort()).toEqual([
         here('20261229T150000Z'),
         here('20261231T150000Z'),
         here('20270107T150000Z'),
         here('20270112T150000Z'),
+        here('20270121T150000Z'),
       ])
       // Every donor link the plan writes or drops moves here first, so the
       // batch adopts its row and then drops or rewrites it as this calendar's.
@@ -4420,8 +4438,8 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
         icalUid: 'twice0001@google.com',
       })
       expect(linkOf(p, here('20270119T150000Z'))).toMatchObject({
-        state: 'suppressed',
-        eventId: null,
+        state: 'detached',
+        eventId: 'e_ex',
       })
       expect(linkOf(p, here('20270204T150000Z'))).toMatchObject({
         state: 'detached',
@@ -4437,6 +4455,24 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       for (const held of [jan(7), jan(12), jan(14), jan(14, 17), jan(19), jan(21)])
         expect(seeds).not.toContain(held.getTime())
       expect(seeds).toContain(feb(2).getTime())
+    })
+
+    it('keeps an off-rule donor row the person moved, its link detached', () => {
+      // Google excludes Jan 19; the person moved that row to 12:00 in Cybond.
+      const moved = event('e_ex', {
+        startAt: jan(19, 17),
+        endAt: new Date(jan(19, 17).getTime() + HALF),
+      })
+      const p = moveIn({ events: new Map([...donorEvents, ['e_ex', moved]]) })
+      expect(p.eventDeletes).not.toContain('e_ex')
+      expect(p.eventUpdates.map((u) => u.id)).not.toContain('e_ex')
+      expect(p.adoptions.map((a) => a.eventId)).not.toContain('e_ex')
+      expect(linkOf(p, here('20270119T150000Z'))).toMatchObject({
+        kind: 'instance',
+        state: 'detached',
+        eventId: 'e_ex',
+      })
+      expect(p.moves.map((m) => m.linkId)).toContain('d-tw_ex')
     })
 
     it('makes a delta listing the moved-in master list in full first', () => {

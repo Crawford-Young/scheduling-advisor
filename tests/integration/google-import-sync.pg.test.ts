@@ -2675,6 +2675,8 @@ describe('#377 deselect moves the link', () => {
   it('a fallback master that maps in the second calendar adopts its rows there, and a reselect adds none (#773)', async () => {
     const team = WITH_UIDS.find((item) => item.id === 'teamsync0001')!
     const MOVED_ID = 'teamsync0001_20270126T150000Z'
+    /** An instance the second calendar's rule excludes (an EXDATE). */
+    const OFF_RULE_ID = 'teamsync0001_20270209T150000Z'
     const instances: GoogleEvent[] = [
       ...TEAM_WITH_UID,
       {
@@ -2683,6 +2685,13 @@ describe('#377 deselect moves the link', () => {
         originalStartTime: { dateTime: '2027-01-26T10:00:00-05:00' },
         start: { dateTime: '2027-01-26T10:00:00-05:00' },
         end: { dateTime: '2027-01-26T10:30:00-05:00' },
+      },
+      {
+        ...TEAM_WITH_UID[0]!,
+        id: OFF_RULE_ID,
+        originalStartTime: { dateTime: '2027-02-09T10:00:00-05:00' },
+        start: { dateTime: '2027-02-09T10:00:00-05:00' },
+        end: { dateTime: '2027-02-09T10:30:00-05:00' },
       },
     ]
     read.listGoogleInstances.mockImplementation(
@@ -2698,8 +2707,10 @@ describe('#377 deselect moves the link', () => {
       'fallback',
       'instance',
       'instance',
+      'instance',
     ])
-    // The person's data: a check-in on one row, the other moved later that day.
+    // The person's data: a check-in on one row, the others moved later that day,
+    // the off-rule one renamed too.
     const checkedIn = (await eventById((await linkOf(TEAM_INSTANCE_ID))!.eventId))!
     const movedRow = (await eventById((await linkOf(MOVED_ID))!.eventId))!
     await db.insert(checkIns).values({
@@ -2714,6 +2725,16 @@ describe('#377 deselect moves the link', () => {
       .update(events)
       .set({ startAt: MOVED_START, endAt: new Date(MOVED_START.getTime() + HOUR_MS / 2) })
       .where(eq(events.id, movedRow.id))
+    const offRule = (await eventById((await linkOf(OFF_RULE_ID))!.eventId))!
+    const OFF_RULE_START = new Date('2027-02-09T18:00:00Z')
+    await db
+      .update(events)
+      .set({
+        title: 'Planning (mine)',
+        startAt: OFF_RULE_START,
+        endAt: new Date(OFF_RULE_START.getTime() + HOUR_MS / 2),
+      })
+      .where(eq(events.id, offRule.id))
     await setImportCalendarSelected(OWNER, CAL, false, LATER)
 
     // The second calendar holds the meeting under its own id, now weekly, so it maps.
@@ -2721,7 +2742,7 @@ describe('#377 deselect moves the link', () => {
       ...team,
       id: 'team-b',
       etag: '"b1"',
-      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=TU'],
+      recurrence: ['EXDATE;TZID=America/New_York:20270209T100000', 'RRULE:FREQ=WEEKLY;BYDAY=TU'],
     }
     read.listGoogleEvents
       .mockResolvedValueOnce(listed([weekly], TOKEN_2))
@@ -2755,6 +2776,20 @@ describe('#377 deselect moves the link', () => {
       state: 'active',
       eventId: movedRow.id,
     })
+    // The off-rule row the person moved and renamed stays, as theirs: its link
+    // detached, the slot Google excludes left empty.
+    expect(await eventById(offRule.id)).toMatchObject({
+      title: 'Planning (mine)',
+      startAt: OFF_RULE_START,
+      seriesId: null,
+    })
+    expect(await linkOf('team-b_20270209T150000Z', OTHER_CAL)).toMatchObject({
+      kind: 'instance',
+      state: 'detached',
+      eventId: offRule.id,
+    })
+    const excluded = new Date('2027-02-09T15:00:00Z').getTime()
+    expect((await eventsOf()).filter((row) => row.startAt?.getTime() === excluded)).toEqual([])
 
     // A reselect lists the first calendar's copy: the second calendar owns it.
     await setImportCalendarSelected(OWNER, CAL, true, AFTER)
@@ -2768,6 +2803,7 @@ describe('#377 deselect moves the link', () => {
     expect(await db.select().from(checkIns).where(eq(checkIns.eventId, checkedIn.id))).toHaveLength(
       1,
     )
+    expect(await eventById(offRule.id)).toMatchObject({ title: 'Planning (mine)' })
   })
 
   it('never rewrites a fixed or a completed row: its link moves and is detached, owning it', async () => {

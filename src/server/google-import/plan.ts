@@ -1280,10 +1280,10 @@ export function planSync(input: SyncState): SyncPlan {
    * row, original start and etag). A delta that lists such a master with a row
    * to adopt is listed again in full first (`needsAdoptionList`). A row off
    * the rule goes as a gone master's instance does, or stays with its link
-   * detached when it must (`changeable`) or the person edited it. Every adopted
-   * row's original slot and start, and the original slot of a link with no live
-   * row, are held (`heldSlots`), so neither generation nor `applyRdates` fills
-   * them.
+   * detached when it must (`changeable`), the person edited it, or it is a
+   * donor's (#773). Every adopted row's original slot and start, and the
+   * original slot of a link with no live row, are held (`heldSlots`), so
+   * neither generation nor `applyRdates` fills them.
    */
   const adoptRows = (
     item: Item,
@@ -1318,8 +1318,11 @@ export function planSync(input: SyncState): SyncPlan {
       }
       const end = at && slotEndAt(at)
       if (!at || !end) {
+        // A donor's row (#773) is never deleted: `readDonors` cannot tell
+        // whether the person edited it, so it stays with its link detached.
+        const keepRow = row.editedSinceSync || merge.donated.has(link.googleEventId)
         write(
-          !row.editedSinceSync && removeEvent(row.id)
+          !keepRow && removeEvent(row.id)
             ? linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now })
             : linkWrite(link, { state: 'detached' }),
         )
