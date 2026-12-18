@@ -226,10 +226,12 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
 // state and passes it in. An event not in that state yet (optimistic create)
 // seeds `[]` and no flags (the dialog falls back to shareDetailsByDefault, as
 // the server did on create); the dialog sends `details` only when the list
-// changed, so an untouched save writes none.
+// changed, so an untouched save writes none. Fixed is the value recorded when
+// the dialog opened (`seededFixed`), not the live row's (#945).
 function toEventFormValues(
   e: LibraryCalendarEvent,
   persisted: AppCalendarEvent | undefined,
+  seededFixed: boolean,
 ): EventFormValues {
   return {
     title: e.title,
@@ -242,7 +244,7 @@ function toEventFormValues(
     visibility: persisted?.visibility,
     locationVisible: persisted?.locationVisible,
     descriptionVisible: persisted?.descriptionVisible,
-    fixed: persisted?.fixed,
+    fixed: seededFixed,
     details: persisted?.details ?? [],
     tracked: persisted?.tracked,
     remindMinutesBefore: persisted?.remindMinutesBefore,
@@ -414,6 +416,10 @@ export function CalendarClient({
   // drag-create popover lives in the library. null = no dialog open.
   const [deleteTarget, setDeleteTarget] = useState<LibraryCalendarEvent | null>(null)
   const [editTarget, setEditTarget] = useState<LibraryCalendarEvent | null>(null)
+  // The stored row's Fixed as the edit dialog opened with it: a save sends
+  // `fixed` only when the person changed it, so a stale `fixed: false` never
+  // lifts updateEvent's fixed guard on an event fixed since then (#945).
+  const [editSeededFixed, setEditSeededFixed] = useState(false)
   // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
   // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
   // on and a weekly rule on that day.
@@ -500,6 +506,7 @@ export function CalendarClient({
       return
     }
     editSavedRef.current = false
+    setEditSeededFixed(events.find((e) => e.id === libEvent.id)?.fixed ?? false)
     setEditTarget(libEvent)
   }
 
@@ -566,10 +573,12 @@ export function CalendarClient({
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
+    const seededFixed = editSeededFixed
     const persisted = events.find((e) => e.id === target.id)
-    const seriesEdit = persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted)
+    const seriesEdit =
+      persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seededFixed)
     if (seriesEdit === null) {
-      saveEdit(target, values)
+      saveEdit(target, values, seededFixed)
       return
     }
     const weekday = variantWeekday(target.id, persisted!.start, (zone) =>
@@ -582,7 +591,7 @@ export function CalendarClient({
       else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
         toast.error(TIME_GAP_ERROR)
         resyncNow()
-      } else if (scope === 'one') saveEdit(target, values)
+      } else if (scope === 'one') saveEdit(target, values, seededFixed)
       else if (scope === 'day') {
         // No allDay: the weekday's write keeps the timed row timed.
         const { startAt, endAt, wallClockSlot, fields } = seriesEdit
@@ -605,16 +614,21 @@ export function CalendarClient({
     })
   }
 
-  // The single-event save: one updateEvent call.
-  function saveEdit(target: LibraryCalendarEvent, values: EventFormValues): void {
-    // Server truth: the PERSISTED row's flag, not the library's optimistic event.
-    const storedFixed = events.find((e) => e.id === target.id)?.fixed ?? false
+  // The single-event save: one updateEvent call. `seededFixed` is the stored
+  // row's flag as the dialog opened with it, not the library's optimistic
+  // event nor the row as it stands now (#945).
+  function saveEdit(
+    target: LibraryCalendarEvent,
+    values: EventFormValues,
+    seededFixed: boolean,
+  ): void {
     startTransition(async () => {
       const result = await updateEvent({
         id: target.id,
         title: values.title,
-        // No time while the event stays fixed; the new time with fixed:false otherwise.
-        ...editTimeFields(values, storedFixed),
+        // No time while the event stays fixed as the dialog showed it (its time
+        // read-only); the new time with fixed:false otherwise.
+        ...editTimeFields(values, seededFixed),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,
@@ -626,8 +640,11 @@ export function CalendarClient({
           ? { descriptionVisible: values.descriptionVisible }
           : {}),
         // Turning Fixed off and moving the event saves both in this ONE call,
-        // so updateEvent's fixed guard accepts the time change.
-        ...(values.fixed !== undefined ? { fixed: values.fixed } : {}),
+        // so updateEvent's fixed guard accepts the time change. A Fixed left as
+        // seeded is not sent, so a lock set since the dialog opened stands.
+        ...(values.fixed !== undefined && values.fixed !== seededFixed
+          ? { fixed: values.fixed }
+          : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
         // Present only while the dialog showed Remind me; absent leaves it stored.
@@ -1146,7 +1163,7 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={toEventFormValues(editTarget, editedEvent)}
+          initialValues={toEventFormValues(editTarget, editedEvent, editSeededFixed)}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}

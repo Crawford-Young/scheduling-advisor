@@ -20,7 +20,6 @@ const ROW: SeriesScopeRow = {
   visibility: 'busy',
   locationVisible: true,
   descriptionVisible: false,
-  fixed: false,
   remindMinutesBefore: null,
 }
 
@@ -41,7 +40,7 @@ const UNTOUCHED = {
 
 describe('seriesScopeEdit', () => {
   it('returns null for an untouched save', () => {
-    expect(seriesScopeEdit(UNTOUCHED, ROW)).toBeNull()
+    expect(seriesScopeEdit(UNTOUCHED, ROW, false)).toBeNull()
   })
 
   it('treats an absent colour, location and description like a stored null', () => {
@@ -50,16 +49,17 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, color: undefined, location: undefined, description: undefined },
         row,
+        false,
       ),
     ).toBeNull()
-    expect(seriesScopeEdit({ ...UNTOUCHED, location: null }, { ...ROW, location: undefined })).toBe(
-      null,
-    )
+    expect(
+      seriesScopeEdit({ ...UNTOUCHED, location: null }, { ...ROW, location: undefined }, false),
+    ).toBe(null)
   })
 
   it('ignores the seconds the dialog drops from a stored time', () => {
     const row: SeriesScopeRow = { ...ROW, start: local(6, 9, 0, 30), end: local(6, 10, 0, 45) }
-    expect(seriesScopeEdit(UNTOUCHED, row)).toBeNull()
+    expect(seriesScopeEdit(UNTOUCHED, row, false)).toBeNull()
   })
 
   it('treats an all-day save on the same local days as no time change', () => {
@@ -68,6 +68,7 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, allDay: true, startAt: local(6, 0, 0), endAt: local(7, 23, 59) },
         row,
+        false,
       ),
     ).toBeNull()
   })
@@ -86,6 +87,7 @@ describe('seriesScopeEdit', () => {
           descriptionVisible: true,
         },
         ROW,
+        false,
       ),
     ).toEqual({
       fields: {
@@ -102,7 +104,7 @@ describe('seriesScopeEdit', () => {
 
   it('carries details whenever the dialog emits them (it does only on a change)', () => {
     const details = [{ id: 'n1', kind: 'note' as const, text: 'Hydrate', shared: false }]
-    expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW)).toEqual({ fields: { details } })
+    expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, false)).toEqual({ fields: { details } })
   })
 
   it('carries a changed reminder and fixed flag, comparing a stored absent reminder as null', () => {
@@ -110,10 +112,13 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, remindMinutesBefore: 10 },
         { ...ROW, remindMinutesBefore: undefined },
+        false,
       ),
     ).toEqual({ fields: { remindMinutesBefore: 10 } })
-    expect(seriesScopeEdit({ ...UNTOUCHED, remindMinutesBefore: null }, ROW)).toBeNull()
-    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, ROW)).toEqual({ fields: { fixed: true } })
+    expect(seriesScopeEdit({ ...UNTOUCHED, remindMinutesBefore: null }, ROW, false)).toBeNull()
+    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, ROW, false)).toEqual({
+      fields: { fixed: true },
+    })
   })
 
   it('ignores flags the dialog did not emit', () => {
@@ -125,19 +130,24 @@ describe('seriesScopeEdit', () => {
           endAt: UNTOUCHED.endAt,
           location: 'Park',
         },
-        { ...ROW, fixed: undefined, allDay: undefined },
+        { ...ROW, allDay: undefined },
+        false,
       ),
     ).toBeNull()
   })
 
   it('carries a changed time with its all-day flag', () => {
     expect(
-      seriesScopeEdit({ ...UNTOUCHED, startAt: local(6, 9, 30), endAt: local(6, 10, 30) }, ROW),
+      seriesScopeEdit(
+        { ...UNTOUCHED, startAt: local(6, 9, 30), endAt: local(6, 10, 30) },
+        ROW,
+        false,
+      ),
     ).toEqual({ startAt: local(6, 9, 30), endAt: local(6, 10, 30), allDay: false, fields: {} })
   })
 
   it('carries a changed end alone, and a switch to all day', () => {
-    expect(seriesScopeEdit({ ...UNTOUCHED, endAt: local(6, 11, 0) }, ROW)).toEqual({
+    expect(seriesScopeEdit({ ...UNTOUCHED, endAt: local(6, 11, 0) }, ROW, false)).toEqual({
       startAt: UNTOUCHED.startAt,
       endAt: local(6, 11, 0),
       allDay: false,
@@ -147,6 +157,7 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, allDay: true, startAt: local(6, 0, 0), endAt: local(6, 23, 59) },
         ROW,
+        false,
       ),
     ).toEqual({ startAt: local(6, 0, 0), endAt: local(6, 23, 59), allDay: true, fields: {} })
   })
@@ -162,26 +173,27 @@ describe('seriesScopeEdit', () => {
       seriesScopeEdit(
         { ...UNTOUCHED, allDay: true, startAt: local(8, 0, 0), endAt: local(8, 23, 59) },
         row,
+        false,
       ),
     ).toEqual({ startAt: local(8, 0, 0), endAt: local(8, 23, 59), allDay: true, fields: {} })
   })
 
-  it('sends no time while a stored fixed event stays fixed', () => {
-    const row: SeriesScopeRow = { ...ROW, fixed: true }
+  it('sends no time while an event the dialog opened fixed stays fixed', () => {
     expect(
       seriesScopeEdit(
         { ...UNTOUCHED, fixed: true, startAt: local(6, 11, 0), endAt: local(6, 12, 0) },
-        row,
+        ROW,
+        true,
       ),
     ).toBeNull()
   })
 
   it('sends the time with fixed:false when Fixed is turned off and the event moved', () => {
-    const row: SeriesScopeRow = { ...ROW, fixed: true }
     expect(
       seriesScopeEdit(
         { ...UNTOUCHED, fixed: false, startAt: local(6, 11, 0), endAt: local(6, 12, 0) },
-        row,
+        ROW,
+        true,
       ),
     ).toEqual({
       startAt: local(6, 11, 0),
@@ -191,14 +203,46 @@ describe('seriesScopeEdit', () => {
     })
   })
 
-  it('reads an absent stored fixed flag as not fixed', () => {
-    const row: SeriesScopeRow = { ...ROW, fixed: undefined }
-    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: false }, row)).toBeNull()
-    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, row)).toEqual({ fields: { fixed: true } })
+  it('sends no time for a legacy save without a date', () => {
+    expect(seriesScopeEdit({ ...UNTOUCHED, startAt: null, endAt: null }, ROW, false)).toBeNull()
+  })
+})
+
+// #945: the calendar's live row can change while the edit dialog is open (a
+// chip lock landing, another tab), so `fixed` is compared with the value the
+// dialog opened with, never the row's: only a change the person made is sent,
+// and a stale `fixed: false` never lifts the server's fixed guard.
+describe('seriesScopeEdit against the Fixed the dialog opened with (#945)', () => {
+  // The live row, fixed or unfixed since the dialog opened.
+  const FIXED_SINCE = { ...ROW, fixed: true }
+  const UNFIXED_SINCE = { ...ROW, fixed: false }
+  const MOVED = { startAt: local(6, 11, 0), endAt: local(6, 12, 0) }
+
+  it("sends a stale dialog's move with no fixed", () => {
+    expect(seriesScopeEdit({ ...UNTOUCHED, ...MOVED, fixed: false }, FIXED_SINCE, false)).toEqual({
+      ...MOVED,
+      allDay: false,
+      fields: {},
+    })
   })
 
-  it('sends no time for a legacy save without a date', () => {
-    expect(seriesScopeEdit({ ...UNTOUCHED, startAt: null, endAt: null }, ROW)).toBeNull()
+  it('sends a deliberate unfix plus a move as fixed:false with the time', () => {
+    expect(seriesScopeEdit({ ...UNTOUCHED, ...MOVED, fixed: false }, UNFIXED_SINCE, true)).toEqual({
+      ...MOVED,
+      allDay: false,
+      fields: { fixed: false },
+    })
+  })
+
+  it('sends a deliberate fix as fixed:true', () => {
+    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, FIXED_SINCE, false)).toEqual({
+      fields: { fixed: true },
+    })
+  })
+
+  it('sends no time while a dialog opened fixed stays fixed, though the row changed since', () => {
+    const row = { ...UNFIXED_SINCE, start: local(6, 7, 0), end: local(6, 8, 0) }
+    expect(seriesScopeEdit({ ...UNTOUCHED, fixed: true }, row, true)).toBeNull()
   })
 })
 
@@ -231,6 +275,7 @@ describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
           wallClockSlot: slot,
         },
         row,
+        false,
       ),
     ).toEqual({
       startAt: '2026-03-08T07:00:00.000Z',
@@ -259,6 +304,7 @@ describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
           wallClockSlot: slot,
         },
         row,
+        false,
       ),
     ).toEqual({
       startAt: '2026-03-29T00:15:00.000Z',
@@ -288,6 +334,7 @@ describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
           wallClockSlot: slot,
         },
         row,
+        false,
       ),
     ).toEqual({
       startAt: '2026-03-08T07:00:00.000Z',
@@ -309,7 +356,8 @@ describe('seriesScopeEdit with a time typed in a spring-forward gap', () => {
           endAt: new Date(2026, 2, 8, 3, 0).toISOString(),
           wallClockSlot: { startMinutes: 150, durationMin: 30 },
         },
-        { ...ROW, fixed: true },
+        ROW,
+        true,
       ),
     ).toBeNull()
   })
