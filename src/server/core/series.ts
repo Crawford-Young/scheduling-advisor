@@ -1060,22 +1060,39 @@ async function editRule(
  * sees the change again. The batch needs no read between its statements: the
  * carry's values are the save's own. A series gone since the read leaves no
  * occurrence of it to match (its delete takes them or unlinks them).
+ *
+ * `values` holds no rule column but the variants a save changes (#922). Those,
+ * and the fills, are worked out from the rule as `read` (its days, variants
+ * and zone), so then the series row is written only while it holds that rule
+ * (`ruleAsRead`), and `ruleWriteHeld` fails the batch before any occurrence
+ * write when an edit since the read changed it (#851). A fixed, reminder or
+ * tracked carry reads no rule and lands beside such an edit.
  */
 async function carryToOccurrences(
   userId: string,
-  seriesId: string,
+  read: SeriesRow,
   values: Partial<SeriesInsert>,
   now: Date,
   change: OccurrenceChange,
 ): Promise<SeriesResult> {
+  const seriesId = read.id
   try {
     // Built before the batch: a missing part throws with nothing sent.
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
+    const asRead =
+      values.dayVariants !== undefined ||
+      change.fills.days.length > 0 ||
+      change.fills.base.length > 0
     const seriesWrite = db
       .update(eventSeries)
       .set({ ...values, updatedAt: SERIES_STAMP })
-      .where(ownSeriesRow(seriesId, userId))
+      .where(
+        asRead
+          ? allOf(ownSeriesRow(seriesId, userId), ruleAsRead(read))
+          : ownSeriesRow(seriesId, userId),
+      )
       .returning()
+    const held = asRead ? [ruleWriteHeld(seriesId, userId)] : []
     const carried =
       change.fixed !== undefined || change.lead
         ? [db.update(events).set(carriedOccurrenceValues(now, change)).where(upcoming)]
@@ -1083,12 +1100,11 @@ async function carryToOccurrences(
     const retracked =
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
     const filled = fillWrites(upcoming, change.zone, change.fills, now)
-    const [[updated]] = await db.batch([seriesWrite, ...carried, ...retracked, ...filled])
+    const [[updated]] = await db.batch([seriesWrite, ...held, ...carried, ...retracked, ...filled])
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
-    // The name only: a driver error holds the statement and its bound values.
     logger.error(
-      { userId, seriesId, errorName: errorName(unwrapQueryError(err)) },
+      { userId, seriesId, ...seriesWriteFailure(err) },
       'Series occurrences update failed',
     )
     return { error: OCCURRENCES_UPDATE_ERROR }
@@ -1243,7 +1259,9 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     startsAt: current.startsAt,
     timeZone: merged.timeZone ?? null,
   })
-  const updateValues: Partial<SeriesInsert> = {
+  // The save's own fields. The rule's are written by a rule edit, or by a
+  // save that changes the variants, and then only as read (#922, below).
+  const fillValues: Partial<SeriesInsert> = {
     title: merged.title,
     description: merged.description ?? null,
     location: merged.location ?? null,
@@ -1256,17 +1274,6 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     fixed: merged.fixed,
     remindMinutesBefore: merged.remindMinutesBefore ?? null,
     ...(merged.details !== undefined ? { details: merged.details } : {}),
-    freq: merged.freq,
-    weekdays: merged.weekdays ?? null,
-    dayOfMonth: merged.dayOfMonth ?? null,
-    nthOrdinal: merged.nthOrdinal ?? null,
-    nthWeekday: merged.nthWeekday ?? null,
-    month: merged.month ?? null,
-    startMinutes: merged.startMinutes,
-    durationMin: merged.durationMin,
-    timeZone: merged.timeZone ?? null,
-    until: merged.until ?? null,
-    dayVariants: merged.dayVariants,
     // The series row only: switching it off leaves the person's items where they are (#758).
     ...(usesGear !== undefined ? { usesGear } : {}),
   }
@@ -1291,33 +1298,56 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     const day = scoped
       ? { weekday, fill: dayFills.find((dayFill) => dayFill.weekday === weekday)?.fill ?? {} }
       : undefined
-    const edited = await editRule(userId, current, updateValues, editWindow, now, day, fills)
+    const ruleValues: Partial<SeriesInsert> = {
+      freq: merged.freq,
+      weekdays: merged.weekdays ?? null,
+      dayOfMonth: merged.dayOfMonth ?? null,
+      nthOrdinal: merged.nthOrdinal ?? null,
+      nthWeekday: merged.nthWeekday ?? null,
+      month: merged.month ?? null,
+      startMinutes: merged.startMinutes,
+      durationMin: merged.durationMin,
+      timeZone: merged.timeZone ?? null,
+      until: merged.until ?? null,
+      dayVariants: merged.dayVariants,
+    }
+    const values = { ...fillValues, ...ruleValues }
+    const edited = await editRule(userId, current, values, editWindow, now, day, fills)
     if ('error' in edited) return edited
     updated = edited.data
-  } else if (
-    fixedChanged ||
-    reminderChanged ||
-    trackedChanged ||
-    dayFills.length > 0 ||
-    fills.base.length > 0
-  ) {
-    const carriedSave = await carryToOccurrences(userId, id, updateValues, now, {
-      fixed: fixedChanged ? merged.fixed : undefined,
-      lead: reminderChanged ? { value: merged.remindMinutesBefore ?? null } : undefined,
-      tracked: trackedChanged ? merged.tracked : undefined,
-      fills,
-      zone: current.timeZone ?? DEFAULT_TIME_ZONE,
-    })
-    if ('error' in carriedSave) return carriedSave
-    updated = carriedSave.data
   } else {
-    const [row] = await db
-      .update(eventSeries)
-      .set({ ...updateValues, updatedAt: SERIES_STAMP })
-      .where(ownSeriesRow(id, userId))
-      .returning()
-    if (!row) return { error: NOT_FOUND }
-    updated = row
+    // No rule change, so no rule column is written back from the read: an
+    // "All in series" move or an "Every <Weekday>" edit since then stands
+    // (#922). The variants alone may change here (a title, a description or
+    // details), and are written guarded (`carryToOccurrences`).
+    const variantsChanged = !isDeepStrictEqual(merged.dayVariants, current.dayVariants)
+    const values = variantsChanged ? { ...fillValues, dayVariants: merged.dayVariants } : fillValues
+    if (
+      fixedChanged ||
+      reminderChanged ||
+      trackedChanged ||
+      variantsChanged ||
+      dayFills.length > 0 ||
+      fills.base.length > 0
+    ) {
+      const carriedSave = await carryToOccurrences(userId, current, values, now, {
+        fixed: fixedChanged ? merged.fixed : undefined,
+        lead: reminderChanged ? { value: merged.remindMinutesBefore ?? null } : undefined,
+        tracked: trackedChanged ? merged.tracked : undefined,
+        fills,
+        zone: current.timeZone ?? DEFAULT_TIME_ZONE,
+      })
+      if ('error' in carriedSave) return carriedSave
+      updated = carriedSave.data
+    } else {
+      const [row] = await db
+        .update(eventSeries)
+        .set({ ...values, updatedAt: SERIES_STAMP })
+        .where(ownSeriesRow(id, userId))
+        .returning()
+      if (!row) return { error: NOT_FOUND }
+      updated = row
+    }
   }
 
   revalidatePath('/calendar')

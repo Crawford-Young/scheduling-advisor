@@ -6,7 +6,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // unguarded write drops the other one. Here the other write is the app's own,
 // committed just before the writer's batch leaves (`justBefore`), and the rows
 // are read back: the writer refuses with its own failure and writes nothing.
-// Only `next/cache` and `server-only` are mocked.
+// A save that changes no rule (#922) never writes the rule back: it lands
+// beside the other write, or refuses when it writes variants or fills rows
+// worked out from the rule it read. Only `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -32,6 +34,8 @@ const MS_PER_HOUR = 60 * 60 * 1000
 const MS_PER_DAY = 24 * MS_PER_HOUR
 /** How far ahead an ending series' `until` lies: past its first weeks' occurrences. */
 const UNTIL_DAYS_AHEAD = 60
+/** A reminder lead time the series did not have. */
+const REMIND_LEAD = 10
 /** Every series writer's first write: the series row, at the head of its batch. */
 const SERIES_ROW_UPDATE = 'update "event_series"'
 /** A rule edit's failure (`editRule`), the text the Events page shows. */
@@ -274,5 +278,156 @@ describe('a rule edit (`editRule`, through `updateSeriesFor`) against a weekday�
     expect(new Set((await upcomingOf(id)).map((row) => row.startAt.getUTCHours()))).toEqual(
       new Set([MOVED_HOUR]),
     )
+  })
+})
+
+describe('a save that changes no rule (`updateSeriesFor`) against a rule write (#922)', () => {
+  /** "All in series": the next occurrence an hour later, and the series with it. */
+  async function moveAll(seriesId: string): Promise<object> {
+    const [next] = await upcomingOf(seriesId)
+    return updateSeriesOccurrencesFor(OWNER, {
+      eventId: next!.id,
+      startAt: new Date(next!.startAt.getTime() + MS_PER_HOUR).toISOString(),
+      endAt: new Date(next!.endAt.getTime() + MS_PER_HOUR).toISOString(),
+    })
+  }
+
+  /** "Every Wednesday": the next Wednesday an hour later, and Wednesday's variant with it. */
+  async function moveWednesdays(seriesId: string): Promise<object> {
+    const [wednesday] = await upcomingOf(seriesId, WEDNESDAY)
+    return updateSeriesDayFor(OWNER, {
+      eventId: wednesday!.id,
+      startAt: new Date(wednesday!.startAt.getTime() + MS_PER_HOUR).toISOString(),
+      endAt: new Date(wednesday!.endAt.getTime() + MS_PER_HOUR).toISOString(),
+    })
+  }
+
+  /** A variant change that fills no row and rebuilds nothing: Monday's own details. */
+  const MONDAY_DETAILS = [
+    { weekday: MONDAY, details: [{ id: 'n1', kind: 'note', text: 'Bring chalk', shared: false }] },
+  ]
+
+  // Each save writes the series row alone or with a carry of its own, nothing
+  // worked out from the rule: fixed and the reminder carry, the colour is a
+  // plain write.
+  const landing = [
+    ['fixed', { fixed: true }],
+    ['reminder', { remindMinutesBefore: REMIND_LEAD }],
+    ['colour', { color: '#2563eb' }],
+  ] as const
+
+  it.each(landing)(
+    'a %s save lands beside an "All in series" move, and the move’s rule and rows stand',
+    async (_save, change) => {
+      const id = await seedSeries()
+      const other = landsFirst(() => moveAll(id))
+
+      const result = await updateSeriesFor(OWNER, { id, ...change })
+
+      expect(other()).toBe(true)
+      expect(result).toHaveProperty('data')
+      const stored = await seriesOf(id)
+      expect(stored).toMatchObject(change)
+      expect(stored.startMinutes).toBe(MOVED_HOUR * MINUTES_PER_HOUR)
+      const hours = (await upcomingOf(id)).map((row) => row.startAt.getUTCHours())
+      expect(hours.length).toBeGreaterThan(0)
+      expect(new Set(hours)).toEqual(new Set([MOVED_HOUR]))
+    },
+  )
+
+  it.each(landing)(
+    'a %s save lands beside an "Every Wednesday" move, and the weekday’s variant stands',
+    async (_save, change) => {
+      const id = await seedSeries([MONDAY, WEDNESDAY])
+      const other = landsFirst(() => moveWednesdays(id))
+
+      const result = await updateSeriesFor(OWNER, { id, ...change })
+
+      expect(other()).toBe(true)
+      expect(result).toHaveProperty('data')
+      const stored = await seriesOf(id)
+      expect(stored).toMatchObject(change)
+      expect(stored.startMinutes).toBe(START_HOUR * MINUTES_PER_HOUR)
+      expect(stored.dayVariants).toEqual([
+        expect.objectContaining({
+          weekday: WEDNESDAY,
+          startMinutes: MOVED_HOUR * MINUTES_PER_HOUR,
+        }),
+      ])
+      const wednesdays = (await upcomingOf(id, WEDNESDAY)).map((row) => row.startAt.getUTCHours())
+      expect(wednesdays.length).toBeGreaterThan(0)
+      expect(new Set(wednesdays)).toEqual(new Set([MOVED_HOUR]))
+    },
+  )
+
+  it('refuses a title save whose rule moved since its read, and leaves the move’s rule and rows', async () => {
+    const id = await seedSeries()
+    const other = landsFirst(() => moveAll(id))
+
+    const result = await updateSeriesFor(OWNER, { id, title: 'Renamed' })
+
+    expect(other()).toBe(true)
+    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    const stored = await seriesOf(id)
+    expect(stored.title).toBe('Gym')
+    expect(stored.startMinutes).toBe(MOVED_HOUR * MINUTES_PER_HOUR)
+    const upcoming = await upcomingOf(id)
+    expect(upcoming.length).toBeGreaterThan(0)
+    expect(new Set(upcoming.map((row) => row.startAt.getUTCHours()))).toEqual(new Set([MOVED_HOUR]))
+    expect(new Set(upcoming.map((row) => row.title))).toEqual(new Set(['Gym']))
+  })
+
+  it('refuses a title save whose variants changed since its read, and keeps the weekday’s title', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const other = landsFirst(async () => {
+      const [wednesday] = await upcomingOf(id, WEDNESDAY)
+      return updateSeriesDayFor(OWNER, { eventId: wednesday!.id, title: 'Arm day' })
+    })
+
+    const result = await updateSeriesFor(OWNER, { id, title: 'Renamed' })
+
+    expect(other()).toBe(true)
+    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    const stored = await seriesOf(id)
+    expect(stored.title).toBe('Gym')
+    expect(stored.dayVariants).toEqual([{ weekday: WEDNESDAY, title: 'Arm day' }])
+    expect(new Set((await upcomingOf(id, WEDNESDAY)).map((row) => row.title))).toEqual(
+      new Set(['Arm day']),
+    )
+    expect(new Set((await upcomingOf(id, MONDAY)).map((row) => row.title))).toEqual(
+      new Set(['Gym']),
+    )
+  })
+
+  it('refuses a variant save whose rule moved since its read, and leaves the move’s rule', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const other = landsFirst(() => moveAll(id))
+
+    const result = await updateSeriesFor(OWNER, { id, dayVariants: MONDAY_DETAILS })
+
+    expect(other()).toBe(true)
+    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+    const stored = await seriesOf(id)
+    expect(stored.startMinutes).toBe(MOVED_HOUR * MINUTES_PER_HOUR)
+    expect(stored.dayVariants).toEqual([])
+  })
+
+  it('writes the title and fills the rows when nothing changed the rule', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+
+    const result = await updateSeriesFor(OWNER, { id, title: 'Renamed' })
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesOf(id)).title).toBe('Renamed')
+    expect(new Set((await upcomingOf(id)).map((row) => row.title))).toEqual(new Set(['Renamed']))
+  })
+
+  it('writes the variant when nothing changed the rule', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+
+    const result = await updateSeriesFor(OWNER, { id, dayVariants: MONDAY_DETAILS })
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesOf(id)).dayVariants).toEqual(MONDAY_DETAILS)
   })
 })
