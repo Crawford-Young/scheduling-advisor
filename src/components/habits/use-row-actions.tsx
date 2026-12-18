@@ -92,20 +92,35 @@ function sharingFields(values: EventFormValues): SharingFields {
   }
 }
 
-interface TrackingFields {
+/** The Fixed and tracking values a series dialog is seeded with when it opens. */
+interface SeriesFlags {
+  readonly fixed: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
 }
 
+function seriesFlags(series: SeriesActionsRow): SeriesFlags {
+  return { fixed: series.fixed, tracked: series.tracked, weeklyTarget: series.weeklyTarget }
+}
+
 /**
- * The tracking keys of a submit, present only when the dialog emitted them
- * (it does whenever it shows the tracking fields) — so an edit never clears a
- * row's tracking by omission.
+ * The Fixed and tracking keys of a series save, each present only when the
+ * person changed it in the dialog (#933); the tracking keys only when the
+ * dialog emitted them (it does whenever it shows the tracking fields), so an
+ * edit never clears them by omission. A key left as seeded is not sent, so
+ * a Fixed or Tracked switch flipped elsewhere since the dialog opened (the
+ * Events row's tracked switch) stands, and a stale `fixed: false` never lifts
+ * updateSeries' guard on a rule change to a series fixed since then.
  */
-function trackingFields(values: EventFormValues): TrackingFields | Record<string, never> {
-  return values.tracked === undefined
-    ? {}
-    : { tracked: values.tracked, weeklyTarget: values.weeklyTarget ?? null }
+function changedSeriesFlags(values: EventFormValues, seeded: SeriesFlags): Partial<SeriesFlags> {
+  const { fixed, tracked } = values
+  // The dialog emits the target beside `tracked`, null when it is not a habit.
+  const weeklyTarget = values.weeklyTarget ?? null
+  return {
+    ...(fixed !== undefined && fixed !== seeded.fixed ? { fixed } : {}),
+    ...(tracked !== undefined && tracked !== seeded.tracked ? { tracked } : {}),
+    ...(tracked !== undefined && weeklyTarget !== seeded.weeklyTarget ? { weeklyTarget } : {}),
+  }
 }
 
 interface FixedField {
@@ -607,6 +622,9 @@ export function useSeriesActions({
   // fields hold them from then on, so a save is compared with them, never with
   // a seed built on a later day (#436) or from a row refreshed since (#927).
   const [seed, setSeed] = useState(() => buildSeriesSeed(series))
+  // Fixed and tracking as seeded, taken with the seed: a save sends only the
+  // ones the person changed, never a value from before a switch elsewhere (#933).
+  const [seededFlags, setSeededFlags] = useState(() => seriesFlags(series))
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   // Asked each time either dialog opens; zero until the answer lands (#285).
@@ -696,8 +714,7 @@ export function useSeriesActions({
         ...sharingFields(values),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
-        ...trackingFields(values),
-        ...fixedField(values),
+        ...changedSeriesFlags(values, seededFlags),
         ...reminderField(values),
         // Present only when the switch changed: a switch-only save touches no occurrence.
         ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
@@ -744,8 +761,7 @@ export function useSeriesActions({
           keptFixedCount={keptFixedCount}
           imported={series.imported}
           initialValues={{
-            tracked: series.tracked,
-            weeklyTarget: series.weeklyTarget,
+            ...seededFlags,
             title: series.title,
             ...seed,
             allDay: false,
@@ -755,7 +771,6 @@ export function useSeriesActions({
             description: series.description ?? undefined,
             locationVisible: series.locationVisible,
             descriptionVisible: series.descriptionVisible,
-            fixed: series.fixed,
             details: series.details,
             remindMinutesBefore: series.remindMinutesBefore,
             usesGear: series.usesGear,
@@ -778,6 +793,7 @@ export function useSeriesActions({
     isPending,
     openEdit: () => {
       setSeed(buildSeriesSeed(series))
+      setSeededFlags(seriesFlags(series))
       setEditOpen(true)
     },
     openDelete: () => setDeleteOpen(true),

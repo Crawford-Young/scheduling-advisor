@@ -420,6 +420,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         >
           series-save-new-time
         </button>
+        <button
+          type="button"
+          onClick={() => onSubmit({ ...untouchedSubmit(seeded), weeklyTarget: 5 })}
+        >
+          series-save-new-target
+        </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_FIXED)}>
           series-save-fixed
         </button>
@@ -882,7 +888,9 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     const payload = updateSeriesMock.mock.calls[0]![0]
-    expect(payload).toMatchObject({ id: 'series-1', title: 'Stretch', fixed: true })
+    expect(payload).toMatchObject({ id: 'series-1', title: 'Stretch' })
+    // Fixed was left as seeded, so the save sends no `fixed` either (#933).
+    expect(payload).not.toHaveProperty('fixed')
     for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
   })
 
@@ -907,7 +915,8 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     const payload = updateSeriesMock.mock.calls[0]![0]
-    expect(payload).toMatchObject({ id: 'series-1', title: 'Stretch', fixed: false })
+    expect(payload).toMatchObject({ id: 'series-1', title: 'Stretch' })
+    expect(payload).not.toHaveProperty('fixed')
     for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
   })
 
@@ -994,6 +1003,73 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'series-save-fixed' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ id: 'series-1', fixed: true })
+  })
+
+  // #933: Fixed was switched elsewhere while the dialog was open. A save that
+  // leaves the dialog's Fixed as seeded must not put the old value back.
+  async function saveAfterFixedElsewhere(
+    opened: boolean,
+    button: string,
+  ): Promise<Record<string, unknown>> {
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries({ fixed: opened })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    view.rerender(<SeriesHarness series={makeSeries({ fixed: !opened })} />)
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    return updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  it('a save from a dialog opened before the series was fixed elsewhere sends no fixed (#933)', async () => {
+    const payload = await saveAfterFixedElsewhere(false, 'series-save-colour-only')
+    expect(payload).toMatchObject({ id: 'series-1', color: 'green' })
+    expect(payload).not.toHaveProperty('fixed')
+  })
+
+  it('a save from a dialog opened before the series was unfixed elsewhere sends no fixed (#933)', async () => {
+    const payload = await saveAfterFixedElsewhere(true, 'series-save-colour-only')
+    expect(payload).toMatchObject({ id: 'series-1', color: 'green' })
+    expect(payload).not.toHaveProperty('fixed')
+  })
+
+  // #933: a stale fixed:false beside a rule change would lift updateSeriesFor's
+  // fixed guard. With no `fixed` key the guard holds and the save is refused
+  // ('refuses a rule change on a fixed series unless the same call un-fixes it',
+  // src/server/core/series.test.ts), so the series is never unfixed unasked.
+  it('a rule change from a dialog opened before the series was fixed sends no fixed (#933)', async () => {
+    const payload = await saveAfterFixedElsewhere(false, 'series-save-new-weekdays')
+    expect(payload).toMatchObject({ freq: 'weekly', weekdays: [0, 6] })
+    expect(payload).not.toHaveProperty('fixed')
+  })
+})
+
+describe('useSeriesActions — tracking from a stale dialog (#933)', () => {
+  beforeEach(() => {
+    updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
+  })
+
+  // The Events row's tracked switch turned tracking off while the dialog was open.
+  async function saveAfterUntrackedElsewhere(button: string): Promise<Record<string, unknown>> {
+    const user = userEvent.setup()
+    const view = render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    view.rerender(<SeriesHarness series={makeSeries({ tracked: false })} />)
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    return updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  it('a save that leaves tracking as seeded sends no tracking fields', async () => {
+    const payload = await saveAfterUntrackedElsewhere('series-save-colour-only')
+    expect(payload).toMatchObject({ id: 'series-1', color: 'green' })
+    expect(payload).not.toHaveProperty('tracked')
+    expect(payload).not.toHaveProperty('weeklyTarget')
+  })
+
+  it('a weekly-target-only save sends the target alone, not the seeded tracked', async () => {
+    const payload = await saveAfterUntrackedElsewhere('series-save-new-target')
+    expect(payload).toMatchObject({ weeklyTarget: 5 })
+    expect(payload).not.toHaveProperty('tracked')
   })
 })
 
@@ -1412,9 +1488,9 @@ describe('useSeriesActions', () => {
     expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(SERIES_DETAILS)
   })
 
-  it('passes tracking through to updateSeries, and omits it when the submit has none', async () => {
+  it('passes changed tracking through to updateSeries, and omits it when the submit has none', async () => {
     const user = userEvent.setup()
-    render(<SeriesHarness series={makeSeries()} />)
+    render(<SeriesHarness series={makeSeries({ tracked: false, weeklyTarget: null })} />)
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() =>
