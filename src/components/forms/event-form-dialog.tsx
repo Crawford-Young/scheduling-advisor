@@ -429,6 +429,12 @@ const FIXED_HINT = 'Turn off Fixed to change the time'
 /** What Google's next change to an imported row replaces (the sync's own field list). */
 const GOOGLE_IMPORT_NOTE =
   'Imported from Google Calendar. A change to it there replaces the title, time, location and description here.'
+/** An imported series: the sync also rewrites its repeat rule, end date and time zone. */
+const GOOGLE_IMPORT_SERIES_NOTE =
+  'Imported from Google Calendar. A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
+/** An imported occurrence: a change to its series regenerates it, dropping the edits Google does not hold. */
+const GOOGLE_IMPORT_OCCURRENCE_NOTE =
+  'Imported from Google Calendar. A change to its series there regenerates this event, so colour, details and reminder edits are lost.'
 const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
 // Owner ruling: a series' Fixed change also reaches its upcoming events.
 const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
@@ -868,6 +874,11 @@ export function EventFormDialog({
   // Google rewrites an imported row only while it is not fixed (#444).
   const isImportedEdit = isEdit && imported
   const importNoteShown = isImportedEdit && !fixed
+  const importNote = isSeriesEdit
+    ? GOOGLE_IMPORT_SERIES_NOTE
+    : seriesOccurrence
+      ? GOOGLE_IMPORT_OCCURRENCE_NOTE
+      : GOOGLE_IMPORT_NOTE
   const fixedSwitchDescribedBy =
     [
       fixed ? fixedHintId : null,
@@ -1241,7 +1252,7 @@ export function EventFormDialog({
                 data-testid="google-import-note"
                 className={cn('text-muted-foreground text-xs', importNoteShown && 'mt-1.5')}
               >
-                {importNoteShown && <span>{GOOGLE_IMPORT_NOTE}</span>}
+                {importNoteShown && <span>{importNote}</span>}
               </p>
             )}
           </div>
