@@ -364,6 +364,36 @@ describe('a Google override of an occurrence the sync may not replace (#420)', (
     expect(await rowsOnDayOf(seriesId, completed.startAt)).toEqual([completed, pending])
     expect(await linkOf(childId)).toMatchObject({ kind: 'cancelled', state: 'active', seriesId })
   })
+
+  it('an RDATE on an upcoming completed occurrence adds no second row beside it (#880)', async () => {
+    const calendarId = 'rdate-completed@example.com'
+    const master = 'gym0880r'
+    const seriesId = await importSeries(calendarId, master)
+    const completed = await completeUpcoming(seriesId)
+    const first = new Date(nextMondaySlot().getTime() - MASTER_WEEKS_BACK * MS_PER_WEEK)
+
+    // The new rule ends the week before the completed Monday, so the series is
+    // rebuilt without it, but an RDATE names that Monday again.
+    await syncChange(
+      calendarId,
+      {
+        id: master,
+        etag: '"m2"',
+        status: 'confirmed',
+        summary: 'Gym',
+        start: utc(first),
+        end: utc(new Date(first.getTime() + DURATION_MIN * MS_PER_MINUTE)),
+        recurrence: [
+          `RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=${icalUtc(new Date(completed.startAt.getTime() - MS_PER_WEEK))}`,
+          `RDATE:${icalUtc(completed.startAt)}`,
+        ],
+        iCalUID: `${master}@example.test`,
+      },
+      `${master}-t2`,
+    )
+
+    expect(await rowsOnDayOf(seriesId, completed.startAt)).toEqual([completed])
+  })
 })
 
 describe('a Google override of a checked-in occurrence (#813)', () => {
