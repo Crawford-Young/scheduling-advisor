@@ -870,7 +870,7 @@ describe('the state read', () => {
     )
   })
 
-  it('reads a linked series’ pending occurrences back to FIRST_SYNC_PAST_DAYS', async () => {
+  it('reads a linked series’ occurrences of any status back to FIRST_SYNC_PAST_DAYS (#880)', async () => {
     play({ series: [seriesColumns()] })
 
     await syncGoogleCalendar(USER, CAL, NOW)
@@ -881,12 +881,12 @@ describe('the state read', () => {
       /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
     )
     expect(shape(occurrences!.sql)).toMatch(
-      /where \("events"\."user_id" = \? and "events"\."series_id" in \(\?\) and "events"\."status" = \? and "events"\."start_at" >= \?\)$/,
+      /where \("events"\."user_id" = \? and "events"\."series_id" in \(\?\) and "events"\."start_at" >= \?\)$/,
     )
+    // A completed one too: a rebuild's clear keeps it, so no RDATE may land beside it.
     expect(occurrences!.params).toEqual([
       USER,
       SERIES,
-      'pending',
       new Date(NOW.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY).toISOString(),
     ])
   })
@@ -2973,7 +2973,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
     expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
   })
 
-  it('reads a donor series and its pending occurrences, so a child finds its slot', async () => {
+  it('reads a donor series and its occurrences of any status, so a child finds its slot', async () => {
     read.listGoogleEvents.mockResolvedValueOnce(
       listed([{ ...DAILY_MASTER, id: 'gym-b', iCalUID: UID }]),
     )
@@ -2988,7 +2988,8 @@ describe('#377 a deselected calendar’s link moves here', () => {
     expect(series!.params).toEqual([USER, SERIES])
     const occurrences = callsMatching(OCCURRENCE_READ)
     expect(occurrences).toHaveLength(1)
-    expect(occurrences[0]!.params).toEqual(expect.arrayContaining([USER, SERIES, 'pending']))
+    expect(occurrences[0]!.params).toEqual(expect.arrayContaining([USER, SERIES]))
+    expect(occurrences[0]!.params).not.toContain('pending')
     expect(callsMatching(DONOR_TARGET_READ)).toEqual([])
     expect(vi.mocked(planSync).mock.calls[0]![0].series.get(SERIES)).toMatchObject({ id: SERIES })
     expect(callsMatching(MOVE)).toHaveLength(1)

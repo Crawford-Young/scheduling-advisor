@@ -699,9 +699,9 @@ const eventColumns = {
  * status and age: at every instant `applyChild` may find the occurrence at
  * (`seriesOccurrenceStarts`, which holds `movedSeriesStarts`). Only for a child
  * the plan may look a slot up for (`needsSlot`), under a stored `active` series
- * master link. The pending read
- * sees neither a completed row nor one older than FIRST_SYNC_PAST_DAYS, so
- * without this the plan would take such a slot as free and create the override
+ * master link. The occurrence read
+ * sees no row older than FIRST_SYNC_PAST_DAYS (it lists a completed one since
+ * #880), so without this the plan would take such a slot as free and create the override
  * beside its row; seen, the row holds the slot as a past pending one does, and
  * the override's link is suppressed. A cancellation reads its slot too (#587):
  * a held row there is the occurrence, so the pending row at a later candidate,
@@ -762,7 +762,7 @@ interface DonorRead {
 /**
  * The links a deselect released in the person's other calendars (#377 move):
  * `detached`, stamped, with `DESELECTED_ETAG`, for the listed items' iCalUIDs,
- * with their targets, their series and those series' pending occurrences, as
+ * with their targets, their series and those series' occurrences (any status), as
  * `readState` reads this calendar's. The plan takes one per item (`withDonors`)
  * and the batch moves it here. Owner-scoped; read in chunks of `INSERT_CHUNK`
  * iCalUIDs and ids, which are never logged.
@@ -800,7 +800,6 @@ async function readDonors(
         and(
           eq(events.userId, userId),
           inArray(events.seriesId, chunk),
-          eq(events.status, 'pending'),
           gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
         ),
       )
@@ -931,13 +930,13 @@ async function readState(userId: string, calendarId: string, now: Date) {
       ? []
       : await db
           // `checkedIn`: the row a rebuild's series clear keeps (#771), as `noCheckIn()` spares it.
+          // Any status: the clear keeps a completed row too, so no RDATE lands beside it (#880).
           .select({ ...eventColumns, checkedIn: hasCheckIn() })
           .from(events)
           .where(
             and(
               eq(events.userId, userId),
               inArray(events.seriesId, seriesIds),
-              eq(events.status, 'pending'),
               gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
             ),
           )
@@ -947,7 +946,7 @@ async function readState(userId: string, calendarId: string, now: Date) {
   }))
   return {
     links: new Map<string, LinkRow>(linkRows.map((row) => [row.googleEventId, row])),
-    // Targets last, so a target that is also a pending occurrence keeps its mark.
+    // Targets last, so a target that is also an occurrence keeps its mark.
     events: new Map<string, TargetEvent>([
       ...occurrences.map((row) => [row.id, row as TargetEvent] as const),
       ...linked.map((row) => [row.id, row] as const),

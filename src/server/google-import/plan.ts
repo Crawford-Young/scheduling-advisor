@@ -177,7 +177,7 @@ export interface SyncState {
    */
   readonly wholeUids?: ReadonlySet<string>
   /**
-   * Link targets, the pending occurrences of linked series, and the series'
+   * Link targets, the occurrences of linked series (any status, #880), and the series'
    * rows of any status and age at a listed override's slot (#420), by id.
    */
   readonly events: ReadonlyMap<string, TargetEvent>
@@ -980,22 +980,21 @@ export function planSync(input: SyncState): SyncPlan {
   }
 
   /**
-   * The instants of the series' rows its clear keeps (#771): upcoming and
-   * pending, named by no link, and either checked in or fixed, which is what
-   * the clear's `noCheckIn()`, `fixed = false` and `notLinked()` spare; not one
-   * this run deletes. The one notion of such a kept row for both `applyRdates`
-   * and `keptStarts`. A completed one is kept too, but the occurrence read
-   * lists pending rows only, so none reaches here.
+   * The instants of the series' upcoming rows its clear keeps (#771, #880):
+   * named by no link, and completed, checked in or fixed, which is what the
+   * clear's `status = 'pending'`, `noCheckIn()`, `fixed = false` and
+   * `notLinked()` spare; not one this run deletes. The one notion of such a
+   * kept row for both `applyRdates` and `keptStarts`; the occurrence read
+   * lists every status, so a completed row holds its instant.
    */
   const clearKeptStarts = (seriesId: string): number[] =>
     [...state.events.values()]
       .filter(
         (row) =>
           row.seriesId === seriesId &&
-          row.status === 'pending' &&
           row.startAt !== null &&
           row.startAt.getTime() > now.getTime() &&
-          (row.checkedIn === true || row.fixed) &&
+          (row.status === 'completed' || row.checkedIn === true || row.fixed) &&
           !rowLinks.has(row.id) &&
           // Matters for `keptStarts` only: `applyRdates` runs before any child deletes a row.
           !plan.eventDeletes.includes(row.id),

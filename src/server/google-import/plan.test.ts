@@ -1260,7 +1260,7 @@ describe('planSync: Google changes', () => {
 
   it.each([
     ['a completed row', 'completed', NOW],
-    // The run's `now` lies weeks past the row: older than the pending read's window.
+    // The run's `now` lies weeks past the row: older than the occurrence read's window.
     ['a pending row older than the window', 'pending', new Date('2027-03-01T00:00:00Z')],
   ] as const)(
     '%s at the slot holds it: the override is suppressed, a cancellation keeps it (#420)',
@@ -1316,8 +1316,8 @@ describe('planSync: Google changes', () => {
     (_label, held) => {
       // Which of the two is the slot's own row needs each row's original slot
       // (#300): the held row is taken, and the changeable pending row stays. The
-      // sync reads both for a cancellation: a fixed row through the pending read,
-      // a completed one through the slot read (`needsSlot`, #587).
+      // sync reads both for a cancellation: a fixed or upcoming completed row through the
+      // occurrence read (#880), an older one through the slot read (`needsSlot`, #587).
       const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
       const slot = new Date('2027-01-15T12:00:00Z')
       const links = map<LinkRow>([
@@ -1344,8 +1344,9 @@ describe('planSync: Google changes', () => {
   describe('a held row at a slot changes the plan of no child needsSlot leaves out (#577, #587)', () => {
     // sync.ts reads the series' rows of any status and age once per run, at
     // every instant `seriesOccurrenceStarts` names for each child `needsSlot`
-    // selects. A held row there (completed, or pending and older than the
-    // pending read) may change only those children's plans: for any other
+    // selects. A held row there that the occurrence read leaves out (one older
+    // than it, completed or pending; it lists every status since #880) may
+    // change only those children's plans: for any other
     // child it would be in the state or not depending on which other children
     // the run lists. Every instant `applyChild` tries is among those it reads
     // at, so a child it selects always sees its own slot's rows.
@@ -1403,10 +1404,11 @@ describe('planSync: Google changes', () => {
         const loose = candidates.map((at, i) =>
           event(`loose-${i}`, { seriesId: 's1', startAt: at }),
         )
+        // The run's `now` lies weeks past the old row: older than the occurrence read.
+        const OLD_NOW = new Date('2027-03-01T00:00:00Z')
         const helds = [
-          // The run's `now` lies weeks past the old row: older than the pending read.
-          ['completed', 'completed', NOW],
-          ['old pending', 'pending', new Date('2027-03-01T00:00:00Z')],
+          ['old completed', 'completed', OLD_NOW],
+          ['old pending', 'pending', OLD_NOW],
         ] as const
         for (const [heldLabel, status, now] of helds) {
           const plan = (
@@ -1440,10 +1442,10 @@ describe('planSync: Google changes', () => {
                   if (!selected) expect(withHeld, label).toEqual(without)
                   else changed ||= JSON.stringify(withHeld) !== JSON.stringify(without)
                 }
-              // Not vacuous: a new override always looks its slot up, and so does a
-              // new cancellation, which only a held row it may not delete can stop.
-              const probe = childLink === undefined
-              if (probe && (childStatus === 'confirmed' || status === 'completed')) {
+              // Not vacuous: a new override always looks its slot up. (A cancellation
+              // deletes no past row either way; an upcoming completed one is the
+              // occurrence read's, held by the #420 cancellation cases.)
+              if (childLink === undefined && childStatus === 'confirmed') {
                 expect(changed, `${heldLabel}: ${childStatus} with no link`).toBe(true)
               }
             }
@@ -3691,15 +3693,27 @@ describe('planSync: RDATE occurrences (#756)', () => {
         expect(heldAt(p, nov(9, 15))).toBe(false)
       })
 
-      it('holds no instant of a completed checked-in row (a pending read never lists one)', () => {
+      it.each<[string, Partial<TargetEvent>]>([
+        ['an upcoming completed row', {}],
+        ['an upcoming completed, checked-in row', { checkedIn: true }],
+      ])('adds no RDATE beside %s the clear keeps (#880)', (_n, fields) => {
         const done = event('k1', {
           seriesId: 'sw',
-          startAt: nov(12, 15),
+          startAt: nov(10, 15),
           status: 'completed',
-          checkedIn: true,
+          ...fields,
         })
         const p = rebuild([['k1', done]])
-        expect(heldAt(p, nov(12, 15))).toBe(false)
+        expect(p.seriesClears).toEqual(['sw'])
+        expect(startsOf(p)).toEqual([])
+        expect(linkOf(p, instanceId(nov(10, 15)))).toBeUndefined()
+        expect(heldAt(p, nov(10, 15))).toBe(true)
+      })
+
+      it('holds no instant of a past completed row, which no RDATE reaches', () => {
+        const done = event('k1', { seriesId: 'sw', startAt: nov(9, 15), status: 'completed' })
+        const p = rebuild([['k1', done]], { now: nov(10, 0) })
+        expect(heldAt(p, nov(9, 15))).toBe(false)
       })
 
       it('leaves a checked-in row another link names to that link, not to the clear', () => {
