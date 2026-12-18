@@ -102,6 +102,7 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
       timeZone: eventSeries.timeZone,
       startMinutes: eventSeries.startMinutes,
       importOffsetMin: eventSeries.importOffsetMin,
+      dayVariants: eventSeries.dayVariants,
     })
     .from(googleEventLinks)
     // The link's own user's series: a link never surfaces another person's row.

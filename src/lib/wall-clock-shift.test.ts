@@ -5,6 +5,7 @@ import {
   seriesOccurrenceStarts,
   typedSlotMove,
   wallClockShiftSeconds,
+  type MovedSeries,
 } from './wall-clock-shift'
 
 // cybond-specs#26 part 2: "All in series" moves every upcoming occurrence by
@@ -97,6 +98,54 @@ describe('movedSeriesSlot', () => {
     expect(
       movedSeriesSlot(moved('UTC', 7 * HOUR_MIN, HOUR_MIN), new Date('2027-01-05T06:00:30.500Z')),
     ).toEqual(new Date('2027-01-05T07:00:30.500Z'))
+  })
+
+  // #854: a weekday whose variant has its own start generates there, so the
+  // slot maps to that time, not the series-level one.
+  describe('a weekday variant with its own time (#854)', () => {
+    const wednesdayAt9: NonNullable<MovedSeries['dayVariants']> = [
+      { weekday: 3, startMinutes: 9 * HOUR_MIN },
+    ]
+    const series = (timeZone: string, startMinutes: number, dayVariants = wednesdayAt9) => ({
+      ...moved(timeZone, startMinutes, HOUR_MIN),
+      dayVariants,
+    })
+
+    it("maps to the variant's start on its weekday", () => {
+      // Google's rule 06:00, moved +1h to 07:00; Wednesday's variant is 09:00.
+      expect(
+        movedSeriesSlot(series('UTC', 7 * HOUR_MIN), new Date('2027-01-06T06:00:00Z')),
+      ).toEqual(new Date('2027-01-06T09:00:00Z'))
+    })
+
+    it("maps a weekday with no variant, or one with no start, by the series' start", () => {
+      const thursday = new Date('2027-01-07T06:00:00Z')
+      expect(movedSeriesSlot(series('UTC', 7 * HOUR_MIN), thursday)).toEqual(
+        new Date('2027-01-07T07:00:00Z'),
+      )
+      const noStart = series('UTC', 7 * HOUR_MIN, [{ weekday: 3 }])
+      expect(movedSeriesSlot(noStart, new Date('2027-01-06T06:00:00Z'))).toEqual(
+        new Date('2027-01-06T07:00:00Z'),
+      )
+    })
+
+    it("reads the weekday in the series' own zone", () => {
+      // Wed 21:00 EST (Thu 02:00Z) moved +1h: Wednesday's variant 23:00 EST = Thu 04:00Z.
+      expect(
+        movedSeriesSlot(
+          series(NEW_YORK, 22 * HOUR_MIN, [{ weekday: 3, startMinutes: 23 * HOUR_MIN }]),
+          new Date('2027-01-07T02:00:00Z'),
+        ),
+      ).toEqual(new Date('2027-01-07T04:00:00Z'))
+    })
+
+    it('reads the weekday the moved slot lands on when the move crosses midnight', () => {
+      // Google's Tue 23:00 moved +2h is Wed 01:00 in the Cybond rule; Wednesday's variant is 09:00.
+      const crossing = { ...moved('UTC', HOUR_MIN, 2 * HOUR_MIN), dayVariants: wednesdayAt9 }
+      expect(movedSeriesSlot(crossing, new Date('2027-01-05T23:00:00Z'))).toEqual(
+        new Date('2027-01-06T09:00:00Z'),
+      )
+    })
   })
 
   // #497: on the spring-forward day a rule inside the skipped hour generates
@@ -215,6 +264,18 @@ describe('seriesOccurrenceStarts', () => {
     expect(
       seriesOccurrenceStarts(moved(null, 10 * HOUR_MIN, 0), new Date('2027-01-04T09:00:00Z')),
     ).toEqual([new Date('2027-01-04T09:00:00Z'), new Date('2027-01-04T10:00:00Z')])
+  })
+
+  it("adds the weekday variant's start on the slot's day (#854)", () => {
+    // Monday 2027-01-04 edited to 10:00, its variant 11:00: the row stands at 11:00.
+    const series = {
+      ...moved(null, 10 * HOUR_MIN, 0),
+      dayVariants: [{ weekday: 1, startMinutes: 11 * HOUR_MIN }],
+    }
+    expect(seriesOccurrenceStarts(series, new Date('2027-01-04T09:00:00Z'))).toEqual([
+      new Date('2027-01-04T09:00:00Z'),
+      new Date('2027-01-04T11:00:00Z'),
+    ])
   })
 
   it('resolves an edited time in the spring-forward gap as generation does: the gap’s end', () => {
