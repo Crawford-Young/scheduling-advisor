@@ -360,6 +360,55 @@ describe('shiftVariantRule — day variants', () => {
     ).toBeNull()
   })
 
+  it('does not let an unused series start block a shift when every weekday has its own start', () => {
+    const covered = variantRule({
+      startMinutes: 1380,
+      dayVariants: [
+        { weekday: MONDAY, startMinutes: 540 },
+        { weekday: WEDNESDAY, startMinutes: 600 },
+      ],
+    })
+    // The series' 23:00 would cross midnight, but no row reads it: it clamps
+    // to the last minute of the day, which stays a valid fallback.
+    expect(
+      shiftVariantRule(covered, { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S }, true),
+    ).toEqual({
+      startMinutes: 1439,
+      durationMin: 60,
+      dayVariants: [
+        { weekday: MONDAY, startMinutes: 600 },
+        { weekday: WEDNESDAY, startMinutes: 660 },
+      ],
+    })
+    const early = variantRule({
+      startMinutes: 30,
+      dayVariants: [
+        { weekday: MONDAY, startMinutes: 540 },
+        { weekday: WEDNESDAY, startMinutes: 600 },
+      ],
+    })
+    expect(
+      shiftVariantRule(early, { shiftSeconds: -HOUR_S, lengthSeconds: HOUR_S }, true)?.startMinutes,
+    ).toBe(0)
+  })
+
+  it('still reads the series start when a rule weekday has no start of its own', () => {
+    const open = variantRule({
+      startMinutes: 1380,
+      dayVariants: [{ weekday: MONDAY, startMinutes: 540 }],
+    })
+    expect(shiftVariantRule(open, { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S }, true)).toBeNull()
+    const daily = variantRule({
+      freq: 'daily',
+      weekdays: null,
+      startMinutes: 1380,
+      dayVariants: [{ weekday: MONDAY, startMinutes: 540 }],
+    })
+    expect(
+      shiftVariantRule(daily, { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S }, true),
+    ).toBeNull()
+  })
+
   it('refuses a move that takes a variant start to another day, on either side', () => {
     const late = variantRule({ dayVariants: [{ weekday: MONDAY, startMinutes: 1410 }] })
     expect(shiftVariantRule(late, { shiftSeconds: HOUR_S, lengthSeconds: HOUR_S }, true)).toBeNull()
