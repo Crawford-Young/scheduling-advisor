@@ -3083,6 +3083,70 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
     }
   })
 
+  it('moves a donor whose row the person edited since the sync, then detaches it with its row untouched (#901)', () => {
+    // A deselect's etag never matches Google's, so only the row's own stamp
+    // says the person moved, resized or retitled it in Cybond.
+    const edited = (id: string, fields: Partial<TargetEvent> = {}): TargetEvent =>
+      event(id, { startAt: soon, editedSinceSync: true, ...fields })
+    const oneOff = planSync(
+      later({
+        items: [DENTIST],
+        donors: [dentistDonor('l1')],
+        events: map([['e1', edited('e1')]]),
+      }),
+    )
+    const override = planSync(
+      later({
+        items: [GYM, OVERRIDE],
+        donors: [gymDonor(), overrideDonor()],
+        series: map([['s1', seriesRow('s1')]]),
+        events: map([['e-ov', edited('e-ov', { seriesId: 's1' })]]),
+      }),
+    )
+    const { from, through } = expansionWindow(NOW)
+    const instance = planSync(
+      later({
+        items: [TEAM],
+        donors: [
+          donor('l-team', { kind: 'fallback', icalUid: TEAM.iCalUID! }),
+          donor('l-inst', {
+            kind: 'instance',
+            eventId: 'e-inst',
+            recurringEventId: 'l-team-a',
+            originalStartAt: new Date('2027-01-12T15:00:00Z'),
+            icalUid: TEAM.iCalUID!,
+          }),
+        ],
+        events: map([['e-inst', edited('e-inst')]]),
+        expansions: [{ masterId: TEAM.id!, from, through, full: true, instances: [teamInstance] }],
+      }),
+    )
+    for (const [p, googleEventId, eventId, linkId] of [
+      [oneOff, 'dentist0001', 'e1', 'l1'],
+      [override, OVERRIDE.id!, 'e-ov', 'l-ov'],
+      [instance, teamInstance.id!, 'e-inst', 'l-inst'],
+    ] as const) {
+      expect(p.moves.map((m) => m.linkId)).toContain(linkId)
+      expect(p.eventUpdates).toEqual([])
+      expect(p.eventDeletes).toEqual([])
+      expect(p.eventInserts).toEqual([])
+      expect(linkOf(p, googleEventId)).toMatchObject({ state: 'detached', eventId })
+      expect(linkOf(p, googleEventId)).not.toHaveProperty('releasedAt')
+    }
+  })
+
+  it('rewrites this calendar’s own edited row from a changed copy, as before (#901 is donors only)', () => {
+    const p = planSync(
+      later({
+        items: [DENTIST],
+        links: map([['dentist0001', link('dentist0001', { eventId: 'e1', etag: '"old"' })]]),
+        events: map([['e1', event('e1', { startAt: soon, editedSinceSync: true })]]),
+      }),
+    )
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['e1'])
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'active', eventId: 'e1' })
+  })
+
   it('moves a series donor: a fixed series is detached, an unfixed one rewritten', () => {
     const fixed = planSync(
       later({
@@ -4360,25 +4424,11 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
         createdAt: NOW,
       }))
     const donorOf = (id: string): DonorLink => donors.find((d) => d.id === `d-${id}`)!
-    /** The rows as `readDonors` reads them: it never sets `editedSinceSync`. */
-    const donorEvents = new Map(
-      [...events].map(([id, row]) => [
-        id,
-        Object.fromEntries(
-          Object.entries(row).filter(([key]) => key !== 'editedSinceSync'),
-        ) as unknown as TargetEvent,
-      ]),
-    )
+    // `readDonors` marks each donor's row the person changed since the sync
+    // last wrote its link (#901), as `readState` marks this calendar's.
     const moveIn = (extra: Partial<SyncState> = {}) =>
       planSync(
-        state({
-          firstSync: false,
-          fullList: true,
-          items: [TWICE],
-          donors,
-          events: donorEvents,
-          ...extra,
-        }),
+        state({ firstSync: false, fullList: true, items: [TWICE], donors, events, ...extra }),
       )
     const byLink = (a: { linkId: string }, b: { linkId: string }): number =>
       a.linkId < b.linkId ? -1 : 1
@@ -4397,16 +4447,16 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
         ),
       )
       expect(p.eventInserts).toEqual([])
-      // No donor row is deleted: whether the person edited it is unknown.
-      expect(p.eventDeletes).toEqual([])
-      // A deselect's etag is never the master's: the move counts as an edit.
-      expect(p.eventUpdates.map((u) => u.id).sort()).toEqual(['e_edit', 'e_plain'])
+      // An unedited off-rule row goes as this calendar's own would (#901).
+      expect(p.eventDeletes).toEqual(['e_ex'])
+      // A deselect's etag is never the master's: the move counts as a master
+      // edit, so the untouched row takes its text. The edited one keeps its own.
+      expect(p.eventUpdates.map((u) => u.id)).toEqual(['e_plain'])
       expect([...p.linkDeletes].sort()).toEqual([
         here('20261229T150000Z'),
         here('20261231T150000Z'),
         here('20270107T150000Z'),
         here('20270112T150000Z'),
-        here('20270121T150000Z'),
       ])
       // Every donor link the plan writes or drops moves here first, so the
       // batch adopts its row and then drops or rewrites it as this calendar's.
@@ -4437,9 +4487,15 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
         originalStartAt: jan(14),
         icalUid: 'twice0001@google.com',
       })
+      expect(linkOf(p, here('20270121T150000Z'))).toMatchObject({
+        kind: 'override',
+        state: 'active',
+        eventId: 'e_edit',
+      })
       expect(linkOf(p, here('20270119T150000Z'))).toMatchObject({
-        state: 'detached',
-        eventId: 'e_ex',
+        state: 'suppressed',
+        eventId: null,
+        releasedAt: NOW,
       })
       expect(linkOf(p, here('20270204T150000Z'))).toMatchObject({
         state: 'detached',
@@ -4462,8 +4518,9 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       const moved = event('e_ex', {
         startAt: jan(19, 17),
         endAt: new Date(jan(19, 17).getTime() + HALF),
+        editedSinceSync: true,
       })
-      const p = moveIn({ events: new Map([...donorEvents, ['e_ex', moved]]) })
+      const p = moveIn({ events: new Map([...events, ['e_ex', moved]]) })
       expect(p.eventDeletes).not.toContain('e_ex')
       expect(p.eventUpdates.map((u) => u.id)).not.toContain('e_ex')
       expect(p.adoptions.map((a) => a.eventId)).not.toContain('e_ex')
@@ -4473,6 +4530,43 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
         eventId: 'e_ex',
       })
       expect(p.moves.map((m) => m.linkId)).toContain('d-tw_ex')
+    })
+
+    it('keeps a donor row on its slot whose end the person changed as an override (#901)', () => {
+      // The person made the Jan 7 swim an hour long in Cybond.
+      const longer = (fields: Partial<TargetEvent> = {}): TargetEvent =>
+        event('e_plain', {
+          startAt: jan(7),
+          endAt: new Date(jan(7).getTime() + 2 * HALF),
+          ...fields,
+        })
+      const p = moveIn({
+        events: new Map([...events, ['e_plain', longer({ editedSinceSync: true })]]),
+      })
+      expect(p.adoptions.map((a) => a.eventId)).toContain('e_plain')
+      expect(p.eventUpdates).toEqual([])
+      expect(p.linkDeletes).not.toContain(here('20270107T150000Z'))
+      expect(linkOf(p, here('20270107T150000Z'))).toMatchObject({
+        kind: 'override',
+        state: 'active',
+        eventId: 'e_plain',
+        originalStartAt: jan(7),
+      })
+      expect(p.moves.map((m) => m.linkId)).toContain('d-tw_plain')
+
+      // Untouched since the sync, the same end is Google's: the changed master's.
+      const synced = moveIn({ events: new Map([...events, ['e_plain', longer()]]) })
+      expect(synced.eventUpdates).toEqual([
+        {
+          id: 'e_plain',
+          fields: expect.objectContaining({
+            title: 'Swim',
+            startAt: jan(7),
+            endAt: new Date(jan(7).getTime() + HALF),
+          }),
+        },
+      ])
+      expect(synced.linkDeletes).toContain(here('20270107T150000Z'))
     })
 
     it('makes a delta listing the moved-in master list in full first', () => {

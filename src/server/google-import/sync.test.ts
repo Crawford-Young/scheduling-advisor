@@ -203,7 +203,7 @@ interface Scenario {
   readonly adoptable?: unknown[][]
   /** Deselected calendars' released links (#377 move): id, calendar, created, then a link's columns. */
   readonly donors?: unknown[][]
-  /** The donors' target rows, by id. */
+  /** The donors' target rows: an event's columns, checked in, then its and its link's stamps. */
   readonly donorTargets?: unknown[][]
   /** The donors' series rows. */
   readonly donorSeries?: unknown[][]
@@ -234,7 +234,8 @@ const ADOPT_READ =
 const GUARD = /^with "guard" as \(update "google_import_calendars" /
 const DONOR_READ =
   /^select "id", "calendar_id", "created_at", "google_event_id", .* from "google_event_links" where /
-const DONOR_TARGET_READ = /^select .* from "events" where .*"events"\."id" in /
+const DONOR_TARGET_READ =
+  /^select .* from "google_event_links" inner join "events" .*"google_event_links"\."id" in /
 const DONOR_SERIES_READ = /^select .* from "event_series" where /
 const MOVE = /^with "moved" as \(update "google_event_links" /
 const RELEASED_READ =
@@ -268,9 +269,9 @@ function play(scenario: Scenario): void {
     if (KEPT_ROW_READ.test(call.sql)) return scenario.keptRows ?? []
     if (KEPT_OVERRIDE_READ.test(call.sql)) return scenario.keptOverrides ?? []
     if (LINK_READ.test(call.sql)) return scenario.links ?? []
+    if (DONOR_TARGET_READ.test(call.sql)) return scenario.donorTargets ?? []
     if (TARGET_READ.test(call.sql)) return scenario.targets ?? []
     if (SERIES_READ.test(call.sql)) return scenario.series ?? []
-    if (DONOR_TARGET_READ.test(call.sql)) return scenario.donorTargets ?? []
     if (OCCURRENCE_READ.test(call.sql)) return scenario.occurrences ?? []
     if (SLOT_READ.test(call.sql)) return scenario.slotRows ?? []
     if (MATCH_READ.test(call.sql)) return scenario.matches ?? []
@@ -278,7 +279,6 @@ function play(scenario: Scenario): void {
     if (UID_READ.test(call.sql)) return scenario.owners ?? []
     if (ADOPT_READ.test(call.sql)) return scenario.adoptable ?? []
     if (DONOR_READ.test(call.sql)) return scenario.donors ?? []
-    if (DONOR_TARGET_READ.test(call.sql)) return scenario.donorTargets ?? []
     if (DONOR_SERIES_READ.test(call.sql)) return scenario.donorSeries ?? []
     if (MOVE.test(call.sql)) return [[1]]
     if (GUARD.test(call.sql)) return [[1]]
@@ -1978,6 +1978,8 @@ describe('a delta that brings a fallback master back as a series (#756)', () => 
         false,
         'pending',
         false,
+        false,
+        ...SYNCED,
       ]
       play({ donors: [masterDonor, tuesdayDonor], donorTargets: [row] })
       read.listGoogleEvents
@@ -3046,6 +3048,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
   const UID = 'dentist@example.test'
   const FROM = 'deselected@example.test'
   const DONOR = '66666666-6666-4666-8666-ffffffffffff'
+  const SERIES_DONOR = '77777777-7777-4777-8777-ffffffffffff'
   const COPY: GoogleEvent = { ...DENTIST, id: 'dentist-b', iCalUID: UID }
   const DIVISION = Object.assign(new Error('division by zero'), {
     name: 'NeonDbError',
@@ -3053,9 +3056,9 @@ describe('#377 a deselected calendar’s link moves here', () => {
   })
   /** The donor link as the read answers it: id, calendar, created, then the link's columns. */
   const donorRow = (
-    fields: { kind?: string; eventId?: string | null; seriesId?: string | null } = {},
+    fields: { id?: string; kind?: string; eventId?: string | null; seriesId?: string | null } = {},
   ) => [
-    DONOR,
+    fields.id ?? DONOR,
     FROM,
     '2026-01-01 00:00:00',
     'dentist-a',
@@ -3070,7 +3073,8 @@ describe('#377 a deselected calendar’s link moves here', () => {
     null,
     UID,
   ]
-  const TARGET = [
+  /** The donor's row, written by the sync with its link (`SYNCED`), or edited after (#901). */
+  const target = (eventUpdatedAt: string = SYNCED[0]): unknown[] => [
     EVENT,
     null,
     '2026-01-07 20:30:00+00',
@@ -3078,7 +3082,11 @@ describe('#377 a deselected calendar’s link moves here', () => {
     false,
     'pending',
     false,
+    false,
+    eventUpdatedAt,
+    SYNCED[1],
   ]
+  const TARGET = target()
   const movePlayed = (scenario: Scenario = {}): void =>
     play({ donors: [donorRow()], donorTargets: [TARGET], ...scenario })
 
@@ -3102,14 +3110,78 @@ describe('#377 a deselected calendar’s link moves here', () => {
       ),
     )
     expect(donors!.params).toEqual([USER, CAL, 'detached', DESELECTED_ETAG, UID])
+    // Through the donor link, as `readState` reads its own: the join is on id
+    // and user_id, and both stamps come back (#901).
     const [targets] = callsMatching(DONOR_TARGET_READ)
-    expect(shape(targets!.sql)).toContain('where ("events"."user_id" = ? and "events"."id" in (?))')
-    expect(targets!.params).toEqual([USER, EVENT])
+    expect(shape(targets!.sql)).toMatch(
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at" from /,
+    )
+    expect(shape(targets!.sql)).toContain(
+      'where ("google_event_links"."user_id" = ? and "google_event_links"."id" in (?))',
+    )
+    expect(targets!.params).toEqual([USER, DONOR])
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.donors).toEqual([
       expect.objectContaining({ id: DONOR, calendarId: FROM, googleEventId: 'dentist-a' }),
     ])
-    expect(state.events.get(EVENT)).toMatchObject({ id: EVENT, status: 'pending' })
+    expect(state.events.get(EVENT)).toMatchObject({
+      id: EVENT,
+      status: 'pending',
+      editedSinceSync: false,
+    })
+  })
+
+  it('marks a donor row the person changed after the sync last wrote its link (#901)', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
+    movePlayed({ donorTargets: [target('2026-01-02 09:00:00')] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const state = vi.mocked(planSync).mock.calls[0]![0]
+    expect(state.events.get(EVENT)).toMatchObject({ id: EVENT, editedSinceSync: true })
+    // The row stays as the person left it: its link moves here detached.
+    expect(callsMatching(/^update "events"/)).toEqual([])
+    expect(callsMatching(MOVE)).toHaveLength(1)
+  })
+
+  it('keeps a donor target’s mark when a series or slot read returns the same row (#901)', async () => {
+    const GYM_LINK = ['gym', 'series', 'active', null, SERIES, null, null, '"gym"', '[]', null]
+    const unmarked = target().slice(0, 7)
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([
+        COPY,
+        {
+          id: 'gym_a',
+          etag: '"gym_a"',
+          status: 'confirmed',
+          summary: 'Gym',
+          recurringEventId: 'gym',
+          originalStartTime: { dateTime: '2026-01-06T14:00:00Z' },
+          start: { dateTime: '2026-01-06T15:00:00Z' },
+          end: { dateTime: '2026-01-06T15:30:00Z' },
+        },
+      ]),
+    )
+    movePlayed({
+      // A donor series of the meeting too (newer, so the copy takes the event
+      // donor): its occurrence read returns the row as well.
+      donors: [
+        donorRow(),
+        donorRow({ id: SERIES_DONOR, kind: 'series', eventId: null, seriesId: SERIES }),
+      ],
+      links: [GYM_LINK],
+      series: [seriesColumns({ timeZone: 'UTC', importOffsetMin: 0 })],
+      occurrences: [unmarked],
+      slotRows: [unmarked],
+      donorTargets: [target('2026-01-02 09:00:00')],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(SLOT_READ)).toHaveLength(1)
+    expect(callsMatching(DONOR_SERIES_READ)).toHaveLength(1)
+    const state = vi.mocked(planSync).mock.calls[0]![0]
+    expect(state.events.get(EVENT)).toMatchObject({ id: EVENT, editedSinceSync: true })
   })
 
   it('moves the link in the batch after the guard and before every other write', async () => {

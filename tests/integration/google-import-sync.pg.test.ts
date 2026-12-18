@@ -2519,6 +2519,8 @@ describe('#377 deselect moves the link', () => {
   const AFTER = new Date(MOVE_AT.getTime() + HOUR_MS)
   /** The batch's move of a donor link (sync.ts): it opens with its guarded UPDATE. */
   const MOVE = 'with "moved"'
+  /** An edit the person makes in Cybond after the first sync and before the deselect. */
+  const EDITED_AT = new Date(NOW.getTime() + 60_000)
 
   /** Answers an iCalUID lookup (#377 adoption) from `items`, as Google's list by iCalUID. */
   const lookups = (items: readonly GoogleEvent[]) =>
@@ -2723,7 +2725,11 @@ describe('#377 deselect moves the link', () => {
     const MOVED_START = new Date('2027-01-26T17:00:00Z')
     await db
       .update(events)
-      .set({ startAt: MOVED_START, endAt: new Date(MOVED_START.getTime() + HOUR_MS / 2) })
+      .set({
+        startAt: MOVED_START,
+        endAt: new Date(MOVED_START.getTime() + HOUR_MS / 2),
+        updatedAt: EDITED_AT,
+      })
       .where(eq(events.id, movedRow.id))
     const offRule = (await eventById((await linkOf(OFF_RULE_ID))!.eventId))!
     const OFF_RULE_START = new Date('2027-02-09T18:00:00Z')
@@ -2733,6 +2739,7 @@ describe('#377 deselect moves the link', () => {
         title: 'Planning (mine)',
         startAt: OFF_RULE_START,
         endAt: new Date(OFF_RULE_START.getTime() + HOUR_MS / 2),
+        updatedAt: EDITED_AT,
       })
       .where(eq(events.id, offRule.id))
     await setImportCalendarSelected(OWNER, CAL, false, LATER)
@@ -2804,6 +2811,122 @@ describe('#377 deselect moves the link', () => {
       1,
     )
     expect(await eventById(offRule.id)).toMatchObject({ title: 'Planning (mine)' })
+  })
+
+  it('keeps the person’s in-place edits to donor rows through deselect, remap and reselect (#901)', async () => {
+    const team = WITH_UIDS.find((item) => item.id === 'teamsync0001')!
+    const RESIZED_ID = 'teamsync0001_20270119T150000Z'
+    const instances: GoogleEvent[] = [
+      ...TEAM_WITH_UID,
+      {
+        ...TEAM_WITH_UID[0]!,
+        id: RESIZED_ID,
+        originalStartTime: { dateTime: '2027-01-19T10:00:00-05:00' },
+        start: { dateTime: '2027-01-19T10:00:00-05:00' },
+        end: { dateTime: '2027-01-19T10:30:00-05:00' },
+      },
+    ]
+    read.listGoogleInstances.mockImplementation(
+      async (_userId: string, args: { eventId: string }) =>
+        args.eventId === 'teamsync0001' ? instances : [],
+    )
+    read.listGoogleEvents.mockResolvedValueOnce(listed([team, DENTIST], TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+    await addCalendar(OTHER_CAL)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    // In Cybond, in place: one instance retitled, one made an hour long, and
+    // the one-off moved a day later.
+    const retitled = (await linkOf(TEAM_INSTANCE_ID))!.eventId!
+    const resized = (await linkOf(RESIZED_ID))!.eventId!
+    const dentist = (await linkOf('dentist0001'))!.eventId!
+    const RESIZED_END = new Date('2027-01-19T16:00:00Z')
+    const DENTIST_MOVED = new Date(DENTIST_START.getTime() + 24 * HOUR_MS)
+    await db
+      .update(events)
+      .set({ title: 'Team sync (mine)', updatedAt: EDITED_AT })
+      .where(eq(events.id, retitled))
+    await db
+      .update(events)
+      .set({ endAt: RESIZED_END, updatedAt: EDITED_AT })
+      .where(eq(events.id, resized))
+    await db
+      .update(events)
+      .set({
+        startAt: DENTIST_MOVED,
+        endAt: new Date(DENTIST_MOVED.getTime() + HOUR_MS / 2),
+        updatedAt: EDITED_AT,
+      })
+      .where(eq(events.id, dentist))
+    const edited = async () => ({
+      retitled: await eventById(retitled),
+      resized: await eventById(resized),
+      dentist: await eventById(dentist),
+    })
+    const before = await edited()
+    await setImportCalendarSelected(OWNER, CAL, false, LATER)
+
+    // The second calendar holds both under its own ids; the meeting is weekly there, so it maps.
+    const weekly: GoogleEvent = {
+      ...team,
+      id: 'team-b',
+      etag: '"b1"',
+      recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=TU'],
+    }
+    const copy: GoogleEvent = { ...DENTIST, id: 'dentist-b', etag: '"b2"' }
+    read.listGoogleEvents
+      .mockResolvedValueOnce(listed([weekly, copy], TOKEN_2))
+      .mockResolvedValueOnce(listed([weekly, copy], 'token-full'))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, MOVE_AT)).toMatchObject({
+      kind: 'synced',
+    })
+
+    const series = (await linkOf('team-b', OTHER_CAL))!
+    expect(series).toMatchObject({ kind: 'series', state: 'active' })
+    const after = await edited()
+    expect(after.retitled).toMatchObject({
+      title: 'Team sync (mine)',
+      startAt: before.retitled!.startAt,
+      endAt: before.retitled!.endAt,
+      seriesId: series.seriesId,
+    })
+    expect(after.resized).toMatchObject({
+      title: 'Team sync',
+      endAt: RESIZED_END,
+      seriesId: series.seriesId,
+    })
+    expect(after.dentist).toMatchObject({ startAt: DENTIST_MOVED, title: before.dentist!.title })
+    // The edited instances are the new series' overrides; the moved one-off's
+    // link moved here detached and owning, so neither calendar imports it again.
+    for (const [id, eventId] of [
+      ['team-b_20270112T150000Z', retitled],
+      ['team-b_20270119T150000Z', resized],
+    ] as const) {
+      expect(await linkOf(id, OTHER_CAL)).toMatchObject({
+        kind: 'override',
+        state: 'active',
+        eventId,
+      })
+    }
+    expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
+      kind: 'event',
+      state: 'detached',
+      eventId: dentist,
+      releasedAt: null,
+    })
+    expect(await linksIn(CAL)).toEqual([])
+
+    // A reselect lists the first calendar's copies: the edits survive, nothing is added.
+    await setImportCalendarSelected(OWNER, CAL, true, AFTER)
+    const total = await counts()
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ ...weekly, id: 'teamsync0001' }, DENTIST], 'token-3'),
+    )
+    expect(await syncGoogleCalendar(OWNER, CAL, AFTER)).toMatchObject({ kind: 'synced' })
+    expect(await counts()).toEqual(total)
+    expect(await edited()).toEqual(after)
+    expect((await collapseDuplicates(OWNER))!.groups).toEqual([])
   })
 
   it('never rewrites a fixed or a completed row: its link moves and is detached, owning it', async () => {

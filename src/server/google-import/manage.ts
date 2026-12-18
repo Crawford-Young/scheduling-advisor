@@ -236,12 +236,14 @@ export async function setImportCalendarSelected(
  * instead of importing a copy beside the kept row. A link with no iCalUID keeps
  * owning by Google id; an already released link keeps its stamp; a suppressed
  * link and a target-less one (a Cybond delete) keep owning, so a delete
- * sticks; a link the sync already detached keeps its row for good.
+ * sticks; a link the sync already detached keeps its row for good. It leaves
+ * `updated_at` as the sync last wrote it, so the row's own stamp still tells
+ * whether the person edited the row when the link moves (#901).
  */
 function releaseLinks(userId: string, calendarId: string, now: Date): BatchItem<'pg'> {
   return db
     .update(googleEventLinks)
-    .set({ state: 'detached', etag: DESELECTED_ETAG, releasedAt: now, updatedAt: now })
+    .set({ state: 'detached', etag: DESELECTED_ETAG, releasedAt: now })
     .where(
       and(
         userLinks(userId, calendarId),
