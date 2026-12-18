@@ -177,6 +177,13 @@ export interface SyncState {
    */
   readonly wholeUids?: ReadonlySet<string>
   /**
+   * The instants a series Google's delete released still fills, by iCalUID
+   * (#735): its kept upcoming rows (fixed, completed or checked in, the last as
+   * one-offs since) and its kept overrides' original slots. A series of the
+   * same meeting this run generates or rebuilds, and its RDATEs, leave them.
+   */
+  readonly releasedKept?: ReadonlyMap<string, ReadonlySet<number>>
+  /**
    * Link targets, the occurrences of linked series (any status, #880), and the series'
    * rows of any status and age at a listed override's slot (#420), by id.
    */
@@ -1125,10 +1132,18 @@ export function planSync(input: SyncState): SyncPlan {
     return slots
   }
 
-  /** Slots of a series master that Google does not hold: EXDATEs, cancelled and moved instances. */
-  const skipSlots = (masterId: string, mapped: MappedGoogleSeries): Set<number> => {
-    const slots = instanceSlots(masterId, true)
+  /** The instants a released series of the master's meeting still fills (`releasedKept`, #735). */
+  const releasedStarts = (item: Item): Iterable<number> =>
+    (item.iCalUID && state.releasedKept?.get(item.iCalUID)) || []
+
+  /**
+   * Slots of a series master that Google does not hold (EXDATEs, cancelled and
+   * moved instances), and the ones a released series' kept rows fill (#735).
+   */
+  const skipSlots = (item: Item, mapped: MappedGoogleSeries): Set<number> => {
+    const slots = instanceSlots(item.id, true)
     for (const exdate of mapped.exdates) slots.add(exdate.getTime())
+    for (const at of releasedStarts(item)) slots.add(at)
     return slots
   }
 
@@ -1169,14 +1184,14 @@ export function planSync(input: SyncState): SyncPlan {
   /** Asks sync.ts for a series' occurrences over the rule-edit window, skipping Google's missing slots. */
   const generate = (
     series: PlannedSeries,
-    masterId: string,
+    item: Item,
     mapped: MappedGoogleSeries,
     rebuild: boolean,
   ): void => {
     generations.push({
       series: { ...series, generatedThrough: null },
       window: ruleEditWindow(now, series),
-      skipStartAtMs: skipSlots(masterId, mapped),
+      skipStartAtMs: skipSlots(item, mapped),
       rebuild,
     })
   }
@@ -1202,7 +1217,7 @@ export function planSync(input: SyncState): SyncPlan {
       ...seriesFields(item, mapped),
     }
     if (fallback) adoptRows(item, mapped, row, fallback.etag !== item.etag)
-    generate(row, item.id, mapped, false)
+    generate(row, item, mapped, false)
     plan.seriesInserts.push(row)
     counts.created++
     write(
@@ -1328,7 +1343,8 @@ export function planSync(input: SyncState): SyncPlan {
    * `RDATE_ETAG`, so generation never fills its slot and a later Google
    * exception of it rewrites it as any override. One a listed child or a stored
    * exception of the master holds is that item's; one a row the
-   * rebuild keeps stands on is that row's (`clearKeptStarts`, #771). A stored RDATE link is
+   * rebuild keeps stands on is that row's (`clearKeptStarts`, #771), as is one a
+   * released series' kept row fills (`releasedStarts`, #735). A stored RDATE link is
    * rewritten from the master (a target-less one marked suppressed, a detached
    * or suppressed one left), and one Google dropped goes with its row, or is
    * detached when the row must stay. A past one is never touched, nor one an
@@ -1337,6 +1353,7 @@ export function planSync(input: SyncState): SyncPlan {
   const applyRdates = (item: Item, mapped: MappedGoogleSeries, seriesId: string): void => {
     const held = instanceSlots(item.id, false)
     for (const at of clearKeptStarts(seriesId)) held.add(at)
+    for (const at of releasedStarts(item)) held.add(at)
     for (const at of mapped.rdates) {
       if (at.getTime() <= now.getTime() || held.has(at.getTime())) continue
       const id = instanceIdOf(item.id, at)
@@ -1374,7 +1391,7 @@ export function planSync(input: SyncState): SyncPlan {
     const updated: PlannedSeries = { ...current, ...seriesFields(item, mapped) }
     rewrittenSeries.add(current.id)
     clearSeries(current.id)
-    generate(updated, item.id, mapped, true)
+    generate(updated, item, mapped, true)
     plan.seriesUpdates.push({
       id: current.id,
       fields: seriesFields(item, mapped),

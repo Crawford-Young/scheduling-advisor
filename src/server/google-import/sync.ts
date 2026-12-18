@@ -24,7 +24,7 @@ import {
 import type { BatchItem } from 'drizzle-orm/batch'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
-import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
+import { checkIns, events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import {
   DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
@@ -387,6 +387,124 @@ async function readUidOwners(
   return owned
 }
 
+/** A listed recurring master: the items a run generates a series for. */
+function isListedMaster(item: GoogleEvent): boolean {
+  return (item.recurrence?.length ?? 0) > 0
+}
+
+/** What a released series of a listed master's meeting kept (`readReleasedKept`, #735). */
+interface ReleasedKept {
+  /** The instants its kept rows and its kept overrides' original slots fill, by iCalUID. */
+  readonly starts: Map<string, Set<number>>
+  /** The uid keys (`uidKeyOf`) of its kept override links. */
+  readonly overrides: Set<string>
+}
+
+/**
+ * What a series Google's delete released (#377) still keeps for the listed
+ * masters' meetings (#735), in any of the person's calendars but never a
+ * deselect's (`DESELECTED_ETAG`: that series moves on whole, `withDonors`): its
+ * upcoming rows the end kept, of any status (fixed or completed, or checked
+ * in, which the end made one-offs whose check-ins still name the series), and
+ * its master's override links that still own (`OWNING_STATES`, unreleased: a
+ * fixed, past or completed row, or a Cybond delete). A series of the meeting
+ * the run generates or rebuilds leaves their instants and the overrides'
+ * original slots (`releasedKept`), and a listed child at a kept override's slot
+ * is skipped (`withoutCopies`), so each kept row stays the one at its slot.
+ * Owner-scoped; read in chunks of `INSERT_CHUNK` iCalUIDs and ids, which are
+ * never logged.
+ */
+async function readReleasedKept(
+  userId: string,
+  items: readonly GoogleEvent[],
+  now: Date,
+): Promise<ReleasedKept> {
+  const kept: ReleasedKept = { starts: new Map(), overrides: new Set() }
+  const hold = (uid: string, at: Date): void => {
+    const starts = kept.starts.get(uid) ?? new Set<number>()
+    starts.add(at.getTime())
+    kept.starts.set(uid, starts)
+  }
+  const uids = new Set<string>()
+  for (const item of items) if (isListedMaster(item) && item.iCalUID) uids.add(item.iCalUID)
+  const released = []
+  for (const chunk of chunks([...uids])) {
+    released.push(
+      ...(await db
+        .select({
+          calendarId: googleEventLinks.calendarId,
+          googleEventId: googleEventLinks.googleEventId,
+          seriesId: googleEventLinks.seriesId,
+          icalUid: googleEventLinks.icalUid,
+        })
+        .from(googleEventLinks)
+        .where(
+          and(
+            eq(googleEventLinks.userId, userId),
+            eq(googleEventLinks.kind, 'series'),
+            isNotNull(googleEventLinks.releasedAt),
+            ne(googleEventLinks.etag, DESELECTED_ETAG),
+            inArray(googleEventLinks.icalUid, chunk),
+          ),
+        )),
+    )
+  }
+  // The read's `in` names an iCalUID: every released link carries one.
+  const seriesUids = new Map<string, string>()
+  for (const link of released)
+    if (link.seriesId !== null) seriesUids.set(link.seriesId, link.icalUid!)
+  for (const chunk of chunks([...seriesUids.keys()])) {
+    const rows = await db
+      .select({
+        seriesId: events.seriesId,
+        checkInSeriesId: checkIns.seriesId,
+        startAt: events.startAt,
+      })
+      .from(events)
+      .leftJoin(checkIns, and(eq(checkIns.eventId, events.id), eq(checkIns.userId, events.userId)))
+      .where(
+        and(
+          eq(events.userId, userId),
+          gt(events.startAt, now),
+          or(inArray(events.seriesId, chunk), inArray(checkIns.seriesId, chunk)),
+        ),
+      )
+    for (const row of rows) {
+      // A row in another series now is that series'; the `or` names one of the two ids.
+      const uid = seriesUids.get((row.seriesId ?? row.checkInSeriesId)!)
+      if (uid !== undefined) hold(uid, row.startAt!)
+    }
+  }
+  const masters = new Set(released.map((link) => `${link.calendarId}\u0000${link.googleEventId}`))
+  for (const chunk of chunks([...new Set(released.map((link) => link.icalUid!))])) {
+    const rows = await db
+      .select({
+        icalUid: googleEventLinks.icalUid,
+        calendarId: googleEventLinks.calendarId,
+        recurringEventId: googleEventLinks.recurringEventId,
+        originalStartAt: googleEventLinks.originalStartAt,
+      })
+      .from(googleEventLinks)
+      .where(
+        and(
+          eq(googleEventLinks.userId, userId),
+          eq(googleEventLinks.kind, 'override'),
+          inArray(googleEventLinks.state, OWNING_STATES),
+          isNull(googleEventLinks.releasedAt),
+          inArray(googleEventLinks.icalUid, chunk),
+        ),
+      )
+    for (const row of rows) {
+      if (!masters.has(`${row.calendarId}\u0000${row.recurringEventId}`)) continue
+      const key = uidKeyOf(row)
+      if (key === null) continue
+      kept.overrides.add(key)
+      hold(row.icalUid!, row.originalStartAt!)
+    }
+  }
+  return kept
+}
+
 /** A place in the released links, in `(released_at, id)` order (#377 adoption). */
 interface AdoptCursor {
   readonly releasedAt: Date
@@ -652,20 +770,24 @@ async function lookUpAdoptable(
  * calendar links itself keeps syncing, so a copy imported before this rule is
  * never orphaned. The first calendar to import an item owns it until Google's
  * delete there releases its link; a Cybond delete (unreleased) owns it for good.
+ * A child at a slot a released series' kept override holds (`keptOverrides`,
+ * `readReleasedKept`, #735) is skipped too, whichever master takes it.
  */
 function withoutCopies(
   items: readonly GoogleEvent[],
   links: ReadonlyMap<string, LinkRow>,
   copies: ReadonlySet<string>,
   owned: ReadonlySet<string>,
+  keptOverrides: ReadonlySet<string>,
   timeZone: string,
 ): GoogleEvent[] {
   const elsewhere = (id: string | null | undefined): boolean =>
     id != null && copies.has(id) && !links.has(id)
-  const heldElsewhere = (item: GoogleEvent): boolean => {
+  const heldIn = (keys: ReadonlySet<string>, item: GoogleEvent): boolean => {
     const key = uidKey(item, timeZone)
-    return key !== null && owned.has(key) && !links.has(item.id ?? '')
+    return key !== null && keys.has(key) && !links.has(item.id ?? '')
   }
+  const heldElsewhere = (item: GoogleEvent): boolean => heldIn(owned, item)
   const copy = (item: GoogleEvent): boolean => [item.id, item.recurringEventId].some(elsewhere)
   // An instance follows its master (review Major 1): one this calendar links
   // live or imports in this run takes every override of it, even one whose
@@ -678,8 +800,13 @@ function withoutCopies(
   )
   const ownMaster = (id: string | null | undefined): boolean =>
     id != null && (links.get(id)?.state === 'active' || keptMasters.has(id))
+  // A released series' kept override (#735) stays the one row at its slot,
+  // under whichever master takes the meeting now: no copy of it lands beside it.
   return items.filter(
-    (item) => !copy(item) && !(heldElsewhere(item) && !ownMaster(item.recurringEventId)),
+    (item) =>
+      !copy(item) &&
+      !heldIn(keptOverrides, item) &&
+      !(heldElsewhere(item) && !ownMaster(item.recurringEventId)),
   )
 }
 
@@ -868,11 +995,11 @@ async function needsRelist(
   timeZone: string,
   now: Date,
 ): Promise<boolean> {
-  const isListedMaster = (item: GoogleEvent): boolean => (item.recurrence?.length ?? 0) > 0
   if (!items.some(isListedMaster)) return false
   const copies = await readCopies(userId, calendarId, items)
   const owned = await readUidOwners(userId, calendarId, items)
-  const kept = withoutCopies(items, links, copies, owned, timeZone)
+  const released = await readReleasedKept(userId, items, now)
+  const kept = withoutCopies(items, links, copies, owned, released.overrides, timeZone)
   const donors = await readDonorLinks(userId, calendarId, kept.filter(isListedMaster))
   const merged = withDonors(kept, [], links, donors, timeZone, listedWhole({ fullList: false }))
   return needsAdoptionList(kept, merged.links, timeZone, now)
@@ -1348,7 +1475,15 @@ async function run(
   const { items, ...state } = await at('read', async () => {
     const copies = await readCopies(userId, calendarId, listedItems)
     const owned = await readUidOwners(userId, calendarId, listedItems)
-    const kept = withoutCopies(listedItems, stored.links, copies, owned, timeZone)
+    const released = await readReleasedKept(userId, listedItems, now)
+    const kept = withoutCopies(
+      listedItems,
+      stored.links,
+      copies,
+      owned,
+      released.overrides,
+      timeZone,
+    )
     const donated = await readDonors(userId, calendarId, kept, now)
     const series = new Map([
       ...stored.series,
@@ -1368,6 +1503,7 @@ async function run(
       ...stored,
       series,
       donors: donated.donors,
+      releasedKept: released.starts,
       events: new Map([
         ...stored.events,
         ...donated.events.map((row) => [row.id, row] as const),

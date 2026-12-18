@@ -207,6 +207,12 @@ interface Scenario {
   readonly donorTargets?: unknown[][]
   /** The donors' series rows. */
   readonly donorSeries?: unknown[][]
+  /** Released series links of the listed masters' meetings (#735): calendar, id, series, uid. */
+  readonly released?: unknown[][]
+  /** Their kept upcoming rows: series, check-in's series, start. */
+  readonly keptRows?: unknown[][]
+  /** Their masters' kept override links: uid, calendar, master id, original start. */
+  readonly keptOverrides?: unknown[][]
   /** Throws for the first statement that matches. */
   readonly fail?: { readonly on: RegExp; readonly error: Error }
 }
@@ -231,6 +237,11 @@ const DONOR_READ =
 const DONOR_TARGET_READ = /^select .* from "events" where .*"events"\."id" in /
 const DONOR_SERIES_READ = /^select .* from "event_series" where /
 const MOVE = /^with "moved" as \(update "google_event_links" /
+const RELEASED_READ =
+  /^select "calendar_id", "google_event_id", "series_id", "ical_uid" from "google_event_links" /
+const KEPT_ROW_READ = /^select .* from "events" left join "check_ins" /
+const KEPT_OVERRIDE_READ =
+  /^select "ical_uid", "calendar_id", "recurring_event_id", "original_start_at" from /
 
 function play(scenario: Scenario): void {
   const claimed = scenario.claimed === undefined ? LATER_RUN : scenario.claimed
@@ -253,6 +264,9 @@ function play(scenario: Scenario): void {
           ]
         : []
     }
+    if (RELEASED_READ.test(call.sql)) return scenario.released ?? []
+    if (KEPT_ROW_READ.test(call.sql)) return scenario.keptRows ?? []
+    if (KEPT_OVERRIDE_READ.test(call.sql)) return scenario.keptOverrides ?? []
     if (LINK_READ.test(call.sql)) return scenario.links ?? []
     if (TARGET_READ.test(call.sql)) return scenario.targets ?? []
     if (SERIES_READ.test(call.sql)) return scenario.series ?? []
@@ -1408,6 +1422,162 @@ describe('the same meeting under another Google id (#377 iCalUID)', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(callsMatching(UID_READ)).toEqual([])
+  })
+})
+
+describe('#735 a released series’ kept rows hold their slots in the new one', () => {
+  const UID = 'gym@example.test'
+  const OTHER = 'team@example.com'
+  const MASTER = { ...DAILY_MASTER, id: 'gym-b', iCalUID: UID }
+  const child = (id: string, original: string): GoogleEvent => ({
+    ...FALLBACK_INSTANCE,
+    id,
+    recurringEventId: 'gym-b',
+    originalStartTime: { dateTime: original },
+    iCalUID: UID,
+  })
+  const KEPT_CHILD = child('gym-b_kept', '2026-01-09T14:00:00Z')
+  const FREE_CHILD = child('gym-b_free', '2026-01-10T14:00:00Z')
+  const at = (iso: string): number => Date.parse(iso)
+  const planned = () => vi.mocked(planSync).mock.calls[0]![0]
+
+  it('reads them owner-scoped, holds their instants, and skips a child a kept override holds', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([MASTER, KEPT_CHILD, FREE_CHILD]))
+    play({
+      claimed: FIRST_RUN,
+      released: [
+        [OTHER, 'gym', ENDED_SERIES, UID],
+        // A series link whose series is gone has no rows, only override links.
+        [OTHER, 'gone', null, UID],
+      ],
+      keptRows: [
+        [ENDED_SERIES, null, '2026-01-08 14:00:00+00'],
+        // Checked in, so the end made it a one-off: its check-in still names the series.
+        [null, ENDED_SERIES, '2026-01-12 14:00:00+00'],
+        // Checked in under it, but in another series now: that series' row.
+        [SERIES, ENDED_SERIES, '2026-01-14 14:00:00+00'],
+      ],
+      keptOverrides: [
+        [UID, OTHER, 'gym', '2026-01-09 14:00:00+00'],
+        // Another master's override, or the same id in another calendar, holds nothing.
+        [UID, OTHER, 'other', '2026-01-11 14:00:00+00'],
+        [UID, CAL, 'gym', '2026-01-13 14:00:00+00'],
+        [UID, OTHER, 'gym', null],
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const [released] = callsMatching(RELEASED_READ)
+    // Any calendar's series link Google's delete released; never a deselect's, which moves.
+    expect(shape(released!.sql)).toBe(
+      'select "calendar_id", "google_event_id", "series_id", "ical_uid" from "google_event_links"' +
+        ' where ("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."kind" = ?' +
+        ' and "google_event_links"."released_at" is not null' +
+        ' and "google_event_links"."etag" <> ?' +
+        ' and "google_event_links"."ical_uid" in (?))',
+    )
+    expect(released!.params).toEqual([USER, 'series', DESELECTED_ETAG, UID])
+    const [rows] = callsMatching(KEPT_ROW_READ)
+    // Any status, upcoming: in the series still, or a one-off its check-in ties to it.
+    expect(shape(rows!.sql)).toBe(
+      'select "events"."series_id", "check_ins"."series_id", "events"."start_at" from "events"' +
+        ' left join "check_ins" on ("check_ins"."event_id" = "events"."id"' +
+        ' and "check_ins"."user_id" = "events"."user_id")' +
+        ' where ("events"."user_id" = ? and "events"."start_at" > ?' +
+        ' and ("events"."series_id" in (?) or "check_ins"."series_id" in (?)))',
+    )
+    expect(rows!.params).toEqual([USER, NOW.toISOString(), ENDED_SERIES, ENDED_SERIES])
+    const [overrides] = callsMatching(KEPT_OVERRIDE_READ)
+    // Owning as `readCopies` reads it: unreleased, of any owning state.
+    expect(shape(overrides!.sql)).toBe(
+      'select "ical_uid", "calendar_id", "recurring_event_id", "original_start_at"' +
+        ' from "google_event_links" where ("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."kind" = ?' +
+        ' and "google_event_links"."state" in (?, ?, ?)' +
+        ' and "google_event_links"."released_at" is null' +
+        ' and "google_event_links"."ical_uid" in (?))',
+    )
+    expect(overrides!.params).toEqual([USER, 'override', 'active', 'detached', 'suppressed', UID])
+    expect(planned().releasedKept).toEqual(
+      new Map([
+        [
+          UID,
+          new Set([
+            at('2026-01-08T14:00:00Z'),
+            at('2026-01-12T14:00:00Z'),
+            at('2026-01-09T14:00:00Z'),
+          ]),
+        ],
+      ]),
+    )
+    // The kept override stays the one row there, under this calendar's own master too.
+    expect(planned().items.map((item) => item.id)).toEqual(['gym-b', 'gym-b_free'])
+    // An iCalUID and a calendar id are never logged.
+    expect(logged()).not.toContain('example.test')
+    expect(logged()).not.toContain(OTHER)
+  })
+
+  it('keeps syncing a child this calendar links itself, whatever a kept override holds', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([MASTER, KEPT_CHILD]))
+    play({
+      claimed: FIRST_RUN,
+      links: [
+        [
+          'gym-b_kept',
+          'override',
+          'active',
+          EVENT,
+          null,
+          'gym-b',
+          '2026-01-09 14:00:00+00',
+          '"old"',
+          '[]',
+          null,
+          UID,
+        ],
+      ],
+      released: [[OTHER, 'gym', null, UID]],
+      keptOverrides: [[UID, OTHER, 'gym', '2026-01-09 14:00:00+00']],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    // A released link whose series is gone reads no rows; its override links still hold.
+    expect(callsMatching(KEPT_ROW_READ)).toEqual([])
+    expect(planned().releasedKept).toEqual(new Map([[UID, new Set([at('2026-01-09T14:00:00Z')])]]))
+    expect(planned().items.map((item) => item.id)).toEqual(['gym-b', 'gym-b_kept'])
+  })
+
+  it('reads them for the relist check too, which plans the same items (#778)', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([MASTER, KEPT_CHILD]))
+    play({
+      released: [[OTHER, 'gym', null, UID]],
+      keptOverrides: [[UID, OTHER, 'gym', '2026-01-09 14:00:00+00']],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(RELEASED_READ)).toHaveLength(2)
+    expect(planned().items.map((item) => item.id)).toEqual(['gym-b'])
+  })
+
+  it('reads on only as far as it finds: no released link, no master, no iCalUID', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([MASTER]))
+    play({ claimed: FIRST_RUN })
+    await syncGoogleCalendar(USER, CAL, NOW)
+    expect(callsMatching(RELEASED_READ)).toHaveLength(1)
+    expect(callsMatching(KEPT_ROW_READ)).toEqual([])
+    expect(callsMatching(KEPT_OVERRIDE_READ)).toEqual([])
+    expect(planned().releasedKept).toEqual(new Map())
+
+    proxy.calls.length = 0
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([DAILY_MASTER, { ...DENTIST, iCalUID: UID }]),
+    )
+    await syncGoogleCalendar(USER, CAL, NOW)
+    expect(callsMatching(RELEASED_READ)).toEqual([])
   })
 })
 

@@ -2439,6 +2439,60 @@ describe('planSync: a series Google deleted releases its item (#377)', () => {
   })
 })
 
+describe('planSync: a released series’ kept rows hold their slots in the new one (#735)', () => {
+  // Friday 8 January and Saturday 9 January, 07:00 New York: a kept fixed
+  // occurrence and a kept override's original slot of the ended series.
+  const FIXED = Date.parse('2027-01-08T12:00:00Z')
+  const OVERRIDDEN = Date.parse('2027-01-15T12:00:00Z')
+  const SATURDAY = Date.parse('2027-01-09T12:00:00Z')
+  const OTHER_MEETING = Date.parse('2027-01-22T12:00:00Z')
+  const releasedKept = map<ReadonlySet<number>>([
+    [GYM.iCalUID!, new Set([FIXED, OVERRIDDEN, SATURDAY])],
+    ['other@google.com', new Set([OTHER_MEETING])],
+  ])
+  const skipped = (p: ReturnType<typeof planSync>): ReadonlySet<number> =>
+    p.generations[0]!.skipStartAtMs
+
+  it('a new series never generates at a kept row’s instant, nor at another meeting’s', () => {
+    const skip = skipped(planSync(state({ items: [GYM], releasedKept })))
+    for (const at of [FIXED, OVERRIDDEN]) expect(skip.has(at)).toBe(true)
+    expect(skip.has(OTHER_MEETING)).toBe(false)
+    // A master Google sends no iCalUID for has no meeting to hold.
+    const anonymous = skipped(
+      planSync(state({ items: [{ ...GYM, iCalUID: undefined }], releasedKept })),
+    )
+    expect(anonymous.has(FIXED)).toBe(false)
+  })
+
+  it('a rebuild holds them too, so a later Google edit never fills them', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [GYM],
+        links: map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+        series: map([['s1', seriesRow('s1')]]),
+        releasedKept,
+      }),
+    )
+    expect(p.generations).toMatchObject([{ rebuild: true, series: { id: 's1' } }])
+    for (const at of [FIXED, OVERRIDDEN]) expect(skipped(p).has(at)).toBe(true)
+  })
+
+  it('an RDATE on a kept row’s instant adds no row; one elsewhere does', () => {
+    const withRdates: GoogleEvent = {
+      ...GYM,
+      recurrence: [
+        'RDATE;TZID=America/New_York:20270109T070000,20270116T070000',
+        ...GYM.recurrence!,
+      ],
+    }
+    const p = planSync(state({ items: [withRdates], releasedKept }))
+    expect(p.eventInserts.map((row) => row.startAt!.getTime())).not.toContain(SATURDAY)
+    expect(linkOf(p, 'gym0001_20270109T120000Z')).toBeUndefined()
+    expect(linkOf(p, 'gym0001_20270116T120000Z')).toMatchObject({ etag: RDATE_ETAG })
+  })
+})
+
 describe('planSync: a full list never deletes a row the person edited (#733)', () => {
   const { from } = expansionWindow(NOW)
   const soon = new Date(NOW.getTime() + 86_400_000)
