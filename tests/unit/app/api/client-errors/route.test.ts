@@ -7,7 +7,10 @@ const { mockRatelimit, mockReportError } = vi.hoisted(() => ({
   mockReportError: vi.fn(),
 }))
 
-vi.mock('@/lib/redis', () => ({ ratelimit: mockRatelimit }))
+vi.mock('@/lib/redis', () => ({
+  ratelimit: { limit: vi.fn() },
+  clientErrorsRatelimit: mockRatelimit,
+}))
 vi.mock('@/lib/report-error', () => ({ reportError: mockReportError }))
 
 const { POST } = await import('@/app/api/client-errors/route')

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { clientIp } from '@/lib/client-ip'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { clientErrorsRatelimit } from '@/lib/redis'
 import { reportError } from '@/lib/report-error'
 import {
   CLIENT_ERROR_BODY_MAX_BYTES,
@@ -89,7 +90,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return tooLarge()
   }
 
-  const limit = await checkRateLimit(`client-errors:ip:${clientIp(req)}`)
+  const limit = await checkRateLimit(`client-errors:ip:${clientIp(req)}`, {
+    limiter: clientErrorsRatelimit,
+  })
   if (limit === 'limited') {
     return NextResponse.json({ error: 'Too many requests' }, { status: HTTP_TOO_MANY_REQUESTS })
   }
