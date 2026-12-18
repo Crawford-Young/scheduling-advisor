@@ -32,6 +32,7 @@ import { readResentTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
   FAILED_FINISH_REASON,
+  NOT_CHARGED_NO_ROW,
   REFUSED_FINISH_REASON,
   safeLogError,
   safeLogInfo,
@@ -352,8 +353,20 @@ export async function POST(req: NextRequest): Promise<Response> {
       return { raw, fromSteps: true }
     }
   }
+  // Stores the turn's one reply row; true when it stored. Never throws.
+  const storeReply = async (content: string): Promise<boolean> => {
+    try {
+      await db.insert(messages).values({ conversationId, role: 'assistant', content })
+      return true
+    } catch (err) {
+      // By name only: a failed write's error can carry the reply text.
+      safeLogError('Failed to persist assistant message', err, { conversationId })
+      return false
+    }
+  }
   // A turn cut short by its deadline (src/server/chat-settle.ts). The cut
-  // step's text count is read here, as the turn settles.
+  // step's text count is read here, as the turn settles; a charged one
+  // stores the empty reply row (#894).
   const settleCancelled = (steps: readonly CompletedStep[]): void => {
     settleCancelledTurn(steps, {
       settle,
@@ -361,6 +374,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       tier: tierConfig.tier,
       multiplier: tierConfig.multiplier,
       modeName: mode.name,
+      conversationId,
+      storeEmptyReply: () => storeReply(''),
       charge,
       bumpExpiry: endTurn,
     })
@@ -441,17 +456,6 @@ export async function POST(req: NextRequest): Promise<Response> {
           }
         }
         const assistantText = readAssistantText()
-        // True when the reply row stored; never throws.
-        const storeReply = async (content: string): Promise<boolean> => {
-          try {
-            await db.insert(messages).values({ conversationId, role: 'assistant', content })
-            return true
-          } catch (err) {
-            // By name only: a failed write's error can carry the reply text.
-            safeLogError('Failed to persist assistant message', err, { conversationId })
-            return false
-          }
-        }
         const charged = !unanswered && usage !== undefined
         // Empty text (the model only called a tool and said nothing) stores an
         // empty row when the turn is charged (cybond-specs#48): it marks the
@@ -484,7 +488,7 @@ export async function POST(req: NextRequest): Promise<Response> {
           if (recorded) {
             await charge(total)
           } else if (!unanswered) {
-            safeLogInfo('chat turn not charged: no reply row stored', () => ({ conversationId }))
+            safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId }))
           }
         }
 

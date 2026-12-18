@@ -40,12 +40,15 @@ const step = (finishReason = 'tool-calls', usage: object = STEP_USAGE): Complete
 const SETTLE_FAILED = 'Cancelled-turn settle failed'
 const AFTER_FAILED = 'Failed to register cancelled-turn settle with after()'
 const STEP_UNWEIGHED = 'Failed to weigh a cancelled step — step not charged'
+const NOT_CHARGED = 'chat turn not charged: no reply row stored'
+const CONVERSATION_ID = 'c0ffee00-0000-4000-8000-000000000001'
 
 interface TurnSpies {
   readonly turn: CancelledTurn
   readonly charge: Mock<(total: number) => Promise<void>>
   readonly bumpExpiry: Mock<() => Promise<void>>
   readonly settle: Mock<() => boolean>
+  readonly storeEmptyReply: Mock<() => Promise<boolean>>
 }
 
 function cancelledTurn(overrides: Partial<CancelledTurn> = {}): TurnSpies {
@@ -57,17 +60,20 @@ function cancelledTurn(overrides: Partial<CancelledTurn> = {}): TurnSpies {
   })
   const charge = vi.fn(async (): Promise<void> => {})
   const bumpExpiry = vi.fn(async (): Promise<void> => {})
+  const storeEmptyReply = vi.fn(async (): Promise<boolean> => true)
   const turn: CancelledTurn = {
     settle,
     charge,
     bumpExpiry,
+    storeEmptyReply,
+    conversationId: CONVERSATION_ID,
     cutStepChars: 0,
     tier: 'sonnet',
     multiplier: 1,
     modeName: 'advisor',
     ...overrides,
   }
-  return { turn, charge, bumpExpiry, settle }
+  return { turn, charge, bumpExpiry, settle, storeEmptyReply }
 }
 
 const errorLogs = (message: string): unknown[] =>
@@ -77,6 +83,11 @@ const errorLogs = (message: string): unknown[] =>
     .map(([fields]) => fields)
 const usageLog = (): unknown =>
   vi.mocked(logger.info).mock.calls.find(([, msg]) => msg === 'chat token usage')?.[0]
+const infoLogs = (message: string): unknown[] =>
+  vi
+    .mocked(logger.info)
+    .mock.calls.filter(([, msg]) => msg === message)
+    .map(([fields]) => fields)
 // Unhandled rejections are reported on a later macrotask.
 const nextMacrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -131,12 +142,41 @@ describe('settleCancelledTurn', () => {
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
   })
 
+  // #894: a charged cut turn stores the empty reply row a charged tool-only
+  // turn does (#886), so readResentTurn finds it answered and its Retry is
+  // refused rather than run and charged a second time.
+  it('a charged turn stores its empty reply row before it is charged (#894)', async () => {
+    const { turn, charge, bumpExpiry, storeEmptyReply } = cancelledTurn()
+    settleCancelledTurn([step()], turn)
+    await Promise.all(afterTasks)
+    expect(storeEmptyReply).toHaveBeenCalledTimes(1)
+    expect(charge).toHaveBeenCalledWith(1200)
+    expect(storeEmptyReply.mock.invocationCallOrder[0]).toBeLessThan(
+      charge.mock.invocationCallOrder[0]!,
+    )
+    expect(bumpExpiry).toHaveBeenCalledTimes(1)
+    expect(infoLogs(NOT_CHARGED)).toEqual([])
+  })
+
+  it('a turn whose empty row cannot be stored is not charged, but logged and bumped (#894)', async () => {
+    const storeEmptyReply = vi.fn(async (): Promise<boolean> => false)
+    const { turn, charge, bumpExpiry } = cancelledTurn({ storeEmptyReply, cutStepChars: 40 })
+    settleCancelledTurn([step()], turn)
+    await Promise.all(afterTasks)
+    expect(storeEmptyReply).toHaveBeenCalledTimes(1)
+    expect(charge).not.toHaveBeenCalled()
+    expect(infoLogs(NOT_CHARGED)).toEqual([{ conversationId: CONVERSATION_ID }])
+    expect(usageLog()).toMatchObject({ weighted: 1210 })
+    expect(bumpExpiry).toHaveBeenCalledTimes(1)
+  })
+
   it('a turn already settled is neither charged, logged nor bumped', async () => {
-    const { turn, charge, bumpExpiry, settle } = cancelledTurn()
+    const { turn, charge, bumpExpiry, settle, storeEmptyReply } = cancelledTurn()
     settle()
     settleCancelledTurn([step()], turn)
     await Promise.all(afterTasks)
     expect(after).not.toHaveBeenCalled()
+    expect(storeEmptyReply).not.toHaveBeenCalled()
     expect(charge).not.toHaveBeenCalled()
     expect(bumpExpiry).not.toHaveBeenCalled()
     expect(usageLog()).toBeUndefined()
@@ -151,10 +191,13 @@ describe('settleCancelledTurn', () => {
   })
 
   it('a turn worth nothing is not charged, but its usage is logged and its expiry bumped', async () => {
-    const { turn, charge, bumpExpiry } = cancelledTurn({ cutStepChars: 3 })
+    const { turn, charge, bumpExpiry, storeEmptyReply } = cancelledTurn({ cutStepChars: 3 })
     settleCancelledTurn([], turn)
     await Promise.all(afterTasks)
     expect(charge).not.toHaveBeenCalled()
+    // Nothing charged, so nothing stored: its Retry runs the turn again.
+    expect(storeEmptyReply).not.toHaveBeenCalled()
+    expect(infoLogs(NOT_CHARGED)).toEqual([])
     expect(usageLog()).toMatchObject({ weighted: 0, cutStepChars: 3, cutStepOutputTokens: 0 })
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
   })
@@ -211,12 +254,13 @@ describe('settleCancelledTurn', () => {
       }) as unknown as CompletedStep
 
     it('a turn with an unreadable step is charged nothing, as before #530', async () => {
-      const { turn, charge, bumpExpiry } = cancelledTurn({ cutStepChars: 8 })
+      const { turn, charge, bumpExpiry, storeEmptyReply } = cancelledTurn({ cutStepChars: 8 })
       expect(() =>
         settleCancelledTurn([step(), unreadableReason(), step('content-filter')], turn),
       ).not.toThrow()
       await Promise.all(afterTasks)
       expect(charge).not.toHaveBeenCalled()
+      expect(storeEmptyReply).not.toHaveBeenCalled()
       expect(errorLogs(REASON_UNREAD)).toEqual([{ errorName: 'TypeError' }])
       expect(errorLogs(STEP_UNWEIGHED)).toEqual([])
       expect(bumpExpiry).toHaveBeenCalledTimes(1)

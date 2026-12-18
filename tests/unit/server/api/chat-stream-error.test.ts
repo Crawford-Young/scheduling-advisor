@@ -268,6 +268,9 @@ async function startUnsettledTurn(): Promise<{
   }
 }
 
+// #894: the one reply row a charged turn its deadline cut short stores.
+const EMPTY_REPLY_INSERT = [{ conversationId: CONVO_ID, role: 'assistant', content: '' }]
+
 function assistantInserts(): unknown[] {
   return mockInsertValues.mock.calls.filter(
     ([row]) => (row as { role: string }).role === 'assistant',
@@ -892,7 +895,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   // #354, #48: a turn its deadline cuts short (the route's own timeout; a
   // client leaving no longer aborts a turn). The user pays for what was
   // generated: completed steps at their exact weighted usage, the cut step's
-  // text as an output estimate of floor(chars / 4) tokens. Nothing is stored.
+  // text as an output estimate of floor(chars / 4) tokens. A charged one
+  // stores only an empty reply row, so its Retry reads as answered (#894).
   describe('a turn cut short by its deadline', () => {
     const toolStep = (usage: object): unknown[] => [
       { type: 'stream-start', warnings: [] },
@@ -944,7 +948,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         weighted: 1200,
         completedStepUsage: [expect.objectContaining({ inputTokens: 1000, outputTokens: 200 })],
       })
-      expect(assistantInserts()).toEqual([])
+      expect(assistantInserts()).toEqual([EMPTY_REPLY_INSERT])
     })
 
     it('mid-text in a single step: floor(chars / 4) output tokens at the tier multiplier', async () => {
@@ -972,7 +976,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         tier: 'opus',
         completedStepUsage: [],
       })
-      expect(assistantInserts()).toEqual([])
+      expect(assistantInserts()).toEqual([EMPTY_REPLY_INSERT])
     })
 
     // #48 review: the SDK ends a cut turn with an `abort` part, which useChat
@@ -1031,7 +1035,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(deductTokens).toHaveBeenCalledTimes(1)
       expect(deductTokens).toHaveBeenCalledWith('u1', 1207)
       expect(usageLog()).toMatchObject({ cutStepChars: 25, cutStepOutputTokens: 6, weighted: 1207 })
-      expect(assistantInserts()).toEqual([])
+      expect(assistantInserts()).toEqual([EMPTY_REPLY_INSERT])
     })
 
     it('counts only text-delta characters in the cut step, not reasoning or tool input', async () => {
@@ -1569,7 +1573,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       } as never)
       expect(deductTokens).toHaveBeenCalledTimes(1)
       expect(deductTokens).toHaveBeenCalledWith('u1', 5)
-      expect(assistantInserts()).toEqual([])
+      // Only the cut turn's own empty row (#894): onEnd stores no reply.
+      expect(assistantInserts()).toEqual([EMPTY_REPLY_INSERT])
     })
 
     it('onAbort after onEnd charges nothing more', async () => {
