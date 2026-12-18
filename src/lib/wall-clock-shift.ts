@@ -36,6 +36,11 @@ export interface MovedSeries {
   readonly startMinutes: number
   /** Minutes "All in series" moved the series since Google last wrote it (#474). */
   readonly importOffsetMin: number
+  /**
+   * The series' weekday variants (#854): a weekday with a `startMinutes` of its
+   * own generates there, so a slot moved onto it maps to that time.
+   */
+  readonly dayVariants?: readonly { readonly weekday: number; readonly startMinutes?: number }[]
 }
 
 function mod(n: number, m: number): number {
@@ -82,11 +87,26 @@ function postgresInstant(timeZone: string, wall: number): Date {
 // The wall clock (as UTC ms) Google's `slot` stands for: the rule's own time
 // before the moves when that resolves to the slot on its day (a 02:30 rule
 // stands at 03:00 on a spring-forward day, #497), else the slot's own.
-function ruleWallMs(timeZone: string, series: MovedSeries, slot: Date): number {
+interface RuleWall {
+  readonly wall: number
+  readonly onRule: boolean
+}
+
+function ruleWall(timeZone: string, series: MovedSeries, slot: Date): RuleWall {
   const own = wallClockMs(timeZone, slot) + slot.getUTCMilliseconds()
   const ruleMinutes = mod(series.startMinutes - series.importOffsetMin, MINUTES_PER_DAY)
   const rule = own - mod(own, MS_PER_DAY) + ruleMinutes * MS_PER_MINUTE
-  return generationInstant(timeZone, rule).getTime() === slot.getTime() ? rule : own
+  const onRule = generationInstant(timeZone, rule).getTime() === slot.getTime()
+  return { wall: onRule ? rule : own, onRule }
+}
+
+// The wall clock (as UTC ms) the moved `wall` stands at: the series' start on
+// its day, or, when that weekday's variant has a start of its own, that start (#854).
+function withVariantStart(series: MovedSeries, moved: number): number {
+  const day = moved - mod(moved, MS_PER_DAY)
+  const weekday = new Date(day).getUTCDay()
+  const own = series.dayVariants?.find((variant) => variant.weekday === weekday)?.startMinutes
+  return own === undefined ? moved : day + own * MS_PER_MINUTE
 }
 
 /**
@@ -97,13 +117,17 @@ function ruleWallMs(timeZone: string, series: MovedSeries, slot: Date): number {
  * series' `importOffsetMin`, resolved as generation resolves a slot, in the
  * series' zone (UTC when it has none). Saturday 06:00 EST plus a day is Sunday
  * 06:00 EDT, 23 real hours later. The skipped slots (#474) read it here: they
- * keep generation off a slot.
+ * keep generation off a slot. A slot on the rule's time that moves onto a weekday
+ * whose variant has its own start lands at that start (#854).
  */
 export function movedSeriesSlot(series: MovedSeries, slot: Date): Date {
-  if (series.importOffsetMin === 0) return slot
+  const variantStarts = series.dayVariants?.some((variant) => variant.startMinutes !== undefined)
+  if (series.importOffsetMin === 0 && !variantStarts) return slot
   const timeZone = series.timeZone ?? DEFAULT_SERIES_TIME_ZONE
   const shift = series.importOffsetMin * MS_PER_MINUTE
-  return generationInstant(timeZone, ruleWallMs(timeZone, series, slot) + shift)
+  const { wall, onRule } = ruleWall(timeZone, series, slot)
+  const moved = wall + shift
+  return generationInstant(timeZone, onRule ? withVariantStart(series, moved) : moved)
 }
 
 /**
@@ -148,13 +172,17 @@ export function seriesOccurrenceStarts(series: MovedSeries, slot: Date): Date[] 
   const starts = movedSeriesStarts(series, slot)
   const timeZone = series.timeZone ?? DEFAULT_SERIES_TIME_ZONE
   const day = zonedWallClock(timeZone, movedSeriesSlot(series, slot))
+  const weekday = new Date(Date.UTC(day.year, day.month, day.day)).getUTCDay()
+  const startMinutes =
+    series.dayVariants?.find((variant) => variant.weekday === weekday)?.startMinutes ??
+    series.startMinutes
   const rule = wallClockToUtc(
     timeZone,
     day.year,
     day.month,
     day.day,
-    Math.floor(series.startMinutes / MINUTES_PER_HOUR),
-    series.startMinutes % MINUTES_PER_HOUR,
+    Math.floor(startMinutes / MINUTES_PER_HOUR),
+    startMinutes % MINUTES_PER_HOUR,
     0,
     0,
   )
@@ -182,11 +210,11 @@ export function typedSlotMove(
   const day = zonedWallClock(timeZone, start)
   const typed = Date.UTC(day.year, day.month, day.day) + slot.startMinutes * MS_PER_MINUTE
   if (generationInstant(timeZone, typed).getTime() !== start.getTime()) return null
-  const from = ruleWallMs(
+  const from = ruleWall(
     timeZone,
     { timeZone, startMinutes: ruleMinutes, importOffsetMin: 0 },
     edited,
-  )
+  ).wall
   return {
     shiftSeconds: (typed - from) / MS_PER_SECOND,
     lengthSeconds: slot.durationMin * SECONDS_PER_MINUTE,
