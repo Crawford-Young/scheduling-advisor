@@ -87,11 +87,12 @@ function postgresInstant(timeZone: string, wall: number): Date {
 // The wall clock (as UTC ms) Google's `slot` stands for: the rule's own time
 // before the moves when that resolves to the slot on its day (a 02:30 rule
 // stands at 03:00 on a spring-forward day, #497), else the slot's own.
-function ruleWall(
-  timeZone: string,
-  series: MovedSeries,
-  slot: Date,
-): { readonly wall: number; readonly onRule: boolean } {
+interface RuleWall {
+  readonly wall: number
+  readonly onRule: boolean
+}
+
+function ruleWall(timeZone: string, series: MovedSeries, slot: Date): RuleWall {
   const own = wallClockMs(timeZone, slot) + slot.getUTCMilliseconds()
   const ruleMinutes = mod(series.startMinutes - series.importOffsetMin, MINUTES_PER_DAY)
   const rule = own - mod(own, MS_PER_DAY) + ruleMinutes * MS_PER_MINUTE
