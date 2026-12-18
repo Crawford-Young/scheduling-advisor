@@ -1159,7 +1159,8 @@ describe('the state read', () => {
   it('marks a target the person changed after the sync last wrote its link (#733)', async () => {
     const MOVED = '44444444-4444-4444-8444-dddddddddddd'
     const written = '2026-01-04 09:00:00'
-    const target = (id: string, eventUpdatedAt: string): unknown[] => [
+    const RELEASED = '55555555-5555-4555-8555-dddddddddddd'
+    const target = (id: string, eventUpdatedAt: string, releasedAt: string | null = null) => [
       id,
       null,
       '2026-01-07 20:30:00+00',
@@ -1170,13 +1171,22 @@ describe('the state read', () => {
       false,
       eventUpdatedAt,
       `${written}+00`,
+      releasedAt,
     ]
-    play({ targets: [target(EVENT, written), target(MOVED, '2026-01-04 10:00:00')] })
+    play({
+      targets: [
+        target(EVENT, written),
+        target(MOVED, '2026-01-04 10:00:00'),
+        // A link the sync detached and released in the write that stamped it:
+        // a release stamp says nothing about this calendar's own rows (#901).
+        target(RELEASED, written, `${written}+00`),
+      ],
+    })
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(shape(callsMatching(TARGET_READ)[0]!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
     )
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.events.get(EVENT)).toEqual({
@@ -1191,6 +1201,7 @@ describe('the state read', () => {
       editedSinceSync: false,
     })
     expect(state.events.get(MOVED)).toMatchObject({ id: MOVED, editedSinceSync: true })
+    expect(state.events.get(RELEASED)).toMatchObject({ id: RELEASED, editedSinceSync: false })
   })
 })
 
@@ -3073,8 +3084,16 @@ describe('#377 a deselected calendar’s link moves here', () => {
     null,
     UID,
   ]
-  /** The donor's row, written by the sync with its link (`SYNCED`), or edited after (#901). */
-  const target = (eventUpdatedAt: string = SYNCED[0]): unknown[] => [
+  /** The deselect's release, after the sync last wrote the link (`SYNCED`). */
+  const RELEASED_AT = '2026-01-03 00:00:00+00'
+  /**
+   * The donor's row, written by the sync with its link (`SYNCED`), or edited
+   * after (#901), and its link's release stamp.
+   */
+  const target = (
+    eventUpdatedAt: string = SYNCED[0],
+    releasedAt: string = RELEASED_AT,
+  ): unknown[] => [
     EVENT,
     null,
     '2026-01-07 20:30:00+00',
@@ -3085,6 +3104,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
     false,
     eventUpdatedAt,
     SYNCED[1],
+    releasedAt,
   ]
   const TARGET = target()
   const movePlayed = (scenario: Scenario = {}): void =>
@@ -3114,7 +3134,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
     // and user_id, and both stamps come back (#901).
     const [targets] = callsMatching(DONOR_TARGET_READ)
     expect(shape(targets!.sql)).toMatch(
-      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at" from /,
+      /^select "events"\."id", .*"events"\."fixed", exists \(.*\), "events"\."updated_at", "google_event_links"\."updated_at", "google_event_links"\."released_at" from /,
     )
     expect(shape(targets!.sql)).toContain(
       'where ("google_event_links"."user_id" = ? and "google_event_links"."id" in (?))',
@@ -3139,9 +3159,22 @@ describe('#377 a deselected calendar’s link moves here', () => {
 
     const state = vi.mocked(planSync).mock.calls[0]![0]
     expect(state.events.get(EVENT)).toMatchObject({ id: EVENT, editedSinceSync: true })
-    // The row stays as the person left it: its link moves here detached.
+    // The row stays as the person left it: its link moves here, active (#901).
     expect(callsMatching(/^update "events"/)).toEqual([])
     expect(callsMatching(MOVE)).toHaveLength(1)
+  })
+
+  it('marks a legacy donor row edited: an older deselect stamped its link with the release (#901)', async () => {
+    // Before #901 a deselect stamped `updated_at` with `released_at`, so the
+    // row's own stamp no longer tells whether the person edited it: it is
+    // kept, as the #900 stopgap kept every donor row.
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
+    movePlayed({ donorTargets: [target(SYNCED[0], SYNCED[1])] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const state = vi.mocked(planSync).mock.calls[0]![0]
+    expect(state.events.get(EVENT)).toMatchObject({ id: EVENT, editedSinceSync: true })
   })
 
   it('keeps a donor target’s mark when a series or slot read returns the same row (#901)', async () => {

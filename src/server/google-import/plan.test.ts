@@ -3083,9 +3083,12 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
     }
   })
 
-  it('moves a donor whose row the person edited since the sync, then detaches it with its row untouched (#901)', () => {
+  it('moves a donor whose row the person edited since the sync: its row untouched, its link active (#901)', () => {
     // A deselect's etag never matches Google's, so only the row's own stamp
-    // says the person moved, resized or retitled it in Cybond.
+    // says the person moved, resized or retitled it in Cybond. The row stays
+    // as they left it and its link takes Google's etag, active, as this
+    // calendar's own edited row's does, so a later Google edit or cancel
+    // still reaches it.
     const edited = (id: string, fields: Partial<TargetEvent> = {}): TargetEvent =>
       event(id, { startAt: soon, editedSinceSync: true, ...fields })
     const oneOff = planSync(
@@ -3121,18 +3124,19 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
         expansions: [{ masterId: TEAM.id!, from, through, full: true, instances: [teamInstance] }],
       }),
     )
-    for (const [p, googleEventId, eventId, linkId] of [
-      [oneOff, 'dentist0001', 'e1', 'l1'],
-      [override, OVERRIDE.id!, 'e-ov', 'l-ov'],
-      [instance, teamInstance.id!, 'e-inst', 'l-inst'],
+    for (const [p, googleEventId, eventId, linkId, etag] of [
+      [oneOff, 'dentist0001', 'e1', 'l1', DENTIST.etag],
+      [override, OVERRIDE.id!, 'e-ov', 'l-ov', OVERRIDE.etag],
+      [instance, teamInstance.id!, 'e-inst', 'l-inst', teamInstance.etag],
     ] as const) {
       expect(p.moves.map((m) => m.linkId)).toContain(linkId)
       expect(p.eventUpdates).toEqual([])
       expect(p.eventDeletes).toEqual([])
       expect(p.eventInserts).toEqual([])
-      expect(linkOf(p, googleEventId)).toMatchObject({ state: 'detached', eventId })
+      expect(linkOf(p, googleEventId)).toMatchObject({ state: 'active', eventId, etag })
       expect(linkOf(p, googleEventId)).not.toHaveProperty('releasedAt')
     }
+    expect(oneOff.summary).toMatchObject({ updated: 0 })
   })
 
   it('rewrites this calendar’s own edited row from a changed copy, as before (#901 is donors only)', () => {
@@ -3981,6 +3985,45 @@ describe('planSync: RDATE occurrences (#756)', () => {
       expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2', 'm3', 'm4', 'm5', 'm6'])
     },
   )
+
+  it('moves a donated RDATE row the person edited without rewriting it, its link active (#901)', () => {
+    const second = MORNINGS[1]!
+    const base = imported({
+      events: [
+        [
+          'm3',
+          event('m3', {
+            seriesId: 'sw',
+            startAt: second,
+            endAt: new Date(second.getTime() + 2 * HALF_HOUR_MS),
+            editedSinceSync: true,
+          }),
+        ],
+      ],
+    })
+    const donors = donorsOf(base)
+    const p = planSync(
+      state({
+        now: RDATE_NOW,
+        firstSync: false,
+        fullList: true,
+        items: [WEEKEND],
+        donors,
+        events: base.events,
+        series: base.series,
+      }),
+    )
+    expect(p.moves.map((m) => m.googleEventId)).toContain(instanceId(second))
+    expect(p.eventUpdates.map((u) => u.id)).toEqual(['m2', 'm4', 'm5', 'm6'])
+    expect(p.eventDeletes).toEqual([])
+    expect(p.eventInserts).toEqual([])
+    expect(linkOf(p, instanceId(second))).toMatchObject({
+      kind: 'override',
+      state: 'active',
+      eventId: 'm3',
+      etag: RDATE_ETAG,
+    })
+  })
 
   it('a delta takes no donated RDATE-instant row as the master’s: it may be an exception', () => {
     // A delta lists what changed: an unlisted donor at an RDATE instant may be

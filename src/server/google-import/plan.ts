@@ -127,7 +127,8 @@ export interface TargetEvent {
   /**
    * A link target the person changed after the sync last wrote it (#733): its
    * `updated_at` is later than its link's. Read only for a link's own target,
-   * this calendar's or a donor's (#901).
+   * this calendar's or a donor's (#901); a donor's is also marked when its
+   * link is a legacy release, whose stamp no longer tells (`readTargets`).
    */
   readonly editedSinceSync?: boolean
   /**
@@ -1111,14 +1112,19 @@ export function planSync(input: SyncState): SyncPlan {
 
   /**
    * Rewrites a live event link's target, or detaches the link when the target
-   * must stay (fixed, past or completed: `changeable`), or is a donor's row
-   * the person edited since the sync last wrote it (#901). True when rewritten.
+   * must stay (fixed, past or completed: `changeable`). A donor's row the
+   * person edited since the sync last wrote it (#901) is left as they left it,
+   * its link active with Google's etag, as this calendar's own edited row's
+   * is: a later Google edit or cancel still reaches it. True when rewritten.
    */
   const updateEvent = (link: LinkRow, etag: string, fields: EventFields): boolean => {
     const event = state.events.get(link.eventId!)
-    const kept = event?.editedSinceSync === true && merge.donated.has(link.googleEventId)
-    if (!event || kept || !changeable(event, now)) {
+    if (!event || !changeable(event, now)) {
       write(linkWrite(link, { state: event ? 'detached' : 'suppressed' }, etag))
+      return false
+    }
+    if (event.editedSinceSync === true && merge.donated.has(link.googleEventId)) {
+      write(linkWrite(link, {}, etag))
       return false
     }
     plan.eventUpdates.push({ id: event.id, fields: { ...fields } })

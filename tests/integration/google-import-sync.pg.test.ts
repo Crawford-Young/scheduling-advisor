@@ -2898,7 +2898,8 @@ describe('#377 deselect moves the link', () => {
     })
     expect(after.dentist).toMatchObject({ startAt: DENTIST_MOVED, title: before.dentist!.title })
     // The edited instances are the new series' overrides; the moved one-off's
-    // link moved here detached and owning, so neither calendar imports it again.
+    // link moved here active with this calendar's etag, as an own edited row's
+    // is, so neither calendar imports it again.
     for (const [id, eventId] of [
       ['team-b_20270112T150000Z', retitled],
       ['team-b_20270119T150000Z', resized],
@@ -2911,7 +2912,8 @@ describe('#377 deselect moves the link', () => {
     }
     expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
       kind: 'event',
-      state: 'detached',
+      state: 'active',
+      etag: '"b2"',
       eventId: dentist,
       releasedAt: null,
     })
@@ -2927,6 +2929,135 @@ describe('#377 deselect moves the link', () => {
     expect(await counts()).toEqual(total)
     expect(await edited()).toEqual(after)
     expect((await collapseDuplicates(OWNER))!.groups).toEqual([])
+  })
+
+  it('an edited donor one-off keeps its edit through the move, then goes with a Google cancel as an own row does (#901)', async () => {
+    await setUp([DENTIST])
+    const row = (await linkOf('dentist0001'))!.eventId!
+    const DENTIST_MOVED = new Date(DENTIST_START.getTime() + 24 * HOUR_MS)
+    await db
+      .update(events)
+      .set({
+        startAt: DENTIST_MOVED,
+        endAt: new Date(DENTIST_MOVED.getTime() + HOUR_MS / 2),
+        updatedAt: EDITED_AT,
+      })
+      .where(eq(events.id, row))
+    await setImportCalendarSelected(OWNER, CAL, false, LATER)
+    lookups([{ ...DENTIST, id: 'dentist-b', etag: '"b1"', summary: 'Dentist (moved)' }])
+
+    expect(await deltaRun(OTHER_CAL, MOVE_AT)).toMatchObject({ kind: 'synced' })
+
+    expect(await eventById(row)).toMatchObject({ title: 'Dentist', startAt: DENTIST_MOVED })
+    expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
+      kind: 'event',
+      state: 'active',
+      etag: '"b1"',
+      eventId: row,
+      releasedAt: null,
+    })
+
+    // Google cancels it: the row goes, as this calendar's own edited row would.
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ id: 'dentist-b', etag: '"b2"', status: 'cancelled' }], 'token-3'),
+    )
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, AFTER)).toMatchObject({ kind: 'synced' })
+    expect(await eventById(row)).toBeUndefined()
+    expect(await linkOf('dentist-b', OTHER_CAL)).toMatchObject({
+      state: 'suppressed',
+      eventId: null,
+    })
+  })
+
+  describe('an off-rule donor instance when its fallback master maps in the second calendar', () => {
+    /** An instance the second calendar's rule excludes (an EXDATE). */
+    const OFF_RULE_ID = 'teamsync0001_20270209T150000Z'
+    const OFF_RULE_HERE = 'team-b_20270209T150000Z'
+
+    /**
+     * The first calendar imports the fallback master with the off-rule
+     * instance, `edit` runs, the calendar is deselected, and the second
+     * calendar lists the meeting weekly with that date excluded, so it maps.
+     * `legacy`: the release is stamped as a deselect before #901 stamped it,
+     * `updated_at` set with `released_at`. The off-rule row's id.
+     */
+    const moveOffRule = async (edit: (id: string) => Promise<void>, legacy = false) => {
+      const team = WITH_UIDS.find((item) => item.id === 'teamsync0001')!
+      const instances: GoogleEvent[] = [
+        ...TEAM_WITH_UID,
+        {
+          ...TEAM_WITH_UID[0]!,
+          id: OFF_RULE_ID,
+          originalStartTime: { dateTime: '2027-02-09T10:00:00-05:00' },
+          start: { dateTime: '2027-02-09T10:00:00-05:00' },
+          end: { dateTime: '2027-02-09T10:30:00-05:00' },
+        },
+      ]
+      read.listGoogleInstances.mockImplementation(
+        async (_userId: string, args: { eventId: string }) =>
+          args.eventId === 'teamsync0001' ? instances : [],
+      )
+      read.listGoogleEvents.mockResolvedValueOnce(listed([team], TOKEN_1))
+      expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+      await addCalendar(OTHER_CAL)
+      read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_1))
+      expect(await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)).toMatchObject({ kind: 'synced' })
+      const offRule = (await linkOf(OFF_RULE_ID))!.eventId!
+      await edit(offRule)
+      await setImportCalendarSelected(OWNER, CAL, false, LATER)
+      if (legacy) {
+        await db
+          .update(googleEventLinks)
+          .set({ updatedAt: LATER })
+          .where(and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.calendarId, CAL)))
+      }
+      const weekly: GoogleEvent = {
+        ...team,
+        id: 'team-b',
+        etag: '"b1"',
+        recurrence: ['EXDATE;TZID=America/New_York:20270209T100000', 'RRULE:FREQ=WEEKLY;BYDAY=TU'],
+      }
+      read.listGoogleEvents
+        .mockResolvedValueOnce(listed([weekly], TOKEN_2))
+        .mockResolvedValueOnce(listed([weekly], 'token-full'))
+      expect(await syncGoogleCalendar(OWNER, OTHER_CAL, MOVE_AT)).toMatchObject({
+        kind: 'synced',
+      })
+      expect(await linkOf('team-b', OTHER_CAL)).toMatchObject({ kind: 'series', state: 'active' })
+      return offRule
+    }
+
+    it('deletes one the person left, as an own off-rule row goes (the #900 stopgap is gone)', async () => {
+      const offRule = await moveOffRule(async () => {})
+
+      expect(await eventById(offRule)).toBeUndefined()
+      expect(await linkOf(OFF_RULE_HERE, OTHER_CAL)).toMatchObject({
+        kind: 'instance',
+        state: 'suppressed',
+        eventId: null,
+      })
+      expect((await linkOf(OFF_RULE_HERE, OTHER_CAL))!.releasedAt).toEqual(MOVE_AT)
+      const excluded = new Date('2027-02-09T15:00:00Z').getTime()
+      expect((await eventsOf()).filter((row) => row.startAt?.getTime() === excluded)).toEqual([])
+    })
+
+    it('keeps one whose link a deselect before #901 released: its edit can no longer be told', async () => {
+      // Retitled in Cybond before the deselect; the old release then stamped
+      // the link's `updated_at` past the row's.
+      const offRule = await moveOffRule(async (id) => {
+        await db
+          .update(events)
+          .set({ title: 'Planning (mine)', updatedAt: EDITED_AT })
+          .where(eq(events.id, id))
+      }, true)
+
+      expect(await eventById(offRule)).toMatchObject({ title: 'Planning (mine)', seriesId: null })
+      expect(await linkOf(OFF_RULE_HERE, OTHER_CAL)).toMatchObject({
+        kind: 'instance',
+        state: 'detached',
+        eventId: offRule,
+      })
+    })
   })
 
   it('never rewrites a fixed or a completed row: its link moves and is detached, owning it', async () => {

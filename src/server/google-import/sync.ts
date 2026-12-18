@@ -891,8 +891,9 @@ interface DonorRead {
  * `detached`, stamped, with `DESELECTED_ETAG`, for the listed items' iCalUIDs,
  * with their targets, their series and those series' occurrences (any status), as
  * `readState` reads this calendar's: a target carries `editedSinceSync` (#901),
- * since a deselect leaves the link's stamp as the sync last wrote it. The plan takes one per item (`withDonors`)
- * and the batch moves it here. Owner-scoped; read in chunks of `INSERT_CHUNK`
+ * since a deselect leaves the link's stamp as the sync last wrote it (a legacy
+ * release reads as edited: `readTargets`). The plan takes one per item
+ * (`withDonors`) and the batch moves it here. Owner-scoped; read in chunks of `INSERT_CHUNK`
  * iCalUIDs and ids, which are never logged.
  */
 async function readDonors(
@@ -931,6 +932,7 @@ async function readDonors(
     read.events.push(
       ...(await readTargets(
         and(eq(googleEventLinks.userId, userId), inArray(googleEventLinks.id, chunk))!,
+        true,
       )),
     )
   }
@@ -1013,8 +1015,13 @@ async function needsRelist(
  * Both stamps say whether the person changed the row after the sync last wrote
  * it (#733): the sync stamps the row and its link with the run's `now`, and a
  * deselect leaves the link's stamp alone, so a donor's row reads the same (#901).
+ * `donors`: the links are a deselect's releases. A release now stamps only
+ * `released_at`, after the sync's last write; one made before #901 set
+ * `updated_at` with it, so `updated_at >= released_at` marks it and the row's
+ * stamp no longer tells: it reads as edited and is kept, as the #900 stopgap
+ * kept it.
  */
-async function readTargets(where: SQL): Promise<TargetEvent[]> {
+async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
   const targets = await db
     .select({
       ...eventColumns,
@@ -1022,6 +1029,7 @@ async function readTargets(where: SQL): Promise<TargetEvent[]> {
       checkedIn: hasCheckIn(),
       eventUpdatedAt: events.updatedAt,
       linkUpdatedAt: googleEventLinks.updatedAt,
+      linkReleasedAt: googleEventLinks.releasedAt,
     })
     .from(googleEventLinks)
     .innerJoin(
@@ -1029,9 +1037,11 @@ async function readTargets(where: SQL): Promise<TargetEvent[]> {
       and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
     )
     .where(where)
-  return targets.map(({ eventUpdatedAt, linkUpdatedAt, ...row }): TargetEvent => ({
+  return targets.map(({ eventUpdatedAt, linkUpdatedAt, linkReleasedAt, ...row }): TargetEvent => ({
     ...(row as TargetEvent),
-    editedSinceSync: eventUpdatedAt.getTime() > linkUpdatedAt.getTime(),
+    editedSinceSync:
+      eventUpdatedAt.getTime() > linkUpdatedAt.getTime() ||
+      (donors && linkReleasedAt !== null && linkUpdatedAt >= linkReleasedAt),
   }))
 }
 
