@@ -74,11 +74,19 @@ for (const theme of THEMES) {
         await page.goto(CALENDAR)
         await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
         const dialog = page.getByRole('dialog', { name: 'Report a problem' })
-        // Retried: a click before hydration opens nothing.
+        // The click is retried only until the widget answers it, by the button reading
+        // "Capturing…" or the dialog showing: a click before hydration opens nothing, but a
+        // second click while the capture runs finds no "Report" button (it is renamed, then
+        // the open dialog hides the page) and used to hang until the retry window ended.
+        const capturing = page.getByRole('button', { name: 'Capturing…' })
         await plainExpect(async () => {
-          await page.getByRole('button', { name: 'Report', exact: true }).click()
-          await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
+          await page
+            .getByRole('button', { name: 'Report', exact: true })
+            .click({ timeout: CLICK_TIMEOUT_MS })
+          await plainExpect(capturing.or(dialog)).toBeVisible({ timeout: CLICK_TIMEOUT_MS })
         }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
+        // The dialog opens once the capture of the dense week ends (#935).
+        await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS })
         await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
         await plainExpect(async () => plainExpect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
@@ -114,6 +122,7 @@ const PNG_1PX = Buffer.from(
   'base64',
 )
 const DAYS_PER_WEEK = 7
+const CLICK_TIMEOUT_MS = 5_000
 // Seeding 140 events, a cold compile and a capture of that week all precede the
 // dialog; the default 30 s test budget is shorter than the 60 s wait inside it.
 const DENSE_WEEK_TEST_TIMEOUT_MS = 2 * SUBMIT_TIMEOUT_MS

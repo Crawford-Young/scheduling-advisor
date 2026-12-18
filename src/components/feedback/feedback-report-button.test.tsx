@@ -2,6 +2,7 @@ import * as React from 'react'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { submitFeedback } from '@/lib/feedback-submit'
+import { captureViewportScreenshot } from '@/lib/feedback-screenshot'
 import { FeedbackReportButton } from './feedback-report-button'
 
 interface TriggerContext {
@@ -46,12 +47,13 @@ vi.mock('@/lib/ui', async () => {
 })
 
 describe('FeedbackReportButton', () => {
-  it('wires the widget to the feedback route with the build sha and its own trigger', () => {
+  it('wires the widget to the feedback route with the build sha, the trimmed capture and its own trigger', () => {
     capturing.value = false
     render(<FeedbackReportButton buildSha="abc123" />)
     expect(widgetProps).toHaveBeenCalledWith({
       onSubmit: submitFeedback,
       buildSha: 'abc123',
+      captureScreenshot: captureViewportScreenshot,
       renderTrigger: expect.any(Function),
     })
   })

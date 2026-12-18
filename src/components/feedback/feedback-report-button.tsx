@@ -4,6 +4,7 @@ import * as React from 'react'
 import { Bug } from 'lucide-react'
 import { Button, FeedbackWidget } from '@/lib/ui'
 import { submitFeedback } from '@/lib/feedback-submit'
+import { captureViewportScreenshot } from '@/lib/feedback-screenshot'
 
 interface FeedbackReportButtonProps {
   readonly buildSha?: string
@@ -19,6 +20,7 @@ export function FeedbackReportButton({ buildSha }: FeedbackReportButtonProps): R
   return (
     <FeedbackWidget
       onSubmit={submitFeedback}
+      captureScreenshot={captureViewportScreenshot}
       buildSha={buildSha}
       renderTrigger={({ capturing, triggerProps }) => (
         <Button
