@@ -1507,6 +1507,15 @@ describe('useSeriesActions', () => {
     expect(second).not.toHaveProperty('weeklyTarget')
   })
 
+  it('keeps a stored weekly target when the submit carries no tracking', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ tracked: true, weeklyTarget: 5 })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-daily' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('weeklyTarget')
+  })
+
   it('sends no details key on a series save whose submit has none', async () => {
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
