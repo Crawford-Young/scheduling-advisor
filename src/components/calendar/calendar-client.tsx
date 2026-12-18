@@ -175,6 +175,12 @@ interface AppCalendarEvent {
    */
   readonly imported: boolean
   /**
+   * The sync writes this event through its own active Google link (an override
+   * or RDATE occurrence), not by rebuilding its series: the dialog then keeps
+   * the one-off note. Optional; absent reads as false.
+   */
+  readonly importLinked?: boolean
+  /**
    * The Google calendar's colour of an imported event the person has not
    * coloured themselves (`#rrggbb`, #674 C; the page decides it, owner only).
    * The library paints it over `color` and picks black or white text.
@@ -1150,6 +1156,7 @@ export function CalendarClient({
           myTemplates={myTemplates}
           onSaveAsTemplate={saveEditedAsTemplate}
           imported={editedEvent?.imported}
+          importLinked={editedEvent?.importLinked}
           seriesOccurrence={editedEvent?.seriesId != null}
           seriesLink={editedEvent === undefined ? undefined : seriesLinkByEvent.get(editedEvent.id)}
         />
