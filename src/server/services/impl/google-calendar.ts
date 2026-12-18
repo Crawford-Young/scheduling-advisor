@@ -8,16 +8,9 @@ import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-sc
 import { CYBOND_EVENT_ID_PROPERTY, NO_CYBOND_EVENT } from '@/lib/google-import'
 import { CalendarNotConnectedError, GoogleTokenRefreshError } from '../errors'
 import type { CalendarService } from '../interfaces/calendar'
-import { googleApiRootOverride } from './google-api-root'
+import { googleApiRootOverride, isTokenRefreshError } from './google-api-root'
 
 const MS_PER_SECOND = 1000
-const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
-
-/** Whether a failure is the OAuth token endpoint's answer, not the Calendar API's. */
-function isTokenRefreshError(err: unknown): boolean {
-  const url = (err as { config?: { url?: unknown } } | null)?.config?.url
-  return (typeof url === 'string' || url instanceof URL) && String(url) === OAUTH_TOKEN_URL
-}
 
 function isInvalidGrantError(err: unknown): boolean {
   const e = err as { response?: { data?: { error?: string } }; message?: string }

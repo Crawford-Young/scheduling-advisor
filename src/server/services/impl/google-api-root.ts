@@ -7,6 +7,9 @@
 
 export const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 
+/** Google's OAuth token endpoint, where a refresh goes. */
+export const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
+
 /** `http://127.0.0.1:<port>/`, nothing else. */
 const LOOPBACK_ROOT = /^http:\/\/127\.0\.0\.1:\d{1,5}\/$/
 
@@ -21,4 +24,10 @@ export function googleApiRootOverride(): string | null {
 export function googleRevokeUrl(): string {
   const root = googleApiRootOverride()
   return root ? `${root}revoke` : GOOGLE_REVOKE_URL
+}
+
+/** Whether a failure is the OAuth token endpoint's answer, not the Calendar API's. */
+export function isTokenRefreshError(err: unknown): boolean {
+  const url = (err as { config?: { url?: unknown } } | null)?.config?.url
+  return (typeof url === 'string' || url instanceof URL) && String(url) === OAUTH_TOKEN_URL
 }

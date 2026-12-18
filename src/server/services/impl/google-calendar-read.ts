@@ -9,6 +9,7 @@ import { logger } from '@/lib/logger'
 import { hasImportScopes } from '@/lib/google-calendar-scopes'
 import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
 import { callCalendar } from './google-calendar'
+import { isTokenRefreshError } from './google-api-root'
 
 /** Google's largest `events.list` page. */
 export const EVENTS_PAGE_SIZE = 2500
@@ -129,7 +130,8 @@ export async function listGoogleEvents(
         })
       } catch (err) {
         // A 410 on a full list has no token to drop: rethrow, so a caller cannot loop.
-        if (!isGone(err) || syncToken === null) throw err
+        // A token refresh failure is not the list's answer: callCalendar maps it.
+        if (isTokenRefreshError(err) || !isGone(err) || syncToken === null) throw err
         logger.info({ userId }, 'Google sync token expired; a full sync is needed')
         return { kind: 'syncTokenExpired' } as const
       }
@@ -202,6 +204,7 @@ export async function getGoogleEvent(
       try {
         return (await calendar.events.get({ calendarId, eventId })).data
       } catch (err) {
+        if (isTokenRefreshError(err)) throw err
         if (hasStatus(err, HTTP_NOT_FOUND) || isGone(err)) return null
         throw err
       }
