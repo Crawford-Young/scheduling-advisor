@@ -1126,13 +1126,29 @@ export function planSync(input: SyncState): SyncPlan {
 
   /**
    * The slots an old fallback master's `instance` links hold once it becomes a
-   * series (#756), by master id: each adopted row's original slot and start,
-   * the start of an off-rule row that stays (#904), and the original slot of an
-   * instance link with no live row.
+   * series (#756), by master id: each adopted row's original slot, and that of
+   * an instance link with no live row. Where the links' rows stand is read
+   * from the links themselves (`instanceRows`), on this run and every later one.
    */
   const heldSlots = new Map<string, Set<number>>()
   /** Instance links this run retags as overrides (#756): the same run's children read these. */
   const retagged = new Map<string, LinkWrite>()
+
+  /**
+   * The rows a master's stored `instance` links point at, none this run has
+   * deleted so far (#756, #904): on the adoption run, the rows it adopts and
+   * the off-rule ones it keeps; on every later run, the kept ones, whose links
+   * stay `instance` links, detached. A kept row never joins the series, so the
+   * series' own read never sees it: its start is held from here (`keptStarts`,
+   * `applyRdates`), or a row the person moved onto a slot of the rule gets a
+   * twin beside it, after any later rule edit too.
+   */
+  const instanceRows = (masterId: string): TargetEvent[] =>
+    [...state.links.values()].flatMap((link) => {
+      if (link.kind !== 'instance' || link.recurringEventId !== masterId) return []
+      const row = link.eventId === null ? undefined : state.events.get(link.eventId)
+      return row && !plan.eventDeletes.includes(row.id) ? [row] : []
+    })
 
   /**
    * The original slots of a master's listed children and of its stored
@@ -1282,10 +1298,10 @@ export function planSync(input: SyncState): SyncPlan {
    * to adopt is listed again in full first (`needsAdoptionList`). A row off
    * the rule goes as a gone master's instance does, or stays with its link
    * detached when it must (`changeable`), the person edited it, or it is a
-   * donor's (#773). Every adopted row's original slot and start, the start of
-   * an off-rule row that stays (#904), and the original slot of a link with no
-   * live row, are held (`heldSlots`), so neither generation nor `applyRdates`
-   * fills them.
+   * donor's (#773). Every adopted row's original slot, and that of a link
+   * with no live row, are held (`heldSlots`), so neither generation nor
+   * `applyRdates` fills them; where each row of those links stands is held
+   * too (`instanceRows`), an off-rule kept one's included (#904).
    */
   const adoptRows = (
     item: Item,
@@ -1323,18 +1339,14 @@ export function planSync(input: SyncState): SyncPlan {
         // A donor's row (#773) is never deleted: `readDonors` cannot tell
         // whether the person edited it, so it stays with its link detached.
         const keepRow = row.editedSinceSync || merge.donated.has(link.googleEventId)
-        if (!keepRow && removeEvent(row.id)) {
-          write(linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now }))
-          continue
-        }
-        // A kept row has no series id, so `keptStarts` never reads it: its
-        // start is held here, or the person's move onto a rule slot gets a twin (#904).
-        hold(row.startAt)
-        write(linkWrite(link, { state: 'detached' }))
+        write(
+          !keepRow && removeEvent(row.id)
+            ? linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now })
+            : linkWrite(link, { state: 'detached' }),
+        )
         continue
       }
       hold(at)
-      hold(row.startAt)
       plan.adoptions.push({ eventId: row.id, seriesId: series.id })
       // Unlisted in a full list, a row on its slot the person left is Google's
       // unmodified instance: when the master changed, its end is the new one.
@@ -1376,10 +1388,12 @@ export function planSync(input: SyncState): SyncPlan {
    * rewritten from the master (a target-less one marked suppressed, a detached
    * or suppressed one left), and one Google dropped goes with its row, or is
    * detached when the row must stay. A past one is never touched, nor one an
-   * adopted fallback instance holds (`adoptRows`).
+   * adopted fallback instance holds (`adoptRows`), nor one a row of the
+   * master's `instance` links stands on (`instanceRows`, #904).
    */
   const applyRdates = (item: Item, mapped: MappedGoogleSeries, seriesId: string): void => {
     const held = instanceSlots(item.id, false)
+    for (const row of instanceRows(item.id)) if (row.startAt) held.add(row.startAt.getTime())
     for (const at of clearKeptStarts(seriesId)) held.add(at)
     for (const at of releasedStarts(item)) held.add(at)
     for (const at of mapped.rdates) {
@@ -1713,7 +1727,11 @@ export function planSync(input: SyncState): SyncPlan {
    * series' kept rows (`clearKeptStarts`, #771). Pending
    * only, as a rule edit's `linkedStartsAfter` reads them. The plan of a series
    * reads the rows as removed, so it is told these instants and puts no new
-   * occurrence on one.
+   * occurrence on one. Also, of any status, the rows of the `instance` links of
+   * each master this run writes as a series (`instanceRows`): an adopted row
+   * (its event still has no series id in `state.events`, #756) and a kept
+   * off-rule one (#904), neither of which the series' own read sees. A row this
+   * run deletes holds nothing.
    */
   const keptStarts = (): Map<string, Set<number>> => {
     const moved = new Map(plan.eventUpdates.map((u) => [u.id, u.fields.startAt]))
@@ -1735,11 +1753,10 @@ export function planSync(input: SyncState): SyncPlan {
     for (const seriesId of plan.seriesClears) {
       for (const at of clearKeptStarts(seriesId)) keep(seriesId, new Date(at))
     }
-    // An adopted row's event still has no series id in `state.events` (#756).
-    for (const { eventId, seriesId } of plan.adoptions) {
-      const event = state.events.get(eventId)!
-      if (event.status === 'pending' && !deleted.has(eventId))
-        keep(seriesId, moved.get(eventId) ?? event.startAt)
+    for (const master of written.values()) {
+      if (master.kind !== 'series') continue
+      for (const row of instanceRows(master.googleEventId))
+        keep(master.seriesId, moved.get(row.id) ?? row.startAt)
     }
     return kept
   }

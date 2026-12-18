@@ -14,7 +14,7 @@ import { and, eq, gte, lt, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { hasCheckIn } from '@/server/check-in-kept'
-import { importedSkipSlots } from '@/server/google-import/skip-slots'
+import { importedSkipSlots, keptInstanceStarts } from '@/server/google-import/skip-slots'
 import { writeGuardedGeneration } from '@/server/guarded-generation'
 import {
   generateSeriesSeeds,
@@ -287,7 +287,10 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
  * An imported series skips Google's slots by instant and by local day
  * (`skippedDays`, #569), as a rule edit does: an edit that moved the series'
  * time leaves Google's slots at the old one, so a sweep that later reaches a
- * skipped day past the edit's mark leaves it empty at the new time.
+ * skipped day past the edit's mark leaves it empty at the new time. It also
+ * skips, by instant only, where the off-rule rows a fallback master's adoption
+ * kept stand (`keptInstanceStarts`, #904): outside the series, they would
+ * otherwise get a twin once the sweep reaches them.
  *
  * A series the sweep would not change (no row due, mark where it was) is not
  * written at all (#442), so its `updated_at` is left alone: an elapsed
@@ -298,13 +301,17 @@ export async function generateEvents(userId: string): Promise<number> {
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
-  const skipSlots = await importedSkipSlots(userId)
+  const [skipSlots, kept] = await Promise.all([
+    importedSkipSlots(userId),
+    keptInstanceStarts(userId),
+  ])
 
   let total = 0
   for (const series of rows) {
     const slots = skipSlots.get(series.id)
+    const keptStarts = kept.get(series.id)
     const plan = await planSeriesGeneration(series, now, window, {
-      skipStartAtMs: slots,
+      skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
       skipLocalDays: skippedDays(series.timeZone, slots),
     })
     if (changesNothing(series, plan)) continue

@@ -29,6 +29,7 @@ import {
   type DonorLink,
   type FetchedExpansion,
   type LinkRow,
+  type SyncPlan,
   type SyncState,
   type TargetEvent,
 } from './plan'
@@ -4055,7 +4056,49 @@ describe('planSync: RDATE occurrences (#756)', () => {
       })
       // The stored link under another id gives its row to Google's instance id.
       expect(p.linkDeletes).toEqual(['weekend0001_x5'])
-      expect(p.generations[0]!.skipStartAtMs.has(movedTo.getTime())).toBe(true)
+      const options = generationOptions(p.generations[0]!, RDATE_NOW)
+      expect(options.skipStartAtMs?.has(movedTo.getTime())).toBe(true)
+    })
+
+    it('puts no RDATE row on the start of an off-rule row it keeps (#904)', () => {
+      // A Monday instance, off the new rule: the person moved it onto the Nov 4 RDATE.
+      const monday = new Date('2026-10-26T13:00:00Z')
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          fullList: true,
+          items: [WEEKEND],
+          links: map<LinkRow>([
+            ['weekend0001', link('weekend0001', { kind: 'fallback', etag: '"w1"' })],
+            [instanceId(monday), instance(monday, 'kept')],
+          ]),
+          events: map([row('kept', nov(4, 14), { editedSinceSync: true })]),
+        }),
+      )
+      expect(p.eventDeletes).toEqual([])
+      expect(linkOf(p, instanceId(monday))).toMatchObject({ state: 'detached', eventId: 'kept' })
+      expect(linkOf(p, instanceId(nov(4, 14)))).toBeUndefined()
+      expect(startsOf(p)).toEqual([2, 3, 5, 6].map((day) => nov(day, 14).getTime()))
+    })
+
+    it('holds no RDATE for a kept row with no start (#904)', () => {
+      const monday = new Date('2026-10-26T13:00:00Z')
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          fullList: true,
+          items: [WEEKEND],
+          links: map<LinkRow>([
+            ['weekend0001', link('weekend0001', { kind: 'fallback', etag: '"w1"' })],
+            [instanceId(monday), instance(monday, 'kept')],
+          ]),
+          events: map([row('kept', monday, { startAt: null, editedSinceSync: true })]),
+        }),
+      )
+      expect(p.eventDeletes).toEqual([])
+      expect(startsOf(p)).toEqual([2, 3, 4, 5, 6].map((day) => nov(day, 14).getTime()))
     })
 
     it('in a delta, keeps each unlisted instance as an override with its link (#756)', () => {
@@ -4332,6 +4375,101 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
     expect(seeds).not.toContain(feb(9).getTime())
     expect(seeds).not.toContain(feb(11).getTime())
     expect(seeds).toContain(feb(2).getTime())
+  })
+
+  describe('a kept off-rule row on a later run (#904 review)', () => {
+    // The two kept rows of the case above: the edited one moved to Tuesday
+    // Feb 9, the fixed one to Thursday Feb 11.
+    const keptEvents = new Map([
+      ...events,
+      row('e_exheld', feb(9), { editedSinceSync: true }),
+      row('e_ex', feb(11), { fixed: true }),
+    ])
+    /** Every slot a planned series' generation takes as filled. */
+    const seedsOf = (g: SyncPlan['generations'][number]): number[] =>
+      generateSeriesSeeds({
+        series: g.series,
+        window: g.window,
+        existingStartAtMs: new Set([...g.skipStartAtMs, ...g.keptStartAtMs]),
+      }).map((seed) => seed.startAt.getTime())
+    /** The state a later run reads once the adoption run's batch has run. */
+    const afterAdoption = (): Pick<SyncState, 'links' | 'events' | 'series'> => {
+      const first = planSync(
+        state({ firstSync: false, fullList: true, items: [TWICE], links, events: keptEvents }),
+      )
+      const series = first.seriesInserts[0]!
+      const stored = new Map([...links].filter(([id]) => !first.linkDeletes.includes(id)))
+      for (const write of first.links) stored.set(write.googleEventId, write)
+      const adopted = new Set(first.adoptions.map((a) => a.eventId))
+      const rows = new Map<string, TargetEvent>()
+      for (const [id, row] of keptEvents) {
+        if (first.eventDeletes.includes(id)) continue
+        const seriesId = adopted.has(id) ? series.id : null
+        rows.set(id, { ...row, seriesId, editedSinceSync: false })
+      }
+      return {
+        links: stored,
+        events: rows,
+        series: new Map([[series.id, { ...series, createdAt: NOW, updatedAt: NOW } as SeriesRow]]),
+      }
+    }
+
+    it('holds its start when Google later changes the rule, so the rebuild makes no twin', () => {
+      // Google adds Fridays (etag t2): the series is rebuilt from the new rule.
+      const fridays: GoogleEvent = {
+        ...TWICE,
+        etag: '"t2"',
+        recurrence: [TWICE.recurrence![0]!, 'RRULE:FREQ=WEEKLY;BYDAY=TU,TH,FR'],
+      }
+      const p = planSync(state({ firstSync: false, items: [fridays], ...afterAdoption() }))
+      const g = p.generations[0]!
+      expect(g.rebuild).toBe(true)
+      const seeds = seedsOf(g)
+      expect(seeds).not.toContain(feb(9).getTime())
+      expect(seeds).not.toContain(feb(11).getTime())
+      expect(seeds).toContain(feb(12).getTime())
+    })
+  })
+
+  it('holds no start of an off-rule row the adoption deletes', () => {
+    // An untouched row off the rule, stood on Thursday Feb 11: it goes, so its slot fills.
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        items: [TWICE],
+        links,
+        events: new Map([...events, row('e_ex', feb(11))]),
+      }),
+    )
+    expect(p.eventDeletes).toContain('e_ex')
+    const g = p.generations[0]!
+    const seeds = generateSeriesSeeds({
+      series: g.series,
+      window: g.window,
+      existingStartAtMs: generationOptions(g, NOW).skipStartAtMs,
+    }).map((seed) => seed.startAt.getTime())
+    expect(seeds).toContain(feb(11).getTime())
+  })
+
+  it('holds no start of a kept off-rule row a cancelled child then deletes in the same run', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        items: [TWICE, child('tw_exheld', feb(4), { status: 'cancelled' })],
+        links,
+        events: new Map([...events, row('e_exheld', feb(9), { editedSinceSync: true })]),
+      }),
+    )
+    expect(p.eventDeletes).toContain('e_exheld')
+    const g = p.generations[0]!
+    const seeds = generateSeriesSeeds({
+      series: g.series,
+      window: g.window,
+      existingStartAtMs: generationOptions(g, NOW).skipStartAtMs,
+    }).map((seed) => seed.startAt.getTime())
+    expect(seeds).toContain(feb(9).getTime())
   })
 
   it('keeps the iCalUID on the series and override links, so #377 still dedupes them', () => {
