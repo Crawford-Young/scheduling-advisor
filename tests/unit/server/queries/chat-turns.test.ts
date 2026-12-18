@@ -130,7 +130,9 @@ describe('readResentTurn (#48)', () => {
     })
   })
 
-  it('reads the two newest rows of the caller’s own live conversation', async () => {
+  // #894: a cut-off marker is no turn, so the Retry of a cut turn finds the
+  // cut question as the newest row, `stored`, and runs it.
+  it('reads the two newest rows of the caller’s own live conversation, past any cut-off marker', async () => {
     chain.limit.mockResolvedValueOnce([])
     await readResentTurn(OWNER, CONVO, TEXT)
     expect(chain.select).toHaveBeenCalledWith({
@@ -140,8 +142,11 @@ describe('readResentTurn (#48)', () => {
     })
     expect(chain.limit).toHaveBeenCalledWith(2)
     const where = query((chain.where.mock.calls[0] as unknown[])[0])
-    expect(where.params).toEqual([CONVO, OWNER])
-    expect(where.sql).toContain('"conversations"."deleted_at" is null')
+    expect(where.sql).toBe(
+      '(("messages"."conversation_id" = $1 and "conversations"."user_id" = $2 and ' +
+        '"conversations"."deleted_at" is null) and "messages"."role" <> $3)',
+    )
+    expect(where.params).toEqual([CONVO, OWNER, 'cut_off'])
     const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
     expect(order.sql).toBe('"messages"."created_at" desc')
   })

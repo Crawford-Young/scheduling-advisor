@@ -1,12 +1,14 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { eq, and, isNull, gt, desc, asc, sql } from 'drizzle-orm'
+import { eq, and, isNull, gt, desc, asc, ne, sql } from 'drizzle-orm'
+import { CUT_OFF_ROLE, shownCutOffs } from '@/lib/chat/cut-off'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
 export interface ConversationMessage {
   readonly id: string
-  readonly role: 'user' | 'assistant'
+  /** `cut_off`: a turn its deadline cut short, with no text (#894). */
+  readonly role: 'user' | 'assistant' | typeof CUT_OFF_ROLE
   readonly content: string
 }
 
@@ -30,9 +32,10 @@ export async function getConversationMessages(
     .where(eq(messages.conversationId, conversationId))
     .orderBy(asc(messages.createdAt))
 
-  return rows.map((m) => ({
+  // A cut-off marker shows only while its turn is unanswered (#894).
+  return shownCutOffs(rows).map((m) => ({
     id: m.id,
-    role: m.role as 'user' | 'assistant',
+    role: m.role as ConversationMessage['role'],
     content: extractTextContent(m.content),
   }))
 }
@@ -82,7 +85,8 @@ export async function listConversations(): Promise<ConversationRow[]> {
     const lastMsgs = await db
       .select()
       .from(messages)
-      .where(eq(messages.conversationId, row.id))
+      // A cut-off marker (#894) is no message: the preview reads past it.
+      .where(and(eq(messages.conversationId, row.id), ne(messages.role, CUT_OFF_ROLE)))
       .orderBy(desc(messages.createdAt))
       .limit(PREVIEW_ROWS)
 

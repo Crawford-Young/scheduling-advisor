@@ -31,17 +31,20 @@ const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } 
   // entry in parts is the turn's deadline passing there (#48): the route's
   // own timeout signal aborts and the provider stream stays open, as a live
   // one would. `client` is the request's own signal (the browser leaving).
+  // `maxOutputTokens` records the cap each provider call was sent.
   const ABORT = 'ABORT'
   const model: {
     plan: Array<{ parts?: unknown[]; throws?: Error; hold?: Promise<void> }>
     calls: number
     client: AbortController
     deadline: AbortController
+    maxOutputTokens: Array<number | undefined>
   } = {
     plan: [],
     calls: 0,
     client: new AbortController(),
     deadline: new AbortController(),
+    maxOutputTokens: [],
   }
   return { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT }
 })
@@ -109,7 +112,8 @@ vi.mock('@/lib/ai', () => ({ tierModels: { sonnet: 'unused', opus: 'unused' } })
 vi.mock('@/lib/chat/model-tiers', async () => {
   const { MockLanguageModelV4, convertArrayToReadableStream } = await import('ai/test')
   const mockModel = new MockLanguageModelV4({
-    doStream: async () => {
+    doStream: async (options) => {
+      model.maxOutputTokens.push(options.maxOutputTokens)
       const step = model.plan[Math.min(model.calls++, model.plan.length - 1)]!
       if (step.throws) {
         await step.hold
@@ -193,7 +197,13 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
-vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
+vi.mock('drizzle-orm', () => ({
+  eq: vi.fn(),
+  ne: vi.fn(),
+  desc: vi.fn(),
+  and: vi.fn(),
+  isNull: vi.fn(),
+}))
 
 import { APICallError, RetryError, StreamProviderError, streamText } from 'ai'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
@@ -206,10 +216,15 @@ import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 
 // The SDK turns the route's `timeout` into AbortSignal.timeout(ms); the turn's
-// deadline is handed model.deadline's signal instead, which ABORT fires.
+// deadline is handed model.deadline's signal instead, which ABORT fires. The
+// route passes what is left of the deadline after its setup (#883), a few ms
+// short of the whole in a test run, so any value in that last stretch counts.
+const SETUP_SLACK_MS = 60_000
 const realTimeout = AbortSignal.timeout.bind(AbortSignal)
 vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
-  ms === CHAT_TURN_DEADLINE_MS ? model.deadline.signal : realTimeout(ms),
+  ms > CHAT_TURN_DEADLINE_MS - SETUP_SLACK_MS && ms <= CHAT_TURN_DEADLINE_MS
+    ? model.deadline.signal
+    : realTimeout(ms),
 )
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
@@ -268,6 +283,14 @@ async function startUnsettledTurn(): Promise<{
   }
 }
 
+// #894 ruling: the one row a turn its deadline cut short stores, uncharged:
+// its cut-off marker, never a reply.
+const CUT_OFF_INSERT = [{ conversationId: CONVO_ID, role: 'cut_off', content: '' }]
+
+function cutOffInserts(): unknown[] {
+  return mockInsertValues.mock.calls.filter(([row]) => (row as { role: string }).role === 'cut_off')
+}
+
 function assistantInserts(): unknown[] {
   return mockInsertValues.mock.calls.filter(
     ([row]) => (row as { role: string }).role === 'assistant',
@@ -278,6 +301,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     model.calls = 0
+    model.maxOutputTokens = []
     afterTasks.length = 0
     turnLock.holder = null
     turnLock.taken = 0
@@ -823,6 +847,61 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     })
   })
 
+  // #894 owner ruling, "cap reply length": a step that hits the per-step cap
+  // ends with a proper finish part, reason 'length'. That is an answered turn,
+  // not a cut-off one: stored, charged in full, and the browser gets no error.
+  describe("a reply that hit the per-step cap (finish 'length')", () => {
+    const toolStep = {
+      parts: [
+        { type: 'stream-start', warnings: [] },
+        {
+          type: 'tool-call',
+          toolCallId: 'c1',
+          toolName: 'showLifeBalance',
+          input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60 }] }),
+        },
+        { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_use' }, usage: USAGE },
+      ],
+    }
+    const cappedStep = {
+      parts: [
+        { type: 'stream-start', warnings: [] },
+        { type: 'text-start', id: 't1' },
+        { type: 'text-delta', id: 't1', delta: 'Here is your week: Mon' },
+        { type: 'text-end', id: 't1' },
+        { type: 'finish', finishReason: { unified: 'length', raw: 'max_tokens' }, usage: USAGE },
+      ],
+    }
+
+    it('every step is sent the cap, and the capped step ends the turn', async () => {
+      model.plan = [toolStep, cappedStep, cappedStep]
+      await runTurn()
+      expect(model.maxOutputTokens).toEqual([4096, 4096])
+    })
+
+    it('is stored as a normal reply and charged in full, with no cut-off marker', async () => {
+      model.plan = [toolStep, cappedStep]
+      await runTurn()
+      expect(assistantInserts()).toEqual([
+        [{ conversationId: CONVO_ID, role: 'assistant', content: 'Here is your week: Mon' }],
+      ])
+      expect(cutOffInserts()).toEqual([])
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 2400)
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: false, refused: false }),
+        'chat token usage',
+      )
+    })
+
+    it('the browser gets the finish, and no error chunk', async () => {
+      model.plan = [cappedStep]
+      const body = await runTurn()
+      expect(body).not.toContain('"type":"error"')
+      expect(body).toContain('"type":"finish"')
+    })
+  })
+
   it('a turn that finishes normally is still stored and charged', async () => {
     model.plan = [
       {
@@ -890,9 +969,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   })
 
   // #354, #48: a turn its deadline cuts short (the route's own timeout; a
-  // client leaving no longer aborts a turn). The user pays for what was
-  // generated: completed steps at their exact weighted usage, the cut step's
-  // text as an output estimate of floor(chars / 4) tokens. Nothing is stored.
+  // client leaving no longer aborts a turn). #894 ruling: it is never charged.
+  // It stores only its cut-off marker row, which a reload shows as "Cy was cut
+  // off", and its Retry runs the turn again, charged normally. What it cost is
+  // still logged: completed steps at their exact weighted usage, the cut
+  // step's text as an output estimate of floor(chars / 4) tokens.
   describe('a turn cut short by its deadline', () => {
     const toolStep = (usage: object): unknown[] => [
       { type: 'stream-start', warnings: [] },
@@ -912,6 +993,12 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         string,
         unknown
       >
+    const errorLogs = (message: string): unknown[] =>
+      vi
+        .mocked(logger.error)
+        .mock.calls.filter(([, msg]) => msg === message)
+        .map(([fields]) => fields)
+    const MARKER_FAILED = 'Failed to store the cut-off marker'
 
     const STEP_USAGE = { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 }
     // A held turn that nothing has settled yet, so onAbort can be fired here
@@ -926,28 +1013,33 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       await turn.end()
       return returned
     }
+    // Never charged, never a reply row: only the marker.
+    const expectMarkedNotCharged = (): void => {
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(assistantInserts()).toEqual([])
+      expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
+    }
 
-    it('after a completed step, before the next sends text: the exact step usage only', async () => {
+    it('after a completed step, before the next sends text: the exact step usage, logged only', async () => {
       model.plan = [
         { parts: toolStep(USAGE) },
         { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
       ]
       await runTurn()
       expect(model.calls).toBe(2)
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expectMarkedNotCharged()
       expect(usageLog()).toMatchObject({
         aborted: true,
         estimated: true,
+        charged: false,
         cutStepChars: 0,
         cutStepOutputTokens: 0,
         weighted: 1200,
         completedStepUsage: [expect.objectContaining({ inputTokens: 1000, outputTokens: 200 })],
       })
-      expect(assistantInserts()).toEqual([])
     })
 
-    it('mid-text in a single step: floor(chars / 4) output tokens at the tier multiplier', async () => {
+    it('mid-text in a single step: floor(chars / 4) output tokens at the tier multiplier, logged only', async () => {
       mockConvWhere.mockResolvedValueOnce([{ model: 'opus' }])
       const delivered = 'Sure, here is the fir' // 21 chars -> 5 tokens
       model.plan = [
@@ -961,8 +1053,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         },
       ]
       await runTurn()
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 10)
+      expectMarkedNotCharged()
       expect(usageLog()).toMatchObject({
         aborted: true,
         estimated: true,
@@ -972,7 +1063,6 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         tier: 'opus',
         completedStepUsage: [],
       })
-      expect(assistantInserts()).toEqual([])
     })
 
     // #48 review: the SDK ends a cut turn with an `abort` part, which useChat
@@ -1003,12 +1093,25 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
     })
 
-    it('before the first token: no charge, usage still logged', async () => {
+    // The marker goes in before the bump that ends the turn, so a Retry the
+    // error chunk prompts (sent once the turn has ended, #883) finds it.
+    it('stores its marker before the bump that ends the turn', async () => {
+      model.plan = [{ parts: toolStep(USAGE) }, { parts: [ABORT] }]
+      await runTurn()
+      expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
+      const markerCall = mockInsertValues.mock.calls.findIndex(
+        ([row]) => (row as { role: string }).role === 'cut_off',
+      )
+      expect(mockInsertValues.mock.invocationCallOrder[markerCall]).toBeLessThan(
+        vi.mocked(bumpConversationExpiryForUser).mock.invocationCallOrder[0]!,
+      )
+    })
+
+    it('before the first token: no charge, usage still logged, the marker stored', async () => {
       model.plan = [{ parts: [{ type: 'stream-start', warnings: [] }, ABORT] }]
       await runTurn()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expectMarkedNotCharged()
       expect(usageLog()).toMatchObject({ aborted: true, estimated: true, weighted: 0 })
-      expect(assistantInserts()).toEqual([])
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
@@ -1028,10 +1131,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       ]
       await runTurn()
       // 1000 + 5 * 0.1 + 200 = 1200.5 exact, + 6 estimated = 1206.5 -> 1207
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1207)
+      expectMarkedNotCharged()
       expect(usageLog()).toMatchObject({ cutStepChars: 25, cutStepOutputTokens: 6, weighted: 1207 })
-      expect(assistantInserts()).toEqual([])
     })
 
     it('counts only text-delta characters in the cut step, not reasoning or tool input', async () => {
@@ -1053,12 +1154,15 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         },
       ]
       await runTurn()
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 3)
-      expect(usageLog()).toMatchObject({ cutStepChars: delivered.length, cutStepOutputTokens: 3 })
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(usageLog()).toMatchObject({
+        cutStepChars: delivered.length,
+        cutStepOutputTokens: 3,
+        weighted: 3,
+      })
     })
 
-    it('ceils the weighted total once across steps, not once per step', async () => {
+    it('ceils the logged weight once across steps, not once per step', async () => {
       mockConvWhere.mockResolvedValueOnce([{ model: 'opus' }])
       const cached = { ...USAGE, inputTokens: { ...USAGE.inputTokens, total: 1002, cacheRead: 2 } }
       model.plan = [
@@ -1070,23 +1174,22 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       // Each step: 1000 + 2 * 0.1 + 200 = 1200.2, x2 (Opus) = 2400.4.
       // Ceiled once: 4800.8 -> 4801. Ceiled per step it would be 2401 + 2401 = 4802.
       expect(model.calls).toBe(3)
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 4801)
+      expectMarkedNotCharged()
+      expect(usageLog()).toMatchObject({ weighted: 4801 })
     })
 
-    // #275 and #335: a refused or failed step is never charged; its usage is
+    // #275 and #335: a refused or failed step is not weighed; its usage is
     // still logged as our cost. The SDK records a step only once its provider
     // stream closes, so these steps are handed to onAbort directly.
     it.each(['content-filter', 'error'])(
-      "a completed step that finished '%s' is not charged, but its usage is logged",
+      "a completed step that finished '%s' is not weighed, but its usage is logged",
       async (finishReason) => {
         const returned = await abortUnsettledTurn([
           { usage: STEP_USAGE, finishReason: 'tool-calls' },
           { usage: STEP_USAGE, finishReason },
         ])
         expect(returned).toBeUndefined()
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expectMarkedNotCharged()
         expect(usageLog()).toMatchObject({
           aborted: true,
           weighted: 1200,
@@ -1096,9 +1199,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     )
 
     // A serverless function may be frozen once the response has ended, so
-    // the charge is handed to after() (waitUntil) rather than awaited. The
+    // the settle is handed to after() (waitUntil) rather than awaited. The
     // first after() is the turn's own generation (#48).
-    it('hands the log, charge and expiry bump to after() as one promise', async () => {
+    it('hands the log, the marker and the expiry bump to after() as one promise', async () => {
       model.plan = [
         { parts: toolStep(USAGE) },
         { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
@@ -1106,40 +1209,44 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       await runTurn()
       expect(after).toHaveBeenCalledTimes(2)
       expect(vi.mocked(after).mock.calls[1]![0]).toBeInstanceOf(Promise)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expectMarkedNotCharged()
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
     it('registers with after() before onAbort yields, and does not await it', async () => {
       const returned = await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
       expect(returned).toBeUndefined()
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expectMarkedNotCharged()
     })
 
-    it('a deduction that throws is logged, and the expiry is still bumped', async () => {
-      vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down'))
-      model.plan = [
-        { parts: toolStep(USAGE) },
-        { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
-      ]
-      await runTurn()
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.objectContaining({ userId: 'u1' }),
-        'Failed to deduct tokens — user may have free usage',
-      )
+    // The marker store is guarded like the reply's: a failure costs only the
+    // marker (a reload then shows the question with Retry, as for a failed
+    // turn), logged by name and conversation, and the expiry is still bumped.
+    it('a marker store that throws is logged by name, and the expiry is still bumped', async () => {
+      mockInsertValues.mockImplementation(async (row: { role: string }) => {
+        if (row.role === 'cut_off') throw new Error('db down: secret detail')
+        return []
+      })
+      try {
+        model.plan = [
+          { parts: toolStep(USAGE) },
+          { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
+        ]
+        await runTurn()
+      } finally {
+        mockInsertValues.mockReset()
+        mockInsertValues.mockResolvedValue([])
+      }
+      expect(errorLogs(MARKER_FAILED)).toEqual([{ errorName: 'Error', conversationId: CONVO_ID }])
+      expect(deductTokens).not.toHaveBeenCalled()
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
     })
 
-    // #390: the turn is already marked settled when the charge is worked out,
-    // so a throw there must not lose the charge, and must not go unlogged.
+    // #390: the turn is already marked settled when its weight is worked out,
+    // so a throw there must not lose the marker or the bump, nor go unlogged.
     describe('a settle step that throws (#390)', () => {
-      const errorLogs = (message: string): unknown[] =>
-        vi
-          .mocked(logger.error)
-          .mock.calls.filter(([, msg]) => msg === message)
-          .map(([fields]) => fields)
-
-      it('a step whose usage cannot be weighed is logged by name, and the rest is still charged', async () => {
+      it('a step whose usage cannot be weighed is logged by name, and the rest is still weighed', async () => {
         // No inputTokenDetails: weighing this step throws a TypeError.
         await abortUnsettledTurn([
           { usage: STEP_USAGE, finishReason: 'tool-calls' },
@@ -1148,12 +1255,12 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(errorLogs('Failed to weigh a cancelled step — step not charged')).toEqual([
           { errorName: 'TypeError' },
         ])
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(usageLog()).toMatchObject({ weighted: 1200 })
+        expectMarkedNotCharged()
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
       })
 
-      it('an after() that throws is logged by name, and the charge still runs', async () => {
+      it('an after() that throws is logged by name, and the marker and bump still run', async () => {
         const turn = await startUnsettledTurn()
         vi.mocked(after).mockImplementationOnce(() => {
           throw new RangeError('after outside a request scope: secret detail')
@@ -1170,8 +1277,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(errorLogs('Failed to register cancelled-turn settle with after()')).toEqual([
           { errorName: 'RangeError' },
         ])
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expectMarkedNotCharged()
         // The turn is settled: its end bumps nothing more.
         await turn.end()
         expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
@@ -1179,23 +1285,16 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     })
 
     // #433: the two review minors on #390. The settle work is one promise, so
-    // a throw early in it must not skip the charge, and when after() did not
+    // a throw early in it must not skip what follows, and when after() did not
     // take it, nothing else would handle its rejection.
     describe('settle work that throws (#433)', () => {
-      const errorLogs = (message: string): unknown[] =>
-        vi
-          .mocked(logger.error)
-          .mock.calls.filter(([, msg]) => msg === message)
-          .map(([fields]) => fields)
-
-      it('a usage log that throws is logged by name, and the charge still runs', async () => {
+      it('a usage log that throws is logged by name, and the marker and bump still run', async () => {
         vi.mocked(logger.info).mockImplementationOnce(() => {
           throw new RangeError('log transport down: secret detail')
         })
         await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
         expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'RangeError' }])
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expectMarkedNotCharged()
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
       })
 
@@ -1222,8 +1321,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           await vi.waitFor(() =>
             expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID),
           )
-          expect(deductTokens).toHaveBeenCalledTimes(1)
-          expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+          expectMarkedNotCharged()
           // Unhandled rejections are reported on a later macrotask.
           await new Promise((resolve) => setTimeout(resolve, 0))
           expect(errorLogs('Cancelled-turn settle failed')).toEqual([])
@@ -1236,15 +1334,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       })
     })
 
-    // #460: the older logs in the charge's and the bump's catch blocks ran
-    // outside the #433 guards, so a logger that threw there rejected the work
-    // and skipped the expiry bump.
+    // #460: a logger that threw in a settle step's catch block rejected the
+    // work and skipped the expiry bump.
     describe('older settle logs that throw (#460)', () => {
-      const errorLogs = (message: string): unknown[] =>
-        vi
-          .mocked(logger.error)
-          .mock.calls.filter(([, msg]) => msg === message)
-          .map(([fields]) => fields)
       // Only the settle's own log breaks: the provider error before it must
       // still log, or the turn never reaches onAbort.
       const breakLog = (message: string): void => {
@@ -1253,25 +1345,21 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         })
       }
 
-      it('a failed deduction is logged by name and the user id only', async () => {
-        vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down: secret detail'))
-        await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
-        expect(errorLogs('Failed to deduct tokens — user may have free usage')).toEqual([
-          { errorName: 'Error', userId: 'u1' },
-        ])
-      })
-
-      it('a failed deduction whose log throws: charged once, the expiry still bumped', async () => {
-        vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down'))
-        breakLog('Failed to deduct tokens — user may have free usage')
+      it('a failed marker store whose log throws: the expiry still bumped', async () => {
+        mockInsertValues.mockImplementation(async (row: { role: string }) => {
+          if (row.role === 'cut_off') throw new Error('db down')
+          return []
+        })
+        breakLog(MARKER_FAILED)
         try {
           // after() holds the work; it must resolve, not reject.
           await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
         } finally {
           vi.mocked(logger.error).mockReset()
+          mockInsertValues.mockReset()
+          mockInsertValues.mockResolvedValue([])
         }
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(deductTokens).not.toHaveBeenCalled()
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
       })
 
@@ -1283,20 +1371,15 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         } finally {
           vi.mocked(logger.error).mockReset()
         }
-        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expectMarkedNotCharged()
         expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
       })
     })
 
     // #523: the usage log reads each completed step's usage. That read ran
     // before the log's guard, so a step whose usage getter throws rejected the
-    // work and skipped the charge and the bump.
+    // work and skipped what followed it.
     describe('a step whose usage cannot be read (#523)', () => {
-      const errorLogs = (message: string): unknown[] =>
-        vi
-          .mocked(logger.error)
-          .mock.calls.filter(([, msg]) => msg === message)
-          .map(([fields]) => fields)
       const unreadableStep = (finishReason: string): object => ({
         get usage(): never {
           throw new TypeError('usage unreadable: secret detail')
@@ -1305,15 +1388,14 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       })
 
       it.each(['tool-calls', 'content-filter'])(
-        "a '%s' step: the usage log is lost by name, the rest charged once, the expiry bumped",
+        "a '%s' step: the usage log is lost by name, the marker stored once, the expiry bumped",
         async (finishReason) => {
           await abortUnsettledTurn([
             { usage: STEP_USAGE, finishReason: 'tool-calls' },
             unreadableStep(finishReason),
           ])
           expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'TypeError' }])
-          expect(deductTokens).toHaveBeenCalledTimes(1)
-          expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+          expectMarkedNotCharged()
           expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
           expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
           expect(errorLogs('Cancelled-turn settle failed')).toEqual([])
@@ -1324,7 +1406,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     // #433 follow-up: the guards log what they caught, and a logger that
     // throws there too must not undo them (a double fault).
     describe('settle guards whose own error log throws', () => {
-      it('after() throws and every error log throws: charged once, bumped, nothing unhandled', async () => {
+      it('after() throws and every error log throws: marked once, bumped, nothing unhandled', async () => {
         const unhandled = vi.fn()
         process.on('unhandledRejection', unhandled)
         try {
@@ -1349,8 +1431,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           await vi.waitFor(() =>
             expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID),
           )
-          expect(deductTokens).toHaveBeenCalledTimes(1)
-          expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+          expectMarkedNotCharged()
           // Unhandled rejections are reported on a later macrotask.
           await new Promise((resolve) => setTimeout(resolve, 0))
           expect(unhandled).not.toHaveBeenCalled()
@@ -1441,12 +1522,24 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
     }
 
-    it('streamText gets the turn deadline, not the request signal', async () => {
+    // #883: the deadline runs from the start of the request, as maxDuration
+    // does, so a slow setup can't leave the settle after it too little time.
+    it('streamText gets the turn deadline less the setup time, not the request signal', async () => {
+      const SETUP_MS = 40_000
+      const startedAt = Date.now()
+      const now = vi
+        .spyOn(Date, 'now')
+        .mockReturnValueOnce(startedAt)
+        .mockReturnValue(startedAt + SETUP_MS)
       model.plan = [{ parts: finishedInPlace() }]
-      await runTurn()
+      try {
+        await runTurn()
+      } finally {
+        now.mockRestore()
+      }
       const options = vi.mocked(streamText).mock.calls[0]![0]
       expect(options.abortSignal).toBeUndefined()
-      expect(options.timeout).toBe(CHAT_TURN_DEADLINE_MS)
+      expect(options.timeout).toBe(CHAT_TURN_DEADLINE_MS - SETUP_MS)
     })
 
     it('hands the generation to after() before the response is read', async () => {
@@ -1567,9 +1660,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         usage: { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 },
         finishReason: 'stop',
       } as never)
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 5)
+      // The cut turn is never charged (#894), and onEnd charges nothing.
+      expect(deductTokens).not.toHaveBeenCalled()
+      // Only the cut turn's own marker: onEnd stores no reply.
       expect(assistantInserts()).toEqual([])
+      expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
     })
 
     it('onAbort after onEnd charges nothing more', async () => {
@@ -1664,7 +1759,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(turnLock.holder).toBeNull()
     })
 
-    it('a turn its deadline cuts short releases it once, after the cut turn is charged', async () => {
+    it('a turn its deadline cuts short releases it once, after its marker is stored', async () => {
       model.plan = [
         {
           parts: [
@@ -1676,9 +1771,10 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         },
       ]
       await runTurn()
-      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
       expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
-      releasedAfter(vi.mocked(deductTokens))
+      releasedAfter(mockInsertValues)
       releasedAfter(vi.mocked(bumpConversationExpiryForUser))
       expect(turnLock.holder).toBeNull()
     })
@@ -1714,6 +1810,96 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(await runTurn()).toContain('Hi.')
       expect(model.calls).toBe(2)
       expect(deductTokens).toHaveBeenCalledTimes(1)
+    })
+
+    // #883: the browser offers Retry as soon as an error chunk arrives. Sent
+    // before the turn's end has freed the lock, that Retry would meet the
+    // lock's own 409 ("Cy is still answering"), a dead end for a turn that is
+    // over. So every streamed error waits for the lock's release. The bump
+    // before the release is slowed here, so an early error chunk would show.
+    describe('a streamed error reaches the browser only once the lock is free (#883)', () => {
+      const SLOW_BUMP_MS = 50
+      const textSoFar = [
+        { type: 'stream-start', warnings: [] },
+        { type: 'text-start', id: 't1' },
+        { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+      ]
+      const cases = [
+        {
+          name: 'a provider error after some text',
+          first: {
+            parts: [...textSoFar, { type: 'error', error: new Error(PROVIDER_ERROR_TEXT) }],
+          },
+        },
+        { name: 'a first call that fails before any output', first: { throws: new Error('down') } },
+        {
+          name: "a stream cut off by finish 'interrupted'",
+          first: {
+            parts: [
+              ...textSoFar,
+              {
+                type: 'finish',
+                finishReason: { unified: 'interrupted', raw: undefined },
+                usage: USAGE,
+              },
+            ],
+          },
+        },
+        { name: 'a stream cut off with no finish part', first: { parts: textSoFar } },
+        { name: 'a turn its deadline cut short', first: { parts: [...textSoFar, ABORT] } },
+      ]
+
+      // Reads the body until its error chunk arrives, then stops reading.
+      const readUntilError = async (res: Response): Promise<void> => {
+        const reader = res.body!.getReader()
+        const decoder = new TextDecoder()
+        let text = ''
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) throw new Error('the stream ended with no error chunk')
+          text += decoder.decode(value, { stream: true })
+          if (text.includes('"type":"error"')) break
+        }
+        await reader.cancel()
+      }
+
+      it.each(cases)('$name: a Retry sent on its error chunk is answered', async ({ first }) => {
+        vi.mocked(bumpConversationExpiryForUser).mockImplementationOnce(
+          () => new Promise((resolve) => setTimeout(resolve, SLOW_BUMP_MS)),
+        )
+        model.plan = [first, { parts: reply('Hi.') }]
+        await readUntilError(await startTurn())
+        expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+        const retried = await startTurn()
+        expect(retried.status).toBe(200)
+        expect(await retried.text()).toContain('Hi.')
+        await Promise.all(afterTasks)
+        expect(model.calls).toBe(2)
+      })
+
+      it("a reply's text is not held back while its turn is still ending", async () => {
+        let bumped!: () => void
+        vi.mocked(bumpConversationExpiryForUser).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              bumped = () => resolve(undefined)
+            }),
+        )
+        model.plan = [{ parts: reply('All done.') }]
+        const reader = (await startTurn()).body!.getReader()
+        const decoder = new TextDecoder()
+        let text = ''
+        while (!text.includes('All done.')) {
+          const { value } = await reader.read()
+          text += decoder.decode(value, { stream: true })
+        }
+        await vi.waitFor(() => expect(bumped).toBeDefined())
+        expect(releaseTurn).not.toHaveBeenCalled()
+        bumped()
+        while (!(await reader.read()).done);
+        await Promise.all(afterTasks)
+        expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      })
     })
   })
 })

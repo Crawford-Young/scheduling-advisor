@@ -11,15 +11,23 @@
 export const CHAT_ROUTE_MAX_DURATION_S = 300
 
 /**
- * How long one chat turn may generate before the route cuts it off. A
- * client disconnect no longer ends a turn, so this deadline is what bounds
- * it. It runs from the model call (streamText), while `maxDuration` runs
- * from the start of the request: the route's work before the model call
- * (auth, the limiter, the lock, the stores, the context reads) comes out of
- * the 30 s between the two, and so does the settle after the deadline. Those
- * 30 s are no guarantee: a slow start leaves the settle less.
+ * How long one chat turn may run before the route cuts it off. A client
+ * disconnect no longer ends a turn, so this deadline is what bounds it. Like
+ * `maxDuration`, it runs from the start of the request (#883): the route's
+ * work before the model call (auth, the limiter, the lock, the stores, the
+ * context reads) comes out of the turn (`turnDeadlineMs`), so the 30 s
+ * between the two are left whole for the settle after the deadline.
  */
 export const CHAT_TURN_DEADLINE_MS = 270_000
+
+/**
+ * The model call's timeout: what is left of the turn deadline for a request
+ * that started at `startedAtMs`, when the call starts at `nowMs`. Never
+ * negative, which AbortSignal.timeout refuses; zero cuts the turn at once.
+ */
+export function turnDeadlineMs(startedAtMs: number, nowMs: number): number {
+  return Math.max(0, CHAT_TURN_DEADLINE_MS - (nowMs - startedAtMs))
+}
 
 // The settle after the deadline: the charge, the stored reply and the expiry
 // bump, with room to spare.

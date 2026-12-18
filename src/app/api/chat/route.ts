@@ -2,7 +2,7 @@ import { after, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
-import { eq, desc, and, isNull } from 'drizzle-orm'
+import { eq, ne, desc, and, isNull } from 'drizzle-orm'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import {
   APICallError,
@@ -23,7 +23,8 @@ import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
 import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
-import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
+import { turnDeadlineMs } from '@/lib/chat/reply-pending'
+import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -32,6 +33,7 @@ import { readResentTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
   FAILED_FINISH_REASON,
+  NOT_CHARGED_NO_ROW,
   REFUSED_FINISH_REASON,
   safeLogError,
   safeLogInfo,
@@ -46,8 +48,8 @@ import { HTTP_CONFLICT, REPLY_ANSWERED_BODY, turnInFlightBody } from '@/lib/chat
 
 // #48: a turn outlives its request, so the function's limit is pinned here,
 // not left to the platform default; the turn's deadline (CHAT_TURN_DEADLINE_MS,
-// 270 s) fits inside it with room for the settle. A segment config value must
-// be a literal.
+// 270 s, also counted from the start of the request, #883) fits inside it with
+// room for the settle. A segment config value must be a literal.
 export const maxDuration = 300
 
 const MIN_CREDITS = 1
@@ -56,6 +58,14 @@ const HTTP_PAYMENT_REQUIRED = 402
 type StreamPart = TextStreamPart<ToolSet>
 // The AI SDK's finish reason for a provider stream cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
+// #894 owner ruling, "cap reply length": the output cap of each provider call
+// (one per step; adaptive thinking counts toward it). A scheduling reply runs
+// a few hundred tokens. A step that hits the cap finishes 'length', which ends
+// the turn (the SDK starts no step after it) and is an answered turn, charged
+// like any other, never cut off. Sized so a capped turn ends inside the turn
+// deadline: four short tool steps (~1,000 tokens each) plus one capped step is
+// ~8,100 tokens, ~205 s at a conservative 40 tokens/s (Opus; Sonnet is faster).
+const MAX_OUTPUT_TOKENS_PER_STEP = 4096
 
 // The stream error types @ai-sdk/anthropic maps to a status, plus Anthropic's
 // documented `timeout_error` (504), which the SDK does not map (#540, #547). A
@@ -98,14 +108,11 @@ interface TurnInputs {
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
+  // The turn deadline counts from here, as maxDuration does (#883).
+  const requestStartedAt = Date.now()
   const session = await auth()
   if (!session?.user?.id) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const balance = await getTokenBalance(session.user.id)
-  if (balance < MIN_CREDITS) {
-    return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
   }
 
   // Fail CLOSED: this route spends model credits, so no limiter means no run.
@@ -190,9 +197,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   // that was never stored is answered, not refused (#885). A user turn that
   // fails to store leaves no turn: only the lock is freed.
   try {
-    // The balance read above ran before the lock: a turn that ended in
-    // between may have spent the last credit, so it is read again under the
-    // lock (#48 review). A read that throws refuses the turn, as above.
+    // The balance is read once, under the lock (#877): a read before it could
+    // miss a turn that ended in between and spent the last credit. It still
+    // runs before anything is stored or run. A read that throws refuses the
+    // turn, like a store that fails below.
     if ((await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
@@ -230,11 +238,18 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   // Every end of a turn bumps the conversation's expiry, then frees the lock
   // the chat page reads to tell a reply still in flight (#48): a settle does,
-  // after its charge, and so does any end without one, below. The release
-  // never throws either.
+  // after its charge or its cut-off marker, and so does any end without one,
+  // below. The release
+  // never throws either. turnEnded resolves once the lock is free; the
+  // browser's error part waits for it (#883, below).
+  let markTurnEnded!: () => void
+  const turnEnded = new Promise<void>((resolve) => {
+    markTurnEnded = resolve
+  })
   const endTurn = async (): Promise<void> => {
     await bumpExpiry()
     await lock.release()
+    markTurnEnded()
   }
   // #48 review: a throw from here to the model call, streamText's own
   // included, ends the turn with no settle, so it ends on the way out; the
@@ -248,10 +263,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
   const readTurnInputs = async (): Promise<TurnInputs> => {
+    // A cut-off marker (#894) is no turn: it is never sent to the model and
+    // takes no slot of the history limit.
     const history = await db
       .select()
       .from(messages)
-      .where(eq(messages.conversationId, conversationId))
+      .where(and(eq(messages.conversationId, conversationId), ne(messages.role, CUT_OFF_ROLE)))
       .orderBy(desc(messages.createdAt))
       .limit(mode.historyLimit)
     // The viewer's zone (tz cookie, UTC fallback) dates the context block and
@@ -352,8 +369,29 @@ export async function POST(req: NextRequest): Promise<Response> {
       return { raw, fromSteps: true }
     }
   }
-  // A turn cut short by its deadline (src/server/chat-settle.ts). The cut
-  // step's text count is read here, as the turn settles.
+  // Stores the turn's one reply row; true when it stored. Never throws.
+  const storeReply = async (content: string): Promise<boolean> => {
+    try {
+      await db.insert(messages).values({ conversationId, role: 'assistant', content })
+      return true
+    } catch (err) {
+      // By name only: a failed write's error can carry the reply text.
+      safeLogError('Failed to persist assistant message', err, { conversationId })
+      return false
+    }
+  }
+  // Stores a cut turn's marker row (#894). Never throws: a failure costs
+  // only the marker, and a reload shows the question with Retry instead.
+  const storeCutOff = async (): Promise<void> => {
+    try {
+      await db.insert(messages).values({ conversationId, role: CUT_OFF_ROLE, content: '' })
+    } catch (err) {
+      safeLogError('Failed to store the cut-off marker', err, { conversationId })
+    }
+  }
+  // A turn cut short by its deadline (src/server/chat-settle.ts): never
+  // charged, it stores its cut-off marker (#894). The cut step's text count
+  // is read here, as the turn settles, for the usage log.
   const settleCancelled = (steps: readonly CompletedStep[]): void => {
     settleCancelledTurn(steps, {
       settle,
@@ -361,7 +399,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       tier: tierConfig.tier,
       multiplier: tierConfig.multiplier,
       modeName: mode.name,
-      charge,
+      storeCutOff,
       bumpExpiry: endTurn,
     })
   }
@@ -370,14 +408,16 @@ export async function POST(req: NextRequest): Promise<Response> {
       model: tierConfig.model,
       // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
       stopWhen: isStepCount(mode.maxSteps),
+      maxOutputTokens: MAX_OUTPUT_TOKENS_PER_STEP,
       tools: inputs.tools,
       instructions: inputs.instructions,
       messages: inputs.turns,
       // #48: the request's abort signal is NOT passed. A reload, a closed tab or
       // a dropped connection leaves the turn running, so the reply is stored
       // and charged once, through onEnd, for the page to pick up. The deadline
-      // is the only abort, and it ends the turn through onAbort.
-      timeout: CHAT_TURN_DEADLINE_MS,
+      // is the only abort, and it ends the turn through onAbort. Its time
+      // runs from the start of the request, so setup can't eat the settle's.
+      timeout: turnDeadlineMs(requestStartedAt, Date.now()),
       onChunk: ({ chunk }) => {
         if (chunk.type === 'text-delta') stepChars += chunk.text.length
       },
@@ -417,6 +457,8 @@ export async function POST(req: NextRequest): Promise<Response> {
         // as our cost. When the FIRST call fails before any output, onEnd never
         // runs; a later step failing that way reaches onEnd via streamErrored.
         // A stream cut off with no error (#352) is the same: a turn not given.
+        // A reply that hit the step cap (finish 'length', #894) is none of
+        // these: its finish part arrived, so it is stored and charged.
         const failed =
           finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason)
         const unanswered = refused || failed
@@ -441,17 +483,6 @@ export async function POST(req: NextRequest): Promise<Response> {
           }
         }
         const assistantText = readAssistantText()
-        // True when the reply row stored; never throws.
-        const storeReply = async (content: string): Promise<boolean> => {
-          try {
-            await db.insert(messages).values({ conversationId, role: 'assistant', content })
-            return true
-          } catch (err) {
-            // By name only: a failed write's error can carry the reply text.
-            safeLogError('Failed to persist assistant message', err, { conversationId })
-            return false
-          }
-        }
         const charged = !unanswered && usage !== undefined
         // Empty text (the model only called a tool and said nothing) stores an
         // empty row when the turn is charged (cybond-specs#48): it marks the
@@ -484,7 +515,7 @@ export async function POST(req: NextRequest): Promise<Response> {
           if (recorded) {
             await charge(total)
           } else if (!unanswered) {
-            safeLogInfo('chat turn not charged: no reply row stored', () => ({ conversationId }))
+            safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId }))
           }
         }
 
@@ -520,11 +551,20 @@ export async function POST(req: NextRequest): Promise<Response> {
     // the partial reply and offer Retry, as the server stores none of it. A
     // turn its deadline cut ends with an abort part, which useChat ignores
     // altogether, so it gets the same error part (#48 review).
-    transform(part, controller) {
+    // #883: the browser offers Retry on an error part, so every one, the
+    // stream's own included, waits until the turn has ended and freed the
+    // lock: a Retry sent sooner would meet the lock and be told Cy is still
+    // answering. The turn ends from the other reader, which this one never
+    // holds up, so the wait always ends. Other parts pass straight through.
+    async transform(part, controller) {
       if (part.type === 'finish' && cutOff(part.finishReason)) {
+        await turnEnded
         controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
       } else if (part.type === 'abort') {
+        await turnEnded
         controller.enqueue({ type: 'error', error: new Error('chat turn deadline passed') })
+      } else if (part.type === 'error') {
+        await turnEnded
       }
       controller.enqueue(part)
     },

@@ -43,9 +43,9 @@ const STEP_UNWEIGHED = 'Failed to weigh a cancelled step — step not charged'
 
 interface TurnSpies {
   readonly turn: CancelledTurn
-  readonly charge: Mock<(total: number) => Promise<void>>
   readonly bumpExpiry: Mock<() => Promise<void>>
   readonly settle: Mock<() => boolean>
+  readonly storeCutOff: Mock<() => Promise<void>>
 }
 
 function cancelledTurn(overrides: Partial<CancelledTurn> = {}): TurnSpies {
@@ -55,19 +55,19 @@ function cancelledTurn(overrides: Partial<CancelledTurn> = {}): TurnSpies {
     settled = true
     return true
   })
-  const charge = vi.fn(async (): Promise<void> => {})
   const bumpExpiry = vi.fn(async (): Promise<void> => {})
+  const storeCutOff = vi.fn(async (): Promise<void> => {})
   const turn: CancelledTurn = {
     settle,
-    charge,
     bumpExpiry,
+    storeCutOff,
     cutStepChars: 0,
     tier: 'sonnet',
     multiplier: 1,
     modeName: 'advisor',
     ...overrides,
   }
-  return { turn, charge, bumpExpiry, settle }
+  return { turn, bumpExpiry, settle, storeCutOff }
 }
 
 const errorLogs = (message: string): unknown[] =>
@@ -80,6 +80,10 @@ const usageLog = (): unknown =>
 // Unhandled rejections are reported on a later macrotask.
 const nextMacrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
+// #894 ruling: a turn cut by its deadline is never charged. It stores a
+// cut-off marker row instead, which a reload shows as "Cy was cut off" under
+// the question; its Retry runs the turn again and is charged normally. The
+// weighed usage is still logged, as the cost of a turn nobody paid for.
 describe('settleCancelledTurn', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -90,13 +94,13 @@ describe('settleCancelledTurn', () => {
     vi.mocked(logger.info).mockReset()
   })
 
-  it('charges the completed steps plus floor(chars / 4) output, at the multiplier, ceiled once', async () => {
+  it('logs the completed steps plus floor(chars / 4) output, at the multiplier, ceiled once, as not charged', async () => {
     const cached = {
       inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 2 },
       outputTokens: 200,
     }
     // Each step 1200.2; 25 chars -> 6 tokens. (2400.4 + 6) x 2 = 4812.8 -> 4813.
-    const { turn, charge, bumpExpiry } = cancelledTurn({
+    const { turn, bumpExpiry } = cancelledTurn({
       cutStepChars: 25,
       multiplier: 2,
       tier: 'opus',
@@ -104,12 +108,11 @@ describe('settleCancelledTurn', () => {
     const steps = [step('tool-calls', cached), step('tool-calls', cached)]
     expect(settleCancelledTurn(steps, turn)).toBeUndefined()
     await Promise.all(afterTasks)
-    expect(charge).toHaveBeenCalledTimes(1)
-    expect(charge).toHaveBeenCalledWith(4813)
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
     expect(usageLog()).toEqual({
       completedStepUsage: [cached, cached],
       weighted: 4813,
+      charged: false,
       tier: 'opus',
       mode: 'advisor',
       refused: false,
@@ -121,61 +124,76 @@ describe('settleCancelledTurn', () => {
     })
   })
 
-  it('hands the log, charge and bump to after() as one promise, before anything is awaited', async () => {
-    const { turn, charge, bumpExpiry } = cancelledTurn()
+  it('hands the log, the marker store and the bump to after() as one promise, before anything is awaited', async () => {
+    const { turn, bumpExpiry, storeCutOff } = cancelledTurn()
     settleCancelledTurn([step()], turn)
     expect(after).toHaveBeenCalledTimes(1)
     expect(vi.mocked(after).mock.calls[0]![0]).toBeInstanceOf(Promise)
     await Promise.all(afterTasks)
-    expect(charge).toHaveBeenCalledWith(1200)
+    expect(storeCutOff).toHaveBeenCalledTimes(1)
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
   })
 
-  it('a turn already settled is neither charged, logged nor bumped', async () => {
-    const { turn, charge, bumpExpiry, settle } = cancelledTurn()
-    settle()
+  // The marker is stored before the bump ends the turn: the route's error part
+  // waits on the turn's end, so a client that reloads on it finds the marker.
+  it('stores the cut-off marker before it ends the turn (#894)', async () => {
+    const { turn, bumpExpiry, storeCutOff } = cancelledTurn()
     settleCancelledTurn([step()], turn)
     await Promise.all(afterTasks)
-    expect(after).not.toHaveBeenCalled()
-    expect(charge).not.toHaveBeenCalled()
-    expect(bumpExpiry).not.toHaveBeenCalled()
-    expect(usageLog()).toBeUndefined()
+    expect(storeCutOff.mock.invocationCallOrder[0]).toBeLessThan(
+      bumpExpiry.mock.invocationCallOrder[0]!,
+    )
   })
 
-  it('a second settle of the same turn charges nothing more', async () => {
-    const { turn, charge } = cancelledTurn()
-    settleCancelledTurn([step()], turn)
-    settleCancelledTurn([step()], turn)
-    await Promise.all(afterTasks)
-    expect(charge).toHaveBeenCalledTimes(1)
-  })
-
-  it('a turn worth nothing is not charged, but its usage is logged and its expiry bumped', async () => {
-    const { turn, charge, bumpExpiry } = cancelledTurn({ cutStepChars: 3 })
+  it('a turn worth nothing stores its marker too, and is logged and bumped (#894)', async () => {
+    const { turn, bumpExpiry, storeCutOff } = cancelledTurn({ cutStepChars: 3 })
     settleCancelledTurn([], turn)
     await Promise.all(afterTasks)
-    expect(charge).not.toHaveBeenCalled()
+    expect(storeCutOff).toHaveBeenCalledTimes(1)
     expect(usageLog()).toMatchObject({ weighted: 0, cutStepChars: 3, cutStepOutputTokens: 0 })
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
   })
 
+  it('a turn already settled is neither logged, marked nor bumped', async () => {
+    const { turn, bumpExpiry, settle, storeCutOff } = cancelledTurn()
+    settle()
+    settleCancelledTurn([step()], turn)
+    await Promise.all(afterTasks)
+    expect(after).not.toHaveBeenCalled()
+    expect(storeCutOff).not.toHaveBeenCalled()
+    expect(bumpExpiry).not.toHaveBeenCalled()
+    expect(usageLog()).toBeUndefined()
+  })
+
+  it('a second settle of the same turn stores no second marker', async () => {
+    const { turn, storeCutOff, bumpExpiry } = cancelledTurn()
+    settleCancelledTurn([step()], turn)
+    settleCancelledTurn([step()], turn)
+    await Promise.all(afterTasks)
+    expect(storeCutOff).toHaveBeenCalledTimes(1)
+    expect(bumpExpiry).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['content-filter', 'error'])(
-    "a completed step that finished '%s' is not charged, but its usage is logged",
+    "a completed step that finished '%s' is not weighed, but its usage is logged",
     async (finishReason) => {
-      const { turn, charge } = cancelledTurn()
+      const { turn } = cancelledTurn()
       settleCancelledTurn([step(), step(finishReason)], turn)
       await Promise.all(afterTasks)
-      expect(charge).toHaveBeenCalledWith(1200)
-      expect(usageLog()).toMatchObject({ completedStepUsage: [STEP_USAGE, STEP_USAGE] })
+      expect(usageLog()).toMatchObject({
+        weighted: 1200,
+        completedStepUsage: [STEP_USAGE, STEP_USAGE],
+      })
     },
   )
 
-  it('a step whose usage cannot be weighed is logged by name, and the rest is still charged', async () => {
-    const { turn, charge, bumpExpiry } = cancelledTurn()
+  it('a step whose usage cannot be weighed is logged by name, and the rest is still weighed', async () => {
+    const { turn, bumpExpiry, storeCutOff } = cancelledTurn()
     settleCancelledTurn([step(), step('tool-calls', { outputTokens: 50 })], turn)
     await Promise.all(afterTasks)
     expect(errorLogs(STEP_UNWEIGHED)).toEqual([{ errorName: 'TypeError' }])
-    expect(charge).toHaveBeenCalledWith(1200)
+    expect(usageLog()).toMatchObject({ weighted: 1200 })
+    expect(storeCutOff).toHaveBeenCalledTimes(1)
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
   })
 
@@ -186,20 +204,18 @@ describe('settleCancelledTurn', () => {
       },
       finishReason: 'content-filter',
     } as unknown as CompletedStep
-    const { turn, charge, bumpExpiry } = cancelledTurn()
+    const { turn, bumpExpiry, storeCutOff } = cancelledTurn()
     settleCancelledTurn([step(), unreadable], turn)
     await Promise.all(afterTasks)
     expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'TypeError' }])
-    expect(charge).toHaveBeenCalledWith(1200)
+    expect(storeCutOff).toHaveBeenCalledTimes(1)
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
     expect(errorLogs(SETTLE_FAILED)).toEqual([])
   })
 
   // #530: the finish reason is read after the turn is marked settled, so a
-  // throw there must not escape the settle. Before #530 that throw left the
-  // whole turn uncharged, and the charge stays exactly that: nothing for the
-  // turn, the cut step's text included. The usage log and the expiry bump
-  // still run (neither is a charge); every readable turn is charged as before.
+  // throw there must not escape the settle: the turn weighs nothing, logged
+  // by error name only, and the marker, the usage log and the bump still run.
   describe('a step whose finish reason cannot be read (#530)', () => {
     const REASON_UNREAD = "Failed to read a cancelled step's finish reason — turn not charged"
     const unreadableReason = (): CompletedStep =>
@@ -210,13 +226,13 @@ describe('settleCancelledTurn', () => {
         },
       }) as unknown as CompletedStep
 
-    it('a turn with an unreadable step is charged nothing, as before #530', async () => {
-      const { turn, charge, bumpExpiry } = cancelledTurn({ cutStepChars: 8 })
+    it('a turn with an unreadable step weighs nothing, and is still marked and bumped', async () => {
+      const { turn, bumpExpiry, storeCutOff } = cancelledTurn({ cutStepChars: 8 })
       expect(() =>
         settleCancelledTurn([step(), unreadableReason(), step('content-filter')], turn),
       ).not.toThrow()
       await Promise.all(afterTasks)
-      expect(charge).not.toHaveBeenCalled()
+      expect(storeCutOff).toHaveBeenCalledTimes(1)
       expect(errorLogs(REASON_UNREAD)).toEqual([{ errorName: 'TypeError' }])
       expect(errorLogs(STEP_UNWEIGHED)).toEqual([])
       expect(bumpExpiry).toHaveBeenCalledTimes(1)
@@ -227,43 +243,43 @@ describe('settleCancelledTurn', () => {
       expect(errorLogs(SETTLE_FAILED)).toEqual([])
     })
 
-    it('the same turn with every reason readable is charged as before', async () => {
-      const { turn, charge } = cancelledTurn({ cutStepChars: 8 })
+    it('the same turn with every reason readable is weighed as before', async () => {
+      const { turn } = cancelledTurn({ cutStepChars: 8 })
       // 1200 for each paid step + 2 for the cut step's 8 chars.
       settleCancelledTurn([step(), step(), step('content-filter')], turn)
       await Promise.all(afterTasks)
-      expect(charge).toHaveBeenCalledWith(2402)
+      expect(usageLog()).toMatchObject({ weighted: 2402 })
       expect(errorLogs(REASON_UNREAD)).toEqual([])
     })
 
-    it('a turn with an unreadable step settles once: a later settle charges nothing', async () => {
-      const { turn, charge, bumpExpiry, settle } = cancelledTurn({ cutStepChars: 8 })
+    it('a turn with an unreadable step settles once: a later settle does nothing', async () => {
+      const { turn, bumpExpiry, settle, storeCutOff } = cancelledTurn({ cutStepChars: 8 })
       settleCancelledTurn([unreadableReason()], turn)
       settleCancelledTurn([step()], turn)
       await Promise.all(afterTasks)
       expect(settle).toHaveBeenCalledTimes(2)
       expect(settle.mock.results.map(({ value }) => value)).toEqual([true, false])
-      expect(charge).not.toHaveBeenCalled()
+      expect(storeCutOff).toHaveBeenCalledTimes(1)
       expect(bumpExpiry).toHaveBeenCalledTimes(1)
       expect(after).toHaveBeenCalledTimes(1)
     })
   })
 
-  it('an after() that throws is logged by name, and the charge and bump still run', async () => {
+  it('an after() that throws is logged by name, and the marker and bump still run', async () => {
     vi.mocked(after).mockImplementationOnce(() => {
       throw new RangeError('after outside a request scope: secret detail')
     })
-    const { turn, charge, bumpExpiry } = cancelledTurn()
+    const { turn, bumpExpiry, storeCutOff } = cancelledTurn()
     expect(() => settleCancelledTurn([step()], turn)).not.toThrow()
     await vi.waitFor(() => expect(bumpExpiry).toHaveBeenCalledTimes(1))
     expect(errorLogs(AFTER_FAILED)).toEqual([{ errorName: 'RangeError' }])
-    expect(charge).toHaveBeenCalledWith(1200)
+    expect(storeCutOff).toHaveBeenCalledTimes(1)
     expect(errorLogs(SETTLE_FAILED)).toEqual([])
   })
 
-  // The backstop: the route's own charge and bump never reject (#460, #523),
-  // so only an injected one reaches it. When after() did not take the work,
-  // nothing else holds the promise, so its rejection is handled and logged.
+  // The backstop: the route's own marker store and bump never reject (#460,
+  // #523), so only an injected one reaches it. When after() did not take the
+  // work, nothing else holds the promise, so its rejection is handled and logged.
   describe('the work.catch backstop', () => {
     let unhandled: Mock<(reason: unknown) => void>
     beforeEach(() => {
@@ -282,20 +298,19 @@ describe('settleCancelledTurn', () => {
     it('a work that rejects after after() threw is logged by name, never unhandled', async () => {
       afterThrows()
       const bumpExpiry = vi.fn(() => Promise.reject(new EvalError('bump down: secret detail')))
-      const { turn, charge } = cancelledTurn({ bumpExpiry })
+      const { turn, storeCutOff } = cancelledTurn({ bumpExpiry })
       settleCancelledTurn([step()], turn)
       await vi.waitFor(() => expect(errorLogs(SETTLE_FAILED)).toEqual([{ errorName: 'EvalError' }]))
-      expect(charge).toHaveBeenCalledTimes(1)
-      expect(charge).toHaveBeenCalledWith(1200)
+      expect(storeCutOff).toHaveBeenCalledTimes(1)
       expect(errorLogs(AFTER_FAILED)).toEqual([{ errorName: 'RangeError' }])
       await nextMacrotask()
       expect(unhandled).not.toHaveBeenCalled()
     })
 
-    it('a charge that rejects is caught there too', async () => {
+    it('a marker store that rejects is caught there too', async () => {
       afterThrows()
-      const charge = vi.fn(() => Promise.reject(new SyntaxError('charge down')))
-      const { turn } = cancelledTurn({ charge })
+      const storeCutOff = vi.fn(() => Promise.reject(new SyntaxError('store down')))
+      const { turn } = cancelledTurn({ storeCutOff })
       settleCancelledTurn([step()], turn)
       await vi.waitFor(() =>
         expect(errorLogs(SETTLE_FAILED)).toEqual([{ errorName: 'SyntaxError' }]),

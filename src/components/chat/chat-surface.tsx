@@ -8,7 +8,9 @@ import { ChatMessagesPanel } from '@/components/chat/chat-messages-panel'
 import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import type { ConversationMessage } from '@/server/queries/conversations'
+import { CUT_OFF_METADATA, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
+import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
 import { chatTurnIdSchema } from '@/lib/schemas/chat'
@@ -122,14 +124,17 @@ export function ChatSurface({
   )
 
   // Replayed history is text-only (proposeEvent tool blocks are never
-  // persisted), mapped into the ai@7 UIMessage shape ({ parts: [text] }).
+  // persisted), mapped into the ai@7 UIMessage shape ({ parts: [text] }). A
+  // cut-off marker (#894) becomes an assistant message with no parts, which the
+  // panel shows as "Cy was cut off": Retry's regenerate drops it as the
+  // trailing assistant message and resends the question.
   const replayedMessages = React.useMemo<UIMessage[]>(
     () =>
-      initialMessages.map((m) => ({
-        id: m.id,
-        role: m.role,
-        parts: [{ type: 'text' as const, text: m.content }],
-      })),
+      initialMessages.map((m) =>
+        m.role === CUT_OFF_ROLE
+          ? { id: m.id, role: 'assistant', parts: [], metadata: CUT_OFF_METADATA }
+          : { id: m.id, role: m.role, parts: [{ type: 'text' as const, text: m.content }] },
+      ),
     [initialMessages],
   )
 
@@ -201,13 +206,17 @@ export function ChatSurface({
   // #48: the reply the page waited for has landed in the stored history. useChat
   // reads its messages once, so they are replaced here. The server charged it,
   // and the same page re-read brought the new balance: the composer takes it,
-  // and the token chip is told to re-read its own.
+  // and the token chip is told to re-read its own. A turn that ended refused or
+  // failed stored no reply, so the history still ends on the user's question:
+  // it gets the error row with Retry, as on the page that sent it (#883).
   const wasAwaitingRef = React.useRef(awaitingReply)
   React.useEffect(() => {
     const wasAwaiting = wasAwaitingRef.current
     wasAwaitingRef.current = awaitingReply
     if (!wasAwaiting || awaitingReply) return
     setMessages(replayedMessages)
+    const last = replayedMessages.at(-1)
+    setRefusedAfterId(last?.role === 'user' ? last.id : null)
     setTokenBalance(initialTokenBalance)
     window.dispatchEvent(new CustomEvent('token-balance-changed'))
   }, [awaitingReply, replayedMessages, setMessages, initialTokenBalance])
@@ -260,6 +269,22 @@ export function ChatSurface({
     // never re-firing while the user edits the input afterwards.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefill])
+
+  // #883: the text a reload from the error row kept for this conversation
+  // comes back to the composer. Read after mount, as storage is client-only;
+  // it runs after the prefill above, so the user's own text wins over it.
+  React.useEffect(() => {
+    if (conversationId === null) return
+    const draft = takeComposerDraft(conversationId)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (draft !== null) setInput(draft)
+  }, [conversationId])
+
+  // The error row's reload keeps the composer's text for after it (#883).
+  const reloadKeepingDraft = React.useCallback((): void => {
+    if (conversationId !== null) saveComposerDraft(conversationId, input)
+    window.location.reload()
+  }, [conversationId, input])
 
   async function submit(e?: React.FormEvent): Promise<void> {
     e?.preventDefault()
@@ -331,6 +356,7 @@ export function ChatSurface({
       inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
       error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
       onRetry={retry}
+      onReload={reloadKeepingDraft}
     />
   )
 }

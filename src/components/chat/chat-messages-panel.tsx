@@ -14,6 +14,7 @@ import type {
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
+import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT, turnInFlightPlace } from '@/lib/chat/turn-in-flight'
@@ -56,10 +57,14 @@ const HTTP_FORBIDDEN = 403
 // Out of tokens: the balance gate answers this until the balance changes (#464).
 const HTTP_PAYMENT_REQUIRED = 402
 
-/** The one way on an error row offers in place of Retry: a click handler or a link. */
+/**
+ * The one way on an error row offers in place of Retry: a click handler, a
+ * reload of the page (the surface's own when it gives one, #883) or a link.
+ */
 interface RecoveryAction {
   readonly label: string
   readonly run?: () => void
+  readonly reload?: true
   readonly href?: string
 }
 
@@ -87,7 +92,7 @@ const RETRY_RECOVERY: ErrorRecovery = { message: "Cy couldn't respond. Try again
 /** A refused request: only a reload (fresh history and conversation) can move on. */
 const REFUSED_RECOVERY: ErrorRecovery = {
   message: "Cy can't continue this chat.",
-  action: { label: 'Reload to continue', run: reloadPage },
+  action: { label: 'Reload to continue', reload: true },
 }
 const SIGNED_OUT_RECOVERY: ErrorRecovery = {
   message: 'You are signed out.',
@@ -95,7 +100,7 @@ const SIGNED_OUT_RECOVERY: ErrorRecovery = {
 }
 
 /** A reload shows the reply still in flight, or the one that landed. */
-const RELOAD_TO_SEE_REPLY: RecoveryAction = { label: 'Reload to see the reply', run: reloadPage }
+const RELOAD_TO_SEE_REPLY: RecoveryAction = { label: 'Reload to see the reply', reload: true }
 const STILL_ANSWERING_RECOVERY: ErrorRecovery = {
   message: 'Cy is still answering.',
   action: RELOAD_TO_SEE_REPLY,
@@ -229,6 +234,11 @@ export interface ChatMessagesPanelProps {
   readonly inputReplacement?: React.ReactNode
   readonly error?: Error
   readonly onRetry?: () => void
+  /**
+   * The error row's reload: ChatSurface's keeps the composer's text across it
+   * (#883). Without one, the page simply reloads.
+   */
+  readonly onReload?: () => void
 }
 
 export function ChatMessagesPanel({
@@ -248,6 +258,7 @@ export function ChatMessagesPanel({
   inputReplacement,
   error,
   onRetry,
+  onReload = reloadPage,
 }: ChatMessagesPanelProps): React.JSX.Element {
   const bottomRef = React.useRef<HTMLDivElement>(null)
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
@@ -291,7 +302,26 @@ export function ChatMessagesPanel({
             </p>
           </div>
         )}
-        {messages.map((message) => {
+        {messages.map((message, index) => {
+          if (isCutOffMessage(message)) {
+            // #894: a turn its deadline cut short, replayed after a reload. Only
+            // the newest one, with nothing running and no error row, offers Retry.
+            const retryable = index === messages.length - 1 && !isLoading && !recovery
+            return (
+              <div key={message.id} className="flex justify-start gap-2">
+                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+                  <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
+                  {retryable && (
+                    // A bare call: the click event must never reach regenerate (#486).
+                    <Button type="button" variant="ghost" size="sm" onClick={() => onRetry?.()}>
+                      {RETRY_LABEL}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )
+          }
           const text = extractText(message.parts)
           if (message.role !== 'user' && !text && !message.parts.some(drawsSomething)) return null
           return message.role === 'user' ? (
@@ -376,7 +406,9 @@ export function ChatMessagesPanel({
                   variant="ghost"
                   size="sm"
                   // Bare calls: the click event must never reach regenerate (#486).
-                  onClick={() => (recovery.action?.run ?? onRetry)?.()}
+                  onClick={() =>
+                    (recovery.action?.reload ? onReload : (recovery.action?.run ?? onRetry))?.()
+                  }
                 >
                   {recovery.action?.label ?? RETRY_LABEL}
                 </Button>

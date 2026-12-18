@@ -107,6 +107,16 @@ describe('listConversations', () => {
     expect(result[0]!.lastMessagePreview).toBe('Show my balance')
   })
 
+  // #894: a cut-off marker is no message; the preview reads the conversation's
+  // own newest rows past it, in SQL.
+  it('reads its preview from the conversation’s own rows, past any cut-off marker', async () => {
+    await listConversations()
+    const [condition] = mockMsgWhere.mock.calls[0] as unknown as [SQL]
+    const { sql, params } = new PgDialect().sqlToQuery(condition)
+    expect(sql).toBe('("messages"."conversation_id" = $1 and "messages"."role" <> $2)')
+    expect(params).toEqual(['conv-1', 'cut_off'])
+  })
+
   it('returns empty string preview when no messages', async () => {
     mockMsgLimit.mockResolvedValueOnce([])
     const result = await listConversations()

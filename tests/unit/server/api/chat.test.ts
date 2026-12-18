@@ -113,7 +113,13 @@ vi.mock('@/server/queries/cy-goals', () => ({
   getCyMeasure: vi.fn().mockResolvedValue(null),
 }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
-vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
+vi.mock('drizzle-orm', () => ({
+  eq: vi.fn(),
+  ne: vi.fn(),
+  desc: vi.fn(),
+  and: vi.fn(),
+  isNull: vi.fn(),
+}))
 
 import { auth } from '@/auth'
 import { buildContextBlock } from '@/lib/chat/context-builder'
@@ -165,7 +171,7 @@ describe('POST /api/chat', () => {
   })
 
   it('returns 402 when token balance is insufficient', async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', plan: 'pro' } } as never)
+    mockAuthed()
     vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
     const res = await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: VALID_UUID }),
@@ -262,6 +268,63 @@ describe('POST /api/chat', () => {
     expect(sys[0]!.content + sys[1]!.content).toBe('test-system-prompttest-context-block')
     // maxSteps 5 translates to a stopWhen step-count condition.
     expect(args.stopWhen).toEqual({ __stepCount: 5 })
+  })
+
+  // #894 owner ruling, "cap reply length": every provider call (one per step)
+  // is capped, so no single step can run the turn into its deadline. The cap
+  // math is in the route's comment and the commit that set it.
+  it('caps each step at 4096 output tokens', async () => {
+    mockAuthed()
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+    )
+    expect(vi.mocked(streamText).mock.calls[0]![0].maxOutputTokens).toBe(4096)
+  })
+
+  // #894 owner ruling: a reply that hit the cap is an answered turn, charged
+  // like any other; it is neither failed nor cut off, so no marker either.
+  describe("a reply that hit the per-step cap (finish 'length')", () => {
+    async function endAtCap(): Promise<void> {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls.at(-1)![0]
+      mockInsertValues.mockClear()
+      await args.onEnd!({
+        finishReason: 'length',
+        responseMessages: [
+          { role: 'assistant', content: [{ type: 'text', text: 'Here is your week: Mon' }] },
+        ],
+        usage: {
+          inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
+          outputTokens: 200,
+        },
+      } as never)
+    }
+
+    it('stores its text as a normal assistant row and no cut-off marker', async () => {
+      await endAtCap()
+      expect(mockInsertValues.mock.calls).toEqual([
+        [{ conversationId: CONVO_ID, role: 'assistant', content: 'Here is your week: Mon' }],
+      ])
+    })
+
+    it('is charged once, in full, like a normal answer', async () => {
+      await endAtCap()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1280)
+    })
+
+    it('logs its usage as neither failed nor refused, and ends the turn', async () => {
+      await endAtCap()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ weighted: 1280, failed: false, refused: false }),
+        'chat token usage',
+      )
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("builds the context block and the tools in the viewer's cookie zone", async () => {
@@ -411,17 +474,19 @@ describe('POST /api/chat', () => {
       expect(await res.json()).toEqual({ error: 'turn_in_flight' })
     })
 
-    // #48 review round 2: the balance read before the limiter can be stale by
-    // the time the lock is taken (another turn's charge may land between), so
-    // it is read again under the lock; an empty balance frees it and stops.
-    it('reads the balance again under the lock: empty now means 402, lock freed', async () => {
+    // #877: a balance read before the lock can be stale by the time the lock
+    // is taken (another turn's charge may land between), so it is read once,
+    // under the lock, before anything is stored or run; an empty balance frees
+    // the lock and stops.
+    it('reads the balance once, under the lock: empty means 402, lock freed', async () => {
       mockAuthed()
-      vi.mocked(getTokenBalance).mockResolvedValueOnce(10).mockResolvedValueOnce(0)
+      vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
       const res = await send()
       expect(res.status).toBe(402)
       expect(await res.json()).toEqual({ error: 'insufficient_tokens' })
-      expect(getTokenBalance).toHaveBeenCalledTimes(2)
-      expect(vi.mocked(getTokenBalance).mock.invocationCallOrder[1]).toBeGreaterThan(
+      expect(getTokenBalance).toHaveBeenCalledTimes(1)
+      expect(getTokenBalance).toHaveBeenCalledWith('u1')
+      expect(vi.mocked(getTokenBalance).mock.invocationCallOrder[0]).toBeGreaterThan(
         acquireTurnLock.mock.invocationCallOrder[0]!,
       )
       expect(releaseTurnLock).toHaveBeenCalledTimes(1)
@@ -431,11 +496,9 @@ describe('POST /api/chat', () => {
     })
 
     // A money path fails CLOSED: a balance that cannot be read refuses the turn.
-    it('a balance re-read that throws: refused, lock freed, nothing stored', async () => {
+    it('a balance read that throws: refused, lock freed, nothing stored', async () => {
       mockAuthed()
-      vi.mocked(getTokenBalance)
-        .mockResolvedValueOnce(10)
-        .mockRejectedValueOnce(new Error('db down'))
+      vi.mocked(getTokenBalance).mockRejectedValueOnce(new Error('db down'))
       await expect(send()).rejects.toThrow('db down')
       expect(releaseTurnLock).toHaveBeenCalledTimes(1)
       expect(mockInsert).not.toHaveBeenCalled()
@@ -1313,9 +1376,10 @@ describe('POST /api/chat', () => {
         makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
       )
       expect(limited.status).toBe(429)
-      // The first send reads it twice: before the limiter and under the lock.
-      expect(getTokenBalance).toHaveBeenCalledTimes(4)
-      expect(ratelimit.limit).toHaveBeenCalledTimes(2)
+      // Read once per send that takes the lock (#877); the limited one never
+      // does. The balance is read after the limiter now, so every send pays a slot.
+      expect(getTokenBalance).toHaveBeenCalledTimes(2)
+      expect(ratelimit.limit).toHaveBeenCalledTimes(3)
       expect(streamText).toHaveBeenCalledTimes(1)
     })
   })

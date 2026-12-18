@@ -1,9 +1,10 @@
 import * as React from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { APICallError, type UIMessage } from 'ai'
 import { ChatSurface } from './chat-surface'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import type { AppEvent } from './tool-result-renderer'
 
@@ -111,6 +112,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     inputReplacement,
     error,
     onRetry,
+    onReload,
     loadingNote,
   }: {
     messages: readonly UIMessage[]
@@ -133,6 +135,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     inputReplacement?: React.ReactNode
     error?: Error
     onRetry?: () => void
+    onReload?: () => void
     loadingNote?: string
   }) => {
     capturedPanelSubmit = handleSubmit
@@ -163,6 +166,9 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
             </button>
           </div>
         )}
+        <button type="button" onClick={onReload}>
+          panel-reload
+        </button>
         {inputReplacement ?? (
           <>
             <textarea
@@ -950,6 +956,43 @@ describe('ChatSurface', () => {
     })
   })
 
+  // #883: a reload from the error row ("Reload to see the reply" after a 409,
+  // or a lost connection) would drop the text the failed send handed back to
+  // the composer. It is kept for this conversation and given back after it.
+  describe('the composer text across a reload (#883)', () => {
+    let reload: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+    })
+    afterEach(() => {
+      reload.mockRestore()
+      window.sessionStorage.clear()
+    })
+
+    it("keeps the composer's text for this conversation, then reloads", () => {
+      renderSurface()
+      fireEvent.change(screen.getByLabelText('chat input'), { target: { value: 'And on Friday?' } })
+      fireEvent.click(screen.getByRole('button', { name: 'panel-reload' }))
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(takeComposerDraft(existingConversation.id)).toBe('And on Friday?')
+    })
+
+    it('a chat not yet created keeps nothing, and still reloads', () => {
+      renderSurface({ conversation: null, onEnsureConversation: vi.fn() })
+      fireEvent.change(screen.getByLabelText('chat input'), { target: { value: 'And on Friday?' } })
+      fireEvent.click(screen.getByRole('button', { name: 'panel-reload' }))
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(window.sessionStorage.length).toBe(0)
+    })
+
+    it('the reloaded page gives the kept text back to the composer, once', () => {
+      saveComposerDraft(existingConversation.id, 'And on Friday?')
+      renderSurface({ prefill: 'Reschedule my afternoon' })
+      expect(screen.getByLabelText('chat input')).toHaveValue('And on Friday?')
+      expect(takeComposerDraft(existingConversation.id)).toBeNull()
+    })
+  })
+
   describe('prefill', () => {
     it('seeds the input with the prefill when the input is empty', () => {
       renderSurface({ prefill: 'Reschedule my afternoon' })
@@ -1159,6 +1202,50 @@ describe('ChatSurface', () => {
       view.rerender(surface(false, reply))
       await act(async () => {})
       expect(setMessagesMock).not.toHaveBeenCalled()
+    })
+
+    // #883: a refused or failed turn stores no reply, so the history it ends
+    // with still ends on the user's question. That gets the error row with
+    // Retry, as a turn that ended so on this page does, not a bare question.
+    it('a turn that ended with no reply gets the error row with Retry', async () => {
+      useChatMessages = [uiMessage('seed-1', 'user', 'Previously said')]
+      const view = render(surface(true))
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+      view.rerender(surface(false, initialMessages))
+      await vi.waitFor(() => expect(screen.getByTestId('panel-error')).toBeInTheDocument())
+      expect(screen.getByTestId('panel-error-message')).toHaveTextContent(CHAT_STREAM_ERROR_MESSAGE)
+      fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
+      expect(regenerateMock).toHaveBeenCalledTimes(1)
+    })
+
+    // #894 ruling: a turn its deadline cut short stores a cut-off marker. It is
+    // replayed as an assistant message with no parts and cut-off metadata (the
+    // panel shows it as "Cy was cut off" with Retry), never as the error row,
+    // and Retry's regenerate drops it as the trailing assistant message.
+    it('a turn its deadline cut short lands as its cut-off row, not the error row', async () => {
+      const cut: ConversationMessage[] = [
+        ...initialMessages,
+        { id: 'cut-1', role: 'cut_off', content: '' },
+      ]
+      const view = render(surface(true))
+      view.rerender(surface(false, cut))
+      await vi.waitFor(() => expect(setMessagesMock).toHaveBeenCalledTimes(1))
+      expect(setMessagesMock.mock.calls[0]![0]).toEqual([
+        uiMessage('seed-1', 'user', 'Previously said'),
+        { id: 'cut-1', role: 'assistant', parts: [], metadata: { cutOff: true } },
+      ])
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+    })
+
+    it('a reply that landed gets no error row', async () => {
+      useChatMessages = [
+        uiMessage('seed-1', 'user', 'Previously said'),
+        uiMessage('reply-1', 'assistant', 'Here is your week.'),
+      ]
+      const view = render(surface(true))
+      view.rerender(surface(false, reply))
+      await vi.waitFor(() => expect(setMessagesMock).toHaveBeenCalledTimes(1))
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
     })
   })
 

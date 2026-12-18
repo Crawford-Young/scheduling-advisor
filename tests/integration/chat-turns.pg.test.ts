@@ -4,15 +4,20 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 // (docs/agents/testing-and-qa.md, "Postgres integration tests"): whether the
 // newest stored rows of the caller's own live conversation hold the resent
 // user turn ('stored'), its reply ('answered'), or neither ('unstored'). The
-// scoping and the ordering are the SQL's, so nothing but server-only is mocked.
+// scoping and the ordering are the SQL's, so nothing but server-only (and the
+// unused auth) is mocked.
 
 vi.mock('server-only', () => ({}))
+// getConversationMessages' own module reads auth() for its list; never called here.
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
 
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
+import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { readResentTurn } from '@/server/queries/chat-turns'
+import { getConversationMessages } from '@/server/queries/conversations'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '4a000000-0000-4000-8000-00000000004a'
@@ -32,7 +37,7 @@ async function newConversation(userId: string): Promise<string> {
 /** Rows stored a second apart, oldest first, so created_at orders them. */
 async function storeRows(
   id: string,
-  rows: ReadonlyArray<readonly ['user' | 'assistant', unknown]>,
+  rows: ReadonlyArray<readonly ['user' | 'assistant' | typeof CUT_OFF_ROLE, unknown]>,
 ): Promise<void> {
   await db.insert(messages).values(
     rows.map(([role, content], index) => ({
@@ -154,6 +159,26 @@ describe('readResentTurn on Postgres', () => {
     expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('unstored')
   })
 
+  // #894 ruling: a turn its deadline cut short stores a cut-off marker after
+  // its question. Its Retry reads past the marker and runs the turn, once.
+  it('stored when cut-off markers follow the same user turn', async () => {
+    await storeRows(conversationId, [
+      ['user', TEXT],
+      [CUT_OFF_ROLE, ''],
+      [CUT_OFF_ROLE, ''],
+    ])
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('stored')
+  })
+
+  it('answered once a Retry answered the cut turn', async () => {
+    await storeRows(conversationId, [
+      ['user', TEXT],
+      [CUT_OFF_ROLE, ''],
+      ['assistant', 'Here is your plan.'],
+    ])
+    expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('answered')
+  })
+
   it('unstored for a soft-deleted conversation', async () => {
     await storeRows(conversationId, [['user', TEXT]])
     await db
@@ -161,5 +186,34 @@ describe('readResentTurn on Postgres', () => {
       .set({ deletedAt: new Date() })
       .where(eq(conversations.id, conversationId))
     expect(await readResentTurn(OWNER, conversationId, TEXT)).toBe('unstored')
+  })
+})
+
+// #894 ruling: what a reload shows after a turn its deadline cut short.
+describe('getConversationMessages on Postgres, after a cut-off (#894)', () => {
+  beforeEach(async () => {
+    conversationId = await newConversation(OWNER)
+  })
+
+  it('shows the question, then the cut-off row', async () => {
+    await storeRows(conversationId, [
+      ['user', TEXT],
+      [CUT_OFF_ROLE, ''],
+    ])
+    const shown = await getConversationMessages(conversationId)
+    expect(shown.map(({ role, content }) => ({ role, content }))).toEqual([
+      { role: 'user', content: TEXT },
+      { role: CUT_OFF_ROLE, content: '' },
+    ])
+  })
+
+  it('shows no cut-off row once a Retry answered the question', async () => {
+    await storeRows(conversationId, [
+      ['user', TEXT],
+      [CUT_OFF_ROLE, ''],
+      ['assistant', 'Here is your plan.'],
+    ])
+    const shown = await getConversationMessages(conversationId)
+    expect(shown.map(({ role }) => role)).toEqual(['user', 'assistant'])
   })
 })

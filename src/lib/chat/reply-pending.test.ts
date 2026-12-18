@@ -5,6 +5,7 @@ import {
   REPLY_POLL_INTERVAL_MS,
   REPLY_POLL_LIMIT,
   isReplyPending,
+  turnDeadlineMs,
 } from './reply-pending'
 
 const SENT = new Date('2026-12-07T20:00:00Z')
@@ -45,5 +46,27 @@ describe('isReplyPending (#48)', () => {
       REPLY_PENDING_WINDOW_MS,
     )
     expect((REPLY_POLL_LIMIT - 1) * REPLY_POLL_INTERVAL_MS).toBeLessThan(REPLY_PENDING_WINDOW_MS)
+  })
+})
+
+// #883: the deadline runs from the start of the request, as maxDuration does,
+// so time spent before the model call comes out of the turn, never out of
+// the settle after it.
+describe('turnDeadlineMs (#883)', () => {
+  const START_MS = SENT.getTime()
+
+  it('a request that reaches the model at once gets the whole deadline', () => {
+    expect(turnDeadlineMs(START_MS, START_MS)).toBe(CHAT_TURN_DEADLINE_MS)
+  })
+
+  it('time spent before the model call comes off the deadline', () => {
+    const SETUP_MS = 40 * SECOND_MS
+    expect(turnDeadlineMs(START_MS, START_MS + SETUP_MS)).toBe(CHAT_TURN_DEADLINE_MS - SETUP_MS)
+  })
+
+  // AbortSignal.timeout refuses a negative delay; zero cuts the turn at once.
+  it('a request that spent the whole deadline before the model call gets none', () => {
+    expect(turnDeadlineMs(START_MS, START_MS + CHAT_TURN_DEADLINE_MS)).toBe(0)
+    expect(turnDeadlineMs(START_MS, START_MS + CHAT_TURN_DEADLINE_MS + SECOND_MS)).toBe(0)
   })
 })
