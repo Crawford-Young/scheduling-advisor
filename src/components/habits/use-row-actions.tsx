@@ -448,6 +448,11 @@ interface SeriesAnchor {
   readonly endAt: string
 }
 
+/** What the edit dialog is seeded with when it opens: the anchor and the Repeat. */
+interface SeriesSeed extends SeriesAnchor {
+  readonly recurrence: EventFormRecurrence
+}
+
 /**
  * Builds a representative `startAt`/`endAt` pair for seeding the (byte-shared)
  * `EventFormDialog` from a series rule. The dialog derives monthly-day-mode
@@ -492,6 +497,23 @@ function localMinutesOfDay(date: Date): number {
   return date.getHours() * MINUTES_PER_HOUR + date.getMinutes()
 }
 
+function sortedDays(days: readonly number[] | undefined): string {
+  return [...(days ?? [])].sort((a, b) => a - b).join()
+}
+
+/** Whether the dialog's Repeat reads as it was seeded: its absent fields are unset. */
+function sameRecurrence(a: EventFormRecurrence, b: EventFormRecurrence): boolean {
+  return (
+    a.freq === b.freq &&
+    sortedDays(a.weekdays) === sortedDays(b.weekdays) &&
+    a.dayOfMonth === b.dayOfMonth &&
+    a.nthOrdinal === b.nthOrdinal &&
+    a.nthWeekday === b.nthWeekday &&
+    a.month === b.month &&
+    (a.until ?? null) === (b.until ?? null)
+  )
+}
+
 /** Maps a series row to the dialog's `EventFormRecurrence` seed shape. */
 function buildSeriesRecurrence(series: SeriesActionsRow): EventFormRecurrence {
   const isMonthlyDayMode = series.freq === 'monthly' && series.nthOrdinal === null
@@ -506,6 +528,10 @@ function buildSeriesRecurrence(series: SeriesActionsRow): EventFormRecurrence {
     month: series.freq === 'yearly' ? (series.month ?? undefined) : undefined,
     until: series.until ? toLocalDateString(new Date(series.until)) : null,
   }
+}
+
+function buildSeriesSeed(series: SeriesActionsRow): SeriesSeed {
+  return { ...buildSeriesAnchor(series), recurrence: buildSeriesRecurrence(series) }
 }
 
 interface ConfirmDeleteSeriesDialogProps {
@@ -578,10 +604,10 @@ export function useSeriesActions({
     setEditOpenState(open)
     if (!open) onEditClosed?.()
   }
-  // The time the dialog is seeded with, taken when it opens: its fields hold
-  // it from then on, so a save is compared with it, never with a seed built
-  // on a later day (#436).
-  const [seed, setSeed] = useState(() => buildSeriesAnchor(series))
+  // The time and Repeat the dialog is seeded with, taken when it opens: its
+  // fields hold them from then on, so a save is compared with them, never with
+  // a seed built on a later day (#436) or from a row refreshed since (#927).
+  const [seed, setSeed] = useState(() => buildSeriesSeed(series))
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   // Asked each time either dialog opens; zero until the answer lands (#285).
@@ -628,13 +654,17 @@ export function useSeriesActions({
       : Math.round(
           wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
         )
+    // A save that leaves Repeat and the time as seeded sends no rule, so a rule
+    // changed elsewhere since the dialog opened (an "All in series" move, an
+    // "Every <Weekday>" edit) stands rather than being put back (#927).
     // While a fixed series STAYS fixed its Repeat and time are read-only, so the
     // rule is not sent (updateSeries refuses a rule change on a fixed series) —
     // and nothing is lost: switching Fixed back on in the dialog restores the
     // seeded rule and time. Turning Fixed off sends it with fixed:false in this
     // one call (cybond-specs#9).
+    const ruleUntouched = timeUntouched && sameRecurrence(recurrence, seed.recurrence)
     const rule =
-      series.fixed && values.fixed === true
+      ruleUntouched || (series.fixed && values.fixed === true)
         ? {}
         : {
             freq: recurrence.freq,
@@ -720,7 +750,6 @@ export function useSeriesActions({
             locationVisible: series.locationVisible,
             descriptionVisible: series.descriptionVisible,
             fixed: series.fixed,
-            recurrence: buildSeriesRecurrence(series),
             details: series.details,
             remindMinutesBefore: series.remindMinutesBefore,
             usesGear: series.usesGear,
@@ -742,7 +771,7 @@ export function useSeriesActions({
   return {
     isPending,
     openEdit: () => {
-      setSeed(buildSeriesAnchor(series))
+      setSeed(buildSeriesSeed(series))
       setEditOpen(true)
     },
     openDelete: () => setDeleteOpen(true),
