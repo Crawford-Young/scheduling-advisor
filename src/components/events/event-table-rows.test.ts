@@ -77,6 +77,15 @@ describe('toSeriesActionsRow', () => {
     expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT.seriesIds).usesGear).toBe(false)
   })
 
+  // cybond-specs#46: the edit dialog's "Per day" section is seeded from the stored list.
+  it("carries the series' per-day fields", () => {
+    const dayVariants = [{ weekday: 1, title: 'Legs', startMinutes: 420 }]
+    expect(
+      toSeriesActionsRow(seriesRowDb({ dayVariants }), NO_IMPORT.seriesIds).dayVariants,
+    ).toEqual(dayVariants)
+    expect(toSeriesActionsRow(seriesRowDb(), NO_IMPORT.seriesIds).dayVariants).toEqual([])
+  })
+
   it('keeps a series with no end date open-ended', () => {
     expect(toSeriesActionsRow(seriesRowDb({ until: null }), NO_IMPORT.seriesIds).until).toBeNull()
   })
