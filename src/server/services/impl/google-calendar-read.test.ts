@@ -162,6 +162,26 @@ describe('google-calendar-read', () => {
       ).rejects.toBeInstanceOf(GoogleTokenRefreshError)
     })
 
+    it.each([404, 410])(
+      'a %i from the token endpoint is not read as an expired sync token',
+      async (status) => {
+        mockEventsList.mockRejectedValueOnce(refreshFailure(status))
+        await expect(
+          listGoogleEvents(userId, { calendarId, syncToken: 'old', now }),
+        ).rejects.toBeInstanceOf(GoogleTokenRefreshError)
+      },
+    )
+
+    it.each([404, 410])(
+      'a %i from the token endpoint is not read as no such item by getGoogleEvent',
+      async (status) => {
+        mockEventsGet.mockRejectedValueOnce(refreshFailure(status))
+        await expect(
+          getGoogleEvent(userId, { calendarId, eventId: 'dentist0001' }),
+        ).rejects.toBeInstanceOf(GoogleTokenRefreshError)
+      },
+    )
+
     it('an events.list status with the same code is passed through untouched', async () => {
       const refusal = gaxiosError(503, {})
       Object.assign(refusal, { config: { url: 'https://www.googleapis.com/calendar/v3/x' } })
