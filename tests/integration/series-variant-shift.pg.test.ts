@@ -36,6 +36,9 @@ const DURATION_MIN = 30
 const MONDAY_DURATION_MIN = 45
 const LONGER_DURATION_MIN = 60
 const MS_PER_MINUTE = 60_000
+const MS_PER_SECOND = 1000
+const EXTRA_SECONDS = 20
+const SECONDS_PER_MINUTE = 60
 const MS_PER_HOUR = MINUTES_PER_HOUR * MS_PER_MINUTE
 const MS_PER_DAY = 24 * MS_PER_HOUR
 const DAYS_PER_WEEK = 7
@@ -333,6 +336,51 @@ describe('"All in series" moves day variants with the series (cybond-specs#46)',
         (row) => minutesOf(row.startAt) === START_HOUR * MINUTES_PER_HOUR + GAP_MOVE_MIN,
       ),
     ).toBe(true)
+  })
+})
+
+describe('"All in series" on a series with no variants keeps each row its own length (#853)', () => {
+  it('a plain move leaves a 30 min 20 s row exactly that long, and the rule at 30 minutes', async () => {
+    const seriesId = await seedSeries()
+    const [edited, odd] = await upcomingOn(seriesId, WEDNESDAY)
+    const oddEnd = new Date(
+      odd!.startAt.getTime() + DURATION_MIN * MS_PER_MINUTE + EXTRA_SECONDS * MS_PER_SECOND,
+    )
+    await db.update(events).set({ endAt: oddEnd }).where(eq(events.id, odd!.id))
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      ...moved(edited!, MS_PER_HOUR, DURATION_MIN),
+    })
+
+    expect(result).toHaveProperty('data')
+    const row = (await rowsOf(seriesId)).find((r) => r.id === odd!.id)!
+    expect(minutesOf(row.startAt)).toBe((START_HOUR + 1) * MINUTES_PER_HOUR)
+    expect(row.endAt.getTime() - row.startAt.getTime()).toBe(
+      (DURATION_MIN * SECONDS_PER_MINUTE + EXTRA_SECONDS) * MS_PER_SECOND,
+    )
+    expect((await seriesRow(seriesId)).durationMin).toBe(DURATION_MIN)
+  })
+
+  it('a plain move of one row resized alone keeps the rule and the other rows at 30 minutes', async () => {
+    const seriesId = await seedSeries()
+    const [edited, other] = await upcomingOn(seriesId, WEDNESDAY)
+    await db
+      .update(events)
+      .set({ endAt: new Date(edited!.startAt.getTime() + MONDAY_DURATION_MIN * MS_PER_MINUTE) })
+      .where(eq(events.id, edited!.id))
+    const resized = (await rowsOf(seriesId)).find((r) => r.id === edited!.id)!
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited!.id,
+      ...moved(resized, MS_PER_HOUR, MONDAY_DURATION_MIN),
+    })
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesRow(seriesId)).durationMin).toBe(DURATION_MIN)
+    const rows = await rowsOf(seriesId)
+    expect(lengthOf(rows.find((r) => r.id === other!.id)!)).toBe(DURATION_MIN)
+    expect(lengthOf(rows.find((r) => r.id === edited!.id)!)).toBe(MONDAY_DURATION_MIN)
   })
 })
 
