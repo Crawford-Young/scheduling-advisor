@@ -147,3 +147,14 @@ export const mcpWriteRatelimit = new Ratelimit({
   prefix: 'ratelimit:mcp-write',
   analytics: true,
 })
+
+// `POST /api/client-errors`, per caller IP (fails open in the route). Its own
+// limiter so the shared one, keyed on user ids elsewhere, is not the one that
+// sees IPs, and analytics stay off for them.
+export const clientErrorsRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(20, '10 s'),
+  prefix: 'ratelimit:client-errors',
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
+})

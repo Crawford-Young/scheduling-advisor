@@ -32,6 +32,7 @@ const IP_KEYED_PREFIXES = [
   'ratelimit:cimd-fetch',
   'ratelimit:oauth-authorize-page',
   'ratelimit:mcp-ip',
+  'ratelimit:client-errors',
 ]
 
 describe('rate limiter analytics', () => {
