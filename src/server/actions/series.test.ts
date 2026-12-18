@@ -854,7 +854,8 @@ describe('updateSeries', () => {
         fixed: false,
         updatedAt: expect.any(Date),
       })
-      expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+      // The series row, its commit point (#851), the DELETE, the flag.
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
     })
 
     it('sends the series flag and its occurrences’ flag in ONE batch (#387)', async () => {
@@ -1331,9 +1332,10 @@ describe('updateSeries', () => {
     expect(vi.mocked(gt).mock.calls).toContainEqual([events.startAt, expect.any(Date)])
     expect(mockInsert).toHaveBeenCalledWith(events)
     expect(mockInsertValues).toHaveBeenCalledWith(rebuilt)
-    // One batch: the series row, the DELETE, the INSERT. Nothing is written by generation.
+    // One batch: the series row, its commit point (#851), the DELETE, the
+    // INSERT. Nothing is written by generation.
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
     expect(result).toEqual({ data: updatedRow })
   })
 
@@ -1368,8 +1370,8 @@ describe('updateSeries', () => {
       SLIDING_WINDOW,
       REBUILD,
     )
-    // Nothing to rebuild: the batch is the series row and the DELETE.
-    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    // Nothing to rebuild: the batch is the series row, its commit point (#851) and the DELETE.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     expect(mockInsert).not.toHaveBeenCalled()
   })
 

@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, count, eq, exists, gt, ne, notExists, or, sql } from 'drizzle-orm'
-import type { SQL } from 'drizzle-orm'
+import type { Column, SQL } from 'drizzle-orm'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -177,6 +177,89 @@ function fixedOccurrences(seriesId: string, userId: string): SQL {
 /** This series' own row. */
 function ownSeriesRow(seriesId: string, userId: string): SQL {
   return allOf(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
+}
+
+/** The rule columns a series writer reads and writes back (#851). */
+export type SeriesRule = Pick<
+  SeriesRow,
+  | 'freq'
+  | 'weekdays'
+  | 'dayOfMonth'
+  | 'nthOrdinal'
+  | 'nthWeekday'
+  | 'month'
+  | 'startMinutes'
+  | 'durationMin'
+  | 'timeZone'
+  | 'until'
+  | 'dayVariants'
+>
+
+// Postgres' division_by_zero: `ruleWriteHeld` aborts the batch with it.
+const RULE_CHANGED_SQLSTATE = '22012'
+
+function sameAs<T>(column: Column, value: T | null): SQL {
+  return value === null ? sql`${column} is null` : eq(column, value)
+}
+
+/**
+ * The series row still holds the rule as `read` (#851): every rule column
+ * compared, a NULL one by `is null`. A series writer adds it to its UPDATE's
+ * WHERE, so a rule edited since the read is never written over. Never
+ * `generatedThrough` or `updatedAt`: the sweep moves those alone (#446), and
+ * its claim must not refuse a rule edit.
+ */
+export function ruleAsRead(read: SeriesRule): SQL {
+  return allOf(
+    eq(eventSeries.freq, read.freq),
+    sameAs(eventSeries.weekdays, read.weekdays),
+    sameAs(eventSeries.dayOfMonth, read.dayOfMonth),
+    sameAs(eventSeries.nthOrdinal, read.nthOrdinal),
+    sameAs(eventSeries.nthWeekday, read.nthWeekday),
+    sameAs(eventSeries.month, read.month),
+    eq(eventSeries.startMinutes, read.startMinutes),
+    eq(eventSeries.durationMin, read.durationMin),
+    sameAs(eventSeries.timeZone, read.timeZone),
+    sameAs(eventSeries.until, read.until),
+    eq(eventSeries.dayVariants, read.dayVariants),
+  )
+}
+
+/**
+ * The commit point of a series writer's batch (#851), its statement right
+ * after the series UPDATE and before any occurrence write. neon-http has no
+ * interactive transaction, so no statement can read the UPDATE's rowcount;
+ * this one fails the batch instead, which rolls the whole of it back: when
+ * the series row still stands but this transaction did not write it (its
+ * `xmin` is another's), the guarded UPDATE lost to a rule edited since the
+ * read, and `1 / 0` raises 22012. A series gone since the read selects no
+ * row and raises nothing, so each writer's not-found path stands. `orHeld` is
+ * the MCP mode's own refusal (`unlessFixed`): a series it left unwritten for
+ * being fixed still holds the rule as read and passes.
+ */
+export function ruleWriteHeld(seriesId: string, userId: string, orHeld?: SQL) {
+  const ours = sql`${eventSeries}.xmin = pg_current_xact_id()::xid`
+  const held = orHeld === undefined ? ours : sql`(${ours} or ${orHeld})`
+  return db
+    .select({ held: sql<number>`1 / (${held})::int` })
+    .from(eventSeries)
+    .where(ownSeriesRow(seriesId, userId))
+}
+
+interface SeriesWriteFailure {
+  readonly errorName: string
+  readonly ruleChanged: boolean
+}
+
+/**
+ * A failed series write's log fields: the error's name only (a driver error
+ * holds the statement and its bound values), and whether `ruleWriteHeld`
+ * refused it because the rule changed since the read (#851).
+ */
+export function seriesWriteFailure(err: unknown): SeriesWriteFailure {
+  const cause = unwrapQueryError(err)
+  const code = (cause as { readonly code?: unknown } | null)?.code
+  return { errorName: errorName(cause), ruleChanged: code === RULE_CHANGED_SQLSTATE }
 }
 
 /** This series' row when it is fixed itself: the subquery of an EXISTS or NOT EXISTS. */
@@ -880,8 +963,11 @@ async function editRule(
       db
         .update(eventSeries)
         .set({ ...values, generatedThrough: mark, updatedAt: SERIES_STAMP })
-        .where(ownSeriesRow(seriesId, userId))
+        .where(allOf(ownSeriesRow(seriesId, userId), ruleAsRead(current)))
         .returning(),
+      // The commit point (#851): a rule edited since `current` was read fails
+      // the batch here, before any occurrence write, and rolls it all back.
+      ruleWriteHeld(seriesId, userId),
       db.delete(events).where(removed),
       // Right after the DELETE, on the rows as they stood: a carry first (the
       // `fixed` one above all) could leave the WHERE missing them. A detached
@@ -951,11 +1037,7 @@ async function editRule(
     // nothing. With rows, the series FK refuses the INSERT and the batch throws.
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
-    // The name only: a driver error holds the statement and its bound values.
-    logger.error(
-      { userId, seriesId, errorName: errorName(unwrapQueryError(err)) },
-      'Series rule edit failed',
-    )
+    logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'Series rule edit failed')
     return { error: OCCURRENCES_UPDATE_ERROR }
   }
 }

@@ -1,0 +1,247 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+// The three series writers against a rule write that lands between their read
+// and their own write (#851, docs/agents/series-and-habits.md). Each reads the
+// series' rule, works out its writes from it and writes the rule back, so an
+// unguarded write drops the other one. Here the other write is the app's own,
+// committed just before the writer's batch leaves (`justBefore`), and the rows
+// are read back: the writer refuses with its own failure and writes nothing.
+// Only `next/cache` and `server-only` are mocked.
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+
+import { and, asc, eq, gt } from 'drizzle-orm'
+import { db } from '@/db'
+import { events, eventSeries, users } from '@/db/schema'
+import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
+import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { resetDatabase } from '../e2e/support/database'
+import { justBefore, restoreFetch } from './support/race'
+
+const OWNER = '85100000-0000-4000-8000-000000000851'
+const MONDAY = 1
+const WEDNESDAY = 3
+const MINUTES_PER_HOUR = 60
+const START_HOUR = 6
+const MOVED_HOUR = 7
+const OTHER_HOUR = 8
+const DURATION_MIN = 30
+const MS_PER_HOUR = 60 * 60 * 1000
+/** Every series writer's first write: the series row, at the head of its batch. */
+const SERIES_ROW_UPDATE = 'update "event_series"'
+/** A rule edit's failure (`editRule`), the text the Events page shows. */
+const RULE_EDIT_FAILED = "Couldn't update this series' upcoming events. Save again to retry."
+
+beforeAll(async () => {
+  await resetDatabase()
+  await db
+    .insert(users)
+    .values({ id: OWNER, email: 'pg-851@example.test', name: 'Owner', username: 'pg_851' })
+})
+
+afterEach(async () => {
+  restoreFetch()
+  await db.delete(events).where(eq(events.userId, OWNER))
+  await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+})
+
+/** A 06:00 UTC series through the app's own create, its occurrences generated with it. */
+async function seedSeries(weekdays?: number[]): Promise<string> {
+  const created = await createSeriesFor(OWNER, {
+    title: 'Gym',
+    ...(weekdays === undefined ? { freq: 'daily' } : { freq: 'weekly', weekdays }),
+    startMinutes: START_HOUR * MINUTES_PER_HOUR,
+    durationMin: DURATION_MIN,
+    timeZone: 'UTC',
+  })
+  if (!('data' in created)) throw new Error('the series was not created')
+  return created.data.id
+}
+
+interface Upcoming {
+  readonly id: string
+  readonly title: string
+  readonly startAt: Date
+  readonly endAt: Date
+}
+
+/** The series' upcoming occurrences, in start order, on `weekday` when given. */
+async function upcomingOf(seriesId: string, weekday?: number): Promise<Upcoming[]> {
+  const rows = (await db
+    .select({ id: events.id, title: events.title, startAt: events.startAt, endAt: events.endAt })
+    .from(events)
+    .where(and(eq(events.seriesId, seriesId), gt(events.startAt, new Date())))
+    .orderBy(asc(events.startAt))) as Upcoming[]
+  return weekday === undefined ? rows : rows.filter((row) => row.startAt.getUTCDay() === weekday)
+}
+
+async function seriesOf(seriesId: string): Promise<(typeof eventSeries)['$inferSelect']> {
+  const [row] = await db.select().from(eventSeries).where(eq(eventSeries.id, seriesId))
+  return row!
+}
+
+/** The other write: lands, committed, just before the writer's batch is sent. */
+function landsFirst(write: () => Promise<object>): () => boolean {
+  return justBefore(SERIES_ROW_UPDATE, async () => {
+    const result = await write()
+    if (!('data' in result)) throw new Error('the other write was refused')
+  })
+}
+
+describe('"All in series" (`updateSeriesOccurrencesFor`) against a rule edit', () => {
+  async function moveAnHourLater(seriesId: string, options = {}): Promise<unknown> {
+    const [next] = await upcomingOf(seriesId)
+    return updateSeriesOccurrencesFor(
+      OWNER,
+      {
+        eventId: next!.id,
+        startAt: new Date(next!.startAt.getTime() + MS_PER_HOUR).toISOString(),
+        endAt: new Date(next!.endAt.getTime() + MS_PER_HOUR).toISOString(),
+      },
+      options,
+    )
+  }
+
+  it('refuses a move whose rule changed since its read, and leaves the edit’s rule and rows', async () => {
+    const id = await seedSeries()
+    const edit = landsFirst(() =>
+      updateSeriesFor(OWNER, { id, startMinutes: OTHER_HOUR * MINUTES_PER_HOUR }),
+    )
+
+    const result = await moveAnHourLater(id)
+
+    expect(edit()).toBe(true)
+    expect((await seriesOf(id)).startMinutes).toBe(OTHER_HOUR * MINUTES_PER_HOUR)
+    const hours = (await upcomingOf(id)).map((row) => row.startAt.getUTCHours())
+    expect(hours.length).toBeGreaterThan(0)
+    expect(new Set(hours)).toEqual(new Set([OTHER_HOUR]))
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+  })
+
+  it('refuses the same race under the MCP condition with the same failure, not a fixed one', async () => {
+    const id = await seedSeries()
+    const edit = landsFirst(() =>
+      updateSeriesFor(OWNER, { id, startMinutes: OTHER_HOUR * MINUTES_PER_HOUR }),
+    )
+
+    const result = await moveAnHourLater(id, { unlessFixed: true })
+
+    expect(edit()).toBe(true)
+    expect((await seriesOf(id)).startMinutes).toBe(OTHER_HOUR * MINUTES_PER_HOUR)
+    expect(new Set((await upcomingOf(id)).map((row) => row.startAt.getUTCHours()))).toEqual(
+      new Set([OTHER_HOUR]),
+    )
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+  })
+
+  it('moves the series when nothing changed its rule', async () => {
+    const id = await seedSeries()
+
+    const result = await moveAnHourLater(id)
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesOf(id)).startMinutes).toBe(MOVED_HOUR * MINUTES_PER_HOUR)
+    expect(new Set((await upcomingOf(id)).map((row) => row.startAt.getUTCHours()))).toEqual(
+      new Set([MOVED_HOUR]),
+    )
+  })
+})
+
+describe('"Every <Weekday>" (`updateSeriesDayFor`) against another weekday’s edit', () => {
+  /** Wednesday's variant, written by its own "Every Wednesday" rename. */
+  async function renameWednesdays(seriesId: string): Promise<object> {
+    const [wednesday] = await upcomingOf(seriesId, WEDNESDAY)
+    return updateSeriesDayFor(OWNER, { eventId: wednesday!.id, title: 'Arm day' })
+  }
+
+  it('refuses a rename whose variants changed since its read, and keeps the other weekday’s', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const [monday] = await upcomingOf(id, MONDAY)
+    const other = landsFirst(() => renameWednesdays(id))
+
+    const result = await updateSeriesDayFor(OWNER, { eventId: monday!.id, title: 'Leg day' })
+
+    expect(other()).toBe(true)
+    expect((await seriesOf(id)).dayVariants).toEqual([{ weekday: WEDNESDAY, title: 'Arm day' }])
+    expect(new Set((await upcomingOf(id, MONDAY)).map((row) => row.title))).toEqual(
+      new Set(['Gym']),
+    )
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+  })
+
+  it('refuses a time change whose variants changed since its read, and rebuilds nothing', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const [monday] = await upcomingOf(id, MONDAY)
+    const other = landsFirst(() => renameWednesdays(id))
+
+    const result = await updateSeriesDayFor(OWNER, {
+      eventId: monday!.id,
+      startAt: new Date(monday!.startAt.getTime() + MS_PER_HOUR).toISOString(),
+      endAt: new Date(monday!.endAt.getTime() + MS_PER_HOUR).toISOString(),
+    })
+
+    expect(other()).toBe(true)
+    expect((await seriesOf(id)).dayVariants).toEqual([{ weekday: WEDNESDAY, title: 'Arm day' }])
+    const mondays = await upcomingOf(id, MONDAY)
+    expect(mondays.map((row) => row.id)).toContain(monday!.id)
+    expect(new Set(mondays.map((row) => row.startAt.getUTCHours()))).toEqual(new Set([START_HOUR]))
+    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+  })
+
+  it('writes the variant when nothing changed the series', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const [monday] = await upcomingOf(id, MONDAY)
+
+    const result = await updateSeriesDayFor(OWNER, { eventId: monday!.id, title: 'Leg day' })
+
+    expect(result).toEqual({ data: { weekday: MONDAY } })
+    expect((await seriesOf(id)).dayVariants).toEqual([{ weekday: MONDAY, title: 'Leg day' }])
+  })
+})
+
+describe('a rule edit (`editRule`, through `updateSeriesFor`) against a weekday’s edit', () => {
+  it('refuses a rule edit whose variants changed since its read, and rebuilds nothing', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const before = (await upcomingOf(id)).map((row) => row.id)
+    const other = landsFirst(async () => {
+      const [wednesday] = await upcomingOf(id, WEDNESDAY)
+      return updateSeriesDayFor(OWNER, { eventId: wednesday!.id, title: 'Arm day' })
+    })
+
+    const result = await updateSeriesFor(OWNER, {
+      id,
+      startMinutes: MOVED_HOUR * MINUTES_PER_HOUR,
+    })
+
+    expect(other()).toBe(true)
+    const stored = await seriesOf(id)
+    expect(stored.dayVariants).toEqual([{ weekday: WEDNESDAY, title: 'Arm day' }])
+    expect(stored.startMinutes).toBe(START_HOUR * MINUTES_PER_HOUR)
+    expect((await upcomingOf(id)).map((row) => row.id)).toEqual(before)
+    expect(result).toEqual({ error: RULE_EDIT_FAILED })
+  })
+
+  it('applies a rule edit when a sweep’s mark-only claim landed first: the mark is no rule', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const sweep = justBefore(SERIES_ROW_UPDATE, () =>
+      db
+        .update(eventSeries)
+        .set({ generatedThrough: new Date(Date.now() + 2 * MS_PER_HOUR) })
+        .where(eq(eventSeries.id, id)),
+    )
+
+    const result = await updateSeriesFor(OWNER, {
+      id,
+      startMinutes: MOVED_HOUR * MINUTES_PER_HOUR,
+    })
+
+    expect(sweep()).toBe(true)
+    expect(result).toHaveProperty('data')
+    expect((await seriesOf(id)).startMinutes).toBe(MOVED_HOUR * MINUTES_PER_HOUR)
+    expect(new Set((await upcomingOf(id)).map((row) => row.startAt.getUTCHours()))).toEqual(
+      new Set([MOVED_HOUR]),
+    )
+  })
+})

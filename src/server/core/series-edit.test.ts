@@ -44,7 +44,22 @@ vi.mock('@/db/schema', () => ({
     startAt: 'events.startAt',
     fixed: 'events.fixed',
   },
-  eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', fixed: 'eventSeries.fixed' },
+  eventSeries: {
+    id: 'eventSeries.id',
+    userId: 'eventSeries.userId',
+    fixed: 'eventSeries.fixed',
+    freq: 'eventSeries.freq',
+    weekdays: 'eventSeries.weekdays',
+    dayOfMonth: 'eventSeries.dayOfMonth',
+    nthOrdinal: 'eventSeries.nthOrdinal',
+    nthWeekday: 'eventSeries.nthWeekday',
+    month: 'eventSeries.month',
+    startMinutes: 'eventSeries.startMinutes',
+    durationMin: 'eventSeries.durationMin',
+    timeZone: 'eventSeries.timeZone',
+    until: 'eventSeries.until',
+    dayVariants: 'eventSeries.dayVariants',
+  },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -214,6 +229,10 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       {
         freq: 'weekly',
         weekdays: [1],
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
         startMinutes: 840,
         durationMin: 60,
         timeZone: 'UTC',
@@ -221,6 +240,24 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
         dayVariants: [],
       },
     ])
+  }
+
+  /** The series row still holds the rule read above (#851): a NULL column by `is null`. */
+  const RULE_AS_READ = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'eventSeries.freq', val: 'weekly' },
+      { op: 'eq', col: 'eventSeries.weekdays', val: [1] },
+      { op: 'sql' },
+      { op: 'sql' },
+      { op: 'sql' },
+      { op: 'sql' },
+      { op: 'eq', col: 'eventSeries.startMinutes', val: 840 },
+      { op: 'eq', col: 'eventSeries.durationMin', val: 60 },
+      { op: 'eq', col: 'eventSeries.timeZone', val: 'UTC' },
+      { op: 'sql' },
+      { op: 'eq', col: 'eventSeries.dayVariants', val: [] },
+    ],
   }
 
   it('refuses to move a fixed occurrence without allowFixed', async () => {
@@ -258,13 +295,20 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
         NO_FIXED_OCCURRENCE,
       ],
     })
-    // The series row's own write carries the rule too.
+    // The series row's own write carries the rule too, and only while the
+    // series holds the rule it was read with (#851).
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [
-        SERIES_OWNED_BY_B,
-        { op: 'eq', col: 'eventSeries.fixed', val: false },
-        NO_FIXED_OCCURRENCE,
+        {
+          op: 'and',
+          args: [
+            SERIES_OWNED_BY_B,
+            { op: 'eq', col: 'eventSeries.fixed', val: false },
+            NO_FIXED_OCCURRENCE,
+          ],
+        },
+        RULE_AS_READ,
       ],
     })
     expect(mockUpdateReturning).toHaveBeenCalledTimes(2)
@@ -288,9 +332,36 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     const [occurrences, seriesRow] = mockReturningResults()
     expect(mockBatch).toHaveBeenCalledTimes(1)
     const sent = mockBatch.mock.calls[0]![0]
-    expect(sent).toHaveLength(2)
+    expect(sent).toHaveLength(3)
     expect(sent[0]).toBe(seriesRow)
-    expect(sent[1]).toBe(occurrences)
+    // The commit point (#851), before any occurrence write: it reads the
+    // series row by id and owner, and fails the batch when another wrote it.
+    expect(sent[1]).toEqual(expect.objectContaining({ subquery: SERIES_OWNED_BY_B }))
+    expect(mockSelect).toHaveBeenLastCalledWith({ held: { op: 'sql' } })
+    expect(sent[2]).toBe(occurrences)
+  })
+
+  it('answers a rule changed since the read as a failed edit, logged as such (#851)', async () => {
+    readEditedAndSeries()
+    mockBatch.mockRejectedValueOnce(
+      new DrizzleQueryError(
+        'select 1',
+        [],
+        Object.assign(new Error('division by zero'), { name: 'NeonDbError', code: '22012' }),
+      ),
+    )
+
+    const result = await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: { title: 'Renamed' },
+    })
+
+    expect(result).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(revalidatePath).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'NeonDbError', ruleChanged: true },
+      'All in series update failed',
+    )
   })
 
   it('with unlessFixed, says so when only the occurrences were written', async () => {
@@ -328,7 +399,7 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledWith(
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError', ruleChanged: false },
       'All in series update failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
@@ -349,7 +420,7 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     )
 
     expect(logger.error).toHaveBeenCalledWith(
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'RangeError' },
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'RangeError', ruleChanged: false },
       'All in series update failed',
     )
   })
@@ -369,7 +440,7 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(result).toEqual({ error: SERIES_EDIT_FAILED })
     expect(mockBatch).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledWith(
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown', ruleChanged: false },
       'All in series update failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
@@ -419,8 +490,12 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(result).toEqual({ data: { count: 0 } })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     expect(mockUpdate).toHaveBeenCalledTimes(2)
-    // The app's series write is as it was: by id and owner, and nothing read back.
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    // The app's series write is as it was: by id and owner, and nothing read
+    // back, but only while it holds the rule as read (#851).
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [SERIES_OWNED_BY_B, RULE_AS_READ],
+    })
     expect(mockUpdateReturning).toHaveBeenCalledTimes(1)
   })
 })
