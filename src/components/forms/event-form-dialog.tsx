@@ -246,6 +246,13 @@ export interface EventFormDialogProps {
    */
   readonly seriesOccurrence?: boolean
   /**
+   * An edit only: Google writes this row through its own active link (an
+   * override or RDATE occurrence), so its edits are lost only to a change of
+   * that one event, not to a series rebuild. Picks the one-off note over the
+   * occurrence one; a series edit keeps the series note.
+   */
+  readonly importLinked?: boolean
+  /**
    * The calendar's edit of a series occurrence (cybond-specs#46): the series'
    * pattern in words and its link, shown above the Title as the chip popover
    * shows them. Omitted, no line.
@@ -429,6 +436,12 @@ const FIXED_HINT = 'Turn off Fixed to change the time'
 /** What Google's next change to an imported row replaces (the sync's own field list). */
 const GOOGLE_IMPORT_NOTE =
   'Imported from Google Calendar. A change to it there replaces the title, time, location and description here.'
+/** An imported series: the sync also rewrites its repeat rule, end date and time zone. */
+const GOOGLE_IMPORT_SERIES_NOTE =
+  'Imported from Google Calendar. A change to it there replaces the title, time, location, description, repeat rule, end date and time zone here.'
+/** An imported occurrence: a change to its series regenerates it, dropping the edits Google does not hold. */
+const GOOGLE_IMPORT_OCCURRENCE_NOTE =
+  'Imported from Google Calendar. A change to its series there regenerates this event, so colour, details and reminder edits are lost.'
 const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
 // Owner ruling: a series' Fixed change also reaches its upcoming events.
 const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
@@ -708,6 +721,7 @@ export function EventFormDialog({
   keptFixedCount = 0,
   imported = false,
   seriesOccurrence = false,
+  importLinked = false,
   seriesLink,
   myTemplates,
   onSaveAsTemplate,
@@ -868,6 +882,11 @@ export function EventFormDialog({
   // Google rewrites an imported row only while it is not fixed (#444).
   const isImportedEdit = isEdit && imported
   const importNoteShown = isImportedEdit && !fixed
+  const importNote = isSeriesEdit
+    ? GOOGLE_IMPORT_SERIES_NOTE
+    : seriesOccurrence && !importLinked
+      ? GOOGLE_IMPORT_OCCURRENCE_NOTE
+      : GOOGLE_IMPORT_NOTE
   const fixedSwitchDescribedBy =
     [
       fixed ? fixedHintId : null,
@@ -1241,7 +1260,7 @@ export function EventFormDialog({
                 data-testid="google-import-note"
                 className={cn('text-muted-foreground text-xs', importNoteShown && 'mt-1.5')}
               >
-                {importNoteShown && <span>{GOOGLE_IMPORT_NOTE}</span>}
+                {importNoteShown && <span>{importNote}</span>}
               </p>
             )}
           </div>

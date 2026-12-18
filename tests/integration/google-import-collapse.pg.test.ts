@@ -59,6 +59,8 @@ const SLOT_1 = new Date('2027-02-08T15:00:00Z')
 const SLOT_2 = new Date('2027-02-15T15:00:00Z')
 const HOUR_MS = 3_600_000
 const DAY_MS = 86_400_000
+/** One reference instant for the file, so every derived day comes from the same date. */
+const REFERENCE_NOW = Date.now()
 
 interface Planted {
   readonly link: string
@@ -596,7 +598,7 @@ describe('collapseDuplicates on Postgres: system stamps are not edits (#377 PR 2
 
   /** A weekly Google master, starting two days from now at 10:00 UTC. */
   function weekly(id: string) {
-    const start = new Date(Date.now() + 2 * DAY_MS)
+    const start = new Date(REFERENCE_NOW + 2 * DAY_MS)
     start.setUTCHours(10, 0, 0, 0)
     const end = new Date(start.getTime() + HOUR_MS / 2)
     return {

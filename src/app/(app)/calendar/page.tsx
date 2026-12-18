@@ -176,6 +176,9 @@ export default async function CalendarPage({
       remindMinutesBefore: e.remindMinutesBefore as RemindMinutesBefore | null,
       // A Google change would rewrite it while it is not fixed (#444).
       imported: eventFollowsGoogle(e, imported, now),
+      // Written through its own link, not by a series rebuild: the dialog's
+      // one-off note, not the occurrence one.
+      importLinked: imported.eventIds.has(e.id),
       // Its Google calendar's colour, only on an imported event the person has
       // not given a colour of their own (#674 C); absent otherwise.
       ...(colorHex === null ? {} : { colorHex }),

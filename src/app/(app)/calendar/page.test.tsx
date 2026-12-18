@@ -157,6 +157,7 @@ interface MockClientEvent {
   readonly remindMinutesBefore?: number | null
   readonly seriesId?: string | null
   readonly imported?: boolean
+  readonly importLinked?: boolean
   readonly colorHex?: string | null
 }
 
@@ -203,6 +204,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-evt0-remind={String(events[0]?.remindMinutesBefore ?? '')}
       data-evt0-series-id={String(events[0]?.seriesId)}
       data-imported={JSON.stringify(events.map((e) => [e.id, e.imported]))}
+      data-import-linked={JSON.stringify(events.map((e) => [e.id, e.importLinked]))}
       data-color-hexes={JSON.stringify(
         events.map((e) => [e.id, 'colorHex' in e ? e.colorHex : 'absent']),
       )}
@@ -367,6 +369,29 @@ describe('CalendarPage', () => {
         ['occ-own', false],
         ['evt-past', false],
         ['evt-done', false],
+      ])
+    })
+
+    it('marks an event with its own active link, apart from one that follows its series', async () => {
+      importedTargetsMock.mockResolvedValue({
+        eventIds: new Set(['ovr-linked']),
+        keptEventIds: new Set(),
+        seriesIds: new Set(['ser-open']),
+        unfixedSeriesIds: new Set(['ser-open']),
+      })
+      getUserEventsMock.mockResolvedValue([
+        upcoming({ id: 'ovr-linked', seriesId: 'ser-open' }),
+        upcoming({ id: 'occ-open', seriesId: 'ser-open' }),
+        upcoming({ id: 'evt-own' }),
+      ])
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      const flags = JSON.parse(
+        screen.getByTestId('calendar-client').dataset.importLinked!,
+      ) as unknown
+      expect(flags).toEqual([
+        ['ovr-linked', true],
+        ['occ-open', false],
+        ['evt-own', false],
       ])
     })
 
