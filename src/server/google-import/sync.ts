@@ -890,8 +890,10 @@ interface DonorRead {
  * The links a deselect released in the person's other calendars (#377 move):
  * `detached`, stamped, with `DESELECTED_ETAG`, for the listed items' iCalUIDs,
  * with their targets, their series and those series' occurrences (any status), as
- * `readState` reads this calendar's. The plan takes one per item (`withDonors`)
- * and the batch moves it here. Owner-scoped; read in chunks of `INSERT_CHUNK`
+ * `readState` reads this calendar's: a target carries `editedSinceSync` (#901),
+ * since a deselect leaves the link's stamp as the sync last wrote it (a legacy
+ * release reads as edited: `readTargets`). The plan takes one per item
+ * (`withDonors`) and the batch moves it here. Owner-scoped; read in chunks of `INSERT_CHUNK`
  * iCalUIDs and ids, which are never logged.
  */
 async function readDonors(
@@ -901,18 +903,11 @@ async function readDonors(
   now: Date,
 ): Promise<DonorRead> {
   const donors = await readDonorLinks(userId, calendarId, items)
-  const eventIds = donors.flatMap((donor) => (donor.eventId === null ? [] : [donor.eventId]))
+  const targetIds = donors.flatMap((donor) => (donor.eventId === null ? [] : [donor.id]))
   const seriesIds = donors.flatMap((donor) =>
     donor.kind === 'series' && donor.seriesId !== null ? [donor.seriesId] : [],
   )
   const read: DonorRead = { donors, events: [], series: [] }
-  for (const chunk of chunks(eventIds)) {
-    const rows = await db
-      .select({ ...eventColumns, checkedIn: hasCheckIn() })
-      .from(events)
-      .where(and(eq(events.userId, userId), inArray(events.id, chunk)))
-    read.events.push(...(rows as TargetEvent[]))
-  }
   for (const chunk of chunks(seriesIds)) {
     read.series.push(
       ...(await db
@@ -931,6 +926,15 @@ async function readDonors(
         ),
       )
     read.events.push(...(rows as TargetEvent[]))
+  }
+  // Targets last, so a target that is also an occurrence keeps its mark (#901).
+  for (const chunk of chunks(targetIds)) {
+    read.events.push(
+      ...(await readTargets(
+        and(eq(googleEventLinks.userId, userId), inArray(googleEventLinks.id, chunk))!,
+        true,
+      )),
+    )
   }
   return read
 }
@@ -1005,6 +1009,42 @@ async function needsRelist(
   return needsAdoptionList(kept, merged.links, timeZone, now)
 }
 
+/**
+ * The rows the links `where` picks point at, each marked `editedSinceSync`.
+ * Every join is on id AND user_id: a link never surfaces another person's row.
+ * Both stamps say whether the person changed the row after the sync last wrote
+ * it (#733): the sync stamps the row and its link with the run's `now`, and a
+ * deselect leaves the link's stamp alone, so a donor's row reads the same (#901).
+ * `donors`: the links are a deselect's releases. A release now stamps only
+ * `released_at`, after the sync's last write; one made before #901 set
+ * `updated_at` with it, so `updated_at >= released_at` marks it and the row's
+ * stamp no longer tells: it reads as edited and is kept, as the #900 stopgap
+ * kept it.
+ */
+async function readTargets(where: SQL, donors = false): Promise<TargetEvent[]> {
+  const targets = await db
+    .select({
+      ...eventColumns,
+      // `checkedIn`: a linked row a check-in names is kept, not removed (#813).
+      checkedIn: hasCheckIn(),
+      eventUpdatedAt: events.updatedAt,
+      linkUpdatedAt: googleEventLinks.updatedAt,
+      linkReleasedAt: googleEventLinks.releasedAt,
+    })
+    .from(googleEventLinks)
+    .innerJoin(
+      events,
+      and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
+    )
+    .where(where)
+  return targets.map(({ eventUpdatedAt, linkUpdatedAt, linkReleasedAt, ...row }): TargetEvent => ({
+    ...(row as TargetEvent),
+    editedSinceSync:
+      eventUpdatedAt.getTime() > linkUpdatedAt.getTime() ||
+      (donors && linkReleasedAt !== null && linkUpdatedAt >= linkReleasedAt),
+  }))
+}
+
 /** The calendar's links and every Cybond row the plan may touch. */
 async function readState(userId: string, calendarId: string, now: Date) {
   const linkRows = await db
@@ -1023,23 +1063,7 @@ async function readState(userId: string, calendarId: string, now: Date) {
     })
     .from(googleEventLinks)
     .where(ownLinks(userId, calendarId))
-  // Every join is on id AND user_id: a link never surfaces another person's row.
-  // Both stamps say whether the person changed the row after the sync last
-  // wrote it (#733): the sync stamps the row and its link with the run's `now`.
-  const targets = await db
-    .select({
-      ...eventColumns,
-      // `checkedIn`: a linked row a check-in names is kept, not removed (#813).
-      checkedIn: hasCheckIn(),
-      eventUpdatedAt: events.updatedAt,
-      linkUpdatedAt: googleEventLinks.updatedAt,
-    })
-    .from(googleEventLinks)
-    .innerJoin(
-      events,
-      and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
-    )
-    .where(ownLinks(userId, calendarId))
+  const linked = await readTargets(ownLinks(userId, calendarId))
   const seriesRows = await db
     .select({ series: eventSeries })
     .from(googleEventLinks)
@@ -1067,10 +1091,6 @@ async function readState(userId: string, calendarId: string, now: Date) {
               gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
             ),
           )
-  const linked = targets.map(({ eventUpdatedAt, linkUpdatedAt, ...row }): TargetEvent => ({
-    ...(row as TargetEvent),
-    editedSinceSync: eventUpdatedAt.getTime() > linkUpdatedAt.getTime(),
-  }))
   return {
     links: new Map<string, LinkRow>(linkRows.map((row) => [row.googleEventId, row])),
     // Targets last, so a target that is also an occurrence keeps its mark.
@@ -1504,10 +1524,11 @@ async function run(
       series,
       donors: donated.donors,
       releasedKept: released.starts,
+      // Slot rows first, so a target they also hold keeps its mark (#901).
       events: new Map([
+        ...held.map((row) => [row.id, row] as const),
         ...stored.events,
         ...donated.events.map((row) => [row.id, row] as const),
-        ...held.map((row) => [row.id, row] as const),
       ]),
       items: kept,
       matches: firstSync ? await readMatches(userId, kept, timeZone) : new Map<string, string>(),

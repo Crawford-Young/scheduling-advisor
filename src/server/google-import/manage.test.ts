@@ -388,17 +388,18 @@ describe('setImportCalendarSelected', () => {
     // Only active links with an iCalUID that hold their row (or a fallback
     // master) are released, before the detach: a released, suppressed or
     // already detached link, a null-uid one and a Cybond delete keep their state.
+    // Not `updated_at`: the link's stamp says when the sync last wrote it, so a
+    // donor row the person edited reads as edited when it moves (#901).
     expect(release!.sql).toBe(
-      'update "google_event_links" set "etag" = $1, "state" = $2, "released_at" = $3, "updated_at" = $4' +
-        ' where (("google_event_links"."user_id" = $5 and "google_event_links"."calendar_id" = $6)' +
-        ' and "google_event_links"."state" = $7 and "google_event_links"."ical_uid" is not null' +
-        ' and ("google_event_links"."kind" = $8 or "google_event_links"."event_id" is not null' +
+      'update "google_event_links" set "etag" = $1, "state" = $2, "released_at" = $3' +
+        ' where (("google_event_links"."user_id" = $4 and "google_event_links"."calendar_id" = $5)' +
+        ' and "google_event_links"."state" = $6 and "google_event_links"."ical_uid" is not null' +
+        ' and ("google_event_links"."kind" = $7 or "google_event_links"."event_id" is not null' +
         ' or "google_event_links"."series_id" is not null))',
     )
     expect(release!.params).toEqual([
       DESELECTED_ETAG,
       'detached',
-      NOW.toISOString(),
       NOW.toISOString(),
       USER,
       CAL,

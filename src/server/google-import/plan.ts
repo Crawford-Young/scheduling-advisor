@@ -126,7 +126,9 @@ export interface TargetEvent {
   readonly fixed: boolean
   /**
    * A link target the person changed after the sync last wrote it (#733): its
-   * `updated_at` is later than its link's. Read only for a link's own target.
+   * `updated_at` is later than its link's. Read only for a link's own target,
+   * this calendar's or a donor's (#901); a donor's is also marked when its
+   * link is a legacy release, whose stamp no longer tells (`readTargets`).
    */
   readonly editedSinceSync?: boolean
   /**
@@ -1110,12 +1112,19 @@ export function planSync(input: SyncState): SyncPlan {
 
   /**
    * Rewrites a live event link's target, or detaches the link when the target
-   * must stay (fixed, past or completed: `changeable`). True when rewritten.
+   * must stay (fixed, past or completed: `changeable`). A donor's row the
+   * person edited since the sync last wrote it (#901) is left as they left it,
+   * its link active with Google's etag, as this calendar's own edited row's
+   * is: a later Google edit or cancel still reaches it. True when rewritten.
    */
   const updateEvent = (link: LinkRow, etag: string, fields: EventFields): boolean => {
     const event = state.events.get(link.eventId!)
     if (!event || !changeable(event, now)) {
       write(linkWrite(link, { state: event ? 'detached' : 'suppressed' }, etag))
+      return false
+    }
+    if (event.editedSinceSync === true && merge.donated.has(link.googleEventId)) {
+      write(linkWrite(link, {}, etag))
       return false
     }
     plan.eventUpdates.push({ id: event.id, fields: { ...fields } })
@@ -1297,11 +1306,11 @@ export function planSync(input: SyncState): SyncPlan {
    * row, original start and etag). A delta that lists such a master with a row
    * to adopt is listed again in full first (`needsAdoptionList`). A row off
    * the rule goes as a gone master's instance does, or stays with its link
-   * detached when it must (`changeable`), the person edited it, or it is a
-   * donor's (#773). Every adopted row's original slot, and that of a link
-   * with no live row, are held (`heldSlots`), so neither generation nor
-   * `applyRdates` fills them; where each row of those links stands is held
-   * too (`instanceRows`), an off-rule kept one's included (#904).
+   * detached when it must (`changeable`) or the person edited it, a donor's
+   * too (#901). Every adopted row's original slot, and that of a link with no
+   * live row, are held (`heldSlots`), so neither generation nor `applyRdates`
+   * fills them; where each row of those links stands is held too
+   * (`instanceRows`), an off-rule kept one's included (#904).
    */
   const adoptRows = (
     item: Item,
@@ -1336,11 +1345,8 @@ export function planSync(input: SyncState): SyncPlan {
       }
       const end = at && slotEndAt(at)
       if (!at || !end) {
-        // A donor's row (#773) is never deleted: `readDonors` cannot tell
-        // whether the person edited it, so it stays with its link detached.
-        const keepRow = row.editedSinceSync || merge.donated.has(link.googleEventId)
         write(
-          !keepRow && removeEvent(row.id)
+          !row.editedSinceSync && removeEvent(row.id)
             ? linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now })
             : linkWrite(link, { state: 'detached' }),
         )
