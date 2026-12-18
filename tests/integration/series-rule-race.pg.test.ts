@@ -479,3 +479,75 @@ describe('a save that changes the Repeat end alone (`updateSeriesFor`) after a r
     await expectNewerRuleEnding(id, until)
   })
 })
+
+// #932: the Events row's edit dialog sends only the weekdays whose Per day
+// variant the person changed (a removal as the bare weekday), and
+// `updateSeriesFor` merges them over the variants as stored, so a dialog
+// opened before another weekday's "Every <Weekday>" edit keeps that edit.
+describe('a Per day save (`updateSeriesFor`) after another weekday’s variant changed (#932)', () => {
+  /** Both weekdays named as the dialog saw them; then Wednesday renamed elsewhere. */
+  async function seedStaleDialog(): Promise<string> {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+    const [monday] = await upcomingOf(id, MONDAY)
+    const [wednesday] = await upcomingOf(id, WEDNESDAY)
+    await updateSeriesDayFor(OWNER, { eventId: monday!.id, title: 'Leg day' })
+    await updateSeriesDayFor(OWNER, { eventId: wednesday!.id, title: 'Arm day' })
+    // The dialog is open here; then "Every Wednesday" renames them again.
+    expect(
+      await updateSeriesDayFor(OWNER, { eventId: wednesday!.id, title: 'Core day' }),
+    ).toHaveProperty('data')
+    return id
+  }
+
+  async function titlesOn(seriesId: string, weekday: number): Promise<Set<string>> {
+    return new Set((await upcomingOf(seriesId, weekday)).map((row) => row.title))
+  }
+
+  it('renames Mondays and keeps Wednesday’s newer variant and rows', async () => {
+    const id = await seedStaleDialog()
+
+    const result = await updateSeriesFor(OWNER, {
+      id,
+      dayVariants: [{ weekday: MONDAY, title: 'Hill day' }],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesOf(id)).dayVariants).toEqual([
+      { weekday: MONDAY, title: 'Hill day' },
+      { weekday: WEDNESDAY, title: 'Core day' },
+    ])
+    expect(await titlesOn(id, MONDAY)).toEqual(new Set(['Hill day']))
+    expect(await titlesOn(id, WEDNESDAY)).toEqual(new Set(['Core day']))
+  })
+
+  it('a Monday cleared in the dialog goes back to the series title; Wednesday’s stays', async () => {
+    const id = await seedStaleDialog()
+
+    const result = await updateSeriesFor(OWNER, { id, dayVariants: [{ weekday: MONDAY }] })
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesOf(id)).dayVariants).toEqual([{ weekday: WEDNESDAY, title: 'Core day' }])
+    expect(await titlesOn(id, MONDAY)).toEqual(new Set(['Gym']))
+    expect(await titlesOn(id, WEDNESDAY)).toEqual(new Set(['Core day']))
+  })
+
+  it('a fresh dialog saves every weekday it changed', async () => {
+    const id = await seedSeries([MONDAY, WEDNESDAY])
+
+    const result = await updateSeriesFor(OWNER, {
+      id,
+      dayVariants: [
+        { weekday: MONDAY, title: 'Hill day' },
+        { weekday: WEDNESDAY, title: 'Core day' },
+      ],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect((await seriesOf(id)).dayVariants).toEqual([
+      { weekday: MONDAY, title: 'Hill day' },
+      { weekday: WEDNESDAY, title: 'Core day' },
+    ])
+    expect(await titlesOn(id, MONDAY)).toEqual(new Set(['Hill day']))
+    expect(await titlesOn(id, WEDNESDAY)).toEqual(new Set(['Core day']))
+  })
+})

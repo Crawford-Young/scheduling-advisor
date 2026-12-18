@@ -875,7 +875,10 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
   it('refuses sent variants on a day the merged weekly rule does not run, writing nothing', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
 
-    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [{ weekday: 2 }] })
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [{ weekday: 2, title: 'Legs' }],
+    })
 
     expect(result).toHaveProperty('error')
     expect(mockUpdate).not.toHaveBeenCalled()
@@ -1104,7 +1107,8 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     ])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
 
-    await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [] })
+    // The weekday sent bare: its variant goes (#932).
+    await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [{ weekday: 3 }] })
 
     expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toHaveProperty('onlyWeekday', 3)
   })
@@ -1657,6 +1661,98 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         updatedAt: expect.any(Date),
       })
     })
+  })
+})
+
+// #932: the Events row's edit dialog sends only the weekdays whose variant it
+// changed, a removal as the bare weekday, so a dialog opened before another
+// weekday's variant changed puts no old variant back.
+describe('updateSeriesFor: sent variants merge by weekday over the stored ones (#932)', () => {
+  /** The series row's variants as the save wrote them. */
+  function writtenVariants(): unknown {
+    return (mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>).dayVariants
+  }
+
+  it('keeps the stored variant of a weekday the save does not name', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({
+        dayVariants: [
+          { weekday: 1, title: 'Legs' },
+          { weekday: 3, title: 'Core' },
+        ],
+      }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [{ weekday: 1, title: 'Hills' }],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(writtenVariants()).toEqual([
+      { weekday: 1, title: 'Hills' },
+      { weekday: 3, title: 'Core' },
+    ])
+  })
+
+  it('drops the variant of a weekday sent bare, and keeps the others', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({
+        dayVariants: [
+          { weekday: 1, title: 'Legs' },
+          { weekday: 3, title: 'Core' },
+        ],
+      }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, dayVariants: [{ weekday: 1 }] })
+
+    expect(result).toHaveProperty('data')
+    expect(writtenVariants()).toEqual([{ weekday: 3, title: 'Core' }])
+  })
+
+  it('writes every sent weekday, in weekday order beside the kept ones', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({ dayVariants: [{ weekday: 3, title: 'Core' }] }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      dayVariants: [
+        { weekday: 1, title: 'Hills' },
+        { weekday: 5, title: 'Run' },
+      ],
+    })
+
+    expect(writtenVariants()).toEqual([
+      { weekday: 1, title: 'Hills' },
+      { weekday: 3, title: 'Core' },
+      { weekday: 5, title: 'Run' },
+    ])
+  })
+
+  it('takes a bare weekday the same save drops from the rule', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      seriesRow({
+        dayVariants: [
+          { weekday: 1, title: 'Legs' },
+          { weekday: 3, title: 'Core' },
+        ],
+      }),
+    ])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      weekdays: [1, 5],
+      dayVariants: [{ weekday: 3 }],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(writtenVariants()).toEqual([{ weekday: 1, title: 'Legs' }])
   })
 })
 

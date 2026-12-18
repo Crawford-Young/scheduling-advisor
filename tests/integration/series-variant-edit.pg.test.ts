@@ -330,7 +330,8 @@ describe('updateSeriesFor: a Per day title alone fills its weekday (#887, cybond
     const [edited] = await upcomingOn(seriesId, MONDAY)
     await updateSeriesDayFor(OWNER, { eventId: edited!.id, title: 'Legs' })
 
-    await updateSeriesFor(OWNER, { id: seriesId, dayVariants: [] })
+    // Monday sent bare: its variant goes, as the dialog sends a cleared day (#932).
+    await updateSeriesFor(OWNER, { id: seriesId, dayVariants: [{ weekday: MONDAY }] })
 
     const mondays = await upcomingOn(seriesId, MONDAY)
     expect(mondays.length).toBeGreaterThan(0)
