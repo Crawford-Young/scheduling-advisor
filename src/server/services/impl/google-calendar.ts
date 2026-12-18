@@ -6,11 +6,18 @@ import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken, TokenDecryptError } from '@/lib/token-crypto'
 import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
 import { CYBOND_EVENT_ID_PROPERTY, NO_CYBOND_EVENT } from '@/lib/google-import'
-import { CalendarNotConnectedError } from '../errors'
+import { CalendarNotConnectedError, GoogleTokenRefreshError } from '../errors'
 import type { CalendarService } from '../interfaces/calendar'
 import { googleApiRootOverride } from './google-api-root'
 
 const MS_PER_SECOND = 1000
+const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
+
+/** Whether a failure is the OAuth token endpoint's answer, not the Calendar API's. */
+function isTokenRefreshError(err: unknown): boolean {
+  const url = (err as { config?: { url?: unknown } } | null)?.config?.url
+  return (typeof url === 'string' || url instanceof URL) && String(url) === OAUTH_TOKEN_URL
+}
 
 function isInvalidGrantError(err: unknown): boolean {
   const e = err as { response?: { data?: { error?: string } }; message?: string }
@@ -97,7 +104,8 @@ export type CalendarClient = Awaited<ReturnType<typeof getClient>>
 /**
  * Runs one Google Calendar call for `userId`, with the stored tokens. A missing
  * scope (per `hasScopes`) or undecryptable tokens throw CalendarNotConnectedError;
- * a revoked grant clears the connection and throws the same. Plain server-only
+ * a revoked grant clears the connection and throws the same; any other token
+ * refresh failure throws GoogleTokenRefreshError (no status, #753). Plain server-only
  * module: `userId` must come from a verified identity.
  */
 export async function callCalendar<T>(
@@ -113,6 +121,7 @@ export async function callCalendar<T>(
       await clearCalendarConnection(userId)
       throw new CalendarNotConnectedError()
     }
+    if (isTokenRefreshError(err)) throw new GoogleTokenRefreshError(err)
     throw err
   }
 }
