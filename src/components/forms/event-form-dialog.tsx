@@ -246,6 +246,13 @@ export interface EventFormDialogProps {
    */
   readonly seriesOccurrence?: boolean
   /**
+   * An edit only: Google writes this row through its own active link (an
+   * override or RDATE occurrence), so its edits are lost only to a change of
+   * that one event, not to a series rebuild. Picks the one-off note over the
+   * occurrence one; a series edit keeps the series note.
+   */
+  readonly importLinked?: boolean
+  /**
    * The calendar's edit of a series occurrence (cybond-specs#46): the series'
    * pattern in words and its link, shown above the Title as the chip popover
    * shows them. Omitted, no line.
@@ -714,6 +721,7 @@ export function EventFormDialog({
   keptFixedCount = 0,
   imported = false,
   seriesOccurrence = false,
+  importLinked = false,
   seriesLink,
   myTemplates,
   onSaveAsTemplate,
@@ -876,7 +884,7 @@ export function EventFormDialog({
   const importNoteShown = isImportedEdit && !fixed
   const importNote = isSeriesEdit
     ? GOOGLE_IMPORT_SERIES_NOTE
-    : seriesOccurrence
+    : seriesOccurrence && !importLinked
       ? GOOGLE_IMPORT_OCCURRENCE_NOTE
       : GOOGLE_IMPORT_NOTE
   const fixedSwitchDescribedBy =

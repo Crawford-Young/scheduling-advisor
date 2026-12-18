@@ -145,6 +145,29 @@ describe('EventFormDialog: the imported-from-Google note (issue #444)', () => {
     expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(OCCURRENCE_NOTE)
   })
 
+  it('keeps the one-off note on an occurrence Google writes through its own link', () => {
+    render(
+      <EventFormDialog
+        {...editProps({ imported: true, seriesOccurrence: true, importLinked: true })}
+      />,
+    )
+    expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(NOTE)
+  })
+
+  it('lets a series edit win over an occurrence and over its own link', () => {
+    render(
+      <EventFormDialog
+        {...editProps({
+          imported: true,
+          seriesOccurrence: true,
+          importLinked: true,
+          initialValues: { ...TIMED, recurrence: WEEKLY },
+        })}
+      />,
+    )
+    expect(screen.getByTestId(NOTE_TEST_ID).textContent).toBe(SERIES_NOTE)
+  })
+
   it('shows nothing when creating an event, whatever is passed', () => {
     render(<EventFormDialog {...editProps({ mode: 'create', imported: true })} />)
     expect(screen.queryByTestId(NOTE_TEST_ID)).not.toBeInTheDocument()
