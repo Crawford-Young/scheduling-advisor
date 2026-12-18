@@ -515,6 +515,113 @@ describe('"All in series" keeps a skipped end where generation puts it on a plai
     const after = (await rowsOf(seriesId)).find((r) => r.id === gapRow.id)!
     expect(span(after)).toEqual(['2026-03-08T07:00:00.000Z', '2026-03-08T07:45:00.000Z'])
   })
+
+  describe('the 01:30 30-minute gap row itself, edited at 03:30 EDT (#917)', () => {
+    /** 03:30 EDT on 2026-03-08, where the gap row is dropped or typed. */
+    const NY_0330_EDT = '2026-03-08T07:30:00.000Z'
+    const HALF_PAST_THREE = 3 * MINUTES_PER_HOUR + DURATION_MIN
+    /** A Sunday row resized on its own, longer than the rule. */
+    const RESIZED_MIN = 50
+    /** What the dialog shows for the gap row, 01:30 EST to 03:00 EDT, and keeps when typed. */
+    const SHOWN_MIN = 90
+
+    interface Seeded {
+      readonly seriesId: string
+      readonly gapRow: Row
+      readonly resized: Row
+    }
+
+    /** Sundays and Wednesdays at 01:30 for 30 minutes, Wednesdays 45, one Sunday resized to 50. */
+    async function seedGapSeries(): Promise<Seeded> {
+      const seriesId = await seedNewYork([SUNDAY, WEDNESDAY], HALF_PAST_ONE, DURATION_MIN, [
+        { weekday: WEDNESDAY, durationMin: MONDAY_DURATION_MIN },
+      ])
+      const gapRow = await rowAt(seriesId, NY_GAP_0130)
+      expect(gapRow.endAt.toISOString()).toBe(NY_GAP_END)
+      const resized = await nextOn(seriesId, SUNDAY, NY_GAP_0130)
+      await db
+        .update(events)
+        .set({ endAt: new Date(resized.startAt.getTime() + RESIZED_MIN * MS_PER_MINUTE) })
+        .where(eq(events.id, resized.id))
+      return { seriesId, gapRow, resized }
+    }
+
+    function nyMinutesOf(instant: Date): number {
+      const wc = zonedWallClock(NY, instant)
+      return wc.hour * MINUTES_PER_HOUR + wc.minute
+    }
+
+    async function upcomingInNewYork(seriesId: string, weekday: number): Promise<Row[]> {
+      return (await rowsOf(seriesId)).filter((row) => {
+        const wc = zonedWallClock(NY, row.startAt)
+        return (
+          row.startAt > new Date(NY_GAP_WEEK_NOW) &&
+          localWeekday(wc.year, wc.month, wc.day) === weekday
+        )
+      })
+    }
+
+    it('a drag that keeps its 30 real minutes is a plain move: every row and the rule keep their lengths', async () => {
+      const { seriesId, gapRow, resized } = await seedGapSeries()
+
+      const result = await updateSeriesOccurrencesFor(OWNER, {
+        eventId: gapRow.id,
+        startAt: NY_0330_EDT,
+        endAt: new Date(Date.parse(NY_0330_EDT) + DURATION_MIN * MS_PER_MINUTE).toISOString(),
+      })
+
+      expect(result).toHaveProperty('data')
+      const rows = await rowsOf(seriesId)
+      expect(span(rows.find((r) => r.id === gapRow.id)!)).toEqual([
+        NY_0330_EDT,
+        '2026-03-08T08:00:00.000Z',
+      ])
+      const resizedAfter = rows.find((r) => r.id === resized.id)!
+      expect(nyMinutesOf(resizedAfter.startAt)).toBe(HALF_PAST_THREE)
+      expect(lengthOf(resizedAfter)).toBe(RESIZED_MIN)
+      const sundays = await upcomingInNewYork(seriesId, SUNDAY)
+      const others = sundays.filter((r) => r.id !== gapRow.id && r.id !== resized.id)
+      expect(others.length).toBeGreaterThan(0)
+      expect(others.every((r) => nyMinutesOf(r.startAt) === HALF_PAST_THREE)).toBe(true)
+      expect(others.every((r) => lengthOf(r) === DURATION_MIN)).toBe(true)
+      const wednesdays = await upcomingInNewYork(seriesId, WEDNESDAY)
+      expect(wednesdays.length).toBeGreaterThan(0)
+      expect(wednesdays.every((r) => nyMinutesOf(r.startAt) === HALF_PAST_THREE)).toBe(true)
+      expect(wednesdays.every((r) => lengthOf(r) === MONDAY_DURATION_MIN)).toBe(true)
+      const series = await seriesRow(seriesId)
+      expect(series.startMinutes).toBe(HALF_PAST_THREE)
+      expect(series.durationMin).toBe(DURATION_MIN)
+      expect(series.dayVariants).toEqual([{ weekday: WEDNESDAY, durationMin: MONDAY_DURATION_MIN }])
+    })
+
+    it('03:30-05:00 typed on it, the 90 minutes it shows, is a length change: every row and the rule take 90', async () => {
+      const { seriesId, gapRow, resized } = await seedGapSeries()
+
+      const result = await updateSeriesOccurrencesFor(OWNER, {
+        eventId: gapRow.id,
+        startAt: NY_0330_EDT,
+        endAt: '2026-03-08T09:00:00.000Z',
+      })
+
+      expect(result).toHaveProperty('data')
+      const rows = await rowsOf(seriesId)
+      expect(span(rows.find((r) => r.id === gapRow.id)!)).toEqual([
+        NY_0330_EDT,
+        '2026-03-08T09:00:00.000Z',
+      ])
+      expect(lengthOf(rows.find((r) => r.id === resized.id)!)).toBe(SHOWN_MIN)
+      const upcoming = [
+        ...(await upcomingInNewYork(seriesId, SUNDAY)),
+        ...(await upcomingInNewYork(seriesId, WEDNESDAY)),
+      ]
+      expect(upcoming.every((r) => nyMinutesOf(r.startAt) === HALF_PAST_THREE)).toBe(true)
+      expect(upcoming.every((r) => lengthOf(r) === SHOWN_MIN)).toBe(true)
+      const series = await seriesRow(seriesId)
+      expect(series.startMinutes).toBe(HALF_PAST_THREE)
+      expect(series.durationMin).toBe(SHOWN_MIN)
+      expect(series.dayVariants).toEqual([])
+    })
+  })
 })
 
 describe('"All in series" refuses to move a variant series to another day (cybond-specs#46)', () => {

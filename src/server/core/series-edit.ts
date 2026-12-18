@@ -27,6 +27,8 @@ import {
   MINUTES_PER_HOUR,
   localDayKeys,
   localWeekday,
+  slotEnd,
+  wallClockToUtc,
   zonedWallClock,
 } from '@/lib/series-generation'
 import { WEEKDAY_ONLY_KEYS, shiftSeriesRule, shiftVariantRule } from '@/lib/series-rule-shift'
@@ -183,6 +185,40 @@ function wallLength(zone: string, start: Date, end: Date): number {
   return wall > 0 ? wall : (end.getTime() - start.getTime()) / MS_PER_SECOND
 }
 
+// The edited row's length as a plain move compares it (#917), in seconds: its
+// weekday's rule length (the variant's `durationMin`, else the series') when
+// its stored end is where generation ends that length from its start, the test
+// `ownLength` makes in SQL. The start is read at the rule's own time when
+// generation resolves that to it, else at its own (`ruleWallClock`), and the
+// end is generation's `slotEnd`. A spring-forward gap stores a swallowed end at
+// the gap's end: New York's 01:30 30-minute row on 2026-03-08 is 01:30 EST to
+// 03:00 EDT, 90 wall-clock minutes but 30 here, so a drag that keeps its 30 real
+// minutes is a plain move. Any other row: its wall-clock span (`wallLength`).
+function editedLength(
+  zone: string,
+  series: Pick<SeriesRow, 'startMinutes' | 'durationMin' | 'dayVariants'>,
+  start: Date,
+  end: Date,
+): number {
+  const own = zonedWallClock(zone, start)
+  const weekday = localWeekday(own.year, own.month, own.day)
+  const ruleMinutes = slotMinutesOn(series, weekday)
+  const hour = Math.floor(ruleMinutes / MINUTES_PER_HOUR)
+  const minute = ruleMinutes % MINUTES_PER_HOUR
+  const onRule =
+    wallClockToUtc(zone, own.year, own.month, own.day, hour, minute, 0, 0).getTime() ===
+    start.getTime()
+  const durationMin =
+    series.dayVariants.find((variant) => variant.weekday === weekday)?.durationMin ??
+    series.durationMin
+  const generated = onRule
+    ? slotEnd(zone, own, hour, minute, durationMin, start)
+    : slotEnd(zone, own, own.hour, own.minute, durationMin, start)
+  return generated.getTime() === end.getTime()
+    ? durationMin * SECONDS_PER_MINUTE
+    : wallLength(zone, start, end)
+}
+
 // The wall clock `base` plus `secs`, a timestamp.
 function shifted(base: SQL, secs: number | SQL): SQL {
   return sql`${base} + make_interval(secs => ${secs})`
@@ -263,7 +299,9 @@ function revalidateCalendar(): void {
  * moved it later, #584), each start and end resolved as generation resolves a
  * slot (ends #435, starts #555); a resize with no shift leaves each start as
  * stored. The length, with or without day variants: a PLAIN move (the edited
- * row's wall-clock length unchanged in whole minutes) keeps every row its own
+ * row's length unchanged in whole minutes: its wall-clock span, or its
+ * weekday's rule length where generation ended it, #917 `editedLength`, so a
+ * gap row dragged with its real length kept is plain) keeps every row its own
  * (#853, `ownLength`: its wall-clock span, seconds included, except that a row
  * whose end is where generation ends its weekday's rule length keeps that
  * length, so an end a spring-forward gap stored at the gap's end follows the
@@ -384,15 +422,17 @@ export async function updateSeriesOccurrencesFor(
       // ends at the same wall-clock time on a DST night too.
       const length = typed?.lengthSeconds ?? wallLength(zone, start, end)
       const move = { shiftSeconds: shift, lengthSeconds: length }
-      // A plain move (the edited row's length unchanged in whole minutes) keeps
-      // every row its own length (#853, `ownLength`: a row's seconds survive, a
-      // weekday's variant may have its own) and the rule's lengths; a length
-      // change sets the new one on every row and the rule. With day variants
+      // A plain move (the edited row's length unchanged in whole minutes, its
+      // rule's where generation ended it, #917 `editedLength`) keeps every row
+      // its own length (#853, `ownLength`: a row's seconds survive, a weekday's
+      // variant may have its own) and the rule's lengths; a length change sets
+      // the new one on every row and the rule. With day variants
       // (cybond-specs#46) the rule never moves to another day.
       const plainMove =
         edited.endAt !== null &&
-        Math.round(wallLength(zone, edited.startAt, edited.endAt) / SECONDS_PER_MINUTE) ===
-          Math.round(length / SECONDS_PER_MINUTE)
+        Math.round(
+          editedLength(zone, series, edited.startAt, edited.endAt) / SECONDS_PER_MINUTE,
+        ) === Math.round(length / SECONDS_PER_MINUTE)
       const rulePatch =
         variants.length > 0
           ? shiftVariantRule(series, move, plainMove)

@@ -210,11 +210,17 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       subquery: predicate,
       limit: mockSelectLimit,
     }))
-    mockSelectLimit
-      .mockResolvedValueOnce([edited])
-      .mockResolvedValueOnce([
-        { freq: 'weekly', weekdays: [1], timeZone: 'UTC', until: null, dayVariants: [] },
-      ])
+    mockSelectLimit.mockResolvedValueOnce([edited]).mockResolvedValueOnce([
+      {
+        freq: 'weekly',
+        weekdays: [1],
+        startMinutes: 840,
+        durationMin: 60,
+        timeZone: 'UTC',
+        until: null,
+        dayVariants: [],
+      },
+    ])
   }
 
   it('refuses to move a fixed occurrence without allowFixed', async () => {

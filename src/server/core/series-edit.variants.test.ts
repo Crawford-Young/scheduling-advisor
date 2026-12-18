@@ -391,6 +391,61 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
   })
 })
 
+describe('updateSeriesOccurrencesFor on a row whose end a spring-forward gap swallowed (#917)', () => {
+  // New York skips 02:00-03:00 on Sunday 2026-03-08. The 01:30 30-minute
+  // Sunday row ends at 02:00, skipped, so generation stores its end at the
+  // gap's end: 01:30 EST (06:30Z) to 03:00 EDT (07:00Z), 90 wall-clock minutes.
+  const SUNDAY = 0
+  const newYork = { timeZone: 'America/New_York', weekdays: [SUNDAY, WEDNESDAY], startMinutes: 90 }
+  const gapRow = {
+    startAt: new Date('2026-03-08T06:30:00.000Z'),
+    endAt: new Date('2026-03-08T07:00:00.000Z'),
+  }
+  const wednesdayLength = [{ weekday: WEDNESDAY, durationMin: 45 }] as DayVariant[]
+
+  it.each([
+    ['without variants', [] as DayVariant[], {}],
+    ["with a Wednesday variant's own length", wednesdayLength, { dayVariants: wednesdayLength }],
+  ])(
+    'counts a drag that keeps its 30 real minutes as a plain move, %s',
+    async (_name, dayVariants, variantPatch) => {
+      reads(dayVariants, newYork, gapRow)
+
+      // Dropped at 03:30 EDT, 30 real minutes kept: 03:30-04:00 EDT.
+      const result = await updateSeriesOccurrencesFor(USER, {
+        eventId: EVENT_ID,
+        startAt: '2026-03-08T07:30:00.000Z',
+        endAt: '2026-03-08T08:00:00.000Z',
+      })
+
+      // Its end is where generation ends the rule's 30 minutes from its start,
+      // so its length is the rule's: unchanged, every row keeps its own, and
+      // the rule and the variant keep theirs.
+      expect(result).toEqual({ data: { count: 1 } })
+      expect(seriesSet()).toMatchObject({ startMinutes: 210, durationMin: 30, ...variantPatch })
+      expect(render(occurrenceSet().endAt)).toContain(
+        'extract(epoch from ((events.endAt AT TIME ZONE America/New_York) - GREATEST(',
+      )
+    },
+  )
+
+  it('counts 03:30-05:00 typed on it, the 90 minutes it shows, as a length change', async () => {
+    reads(wednesdayLength, newYork, gapRow)
+
+    const result = await updateSeriesOccurrencesFor(USER, {
+      eventId: EVENT_ID,
+      startAt: '2026-03-08T07:30:00.000Z',
+      endAt: '2026-03-08T09:00:00.000Z',
+    })
+
+    // 90 minutes is not the row's 30: every row and the rule take 90, and the
+    // variant's own length goes, as on any length change.
+    expect(result).toEqual({ data: { count: 1 } })
+    expect(seriesSet()).toMatchObject({ startMinutes: 210, durationMin: 90, dayVariants: [] })
+    expect(render(occurrenceSet().endAt)).not.toContain('extract(epoch from')
+  })
+})
+
 describe('updateSeriesOccurrencesFor with day variants — fields', () => {
   it('names every weekday that keeps its own title, and reads each weekday at its own slot', async () => {
     reads([
