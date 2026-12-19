@@ -159,6 +159,7 @@ import {
   createDaySeriesFor,
   createSeriesFor,
   deleteSeriesFor,
+  rebuildSeriesWeekday,
   updateSeriesFor,
 } from '@/server/core/series'
 
@@ -193,12 +194,16 @@ const FIXED_SERIES_OF_B = {
 
 const NOT_FIXED_ITSELF = { op: 'eq', col: 'events.fixed', val: false }
 
-/** The app's "delete future" predicate: upcoming rows, less those fixed on their own. */
+/**
+ * The app's "delete future" predicate: upcoming rows, less those fixed on their
+ * own and those a check-in names (#795).
+ */
 const KEPT_OUT_FUTURE_PENDING_OF_B = {
   op: 'and',
   args: [
     FUTURE_PENDING_OF_B,
     { op: 'or', args: [NOT_FIXED_ITSELF, { op: 'exists', query: expect.anything() }] },
+    NO_CHECK_IN,
   ],
 }
 
@@ -1164,7 +1169,33 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     )
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, onWeekday('America/Chicago', 1)],
+      args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('America/Chicago', 1)],
+    })
+  })
+
+  // #903 rules on the Events page's Per day fills alone: "Every <Weekday>" from
+  // the calendar fills its weekday's kept rows, checked-in ones included, as its
+  // title-only edit does (`updateSeriesDayFor`).
+  it('"Every <Weekday>"’s rebuild still fills the checked-in rows it keeps', async () => {
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+    const dayVariants = [{ weekday: 1, title: 'Legs', startMinutes: 420 }]
+
+    // The row as `updateSeriesDayFor` read it: the fields the rebuild reads are all here.
+    const current = seriesRow({ generatedThrough: STORED }) as unknown as Parameters<
+      typeof rebuildSeriesWeekday
+    >[1]
+
+    const result = await rebuildSeriesWeekday(USER_B, current, {
+      weekday: 1,
+      dayVariants,
+      fill: { title: 'Legs' },
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Legs', updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 1)],
     })
   })
 
@@ -1315,16 +1346,16 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
         expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Arms', updatedAt: NOW })
         expect(mockUpdateWhere).toHaveBeenLastCalledWith({
           op: 'and',
-          args: [FUTURE_PENDING_OF_B, onWeekday('Europe/Berlin', 1)],
+          args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
         })
       },
     )
   })
 
   // A Per day title or description with no new time (#887 review): the
-  // weekday's upcoming pending rows take it, as "Every <Weekday>" fills them,
-  // in ONE batch with the series row first. The series' own title stays a
-  // fill applied at generation only (docs/agents/series-and-habits.md).
+  // weekday's upcoming pending rows no check-in names take it (#903), in ONE
+  // batch with the series row first. The series' own new title fills the
+  // same way (#888, below; docs/agents/series-and-habits.md).
   describe('a variant’s new title or description fills its weekday’s upcoming rows', () => {
     /**
      * The batch's statements, in order: the series row, its commit point (a
@@ -1353,7 +1384,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, onWeekday('Europe/Berlin', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
       })
       expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
       expect(mockDelete).not.toHaveBeenCalled()
@@ -1377,7 +1408,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 3)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 3)],
       })
     })
 
@@ -1413,7 +1444,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       expect(batched()).toHaveLength(4)
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 1)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 1)],
       })
       expect(mockUpdateSet).toHaveBeenNthCalledWith(3, {
         title: 'Arms',
@@ -1421,7 +1452,60 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       })
       expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 5)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 5)],
+      })
+    })
+
+    // #903, owner ruling: "Skip checked-in rows". A Per day fill leaves the
+    // upcoming rows a check-in names as they are, as the series' own does (#888).
+    it('a Per day fill leaves the upcoming rows a check-in names unchanged (#903)', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'Europe/Berlin' })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        dayVariants: [{ weekday: 1, title: 'Legs', description: 'Squats' }],
+      })
+
+      expect(batched()).toHaveLength(3)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        title: 'Legs',
+        description: 'Squats',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('Europe/Berlin', 1)],
+      })
+    })
+
+    // #903 (the #902 review): one save renames the series and drops a
+    // weekday's own title. That weekday is left out of the base fill, and its
+    // own fill gives it the new series title: on its rows no check-in names.
+    it('a new series title beside a dropped variant title: neither fill reaches a checked-in row (#903)', async () => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({ dayVariants: [{ weekday: 1, title: 'Legs' }] }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
+
+      await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        title: 'Training',
+        dayVariants: [{ weekday: 1 }],
+      })
+
+      expect(batched()).toHaveLength(4)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        title: 'Training',
+        updatedAt: expect.any(Date),
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 1)],
+      })
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(3, {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, offWeekday('UTC', 1)],
       })
     })
 
@@ -1638,9 +1722,10 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
 
       expect(mockPlanSeriesGeneration.mock.calls[0]![3]).not.toHaveProperty('onlyWeekday', 1)
       expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Arms', updatedAt: expect.any(Date) })
+      // A checked-in row the DELETE kept keeps its title too (#903).
       expect(mockUpdateWhere).toHaveBeenLastCalledWith({
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, onWeekday('UTC', 3)],
+        args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, onWeekday('UTC', 3)],
       })
     })
 
@@ -2734,6 +2819,7 @@ describe('deleteSeriesFor', () => {
       args: [
         FUTURE_PENDING_OF_B,
         { op: 'or', args: [NOT_FIXED_ITSELF, { op: 'exists', query: expect.anything() }] },
+        NO_CHECK_IN,
       ],
     })
     // The subquery is the caller's own fixed series row; the other select is the batch's lock.
@@ -2742,6 +2828,17 @@ describe('deleteSeriesFor', () => {
     expect(mockSelectWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
     // The series row's own DELETE is what it was.
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+  })
+
+  // #795, owner ruling: "Keep checked-in rows". Such a row stays, as one fixed
+  // on its own does: the series row's delete leaves it a one-off.
+  it('keeps an upcoming occurrence a check-in names when future events go (#795)', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
+
+    const [occurrences] = mockDeleteWhere.mock.calls[0]! as [{ args: unknown[] }]
+    expect(occurrences.args).toContainEqual(NO_CHECK_IN)
   })
 
   it('answers Not found when the user owns no such series', async () => {
@@ -2840,6 +2937,8 @@ describe('deleteSeriesFor with unlessFixed', () => {
       args: [
         FUTURE_PENDING_OF_B,
         { op: 'eq', col: 'events.fixed', val: false },
+        // #795: a checked-in upcoming row stays, a one-off once the series goes.
+        NO_CHECK_IN,
         NO_FIXED_SERIES_ROW,
         NO_FIXED_OCCURRENCE,
       ],
@@ -2950,7 +3049,7 @@ describe('countKeptFixedOccurrencesFor', () => {
     expect(mockAuth).not.toHaveBeenCalled()
   })
 
-  it('counts only what deleteFuture spares in the delete kind: fixed on their own, linked or not', async () => {
+  it('counts what deleteFuture spares in the delete kind: fixed on their own or checked in, not linked', async () => {
     mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 1 }])
 
     const result = await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID, kind: 'delete' })
@@ -2961,10 +3060,16 @@ describe('countKeptFixedOccurrencesFor', () => {
       args: [
         FUTURE_PENDING_OF_B,
         {
-          op: 'and',
+          op: 'or',
           args: [
-            { op: 'eq', col: 'events.fixed', val: true },
-            { op: 'notExists', query: expect.anything() },
+            {
+              op: 'and',
+              args: [
+                { op: 'eq', col: 'events.fixed', val: true },
+                { op: 'notExists', query: expect.anything() },
+              ],
+            },
+            HAS_CHECK_IN,
           ],
         },
       ],

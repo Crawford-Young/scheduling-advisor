@@ -4,8 +4,12 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
 import { eq, and, isNull, gt, asc, desc, sql } from 'drizzle-orm'
+import { z } from 'zod'
 import { getConversationMessages, type ConversationMessage } from '@/server/queries/conversations'
 import { conversationExpiryFromNow } from '@/server/queries/conversation-expiry'
+import { getNewestTurn } from '@/server/queries/chat-turns'
+import { getChatTurnInFlight } from '@/server/chat-turn-lock'
+import { isReplyPending } from '@/lib/chat/reply-pending'
 import { modelTierSchema, type ModelTier } from '@/lib/chat/model-tiers'
 
 export type ConversationType = 'check_in' | 'general'
@@ -17,6 +21,24 @@ interface LatestConversation {
   readonly id: string
   readonly title: string | null
   readonly model: ModelTier
+  /** Cy is still generating the reply to its newest user turn (#899, #872). */
+  readonly replyPending: boolean
+}
+
+// `conversations.id` is a Postgres uuid: any other id names no conversation.
+const conversationIdSchema = z.guid()
+
+/**
+ * cybond-specs#48 for the popup (#899, #872): whether the caller's reply in
+ * this conversation is still being generated, by the chat page's own rule and
+ * signal. The lock is read first, on its own, as the page reads it: a turn
+ * that ends between the two reads then shows its reply (the caller reads the
+ * messages after this), never a lone user turn read as not pending.
+ */
+async function readReplyPending(userId: string, conversationId: string): Promise<boolean> {
+  const inFlightConversation = await getChatTurnInFlight(userId)
+  const newestTurn = await getNewestTurn(userId, conversationId)
+  return isReplyPending(newestTurn, inFlightConversation === conversationId, new Date())
 }
 
 function checkInTitle(): string {
@@ -170,7 +192,23 @@ export async function getLatestConversation(): Promise<LatestConversation | null
     .orderBy(desc(conversations.updatedAt))
     .limit(1)
 
-  return rows[0] ?? null
+  const latest = rows[0]
+  if (!latest) return null
+  return { ...latest, replyPending: await readReplyPending(session.user.id, latest.id) }
+}
+
+/**
+ * What the popup polls while it waits for a reply after a reload (#899,
+ * #872): whether the caller's reply in this conversation is still pending.
+ * Owner-bound through the session's user: another user's conversation has no
+ * rows for the caller and reads as not pending.
+ */
+export async function getReplyPendingAction(conversationId: string): Promise<boolean> {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error('Unauthorized')
+  if (!conversationIdSchema.safeParse(conversationId).success) return false
+
+  return readReplyPending(session.user.id, conversationId)
 }
 
 // getConversationMessages (src/server/queries/conversations.ts) performs no

@@ -1619,7 +1619,8 @@ describe('deleteSeries', () => {
     await deleteSeries({ id: VALID_ID, mode: 'deleteFuture' })
 
     // The occurrences' DELETE takes a row that is not fixed itself, OR any
-    // upcoming row once the series row is fixed.
+    // upcoming row once the series row is fixed, and never one a check-in
+    // names (#795).
     const notFixedItself = { op: 'eq', col: events.fixed, val: false }
     expect(or).toHaveBeenCalledWith(notFixedItself, { op: 'exists', query: expect.anything() })
     expect(exists).toHaveBeenCalledTimes(1)
@@ -1627,7 +1628,11 @@ describe('deleteSeries', () => {
     const [occurrencesWhere] = mockDeleteWhere.mock.calls[0]!
     expect(occurrencesWhere).toEqual({
       op: 'and',
-      args: [expect.objectContaining({ op: 'and' }), expect.objectContaining({ op: 'or' })],
+      args: [
+        expect.objectContaining({ op: 'and' }),
+        expect.objectContaining({ op: 'or' }),
+        { op: 'noCheckIn' },
+      ],
     })
     const filteredColumns = [...vi.mocked(eq).mock.calls, ...vi.mocked(gt).mock.calls].map(
       ([column]) => column,

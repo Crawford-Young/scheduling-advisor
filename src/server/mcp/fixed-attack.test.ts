@@ -90,6 +90,9 @@ const NO_FIXED_SERIES_ROW = [
   'not exists (select "id" from "event_series" where ((',
   '"event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ?))',
 ].join('')
+/** "No check-in names this row" (#795): a checked-in upcoming row stays a one-off. */
+const NO_CHECK_IN =
+  'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
 const UPCOMING_PENDING = [
   '("events"."series_id" = ? and "events"."user_id" = ?',
   ' and "events"."status" = ? and "events"."start_at" > ?)',
@@ -238,7 +241,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
 
     expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     expect(statements('delete')).toEqual([
-      `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE})`,
+      `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_CHECK_IN} and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE})`,
       `delete from "event_series" where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
     ])
   })

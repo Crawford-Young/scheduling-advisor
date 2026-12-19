@@ -11,8 +11,8 @@ import { useSeriesActions, type SeriesActionsRow } from './use-row-actions'
 // tests run the REAL delete dialog; the server actions, the router, the client
 // error sender and the edit form are replaced.
 
-const ONE = '1 fixed occurrence is kept.'
-const TWO = '2 fixed occurrences are kept.'
+const ONE = '1 occurrence is kept.'
+const TWO = '2 occurrences are kept.'
 const SERIES_ID = '7d0d3a5e-6f0b-4d3c-9d55-0c5f3b2a1e10'
 
 const countMock = vi.fn()

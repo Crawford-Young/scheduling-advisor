@@ -382,6 +382,11 @@ interface BaseFill {
 interface SaveFills {
   readonly days: readonly WeekdayFill[]
   readonly base: readonly BaseFill[]
+  /**
+   * Whether `days` reach the rows a check-in names: an "Every <Weekday>" edit
+   * fills them, an Events-page save does not (#903).
+   */
+  readonly daysFillCheckedIn: boolean
 }
 
 /**
@@ -620,18 +625,21 @@ function offWeekday(zone: string, weekday: number): SQL {
  * The UPDATEs a save's fills make, read on the wall clock of `zone`. One per
  * weekday fill (cybond-specs#46, #887): the `upcoming` rows on that weekday
  * take its title or description. Fixed and linked rows too, as "Every
- * <Weekday>" fills them: a fill moves nothing. Then one per base fill (#888):
- * the `upcoming` rows no check-in names, on every weekday but those that keep
- * their own, take the series' new title or description.
+ * <Weekday>" fills them: a fill moves nothing. A row a check-in names only
+ * when `daysFillCheckedIn` ("Every <Weekday>"): an Events-page save leaves it
+ * as it is (#903, owner ruling: "Skip checked-in rows"). Then one per base
+ * fill (#888): the `upcoming` rows no check-in names, on every weekday but
+ * those that keep their own, take the series' new title or description.
  */
 function fillWrites(upcoming: SQL, zone: string, fills: SaveFills, now: Date) {
+  const unchecked = fills.daysFillCheckedIn ? [] : [noCheckIn()]
   const days = fills.days
     .filter(({ fill }) => Object.keys(fill).length > 0)
     .map(({ weekday, fill }) =>
       db
         .update(events)
         .set({ ...fill, updatedAt: now })
-        .where(allOf(upcoming, onWeekday(zone, weekday))),
+        .where(allOf(upcoming, ...unchecked, onWeekday(zone, weekday))),
     )
   const base = fills.base.map(({ fill, besides }) =>
     db
@@ -872,9 +880,10 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * ones too (#798, `trackedCarry`); the rebuilt rows take it from the plan.
  * Each of `fills` (cybond-specs#46: the weekday-scoped rebuild's own `fill`,
  * or every weekday whose variant names a new title or description, #887)
- * reaches that weekday's upcoming rows last, and the series' own new title or
- * description its upcoming rows no check-in names (#888), so the kept ones
- * match the rebuilt ones. A weekday-scoped rebuild also removes the rows past
+ * reaches that weekday's upcoming rows last (an Events-page save's only those
+ * no check-in names, #903), and the series' own new title or description its
+ * upcoming rows no check-in names (#888), so the kept ones match the rebuilt
+ * ones. A weekday-scoped rebuild also removes the rows past
  * the series' end on every weekday (#888), as the whole rule's would: a
  * mid-day `until` can leave one there.
  */
@@ -1072,10 +1081,11 @@ async function editRule(
  * already on the calendar too (and un-fixing frees them); a new reminder lead
  * time reaches them the same way and re-arms each one that changes
  * (cybond-specs#5). A variant's new title or description reaches its
- * weekday's upcoming rows (#887), and the series' own its upcoming rows no
- * check-in names (#888, `fillWrites`). The only exceptions to the fill-field rule; past and completed rows are untouched, but for
- * `tracked`, which reaches past pending rows too (#798, `trackedCarry`). The
- * series row (first, #446) and that carry go in ONE `db.batch`, one
+ * weekday's upcoming rows (#887), and the series' own its upcoming rows,
+ * both only those no check-in names (#888, #903, `fillWrites`). The only
+ * exceptions to the fill-field rule; past and completed rows are untouched,
+ * but for `tracked`, which reaches past pending rows too (#798,
+ * `trackedCarry`). The series row (first, #446) and that carry go in ONE `db.batch`, one
  * transaction on neon-http, as a rule change does (#295): they are never out
  * of step, and a failure writes neither, so nothing is put back and a re-save
  * sees the change again. The batch needs no read between its statements: the
@@ -1251,9 +1261,9 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // `remindMinutesBefore` are the exceptions: a change also reaches future
   // pending occurrences (below); so is `tracked`, which reaches every pending
   // occurrence, past ones too (#798, `trackedCarry`); a variant's new title or
-  // description, which reaches its weekday's upcoming rows (#887); and the
-  // series' own title or description, which reaches its upcoming rows no
-  // check-in names (#888, `baseFills`).
+  // description, which reaches its weekday's upcoming rows no check-in names
+  // (#887, #903); and the series' own title or description, which reaches its
+  // upcoming rows no check-in names (#888, `baseFills`).
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
@@ -1311,7 +1321,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // A variant's new title or description reaches its weekday's upcoming rows
   // (#887), on the saved rule's days alone (#888); the series' own reaches the rest.
   const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays))
-  const fills = { days: dayFills, base: baseFills(current, merged) }
+  const fills = { days: dayFills, base: baseFills(current, merged), daysFillCheckedIn: false }
   const [weekday] = newSlotDays
   const scoped =
     weekday !== undefined &&
@@ -1409,17 +1419,19 @@ export async function rebuildSeriesWeekday(
     timeZone: current.timeZone,
   })
   const values = { dayVariants: [...change.dayVariants] }
-  return editRule(userId, current, values, editWindow, now, change, { days: [change], base: [] })
+  const fills = { days: [change], base: [], daysFillCheckedIn: true }
+  return editRule(userId, current, values, editWindow, now, change, fills)
 }
 
 /**
  * How many of a series' occurrences a change would keep (#285, #481): its
  * upcoming pending occurrences fixed on their own (none when the series row is
- * fixed itself). The `delete` kind counts exactly that, what `deleteFuture`
- * spares. The `edit` kind adds the rows a Google link points at and the rows
- * a check-in names (#771), which a rule edit also spares (`notLinked` and
- * `noCheckIn` in `editRule`); one WHERE, so a row that is two of those counts
- * once. A series `userId` does not own counts zero.
+ * fixed itself) that a `deleteFuture` spares: fixed on their own, or named by
+ * a check-in (#795, `noCheckIn` in `deleteSeriesFor`). The `edit` kind adds the
+ * rows a Google link points at, which a rule edit also spares (`notLinked` in
+ * `editRule`, with `noCheckIn`, #771); one WHERE, so a row that is two of
+ * those counts once. A series `userId` does not own counts
+ * zero.
  */
 export async function countKeptFixedOccurrencesFor(
   userId: string,
@@ -1436,7 +1448,9 @@ export async function countKeptFixedOccurrencesFor(
     .where(
       allOf(
         futurePendingOccurrences(id, userId, new Date()),
-        kind === 'edit' ? or(fixedOnItsOwn, linked(), hasCheckIn()) : fixedOnItsOwn,
+        kind === 'edit'
+          ? or(fixedOnItsOwn, linked(), hasCheckIn())
+          : or(fixedOnItsOwn, hasCheckIn()),
       ),
     )
   return { data: { count: row?.count ?? 0 } }
@@ -1447,8 +1461,11 @@ export async function countKeptFixedOccurrencesFor(
  * occurrences. An occurrence fixed on its own is never one of them (#285): the
  * occurrences' DELETE takes a row only when it is not fixed itself, or when
  * the series row is fixed (the delete dialog says so, and its occurrences are
- * fixed because the series is). A kept occurrence stays on the calendar as a
- * one-off: the series row's delete nulls its `series_id` (the FK's SET NULL).
+ * fixed because the series is). Nor is one a check-in names, fixed or not
+ * (#795, owner ruling: "Keep checked-in rows"), so its check-in still names it.
+ * A kept occurrence stays on the calendar as a one-off: the series row's delete
+ * nulls its `series_id` (the FK's SET NULL), so no sweep regenerates or deletes
+ * beside it.
  * With `unlessFixed` nothing goes when the series row is fixed or
  * any occurrence of the series is, whatever its status or time (the rule
  * `getWriteTargetFor` reads by). An occurrence that is past or completed
@@ -1483,20 +1500,30 @@ export async function deleteSeriesFor(
     const noFixedSeries = notExists(fixedSeriesRow(id, userId))
     // Each row's own `fixed = false` is what a concurrent fix is re-checked
     // against; the subqueries make each statement all or nothing.
-    occurrences = allOf(upcoming, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
+    occurrences = allOf(
+      upcoming,
+      eq(events.fixed, false),
+      noCheckIn(),
+      noFixedSeries,
+      noFixedOccurrence,
+    )
     series = allOf(seriesRow, eq(eventSeries.fixed, false), noFixedOccurrence)
   } else {
-    occurrences = allOf(upcoming, or(eq(events.fixed, false), exists(fixedSeriesRow(id, userId))))
+    occurrences = allOf(
+      upcoming,
+      or(eq(events.fixed, false), exists(fixedSeriesRow(id, userId))),
+      noCheckIn(),
+    )
   }
 
   // `keep` leaves every occurrence in place: the FK's SET NULL (events.seriesId)
   // unlinks them from the deleted series. `deleteFuture` removes only future
   // pending occurrences before the series row goes, less any fixed on its own
-  // (above), in ONE `db.batch` (one transaction on neon-http) that first locks
-  // the series row (#447). The sweep's guarded write UPDATEs that row before it
-  // inserts (`writeGuardedGeneration`), so it either committed first, and the
-  // occurrences' DELETE removes its rows, or it waits for the batch and then
-  // finds no row to claim. Two separate DELETEs let a sweep insert between
+  // and any a check-in names (above, #795), in ONE `db.batch` (one transaction
+  // on neon-http) that first locks the series row (#447). The sweep's guarded
+  // write UPDATEs that row before it inserts (`writeGuardedGeneration`), so it
+  // either committed first, and the occurrences' DELETE removes its rows, or it
+  // waits for the batch and then finds no row to claim. Two separate DELETEs let a sweep insert between
   // them, and the series row's delete unlinked its rows into one-offs.
   // Past/completed rows are untouched either way.
   const removeSeries = () => db.delete(eventSeries).where(series).returning({ id: eventSeries.id })

@@ -971,7 +971,7 @@ export function EventFormDialog({
     weeklyTargetInvalid: isHabit && !isValidWeeklyTarget(weeklyTarget),
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
-  const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount, 'edit') : null
+  const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount) : null
 
   /**
    * The listed days' edits into the full list, in weekday order: a day off the

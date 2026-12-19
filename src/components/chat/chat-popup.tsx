@@ -25,6 +25,7 @@ import {
   createConversation,
   getConversationMessagesAction,
   getLatestConversation,
+  getReplyPendingAction,
   setConversationModel,
 } from '@/server/actions/conversations'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
@@ -32,6 +33,7 @@ import type { ConversationMessage } from '@/server/queries/conversations'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 import type { SignupDeal } from '@/lib/signup-deal'
+import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 
 const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
@@ -70,6 +72,9 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   const [prefill, setPrefill] = React.useState<string | undefined>(undefined)
   const [surfaceKey, setSurfaceKey] = React.useState(0)
   const [model, setModel] = React.useState<ModelTier>(DEFAULT_MODEL_TIER)
+  // #899, #872: the latest conversation's reply was still being generated
+  // when the panel loaded (a reload mid-reply, cybond-specs#48).
+  const [awaitingReply, setAwaitingReply] = React.useState(false)
   // Unresolved proposals keyed by toolCallId — a ref (no re-render needed; read
   // only at expand time to hand off to /chat via sessionStorage).
   const pendingProposalsRef = React.useRef<Map<string, EventProposal>>(new Map())
@@ -128,15 +133,63 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         setConversation(latest)
         setMessages(latestMessages)
         setModel(normalizeTier(latest.model))
+        setAwaitingReply(latest.replyPending)
       } else {
         setConversation(null)
         setMessages([])
         setModel(DEFAULT_MODEL_TIER)
+        setAwaitingReply(false)
       }
     } finally {
       setIsLoading(false)
     }
   }, [])
+
+  // #899, #872, as FullPageChatLayout does for /chat: while the reply is
+  // pending, re-read every REPLY_POLL_INTERVAL_MS, at most REPLY_POLL_LIMIT
+  // times. Once the turn is over (or the poll gives up), the stored history
+  // and the charged balance replace the surface's; it re-reads them only after
+  // the lock read, so the reply that freed the lock is in them. A read that
+  // fails waits for the next. Closing the panel, a New chat or a /chat route
+  // (where the popup renders nothing and /chat polls itself) stops it.
+  const onChatRoute = pathname.startsWith(CHAT_ROUTE_PREFIX)
+  const pendingConversationId =
+    awaitingReply && isOpen && !onChatRoute ? conversation?.id : undefined
+  React.useEffect(() => {
+    if (pendingConversationId === undefined) return
+    const id = pendingConversationId
+    let active = true
+    let polls = 0
+    async function settle(): Promise<void> {
+      const [stored, balance] = await Promise.all([
+        getConversationMessagesAction(id),
+        getTokenBalanceAction(),
+      ])
+      if (!active) return
+      setMessages(stored)
+      setTokenBalance(balance)
+      setAwaitingReply(false)
+    }
+    async function check(last: boolean): Promise<void> {
+      try {
+        const pending = await getReplyPendingAction(id)
+        if (!active || (pending && !last)) return
+        await settle()
+      } catch {
+        if (last && active) setAwaitingReply(false)
+      }
+    }
+    const poll = setInterval(() => {
+      polls += 1
+      const last = polls >= REPLY_POLL_LIMIT
+      if (last) clearInterval(poll)
+      void check(last)
+    }, REPLY_POLL_INTERVAL_MS)
+    return () => {
+      active = false
+      clearInterval(poll)
+    }
+  }, [pendingConversationId])
 
   const openPanel = React.useCallback(
     (detail?: OpenChatEventDetail) => {
@@ -175,6 +228,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   function handleNewChat(): void {
     setConversation(null)
     setMessages([])
+    setAwaitingReply(false)
     setPrefill(undefined)
     // A New chat abandons any pending proposal from the prior conversation.
     pendingProposalsRef.current = new Map()
@@ -208,7 +262,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     openPanel()
   }
 
-  if (pathname.startsWith(CHAT_ROUTE_PREFIX)) return null
+  if (onChatRoute) return null
 
   const title = conversation?.title ?? UNTITLED_CONVERSATION_TITLE
 
@@ -323,6 +377,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
           onTitleGenerated={handleTitleGenerated}
           inlineDayPreview
           signupDeal={signupDeal}
+          awaitingReply={awaitingReply}
         />
       )}
     </ChatPanel>
