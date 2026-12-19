@@ -121,19 +121,30 @@ export async function openNewConversation(): Promise<ConversationId> {
   return { id: unused.id }
 }
 
-export async function deleteConversation(conversationId: string): Promise<void> {
+interface DeleteConversationResult {
+  readonly error?: 'unauthorized' | 'invalid' | 'not_found'
+}
+
+/**
+ * Soft-deletes the caller's conversation. A client-callable endpoint: the id is
+ * validated, identity comes from `auth()` only, and the update is owner-bound,
+ * so another user's conversation matches no row and reads exactly as missing.
+ */
+export async function deleteConversation(
+  conversationId: string,
+): Promise<DeleteConversationResult> {
   const session = await auth()
-  if (!session?.user?.id) throw new Error('Unauthorized')
+  if (!session?.user?.id) return { error: 'unauthorized' }
+  const parsedId = conversationIdSchema.safeParse(conversationId)
+  if (!parsedId.success) return { error: 'invalid' }
 
-  const [row] = await db.select().from(conversations).where(eq(conversations.id, conversationId))
-
-  if (!row) throw new Error('NotFound')
-  if (row.userId !== session.user.id) throw new Error('Forbidden')
-
-  await db
+  const deleted = await db
     .update(conversations)
     .set({ deletedAt: new Date(), updatedAt: new Date() })
-    .where(eq(conversations.id, conversationId))
+    .where(and(eq(conversations.id, parsedId.data), eq(conversations.userId, session.user.id)))
+    .returning({ id: conversations.id })
+
+  return deleted.length === 0 ? { error: 'not_found' } : {}
 }
 
 export async function setConversationTitle(conversationId: string, title: string): Promise<void> {
