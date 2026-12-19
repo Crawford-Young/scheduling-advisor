@@ -93,6 +93,12 @@ export default function PrivacyPage(): React.JSX.Element {
               to you unless you explicitly mark an event public or share your profile.
             </li>
             <li>
+              <strong className="text-foreground">Cy chat.</strong> When you send a message to Cy,
+              the messages you send Cy and your weekly schedule context are sent to the AI provider
+              that runs Cy, so Cy can reply. That is Anthropic. The Google user data section below
+              says what the context holds.
+            </li>
+            <li>
               <strong className="text-foreground">Server logs.</strong> The hosting provider
               (Vercel) records standard request data — IP address, user agent, requested path,
               timestamp — for security and reliability. These logs are retained by Vercel under
