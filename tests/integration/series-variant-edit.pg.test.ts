@@ -325,6 +325,59 @@ describe('updateSeriesFor: a Per day title alone fills its weekday (#887, cybond
     expect(await storedVariants(seriesId)).toEqual([{ weekday: MONDAY, title: 'Legs' }])
   })
 
+  // #903, owner ruling: "Skip checked-in rows", as the series' own new title
+  // skips them (#888).
+  it('a checked-in upcoming Monday keeps its title; the other Mondays take the new one', async () => {
+    const seriesId = await seedSeries()
+    const [checked, ...others] = await upcomingOn(seriesId, MONDAY)
+    await checkIn(seriesId, checked!)
+    const checkedBefore = await rowById(checked!.id)
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seriesId,
+      dayVariants: [{ weekday: MONDAY, title: 'Legs' }],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await rowById(checked!.id)).toEqual(checkedBefore)
+    expect(others.length).toBeGreaterThan(0)
+    const mondays = await upcomingOn(seriesId, MONDAY)
+    expect(mondays.map((row) => row.id)).toEqual([checked!.id, ...others.map((row) => row.id)])
+    expect(mondays.slice(1).every((row) => row.title === 'Legs')).toBe(true)
+  })
+
+  // #903 (the #902 review): a rename that also drops Monday's own title gives
+  // the Mondays the new series title through Monday's own fill, which skips
+  // the checked-in Monday as the series' fill skips the checked-in Wednesday.
+  it('a rename that drops Monday’s own title leaves every checked-in row as it was', async () => {
+    const seriesId = await seedSeries()
+    const [edited] = await upcomingOn(seriesId, MONDAY)
+    await updateSeriesDayFor(OWNER, { eventId: edited!.id, title: 'Legs' })
+    const [checkedMonday] = await upcomingOn(seriesId, MONDAY)
+    const [checkedWednesday] = await upcomingOn(seriesId, WEDNESDAY)
+    await checkIn(seriesId, checkedMonday!)
+    await checkIn(seriesId, checkedWednesday!)
+    const mondayBefore = await rowById(checkedMonday!.id)
+    const wednesdayBefore = await rowById(checkedWednesday!.id)
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seriesId,
+      title: 'Training',
+      dayVariants: [{ weekday: MONDAY }],
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(mondayBefore?.title).toBe('Legs')
+    expect(await rowById(checkedMonday!.id)).toEqual(mondayBefore)
+    expect(await rowById(checkedWednesday!.id)).toEqual(wednesdayBefore)
+    const rest = [
+      ...(await upcomingOn(seriesId, MONDAY)).slice(1),
+      ...(await upcomingOn(seriesId, WEDNESDAY)).slice(1),
+    ]
+    expect(rest.length).toBeGreaterThan(1)
+    expect(rest.every((row) => row.title === 'Training')).toBe(true)
+  })
+
   it('dropping the title again gives the upcoming Mondays the series’ own title back', async () => {
     const seriesId = await seedSeries()
     const [edited] = await upcomingOn(seriesId, MONDAY)
