@@ -61,6 +61,9 @@ vi.mock('@/lib/stripe', () => ({
   },
 }))
 
+const mockLoggerWarn = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/logger', () => ({ logger: { warn: mockLoggerWarn } }))
+
 vi.mock('@/env', () => ({
   env: {
     STRIPE_WEBHOOK_SECRET: 'whsec_test',
@@ -128,6 +131,7 @@ describe('POST /api/stripe/webhook', () => {
     expect(mockValuesInsert).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-123', type: 'monthly_grant', amount: 1500 }),
     )
+    expect(mockLoggerWarn).not.toHaveBeenCalled()
   })
 
   it('handles checkout.session.completed subscription — starter tier', async () => {
@@ -224,13 +228,50 @@ describe('POST /api/stripe/webhook', () => {
     expect(mockSetUpdate).toHaveBeenCalledWith({ plan: 'pro', stripeCustomerId: 'cus_abc' })
   })
 
-  it('checkout subscription with an unknown tier credits zero tokens', async () => {
-    completed({ customer: null, mode: 'subscription', subscription: null, metadata: { tier: 'x' } })
-    await POST(makeRequest())
-    expect(mockValuesInsert).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'monthly_grant', amount: 0 }),
-    )
-  })
+  // Checkout only ever sets starter, growth or pro; `comped` is granted in-app,
+  // never bought, and the rest are no tier at all (#565).
+  it.each(['x', 'comped', 'constructor', '__proto__', 'Pro'])(
+    'checkout subscription with the unknown tier %j writes nothing and is acknowledged',
+    async (tier) => {
+      completed({
+        customer: 'cus_abc',
+        mode: 'subscription',
+        subscription: 'sub_123',
+        metadata: { tier, credits: '1500' },
+      })
+      const res = await POST(makeRequest())
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ received: true })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockRetrieveSubscription).not.toHaveBeenCalled()
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        { event: 'stripe_unknown_tier', tier },
+        expect.any(String),
+      )
+    },
+  )
+
+  it.each(['constructor', 'toString', '__proto__'])(
+    'invoice.paid for the unknown plan %j credits nothing and is logged',
+    async (plan) => {
+      mockWhereSelect.mockReturnValueOnce({
+        limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan }]),
+      })
+      mockConstructEvent.mockReturnValueOnce({
+        id: 'evt_test',
+        type: 'invoice.paid',
+        data: { object: { customer: 'cus_abc', subscription: 'sub_123' } },
+      })
+      expect((await POST(makeRequest())).status).toBe(200)
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        { event: 'stripe_unknown_plan', plan },
+        expect.any(String),
+      )
+    },
+  )
 
   it.each([
     ['subscription without metadata', { mode: 'subscription' }],

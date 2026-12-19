@@ -5,13 +5,30 @@ import { stripe } from '@/lib/stripe'
 import { db } from '@/db'
 import { users, tokenLedger } from '@/db/schema'
 import { env } from '@/env'
+import { logger } from '@/lib/logger'
 import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
 
-const TIER_CREDITS: Record<string, number> = {
+type CheckoutTier = 'starter' | 'growth' | 'pro'
+type Plan = CheckoutTier | 'comped'
+
+const TIER_CREDITS: Readonly<Record<Plan, number>> = {
   starter: 200,
   growth: 600,
   pro: 1500,
   comped: 1500,
+}
+
+// The tiers a checkout session can carry (src/app/api/stripe/checkout/route.ts
+// sets one of these). `comped` is granted in-app, never through checkout.
+const CHECKOUT_TIERS: readonly string[] = ['starter', 'growth', 'pro'] satisfies CheckoutTier[]
+
+function isCheckoutTier(tier: string): tier is CheckoutTier {
+  return CHECKOUT_TIERS.includes(tier)
+}
+
+// Own keys only: a plan such as `constructor` must not read Object.prototype.
+function isPlan(plan: string): plan is Plan {
+  return Object.hasOwn(TIER_CREDITS, plan)
 }
 
 // Stripe delivers an event at least once and can resend it, so the credit's
@@ -75,8 +92,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (!userId) return NextResponse.json({ received: true })
 
     if (session.mode === 'subscription' && metadata?.tier) {
-      const tier = metadata.tier as 'starter' | 'growth' | 'pro'
-      const credits = TIER_CREDITS[tier] ?? 0
+      const { tier } = metadata
+      // Acknowledged (200) so Stripe stops retrying, but nothing is written.
+      if (!isCheckoutTier(tier)) {
+        logger.warn({ event: 'stripe_unknown_tier', tier }, 'Stripe checkout tier unknown; ignored')
+        return NextResponse.json({ received: true })
+      }
+      const credits = TIER_CREDITS[tier]
       const subscriptionId = session.subscription as string | null
       let resetAt: Date | null = null
 
@@ -112,18 +134,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const user = await getUserByCustomerId(customerId)
     if (!user?.plan) return NextResponse.json({ received: true })
 
-    const credits = TIER_CREDITS[user.plan] ?? 0
-    if (credits > 0) {
-      await creditTokens(event.id, user.id, credits, 'monthly_grant')
+    if (!isPlan(user.plan)) {
+      logger.warn(
+        { event: 'stripe_unknown_plan', plan: user.plan },
+        'Invoice paid for an unknown plan; not credited',
+      )
+      return NextResponse.json({ received: true })
+    }
 
-      const subscriptionId = invoiceSubscriptionId(invoice)
-      if (subscriptionId) {
-        const sub = await stripe.subscriptions.retrieve(subscriptionId)
-        const periodEnd = sub.items.data[0]?.current_period_end
-        if (periodEnd != null) {
-          const resetAt = new Date(periodEnd * 1000)
-          await db.update(users).set({ tokenResetAt: resetAt }).where(eq(users.id, user.id))
-        }
+    await creditTokens(event.id, user.id, TIER_CREDITS[user.plan], 'monthly_grant')
+
+    const subscriptionId = invoiceSubscriptionId(invoice)
+    if (subscriptionId) {
+      const sub = await stripe.subscriptions.retrieve(subscriptionId)
+      const periodEnd = sub.items.data[0]?.current_period_end
+      if (periodEnd != null) {
+        const resetAt = new Date(periodEnd * 1000)
+        await db.update(users).set({ tokenResetAt: resetAt }).where(eq(users.id, user.id))
       }
     }
   }
