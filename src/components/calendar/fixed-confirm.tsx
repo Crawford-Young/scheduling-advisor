@@ -12,6 +12,7 @@ import {
   type LockedChangeContext,
 } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { useReturnFocus } from '@/lib/use-return-focus'
 
 type FixedAction = LockedChangeContext['action']
 
@@ -66,12 +67,18 @@ export interface FixedConfirm {
  * and the selection toolbar can await it too. Any close other than the
  * "… anyway" button (Cancel, Escape, a newer question, unmount) answers false.
  * Escape is kept from the calendar, so declining never also clears a selection.
+ *
+ * Shared by every surface that asks about a fixed event: the calendar, its
+ * selection toolbar and series scope, and the Events page's delete. The dialog
+ * has no Trigger, so on close focus returns to whatever had it when `confirm`
+ * was called (#258).
  */
 export function useFixedConfirm(): FixedConfirm {
   const [open, setOpen] = React.useState(false)
   // Kept after close so the text does not blank out during the exit animation.
   const [asked, setAsked] = React.useState<FixedConfirmContext | null>(null)
   const resolveRef = React.useRef<((ok: boolean) => void) | null>(null)
+  const { remember, onCloseAutoFocus } = useReturnFocus()
 
   const settle = React.useCallback((ok: boolean): void => {
     const resolve = resolveRef.current
@@ -80,14 +87,20 @@ export function useFixedConfirm(): FixedConfirm {
     resolve?.(ok)
   }, [])
 
-  const confirm = React.useCallback((ctx: FixedConfirmContext): Promise<boolean> => {
-    resolveRef.current?.(false)
-    return new Promise<boolean>((resolve) => {
-      resolveRef.current = resolve
-      setAsked(ctx)
-      setOpen(true)
-    })
-  }, [])
+  const confirm = React.useCallback(
+    (ctx: FixedConfirmContext): Promise<boolean> => {
+      // A newer question replaces an open one: keep the first opener, since
+      // focus now sits inside the dialog.
+      if (resolveRef.current === null) remember()
+      resolveRef.current?.(false)
+      return new Promise<boolean>((resolve) => {
+        resolveRef.current = resolve
+        setAsked(ctx)
+        setOpen(true)
+      })
+    },
+    [remember],
+  )
 
   React.useEffect(() => () => resolveRef.current?.(false), [])
 
@@ -97,6 +110,7 @@ export function useFixedConfirm(): FixedConfirm {
     <AlertDialog open={open} onOpenChange={(next) => !next && settle(false)}>
       <AlertDialogContent
         className={DIALOG_GUTTER_CLASS}
+        onCloseAutoFocus={onCloseAutoFocus}
         onEscapeKeyDown={(e) => {
           e.preventDefault()
           settle(false)

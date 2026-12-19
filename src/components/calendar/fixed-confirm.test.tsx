@@ -180,4 +180,28 @@ describe('useFixedConfirm', () => {
       await axe(document.body, { rules: { 'aria-hidden-focus': { enabled: false } } }),
     ).toHaveNoViolations()
   })
+
+  it('returns focus to the button that asked after Cancel', async () => {
+    const user = userEvent.setup()
+    setup({ action: 'move', events: [GYM] })
+    const ask = screen.getByRole('button', { name: 'ask' })
+    await user.click(ask)
+    await screen.findByRole('alertdialog')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(ask).toHaveFocus())
+  })
+
+  it('returns focus to the button that asked after Escape', async () => {
+    const user = userEvent.setup()
+    setup({ action: 'move', events: [GYM] })
+    const ask = screen.getByRole('button', { name: 'ask' })
+    await user.click(ask)
+    await screen.findByRole('alertdialog')
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(ask).toHaveFocus())
+  })
 })

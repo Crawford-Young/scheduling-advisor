@@ -653,6 +653,41 @@ describe('PR #376 review M1: a Google edit never rewrites a past or completed ev
   }
 })
 
+// #421: a run's batch lands up to a lease after its `now`. A row that starts in
+// between was upcoming when the run planned, but has started by the time the
+// batch is written: the guards judge it at that instant, so it stays.
+describe('#421: the batch judges a started row at its own instant, not the run’s now', () => {
+  const EDIT = INCREMENTAL.find((i) => i.id === 'dentist0001')!
+  const CANCEL: GoogleEvent = { id: 'dentist0001', etag: '"cancelled"', status: 'cancelled' }
+  /** The run's `now`, this long before the dentist row starts: upcoming when planned. */
+  const START_LEAD_MS = 500
+  /** How late the batch lands after its run's reads: past the row's start. */
+  const LATE_BATCH_MS = 3 * START_LEAD_MS
+  const RUN_NOW = new Date(DENTIST_START.getTime() - START_LEAD_MS)
+
+  for (const [why, item] of [
+    ['rewrites', EDIT],
+    ['deletes', CANCEL],
+  ] as const) {
+    it(`never ${why} a row that started while the run was in flight`, async () => {
+      await firstSync()
+      const link = await linkOf('dentist0001')
+      const before = await eventById(link!.eventId)
+      expect(before!.startAt).toEqual(DENTIST_START)
+      read.listGoogleEvents.mockResolvedValueOnce(listed([item], TOKEN_2))
+      const late = justBefore(
+        'with "guard"',
+        () => new Promise((resolve) => setTimeout(resolve, LATE_BATCH_MS)),
+      )
+
+      expect(await syncGoogleCalendar(OWNER, CAL, RUN_NOW)).toMatchObject({ kind: 'synced' })
+
+      expect(late()).toBe(true)
+      expect(await eventById(link!.eventId)).toEqual(before)
+    })
+  }
+})
+
 describe('the 410 resync', () => {
   it('runs one full list and imports nothing twice', async () => {
     await firstSync()

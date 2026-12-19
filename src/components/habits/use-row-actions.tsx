@@ -20,6 +20,7 @@ import {
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields } from '@/components/forms/event-form-submit'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
+import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { sameDetails } from '@/lib/detail-blocks-draft'
@@ -48,6 +49,8 @@ interface ConfirmDeleteDialogProps {
   readonly title: string
   readonly description: string
   readonly onConfirm: () => void
+  /** Returns focus to the button that opened it (the dialog has no Trigger). */
+  readonly onCloseAutoFocus: (event: Event) => void
 }
 
 /** Confirm dialog for a single event delete. */
@@ -57,10 +60,11 @@ function ConfirmDeleteDialog({
   title,
   description,
   onConfirm,
+  onCloseAutoFocus,
 }: ConfirmDeleteDialogProps): React.JSX.Element {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
@@ -260,6 +264,7 @@ export function useEventActions({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
+  const returnFocus = useReturnFocus()
 
   const isComplete = event.status === 'completed'
   const completeLabel = isComplete ? 'Mark pending' : 'Mark complete'
@@ -320,7 +325,10 @@ export function useEventActions({
   }
 
   function openDelete(): void {
+    // One delete at a time: a second request while one runs would repeat it.
+    if (isPending) return
     if (!event.fixed) {
+      returnFocus.remember()
       setDeleteOpen(true)
       return
     }
@@ -373,6 +381,7 @@ export function useEventActions({
         title={DELETE_EVENT_TITLE}
         description={DELETE_EVENT_DESCRIPTION}
         onConfirm={handleConfirmDelete}
+        onCloseAutoFocus={returnFocus.onCloseAutoFocus}
       />
       {fixedConfirm.dialog}
     </>
@@ -608,6 +617,8 @@ interface ConfirmDeleteSeriesDialogProps {
   readonly fixed: boolean
   /** Upcoming occurrences fixed on their own, which neither choice deletes (#285). */
   readonly keptFixedCount: number
+  /** Returns focus to the button that opened it (the dialog has no Trigger). */
+  readonly onCloseAutoFocus: (event: Event) => void
 }
 
 /**
@@ -625,11 +636,12 @@ function ConfirmDeleteSeriesDialog({
   onDeleteFuture,
   fixed,
   keptFixedCount,
+  onCloseAutoFocus,
 }: ConfirmDeleteSeriesDialogProps): React.JSX.Element {
   const keptLine = keptFixedLine(keptFixedCount)
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{DELETE_SERIES_TITLE}</AlertDialogTitle>
           <AlertDialogDescription>
@@ -684,6 +696,7 @@ export function useSeriesActions({
   const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const returnFocus = useReturnFocus()
   // Asked each time either dialog opens; zero until the answer lands (#285).
   const keptFixedCount = useKeptFixedCount(
     series.id,
@@ -844,6 +857,7 @@ export function useSeriesActions({
         onDeleteFuture={() => handleConfirmDelete('deleteFuture')}
         fixed={series.fixed}
         keptFixedCount={keptFixedCount}
+        onCloseAutoFocus={returnFocus.onCloseAutoFocus}
       />
     </>
   )
@@ -857,7 +871,12 @@ export function useSeriesActions({
       setSeededTarget(shownWeeklyTarget(series))
       setEditOpen(true)
     },
-    openDelete: () => setDeleteOpen(true),
+    openDelete: () => {
+      // One delete at a time: a second request while one runs would repeat it.
+      if (isPending) return
+      returnFocus.remember()
+      setDeleteOpen(true)
+    },
     dialogs,
   }
 }

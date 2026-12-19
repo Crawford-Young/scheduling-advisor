@@ -52,6 +52,10 @@ describe('google-calendar actions', () => {
       mockAuth.mockResolvedValueOnce(null as never)
       await expect(connectGoogleCalendar('/settings')).rejects.toThrow('Unauthorized')
     })
+    it('checks auth before the redirect input', async () => {
+      mockAuth.mockResolvedValueOnce(null as never)
+      await expect(connectGoogleCalendar(42)).rejects.toThrow('Unauthorized')
+    })
     it('fires signIn with elevated authorization params', async () => {
       await connectGoogleCalendar('/settings')
       expect(mockSignIn).toHaveBeenCalledWith(
@@ -98,6 +102,10 @@ describe('google-calendar actions', () => {
       await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Unauthorized')
       expect(mockSignIn).not.toHaveBeenCalled()
     })
+    it('checks auth before the redirect input', async () => {
+      mockAuth.mockResolvedValueOnce(null as never)
+      await expect(connectGoogleCalendarImport(42)).rejects.toThrow('Unauthorized')
+    })
     it('rate limits', async () => {
       mockLimit.mockResolvedValueOnce({ success: false })
       await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Too many requests')
@@ -121,6 +129,55 @@ describe('google-calendar actions', () => {
     it('sanitizes a non-relative redirectTo to /', async () => {
       await connectGoogleCalendarImport('//evil.example')
       expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
+    })
+  })
+
+  // `redirectTo` is the client's value: only a same-origin path is kept (#514).
+  describe('connect redirect target', () => {
+    const CONNECTS = [connectGoogleCalendar, connectGoogleCalendarImport] as const
+
+    function redirectUsed(): unknown {
+      return (mockSignIn.mock.calls[0] as [string, { redirectTo: string }])[1].redirectTo
+    }
+
+    it.each(['/calendar', '/settings#google-import'])(
+      'keeps the same-origin path %s',
+      async (to) => {
+        for (const connect of CONNECTS) {
+          mockSignIn.mockClear()
+          await connect(to)
+          expect(redirectUsed()).toBe(to)
+        }
+      },
+    )
+
+    it.each(['/\\evil', '/\\\\evil', '//evil', 'https://evil.example', '/\t/evil', '/\n/evil'])(
+      'falls back to / for %j',
+      async (to) => {
+        for (const connect of CONNECTS) {
+          mockSignIn.mockClear()
+          await connect(to)
+          expect(redirectUsed()).toBe('/')
+        }
+      },
+    )
+
+    // Zod at the boundary (#515): a value that is not a string is refused the
+    // way the file's other bad input is, before any sign-in starts.
+    it.each([
+      ['a number', 42],
+      ['null', null],
+      ['undefined', undefined],
+      ['an object', {}],
+      ['an array holding a path', ['/calendar']],
+      ['an object that prints as a path', { toString: () => '/calendar' }],
+    ])('refuses %s with Invalid input', async (_label, to) => {
+      for (const connect of CONNECTS) {
+        const refusal = connect(to as never)
+        await expect(refusal).rejects.toThrow('Invalid input')
+        await expect(refusal).rejects.not.toBeInstanceOf(TypeError)
+      }
+      expect(mockSignIn).not.toHaveBeenCalled()
     })
   })
 

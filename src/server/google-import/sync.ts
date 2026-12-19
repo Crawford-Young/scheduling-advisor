@@ -1119,6 +1119,20 @@ async function generate(plan: SyncPlan, now: Date): Promise<Map<string, Generati
 }
 
 /**
+ * The instant the batch runs at, on the run's clock (#421): its `now` carried
+ * on by the time since its claim (`lease` less `SYNC_LEASE_MS`), which the
+ * database measures at write time (`now()` stands still for the batch, one
+ * transaction). The batch lands up to a lease after `now`, so a row that
+ * started in between has started by this instant and no guard rewrites or
+ * deletes it. On the run's clock, as the plan's `changeable` rule is: the
+ * database's clock only measures the wait, so one clock's offset cancels.
+ */
+function batchInstant(now: Date, lease: Date): SQL {
+  const claimed = new Date(lease.getTime() - SYNC_LEASE_MS)
+  return sql`(${now.toISOString()}::timestamptz + (now() - ${claimed.toISOString()}::timestamptz))`
+}
+
+/**
  * The run's one batch, in order. First the lease guard: the state UPDATE
  * matches only while this run still holds the lease, as a data-modifying CTE
  * whose SELECT divides by the rows it returned, so a lost lease raises
@@ -1141,6 +1155,8 @@ function batchOf(
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
+  // Upcoming at the batch's own instant, never at the run's `now` (#421).
+  const upcoming = gt(events.startAt, batchInstant(now, lease))
   const guard = db.$with('guard').as(
     db
       .update(googleImportCalendars)
@@ -1242,12 +1258,7 @@ function batchOf(
   const ended = plan.seriesEnds.length > 0 ? inArray(events.seriesId, plan.seriesEnds) : undefined
   const cleared =
     plan.seriesClears.length > 0 ? inArray(events.seriesId, plan.seriesClears) : undefined
-  const removable = [
-    eq(events.status, 'pending'),
-    gt(events.startAt, now),
-    eq(events.fixed, false),
-    notLinked(),
-  ]
+  const removable = [eq(events.status, 'pending'), upcoming, eq(events.fixed, false), notLinked()]
   if (ended !== undefined || cleared !== undefined) {
     writes.push(
       db
@@ -1273,7 +1284,7 @@ function batchOf(
           noCheckIn(),
           eq(events.fixed, false),
           eq(events.status, 'pending'),
-          gt(events.startAt, now),
+          upcoming,
           // Not edited after the run began (a move mid-run): judged by the run's
           // own `now`, the clock every sync stamp uses, not the database's.
           lte(events.updatedAt, now),
@@ -1287,16 +1298,17 @@ function batchOf(
       db
         .update(events)
         .set({ ...fields, updatedAt: now })
-        // The plan's `changeable` rule again, so a row that became fixed, started
-        // or completed after the state read is never rewritten, and the delete's
-        // stamp guard: a row the person edits while the run is in flight stays (#777).
+        // The plan's `changeable` rule again, so a row that became fixed or
+        // completed after the state read, or started by the batch's own instant
+        // (#421), is never rewritten, and the delete's stamp guard: a row the
+        // person edits while the run is in flight stays (#777).
         .where(
           and(
             eq(events.id, id),
             eq(events.userId, userId),
             eq(events.fixed, false),
             eq(events.status, 'pending'),
-            gt(events.startAt, now),
+            upcoming,
             lte(events.updatedAt, now),
           ),
         ),

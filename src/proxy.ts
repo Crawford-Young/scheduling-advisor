@@ -9,9 +9,14 @@ function passThrough(req: NextRequest): NextResponse {
   return NextResponse.next({ request: { headers } })
 }
 
+/** `root` itself or anything under it, never a sibling that only shares its letters. */
+function isUnder(pathname: string, root: string): boolean {
+  return pathname === root || pathname.startsWith(`${root}/`)
+}
+
 /** `/api` itself or anything under it: a caller that reads a status, not a page. */
 function isApiPath(pathname: string): boolean {
-  return pathname === '/api' || pathname.startsWith('/api/')
+  return isUnder(pathname, '/api')
 }
 
 /**
@@ -33,7 +38,8 @@ function isApiPath(pathname: string): boolean {
 export default auth((req) => {
   const { pathname, search } = req.nextUrl
   const isLoggedIn = !!req.auth
-  const isAuthRoute = pathname.startsWith('/api/auth')
+  // Auth.js's own segment only: `/api/auth-extras` or `/api/authz` is another route (#466).
+  const isAuthRoute = isUnder(pathname, '/api/auth')
   // The matcher below no longer routes `/login` here, so this is a loop-breaker
   // rather than a live branch: it is what stops a logged-out visitor being
   // redirected from `/login` to `/login` if the matcher ever re-includes it.

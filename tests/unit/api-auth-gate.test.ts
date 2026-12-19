@@ -213,13 +213,11 @@ describe('API auth gate', () => {
   })
 
   // The check that guards tomorrow's route: one that slips past the gate
-  // (under an exempt prefix, or a lookalike of a pass-through) and is not on
-  // the list is reported, so the per-route case above fails for it.
+  // (under an exempt prefix) and is not on the list is reported, so the
+  // per-route case above fails for it.
   it.each([
     '/api/cron/new-job',
     '/api/oauth/new-endpoint',
-    '/api/auth-extras',
-    '/api/auth-extras/[id]',
     '/api/[slug]',
     '/api/[...rest]',
     '/api/[[...rest]]',
@@ -230,12 +228,19 @@ describe('API auth gate', () => {
     expect(problems.every((problem) => problem.includes('expected refused'))).toBe(true)
   })
 
-  it.each(['/api/new-thing', '/api/new-thing/[id]', '/api/stripe/new', '/api/healthz'])(
-    'passes the unlisted route %s, which the proxy refuses',
-    async (route) => {
-      expect(await gateProblems(route)).toEqual([])
-    },
-  )
+  // A lookalike of a pass-through (`/api/auth-extras` beside `/api/auth`) is
+  // its own route, so the proxy refuses it (#466).
+  it.each([
+    '/api/new-thing',
+    '/api/new-thing/[id]',
+    '/api/stripe/new',
+    '/api/healthz',
+    '/api/auth-extras',
+    '/api/auth-extras/[id]',
+    '/api/authz',
+  ])('passes the unlisted route %s, which the proxy refuses', async (route) => {
+    expect(await gateProblems(route)).toEqual([])
+  })
 
   it('lets a signed-in request through to every guarded route', async () => {
     for (const route of ROUTES.filter((candidate) => EXEMPT[candidate] === undefined)) {

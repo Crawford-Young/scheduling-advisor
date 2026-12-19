@@ -80,6 +80,13 @@ const USER = 'user-a'
 const CAL = 'person@example.com'
 const NOW = new Date('2026-01-05T09:30:00.000Z')
 const LEASE = new Date(NOW.getTime() + SYNC_LEASE_MS)
+/**
+ * A batch guard's "not yet started" test (#421): the run's `now` carried to the
+ * batch's own instant by the time since the claim, on the database's clock.
+ */
+const NOT_STARTED = '"events"."start_at" > (?::timestamptz + (now() - ?::timestamptz))'
+/** How long before its claim a run's `now` was taken, in a case that sets them apart. */
+const RUN_LEAD_MS = 60_000
 const MS_PER_DAY = 86_400_000
 const OLD_TOKEN = 'token-old'
 const NEW_TOKEN = 'token-new'
@@ -2861,14 +2868,14 @@ describe('the batch', () => {
       /where \("event_series"\."id" = \? and "event_series"\."user_id" = \? and "event_series"\."fixed" = \?\)$/,
     )
     // The series ends and clears keep fixed, started and linked rows: strictly
-    // after now (review m1), and a row a check-in names (#771, #876).
+    // after the batch's own instant (review m1, #421), and a row a check-in names (#771, #876).
     const unlinked =
       ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id")))'
     expect(statements[3]).toBe(
       'delete from "events" where ("events"."user_id" = ?' +
         ' and ("events"."series_id" in (?) or "events"."series_id" in (?))' +
         ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")' +
-        ' and "events"."status" = ? and "events"."start_at" > ? and "events"."fixed" = ?' +
+        ` and "events"."status" = ? and ${NOT_STARTED} and "events"."fixed" = ?` +
         unlinked,
     )
     expect(batchCalls()[3]!.params.slice(0, 3)).toEqual([USER, ENDED_SERIES, SERIES])
@@ -2878,7 +2885,7 @@ describe('the batch', () => {
       'update "events" set "series_id" = ?, "updated_at" = ? where ("events"."user_id" = ?' +
         ' and "events"."series_id" in (?)' +
         ' and exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")' +
-        ' and "events"."status" = ? and "events"."start_at" > ? and "events"."fixed" = ?' +
+        ` and "events"."status" = ? and ${NOT_STARTED} and "events"."fixed" = ?` +
         unlinked,
     )
     expect(batchCalls()[4]!.params).toEqual([
@@ -2887,6 +2894,8 @@ describe('the batch', () => {
       USER,
       ENDED_SERIES,
       'pending',
+      // The run's `now`, then its claim (`LEASE` less the lease's length).
+      NOW.toISOString(),
       NOW.toISOString(),
       false,
     ])
@@ -2895,7 +2904,7 @@ describe('the batch', () => {
     expect(statements[5]).toBe(
       'delete from "events" where ("events"."user_id" = ? and "events"."id" in (?)' +
         ' and not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")' +
-        ' and "events"."fixed" = ? and "events"."status" = ? and "events"."start_at" > ?' +
+        ` and "events"."fixed" = ? and "events"."status" = ? and ${NOT_STARTED}` +
         ' and "events"."updated_at" <= ?)',
     )
     expect(batchCalls()[5]!.params).toEqual([
@@ -2905,6 +2914,7 @@ describe('the batch', () => {
       'pending',
       NOW.toISOString(),
       NOW.toISOString(),
+      NOW.toISOString(),
     ])
     // An update keeps a row that became fixed, started or completed after the read (M1),
     // and, as the delete does, a row edited after the run began (#777).
@@ -2912,12 +2922,16 @@ describe('the batch', () => {
       new RegExp(
         escape(
           'where ("events"."id" = ? and "events"."user_id" = ? and "events"."fixed" = ?' +
-            ' and "events"."status" = ? and "events"."start_at" > ?' +
+            ` and "events"."status" = ? and ${NOT_STARTED}` +
             ' and "events"."updated_at" <= ?)',
         ) + '$',
       ),
     )
-    expect(batchCalls()[8]!.params.slice(-2)).toEqual([NOW.toISOString(), NOW.toISOString()])
+    expect(batchCalls()[8]!.params.slice(-3)).toEqual([
+      NOW.toISOString(),
+      NOW.toISOString(),
+      NOW.toISOString(),
+    ])
     expect(statements[9]).toContain(
       'on conflict ("user_id","calendar_id","google_event_id") do update set ',
     )
@@ -2943,6 +2957,30 @@ describe('the batch', () => {
     // Every link is stamped with the run's own instant, so a later edit of its row shows (#733).
     expect(batchCalls()[9]!.params).toContain(NOW.toISOString())
     expect(statements[9]).not.toMatch(/, default\)/)
+  })
+
+  // #421: the batch lands up to a lease after the run's `now`, so each guard
+  // judges "started" at the batch's own instant: the run's `now` carried on by
+  // the time since the claim, by the database's clock. A row that started in
+  // between is never rewritten or deleted.
+  it('judges a started row at the batch’s own instant, not at the run’s now (#421)', async () => {
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+    const runNow = new Date(NOW.getTime() - RUN_LEAD_MS)
+
+    await syncGoogleCalendar(USER, CAL, runNow)
+
+    const guarded = batchCalls().filter((call) => shape(call.sql).includes(NOT_STARTED))
+    // The end's DELETE and detach, the retire's DELETE and the update.
+    expect(guarded).toHaveLength(4)
+    for (const { params } of guarded) {
+      // The run's `now`, then its claim: the lease the database answered, less its length.
+      const at = params.findIndex(
+        (param, i) => param === runNow.toISOString() && params[i + 1] === NOW.toISOString(),
+      )
+      expect(at).toBeGreaterThanOrEqual(0)
+    }
+    const batch = batchCalls().map((call) => shape(call.sql))
+    expect(batch.join('\n')).not.toContain('"events"."start_at" > ?')
   })
 
   it('deletes the links the plan drops before it writes the others (#756 RDATE)', async () => {
