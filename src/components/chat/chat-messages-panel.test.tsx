@@ -578,6 +578,35 @@ describe('ChatMessagesPanel', () => {
       }
     })
 
+    // #878: the message is already stored (a resend, a stale tab, a second
+    // POST at once), answered or not. The row claims no reply, says it was
+    // sent, and offers the reload that shows where it stands.
+    it('says the message was already sent after a 409 flagged stored, and offers a reload', async () => {
+      const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+      const onRetry = vi.fn()
+      try {
+        const { container } = render(
+          <ChatMessagesPanel
+            messages={[]}
+            {...noopFns}
+            error={httpError(409, '{"error":"turn_in_flight","here":true,"stored":true}')}
+            onRetry={onRetry}
+          />,
+        )
+        const alert = screen.getByRole('alert')
+        expect(alert).toHaveTextContent('This message was already sent.')
+        expect(alert).not.toHaveTextContent('Cy already answered')
+        expect(alert).not.toHaveTextContent('still answering')
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Reload to see where it stands' }))
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(onRetry).not.toHaveBeenCalled()
+        expect(await axe(container)).toHaveNoViolations()
+      } finally {
+        reload.mockRestore()
+      }
+    })
+
     // #883: a reload from the error row goes through the surface's onReload,
     // which keeps the composer's text across it; the bare reload is only for a
     // panel given none.

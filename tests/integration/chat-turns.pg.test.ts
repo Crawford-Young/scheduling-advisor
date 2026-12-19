@@ -16,7 +16,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
-import { readResentTurn } from '@/server/queries/chat-turns'
+import { readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -215,5 +215,83 @@ describe('getConversationMessages on Postgres, after a cut-off (#894)', () => {
     ])
     const shown = await getConversationMessages(conversationId)
     expect(shown.map(({ role }) => role)).toEqual(['user', 'assistant'])
+  })
+})
+
+// #878: a user turn is stored under the client's own id for it, unique per
+// conversation (messages_conversation_client_message_id_idx), insert-first:
+// a resend of a stored message, or two POSTs of one at once, store one row.
+describe('storeUserTurn on Postgres (#878)', () => {
+  const rowsUnder = async (id: string): Promise<unknown[]> =>
+    db
+      .select({ clientMessageId: messages.clientMessageId, content: messages.content })
+      .from(messages)
+      .where(eq(messages.conversationId, id))
+
+  beforeEach(async () => {
+    conversationId = await newConversation(OWNER)
+  })
+
+  it('stores a turn once: a resend of its client id stores nothing', async () => {
+    const clientId = randomUUID()
+    expect(await storeUserTurn(conversationId, TEXT, clientId)).toBe(true)
+    expect(await storeUserTurn(conversationId, TEXT, clientId)).toBe(false)
+    expect(await rowsUnder(conversationId)).toEqual([{ clientMessageId: clientId, content: TEXT }])
+  })
+
+  it('two stores of one client id at once: exactly one stores', async () => {
+    const clientId = randomUUID()
+    const results = await Promise.all([
+      storeUserTurn(conversationId, TEXT, clientId),
+      storeUserTurn(conversationId, TEXT, clientId),
+    ])
+    expect(results.sort()).toEqual([false, true])
+    expect(await rowsUnder(conversationId)).toHaveLength(1)
+  })
+
+  it('the row keeps a server id of its own, and replays under the client id', async () => {
+    const clientId = randomUUID()
+    await storeUserTurn(conversationId, TEXT, clientId)
+    const [row] = await db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(eq(messages.conversationId, conversationId))
+    expect(row!.id).not.toBe(clientId)
+    expect((await getConversationMessages(conversationId)).map(({ id }) => id)).toEqual([clientId])
+  })
+
+  // The key is per conversation: an id stored in someone else's conversation
+  // neither blocks this one nor reads as this turn.
+  it("the same client id in another user's conversation is stored, and never read here", async () => {
+    const clientId = randomUUID()
+    const others = await newConversation(OTHER)
+    expect(await storeUserTurn(others, TEXT, clientId)).toBe(true)
+    expect(await readResentTurn(OWNER, conversationId, TEXT, clientId)).toBe('unstored')
+    expect(await readResentTurn(OWNER, others, TEXT, clientId)).toBe('unstored')
+    expect(await storeUserTurn(conversationId, TEXT, clientId)).toBe(true)
+    expect(await rowsUnder(conversationId)).toHaveLength(1)
+    expect(await rowsUnder(others)).toHaveLength(1)
+  })
+
+  it('turns with no client id (an older tab) never collide', async () => {
+    expect(await storeUserTurn(conversationId, TEXT)).toBe(true)
+    expect(await storeUserTurn(conversationId, TEXT)).toBe(true)
+    expect(await rowsUnder(conversationId)).toEqual([
+      { clientMessageId: null, content: TEXT },
+      { clientMessageId: null, content: TEXT },
+    ])
+  })
+
+  it('a Retry reads the turn stored under its client id: stored, then answered', async () => {
+    const clientId = randomUUID()
+    await storeUserTurn(conversationId, TEXT, clientId)
+    expect(await readResentTurn(OWNER, conversationId, TEXT, clientId)).toBe('stored')
+    await db.insert(messages).values({
+      conversationId,
+      role: 'assistant',
+      content: 'Here is your plan.',
+      createdAt: new Date(Date.now() + SECOND_MS),
+    })
+    expect(await readResentTurn(OWNER, conversationId, TEXT, clientId)).toBe('answered')
   })
 })

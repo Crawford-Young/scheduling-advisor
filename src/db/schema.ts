@@ -184,15 +184,33 @@ export const conversations = pgTable(
   ],
 )
 
-export const messages = pgTable('messages', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  conversationId: uuid('conversation_id')
-    .notNull()
-    .references(() => conversations.id, { onDelete: 'cascade' }),
-  role: text('role').notNull(),
-  content: json('content').notNull(),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-})
+export const messages = pgTable(
+  'messages',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    conversationId: uuid('conversation_id')
+      .notNull()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    role: text('role').notNull(),
+    content: json('content').notNull(),
+    // #878: the client's own uuid for a user turn, which a Retry or any resend
+    // of the message sends again; the row keeps a server id of its own. User
+    // rows stored before 0056 hold their own id here (the client's since
+    // #885, copied by the migration). Null on reply and cut-off rows, and on a
+    // turn from a tab that sent no id.
+    clientMessageId: uuid('client_message_id'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    // One stored turn per client message per conversation: the route's
+    // insert skips a conflict here, so a resend stores, runs and charges
+    // nothing. NULLs stay distinct, so rows with no client id never collide.
+    uniqueIndex('messages_conversation_client_message_id_idx').on(
+      t.conversationId,
+      t.clientMessageId,
+    ),
+  ],
+)
 
 export const tokenLedger = pgTable(
   'token_ledger',

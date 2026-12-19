@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   HTTP_CONFLICT,
+  MESSAGE_STORED_BODY,
   REPLY_ANSWERED_BODY,
   TURN_IN_FLIGHT_ERROR,
   turnInFlightBody,
@@ -37,6 +38,13 @@ describe('the 409 a second turn gets (cybond-specs#48)', () => {
       expect(turnInFlightPlace(JSON.stringify(REPLY_ANSWERED_BODY))).toBe('answered')
       expect(HTTP_CONFLICT).toBe(409)
     })
+
+    // #878: a message already stored here (a resend, a stale tab, a second
+    // POST at once), answered or not: a reload shows where it stands.
+    it('flags a message already stored here as stored, not answered', () => {
+      expect(MESSAGE_STORED_BODY).toEqual({ ...turnInFlightBody(HERE, HERE), stored: true })
+      expect(turnInFlightPlace(JSON.stringify(MESSAGE_STORED_BODY))).toBe('stored')
+    })
   })
 
   describe('the place the client reads from it', () => {
@@ -48,6 +56,11 @@ describe('the 409 a second turn gets (cybond-specs#48)', () => {
 
     it('reads an answered flag that is false as no flag', () => {
       const body = { ...turnInFlightBody(HERE, HERE), answered: false }
+      expect(turnInFlightPlace(JSON.stringify(body))).toBe('here')
+    })
+
+    it('reads a stored flag that is false as no flag', () => {
+      const body = { ...turnInFlightBody(HERE, HERE), stored: false }
       expect(turnInFlightPlace(JSON.stringify(body))).toBe('here')
     })
 
@@ -64,6 +77,10 @@ describe('the 409 a second turn gets (cybond-specs#48)', () => {
       [
         'an answered flag that is not a boolean',
         JSON.stringify({ error: TURN_IN_FLIGHT_ERROR, here: true, answered: 'yes' }),
+      ],
+      [
+        'a stored flag that is not a boolean',
+        JSON.stringify({ error: TURN_IN_FLIGHT_ERROR, here: true, stored: 'yes' }),
       ],
     ])('is unknown for %s', (_label, body) => {
       expect(turnInFlightPlace(body)).toBe('unknown')

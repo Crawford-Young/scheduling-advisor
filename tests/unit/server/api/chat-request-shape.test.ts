@@ -57,7 +57,14 @@ vi.mock('@/db', () => {
   return {
     db: {
       query: { users: { findFirst: vi.fn().mockResolvedValue({ id: 'u1' }) } },
-      insert: vi.fn(() => ({ values: vi.fn().mockResolvedValue([]) })),
+      // #878: the user turn stores insert-first (onConflictDoNothing + returning).
+      insert: vi.fn(() => ({
+        values: vi.fn(() =>
+          Object.assign(Promise.resolve([]), {
+            onConflictDoNothing: () => ({ returning: async () => [{ id: 'stored-row' }] }),
+          }),
+        ),
+      })),
       select: vi.fn((projection?: unknown) =>
         projection ? { from: convFrom } : { from: historyFrom },
       ),
