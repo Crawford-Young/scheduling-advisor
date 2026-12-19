@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 10, 2026'
+const EFFECTIVE_DATE = 'December 19, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -91,6 +91,12 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">Your content.</strong> Habits, events, and chat
               conversations you create are stored so the product can function. They are visible only
               to you unless you explicitly mark an event public or share your profile.
+            </li>
+            <li>
+              <strong className="text-foreground">Cy chat.</strong> When you send a message to Cy,
+              the messages you send Cy and your weekly schedule context are sent to the AI provider
+              that runs Cy, so Cy can reply. That is Anthropic. The Google user data section below
+              says what the context holds.
             </li>
             <li>
               <strong className="text-foreground">Server logs.</strong> The hosting provider

@@ -19,7 +19,7 @@ import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
 import { storeUserTurn } from '@/server/queries/chat-turns'
 import { resetDatabase } from '../e2e/support/database'
-import { migrationStatements, runStatements } from './support/gear-backfill'
+import { migrationStatements, runStatements } from './support/migrations'
 
 const STATEMENTS = migrationStatements('0056_messages_client_message_id')
 

@@ -60,10 +60,10 @@ describe('reminder dismissals', () => {
   })
 
   it('never throws when storage is unavailable', () => {
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
       throw new Error('blocked')
     })
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
       throw new Error('blocked')
     })
     expect(isReminderDismissed(REMINDER)).toBe(false)

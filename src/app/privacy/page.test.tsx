@@ -305,9 +305,19 @@ describe('PrivacyPage', () => {
     ).toHaveAttribute('href', 'https://developers.google.com/terms/api-services-user-data-policy')
   })
 
-  it('is effective December 10, 2026', () => {
+  it('says Cy chat messages and the weekly schedule context go to the AI provider that runs Cy', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 10, 2026/)).toBeInTheDocument()
+    const collected = screen.getByRole('heading', { name: 'Information collected' }).parentElement!
+    const cy = within(collected).getByText(/Cy chat\./).parentElement!
+    expect(cy.textContent).toMatch(/messages you send Cy/i)
+    expect(cy.textContent).toMatch(/weekly schedule/i)
+    expect(cy.textContent).toMatch(/AI provider that runs Cy/i)
+    expect(collected.textContent).toMatch(/visible only to you/i)
+  })
+
+  it('is effective December 19, 2026', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByText(/Effective December 19, 2026/)).toBeInTheDocument()
   })
 
   it('says disconnecting keeps the rest of the data unless upcoming imported events are removed', () => {

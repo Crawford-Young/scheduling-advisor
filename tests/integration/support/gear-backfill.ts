@@ -3,36 +3,15 @@
 // backfill suite and the 0053 suite, which repeats that block and then moves
 // every item's group to 'other'. Each suite mocks `server-only` itself.
 
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { inArray, sql } from 'drizzle-orm'
+import { inArray } from 'drizzle-orm'
 import { db } from '@/db'
 import { eventSeries, userGear, users } from '@/db/schema'
 
-const BREAKPOINT = '--> statement-breakpoint'
 const DO_BLOCK = /\bDO \$\$[\s\S]*?END \$\$;/
-
-/** A migration's text, read from `src/db/migrations/<tag>.sql`. */
-export function migrationText(tag: string): string {
-  const file = fileURLToPath(new URL(`../../../src/db/migrations/${tag}.sql`, import.meta.url))
-  return readFileSync(file, 'utf8')
-}
-
-/** A migration's statements, split and trimmed as the migrator splits them. */
-export function migrationStatements(tag: string): string[] {
-  return migrationText(tag)
-    .split(BREAKPOINT)
-    .map((statement) => statement.trim())
-}
 
 /** The `DO $$ … END $$;` block of a statement, without the comment above it. */
 export function doBlock(statement: string): string | undefined {
   return DO_BLOCK.exec(statement)?.[0]
-}
-
-/** Sends each statement on its own, in order, as the neon-http migrator does. */
-export async function runStatements(statements: readonly string[]): Promise<void> {
-  for (const statement of statements) await db.execute(sql.raw(statement))
 }
 
 export const ROBIN = '0a000000-0000-4000-8000-0000000000a0'
