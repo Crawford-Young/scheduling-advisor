@@ -31,7 +31,8 @@ import {
 } from '@/lib/weekly-fit'
 import { disconnectImport } from '@/server/google-import/manage'
 import { resetDatabase } from '../e2e/support/database'
-import { doBlock, migrationStatements, runStatements } from './support/gear-backfill'
+import { doBlock } from './support/gear-backfill'
+import { migrationStatements, runStatements } from './support/migrations'
 
 const STATEMENTS = migrationStatements('0054_series_tracked_backfill')
 
