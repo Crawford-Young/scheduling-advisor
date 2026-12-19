@@ -110,6 +110,11 @@ const ALREADY_ANSWERED_RECOVERY: ErrorRecovery = {
   message: 'Cy already answered.',
   action: RELOAD_TO_SEE_REPLY,
 }
+// A message already stored (#878), answered or not: nothing here claims a reply.
+const ALREADY_SENT_RECOVERY: ErrorRecovery = {
+  message: 'This message was already sent.',
+  action: { label: 'Reload to see where it stands', reload: true },
+}
 // The lock is per user (#48 review): a turn in another chat brings no reply to
 // this page, so nothing here promises one. Sending again works once it ends.
 const ANSWERING_ELSEWHERE_RECOVERY: ErrorRecovery = {
@@ -138,6 +143,7 @@ const OUT_OF_TOKENS_RECOVERY: ErrorRecovery = {
 
 const IN_FLIGHT_RECOVERY = {
   answered: ALREADY_ANSWERED_RECOVERY,
+  stored: ALREADY_SENT_RECOVERY,
   here: STILL_ANSWERING_RECOVERY,
   elsewhere: ANSWERING_ELSEWHERE_RECOVERY,
   unknown: ANSWERING_SOMEWHERE_RECOVERY,

@@ -44,7 +44,12 @@ import {
 } from '@/server/chat-settle'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { acquireChatTurnLock, getChatTurnInFlight } from '@/server/chat-turn-lock'
-import { HTTP_CONFLICT, REPLY_ANSWERED_BODY, turnInFlightBody } from '@/lib/chat/turn-in-flight'
+import {
+  HTTP_CONFLICT,
+  MESSAGE_STORED_BODY,
+  REPLY_ANSWERED_BODY,
+  turnInFlightBody,
+} from '@/lib/chat/turn-in-flight'
 
 // #48: a turn outlives its request, so the function's limit is pinned here,
 // not left to the platform default; the turn's deadline (CHAT_TURN_DEADLINE_MS,
@@ -198,7 +203,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   // per conversation and the store is insert-first (#878): a POST of a
   // message already stored there (a resend after its reply landed, a stale
   // tab's Retry, two POSTs at once) stores, runs and charges nothing, by the
-  // index alone. A user turn that fails to store leaves no turn: only the
+  // index alone, and is told so: its turn may or may not have been answered. A user turn that fails to store leaves no turn: only the
   // lock is freed.
   try {
     // The balance is read once, under the lock (#877): a read before it could
@@ -222,7 +227,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       !(await storeUserTurn(conversationId, lastMessage.content, lastMessage.id))
     ) {
       await lock.release()
-      return Response.json(REPLY_ANSWERED_BODY, { status: HTTP_CONFLICT })
+      return Response.json(MESSAGE_STORED_BODY, { status: HTTP_CONFLICT })
     }
   } catch (err) {
     await lock.release()

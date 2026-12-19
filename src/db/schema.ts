@@ -194,8 +194,10 @@ export const messages = pgTable(
     role: text('role').notNull(),
     content: json('content').notNull(),
     // #878: the client's own uuid for a user turn, which a Retry or any resend
-    // of the message sends again. Null on other rows, and on a turn from a tab
-    // that sent none. The row keeps a server id of its own.
+    // of the message sends again; the row keeps a server id of its own. User
+    // rows stored before 0056 hold their own id here (the client's since
+    // #885, copied by the migration). Null on reply and cut-off rows, and on a
+    // turn from a tab that sent no id.
     clientMessageId: uuid('client_message_id'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },

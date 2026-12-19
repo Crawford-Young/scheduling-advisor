@@ -298,6 +298,8 @@ const TOOL_ONLY_CHARGE = 2 * ANSWERED_CHARGE
 const TOOL_ONLY_REFUSED = [TOOL_STEP, silentStep({ unified: 'content-filter', raw: 'refusal' })]
 const TOOL_ONLY_FAILED = [TOOL_STEP, FAILED_BEFORE_OUTPUT]
 const REPLY_ANSWERED = { error: 'turn_in_flight', here: true, answered: true }
+// #878: the message is already stored; whether it was answered is not read.
+const MESSAGE_STORED = { error: 'turn_in_flight', here: true, stored: true }
 
 type Trigger = 'submit-message' | 'regenerate-message'
 
@@ -662,7 +664,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         vi.clearAllMocks()
         const resent = await send('Plan my week', trigger, id)
         expect(resent.status).toBe(409)
-        expect(JSON.parse(resent.body)).toEqual(REPLY_ANSWERED)
+        expect(JSON.parse(resent.body)).toEqual(MESSAGE_STORED)
         expect(stored()).toEqual([
           { role: 'user', content: 'Plan my week' },
           { role: 'assistant', content: 'Here is your plan.' },
@@ -695,6 +697,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         chatRequest('Plan my week', 'submit-message', id),
       ])
       expect(answers.map(({ status }) => status).sort()).toEqual([200, 409])
+      const refused = answers.find(({ status }) => status === 409)
+      expect(JSON.parse(refused!.body)).toEqual(MESSAGE_STORED)
       expect(stored()).toEqual([
         { role: 'user', content: 'Plan my week' },
         { role: 'assistant', content: 'Here is your plan.' },
@@ -714,7 +718,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       vi.clearAllMocks()
       const retried = await send('Plan my week', 'regenerate-message', firstId)
       expect(retried.status).toBe(409)
-      expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
+      expect(JSON.parse(retried.body)).toEqual(MESSAGE_STORED)
       expect(stored()).toHaveLength(4)
       expect(streamText).not.toHaveBeenCalled()
       expect(deductTokens).not.toHaveBeenCalled()
@@ -726,6 +730,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       await send('Plan my week', 'submit-message', id)
       const resent = await send('Plan my week', 'submit-message', id)
       expect(resent.status).toBe(409)
+      // Not "already answered": the stored turn has no reply yet.
+      expect(JSON.parse(resent.body)).toEqual(MESSAGE_STORED)
       expect(model.calls).toBe(1)
       const retried = await send('Plan my week', 'regenerate-message', id)
       expect(retried.status).toBe(200)

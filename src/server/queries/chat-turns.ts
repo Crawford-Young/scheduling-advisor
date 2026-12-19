@@ -29,10 +29,12 @@ function ownLiveConversation(userId: string, conversationId: string): SQL | unde
  *   turn has ended answered (one reply row per turn), so a Retry would ask
  *   the same question twice and charge twice.
  * "This user turn" is its text and, when the client sent the turn's own id
- * (`turnId`, #885), the row's client message id too (#878; a row stored
- * before #878 kept it as its own id): an identical, earlier question leaves
- * this one `unstored` (its own send failed before it was stored), so it is
- * stored under its own id and its reply follows it. With no id (a tab from
+ * (`turnId`, #885), the row's `client_message_id` too (#878): an identical,
+ * earlier question leaves this one `unstored` (its own send failed before it
+ * was stored), so it is stored with its own client id and its reply follows
+ * it. Migration 0056 copied each older user row's id (the client's, since
+ * #885) into that column; the fallback to the row id is for a user row the
+ * pre-#878 code still stores while 0056 is applied ahead of its deploy. With no id (a tab from
  * before #885) the text alone decides, as before: never charged twice.
  * - `unstored`: anything else; the turn is new.
  * Newest by created_at, as the route's history read and the replay order both

@@ -34,7 +34,8 @@ export async function getConversationMessages(
 
   // A cut-off marker shows only while its turn is unanswered (#894). A user
   // turn replays under the client's own id for it (#878), so a Retry after a
-  // reload resends the id it is stored under.
+  // reload resends the id it is stored under; reply and cut-off rows, which
+  // have none, replay under their own.
   return shownCutOffs(rows).map((m) => ({
     id: m.clientMessageId ?? m.id,
     role: m.role as ConversationMessage['role'],
