@@ -315,9 +315,9 @@ describe('PrivacyPage', () => {
     expect(collected.textContent).toMatch(/visible only to you/i)
   })
 
-  it('is effective December 10, 2026', () => {
+  it('is effective December 19, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 10, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 19, 2026/)).toBeInTheDocument()
   })
 
   it('says disconnecting keeps the rest of the data unless upcoming imported events are removed', () => {
