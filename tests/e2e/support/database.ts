@@ -1318,6 +1318,32 @@ export async function seedShortConversation(userId: string): Promise<string> {
   return id
 }
 
+/** Title of the conversation `seedUnansweredTurn` inserts. */
+export const UNANSWERED_TURN_TITLE = 'Fitting in a long run'
+
+/**
+ * A general conversation for `userId` whose newest row is a question sent
+ * just now, as `/api/chat` leaves it while the reply is still being generated
+ * (#899). Returns the conversation id; `deleteUser` removes it with the user.
+ */
+export async function seedUnansweredTurn(userId: string, question: string): Promise<string> {
+  const id = randomUUID()
+  await db
+    .insert(schema.conversations)
+    .values({ id, userId, type: 'general', title: UNANSWERED_TURN_TITLE })
+  await db
+    .insert(schema.messages)
+    .values({ conversationId: id, role: 'user', content: question, createdAt: new Date() })
+  return id
+}
+
+/** Stores Cy's reply to the newest question, as `/api/chat` does when a turn lands. */
+export async function recordChatReply(conversationId: string, replyText: string): Promise<void> {
+  await db
+    .insert(schema.messages)
+    .values({ conversationId, role: 'assistant', content: replyText, createdAt: new Date() })
+}
+
 /** Titles of the events `seedReflectionUser` puts on today, in time order. */
 export const REFLECTION_EVENT_TITLES = {
   walk: 'Reflection morning walk',
