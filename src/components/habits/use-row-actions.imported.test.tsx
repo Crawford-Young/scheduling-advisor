@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eventActionsRow, seriesActionsRow } from '../../../tests/mocks/events-table-fixtures'
 import {
   useEventActions,
@@ -71,7 +71,16 @@ function SeriesHarness(props: {
   )
 }
 
-afterEach(cleanup)
+// The row's start is 2026-12-09T15:00Z; the page rendered before it. Only Date
+// is faked so userEvent keeps its real timers.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-09T14:00:00.000Z') })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
 describe('useEventActions: the edit form learns the row is imported (issue #444)', () => {
   it('passes imported for a one-off Google still writes', async () => {
@@ -79,6 +88,15 @@ describe('useEventActions: the edit form learns the row is imported (issue #444)
     render(<EventHarness event={eventActionsRow({ imported: true })} />)
     await user.click(screen.getByRole('button', { name: 'edit-event' }))
     expect(screen.getByTestId('evt-imported')).toHaveTextContent('true')
+  })
+
+  // #453: the page stayed open while the event started.
+  it('drops imported once the event has started by the time the form opens', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={eventActionsRow({ imported: true })} />)
+    vi.setSystemTime(new Date('2026-12-09T15:00:00.000Z'))
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-imported')).toHaveTextContent('false')
   })
 
   it('passes it with the stored Fixed flag, which the form reads live', async () => {

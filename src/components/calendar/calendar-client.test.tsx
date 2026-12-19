@@ -1880,7 +1880,13 @@ describe('CalendarClient — complete toggle', () => {
 // Issue #444: the page marks the events Google still writes with one boolean,
 // and the edit dialog gets it so it can say a Google change replaces the edit.
 describe('CalendarClient — imported from Google (issue #444)', () => {
-  beforeEach(resetMocks)
+  beforeEach(() => {
+    resetMocks()
+    // The page rendered before the event's start (09:00); only Date is faked so
+    // userEvent keeps its real timers.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-06T08:00:00.000Z') })
+  })
+  afterEach(() => vi.useRealTimers())
 
   function renderWith(imported: boolean): void {
     render(
@@ -1902,6 +1908,16 @@ describe('CalendarClient — imported from Google (issue #444)', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     const dialog = await screen.findByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.imported).toBe('true')
+  })
+
+  // #453: the page stayed open while the event started.
+  it('drops the note when the event has started by the time the dialog opens', async () => {
+    const user = userEvent.setup()
+    renderWith(true)
+    vi.setSystemTime(new Date('2026-01-06T09:30:00.000Z'))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.imported).not.toBe('true')
   })
 
   it('tells it nothing of the kind when the flag is false', async () => {

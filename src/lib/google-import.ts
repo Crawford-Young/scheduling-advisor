@@ -367,3 +367,18 @@ export function eventFollowsGoogle(
   if (targets.keptEventIds.has(event.id)) return false
   return event.seriesId !== null && targets.unfixedSeriesIds.has(event.seriesId)
 }
+
+/**
+ * The edit dialog's imported note, re-checked against the clock when it opens
+ * (#453). The server's `imported` answer was computed at render with
+ * `eventFollowsGoogle`, whose first test is "starts after now"; on a page left
+ * open the event may have started since, and Google no longer writes it. The
+ * server answer can only go from true to false this way, never the reverse.
+ */
+export function importNoteApplies(
+  imported: boolean | undefined,
+  startAt: string | null,
+  now: Date = new Date(),
+): boolean {
+  return imported === true && startAt !== null && new Date(startAt) > now
+}
