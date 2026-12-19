@@ -85,6 +85,10 @@ const LEASE = new Date(NOW.getTime() + SYNC_LEASE_MS)
  * batch's own instant by the time since the claim, on the database's clock.
  */
 const NOT_STARTED = '"events"."start_at" > (?::timestamptz + (now() - ?::timestamptz))'
+/** The written link's row, still changeable at the batch's instant (#419): the update's own test. */
+const CHANGEABLE_ROW =
+  'select "id" from "events" where ("events"."id" = excluded.event_id and "events"."user_id" = ?' +
+  ` and "events"."fixed" = ? and "events"."status" = ? and ${NOT_STARTED})`
 /** How long before its claim a run's `now` was taken, in a case that sets them apart. */
 const RUN_LEAD_MS = 60_000
 const MS_PER_DAY = 86_400_000
@@ -2859,8 +2863,9 @@ describe('the batch', () => {
       'delete from "events"',
       'insert into "events"',
       'insert into "events"',
-      expect.stringMatching(/^update "events" set /),
       'insert into "google_event_links"',
+      // After the link upserts, which judge the row by the same predicate first (#419).
+      expect.stringMatching(/^update "events" set /),
       expect.stringMatching(/^update "google_event_links" set "ical_uid" = case /),
       'update "google_import_calendars" set "sync_locked_until" = ?',
     ])
@@ -2918,7 +2923,7 @@ describe('the batch', () => {
     ])
     // An update keeps a row that became fixed, started or completed after the read (M1),
     // and, as the delete does, a row edited after the run began (#777).
-    expect(statements[8]).toMatch(
+    expect(statements[9]).toMatch(
       new RegExp(
         escape(
           'where ("events"."id" = ? and "events"."user_id" = ? and "events"."fixed" = ?' +
@@ -2927,22 +2932,26 @@ describe('the batch', () => {
         ) + '$',
       ),
     )
-    expect(batchCalls()[8]!.params.slice(-3)).toEqual([
+    expect(batchCalls()[9]!.params.slice(-3)).toEqual([
       NOW.toISOString(),
       NOW.toISOString(),
       NOW.toISOString(),
     ])
-    expect(statements[9]).toContain(
+    expect(statements[8]).toContain(
       'on conflict ("user_id","calendar_id","google_event_id") do update set ',
     )
-    expect(batchCalls()[9]!.params).toEqual(expect.arrayContaining([USER, CAL, 'dentist']))
+    expect(batchCalls()[8]!.params).toEqual(expect.arrayContaining([USER, CAL, 'dentist']))
+    // The link of a row the batch rewrites is left detached when the row is no
+    // longer changeable, by the update's own predicate (#419).
+    expect(statements[8]).toContain(
+      `"state" = case when (excluded.event_id in (?) and not exists (${CHANGEABLE_ROW})) then 'detached' else excluded.state end, `,
+    )
     // A stored link that is no longer active (detached by a deselect, or
     // suppressed, mid-run) keeps every column: the update applies only to active ones.
-    expect(statements[9]).toContain('"state" = excluded.state, ')
-    expect(statements[9]).toMatch(/ where "google_event_links"\."state" = 'active'$/)
+    expect(statements[8]).toMatch(/ where "google_event_links"\."state" = 'active'$/)
     // The iCalUID is written with the link, and a stored one is never cleared (#377).
-    expect(batchCalls()[9]!.params).toContain('dentist@example.test')
-    expect(statements[9]).toContain(
+    expect(batchCalls()[8]!.params).toContain('dentist@example.test')
+    expect(statements[8]).toContain(
       '"ical_uid" = coalesce(excluded.ical_uid, "google_event_links"."ical_uid")',
     )
     // The backfill fills only a null iCalUID, of this calendar's links, whatever their state.
@@ -2955,8 +2964,8 @@ describe('the batch', () => {
     )
     expect(batchCalls()[10]!.params).toEqual(['gym', 'gym@example.test', USER, CAL, 'gym'])
     // Every link is stamped with the run's own instant, so a later edit of its row shows (#733).
-    expect(batchCalls()[9]!.params).toContain(NOW.toISOString())
-    expect(statements[9]).not.toMatch(/, default\)/)
+    expect(batchCalls()[8]!.params).toContain(NOW.toISOString())
+    expect(statements[8]).not.toMatch(/, default\)/)
   })
 
   // #421: the batch lands up to a lease after the run's `now`, so each guard
@@ -2970,8 +2979,9 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, runNow)
 
     const guarded = batchCalls().filter((call) => shape(call.sql).includes(NOT_STARTED))
-    // The end's DELETE and detach, the retire's DELETE and the update.
-    expect(guarded).toHaveLength(4)
+    // The end's DELETE and detach, the retire's DELETE, the link upsert's state (#419)
+    // and the update.
+    expect(guarded).toHaveLength(5)
     for (const { params } of guarded) {
       // The run's `now`, then its claim: the lease the database answered, less its length.
       const at = params.findIndex(
@@ -2993,14 +3003,14 @@ describe('the batch', () => {
 
     const statements = batchCalls().map((call) => shape(call.sql))
     // After the event writes, before the upsert that may hand the row to another id.
-    expect(statements[9]).toBe(
+    expect(statements[8]).toBe(
       'delete from "google_event_links" where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
         ' and "google_event_links"."google_event_id" in (?)' +
         ' and "google_event_links"."kind" in (?, ?)' +
         ' and "google_event_links"."state" = ?)',
     )
-    expect(batchCalls()[9]!.params).toEqual([
+    expect(batchCalls()[8]!.params).toEqual([
       USER,
       CAL,
       'weekend_20261103T140000Z',
@@ -3008,7 +3018,7 @@ describe('the batch', () => {
       'override',
       'active',
     ])
-    expect(statements[10]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[9]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('retags the deleted rows’ instance links after the drops, before the upsert (#765)', async () => {
@@ -3021,10 +3031,10 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const statements = batchCalls().map((call) => shape(call.sql))
-    expect(statements[9]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[8]).toMatch(/^delete from "google_event_links"/)
     // Only this calendar's target-less instance links the person's delete left:
     // a link Google's delete released follows Google, and an active one is the upsert's.
-    expect(statements[10]).toBe(
+    expect(statements[9]).toBe(
       'update "google_event_links" set "kind" = ?, "state" = ?, "updated_at" = ?' +
         ' where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
@@ -3034,7 +3044,7 @@ describe('the batch', () => {
         ' and "google_event_links"."event_id" is null' +
         ' and "google_event_links"."released_at" is null)',
     )
-    expect(batchCalls()[10]!.params).toEqual([
+    expect(batchCalls()[9]!.params).toEqual([
       'override',
       'suppressed',
       NOW.toISOString(),
@@ -3045,7 +3055,7 @@ describe('the batch', () => {
       'suppressed',
       'detached',
     ])
-    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[10]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('moves adopted rows into their series after the series, before the link writes (#756)', async () => {
@@ -3064,23 +3074,26 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const statements = batchCalls().map((call) => shape(call.sql))
-    // The series rows exist first (the foreign key), the event writes have run, and the
+    // The series rows exist first (the foreign key), the event inserts have run, and the
     // dropped links go after: the adopted row is still linked while it moves.
     expect(statements[1]).toMatch(/^insert into "event_series"/)
-    expect(statements[8]).toMatch(/^update "events" set .*"updated_at" = \?/)
+    expect(statements[7]).toMatch(/^insert into "events"/)
     const adopt =
       'update "events" set "series_id" = ? where ("events"."user_id" = ?' +
       ' and "events"."id" in (?, ?) and "events"."series_id" is null' +
       ' and "events"."id" in (select "event_id" from "google_event_links"' +
       ' where ("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)))'
-    expect(statements[9]).toBe(adopt)
-    expect(batchCalls()[9]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
-    expect(statements[10]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
-    expect(batchCalls()[10]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
+    expect(statements[8]).toBe(adopt)
+    expect(batchCalls()[8]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
+    expect(statements[9]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
+    expect(batchCalls()[9]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
     // The row's own stamp stays: adopting it is not an edit of it.
-    expect(statements[9]).not.toContain('updated_at')
-    expect(statements[11]).toMatch(/^delete from "google_event_links"/)
-    expect(statements[12]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[8]).not.toContain('updated_at')
+    expect(statements[10]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
+    // An adopted row's update is the series' text: its link stays as the plan wrote it (#419).
+    expect(statements[11]).toContain('"state" = excluded.state, ')
+    expect(statements[12]).toMatch(/^update "events" set .*"updated_at" = \?/)
   })
 
   it('never writes another calendar’s token or lease (review 6 Major: no relist)', async () => {
@@ -3108,7 +3121,7 @@ describe('the batch', () => {
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
-    const upsert = batchCalls()[9]!
+    const upsert = batchCalls()[8]!
     expect(shape(upsert.sql)).toMatch(/^insert into "google_event_links"/)
     expect(upsert.params).toContain(releasedAt.toISOString())
     expect(shape(upsert.sql)).toContain(
@@ -3350,10 +3363,10 @@ describe('#377 a deselected calendar’s link moves here', () => {
       'detached',
       DESELECTED_ETAG,
     ])
-    // The rest lands on the moved row: the event rewritten, the link upserted.
+    // The rest lands on the moved row: the link upserted, then the event rewritten.
     expect(batch.slice(2).map((call) => call.sql)).toEqual([
-      expect.stringMatching(/^update "events"/),
       expect.stringMatching(/^insert into "google_event_links"/),
+      expect.stringMatching(/^update "events"/),
       // The lease release, after the batch.
       expect.stringMatching(/^update "google_import_calendars" set "sync_locked_until"/),
     ])

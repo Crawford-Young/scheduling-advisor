@@ -629,11 +629,15 @@ describe('PR #376 review M1: a Google edit never rewrites a past or completed ev
     })
   })
 
+  // #419: the link follows the row. Refused, the row keeps every field and its
+  // link is detached with Google's etag, as a row the plan itself finds fixed,
+  // past or completed; never active with the new etag over the old fields.
   for (const [why, change] of [
     ['completed', { status: 'completed' }],
     ['moved before now', { startAt: EARLIER, endAt: EARLIER_END }],
+    ['fixed', { fixed: true }],
   ] as const) {
-    it(`the batch never rewrites a row ${why} after the state read`, async () => {
+    it(`the batch never rewrites a row ${why} after the state read, and detaches its link`, async () => {
       await firstSync()
       const link = await linkOf('dentist0001')
       read.listGoogleInstances.mockClear()
@@ -649,6 +653,43 @@ describe('PR #376 review M1: a Google edit never rewrites a past or completed ev
 
       expect(read.listGoogleInstances).toHaveBeenCalled()
       expect(await eventById(link!.eventId)).toEqual({ ...before, ...change })
+      expect(await linkOf('dentist0001')).toMatchObject({
+        state: 'detached',
+        eventId: link!.eventId,
+        etag: EDIT.etag,
+      })
+    })
+  }
+
+  // The link judges the row as it stood, before the update moves it: an edit
+  // Google moved before now is applied, so its link stays active too.
+  for (const [where, item, startAt] of [
+    ['later', EDIT, new Date('2027-01-08T16:00:00Z')],
+    [
+      'before now',
+      {
+        ...EDIT,
+        start: { dateTime: '2027-01-07T06:00:00-05:00', timeZone: 'America/New_York' },
+        end: { dateTime: '2027-01-07T06:30:00-05:00', timeZone: 'America/New_York' },
+      },
+      EARLIER,
+    ],
+  ] as const) {
+    it(`a row still changeable at the batch is rewritten ${where} and its link stays active (#419)`, async () => {
+      await firstSync()
+      const link = await linkOf('dentist0001')
+      read.listGoogleInstances.mockClear()
+      read.listGoogleEvents.mockResolvedValueOnce(listed([item], TOKEN_2))
+
+      expect(await syncGoogleCalendar(OWNER, CAL, DUE)).toMatchObject({ kind: 'synced' })
+
+      expect(read.listGoogleInstances).toHaveBeenCalled()
+      expect(await eventById(link!.eventId)).toMatchObject({ startAt, updatedAt: DUE })
+      expect(await linkOf('dentist0001')).toMatchObject({
+        state: 'active',
+        eventId: link!.eventId,
+        etag: EDIT.etag,
+      })
     })
   }
 })
@@ -686,6 +727,25 @@ describe('#421: the batch judges a started row at its own instant, not the runâ€
       expect(await eventById(link!.eventId)).toEqual(before)
     })
   }
+
+  it('detaches the link of a row it never rewrites for having started (#419)', async () => {
+    await firstSync()
+    const link = await linkOf('dentist0001')
+    read.listGoogleEvents.mockResolvedValueOnce(listed([EDIT], TOKEN_2))
+    const late = justBefore(
+      'with "guard"',
+      () => new Promise((resolve) => setTimeout(resolve, LATE_BATCH_MS)),
+    )
+
+    expect(await syncGoogleCalendar(OWNER, CAL, RUN_NOW)).toMatchObject({ kind: 'synced' })
+
+    expect(late()).toBe(true)
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'detached',
+      eventId: link!.eventId,
+      etag: EDIT.etag,
+    })
+  })
 })
 
 describe('the 410 resync', () => {

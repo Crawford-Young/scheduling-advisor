@@ -1133,6 +1133,23 @@ function batchInstant(now: Date, lease: Date): SQL {
 }
 
 /**
+ * A written link's state (#419). A link whose row this batch rewrites
+ * (`guarded`, by event id) is left `detached` when the row is no longer
+ * `changeable` at the batch's instant, as the plan detaches one it reads that
+ * way, so a refused update never stores Google's new etag as active over the
+ * old fields. Judged before the update runs, on the row as it stands.
+ */
+function linkState(userId: string, guarded: readonly string[], changeable: readonly SQL[]): SQL {
+  if (guarded.length === 0) return sql`excluded.state`
+  const target = sql`excluded.event_id`
+  const live = db
+    .select({ id: events.id })
+    .from(events)
+    .where(and(eq(events.id, target), eq(events.userId, userId), ...changeable))
+  return sql`case when ${and(inArray(target, [...guarded]), notExists(live))} then 'detached' else excluded.state end`
+}
+
+/**
  * The run's one batch, in order. First the lease guard: the state UPDATE
  * matches only while this run still holds the lease, as a data-modifying CTE
  * whose SELECT divides by the rows it returned, so a lost lease raises
@@ -1157,6 +1174,9 @@ function batchOf(
   const own = ownCalendar(userId, calendarId)
   // Upcoming at the batch's own instant, never at the run's `now` (#421).
   const upcoming = gt(events.startAt, batchInstant(now, lease))
+  // The plan's `changeable` rule again, at that instant: one predicate for an
+  // event update and its link's state, so the two never judge a row apart (#419).
+  const changeable = [eq(events.fixed, false), eq(events.status, 'pending'), upcoming] as const
   const guard = db.$with('guard').as(
     db
       .update(googleImportCalendars)
@@ -1293,27 +1313,6 @@ function batchOf(
     )
   }
   for (const rows of chunks(plan.eventInserts)) writes.push(db.insert(events).values(rows))
-  for (const { id, fields } of plan.eventUpdates) {
-    writes.push(
-      db
-        .update(events)
-        .set({ ...fields, updatedAt: now })
-        // The plan's `changeable` rule again, so a row that became fixed or
-        // completed after the state read, or started by the batch's own instant
-        // (#421), is never rewritten, and the delete's stamp guard: a row the
-        // person edits while the run is in flight stays (#777).
-        .where(
-          and(
-            eq(events.id, id),
-            eq(events.userId, userId),
-            eq(events.fixed, false),
-            eq(events.status, 'pending'),
-            upcoming,
-            lte(events.updatedAt, now),
-          ),
-        ),
-    )
-  }
   // Adopted rows join their new series (#756): after the series exist, while the
   // row is still linked here (the link deletes below drop its instance link), and
   // never another person's or another calendar's row. Not an edit, so the stamp stays.
@@ -1377,7 +1376,14 @@ function batchOf(
         ),
     )
   }
+  // The rows this run rewrites as their own Google item's edit: an adopted row's
+  // update is the series' text, and its link stays as the plan wrote it (#756).
+  const adopted = new Set(plan.adoptions.map((a) => a.eventId))
+  const rewritten = new Set(plan.eventUpdates.map((u) => u.id).filter((id) => !adopted.has(id)))
   for (const rows of chunks(plan.links)) {
+    const guarded = rows.flatMap((link) =>
+      link.eventId !== null && rewritten.has(link.eventId) ? [link.eventId] : [],
+    )
     writes.push(
       db
         .insert(googleEventLinks)
@@ -1399,7 +1405,7 @@ function batchOf(
           ],
           set: {
             kind: sql`excluded.kind`,
-            state: sql`excluded.state`,
+            state: linkState(userId, guarded, changeable),
             eventId: sql`excluded.event_id`,
             seriesId: sql`excluded.series_id`,
             recurringEventId: sql`excluded.recurring_event_id`,
@@ -1417,6 +1423,27 @@ function batchOf(
           // since the state read) keeps every column: the sync never writes it.
           setWhere: sql`${googleEventLinks.state} = 'active'`,
         }),
+    )
+  }
+  // After the link upserts, which judge each row by the same `changeable`
+  // predicate in the same transaction: a row that became fixed or completed
+  // after the state read, or started by the batch's own instant (#421), is
+  // never rewritten and its link is left detached (#419). The delete's stamp
+  // guard too: a row the person edits while the run is in flight stays (#777),
+  // and its link takes Google's etag, as a row edited after a sync does.
+  for (const { id, fields } of plan.eventUpdates) {
+    writes.push(
+      db
+        .update(events)
+        .set({ ...fields, updatedAt: now })
+        .where(
+          and(
+            eq(events.id, id),
+            eq(events.userId, userId),
+            ...changeable,
+            lte(events.updatedAt, now),
+          ),
+        ),
     )
   }
   // The iCalUID backfill (#377): a stored link's null uid, of any state, so a
