@@ -201,8 +201,9 @@ describe('a rule edit keeps a checked-in upcoming occurrence (#771)', () => {
     expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'edit' })).toEqual({
       data: { count: 1 },
     })
+    // "Delete future" spares the checked-in row too (#795), so its line counts it.
     expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'delete' })).toEqual({
-      data: { count: 0 },
+      data: { count: 1 },
     })
   })
 })

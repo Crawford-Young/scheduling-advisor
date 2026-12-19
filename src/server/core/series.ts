@@ -1426,12 +1426,11 @@ export async function rebuildSeriesWeekday(
 /**
  * How many of a series' occurrences a change would keep (#285, #481): its
  * upcoming pending occurrences fixed on their own (none when the series row is
- * fixed itself). The `delete` kind counts exactly that, the fixed rows
- * `deleteFuture` spares (its line says "fixed occurrences"), not the rows a
- * check-in names, which it also spares (#795). The `edit` kind adds the rows a
- * Google link points at and the rows a check-in names (#771), which a rule
- * edit also spares (`notLinked` and `noCheckIn` in `editRule`); one WHERE, so a
- * row that is two of those counts once. A series `userId` does not own counts
+ * fixed itself) that a `deleteFuture` spares: fixed on their own, or named by
+ * a check-in (#795, `noCheckIn` in `deleteSeriesFor`). The `edit` kind adds the
+ * rows a Google link points at, which a rule edit also spares (`notLinked` in
+ * `editRule`, with `noCheckIn`, #771); one WHERE, so a row that is two of
+ * those counts once. A series `userId` does not own counts
  * zero.
  */
 export async function countKeptFixedOccurrencesFor(
@@ -1449,7 +1448,9 @@ export async function countKeptFixedOccurrencesFor(
     .where(
       allOf(
         futurePendingOccurrences(id, userId, new Date()),
-        kind === 'edit' ? or(fixedOnItsOwn, linked(), hasCheckIn()) : fixedOnItsOwn,
+        kind === 'edit'
+          ? or(fixedOnItsOwn, linked(), hasCheckIn())
+          : or(fixedOnItsOwn, hasCheckIn()),
       ),
     )
   return { data: { count: row?.count ?? 0 } }
