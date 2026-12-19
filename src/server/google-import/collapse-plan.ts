@@ -115,9 +115,10 @@ function isActive(link: CollapseLink): boolean {
 /**
  * The keeper, among the links that hold a row, active ones first (director
  * ruling, 16:23Z, Q1: an active copy always wins over a detached one, which is
- * left as it is): the one with check-ins, else (a child, Q2) its copy in the
- * calendar its master keeps, else the first imported with data, else the
- * first imported. Null when no link holds a row: nothing is planned for the
+ * left as it is): (a child, Q2: children follow an active master) its copy in
+ * the calendar its master keeps, even over a copy with check-ins elsewhere,
+ * which then becomes a `detach` loser; else the one with check-ins, else the
+ * first imported with data, else the first imported. Null when no link holds a row: nothing is planned for the
  * group. Two links with check-ins hold the group whole, a detached one or a
  * fallback master's included (its instance and override rows' check-ins),
  * though a fallback master can never be the keeper.
@@ -133,8 +134,8 @@ function planGroup(
   const active = holding.filter(isActive)
   const candidates = active.length > 0 ? active : holding
   const keeper =
-    candidates.find(hasCheckIns) ??
     candidates.find((link) => link.calendarId === masterCalendar) ??
+    candidates.find(hasCheckIns) ??
     candidates.find(hasUserData) ??
     candidates[0]!
   return {
