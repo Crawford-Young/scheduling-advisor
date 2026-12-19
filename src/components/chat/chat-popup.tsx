@@ -150,8 +150,11 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // times. Once the turn is over (or the poll gives up), the stored history
   // and the charged balance replace the surface's; it re-reads them only after
   // the lock read, so the reply that freed the lock is in them. A read that
-  // fails waits for the next. Closing the panel or a New chat stops it.
-  const pendingConversationId = awaitingReply && isOpen ? conversation?.id : undefined
+  // fails waits for the next. Closing the panel, a New chat or a /chat route
+  // (where the popup renders nothing and /chat polls itself) stops it.
+  const onChatRoute = pathname.startsWith(CHAT_ROUTE_PREFIX)
+  const pendingConversationId =
+    awaitingReply && isOpen && !onChatRoute ? conversation?.id : undefined
   React.useEffect(() => {
     if (pendingConversationId === undefined) return
     const id = pendingConversationId
@@ -259,7 +262,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     openPanel()
   }
 
-  if (pathname.startsWith(CHAT_ROUTE_PREFIX)) return null
+  if (onChatRoute) return null
 
   const title = conversation?.title ?? UNTITLED_CONVERSATION_TITLE
 
