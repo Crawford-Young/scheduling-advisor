@@ -23,11 +23,10 @@ import {
   allSeries,
   byName,
   gearRows,
-  migrationStatements,
-  runStatements,
   seedGear,
   seriesRows,
 } from './support/gear-backfill'
+import { migrationStatements, runStatements } from './support/migrations'
 
 /** The hand-appended DO block: the migration's last statement. */
 const BACKFILL = migrationStatements('0052_user_gear_series').at(-1)!

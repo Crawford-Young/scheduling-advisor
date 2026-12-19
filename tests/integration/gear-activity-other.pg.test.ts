@@ -18,11 +18,10 @@ import {
   byName,
   doBlock,
   gearRows,
-  migrationStatements,
-  runStatements,
   seedGear,
   seriesRows,
 } from './support/gear-backfill'
+import { migrationStatements, runStatements } from './support/migrations'
 
 const STATEMENTS = migrationStatements('0053_user_gear_activity_other')
 const BACKFILL_0052 = migrationStatements('0052_user_gear_series').at(-1)!
