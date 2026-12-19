@@ -429,8 +429,8 @@ describe('planCollapse: review fixes (#377 PR 2b)', () => {
       const plan = planCollapse([
         master('ma', CAL_A, { createdAt: T1 }),
         master('mb', CAL_B, { createdAt: T2 }),
-        instance('ca', CAL_A, SLOT_1, T1),
-        { ...instance('cb', CAL_B, SLOT_1, T2), checkIns: 1 },
+        instance('ca', CAL_A, SLOT_1, T2),
+        { ...instance('cb', CAL_B, SLOT_1, T1), checkIns: 1 },
       ])
       const child = plan.groups.find((g) => g.keep[0]!.kind === 'instance')!
       expect(ids(child.keep)).toEqual(['ca'])
@@ -448,6 +448,31 @@ describe('planCollapse: review fixes (#377 PR 2b)', () => {
       const child = plan.groups.find((g) => g.keep[0]!.kind === 'instance')!
       expect(ids(child.keep)).toEqual(['cb'])
       expect(child.losers.map((l) => [l.link.id, l.action])).toEqual([['ca', 'already-detached']])
+    })
+
+    it('lets a check-ins copy win when every master copy is detached (Q2: active master only)', () => {
+      const plan = planCollapse([
+        master('ma', CAL_A, { createdAt: T1, state: 'detached' }),
+        master('mb', CAL_B, { createdAt: T2, state: 'detached' }),
+        instance('ca', CAL_A, SLOT_1, T1),
+        { ...instance('cb', CAL_B, SLOT_1, T2), checkIns: 1 },
+      ])
+      const child = plan.groups.find((g) => g.keep[0]!.kind === 'instance')!
+      expect(ids(child.keep)).toEqual(['cb'])
+      expect(child.losers.map((l) => [l.link.id, l.action])).toEqual([['ca', 'retire']])
+    })
+
+    it('still holds a child group whole when two copies have check-ins, one in the master calendar', () => {
+      const plan = planCollapse([
+        master('ma', CAL_A, { createdAt: T1 }),
+        master('mb', CAL_B, { createdAt: T2 }),
+        { ...instance('ca', CAL_A, SLOT_1, T1), checkIns: 1 },
+        { ...instance('cb', CAL_B, SLOT_1, T2), checkIns: 1 },
+      ])
+      const child = plan.groups.find((g) => g.keep[0]!.kind === 'instance')!
+      expect(ids(child.keep)).toEqual(['ca', 'cb'])
+      expect(child.losers).toEqual([])
+      expect(plan.held).toBe(1)
     })
   })
 })
