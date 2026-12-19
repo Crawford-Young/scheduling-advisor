@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ImportedColors, ImportedTargets } from '@/lib/google-import'
 import {
   CYBOND_EVENT_ID_PROPERTY,
   NO_CYBOND_EVENT,
   canImportCalendar,
   eventFollowsGoogle,
+  importNoteApplies,
   googleCalendarColor,
   hasCybondEventRow,
   importedEventColor,
@@ -325,5 +326,37 @@ describe('importedEventColor', () => {
       series: new Map(),
     }
     expect(importedEventColor(event(), colors)).toBe('#0b8043')
+  })
+})
+
+// A page left open: the server's `imported` boolean was true when the page
+// rendered (the event started after that render), so the dialog re-checks the
+// start against the clock when it opens (#453).
+describe('importNoteApplies', () => {
+  const START = '2027-01-05T12:00:00.000Z'
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('keeps the note while the event has not started', () => {
+    vi.useFakeTimers({ now: new Date('2027-01-05T11:59:59.999Z') })
+    expect(importNoteApplies(true, START)).toBe(true)
+  })
+
+  it('drops the note once the page has stayed open past the start', () => {
+    vi.useFakeTimers({ now: new Date('2027-01-05T11:00:00.000Z') })
+    expect(importNoteApplies(true, START)).toBe(true)
+    vi.setSystemTime(new Date(START))
+    expect(importNoteApplies(true, START)).toBe(false)
+    vi.setSystemTime(new Date('2027-01-05T13:00:00.000Z'))
+    expect(importNoteApplies(true, START)).toBe(false)
+  })
+
+  it('never turns a false server answer or an event with no start into true', () => {
+    vi.useFakeTimers({ now: new Date('2027-01-05T11:00:00.000Z') })
+    expect(importNoteApplies(false, START)).toBe(false)
+    expect(importNoteApplies(true, null)).toBe(false)
+    expect(importNoteApplies(undefined, START)).toBe(false)
   })
 })
