@@ -694,6 +694,73 @@ describe('PR #376 review M1: a Google edit never rewrites a past or completed ev
   }
 })
 
+// #419 review: a Google exception under another id that takes over an RDATE
+// link (#756) writes its link as a fresh row, never through the upsert's
+// conflict update. A refused rewrite of the row still leaves that link detached.
+describe('#419: the link of an RDATE row a Google exception takes over follows the row', () => {
+  const MASTER = 'rdate0419'
+  const FIRST_AT = new Date('2026-12-22T09:00:00Z')
+  const RDATE_AT = new Date('2027-01-08T15:00:00Z')
+  const RDATE_ID = `${MASTER}_20270108T150000Z`
+  const TAKEOVER_ID = `${MASTER}_other`
+  const HALF_HOUR_MS = 30 * 60_000
+  const utc = (at: Date) => ({ dateTime: at.toISOString(), timeZone: 'UTC' })
+  const RDATE_MASTER: GoogleEvent = {
+    id: MASTER,
+    iCalUID: `${MASTER}@google.com`,
+    etag: '"m1"',
+    status: 'confirmed',
+    summary: 'Weekly',
+    start: utc(FIRST_AT),
+    end: utc(new Date(FIRST_AT.getTime() + HALF_HOUR_MS)),
+    recurrence: ['RRULE:FREQ=WEEKLY', 'RDATE:20270108T150000Z'],
+  }
+  const TAKEOVER: GoogleEvent = {
+    id: TAKEOVER_ID,
+    iCalUID: `${MASTER}@google.com`,
+    etag: '"c1"',
+    status: 'confirmed',
+    summary: 'Weekly (edited)',
+    recurringEventId: MASTER,
+    originalStartTime: utc(RDATE_AT),
+    start: utc(RDATE_AT),
+    end: utc(new Date(RDATE_AT.getTime() + HALF_HOUR_MS)),
+  }
+
+  for (const [why, change, after] of [
+    ['fixed', { fixed: true }, 'detached'],
+    ['completed', { status: 'completed' }, 'detached'],
+    ['left as it was', {}, 'active'],
+  ] as const) {
+    it(`a row ${why} after the state read leaves the new link ${after}`, async () => {
+      read.listGoogleEvents.mockResolvedValueOnce(listed([RDATE_MASTER], TOKEN_1))
+      expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+      const rdate = await linkOf(RDATE_ID)
+      expect(rdate).toMatchObject({ kind: 'override', state: 'active' })
+      const before = await eventById(rdate!.eventId)
+      read.listGoogleEvents.mockResolvedValueOnce(listed([TAKEOVER], TOKEN_2))
+      const raced = justBefore('with "guard"', async () => {
+        if (Object.keys(change).length > 0) {
+          await db.update(events).set(change).where(eq(events.id, rdate!.eventId!))
+        }
+      })
+
+      expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+      expect(raced()).toBe(true)
+      expect(await linkOf(RDATE_ID)).toBeUndefined()
+      expect(await linkOf(TAKEOVER_ID)).toMatchObject({
+        state: after,
+        eventId: rdate!.eventId,
+        etag: TAKEOVER.etag,
+      })
+      expect((await eventById(rdate!.eventId))!.title).toBe(
+        after === 'active' ? TAKEOVER.summary : before!.title,
+      )
+    })
+  }
+})
+
 // #421: a run's batch lands up to a lease after its `now`. A row that starts in
 // between was upcoming when the run planned, but has started by the time the
 // batch is written: the guards judge it at that instant, so it stays.
