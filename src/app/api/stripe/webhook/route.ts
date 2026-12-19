@@ -31,6 +31,31 @@ function isPlan(plan: string): plan is Plan {
   return Object.hasOwn(TIER_CREDITS, plan)
 }
 
+// The subscription statuses a checkout may still grant its plan under. A late
+// or resent checkout whose subscription has since ended or stopped being paid
+// for must not hand the account a plan (or relink its customer) again.
+const PLAN_GRANTING_STATUSES: readonly string[] = [
+  'active',
+  'trialing',
+] satisfies Stripe.Subscription.Status[]
+
+// The one invoice billing reason invoice.paid credits: a renewal. The first
+// period is credited by checkout.session.completed instead (Stripe may deliver
+// the two in either order, and its first invoice can arrive before the account
+// is linked to the customer or has its plan). A plan change's proration invoice
+// (`subscription_update`), a manual invoice and the rest are not a new period:
+// they credit nothing, and the new tier's grant arrives with the next renewal.
+const CREDITED_BILLING_REASON: Stripe.Invoice.BillingReason = 'subscription_cycle'
+
+function tierForPrice(priceId: string | undefined): CheckoutTier | undefined {
+  const tierByPrice: Readonly<Record<string, CheckoutTier>> = {
+    [env.STRIPE_PRICE_ID_STARTER]: 'starter',
+    [env.STRIPE_PRICE_ID_GROWTH]: 'growth',
+    [env.STRIPE_PRICE_ID_PRO]: 'pro',
+  }
+  return priceId && Object.hasOwn(tierByPrice, priceId) ? tierByPrice[priceId] : undefined
+}
+
 // Stripe delivers an event at least once and can resend it, so the credit's
 // ledger id comes from the event id: a second delivery hits the same primary
 // key and inserts nothing. Each event pays out at most one credit.
@@ -101,26 +126,46 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         )
         return NextResponse.json({ received: true })
       }
-      const credits = TIER_CREDITS[tier]
       const subscriptionId = session.subscription as string | null
+      let plan: CheckoutTier = tier
       let resetAt: Date | null = null
+      let grantsPlan = true
 
+      // The plan and reset date come from the subscription as it is NOW, not
+      // the session's metadata: Stripe can deliver or resend this event long
+      // after a portal plan change or a cancellation.
       if (subscriptionId) {
         const sub = await stripe.subscriptions.retrieve(subscriptionId)
-        const periodEnd = sub.items.data[0]?.current_period_end
-        resetAt = periodEnd != null ? new Date(periodEnd * 1000) : null
+        const item = sub.items.data[0]
+        plan = tierForPrice(item?.price?.id) ?? tier
+        resetAt = item?.current_period_end != null ? new Date(item.current_period_end * 1000) : null
+        grantsPlan = PLAN_GRANTING_STATUSES.includes(sub.status)
+        if (!grantsPlan) {
+          logger.warn(
+            {
+              event: 'stripe_checkout_subscription_inactive',
+              status: sub.status,
+              stripeEventId: event.id,
+            },
+            'Stripe checkout for a subscription no longer active; plan not set',
+          )
+        }
       }
 
-      await db
-        .update(users)
-        .set({
-          plan: tier,
-          ...(customerId ? { stripeCustomerId: customerId } : {}),
-          ...(resetAt ? { tokenResetAt: resetAt } : {}),
-        })
-        .where(eq(users.id, userId))
+      if (grantsPlan) {
+        await db
+          .update(users)
+          .set({
+            plan,
+            ...(customerId ? { stripeCustomerId: customerId } : {}),
+            ...(resetAt ? { tokenResetAt: resetAt } : {}),
+          })
+          .where(eq(users.id, userId))
+      }
 
-      await creditTokens(event.id, userId, credits, 'monthly_grant')
+      // The first period's grant, at the tier this checkout bought. Keyed on
+      // the event id, so a resend never pays it twice.
+      await creditTokens(event.id, userId, TIER_CREDITS[tier], 'monthly_grant')
     }
 
     if (session.mode === 'payment' && metadata?.credits) {
@@ -133,6 +178,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   if (event.type === 'invoice.paid') {
     const invoice = event.data.object as Stripe.Invoice
+    if (invoice.billing_reason !== CREDITED_BILLING_REASON) {
+      logger.info(
+        {
+          event: 'stripe_invoice_not_credited',
+          billingReason: invoice.billing_reason,
+          stripeEventId: event.id,
+        },
+        'Invoice paid is not a renewal; not credited',
+      )
+      return NextResponse.json({ received: true })
+    }
     const customerId = invoice.customer as string
     const user = await getUserByCustomerId(customerId)
     if (!user?.plan) return NextResponse.json({ received: true })
@@ -167,14 +223,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (event.type === 'customer.subscription.updated') {
     const subscription = event.data.object as Stripe.Subscription
     const customerId = subscription.customer as string
-    const priceId = subscription.items.data[0]?.price.id
-
-    const tierByPrice: Record<string, 'starter' | 'growth' | 'pro'> = {
-      [env.STRIPE_PRICE_ID_STARTER]: 'starter',
-      [env.STRIPE_PRICE_ID_GROWTH]: 'growth',
-      [env.STRIPE_PRICE_ID_PRO]: 'pro',
-    }
-    const newTier = priceId ? tierByPrice[priceId] : undefined
+    const newTier = tierForPrice(subscription.items.data[0]?.price.id)
 
     if (subscription.status === 'active' && newTier) {
       await db.update(users).set({ plan: newTier }).where(eq(users.stripeCustomerId, customerId))
