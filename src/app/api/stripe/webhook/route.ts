@@ -95,7 +95,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       const { tier } = metadata
       // Acknowledged (200) so Stripe stops retrying, but nothing is written.
       if (!isCheckoutTier(tier)) {
-        logger.warn({ event: 'stripe_unknown_tier', tier }, 'Stripe checkout tier unknown; ignored')
+        logger.warn(
+          { event: 'stripe_unknown_tier', tier, stripeEventId: event.id },
+          'Stripe checkout tier unknown; ignored',
+        )
         return NextResponse.json({ received: true })
       }
       const credits = TIER_CREDITS[tier]
@@ -136,7 +139,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     if (!isPlan(user.plan)) {
       logger.warn(
-        { event: 'stripe_unknown_plan', plan: user.plan },
+        { event: 'stripe_unknown_plan', plan: user.plan, stripeEventId: event.id },
         'Invoice paid for an unknown plan; not credited',
       )
       return NextResponse.json({ received: true })

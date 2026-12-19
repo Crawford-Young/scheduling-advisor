@@ -246,7 +246,7 @@ describe('POST /api/stripe/webhook', () => {
       expect(mockInsert).not.toHaveBeenCalled()
       expect(mockRetrieveSubscription).not.toHaveBeenCalled()
       expect(mockLoggerWarn).toHaveBeenCalledWith(
-        { event: 'stripe_unknown_tier', tier },
+        { event: 'stripe_unknown_tier', tier, stripeEventId: expect.any(String) },
         expect.any(String),
       )
     },
@@ -267,7 +267,7 @@ describe('POST /api/stripe/webhook', () => {
       expect(mockInsert).not.toHaveBeenCalled()
       expect(mockUpdate).not.toHaveBeenCalled()
       expect(mockLoggerWarn).toHaveBeenCalledWith(
-        { event: 'stripe_unknown_plan', plan },
+        { event: 'stripe_unknown_plan', plan, stripeEventId: 'evt_test' },
         expect.any(String),
       )
     },
