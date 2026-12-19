@@ -224,7 +224,7 @@ export async function getReplyPendingAction(conversationId: string): Promise<boo
 
 // getConversationMessages (src/server/queries/conversations.ts) performs no
 // auth or ownership check itself, so this wrapper enforces both before
-// delegating — mirrors the guard pattern used by deleteConversation above.
+// delegating.
 export async function getConversationMessagesAction(
   conversationId: string,
 ): Promise<ConversationMessage[]> {
