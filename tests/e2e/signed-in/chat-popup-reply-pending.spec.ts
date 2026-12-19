@@ -84,8 +84,10 @@ test('the popup waits for a reply still being generated, then shows it', async (
   await page.goto('/calendar', { timeout: COLD_ROUTE_TIMEOUT_MS })
 
   const panel = page.getByRole('dialog', { name: 'Cy assistant' })
+  // Clicks again only while the panel is still shut: once it opens the fab
+  // unmounts, and a click on it would wait out the test.
   await expect(async () => {
-    await page.getByRole('button', { name: 'Open Cy' }).click()
+    if (!(await panel.isVisible())) await page.getByRole('button', { name: 'Open Cy' }).click()
     await expect(panel).toBeVisible({ timeout: OPEN_ATTEMPT_MS })
   }).toPass({ timeout: COLD_ROUTE_TIMEOUT_MS })
 

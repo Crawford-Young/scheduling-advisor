@@ -755,6 +755,19 @@ describe('ChatPopup', () => {
       expect(getLatestConversationMock).toHaveBeenCalledTimes(2)
     })
 
+    it('stops polling on a /chat route, where the popup renders nothing', async () => {
+      pendingLatest()
+      const { rerender } = render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
+      mockPathname = '/chat/conv-1'
+      rerender(<ChatPopup />)
+      expect(vi.getTimerCount()).toBe(0)
+      await pollTimes(3)
+      expect(getReplyPendingActionMock).not.toHaveBeenCalled()
+    })
+
     it('ignores a read that lands after the panel closed', async () => {
       pendingLatest()
       await openPending()
