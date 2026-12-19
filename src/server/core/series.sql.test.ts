@@ -574,7 +574,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
 })
 
 describe('deleteSeriesFor’s DELETEs (#291)', () => {
-  it('"delete future": a row goes when it is not fixed itself or the series row is', async () => {
+  it('"delete future": a row goes when it is not fixed itself or the series row is, and no check-in names it', async () => {
     proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
 
     const result = await deleteSeriesFor(USER, { id: SERIES, mode: 'deleteFuture' })
@@ -582,7 +582,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
     expect(result).toEqual({ data: { success: true } })
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and ("events"."fixed" = ? or exists (${FIXED_SERIES_ROW})))`,
+        sql: `delete from "events" where (${UPCOMING_PENDING} and ("events"."fixed" = ? or exists (${FIXED_SERIES_ROW})) and ${NO_CHECK_IN})`,
         params: [...UPCOMING_PENDING_PARAMS, false, SERIES, USER, true],
       },
       {
@@ -599,7 +599,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
 
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and not exists (${FIXED_SERIES_ROW}) and ${NO_FIXED_OCCURRENCE})`,
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_CHECK_IN} and not exists (${FIXED_SERIES_ROW}) and ${NO_FIXED_OCCURRENCE})`,
         params: [...UPCOMING_PENDING_PARAMS, false, SERIES, USER, true, SERIES, USER, true],
       },
       {

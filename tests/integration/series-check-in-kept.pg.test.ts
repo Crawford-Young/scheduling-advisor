@@ -1,8 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // A series rebuild never deletes an upcoming pending occurrence that carries a
-// check-in (#771, docs/agents/series-and-habits.md). Both rebuilds are run here
-// against a real Postgres: a rule edit in Cybond (`updateSeriesFor`) and a
+// check-in (#771, docs/agents/series-and-habits.md), and "Delete future" keeps
+// it as a one-off (#795). Both rebuilds are run here against a real Postgres:
+// a rule edit in Cybond (`updateSeriesFor`) and a
 // Google import sync that reads a changed master (`syncGoogleCalendar`, whose
 // series clear is `seriesClears`). The checked-in row must keep its id, so its
 // `check_ins.event_id` still names it, and the rebuild must put no second
@@ -33,9 +34,11 @@ import {
 import {
   countKeptFixedOccurrencesFor,
   createSeriesFor,
+  deleteSeriesFor,
   updateSeriesFor,
 } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
+import { generateEvents } from '@/server/generation'
 import { disconnectImport } from '@/server/google-import/manage'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
@@ -347,6 +350,53 @@ async function ownRowsAt(startAt: Date) {
     .from(events)
     .where(and(eq(events.userId, OWNER), eq(events.startAt, startAt)))
 }
+
+/** The owner's upcoming pending rows, whatever their series, earliest first. */
+async function ownUpcoming() {
+  return db
+    .select({ id: events.id, seriesId: events.seriesId })
+    .from(events)
+    .where(
+      and(eq(events.userId, OWNER), eq(events.status, 'pending'), gt(events.startAt, new Date())),
+    )
+    .orderBy(asc(events.startAt))
+}
+
+// #795, owner ruling: "Keep checked-in rows". "Delete future" keeps an upcoming
+// occurrence a check-in names, as it keeps one fixed on its own: the series
+// row's delete leaves it a one-off (the FK's SET NULL) with its id, so the
+// check-in still names it, and no series is left to generate beside it.
+describe('"Delete future" keeps a checked-in upcoming occurrence (#795)', () => {
+  it.each([
+    ['the app', {}],
+    ['Cy and MCP (unlessFixed)', { unlessFixed: true }],
+  ])('%s: the row stays a one-off with its check-in; the rest go', async (_, options) => {
+    const seeded = await seedCheckedIn('Gym, deleted ahead')
+    expect((await upcomingOf(seeded.id)).length).toBeGreaterThan(CHECKED_IN_INDEX + 1)
+
+    const result = await deleteSeriesFor(OWNER, { id: seeded.id, mode: 'deleteFuture' }, options)
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(await ownUpcoming()).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    expect(await checkInEventIds()).toEqual([seeded.checkedIn])
+    const series = await db.select().from(eventSeries).where(eq(eventSeries.id, seeded.id))
+    expect(series).toEqual([])
+    // No series is left to sweep: nothing is generated beside the kept row.
+    await generateEvents(OWNER)
+    expect(await ownUpcoming()).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+  })
+
+  it('a fixed series: its checked-in row stays too, fixed as the series left it', async () => {
+    const seeded = await seedCheckedIn('Gym, fixed and deleted ahead', { fixed: true })
+
+    const result = await deleteSeriesFor(OWNER, { id: seeded.id, mode: 'deleteFuture' })
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(await ownUpcoming()).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    expect(await fixedOf(seeded.checkedIn)).toBe(true)
+    expect(await checkInEventIds()).toEqual([seeded.checkedIn])
+  })
+})
 
 describe('an import sync’s series rebuild keeps a checked-in upcoming occurrence (#771)', () => {
   it('a changed master keeps the row and its check-in, and puts no second row on its slot', async () => {

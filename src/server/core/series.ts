@@ -1426,11 +1426,13 @@ export async function rebuildSeriesWeekday(
 /**
  * How many of a series' occurrences a change would keep (#285, #481): its
  * upcoming pending occurrences fixed on their own (none when the series row is
- * fixed itself). The `delete` kind counts exactly that, what `deleteFuture`
- * spares. The `edit` kind adds the rows a Google link points at and the rows
- * a check-in names (#771), which a rule edit also spares (`notLinked` and
- * `noCheckIn` in `editRule`); one WHERE, so a row that is two of those counts
- * once. A series `userId` does not own counts zero.
+ * fixed itself). The `delete` kind counts exactly that, the fixed rows
+ * `deleteFuture` spares (its line says "fixed occurrences"), not the rows a
+ * check-in names, which it also spares (#795). The `edit` kind adds the rows a
+ * Google link points at and the rows a check-in names (#771), which a rule
+ * edit also spares (`notLinked` and `noCheckIn` in `editRule`); one WHERE, so a
+ * row that is two of those counts once. A series `userId` does not own counts
+ * zero.
  */
 export async function countKeptFixedOccurrencesFor(
   userId: string,
@@ -1458,8 +1460,11 @@ export async function countKeptFixedOccurrencesFor(
  * occurrences. An occurrence fixed on its own is never one of them (#285): the
  * occurrences' DELETE takes a row only when it is not fixed itself, or when
  * the series row is fixed (the delete dialog says so, and its occurrences are
- * fixed because the series is). A kept occurrence stays on the calendar as a
- * one-off: the series row's delete nulls its `series_id` (the FK's SET NULL).
+ * fixed because the series is). Nor is one a check-in names, fixed or not
+ * (#795, owner ruling: "Keep checked-in rows"), so its check-in still names it.
+ * A kept occurrence stays on the calendar as a one-off: the series row's delete
+ * nulls its `series_id` (the FK's SET NULL), so no sweep regenerates or deletes
+ * beside it.
  * With `unlessFixed` nothing goes when the series row is fixed or
  * any occurrence of the series is, whatever its status or time (the rule
  * `getWriteTargetFor` reads by). An occurrence that is past or completed
@@ -1494,20 +1499,30 @@ export async function deleteSeriesFor(
     const noFixedSeries = notExists(fixedSeriesRow(id, userId))
     // Each row's own `fixed = false` is what a concurrent fix is re-checked
     // against; the subqueries make each statement all or nothing.
-    occurrences = allOf(upcoming, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
+    occurrences = allOf(
+      upcoming,
+      eq(events.fixed, false),
+      noCheckIn(),
+      noFixedSeries,
+      noFixedOccurrence,
+    )
     series = allOf(seriesRow, eq(eventSeries.fixed, false), noFixedOccurrence)
   } else {
-    occurrences = allOf(upcoming, or(eq(events.fixed, false), exists(fixedSeriesRow(id, userId))))
+    occurrences = allOf(
+      upcoming,
+      or(eq(events.fixed, false), exists(fixedSeriesRow(id, userId))),
+      noCheckIn(),
+    )
   }
 
   // `keep` leaves every occurrence in place: the FK's SET NULL (events.seriesId)
   // unlinks them from the deleted series. `deleteFuture` removes only future
   // pending occurrences before the series row goes, less any fixed on its own
-  // (above), in ONE `db.batch` (one transaction on neon-http) that first locks
-  // the series row (#447). The sweep's guarded write UPDATEs that row before it
-  // inserts (`writeGuardedGeneration`), so it either committed first, and the
-  // occurrences' DELETE removes its rows, or it waits for the batch and then
-  // finds no row to claim. Two separate DELETEs let a sweep insert between
+  // and any a check-in names (above, #795), in ONE `db.batch` (one transaction
+  // on neon-http) that first locks the series row (#447). The sweep's guarded
+  // write UPDATEs that row before it inserts (`writeGuardedGeneration`), so it
+  // either committed first, and the occurrences' DELETE removes its rows, or it
+  // waits for the batch and then finds no row to claim. Two separate DELETEs let a sweep insert between
   // them, and the series row's delete unlinked its rows into one-offs.
   // Past/completed rows are untouched either way.
   const removeSeries = () => db.delete(eventSeries).where(series).returning({ id: eventSeries.id })

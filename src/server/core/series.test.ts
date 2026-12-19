@@ -194,12 +194,16 @@ const FIXED_SERIES_OF_B = {
 
 const NOT_FIXED_ITSELF = { op: 'eq', col: 'events.fixed', val: false }
 
-/** The app's "delete future" predicate: upcoming rows, less those fixed on their own. */
+/**
+ * The app's "delete future" predicate: upcoming rows, less those fixed on their
+ * own and those a check-in names (#795).
+ */
 const KEPT_OUT_FUTURE_PENDING_OF_B = {
   op: 'and',
   args: [
     FUTURE_PENDING_OF_B,
     { op: 'or', args: [NOT_FIXED_ITSELF, { op: 'exists', query: expect.anything() }] },
+    NO_CHECK_IN,
   ],
 }
 
@@ -2815,6 +2819,7 @@ describe('deleteSeriesFor', () => {
       args: [
         FUTURE_PENDING_OF_B,
         { op: 'or', args: [NOT_FIXED_ITSELF, { op: 'exists', query: expect.anything() }] },
+        NO_CHECK_IN,
       ],
     })
     // The subquery is the caller's own fixed series row; the other select is the batch's lock.
@@ -2823,6 +2828,17 @@ describe('deleteSeriesFor', () => {
     expect(mockSelectWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
     // The series row's own DELETE is what it was.
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+  })
+
+  // #795, owner ruling: "Keep checked-in rows". Such a row stays, as one fixed
+  // on its own does: the series row's delete leaves it a one-off.
+  it('keeps an upcoming occurrence a check-in names when future events go (#795)', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
+
+    const [occurrences] = mockDeleteWhere.mock.calls[0]! as [{ args: unknown[] }]
+    expect(occurrences.args).toContainEqual(NO_CHECK_IN)
   })
 
   it('answers Not found when the user owns no such series', async () => {
@@ -2921,6 +2937,8 @@ describe('deleteSeriesFor with unlessFixed', () => {
       args: [
         FUTURE_PENDING_OF_B,
         { op: 'eq', col: 'events.fixed', val: false },
+        // #795: a checked-in upcoming row stays, a one-off once the series goes.
+        NO_CHECK_IN,
         NO_FIXED_SERIES_ROW,
         NO_FIXED_OCCURRENCE,
       ],
