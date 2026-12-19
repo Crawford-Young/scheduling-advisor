@@ -50,8 +50,12 @@ vi.mock('@/server/queries/google-calendar-connection', () => ({
 const listImportCalendarsMock = vi.hoisted(() =>
   vi.fn<(userId: string) => Promise<unknown[]>>(async () => []),
 )
+const hasSelectedMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<boolean>>(async () => false),
+)
 vi.mock('@/server/google-import/manage', () => ({
   listImportCalendars: (userId: string) => listImportCalendarsMock(userId),
+  hasSelectedImportCalendars: (userId: string) => hasSelectedMock(userId),
 }))
 vi.mock('@/server/actions/google-import', () => ({
   refreshGoogleImportCalendars: vi.fn(),
@@ -119,6 +123,7 @@ describe('SettingsPage', () => {
     beforeEach(() => {
       listImportCalendarsMock.mockClear()
       importScopesMock.mockClear()
+      hasSelectedMock.mockClear()
     })
 
     it('is absent, and nothing is read, while Google Calendar is not connected', async () => {
@@ -158,6 +163,37 @@ describe('SettingsPage', () => {
       expect(
         await screen.findByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
       ).toBeInTheDocument()
+    })
+  })
+
+  // #407: a disconnect that cleared the tokens but failed to stop the import
+  // leaves calendars selected while Google is not connected. The control to
+  // finish it (keep or remove the imported events) stays reachable.
+  describe('An unfinished disconnect', () => {
+    beforeEach(() => hasSelectedMock.mockClear())
+
+    it('offers to finish it, asking about the imported events, while not connected', async () => {
+      hasSelectedMock.mockResolvedValueOnce(true)
+      await renderPage()
+      expect(hasSelectedMock).toHaveBeenCalledWith('user-1')
+      const integrations = screen.getByRole('region', { name: 'Integrations' })
+      expect(within(integrations).getByRole('button', { name: 'Connect' })).toBeInTheDocument()
+      fireEvent.click(within(integrations).getByRole('button', { name: 'Finish disconnecting' }))
+      expect(
+        await screen.findByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
+      ).toBeInTheDocument()
+    })
+
+    it('offers nothing when no calendar is still selected', async () => {
+      await renderPage()
+      expect(screen.queryByRole('button', { name: 'Finish disconnecting' })).not.toBeInTheDocument()
+    })
+
+    it('is not read while Google Calendar is connected', async () => {
+      connectionMock.mockResolvedValueOnce('connected')
+      await renderPage()
+      expect(hasSelectedMock).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: 'Finish disconnecting' })).not.toBeInTheDocument()
     })
   })
 

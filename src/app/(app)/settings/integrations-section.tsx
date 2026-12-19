@@ -37,6 +37,11 @@ interface IntegrationsSectionProps {
   readonly vapidPublicKey: string
   /** The person has Google calendars in the import picker: Disconnect asks about their events. */
   readonly hasImportedCalendars?: boolean
+  /**
+   * Not connected, yet a calendar is still selected: a disconnect cleared the
+   * tokens but its import step failed (#407). Offers to finish it.
+   */
+  readonly unfinishedDisconnect?: boolean
 }
 
 export function IntegrationsSection({
@@ -44,10 +49,12 @@ export function IntegrationsSection({
   remindersEnabled,
   vapidPublicKey,
   hasImportedCalendars = false,
+  unfinishedDisconnect = false,
 }: IntegrationsSectionProps): React.JSX.Element {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const connected = status === 'connected'
+  const unfinished = !connected && unfinishedDisconnect
 
   function handleConnect(): void {
     startTransition(async () => {
@@ -80,7 +87,11 @@ export function IntegrationsSection({
       <div className="divide-border divide-y">
         <Row
           label="Google Calendar"
-          description={`${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`}
+          description={
+            unfinished
+              ? "Not connected, but the last disconnect didn't finish: finish it to stop the import."
+              : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
+          }
           trailing={
             connected ? (
               hasImportedCalendars ? (
@@ -90,6 +101,17 @@ export function IntegrationsSection({
                   Disconnect
                 </Button>
               )
+            ) : unfinished ? (
+              <div className="flex flex-wrap justify-end gap-2">
+                <DisconnectWithImport
+                  onDisconnect={handleDisconnect}
+                  disabled={isPending}
+                  triggerLabel="Finish disconnecting"
+                />
+                <Button onClick={handleConnect} disabled={isPending}>
+                  Connect
+                </Button>
+              </div>
             ) : (
               <Button onClick={handleConnect} disabled={isPending}>
                 Connect
@@ -107,12 +129,15 @@ export function IntegrationsSection({
 interface DisconnectWithImportProps {
   readonly onDisconnect: (imported: ImportDisconnectMode) => void
   readonly disabled: boolean
+  /** The button that opens the dialog: Disconnect, or Finish disconnecting (#407). */
+  readonly triggerLabel?: string
 }
 
 /** Disconnect for a person importing from Google: keep (the default) or remove its events. */
 function DisconnectWithImport({
   onDisconnect,
   disabled,
+  triggerLabel = 'Disconnect',
 }: DisconnectWithImportProps): React.JSX.Element {
   const id = useId()
   const [imported, setImported] = useState<ImportDisconnectMode>('keep')
@@ -120,7 +145,7 @@ function DisconnectWithImport({
     <AlertDialog onOpenChange={(open) => (open ? setImported('keep') : undefined)}>
       <AlertDialogTrigger asChild>
         <Button variant="outline" disabled={disabled}>
-          Disconnect
+          {triggerLabel}
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent className={DIALOG_GUTTER_CLASS}>

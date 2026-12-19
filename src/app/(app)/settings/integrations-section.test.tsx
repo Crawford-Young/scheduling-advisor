@@ -176,6 +176,51 @@ describe('IntegrationsSection', () => {
     })
   })
 
+  // #407: the tokens are cleared before the import stops, so a failed import
+  // step leaves the person not connected with calendars still selected. The
+  // disconnect stays reachable, with its keep-or-remove question.
+  describe('An unfinished disconnect', () => {
+    function renderUnfinished(): void {
+      render(<IntegrationsSection {...PROPS} status="not_connected" unfinishedDisconnect />)
+    }
+
+    it('says the disconnect did not finish, beside Connect', () => {
+      renderUnfinished()
+      expect(
+        screen.getByText(
+          "Not connected, but the last disconnect didn't finish: finish it to stop the import.",
+        ),
+      ).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument()
+    })
+
+    it('retries the disconnect with the chosen answer, then refreshes', async () => {
+      mockDisconnect.mockResolvedValue(undefined)
+      renderUnfinished()
+      await userEvent.click(screen.getByRole('button', { name: 'Finish disconnecting' }))
+      const dialog = screen.getByRole('alertdialog', { name: 'Disconnect Google Calendar?' })
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'Remove upcoming ones' }))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+      await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
+      expect(mockDisconnect).toHaveBeenCalledExactlyOnceWith({ imported: 'remove' })
+    })
+
+    it('shows the plain status when nothing is left to finish', () => {
+      render(<IntegrationsSection {...PROPS} status="not_connected" />)
+      expect(screen.queryByRole('button', { name: 'Finish disconnecting' })).not.toBeInTheDocument()
+    })
+
+    it('axe clean, in dark and light themes', async () => {
+      renderUnfinished()
+      const { axe } = await import('jest-axe')
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(document.body)).toHaveNoViolations()
+      }
+      document.documentElement.className = ''
+    })
+  })
+
   it('axe clean', async () => {
     const { container } = render(<IntegrationsSection {...PROPS} status="connected" />)
     const { axe } = await import('jest-axe')

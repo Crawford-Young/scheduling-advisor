@@ -21,7 +21,7 @@ import {
   getCalendarConnection,
   hasGoogleImportScopes,
 } from '@/server/queries/google-calendar-connection'
-import { listImportCalendars } from '@/server/google-import/manage'
+import { hasSelectedImportCalendars, listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
@@ -53,6 +53,11 @@ export default async function SettingsPage({
         listImportCalendars(session.user.id),
       ])
     : [false, []]
+  // #407: not connected with a calendar still selected is a disconnect whose
+  // import step failed after the tokens were cleared; Integrations offers to finish it.
+  const unfinishedDisconnect = googleConnected
+    ? false
+    : await hasSelectedImportCalendars(session.user.id)
   const [connections, timeZone] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
@@ -108,6 +113,7 @@ export default async function SettingsPage({
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
             hasImportedCalendars={importCalendars.length > 0}
+            unfinishedDisconnect={unfinishedDisconnect}
           />
           {/* Each control saves on its own: nothing here joins the sticky Save. */}
           {googleConnected ? (

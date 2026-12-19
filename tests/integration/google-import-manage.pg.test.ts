@@ -27,12 +27,13 @@ import {
 } from '@/db/schema'
 import {
   disconnectImport,
+  hasSelectedImportCalendars,
   listImportCalendars,
   refreshImportCalendars,
   restoreImport,
   setImportCalendarSelected,
 } from '@/server/google-import/manage'
-import { syncIfStale } from '@/server/google-import/runs'
+import { SYNC_ON_READ_HOLD_MS, syncIfStale } from '@/server/google-import/runs'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '7b000000-0000-4000-8000-00000000007b'
@@ -392,6 +393,17 @@ describe('disconnectImport', () => {
   })
 })
 
+describe('hasSelectedImportCalendars (#407: an unfinished disconnect)', () => {
+  it("is true while one of the person's own calendars is still selected, false after a disconnect", async () => {
+    expect(await hasSelectedImportCalendars(OWNER)).toBe(true)
+    await disconnectImport(OWNER, 'keep', NOW)
+    expect(await hasSelectedImportCalendars(OWNER)).toBe(false)
+    // The stranger's selected calendar never counts for anyone else.
+    expect(await hasSelectedImportCalendars(STRANGER)).toBe(true)
+    expect(await hasSelectedImportCalendars(IDLE)).toBe(false)
+  })
+})
+
 describe('restoreImport', () => {
   it('clears the suppressed and target-less non-fallback links, and resets the token and expansion', async () => {
     const live = await newEvent()
@@ -457,8 +469,8 @@ describe('syncIfStale', () => {
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
     expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran', deferred: 0 })
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [OWNER, CAL, NOW, expect.any(Function)],
-      [OWNER, WORK, NOW, expect.any(Function)],
+      [OWNER, CAL, NOW, expect.any(Function), SYNC_ON_READ_HOLD_MS],
+      [OWNER, WORK, NOW, expect.any(Function), SYNC_ON_READ_HOLD_MS],
     ])
   })
 
@@ -484,7 +496,9 @@ describe('syncIfStale', () => {
     await setOwn(WORK, { selected: false, lastSyncedAt: RECENT })
     await setOwn(CAL, { lastSyncedAt: STALE })
     expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran' })
-    expect(engine.syncGoogleCalendar.mock.calls).toEqual([[OWNER, CAL, NOW, expect.any(Function)]])
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [OWNER, CAL, NOW, expect.any(Function), SYNC_ON_READ_HOLD_MS],
+    ])
     expect(await syncIfStale(IDLE, () => NOW)).toEqual({ kind: 'none-selected' })
   })
 

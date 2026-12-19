@@ -1096,6 +1096,23 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     expect(claimed!.getTime()).toBeLessThanOrEqual(Date.now() + SYNC_LEASE_MS + CLOCK_SKEW_MS)
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, syncLockedUntil: null })
   })
+
+  it('#407, #411: a round’s shorter lease is claimed for that length, and its batch still lands', async () => {
+    const ROUND_LEASE_MS = 30_000
+    let claimed: Date | null = null
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      claimed = (await calendarState()).syncLockedUntil
+      return listed(FIRST, TOKEN_1)
+    })
+    const start = Date.now()
+    const outcome = await syncGoogleCalendar(OWNER, CAL, NOW, undefined, ROUND_LEASE_MS)
+
+    expect(claimed!.getTime()).toBeGreaterThanOrEqual(start + ROUND_LEASE_MS - CLOCK_SKEW_MS)
+    expect(claimed!.getTime()).toBeLessThanOrEqual(Date.now() + ROUND_LEASE_MS + CLOCK_SKEW_MS)
+    expect(outcome).toMatchObject({ kind: 'synced' })
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, syncLockedUntil: null })
+    expect((await counts()).events).toBeGreaterThan(0)
+  })
 })
 
 describe('the slice 3a review fixes (M1, Restore)', () => {

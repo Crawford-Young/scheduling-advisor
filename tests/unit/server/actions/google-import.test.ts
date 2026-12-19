@@ -8,8 +8,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockAuth = vi.hoisted(() => vi.fn())
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 const mockLimit = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
-const runs = vi.hoisted(() => ({ syncUserCalendars: vi.fn() }))
+const mockSyncNowLimit = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/redis', () => ({
+  ratelimit: { limit: mockLimit },
+  googleSyncNowRatelimit: { limit: mockSyncNowLimit },
+}))
+const runs = vi.hoisted(() => ({ syncUserCalendars: vi.fn(), syncPickedCalendars: vi.fn() }))
 vi.mock('@/server/google-import/runs', () => runs)
 const manage = vi.hoisted(() => ({
   restoreImport: vi.fn(),
@@ -20,8 +24,6 @@ vi.mock('@/server/google-import/manage', () => manage)
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-const sync = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
-vi.mock('@/server/google-import/sync', () => sync)
 /** The tasks the actions handed to `after()`, run by the test when it chooses. */
 const afterTasks = vi.hoisted((): (() => Promise<unknown>)[] => [])
 vi.mock('next/server', () => ({
@@ -41,7 +43,7 @@ import {
 import { CalendarNotConnectedError } from '@/server/services/errors'
 
 const CAL = 'person@example.com'
-const TALLY = { synced: 2, failed: 0, skipped: 1, lostLease: 0 }
+const TALLY = { synced: 2, failed: 0, skipped: 1, lostLease: 0, deferred: 0 }
 const TOKEN = 'ya29.secret-token'
 const URL_WITH_CAL = `https://www.googleapis.com/calendar/v3/calendars/${CAL}/events?access_token=${TOKEN}`
 
@@ -84,10 +86,11 @@ function wrappedQueryError(): DrizzleQueryError {
 beforeEach(() => {
   vi.clearAllMocks()
   afterTasks.length = 0
-  sync.syncGoogleCalendar.mockResolvedValue({ kind: 'synced' })
   mockAuth.mockResolvedValue({ user: { id: 'u1' } })
   mockLimit.mockResolvedValue({ success: true })
+  mockSyncNowLimit.mockResolvedValue({ success: true })
   runs.syncUserCalendars.mockResolvedValue(TALLY)
+  runs.syncPickedCalendars.mockResolvedValue(TALLY)
   manage.restoreImport.mockResolvedValue(undefined)
   manage.refreshImportCalendars.mockResolvedValue({ calendars: 3, newlySelected: [] })
   manage.setImportCalendarSelected.mockResolvedValue(undefined)
@@ -97,8 +100,15 @@ describe('syncGoogleImportNow', () => {
   it("syncs the session user's calendars and returns the tally", async () => {
     expect(await syncGoogleImportNow()).toEqual({ data: TALLY })
     expect(runs.syncUserCalendars).toHaveBeenCalledWith('u1')
-    expect(mockLimit).toHaveBeenCalledWith('u1')
     expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
+  })
+
+  // #407: a press costs up to 20 calendar syncs, so it has its own, slower
+  // window, and never spends the shared limiter the other actions share.
+  it('spends its own limiter, never the shared one (#407)', async () => {
+    await syncGoogleImportNow()
+    expect(mockSyncNowLimit).toHaveBeenCalledExactlyOnceWith('u1')
+    expect(mockLimit).not.toHaveBeenCalled()
   })
 
   it('refuses a signed-out caller', async () => {
@@ -108,13 +118,13 @@ describe('syncGoogleImportNow', () => {
   })
 
   it('refuses a caller over the rate limit', async () => {
-    mockLimit.mockResolvedValueOnce({ success: false })
+    mockSyncNowLimit.mockResolvedValueOnce({ success: false })
     expect(await syncGoogleImportNow()).toMatchObject({ code: 'rate_limited' })
     expect(runs.syncUserCalendars).not.toHaveBeenCalled()
   })
 
   it('fails OPEN when the limiter is unreachable', async () => {
-    mockLimit.mockRejectedValueOnce(new Error('upstash down'))
+    mockSyncNowLimit.mockRejectedValueOnce(new Error('upstash down'))
     const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     expect(await syncGoogleImportNow()).toEqual({ data: TALLY })
     reported.mockRestore()
@@ -215,25 +225,15 @@ describe('refreshGoogleImportCalendars', () => {
       calendars: 3,
       newlySelected: [CAL, team],
     })
-    sync.syncGoogleCalendar.mockRejectedValueOnce(
-      Object.assign(new Error(`params: ${CAL}`), { name: 'GaxiosError' }),
-    )
 
     expect(await refreshGoogleImportCalendars()).toEqual({ data: { calendars: 3 } })
-    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+    expect(runs.syncPickedCalendars).not.toHaveBeenCalled()
     expect(afterTasks).toHaveLength(1)
 
+    // One bounded round, the same as Sync now's (#414, #411): one at a time,
+    // a thrown run does not stop the next (runs.test.ts).
     await afterTasks[0]!()
-    // The first one throwing does not stop the second.
-    expect(sync.syncGoogleCalendar.mock.calls).toEqual([
-      ['u1', CAL, expect.any(Date)],
-      ['u1', team, expect.any(Date)],
-    ])
-    expect(logger.error).toHaveBeenCalledWith(
-      { userId: 'u1', errorName: 'GaxiosError' },
-      'Google import first sync threw',
-    )
-    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+    expect(runs.syncPickedCalendars).toHaveBeenCalledExactlyOnceWith('u1', [CAL, team])
   })
 
   it('refuses a signed-out caller and one over the rate limit', async () => {
@@ -380,21 +380,21 @@ describe('setGoogleImportCalendarSelected', () => {
 
   it("starts the selected calendar's first sync after the response, not an hour later", async () => {
     await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
-    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+    expect(runs.syncPickedCalendars).not.toHaveBeenCalled()
     expect(afterTasks).toHaveLength(1)
 
     await afterTasks[0]!()
-    expect(sync.syncGoogleCalendar).toHaveBeenCalledExactlyOnceWith('u1', CAL, expect.any(Date))
+    expect(runs.syncPickedCalendars).toHaveBeenCalledExactlyOnceWith('u1', [CAL])
   })
 
   it('schedules no sync for a deselect', async () => {
     await setGoogleImportCalendarSelected({ calendarId: CAL, selected: false })
     expect(afterTasks).toEqual([])
-    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+    expect(runs.syncPickedCalendars).not.toHaveBeenCalled()
   })
 
   it('logs a thrown first sync by its error name only, never the calendar id', async () => {
-    sync.syncGoogleCalendar.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
+    runs.syncPickedCalendars.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
     await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
 
     await expect(afterTasks[0]!()).resolves.toBeUndefined()
@@ -406,7 +406,7 @@ describe('setGoogleImportCalendarSelected', () => {
   })
 
   it("logs Google's status and reason when a first sync throws a Google refusal", async () => {
-    sync.syncGoogleCalendar.mockRejectedValueOnce(googleRefusal(401, 'UNAUTHENTICATED', 'status'))
+    runs.syncPickedCalendars.mockRejectedValueOnce(googleRefusal(401, 'UNAUTHENTICATED', 'status'))
     await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
 
     await expect(afterTasks[0]!()).resolves.toBeUndefined()
@@ -434,7 +434,7 @@ describe('logged error class of a failed statement (#661)', () => {
     manage.setImportCalendarSelected.mockRejectedValueOnce(wrappedQueryError())
     await setGoogleImportCalendarSelected({ calendarId: CAL, selected: false })
     manage.refreshImportCalendars.mockResolvedValueOnce({ calendars: 1, newlySelected: [CAL] })
-    sync.syncGoogleCalendar.mockRejectedValueOnce(wrappedQueryError())
+    runs.syncPickedCalendars.mockRejectedValueOnce(wrappedQueryError())
     await refreshGoogleImportCalendars()
     await afterTasks[0]!()
 

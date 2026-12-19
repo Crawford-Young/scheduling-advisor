@@ -280,6 +280,21 @@ export async function listImportCalendars(userId: string): Promise<ImportCalenda
     )
 }
 
+/**
+ * Whether one of `userId`'s calendars is still selected. Read while Google is
+ * not connected (#407): a disconnect clears the tokens before it stops the
+ * import, so a failed import step leaves calendars selected, and Settings then
+ * offers to finish the disconnect. One bounded owner-scoped read, no row out.
+ */
+export async function hasSelectedImportCalendars(userId: string): Promise<boolean> {
+  const rows = await db
+    .select({ one: sql`1` })
+    .from(googleImportCalendars)
+    .where(and(eq(googleImportCalendars.userId, userId), eq(googleImportCalendars.selected, true)))
+    .limit(1)
+  return rows.length > 0
+}
+
 /** The held `series` links' series: the series "remove" ends. */
 function heldSeriesIds(userId: string) {
   return db

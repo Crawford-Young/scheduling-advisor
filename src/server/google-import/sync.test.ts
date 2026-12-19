@@ -384,6 +384,20 @@ describe('the lease', () => {
     )
   })
 
+  // #407 / #411: a round bounds each calendar's lease to the time it has left,
+  // so a run its function outlives (or a killed function) frees the calendar soon.
+  it('claims for the lease length the round passes, never past SYNC_LEASE_MS', async () => {
+    play({ claimed: null })
+    const ROUND_LEASE_MS = 30_000
+
+    await syncGoogleCalendar(USER, CAL, NOW, undefined, ROUND_LEASE_MS)
+    await syncGoogleCalendar(USER, CAL, NOW, undefined, 2 * SYNC_LEASE_MS)
+    await syncGoogleCalendar(USER, CAL, NOW, undefined, 0.5)
+
+    const intervals = sent().map((statement) => /interval '(\d+) milliseconds'/.exec(statement)![1])
+    expect(intervals).toEqual([String(ROUND_LEASE_MS), String(SYNC_LEASE_MS), '1'])
+  })
+
   it('releases only the lease it claimed, after a successful run', async () => {
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
 
@@ -2981,6 +2995,23 @@ describe('the batch', () => {
     }
     const batch = batchCalls().map((call) => shape(call.sql))
     expect(batch.join('\n')).not.toContain('"events"."start_at" > ?')
+  })
+
+  it('judges the batch instant from a shorter lease’s own claim (#421, #411)', async () => {
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+    const ROUND_LEASE_MS = 30_000
+
+    await syncGoogleCalendar(USER, CAL, NOW, undefined, ROUND_LEASE_MS)
+
+    const claimedAt = new Date(LEASE.getTime() - ROUND_LEASE_MS).toISOString()
+    const guarded = batchCalls().filter((call) => shape(call.sql).includes(NOT_STARTED))
+    expect(guarded).toHaveLength(4)
+    for (const { params } of guarded) {
+      const at = params.findIndex(
+        (param, i) => param === NOW.toISOString() && params[i + 1] === claimedAt,
+      )
+      expect(at).toBeGreaterThanOrEqual(0)
+    }
   })
 
   it('deletes the links the plan drops before it writes the others (#756 RDATE)', async () => {

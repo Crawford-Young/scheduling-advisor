@@ -15,15 +15,15 @@ import { googleErrorFields, isGoogleApiNotSetUp } from '@/lib/google-error'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { checkRateLimit, type RateLimiter } from '@/lib/rate-limit-guard'
+import { googleSyncNowRatelimit } from '@/lib/redis'
 import {
   refreshImportCalendars,
   restoreImport,
   setImportCalendarSelected,
   type RefreshedCalendars,
 } from '@/server/google-import/manage'
-import { syncUserCalendars } from '@/server/google-import/runs'
-import { syncGoogleCalendar } from '@/server/google-import/sync'
+import { syncPickedCalendars, syncUserCalendars } from '@/server/google-import/runs'
 import { CalendarNotConnectedError } from '@/server/services/errors'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
@@ -41,20 +41,27 @@ interface SignedIn {
   readonly userId: string
 }
 
-/** The session user's id, or the refusal: signed out or over the rate limit. */
-async function caller(): Promise<SignedIn | GoogleImportActionError> {
+/**
+ * The session user's id, or the refusal: signed out or over the rate limit
+ * (the shared one, or the action's own `limiter`).
+ */
+async function caller(limiter?: RateLimiter): Promise<SignedIn | GoogleImportActionError> {
   const session = await auth()
   const userId = session?.user?.id
   if (!userId) return { error: 'Sign in to continue', code: 'unauthorized' }
-  if ((await checkRateLimit(userId)) === 'limited') {
+  if ((await checkRateLimit(userId, { limiter })) === 'limited') {
     return { error: 'Too many requests, try again shortly', code: 'rate_limited' }
   }
   return { userId }
 }
 
-/** "Sync now": syncs the caller's selected calendars, one at a time, and returns the tally. */
+/**
+ * "Sync now": syncs the caller's selected calendars, one at a time, within the
+ * round's budget, and returns the tally. A press costs up to 20 calendar syncs,
+ * so it has its own, slower limiter (#407).
+ */
 export async function syncGoogleImportNow(): Promise<SyncNowResult> {
-  const who = await caller()
+  const who = await caller(googleSyncNowRatelimit)
   if ('error' in who) return who
   try {
     const tally = await syncUserCalendars(who.userId)
@@ -171,22 +178,20 @@ export async function setGoogleImportCalendarSelected(
 }
 
 /**
- * Runs the calendars' syncs after the response, one at a time (never two at
- * once, as a round does). Never throws: a run that throws is logged by its
- * error's class name and Google's status and reason only, and the next
- * calendar still runs.
+ * Runs the calendars' first syncs after the response, as Sync now's bounded
+ * round (`syncPickedCalendars`: one at a time, within its budget, each lease
+ * ending with the round's, #414). Never throws: a round that throws is logged
+ * by its error's class name and Google's status and reason only.
  */
 function syncAfterPick(userId: string, calendarIds: readonly string[]): void {
   after(async () => {
-    for (const calendarId of calendarIds) {
-      try {
-        await syncGoogleCalendar(userId, calendarId, new Date())
-      } catch (err) {
-        logger.error(
-          { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
-          'Google import first sync threw',
-        )
-      }
+    try {
+      await syncPickedCalendars(userId, calendarIds)
+    } catch (err) {
+      logger.error(
+        { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
+        'Google import first sync threw',
+      )
     }
   })
 }

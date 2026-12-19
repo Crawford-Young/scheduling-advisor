@@ -89,6 +89,12 @@ export interface GoogleSyncTally {
   readonly lostLease: number
 }
 
+/** A round with a time budget ("Sync now", a pick's first sync): its tally and what it left. */
+export interface SyncNowTally extends GoogleSyncTally {
+  /** Not started: the round's time ran out first (#407). A later round syncs them. */
+  readonly deferred: number
+}
+
 /** A `calendarList` id is an address or a generated one; anything longer is not one. */
 export const MAX_CALENDAR_ID_LENGTH = 1024
 /** Google's alias for the primary calendar: never a stored key (the tables CHECK it). */
@@ -148,7 +154,7 @@ export interface GoogleImportDone<T> {
 }
 
 /** "Sync now": the tally of the caller's selected calendars, or why it did not run. */
-export type SyncNowResult = GoogleImportDone<GoogleSyncTally> | GoogleImportActionError
+export type SyncNowResult = GoogleImportDone<SyncNowTally> | GoogleImportActionError
 
 /** Restore: done (the next run re-imports), or why not. */
 export type RestoreImportResult = GoogleImportDone<null> | GoogleImportActionError
@@ -191,12 +197,19 @@ function plural(count: number, one: string, many: string): string {
 }
 
 /** "Sync now"'s tally as one plain sentence for Settings. */
-export function syncTallyText({ synced, failed, skipped, lostLease }: GoogleSyncTally): string {
-  if (synced + failed + skipped + lostLease === 0) return 'No calendars are selected.'
+export function syncTallyText({
+  synced,
+  failed,
+  skipped,
+  lostLease,
+  deferred,
+}: SyncNowTally): string {
+  if (synced + failed + skipped + lostLease + deferred === 0) return 'No calendars are selected.'
   const parts = [`${plural(synced, 'calendar', 'calendars')} synced`]
   if (failed > 0) parts.push(`${failed} failed`)
   if (skipped > 0) parts.push(`${skipped} skipped (already syncing)`)
   if (lostLease > 0) parts.push(`${lostLease} interrupted`)
+  if (deferred > 0) parts.push(`${deferred} not started (press Sync now again)`)
   return `${parts.join(', ')}.`
 }
 

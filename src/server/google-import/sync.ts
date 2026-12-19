@@ -82,7 +82,11 @@ import {
   type GoogleEventsList,
 } from '@/server/services/impl/google-calendar-read'
 
-/** How long one run holds a calendar: past it, another run may claim it. */
+/**
+ * The longest one run holds a calendar: past it, another run may claim it. A
+ * round passes a shorter lease, ending when its own time does (runs.ts), so a
+ * run its function cannot finish frees the calendar soon after (#407, #411).
+ */
 export const SYNC_LEASE_MS = 10 * 60_000
 /** A calendar with no zone of its own reads all-day dates in UTC. */
 const FALLBACK_TIME_ZONE = 'UTC'
@@ -1120,15 +1124,15 @@ async function generate(plan: SyncPlan, now: Date): Promise<Map<string, Generati
 
 /**
  * The instant the batch runs at, on the run's clock (#421): its `now` carried
- * on by the time since its claim (`lease` less `SYNC_LEASE_MS`), which the
+ * on by the time since its claim (`lease` less its length, `leaseMs`), which the
  * database measures at write time (`now()` stands still for the batch, one
  * transaction). The batch lands up to a lease after `now`, so a row that
  * started in between has started by this instant and no guard rewrites or
  * deletes it. On the run's clock, as the plan's `changeable` rule is: the
  * database's clock only measures the wait, so one clock's offset cancels.
  */
-function batchInstant(now: Date, lease: Date): SQL {
-  const claimed = new Date(lease.getTime() - SYNC_LEASE_MS)
+function batchInstant(now: Date, lease: Date, leaseMs: number): SQL {
+  const claimed = new Date(lease.getTime() - leaseMs)
   return sql`(${now.toISOString()}::timestamptz + (now() - ${claimed.toISOString()}::timestamptz))`
 }
 
@@ -1152,11 +1156,12 @@ function batchOf(
     /** Whether this calendar's iCalUID backfill list has run, this run or before (#736). */
     readonly uidBackfilled: boolean
   },
+  leaseMs: number,
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
   // Upcoming at the batch's own instant, never at the run's `now` (#421).
-  const upcoming = gt(events.startAt, batchInstant(now, lease))
+  const upcoming = gt(events.startAt, batchInstant(now, lease, leaseMs))
   const guard = db.$with('guard').as(
     db
       .update(googleImportCalendars)
@@ -1466,6 +1471,7 @@ async function run(
     readonly lastSummary: GoogleImportSummary | null
   },
   readCalendarList: CalendarListReader,
+  leaseMs: number,
 ): Promise<GoogleImportSummary> {
   const timeZone = claimed.timeZone ?? FALLBACK_TIME_ZONE
   const backgroundColor =
@@ -1608,10 +1614,20 @@ async function run(
   const keptToken = keepToken || adoptionRelist ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
     db.batch(
-      batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor, {
-        adoptCursor: adoptable.cursor,
-        uidBackfilled: uidBackfill || uidBackfilled === true,
-      }),
+      batchOf(
+        userId,
+        calendarId,
+        lease,
+        now,
+        keptToken,
+        plan,
+        backgroundColor,
+        {
+          adoptCursor: adoptable.cursor,
+          uidBackfilled: uidBackfill || uidBackfilled === true,
+        },
+        leaseMs,
+      ),
     ),
   )
   logger.info(
@@ -1646,21 +1662,25 @@ async function run(
  * run); on a failure records `stage:errorName` in `last_error` and keeps the
  * old token; always releases the lease it claimed, and only that one.
  * `readCalendarList` serves the colour backfill: a round passes its one shared
- * reader (runs.ts); alone, the run reads calendarList at most once.
+ * reader (runs.ts); alone, the run reads calendarList at most once. `leaseMs`
+ * is how long the claim holds: a round's time left, whole milliseconds, at
+ * least one and never more than `SYNC_LEASE_MS` (#407, #411).
  */
 export async function syncGoogleCalendar(
   userId: string,
   calendarId: string,
   now: Date,
   readCalendarList: CalendarListReader = calendarListOnce(userId),
+  leaseMs = SYNC_LEASE_MS,
 ): Promise<SyncOutcome> {
   const own = ownCalendar(userId, calendarId)
+  const holdMs = Math.min(SYNC_LEASE_MS, Math.max(1, Math.ceil(leaseMs)))
   // The lease is set and judged by the database's clock, never the caller's
   // `now`, cut to milliseconds so the value read back compares equal later.
   const [claimed] = await db
     .update(googleImportCalendars)
     .set({
-      syncLockedUntil: sql`date_trunc('milliseconds', now() + interval '${sql.raw(String(SYNC_LEASE_MS))} milliseconds')`,
+      syncLockedUntil: sql`date_trunc('milliseconds', now() + interval '${sql.raw(String(holdMs))} milliseconds')`,
     })
     .where(
       and(
@@ -1692,7 +1712,7 @@ export async function syncGoogleCalendar(
   try {
     return {
       kind: 'synced',
-      summary: await run(userId, calendarId, lease, now, claimed, readCalendarList),
+      summary: await run(userId, calendarId, lease, now, claimed, readCalendarList, holdMs),
     }
   } catch (err) {
     // Every step of the run is staged; anything else (the success log) is the batch's.

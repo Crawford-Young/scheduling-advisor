@@ -40,8 +40,12 @@ vi.mock('@/db', async () => {
 import { SYNC_INTERVAL_MINUTES } from '@/lib/google-import'
 import {
   MAX_SYNC_NOW_CALENDARS,
+  SYNC_NOW_BUDGET_MS,
+  SYNC_NOW_HOLD_MS,
   SYNC_ON_READ_BUDGET_MS,
+  SYNC_ON_READ_HOLD_MS,
   syncIfStale,
+  syncPickedCalendars,
   syncUserCalendars,
 } from '@/server/google-import/runs'
 
@@ -71,9 +75,14 @@ function expectNoRefusalText(): void {
 }
 
 const T1 = new Date('2027-01-05T12:00:00Z')
-const T2 = new Date('2027-01-05T12:01:00Z')
-const T3 = new Date('2027-01-05T12:02:00Z')
-const T4 = new Date('2027-01-05T12:03:00Z')
+const T2 = new Date('2027-01-05T12:00:01Z')
+const T3 = new Date('2027-01-05T12:00:02Z')
+const T4 = new Date('2027-01-05T12:00:03Z')
+
+/** The lease a Sync now round gives a calendar it starts at `now`: until its hold ends (#407). */
+function syncNowLease(now: Date, start = T1): number {
+  return SYNC_NOW_HOLD_MS - (now.getTime() - start.getTime())
+}
 
 /** A clock that reads one instant per call, so each calendar gets its own `now`. */
 function clockOf(...instants: Date[]): () => Date {
@@ -114,10 +123,10 @@ describe('syncUserCalendars', () => {
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
     const tally = await syncUserCalendars(USER, clockOf(T1, T2))
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, T1, expect.any(Function)],
-      [USER, WORK, T2, expect.any(Function)],
+      [USER, CAL, T1, expect.any(Function), syncNowLease(T1)],
+      [USER, WORK, T2, expect.any(Function), syncNowLease(T2)],
     ])
-    expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0 })
+    expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0, deferred: 0 })
   })
 
   it("shares one calendarList reader across the round's calendars (#681 m2)", async () => {
@@ -148,12 +157,12 @@ describe('syncUserCalendars', () => {
       .mockResolvedValueOnce({ kind: 'lost-lease' })
     const tally = await syncUserCalendars(USER, clockOf(T1, T2, T3, T4))
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, T1, expect.any(Function)],
-      [USER, WORK, T2, expect.any(Function)],
-      [USER, DEN, T3, expect.any(Function)],
-      [USER, GYM, T4, expect.any(Function)],
+      [USER, CAL, T1, expect.any(Function), syncNowLease(T1)],
+      [USER, WORK, T2, expect.any(Function), syncNowLease(T2)],
+      [USER, DEN, T3, expect.any(Function), syncNowLease(T3)],
+      [USER, GYM, T4, expect.any(Function), syncNowLease(T4)],
     ])
-    expect(tally).toEqual({ synced: 1, failed: 1, skipped: 1, lostLease: 1 })
+    expect(tally).toEqual({ synced: 1, failed: 1, skipped: 1, lostLease: 1, deferred: 0 })
   })
 
   it('never starts a calendar before the previous one finished', async () => {
@@ -183,7 +192,7 @@ describe('syncUserCalendars', () => {
       .mockRejectedValueOnce(Object.assign(new Error(`claim failed for ${CAL}`), { name: 'X' }))
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
     const tally = await syncUserCalendars(USER, clockOf(T1, T2))
-    expect(tally).toEqual({ synced: 1, failed: 1, skipped: 0, lostLease: 0 })
+    expect(tally).toEqual({ synced: 1, failed: 1, skipped: 0, lostLease: 0, deferred: 0 })
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER, errorName: 'X' },
       'Google calendar sync threw',
@@ -228,7 +237,87 @@ describe('syncUserCalendars', () => {
       failed: 0,
       skipped: 0,
       lostLease: 0,
+      deferred: 0,
     })
+  })
+
+  // #407: up to 20 calendars in one server action. The round starts none past
+  // its budget, and each calendar's lease ends when the round's hold does, so a
+  // killed function leaves no calendar leased for the full SYNC_LEASE_MS.
+  it("holds every calendar it starts only until the round's hold ends (#407, #411)", async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    const late = new Date(T1.getTime() + SYNC_NOW_BUDGET_MS - 1)
+    await syncUserCalendars(USER, clockOf(T1, late))
+    const ends = engine.syncGoogleCalendar.mock.calls.map(
+      ([, , now, , leaseMs]) => (now as Date).getTime() + (leaseMs as number),
+    )
+    expect(ends).toEqual([T1.getTime() + SYNC_NOW_HOLD_MS, T1.getTime() + SYNC_NOW_HOLD_MS])
+    expect(SYNC_NOW_HOLD_MS).toBeGreaterThan(SYNC_NOW_BUDGET_MS)
+  })
+
+  it('starts no calendar once its budget is spent, and counts the rest as deferred (#407)', async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+      [USER, 'third'],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    const spent = new Date(T1.getTime() + SYNC_NOW_BUDGET_MS)
+    const tally = await syncUserCalendars(USER, clockOf(T1, T2, spent))
+    expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0, deferred: 1 })
+    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[1])).toEqual([CAL, WORK])
+  })
+})
+
+// #414 / #411: a pick's first sync is the same bounded round as Sync now.
+describe('syncPickedCalendars', () => {
+  it('syncs each picked calendar in turn, sharing one calendarList reader', async () => {
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    const tally = await syncPickedCalendars(USER, [CAL, WORK], clockOf(T1, T2))
+    expect(engine.calendarListOnce.mock.calls).toEqual([[USER]])
+    const [reader] = engine.calendarListOnce.mock.results.map((result) => result.value)
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [USER, CAL, T1, reader, syncNowLease(T1)],
+      [USER, WORK, T2, reader, syncNowLease(T2)],
+    ])
+    expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0, deferred: 0 })
+    expect(proxy.calls).toEqual([])
+  })
+
+  it('starts no pick past the budget and logs counts only', async () => {
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'failed', error: 'list:Error' })
+    const spent = new Date(T1.getTime() + SYNC_NOW_BUDGET_MS)
+    const tally = await syncPickedCalendars(USER, [CAL, WORK], clockOf(T1, spent))
+    expect(tally).toEqual({ synced: 0, failed: 1, skipped: 0, lostLease: 0, deferred: 1 })
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER, tally: { synced: 0, failed: 1, skipped: 0, lostLease: 0 }, deferred: 1 },
+      'Synced picked Google calendars',
+    )
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(CAL)
+  })
+
+  it('counts a pick whose run threw as failed and goes on', async () => {
+    engine.syncGoogleCalendar
+      .mockRejectedValueOnce(Object.assign(new Error(`claim failed for ${CAL}`), { name: 'X' }))
+      .mockResolvedValueOnce({ kind: 'synced', summary: {} })
+    const tally = await syncPickedCalendars(USER, [CAL, WORK], clockOf(T1, T2))
+    expect(tally).toMatchObject({ synced: 1, failed: 1 })
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+
+  it('does nothing for no picks', async () => {
+    expect(await syncPickedCalendars(USER, [])).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      lostLease: 0,
+      deferred: 0,
+    })
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
   })
 })
 
@@ -304,9 +393,10 @@ describe('syncIfStale', () => {
       deferred: 0,
     })
     expect(proxy.calls[1]!.params).toEqual([USER, true, MAX_SYNC_NOW_CALENDARS])
+    // Each lease ends with the round's hold, timed from the round's start (#411).
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, at(1), expect.any(Function)],
-      [USER, WORK, at(2), expect.any(Function)],
+      [USER, CAL, at(1), expect.any(Function), SYNC_ON_READ_HOLD_MS - 1],
+      [USER, WORK, at(2), expect.any(Function), SYNC_ON_READ_HOLD_MS - 2],
     ])
     expect(logger.info).toHaveBeenCalledWith(
       { userId: USER, tally: outcome.kind === 'ran' ? outcome.tally : null, deferred: 0 },
@@ -357,8 +447,16 @@ describe('syncIfStale', () => {
       deferred: 2,
     })
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, at(SYNC_ON_READ_BUDGET_MS - 1), expect.any(Function)],
+      [
+        USER,
+        CAL,
+        at(SYNC_ON_READ_BUDGET_MS - 1),
+        expect.any(Function),
+        SYNC_ON_READ_HOLD_MS - (SYNC_ON_READ_BUDGET_MS - 1),
+      ],
     ])
+    // A calendar started at the budget's edge still holds its lease a while.
+    expect(SYNC_ON_READ_HOLD_MS).toBeGreaterThan(SYNC_ON_READ_BUDGET_MS)
   })
 
   it('swallows a failed read: logs a class name, never the message, and never throws', async () => {
