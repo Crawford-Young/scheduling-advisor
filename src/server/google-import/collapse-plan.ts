@@ -116,12 +116,13 @@ function isActive(link: CollapseLink): boolean {
  * The keeper, among the links that hold a row, active ones first (director
  * ruling, 16:23Z, Q1: an active copy always wins over a detached one, which is
  * left as it is): (a child, Q2: children follow an active master) its copy in
- * the calendar its master keeps, even over a copy with check-ins elsewhere,
- * which then becomes a `detach` loser; else the one with check-ins, else the
- * first imported with data, else the first imported. Null when no link holds a row: nothing is planned for the
- * group. Two links with check-ins hold the group whole, a detached one or a
- * fallback master's included (its instance and override rows' check-ins),
- * though a fallback master can never be the keeper.
+ * the calendar its master's active keeper sits in, even over a copy with
+ * check-ins elsewhere, which then becomes a `detach` loser; else the one with
+ * check-ins, else the first imported with data, else the first imported. Null
+ * when no link holds a row: nothing is planned for the group. Two links with
+ * check-ins hold the group whole, a detached one or a fallback master's
+ * included (its instance and override rows' check-ins), though a fallback
+ * master can never be the keeper.
  */
 function planGroup(
   members: readonly CollapseLink[],
@@ -192,7 +193,8 @@ export function planCollapse(
   for (const members of multi) {
     if (members[0]!.recurringEventId !== null) continue
     const group = planGroup(members, undefined)
-    if (group?.keep.length === 1)
+    // Q2 follows an active master only: a detached master keeper sets nothing.
+    if (group?.keep.length === 1 && isActive(group.keep[0]!))
       masterCalendars.set(masterKeyOf(group.keep[0]!)!, group.keep[0]!.calendarId)
   }
   const groups = multi.flatMap((members) => {
