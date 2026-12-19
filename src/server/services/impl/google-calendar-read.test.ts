@@ -41,6 +41,9 @@ vi.mock('@/db', () => ({
 }))
 
 import {
+  CALENDAR_LIST_FIELDS,
+  EVENTS_LIST_FIELDS,
+  EVENT_FIELDS,
   EVENTS_PAGE_SIZE,
   MAX_LIST_PAGES,
   getGoogleEvent,
@@ -206,9 +209,13 @@ describe('google-calendar-read', () => {
         'colleague@example.com',
       ])
       expect(mockCalendarListList).toHaveBeenCalledTimes(2)
-      expect(mockCalendarListList.mock.calls[0]![0]).toEqual({ pageToken: undefined })
+      expect(mockCalendarListList.mock.calls[0]![0]).toEqual({
+        pageToken: undefined,
+        fields: CALENDAR_LIST_FIELDS,
+      })
       expect(mockCalendarListList.mock.calls[1]![0]).toEqual({
         pageToken: calendarListPage1.nextPageToken,
+        fields: CALENDAR_LIST_FIELDS,
       })
     })
 
@@ -240,6 +247,7 @@ describe('google-calendar-read', () => {
         calendarId,
         singleEvents: false,
         maxResults: EVENTS_PAGE_SIZE,
+        fields: EVENTS_LIST_FIELDS,
         timeMin,
         pageToken: undefined,
       })
@@ -247,6 +255,7 @@ describe('google-calendar-read', () => {
         calendarId,
         singleEvents: false,
         maxResults: EVENTS_PAGE_SIZE,
+        fields: EVENTS_LIST_FIELDS,
         timeMin,
         pageToken: firstSyncPage1.nextPageToken,
       })
@@ -264,6 +273,7 @@ describe('google-calendar-read', () => {
         calendarId,
         singleEvents: false,
         maxResults: EVENTS_PAGE_SIZE,
+        fields: EVENTS_LIST_FIELDS,
         syncToken: 'tok-1',
         pageToken: undefined,
       })
@@ -363,6 +373,7 @@ describe('google-calendar-read', () => {
         timeMin: timeMin.toISOString(),
         timeMax: timeMax.toISOString(),
         maxResults: EVENTS_PAGE_SIZE,
+        fields: EVENTS_LIST_FIELDS,
         pageToken: 'p2',
       })
     })
@@ -394,6 +405,7 @@ describe('google-calendar-read', () => {
         iCalUID,
         singleEvents: false,
         maxResults: EVENTS_PAGE_SIZE,
+        fields: EVENTS_LIST_FIELDS,
         pageToken: undefined,
       })
       expect(mockEventsList.mock.calls[1]![0]).toMatchObject({ iCalUID, pageToken: 'p2' })
@@ -427,7 +439,7 @@ describe('google-calendar-read', () => {
       mockEventsGet.mockResolvedValueOnce({ data: item })
 
       expect(await getGoogleEvent(userId, { calendarId, eventId })).toEqual(item)
-      expect(mockEventsGet).toHaveBeenCalledWith({ calendarId, eventId })
+      expect(mockEventsGet).toHaveBeenCalledWith({ calendarId, eventId, fields: EVENT_FIELDS })
     })
 
     it.each([404, 410])('reads a %i as no such item in the calendar', async (status) => {
@@ -447,6 +459,97 @@ describe('google-calendar-read', () => {
       await expect(getGoogleEvent(userId, { calendarId, eventId })).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
+    })
+  })
+
+  describe('the fields mask (#426): attendee and organizer data is never fetched', () => {
+    /** Every Google event field a mapper reads; each is traced to its reader in the PR. */
+    const EVENT_FIELDS_READ = [
+      'id', // plan.ts, sync.ts: link key
+      'etag', // plan.ts: change detection
+      'status', // plan.ts, sync.ts: cancelled
+      'iCalUID', // sync.ts, plan.ts: cross-calendar uid key
+      'recurringEventId', // plan.ts, sync.ts: instance and override parent
+      'originalStartTime', // plan.ts, sync.ts: slot of an override
+      'recurrence', // google-rrule.ts, plan.ts, sync.ts: rule lines
+      'start', // plan.ts eventFields, google-rrule.ts
+      'end', // plan.ts eventFields, google-rrule.ts
+      'summary', // plan.ts: title
+      'description', // plan.ts: description
+      'location', // plan.ts: location
+      'extendedProperties/private', // google-import.ts: the Cybond marker
+    ]
+    const CALENDAR_FIELDS_READ = [
+      'id',
+      'summary',
+      'summaryOverride',
+      'timeZone',
+      'accessRole',
+      'primary',
+      'backgroundColor', // manage.ts calendarRow, sync.ts colour lookup
+    ]
+    const NEVER_FETCHED = [
+      'attendees',
+      'organizer',
+      'creator',
+      'conferenceData',
+      'hangoutLink',
+      'htmlLink',
+      'reminders',
+      'attachments',
+    ]
+
+    it('the event mask holds every field a mapper reads', () => {
+      expect(EVENT_FIELDS.split(',').sort()).toEqual([...EVENT_FIELDS_READ].sort())
+    })
+
+    it('the list mask wraps the event fields with the page and sync tokens', () => {
+      expect(EVENTS_LIST_FIELDS).toBe(`nextPageToken,nextSyncToken,items(${EVENT_FIELDS})`)
+    })
+
+    it('the calendar-list mask holds every field the calendar mapper reads, and the page token', () => {
+      expect(CALENDAR_LIST_FIELDS).toBe(`nextPageToken,items(${CALENDAR_FIELDS_READ.join(',')})`)
+    })
+
+    it('no mask names attendee, organizer, creator or meeting data', () => {
+      for (const name of NEVER_FETCHED) {
+        expect(EVENTS_LIST_FIELDS).not.toContain(name)
+        expect(CALENDAR_LIST_FIELDS).not.toContain(name)
+      }
+    })
+
+    it('sends the mask on events.list (by uid too), events.instances and calendarList.list', async () => {
+      mockEventsList.mockResolvedValue({ data: { items: [], nextSyncToken: 't' } })
+      mockEventsInstances.mockResolvedValue({ data: {} })
+      mockCalendarListList.mockResolvedValue({ data: {} })
+      await listGoogleEvents(userId, { calendarId, syncToken: 'tok', now })
+      await listGoogleEventsByUid(userId, { calendarId, iCalUID: 'uid-1' })
+      await listGoogleInstances(userId, {
+        calendarId,
+        eventId: 'm',
+        timeMin: now,
+        timeMax: now,
+      })
+      await listGoogleCalendars(userId)
+      expect(mockEventsList.mock.calls.map((c) => c[0].fields)).toEqual([
+        EVENTS_LIST_FIELDS,
+        EVENTS_LIST_FIELDS,
+      ])
+      expect(mockEventsInstances.mock.calls[0]![0].fields).toBe(EVENTS_LIST_FIELDS)
+      expect(mockCalendarListList.mock.calls[0]![0].fields).toBe(CALENDAR_LIST_FIELDS)
+    })
+
+    it('never logs the calendar id or the iCalUID', async () => {
+      mockEventsList.mockResolvedValue({ data: { items: [], nextSyncToken: 't' } })
+      await listGoogleEvents(userId, { calendarId, syncToken: 'tok', now })
+      await listGoogleEventsByUid(userId, { calendarId, iCalUID: 'uid-secret' })
+      const logged = JSON.stringify([
+        vi.mocked(logger.info).mock.calls,
+        vi.mocked(logger.warn).mock.calls,
+        vi.mocked(logger.error).mock.calls,
+      ])
+      expect(logged).not.toContain(calendarId)
+      expect(logged).not.toContain('uid-secret')
     })
   })
 })

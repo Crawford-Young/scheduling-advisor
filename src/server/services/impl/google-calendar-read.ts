@@ -17,6 +17,40 @@ export const EVENTS_PAGE_SIZE = 2500
 /** A list that pages more than this is treated as a fault, not followed forever. */
 export const MAX_LIST_PAGES = 100
 
+/**
+ * The `fields` masks (#426): Google returns only what the import stores or
+ * reads, so guests, the organizer, the creator and meeting links are never
+ * fetched. Every name below is read by a mapper: `id`, `etag`, `status`,
+ * `iCalUID`, `recurringEventId`, `originalStartTime` and `recurrence` by the
+ * sync and plan (`src/server/google-import/{sync,plan}.ts`), `start` and `end`
+ * (date, dateTime, timeZone) by `instantOf` and `src/lib/google-rrule.ts`,
+ * `summary`, `description` and `location` by `eventFields`, and
+ * `extendedProperties/private` by `hasCybondEventRow` (`src/lib/google-import.ts`).
+ * A field a mapper starts reading must be added here, or it arrives empty.
+ */
+export const EVENT_FIELDS = [
+  'id',
+  'etag',
+  'status',
+  'iCalUID',
+  'recurringEventId',
+  'originalStartTime',
+  'recurrence',
+  'start',
+  'end',
+  'summary',
+  'description',
+  'location',
+  'extendedProperties/private',
+].join(',')
+
+/** `events.list` and `events.instances`: the paging tokens and each item's `EVENT_FIELDS`. */
+export const EVENTS_LIST_FIELDS = `nextPageToken,nextSyncToken,items(${EVENT_FIELDS})`
+
+/** `calendarList.list`: what `calendarRow` (manage.ts) and the colour lookup (sync.ts) read. */
+export const CALENDAR_LIST_FIELDS =
+  'nextPageToken,items(id,summary,summaryOverride,timeZone,accessRole,primary,backgroundColor)'
+
 const HTTP_NOT_FOUND = 404
 const HTTP_GONE = 410
 const MS_PER_DAY = 86_400_000
@@ -86,7 +120,10 @@ export async function listGoogleCalendars(userId: string): Promise<GoogleCalenda
     userId,
     async (calendar) => {
       const { items } = await allPages(async (pageToken) => {
-        const res = await calendar.calendarList.list({ pageToken })
+        const res = await calendar.calendarList.list({
+          pageToken,
+          fields: CALENDAR_LIST_FIELDS,
+        })
         return { items: res.data.items ?? [], nextPageToken: res.data.nextPageToken }
       })
       return items
@@ -119,6 +156,7 @@ export async function listGoogleEvents(
             calendarId,
             singleEvents: false,
             maxResults: EVENTS_PAGE_SIZE,
+            fields: EVENTS_LIST_FIELDS,
             ...window,
             pageToken,
           })
@@ -172,6 +210,7 @@ export async function listGoogleEventsByUid(
           iCalUID,
           singleEvents: false,
           maxResults: EVENTS_PAGE_SIZE,
+          fields: EVENTS_LIST_FIELDS,
           pageToken,
         })
         return { items: res.data.items ?? [], nextPageToken: res.data.nextPageToken }
@@ -202,7 +241,7 @@ export async function getGoogleEvent(
     userId,
     async (calendar) => {
       try {
-        return (await calendar.events.get({ calendarId, eventId })).data
+        return (await calendar.events.get({ calendarId, eventId, fields: EVENT_FIELDS })).data
       } catch (err) {
         if (isTokenRefreshError(err)) throw err
         if (hasStatus(err, HTTP_NOT_FOUND) || isGone(err)) return null
@@ -240,6 +279,7 @@ export async function listGoogleInstances(
           timeMin: timeMin.toISOString(),
           timeMax: timeMax.toISOString(),
           maxResults: EVENTS_PAGE_SIZE,
+          fields: EVENTS_LIST_FIELDS,
           pageToken,
         })
         return { items: res.data.items ?? [], nextPageToken: res.data.nextPageToken }
