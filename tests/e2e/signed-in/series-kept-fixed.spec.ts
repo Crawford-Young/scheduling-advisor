@@ -51,9 +51,8 @@ const test = base.extend<{ readonly keptUser: KeptFixedUser }>({
 
 const DAY_MS = 86_400_000
 const MINUTE_MS = 60_000
-/** The edit form counts Google-linked rows too, so it drops "fixed" (#481). */
-const EDIT_KEPT_LINE = '1 occurrence is kept.'
-const KEPT_LINE = '1 fixed occurrence is kept.'
+/** The line names no reason: the edit form counts Google-linked rows, the delete dialog checked-in ones (#481, #795). */
+const KEPT_LINE = '1 occurrence is kept.'
 // The rule edit: the start moves an hour earlier, so a rebuilt slot on the
 // kept occurrence's day would sit beside it, not on its instant.
 const EDITED_START_HOUR = 9
@@ -101,9 +100,9 @@ test('a rule edit says one occurrence is kept, and keeps it alone on its day', a
   const dialog = page.getByRole('dialog', { name: 'Edit event' })
   await expect(dialog).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
   const line = dialog.getByTestId('kept-fixed-line')
-  await expect(line).toHaveText(EDIT_KEPT_LINE)
+  await expect(line).toHaveText(KEPT_LINE)
   const save = dialog.getByRole('button', { name: 'Save' })
-  await expect(save).toHaveAccessibleDescription(EDIT_KEPT_LINE)
+  await expect(save).toHaveAccessibleDescription(KEPT_LINE)
 
   const startHour = dialog.getByRole('spinbutton', { name: 'Start time hour' })
   await startHour.fill(String(EDITED_START_HOUR))
@@ -148,7 +147,7 @@ test('a rule edit says one occurrence is kept, and keeps it alone on its day', a
   expect(new Set(ahead.map((row) => isoDay(row.startAt))).size).toBe(ahead.length)
 })
 
-test('"Delete future events too" says one fixed occurrence is kept, and leaves it as a one-off', async ({
+test('"Delete future events too" says one occurrence is kept, and leaves it as a one-off', async ({
   page,
   keptUser,
 }) => {

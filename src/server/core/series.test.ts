@@ -3049,7 +3049,7 @@ describe('countKeptFixedOccurrencesFor', () => {
     expect(mockAuth).not.toHaveBeenCalled()
   })
 
-  it('counts only what deleteFuture spares in the delete kind: fixed on their own, linked or not', async () => {
+  it('counts what deleteFuture spares in the delete kind: fixed on their own or checked in, not linked', async () => {
     mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 1 }])
 
     const result = await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID, kind: 'delete' })
@@ -3060,10 +3060,16 @@ describe('countKeptFixedOccurrencesFor', () => {
       args: [
         FUTURE_PENDING_OF_B,
         {
-          op: 'and',
+          op: 'or',
           args: [
-            { op: 'eq', col: 'events.fixed', val: true },
-            { op: 'notExists', query: expect.anything() },
+            {
+              op: 'and',
+              args: [
+                { op: 'eq', col: 'events.fixed', val: true },
+                { op: 'notExists', query: expect.anything() },
+              ],
+            },
+            HAS_CHECK_IN,
           ],
         },
       ],
