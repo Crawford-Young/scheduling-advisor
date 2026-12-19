@@ -1,8 +1,20 @@
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
-import { ROOT, SOURCE_FILE, SRC, TEST_FILE, descendants, parse } from './support/source-scan'
+import {
+  ROOT,
+  SOURCE_FILE,
+  SRC,
+  TEST_FILE,
+  allFiles,
+  descendants,
+  dynamicSpecifier,
+  parse,
+  resolveSpecifier,
+  staticSpecifier,
+} from './support/source-scan'
 
 // The Google import tables are OWNER-ONLY (docs/agents/google-import.md): no
 // friend, profile, search, Cy or MCP shape reads `google_event_links` or
@@ -12,7 +24,8 @@ import { ROOT, SOURCE_FILE, SRC, TEST_FILE, descendants, parse } from './support
 // in code (a drizzle identifier, a schema property, or raw SQL in a string).
 // A comment is not a read. A later slice that gives the tables another reader
 // edits the list on purpose, in the change that adds it. It also holds that
-// src/server/google-import stays plain server-only: no 'use server' directive.
+// src/server/google-import stays plain server-only: no 'use server' directive,
+// and no 'use client' module reaching it through value imports (#401).
 
 /** The files whose code may name either import table. */
 const TABLE_READERS = [
@@ -199,5 +212,145 @@ describe('Google import privacy: plain server-only modules', () => {
     ['a string that is not a statement', "const note = 'use server'"],
   ])('allows %s', (_name, source) => {
     expect(useServerDirectives(`${IMPORT_DIRECTORY}/fixture.ts`, source)).toEqual([])
+  })
+})
+
+// #401: the engine takes the caller's userId and holds the import's writes, so
+// no client bundle may carry it. The walk follows value imports (type-only
+// imports are erased) from every 'use client' module, and stops at a
+// 'use server' module, which Next replaces with server references in a client
+// bundle: that is how the Settings section calls the import's actions.
+
+const IMPORT_ROOT = path.join(ROOT, IMPORT_DIRECTORY)
+const USE_CLIENT = 'use client'
+
+const isImportModule = (file: string): boolean => file.startsWith(IMPORT_ROOT + path.sep)
+
+/** The string directives that open a source (its prologue). */
+function prologue(source: string): string[] {
+  const directives: string[] = []
+  for (const statement of parse('module.ts', source).statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break
+    directives.push(statement.expression.text)
+  }
+  return directives
+}
+
+/** Each file is read and parsed once, however many client modules reach it. */
+const scanCache = new Map<string, { readonly directives: string[]; readonly imports: string[] }>()
+function scanOf(file: string): { readonly directives: string[]; readonly imports: string[] } {
+  const cached = scanCache.get(file)
+  if (cached !== undefined) return cached
+  const source = readFileSync(file, 'utf8')
+  const imports = descendants(parse(file, source)).flatMap((node) => {
+    const specifier = staticSpecifier(node) ?? dynamicSpecifier(node)
+    return specifier === null ? [] : [specifier]
+  })
+  const scan = { directives: prologue(source), imports }
+  scanCache.set(file, scan)
+  return scan
+}
+
+interface ClientWalk {
+  /** Every module the client bundle pulls in, by value import, from the start file. */
+  readonly bundled: ReadonlySet<string>
+  /** The 'use server' modules where the walk stopped. */
+  readonly serverReferences: ReadonlySet<string>
+}
+
+function clientWalk(start: string): ClientWalk {
+  const bundled = new Set<string>()
+  const serverReferences = new Set<string>()
+  const queue = [start]
+  while (queue.length > 0) {
+    const file = queue.pop() as string
+    if (bundled.has(file) || serverReferences.has(file)) continue
+    const { directives, imports } = scanOf(file)
+    if (file !== start && directives.includes(USE_SERVER)) {
+      serverReferences.add(file)
+      continue
+    }
+    bundled.add(file)
+    for (const specifier of imports) queue.push(...resolveSpecifier(file, specifier))
+  }
+  return { bundled, serverReferences }
+}
+
+/** `client -> engine file` for each import module a client file's bundle reaches. */
+function clientReach(file: string): string[] {
+  const name = (reached: string): string => path.relative(ROOT, reached)
+  return [...clientWalk(file).bundled]
+    .filter(isImportModule)
+    .map((reached) => `${name(file)} -> ${name(reached)}`)
+}
+
+const clientFiles = allFiles.filter((file) => scanOf(file).directives.includes(USE_CLIENT))
+
+describe('Google import privacy: no client bundle reaches the engine', () => {
+  it('the walk has client modules to start from, and crosses to the import actions', () => {
+    expect(clientFiles.map((file) => path.relative(ROOT, file))).toContain(
+      'src/app/(app)/settings/google-import-section.tsx',
+    )
+    const stops = new Set(clientFiles.flatMap((file) => [...clientWalk(file).serverReferences]))
+    expect([...stops].map((file) => path.relative(ROOT, file))).toContain(
+      'src/server/actions/google-import.ts',
+    )
+  })
+
+  it(
+    'no use client module value-imports src/server/google-import, however far down',
+    () => {
+      expect(clientFiles.flatMap(clientReach)).toEqual([])
+    },
+    WHOLE_TREE_SCAN_TIMEOUT_MS,
+  )
+
+  /** Writes the fixture files to a fresh directory and returns the reach from `client.tsx`. */
+  function reachFrom(files: Readonly<Record<string, string>>): string[] {
+    const dir = mkdtempSync(path.join(tmpdir(), 'import-client-scan-'))
+    try {
+      for (const [name, source] of Object.entries(files)) {
+        writeFileSync(path.join(dir, name), source)
+      }
+      const arrow = ' -> '
+      return clientReach(path.join(dir, 'client.tsx')).map((line) =>
+        line.slice(line.indexOf(arrow) + arrow.length),
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  const ENGINE = "from '@/server/google-import/plan'"
+
+  it.each([
+    ['a direct value import', { 'client.tsx': `'use client'\nimport { planSync } ${ENGINE}` }],
+    [
+      'a value import two files down',
+      {
+        'client.tsx': `'use client'\nimport { helper } from './helper'`,
+        'helper.ts': `export { planSync } ${ENGINE}`,
+      },
+    ],
+    [
+      'a dynamic import',
+      { 'client.tsx': `'use client'\nconst load = () => import('@/server/google-import/plan')` },
+    ],
+  ])('finds %s', (_name, files) => {
+    expect(reachFrom(files)).toContain(`${IMPORT_DIRECTORY}/plan.ts`)
+  })
+
+  it.each([
+    ['a type-only import', { 'client.tsx': `'use client'\nimport type { SyncPlan } ${ENGINE}` }],
+    [
+      'an import through a server action',
+      {
+        'client.tsx': `'use client'\nimport { act } from './action'`,
+        'action.ts': `'use server'\nimport { planSync } ${ENGINE}\nexport async function act() {}`,
+      },
+    ],
+    ['a comment', { 'client.tsx': `'use client'\n// import { planSync } ${ENGINE}` }],
+  ])('does not count %s', (_name, files) => {
+    expect(reachFrom(files)).toEqual([])
   })
 })

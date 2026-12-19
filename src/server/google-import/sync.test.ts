@@ -410,6 +410,61 @@ describe('the lease', () => {
     })
   })
 
+  /** The release in the run's `finally`: it clears the lease this run holds. */
+  const RELEASE = /^update "google_import_calendars" set "sync_locked_until" = \$1 where /
+
+  it('keeps a synced outcome when the release fails, and logs only the class name (#401 m9)', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST]))
+    play({ fail: { on: RELEASE, error: failure('NeonDbError') } })
+
+    const outcome = await syncGoogleCalendar(USER, CAL, NOW)
+
+    // The batch committed: the run's outcome stands, and the lease lapses on its own.
+    expect(outcome).toEqual({ kind: 'synced', summary: { ...EMPTY_SUMMARY, created: 1 } })
+    expect(callsMatching(RELEASE)).toHaveLength(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'NeonDbError' },
+      'Google calendar sync lease release failed',
+    )
+    expect(logged()).not.toContain(CAL)
+    expect(logged()).not.toContain('must never be stored')
+  })
+
+  it('keeps a failed outcome when the release fails too', async () => {
+    read.listGoogleEvents.mockRejectedValueOnce(failure('GaxiosError'))
+    play({ fail: { on: RELEASE, error: failure('NeonDbError') } })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'list:GaxiosError',
+    })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'NeonDbError' },
+      'Google calendar sync lease release failed',
+    )
+  })
+
+  it('keeps a failed outcome when its last_error cannot be stored, and still releases', async () => {
+    read.listGoogleEvents.mockRejectedValueOnce(failure('GaxiosError'))
+    play({
+      fail: {
+        on: /^update "google_import_calendars" set "last_error"/,
+        error: failure('NeonDbError'),
+      },
+    })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'list:GaxiosError',
+    })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'NeonDbError' },
+      'Google calendar sync could not store its failure',
+    )
+    expect(proxy.calls.at(-1)!.sql).toMatch(RELEASE)
+    expect(logged()).not.toContain(CAL)
+  })
+
   it('opens the batch with the lease guard: a lost lease divides by zero and nothing applies', async () => {
     play({
       fail: {
@@ -2227,11 +2282,12 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     expect(vi.mocked(planSync).mock.calls[0]![0].items).toEqual([delta, DAILY_MASTER])
   })
 
-  it.each<[string, Claimed]>([
-    ['a first sync', FIRST_RUN],
-    ['a calendar that never finished a run', { ...WITH_CURSOR, firstSyncedAt: null }],
-  ])('reads and looks up nothing on %s, and leaves the cursor', async (_, claimed) => {
-    play({ claimed, adoptable: [[LINK, UID, RELEASED]] })
+  /** The settled bound a full list raises the cursor to (#745): `now - ADOPT_SETTLE_MS`, the lowest id. */
+  const SETTLED_EDGE = new Date(NOW.getTime() - ADOPT_SETTLE_MS).toISOString()
+  const NIL = '00000000-0000-0000-0000-000000000000'
+
+  it('reads and looks up nothing on a first sync, and stores no cursor: its start is the bound already', async () => {
+    play({ claimed: FIRST_RUN, adoptable: [[LINK, UID, RELEASED]] })
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
@@ -2241,7 +2297,30 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     expect(stored('adopt_cursor_link_id')).toBeUndefined()
   })
 
-  it('looks up nothing on a 410 resync, and leaves the cursor: a full list holds every copy already', async () => {
+  it('reads and looks up nothing on a calendar that never finished a run, and leaves the cursor', async () => {
+    play({ claimed: { ...WITH_CURSOR, firstSyncedAt: null }, adoptable: [[LINK, UID, RELEASED]] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(ADOPT_READ)).toEqual([])
+    expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+    // Its delta lists from the token, so it passes no release.
+    expect(stored('adopt_cursor_released_at')).toBeUndefined()
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
+  })
+
+  it('reads and looks up nothing on a calendar with no token, and its full list raises the cursor to the settled bound (#745)', async () => {
+    play({ claimed: { ...LATER_RUN, syncToken: null }, adoptable: [[LINK, UID, RELEASED]] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(ADOPT_READ)).toEqual([])
+    expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+    expect(stored('adopt_cursor_released_at')).toBe(SETTLED_EDGE)
+    expect(stored('adopt_cursor_link_id')).toBe(NIL)
+  })
+
+  it('looks up nothing on a 410 resync, and raises the cursor to the settled bound: a full list holds every copy already (#745)', async () => {
     play({ claimed: WITH_CURSOR, adoptable: [[LINK, UID, RELEASED]] })
     read.listGoogleEvents
       .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
@@ -2252,8 +2331,23 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     // The page is read before the list (a full one would list in full), then set aside.
     expect(callsMatching(ADOPT_READ)).toHaveLength(1)
     expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
-    expect(stored('adopt_cursor_link_id')).toBeUndefined()
+    // Every release settled by `now - ADOPT_SETTLE_MS` had landed, so the list held its copy.
+    expect(stored('adopt_cursor_released_at')).toBe(SETTLED_EDGE)
+    expect(stored('adopt_cursor_link_id')).toBe(NIL)
     expect(stored('last_synced_at')).toBe(NOW.toISOString())
+  })
+
+  it('never moves a stored cursor back: one past the bound stays where it is on a full list', async () => {
+    const ahead = new Date(NOW.getTime() - ADOPT_SETTLE_MS + 1).toISOString()
+    play({ claimed: { ...WITH_CURSOR, adoptCursorReleasedAt: ahead }, adoptable: [] })
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockResolvedValueOnce(listed([DENTIST]))
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(stored('adopt_cursor_released_at')).toBeUndefined()
+    expect(stored('adopt_cursor_link_id')).toBeUndefined()
   })
 
   it('looks up every meeting of a page one short of the cap, from the token', async () => {
@@ -2297,9 +2391,10 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     // It keeps its prior token, as the backfill list does: the next delta loses no change.
     expect(stored('sync_token')).toBe(OLD_TOKEN)
     expect(stored('last_synced_at')).toBe(NOW.toISOString())
-    // Past the last settled row of the read, never past the release still in flight.
-    expect(stored('adopt_cursor_released_at')).toBe(new Date(RELEASED).toISOString())
-    expect(stored('adopt_cursor_link_id')).toBe(linkId(MAX_ADOPTIONS_PER_RUN))
+    // Past every settled release, the read's and the rest (#745), never past the
+    // release still in flight.
+    expect(stored('adopt_cursor_released_at')).toBe(SETTLED_EDGE)
+    expect(stored('adopt_cursor_link_id')).toBe(NIL)
     expect(logger.info).toHaveBeenCalledWith(
       expect.objectContaining({ adoptLookups: 0, adoptionList: true }),
       'Google calendar synced',
@@ -2312,7 +2407,20 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(callsMatching(ADOPT_READ)).toEqual([])
-    expect(stored('adopt_cursor_link_id')).toBeUndefined()
+    expect(stored('adopt_cursor_link_id')).toBe(NIL)
+  })
+
+  it('keeps the page cursor on a full list when it ties the bound and passes its lowest id', async () => {
+    const rows = tied(MAX_ADOPTIONS_PER_RUN).map(([id, uid]) => [id, uid, SETTLED_EDGE])
+    play({ claimed: WITH_CURSOR, adoptable: rows })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: null, now: NOW }],
+    ])
+    expect(stored('adopt_cursor_released_at')).toBe(SETTLED_EDGE)
+    expect(stored('adopt_cursor_link_id')).toBe(linkId(MAX_ADOPTIONS_PER_RUN - 1))
   })
 
   it('looks up a release newer than the margin, but the cursor stops before it', async () => {
@@ -3026,15 +3134,16 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const statements = batchCalls().map((call) => shape(call.sql))
-    // After the event inserts, before the upsert that may hand the row to another id.
-    expect(statements[8]).toBe(
+    // After the event delete and the detach of the links of rows it spared (#399),
+    // and after the event inserts, before the upsert that may hand the row to another id.
+    expect(statements[9]).toBe(
       'delete from "google_event_links" where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
         ' and "google_event_links"."google_event_id" in (?)' +
         ' and "google_event_links"."kind" in (?, ?)' +
         ' and "google_event_links"."state" = ?)',
     )
-    expect(batchCalls()[8]!.params).toEqual([
+    expect(batchCalls()[9]!.params).toEqual([
       USER,
       CAL,
       'weekend_20261103T140000Z',
@@ -3042,7 +3151,7 @@ describe('the batch', () => {
       'override',
       'active',
     ])
-    expect(statements[9]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[10]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('retags the deleted rows’ instance links after the drops, before the upsert (#765)', async () => {
@@ -3055,10 +3164,10 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     const statements = batchCalls().map((call) => shape(call.sql))
-    expect(statements[8]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[9]).toMatch(/^delete from "google_event_links"/)
     // Only this calendar's target-less instance links the person's delete left:
     // a link Google's delete released follows Google, and an active one is the upsert's.
-    expect(statements[9]).toBe(
+    expect(statements[10]).toBe(
       'update "google_event_links" set "kind" = ?, "state" = ?, "updated_at" = ?' +
         ' where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
@@ -3068,7 +3177,7 @@ describe('the batch', () => {
         ' and "google_event_links"."event_id" is null' +
         ' and "google_event_links"."released_at" is null)',
     )
-    expect(batchCalls()[9]!.params).toEqual([
+    expect(batchCalls()[10]!.params).toEqual([
       'override',
       'suppressed',
       NOW.toISOString(),
@@ -3079,7 +3188,7 @@ describe('the batch', () => {
       'suppressed',
       'detached',
     ])
-    expect(statements[10]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
   })
 
   it('moves adopted rows into their series after the series, before the link writes (#756)', async () => {
@@ -3103,23 +3212,23 @@ describe('the batch', () => {
     // The series rows exist first (the foreign key), the event inserts have run, and the
     // dropped links go after: the adopted row is still linked while it moves.
     expect(statements[1]).toMatch(/^insert into "event_series"/)
-    expect(statements[7]).toMatch(/^insert into "events"/)
+    expect(statements[8]).toMatch(/^insert into "events"/)
     const adopt =
       'update "events" set "series_id" = ? where ("events"."user_id" = ?' +
       ' and "events"."id" in (?, ?) and "events"."series_id" is null' +
       ' and "events"."id" in (select "event_id" from "google_event_links"' +
       ' where ("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)))'
-    expect(statements[8]).toBe(adopt)
-    expect(batchCalls()[8]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
-    expect(statements[9]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
-    expect(batchCalls()[9]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
+    expect(statements[9]).toBe(adopt)
+    expect(batchCalls()[9]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
+    expect(statements[10]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
+    expect(batchCalls()[10]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
     // The row's own stamp stays: adopting it is not an edit of it.
-    expect(statements[8]).not.toContain('updated_at')
-    expect(statements[10]).toMatch(/^delete from "google_event_links"/)
-    expect(statements[11]).toMatch(/^insert into "google_event_links"/)
+    expect(statements[9]).not.toContain('updated_at')
+    expect(statements[11]).toMatch(/^delete from "google_event_links"/)
+    expect(statements[12]).toMatch(/^insert into "google_event_links"/)
     // An adoption's update is the series' text: its link stays as the plan wrote it (#419).
-    expect(statements[12]).toMatch(/^update "events" set .*"updated_at" = \?/)
-    expect(callsMatching(/^update "google_event_links" set "state" = /)).toEqual([])
+    expect(statements[13]).toMatch(/^update "events" set .*"updated_at" = \?/)
+    expect(callsMatching(/^update "google_event_links" set "state" = .* not exists /)).toEqual([])
   })
 
   // #419: the exclusion is keyed by where an update came from, never by the row:
@@ -3169,6 +3278,107 @@ describe('the batch', () => {
     expect(shape(upsert.sql)).toContain(
       '"released_at" = coalesce(excluded.released_at, "google_event_links"."released_at")',
     )
+  })
+
+  /** The UPDATE right after the event delete: the links of rows it spared (#399). */
+  const DETACH_SPARED =
+    'update "google_event_links" set "state" = ?, "updated_at" = ?' +
+    ' where (("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)' +
+    ' and "google_event_links"."google_event_id" in '
+
+  it('detaches, right after the delete, an active link still naming a row the delete spared (#399)', async () => {
+    const plan = everyWrite()
+    const [dentist] = plan.links
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      // A Google delete: the plan deletes the row and writes its link target-less.
+      links: [{ ...dentist!, state: 'suppressed', eventId: null, releasedAt: NOW }],
+      linkDeletes: ['weekend_20261103T140000Z'],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    const deleted = statements.findIndex((sql) =>
+      sql.startsWith('delete from "events" where ("events"."user_id" = ? and "events"."id" in'),
+    )
+    expect(deleted).toBeGreaterThan(0)
+    // Keyed on the delete's outcome: a row it removed nulled its links (ON DELETE
+    // SET NULL), so only a spared row's link (fixed, completed, started, checked in
+    // or edited mid-run) still names it, and stays detached, owning it, unreleased:
+    // the upsert below leaves a link no longer active alone.
+    expect(statements[deleted + 1]).toBe(
+      DETACH_SPARED +
+        '(?, ?) and "google_event_links"."state" = ?' +
+        ' and "google_event_links"."event_id" in (?))',
+    )
+    expect(batchCalls()[deleted + 1]!.params).toEqual([
+      'detached',
+      NOW.toISOString(),
+      USER,
+      CAL,
+      'dentist',
+      'weekend_20261103T140000Z',
+      'active',
+      EVENT,
+    ])
+    expect(statements[deleted + 2]).toMatch(/^insert into "events"/)
+  })
+
+  it.each<[string, (plan: SyncPlan) => Partial<SyncPlan>]>([
+    ['the plan deletes no row', () => ({ eventDeletes: [] })],
+    ['no link is left target-less', () => ({})],
+    [
+      // A kind change: the row goes and its link now names the new series.
+      'the link is rewritten onto a new target',
+      (plan) => ({
+        links: [{ ...plan.links[0]!, kind: 'series', eventId: null, seriesId: SERIES }],
+      }),
+    ],
+  ])('sends no spared-row detach when %s', async (_, change) => {
+    const plan = everyWrite()
+    vi.mocked(planSync).mockReturnValueOnce({ ...plan, ...change(plan) })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(batchCalls().filter((call) => shape(call.sql).startsWith(DETACH_SPARED))).toEqual([])
+  })
+
+  it('writes a link’s row only while it stands: a row deleted mid-run is nulled, its active link suppressed (#399)', async () => {
+    const plan = everyWrite()
+    const [dentist] = plan.links
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      eventDeletes: [],
+      links: [
+        dentist!,
+        { ...dentist!, googleEventId: 'gym', kind: 'series', eventId: null, seriesId: SERIES },
+        { ...dentist!, googleEventId: 'kept', state: 'detached', eventId: MINE },
+        { ...dentist!, googleEventId: 'gone', state: 'suppressed', eventId: null },
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const upsert = batchCalls().find((call) =>
+      call.sql.startsWith('insert into "google_event_links"'),
+    )!
+    const sqlText = shape(upsert.sql)
+    const row =
+      '(select "events"."id" from "events" where ("events"."id" = ? and "events"."user_id" = ?))'
+    const count = (part: string): number => sqlText.split(part).length - 1
+    // The active link naming a row: its id, and its state judged on that row.
+    expect(count(`case when ${row} is null then 'suppressed' else 'active' end`)).toBe(1)
+    // The dentist's id and state, and the detached link's id.
+    expect(count(row)).toBe(3)
+    expect(upsert.params.filter((param) => param === EVENT)).toHaveLength(2)
+    expect(upsert.params.filter((param) => param === MINE)).toHaveLength(1)
+    // A series link, and a link the plan writes no longer active, go as written.
+    expect(upsert.params.filter((param) => param === SERIES)).toHaveLength(1)
+    expect(upsert.params).toEqual(expect.arrayContaining(['detached', 'suppressed']))
+    // The conflict update takes the guarded values, so a stored link follows too.
+    expect(sqlText).toContain('"event_id" = excluded.event_id')
+    expect(sqlText).toContain('"state" = excluded.state')
   })
 })
 
