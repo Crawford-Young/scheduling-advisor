@@ -15,12 +15,27 @@ const chain = vi.hoisted(() => {
   const innerJoin = vi.fn(() => ({ where }))
   const from = vi.fn(() => ({ innerJoin }))
   const select = vi.fn(() => ({ from }))
-  return { select, from, innerJoin, where, orderBy, limit }
+  const returning = vi.fn()
+  const onConflictDoNothing = vi.fn(() => ({ returning }))
+  const values = vi.fn(() => ({ onConflictDoNothing }))
+  const insert = vi.fn(() => ({ values }))
+  return {
+    select,
+    from,
+    innerJoin,
+    where,
+    orderBy,
+    limit,
+    insert,
+    values,
+    onConflictDoNothing,
+    returning,
+  }
 })
-vi.mock('@/db', () => ({ db: { select: chain.select } }))
+vi.mock('@/db', () => ({ db: { select: chain.select, insert: chain.insert } }))
 
 import { messages } from '@/db/schema'
-import { getNewestTurn, readResentTurn } from '@/server/queries/chat-turns'
+import { getNewestTurn, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 
 const OWNER = '4a000000-0000-4000-8000-00000000004a'
 const CONVO = '4c000000-0000-4000-8000-00000000004c'
@@ -124,6 +139,38 @@ describe('readResentTurn (#48)', () => {
       await expect(readResentTurn(OWNER, CONVO, TEXT, SENT_ID)).resolves.toBe(expected)
     })
 
+    // #878: a row stored since #878 keeps the client's id in its own column,
+    // under a server id; a row stored between #885 and #878 has it as its id.
+    const clientRow = (clientMessageId: string): Record<string, unknown> => ({
+      ...userRow(OTHER_ID),
+      clientMessageId,
+    })
+    it.each([
+      [
+        'answered: the reply follows the turn stored under this client id',
+        [reply, clientRow(SENT_ID)],
+        'answered',
+      ],
+      [
+        'stored: the newest row is the turn stored under this client id',
+        [clientRow(SENT_ID)],
+        'stored',
+      ],
+      [
+        'unstored: the row’s own id matches but its client id is another',
+        [reply, { ...userRow(SENT_ID), clientMessageId: OTHER_ID }],
+        'unstored',
+      ],
+      [
+        'answered: a row from before #878 (no client id) stored under this id',
+        [reply, { ...userRow(SENT_ID), clientMessageId: null }],
+        'answered',
+      ],
+    ])('%s', async (_, newestFirst, expected) => {
+      chain.limit.mockResolvedValueOnce(newestFirst)
+      await expect(readResentTurn(OWNER, CONVO, TEXT, SENT_ID)).resolves.toBe(expected)
+    })
+
     it('without an id (an older tab), an identical answered turn still reads as answered', async () => {
       chain.limit.mockResolvedValueOnce([reply, userRow(OTHER_ID)])
       await expect(readResentTurn(OWNER, CONVO, TEXT)).resolves.toBe('answered')
@@ -137,6 +184,7 @@ describe('readResentTurn (#48)', () => {
     await readResentTurn(OWNER, CONVO, TEXT)
     expect(chain.select).toHaveBeenCalledWith({
       id: messages.id,
+      clientMessageId: messages.clientMessageId,
       role: messages.role,
       content: messages.content,
     })
@@ -149,5 +197,58 @@ describe('readResentTurn (#48)', () => {
     expect(where.params).toEqual([CONVO, OWNER, 'cut_off'])
     const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
     expect(order.sql).toBe('"messages"."created_at" desc')
+  })
+})
+
+// #878: the user turn is stored insert-first under the client's id, unique per
+// conversation, so a second POST of the same message stores nothing and is
+// told so; the race between two is the index's, held on Postgres in
+// tests/integration/chat-turns.pg.test.ts.
+describe('storeUserTurn (#878)', () => {
+  const TEXT = 'Plan my week'
+  const CLIENT_ID = '5e000000-0000-4000-8000-00000000005e'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('stores the user row under the client id and answers true', async () => {
+    chain.returning.mockResolvedValueOnce([{ id: 'row-1' }])
+    await expect(storeUserTurn(CONVO, TEXT, CLIENT_ID)).resolves.toBe(true)
+    expect(chain.insert).toHaveBeenCalledWith(messages)
+    expect(chain.values).toHaveBeenCalledWith({
+      conversationId: CONVO,
+      role: 'user',
+      content: TEXT,
+      clientMessageId: CLIENT_ID,
+    })
+    // The server keeps its own row id: the client's never becomes a key
+    // shared across conversations.
+    expect(chain.values.mock.calls[0]).not.toHaveProperty('0.id')
+    expect(chain.onConflictDoNothing).toHaveBeenCalledWith({
+      target: [messages.conversationId, messages.clientMessageId],
+    })
+    expect(chain.returning).toHaveBeenCalledWith({ id: messages.id })
+  })
+
+  it('answers false when the conversation already holds a row under that client id', async () => {
+    chain.returning.mockResolvedValueOnce([])
+    await expect(storeUserTurn(CONVO, TEXT, CLIENT_ID)).resolves.toBe(false)
+  })
+
+  it('stores a turn with no client id (an older tab) with a null one', async () => {
+    chain.returning.mockResolvedValueOnce([{ id: 'row-1' }])
+    await expect(storeUserTurn(CONVO, TEXT)).resolves.toBe(true)
+    expect(chain.values).toHaveBeenCalledWith({
+      conversationId: CONVO,
+      role: 'user',
+      content: TEXT,
+      clientMessageId: null,
+    })
+  })
+
+  it('throws what the insert throws', async () => {
+    chain.returning.mockRejectedValueOnce(new Error('db down'))
+    await expect(storeUserTurn(CONVO, TEXT, CLIENT_ID)).rejects.toThrow('db down')
   })
 })

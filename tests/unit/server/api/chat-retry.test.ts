@@ -13,6 +13,7 @@ type LanguageModelV4StreamPart = StreamResult['stream'] extends ReadableStream<i
 
 interface StoredRow {
   readonly id: string
+  readonly clientMessageId?: string | null
   readonly conversationId: string
   readonly role: string
   readonly content: unknown
@@ -51,7 +52,10 @@ const ABORT = 'ABORT'
 // route's `orderBy(desc(createdAt))` asks, with the projection's columns. A
 // read whose condition names the cut-off role (#894) leaves those rows out,
 // as its SQL does; no other condition is applied. A row stored with no id
-// gets one, as the column's default does.
+// gets one, as the column's default does. An insert that skips a conflict
+// (#878) stores nothing when a row of its conversation already holds its
+// client message id, as the unique index on the two does; it runs when its
+// result is awaited, as a drizzle query does.
 vi.mock('@/db', async () => {
   const schema = await import('@/db/schema')
   const { randomUUID } = await import('node:crypto')
@@ -77,18 +81,37 @@ vi.mock('@/db', async () => {
     db: {
       query: { users: { findFirst: vi.fn().mockResolvedValue({ timezone: 'UTC' }) } },
       insert: (table: unknown) => ({
-        values: async (row: Omit<StoredRow, 'seq' | 'id'> & { id?: string }) => {
-          if (table !== schema.messages) return []
-          if (row.role === 'assistant' && store.failReplyInserts > 0) {
-            store.failReplyInserts--
-            throw new Error('insert failed')
+        values: (row: Omit<StoredRow, 'seq' | 'id'> & { id?: string }) => {
+          const insertRow = async (): Promise<Array<{ id: string }>> => {
+            if (table !== schema.messages) return []
+            if (row.role === 'assistant' && store.failReplyInserts > 0) {
+              store.failReplyInserts--
+              throw new Error('insert failed')
+            }
+            if (row.role === CUT_OFF_ROLE && store.failCutOffInserts > 0) {
+              store.failCutOffInserts--
+              throw new Error('insert failed')
+            }
+            const id = row.id ?? randomUUID()
+            store.rows.push({ ...row, id, seq: ++store.seq })
+            return [{ id }]
           }
-          if (row.role === CUT_OFF_ROLE && store.failCutOffInserts > 0) {
-            store.failCutOffInserts--
-            throw new Error('insert failed')
+          const conflicts = (): boolean =>
+            row.clientMessageId != null &&
+            store.rows.some(
+              (stored) =>
+                stored.conversationId === row.conversationId &&
+                stored.clientMessageId === row.clientMessageId,
+            )
+          return {
+            then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+              insertRow()
+                .then(() => [])
+                .then(resolve, reject),
+            onConflictDoNothing: () => ({
+              returning: async () => (conflicts() ? [] : insertRow()),
+            }),
           }
-          store.rows.push({ ...row, id: row.id ?? randomUUID(), seq: ++store.seq })
-          return []
         },
       }),
       select: (projection?: Record<string, unknown>) => ({
@@ -283,29 +306,36 @@ interface Answer {
   readonly body: string
 }
 
+function chatRequest(content: string, trigger?: Trigger, id?: string): NextRequest {
+  return new NextRequest('http://localhost/api/chat', {
+    method: 'POST',
+    body: JSON.stringify({
+      messages: [{ role: 'user', content, ...(id ? { id } : {}) }],
+      conversationId: CONVO_ID,
+      ...(trigger ? { trigger } : {}),
+    }),
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+/** Requests started together, as from two tabs, then drained as `send` drains one. */
+async function sendAtOnce(requests: readonly NextRequest[]): Promise<Answer[]> {
+  vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+  model.deadline = new AbortController()
+  afterTasks.length = 0
+  const responses = await Promise.all(requests.map((request) => POST(request)))
+  const bodies = await Promise.all(responses.map((res) => res.text()))
+  await Promise.all(afterTasks)
+  return responses.map((res, index) => ({ status: res.status, body: bodies[index]! }))
+}
+
 /**
  * One request, its body drained and its after() work awaited, so onEnd or
  * onAbort (and its stores) has run. `id` is the client's own uuid for the
  * turn (#885); a Retry resends the same one.
  */
 async function send(content: string, trigger?: Trigger, id?: string): Promise<Answer> {
-  vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
-  model.deadline = new AbortController()
-  afterTasks.length = 0
-  const res = await POST(
-    new NextRequest('http://localhost/api/chat', {
-      method: 'POST',
-      body: JSON.stringify({
-        messages: [{ role: 'user', content, ...(id ? { id } : {}) }],
-        conversationId: CONVO_ID,
-        ...(trigger ? { trigger } : {}),
-      }),
-      headers: { 'content-type': 'application/json' },
-    }),
-  )
-  const body = await res.text()
-  await Promise.all(afterTasks)
-  return { status: res.status, body }
+  return (await sendAtOnce([chatRequest(content, trigger, id)]))[0]!
 }
 
 function stored(): Array<{ role: string; content: unknown }> {
@@ -560,7 +590,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         { role: 'user', content: 'yes' },
         { role: 'assistant', content: 'Here is your plan.' },
       ])
-      expect(store.rows[2]!.id).toBe(secondId)
+      expect(store.rows[2]!.clientMessageId).toBe(secondId)
       expect(model.calls).toBe(2)
       expect(deductTokens).toHaveBeenCalledTimes(2)
     })
@@ -609,10 +639,101 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       expect(deductTokens).toHaveBeenCalledOnce()
     })
 
+    // #878: under its client message id; the row keeps a server id of its own.
     it('a sent turn is stored under its own id', async () => {
       model.plan = [ANSWERED]
       const firstId = await askedAndAnswered()
-      expect(store.rows[0]!.id).toBe(firstId)
+      expect(store.rows[0]!.clientMessageId).toBe(firstId)
+      expect(store.rows[0]!.id).not.toBe(firstId)
+    })
+  })
+
+  // #878: a user turn is stored under its client message id, unique per
+  // conversation, insert-first: a POST whose id is already stored there is
+  // refused before any model call, whatever its trigger, and two POSTs of one
+  // message at once store one row and run one turn, by the index alone.
+  describe('one message, one turn (#878)', () => {
+    it.each([['submit-message' as const], [undefined]])(
+      'a resend (trigger %s) after its reply landed is refused: one answer, one charge',
+      async (trigger) => {
+        model.plan = [ANSWERED, ANSWERED]
+        const id = randomUUID()
+        expect((await send('Plan my week', 'submit-message', id)).status).toBe(200)
+        vi.clearAllMocks()
+        const resent = await send('Plan my week', trigger, id)
+        expect(resent.status).toBe(409)
+        expect(JSON.parse(resent.body)).toEqual(REPLY_ANSWERED)
+        expect(stored()).toEqual([
+          { role: 'user', content: 'Plan my week' },
+          { role: 'assistant', content: 'Here is your plan.' },
+        ])
+        expect(model.calls).toBe(1)
+        expect(streamText).not.toHaveBeenCalled()
+        expect(deductTokens).not.toHaveBeenCalled()
+        expect(lockRelease).toHaveBeenCalledOnce()
+      },
+    )
+
+    it('resent twice, then retried: the model runs once and the turn is charged once', async () => {
+      model.plan = [ANSWERED, ANSWERED]
+      const id = randomUUID()
+      await send('Plan my week', 'submit-message', id)
+      await send('Plan my week', 'submit-message', id)
+      await send('Plan my week', 'regenerate-message', id)
+      expect(model.calls).toBe(1)
+      expect(deductTokens).toHaveBeenCalledOnce()
+      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+    })
+
+    // The per-user lock is held here for both (#870 is out of scope): only
+    // the conflict-skipping insert stands between the two and a second turn.
+    it('two POSTs of one message at once: one row, one model call, one charge', async () => {
+      model.plan = [ANSWERED, ANSWERED]
+      const id = randomUUID()
+      const answers = await sendAtOnce([
+        chatRequest('Plan my week', 'submit-message', id),
+        chatRequest('Plan my week', 'submit-message', id),
+      ])
+      expect(answers.map(({ status }) => status).sort()).toEqual([200, 409])
+      expect(stored()).toEqual([
+        { role: 'user', content: 'Plan my week' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(model.calls).toBe(1)
+      expect(deductTokens).toHaveBeenCalledOnce()
+      expect(lockRelease).toHaveBeenCalledTimes(2)
+    })
+
+    // A stale tab: its Retry resends a turn a newer one has followed, so the
+    // two newest rows don't hold it; its stored id still refuses it.
+    it('a Retry of an answered turn a newer turn followed is refused, not stored again', async () => {
+      model.plan = [ANSWERED, ANSWERED, ANSWERED]
+      const firstId = randomUUID()
+      await send('Plan my week', 'submit-message', firstId)
+      await send('Thanks', 'submit-message', randomUUID())
+      vi.clearAllMocks()
+      const retried = await send('Plan my week', 'regenerate-message', firstId)
+      expect(retried.status).toBe(409)
+      expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
+      expect(stored()).toHaveLength(4)
+      expect(streamText).not.toHaveBeenCalled()
+      expect(deductTokens).not.toHaveBeenCalled()
+    })
+
+    it('a resend of an unanswered turn by submit is refused too; only a Retry runs it', async () => {
+      model.plan = [REFUSED, ANSWERED]
+      const id = randomUUID()
+      await send('Plan my week', 'submit-message', id)
+      const resent = await send('Plan my week', 'submit-message', id)
+      expect(resent.status).toBe(409)
+      expect(model.calls).toBe(1)
+      const retried = await send('Plan my week', 'regenerate-message', id)
+      expect(retried.status).toBe(200)
+      expect(stored()).toEqual([
+        { role: 'user', content: 'Plan my week' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(deductTokens).toHaveBeenCalledOnce()
     })
   })
 

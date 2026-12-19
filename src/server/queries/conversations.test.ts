@@ -97,6 +97,20 @@ describe('getConversationMessages', () => {
     expect(result[1]!.content).toBe('')
   })
 
+  // #878: a user row stored since #878 keeps the client's own id for the turn
+  // in its own column. The chat replays the turn under that id, so a Retry
+  // after a reload resends it and the route finds the stored turn.
+  it('replays a user turn under its client message id, other rows under their own', async () => {
+    mockOrderBy.mockResolvedValueOnce([
+      { id: 'row-1', clientMessageId: 'client-1', role: 'user', content: 'Hello' },
+      { id: 'row-2', clientMessageId: null, role: 'assistant', content: 'Hi there' },
+      { id: 'row-3', clientMessageId: null, role: 'user', content: 'Older tab' },
+    ])
+    const { getConversationMessages } = await import('./conversations')
+    const result = await getConversationMessages('conv-1')
+    expect(result.map(({ id }) => id)).toEqual(['client-1', 'row-2', 'row-3'])
+  })
+
   // #894 ruling: a turn cut by its deadline stores a cut-off marker row; a
   // reload shows it under the question until a Retry answers the question.
   describe('cut-off markers (#894)', () => {

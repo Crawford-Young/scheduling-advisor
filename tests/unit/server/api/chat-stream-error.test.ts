@@ -14,7 +14,20 @@ type LanguageModelV4StreamPart = StreamResult['stream'] extends ReadableStream<i
 
 const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } = vi.hoisted(() => {
   const mockInsertValues = vi.fn().mockResolvedValue([])
-  const mockInsert = vi.fn().mockReturnValue({ values: mockInsertValues })
+  // #878: the user turn stores insert-first (onConflictDoNothing + returning);
+  // the reply rows are awaited directly. Both settle through mockInsertValues.
+  const values = (row: unknown): Promise<unknown> & { onConflictDoNothing: () => unknown } => {
+    const settled: Promise<unknown> = Promise.resolve(mockInsertValues(row))
+    return Object.assign(settled, {
+      onConflictDoNothing: () => ({
+        returning: async () => {
+          await settled
+          return [{ id: 'stored-row' }]
+        },
+      }),
+    })
+  }
+  const mockInsert = vi.fn().mockReturnValue({ values })
   // The history read returns the user turn the route just stored.
   const mockLimit = vi.fn().mockResolvedValue([{ role: 'user', content: 'hi' }])
   const mockOrderBy = vi.fn().mockReturnValue({ limit: mockLimit })

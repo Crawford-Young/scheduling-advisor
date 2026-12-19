@@ -4,7 +4,20 @@ import { NextRequest } from 'next/server'
 const { mockInsertValues, mockInsert, mockSelect, mockFindFirst, mockConvWhere, mockLimit } =
   vi.hoisted(() => {
     const mockInsertValues = vi.fn().mockResolvedValue([])
-    const mockInsert = vi.fn().mockReturnValue({ values: mockInsertValues })
+    // #878: the user turn stores insert-first (onConflictDoNothing + returning);
+    // the reply rows are awaited directly. Both settle through mockInsertValues.
+    const values = (row: unknown): Promise<unknown> & { onConflictDoNothing: () => unknown } => {
+      const settled: Promise<unknown> = Promise.resolve(mockInsertValues(row))
+      return Object.assign(settled, {
+        onConflictDoNothing: () => ({
+          returning: async () => {
+            await settled
+            return [{ id: 'stored-row' }]
+          },
+        }),
+      })
+    }
+    const mockInsert = vi.fn().mockReturnValue({ values })
     const mockLimit = vi.fn().mockResolvedValue([])
     const mockOrderBy = vi.fn().mockReturnValue({ limit: mockLimit })
     const mockSelectWhere = vi.fn().mockReturnValue({ orderBy: mockOrderBy })

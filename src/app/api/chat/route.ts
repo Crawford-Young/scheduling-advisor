@@ -29,7 +29,7 @@ import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
-import { readResentTurn } from '@/server/queries/chat-turns'
+import { readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
   FAILED_FINISH_REASON,
@@ -192,10 +192,14 @@ export async function POST(req: NextRequest): Promise<Response> {
   // answering it would ask and charge twice; a reload shows the reply (#48
   // review). Only a Retry is checked, and only the newest rows of the
   // caller's own conversation count, so a typed message, even with the same
-  // text, is always stored. The user row is stored under the client's own id
-  // for the turn, which a Retry resends, so a Retry of an identical question
-  // that was never stored is answered, not refused (#885). A user turn that
-  // fails to store leaves no turn: only the lock is freed.
+  // text, is always stored. The user row carries the client's own id for the
+  // turn, which a Retry resends, so a Retry of an identical question
+  // that was never stored is answered, not refused (#885). That id is unique
+  // per conversation and the store is insert-first (#878): a POST of a
+  // message already stored there (a resend after its reply landed, a stale
+  // tab's Retry, two POSTs at once) stores, runs and charges nothing, by the
+  // index alone. A user turn that fails to store leaves no turn: only the
+  // lock is freed.
   try {
     // The balance is read once, under the lock (#877): a read before it could
     // miss a turn that ended in between and spent the last credit. It still
@@ -213,14 +217,12 @@ export async function POST(req: NextRequest): Promise<Response> {
       await lock.release()
       return Response.json(REPLY_ANSWERED_BODY, { status: HTTP_CONFLICT })
     }
-    if (resent === 'unstored') {
-      // An absent id takes the column's default.
-      await db.insert(messages).values({
-        id: lastMessage.id,
-        conversationId,
-        role: 'user',
-        content: lastMessage.content,
-      })
+    if (
+      resent === 'unstored' &&
+      !(await storeUserTurn(conversationId, lastMessage.content, lastMessage.id))
+    ) {
+      await lock.release()
+      return Response.json(REPLY_ANSWERED_BODY, { status: HTTP_CONFLICT })
     }
   } catch (err) {
     await lock.release()

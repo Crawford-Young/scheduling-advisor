@@ -29,7 +29,8 @@ function ownLiveConversation(userId: string, conversationId: string): SQL | unde
  *   turn has ended answered (one reply row per turn), so a Retry would ask
  *   the same question twice and charge twice.
  * "This user turn" is its text and, when the client sent the turn's own id
- * (`turnId`, #885), the row's id too: an identical, earlier question leaves
+ * (`turnId`, #885), the row's client message id too (#878; a row stored
+ * before #878 kept it as its own id): an identical, earlier question leaves
  * this one `unstored` (its own send failed before it was stored), so it is
  * stored under its own id and its reply follows it. With no id (a tab from
  * before #885) the text alone decides, as before: never charged twice.
@@ -45,18 +46,50 @@ export async function readResentTurn(
   turnId?: string,
 ): Promise<ResentTurn> {
   const [newest, before] = await db
-    .select({ id: messages.id, role: messages.role, content: messages.content })
+    .select({
+      id: messages.id,
+      clientMessageId: messages.clientMessageId,
+      role: messages.role,
+      content: messages.content,
+    })
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
     .where(and(ownLiveConversation(userId, conversationId), ne(messages.role, CUT_OFF_ROLE)))
     .orderBy(desc(messages.createdAt))
     .limit(RESENT_TURN_ROWS)
   // Text alone with no id; with one, the row must be stored under it too.
-  const isThisTurn = (row: { readonly id: string; readonly content: unknown }): boolean =>
-    row.content === content && (turnId === undefined || row.id === turnId)
+  const isThisTurn = (row: {
+    readonly id: string
+    readonly clientMessageId: string | null
+    readonly content: unknown
+  }): boolean =>
+    row.content === content && (turnId === undefined || (row.clientMessageId ?? row.id) === turnId)
   if (newest?.role === 'user') return isThisTurn(newest) ? 'stored' : 'unstored'
   const answered = newest?.role === 'assistant' && before?.role === 'user' && isThisTurn(before)
   return answered ? 'answered' : 'unstored'
+}
+
+/**
+ * Stores a user turn under the client's own id for it (#878), insert-first:
+ * true when it stored, false when the conversation already holds a row under
+ * that id (`messages_conversation_client_message_id_idx`), so a resend, a
+ * second tab or two POSTs at once store, run and charge one turn. Never a
+ * read-then-write. A turn with no client id (a tab from before #885) stores
+ * with none, as before. The row keeps a server id of its own: the client's
+ * id is a key within this conversation only. Plain server module: the caller
+ * has already bound `conversationId` to the user it got from auth().
+ */
+export async function storeUserTurn(
+  conversationId: string,
+  content: string,
+  clientMessageId?: string,
+): Promise<boolean> {
+  const stored = await db
+    .insert(messages)
+    .values({ conversationId, role: 'user', content, clientMessageId: clientMessageId ?? null })
+    .onConflictDoNothing({ target: [messages.conversationId, messages.clientMessageId] })
+    .returning({ id: messages.id })
+  return stored.length > 0
 }
 
 /**

@@ -32,9 +32,11 @@ export async function getConversationMessages(
     .where(eq(messages.conversationId, conversationId))
     .orderBy(asc(messages.createdAt))
 
-  // A cut-off marker shows only while its turn is unanswered (#894).
+  // A cut-off marker shows only while its turn is unanswered (#894). A user
+  // turn replays under the client's own id for it (#878), so a Retry after a
+  // reload resends the id it is stored under.
   return shownCutOffs(rows).map((m) => ({
-    id: m.id,
+    id: m.clientMessageId ?? m.id,
     role: m.role as ConversationMessage['role'],
     content: extractTextContent(m.content),
   }))

@@ -10,8 +10,9 @@ export const MAX_CHAT_REQUEST_MESSAGES = 10
 // stays well under it (held by a test).
 export const MAX_CHAT_MESSAGE_LENGTH = 50_000
 
-// #885: the client's own uuid for a turn. The route stores the user row under
-// it, and a Retry resends it, so a Retry of an answered question is told apart
+// #885: the client's own uuid for a turn. The route stores it with the user
+// row (`client_message_id`, unique per conversation since #878), and a Retry
+// resends it, so a Retry of an answered question is told apart
 // from an identical question sent again whose own send was never stored.
 // Optional, so a tab from before it was sent still works.
 export const chatTurnIdSchema = z.uuid()
