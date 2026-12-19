@@ -52,6 +52,10 @@ describe('google-calendar actions', () => {
       mockAuth.mockResolvedValueOnce(null as never)
       await expect(connectGoogleCalendar('/settings')).rejects.toThrow('Unauthorized')
     })
+    it('checks auth before the redirect input', async () => {
+      mockAuth.mockResolvedValueOnce(null as never)
+      await expect(connectGoogleCalendar(42)).rejects.toThrow('Unauthorized')
+    })
     it('fires signIn with elevated authorization params', async () => {
       await connectGoogleCalendar('/settings')
       expect(mockSignIn).toHaveBeenCalledWith(
@@ -97,6 +101,10 @@ describe('google-calendar actions', () => {
       mockAuth.mockResolvedValueOnce(null as never)
       await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Unauthorized')
       expect(mockSignIn).not.toHaveBeenCalled()
+    })
+    it('checks auth before the redirect input', async () => {
+      mockAuth.mockResolvedValueOnce(null as never)
+      await expect(connectGoogleCalendarImport(42)).rejects.toThrow('Unauthorized')
     })
     it('rate limits', async () => {
       mockLimit.mockResolvedValueOnce({ success: false })
