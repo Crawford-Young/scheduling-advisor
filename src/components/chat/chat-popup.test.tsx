@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { isChatOpen } from '@/lib/chat/chat-open'
+import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 
 interface MockConversation {
   readonly id: string
@@ -31,6 +32,7 @@ interface MockChatSurfaceProps {
   readonly inlineDayPreview?: boolean
   readonly onTitleGenerated?: (title: string) => void
   readonly signupDeal?: { readonly label: string; readonly tokens: number } | null
+  readonly awaitingReply?: boolean
 }
 
 const PROPOSAL_A: MockProposal = {
@@ -62,6 +64,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     inlineDayPreview,
     onTitleGenerated,
     signupDeal,
+    awaitingReply,
   }: MockChatSurfaceProps) => {
     React.useEffect(() => {
       chatSurfaceMountCount += 1
@@ -75,6 +78,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <span data-testid="cs-prefill">{prefill ?? 'none'}</span>
         <span data-testid="cs-inline-preview">{String(inlineDayPreview)}</span>
         <span data-testid="cs-signup-deal">{signupDeal ? signupDeal.label : 'none'}</span>
+        <span data-testid="cs-awaiting-reply">{String(awaitingReply)}</span>
         <button onClick={() => void onEnsureConversation?.()}>ensure</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_B)}>propose-b</button>
@@ -139,12 +143,14 @@ vi.mock('next/navigation', () => ({
 
 const getLatestConversationMock = vi.fn()
 const getConversationMessagesActionMock = vi.fn()
+const getReplyPendingActionMock = vi.fn()
 const createConversationMock = vi.fn()
 const setConversationModelMock = vi.fn()
 
 vi.mock('@/server/actions/conversations', () => ({
   getLatestConversation: () => getLatestConversationMock(),
   getConversationMessagesAction: (id: string) => getConversationMessagesActionMock(id),
+  getReplyPendingAction: (id: string) => getReplyPendingActionMock(id),
   createConversation: (type: string, model?: string) => createConversationMock(type, model),
   setConversationModel: (id: string, model: string) => setConversationModelMock(id, model),
 }))
@@ -166,6 +172,7 @@ describe('ChatPopup', () => {
     chatSurfaceMountCount = 0
     getLatestConversationMock.mockReset().mockResolvedValue(null)
     getConversationMessagesActionMock.mockReset().mockResolvedValue([])
+    getReplyPendingActionMock.mockReset().mockResolvedValue(false)
     createConversationMock.mockReset().mockResolvedValue({ id: 'new-conv' })
     setConversationModelMock.mockReset().mockResolvedValue(undefined)
     getTokenBalanceActionMock.mockReset().mockResolvedValue(50)
@@ -586,6 +593,226 @@ describe('ChatPopup', () => {
       expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
       expect(screen.getByTestId('cs-message-count')).toHaveTextContent('0')
       expect(chatSurfaceMountCount).toBeGreaterThan(mountsBefore)
+    })
+  })
+
+  // #899, #872: a reload while Cy is still replying. The turn runs on at the
+  // server (cybond-specs#48); the popup opens on that conversation, so it
+  // waits for the reply as /chat does: no second turn starts meanwhile, and
+  // the stored history replaces the messages once the turn is over.
+  describe('a reply still being generated after a reload (#899, #872)', () => {
+    const QUESTION = { id: 'm1', role: 'user', content: 'Plan my week' }
+    const REPLY = { id: 'm2', role: 'assistant', content: 'Here is your plan.' }
+
+    function pendingLatest(): void {
+      getLatestConversationMock.mockResolvedValue({
+        id: 'conv-1',
+        title: 'Trip planning',
+        model: 'sonnet',
+        replyPending: true,
+      })
+      getConversationMessagesActionMock.mockResolvedValue([QUESTION])
+      getTokenBalanceActionMock.mockResolvedValue(42)
+      getReplyPendingActionMock.mockResolvedValue(true)
+    }
+
+    async function openPending(): Promise<void> {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      // The poll starts in an effect React may run after the surface shows (a
+      // loaded run): wait until its interval is set, so no advance precedes it.
+      // vi.waitFor keeps real timers, so it never counts as one of them.
+      if (awaiting() === 'true') await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
+    }
+
+    function awaiting(): string | null {
+      return screen.getByTestId('cs-awaiting-reply').textContent
+    }
+
+    async function pollTimes(count: number): Promise<void> {
+      await act(async () => {
+        vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS * count)
+      })
+    }
+
+    beforeEach(() => {
+      // Only the poll's interval is faked: RTL's waitFor keeps real timeouts.
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('hands its ChatSurface the pending reply, so no second turn can start', async () => {
+      pendingLatest()
+      await openPending()
+      expect(awaiting()).toBe('true')
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('1')
+    })
+
+    it('waits for nothing when no reply is pending, and never polls', async () => {
+      getLatestConversationMock.mockResolvedValue({
+        id: 'conv-1',
+        title: 'Trip planning',
+        model: 'sonnet',
+        replyPending: false,
+      })
+      await openPending()
+      expect(awaiting()).toBe('false')
+      await pollTimes(3)
+      expect(getReplyPendingActionMock).not.toHaveBeenCalled()
+    })
+
+    it('re-reads the conversation every interval while the reply is pending', async () => {
+      pendingLatest()
+      await openPending()
+      await pollTimes(1)
+      expect(getReplyPendingActionMock).toHaveBeenCalledTimes(1)
+      expect(getReplyPendingActionMock).toHaveBeenCalledWith('conv-1')
+      await pollTimes(2)
+      expect(getReplyPendingActionMock).toHaveBeenCalledTimes(3)
+      expect(awaiting()).toBe('true')
+      // The history is only re-read once the turn is over.
+      expect(getConversationMessagesActionMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('takes the stored reply and the charged balance once it lands, then stops', async () => {
+      pendingLatest()
+      await openPending()
+      getReplyPendingActionMock.mockResolvedValue(false)
+      getConversationMessagesActionMock.mockResolvedValue([QUESTION, REPLY])
+      getTokenBalanceActionMock.mockResolvedValue(30)
+      await pollTimes(1)
+      await waitFor(() => expect(awaiting()).toBe('false'))
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('2')
+      expect(screen.getByTestId('cs-token-balance')).toHaveTextContent('30')
+      // Re-read after the lock read, so the reply that freed it is in them.
+      expect(getConversationMessagesActionMock).toHaveBeenLastCalledWith('conv-1')
+      expect(getReplyPendingActionMock.mock.invocationCallOrder.at(-1)).toBeLessThan(
+        getConversationMessagesActionMock.mock.invocationCallOrder.at(-1)!,
+      )
+      await pollTimes(3)
+      expect(getReplyPendingActionMock).toHaveBeenCalledTimes(1)
+    })
+
+    // A refused, failed or cut turn stores no reply: the history still ends on
+    // the question, and ChatSurface offers Retry on it, as on /chat.
+    it('stops waiting when the turn ended with no reply', async () => {
+      pendingLatest()
+      await openPending()
+      getReplyPendingActionMock.mockResolvedValue(false)
+      await pollTimes(1)
+      await waitFor(() => expect(awaiting()).toBe('false'))
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('1')
+    })
+
+    it('gives up after the poll limit, as /chat does, and shows what is stored', async () => {
+      pendingLatest()
+      await openPending()
+      await pollTimes(REPLY_POLL_LIMIT - 1)
+      expect(awaiting()).toBe('true')
+      getConversationMessagesActionMock.mockResolvedValue([QUESTION, REPLY])
+      await pollTimes(1)
+      await waitFor(() => expect(awaiting()).toBe('false'))
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('2')
+      await pollTimes(3)
+      expect(getReplyPendingActionMock).toHaveBeenCalledTimes(REPLY_POLL_LIMIT)
+    })
+
+    it('keeps waiting through a read that fails, and takes the reply on the next', async () => {
+      pendingLatest()
+      await openPending()
+      getReplyPendingActionMock.mockRejectedValueOnce(new Error('network'))
+      await pollTimes(1)
+      expect(awaiting()).toBe('true')
+      getReplyPendingActionMock.mockResolvedValue(false)
+      getConversationMessagesActionMock.mockResolvedValue([QUESTION, REPLY])
+      await pollTimes(1)
+      await waitFor(() => expect(awaiting()).toBe('false'))
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('2')
+    })
+
+    it('stops waiting at the limit even when the last read fails', async () => {
+      pendingLatest()
+      await openPending()
+      await pollTimes(REPLY_POLL_LIMIT - 1)
+      getReplyPendingActionMock.mockRejectedValueOnce(new Error('network'))
+      await pollTimes(1)
+      await waitFor(() => expect(awaiting()).toBe('false'))
+    })
+
+    it('stops polling when the panel closes, and asks again on reopen', async () => {
+      pendingLatest()
+      await openPending()
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      await pollTimes(3)
+      expect(getReplyPendingActionMock).not.toHaveBeenCalled()
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(awaiting()).toBe('true')
+      expect(getLatestConversationMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('stops polling on a /chat route, where the popup renders nothing', async () => {
+      pendingLatest()
+      const { rerender } = render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
+      mockPathname = '/chat/conv-1'
+      rerender(<ChatPopup />)
+      expect(vi.getTimerCount()).toBe(0)
+      await pollTimes(3)
+      expect(getReplyPendingActionMock).not.toHaveBeenCalled()
+    })
+
+    it('ignores a read that lands after the panel closed', async () => {
+      pendingLatest()
+      await openPending()
+      let answer: (pending: boolean) => void = () => {}
+      getReplyPendingActionMock.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          answer = resolve
+        }),
+      )
+      await pollTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      await act(async () => {
+        answer(false)
+      })
+      expect(getConversationMessagesActionMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('a New chat stops waiting for the old conversation', async () => {
+      pendingLatest()
+      await openPending()
+      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+      expect(awaiting()).toBe('false')
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
+      await pollTimes(3)
+      expect(getReplyPendingActionMock).not.toHaveBeenCalled()
+    })
+
+    it('keeps the old history out of a New chat started while it loads', async () => {
+      pendingLatest()
+      await openPending()
+      getReplyPendingActionMock.mockResolvedValueOnce(false)
+      let deliver: (messages: readonly unknown[]) => void = () => {}
+      getConversationMessagesActionMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          deliver = resolve
+        }),
+      )
+      await pollTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+      await act(async () => {
+        deliver([QUESTION, REPLY])
+      })
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('0')
+      expect(awaiting()).toBe('false')
     })
   })
 

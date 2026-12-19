@@ -201,6 +201,7 @@ vi.mock('@/lib/chat/message-content', async (importOriginal) => {
 import { streamText } from 'ai'
 import { auth } from '@/auth'
 import { deductTokens } from '@/server/queries/tokens'
+import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { ratelimit } from '@/lib/redis'
 import { POST } from '@/app/api/chat/route'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
@@ -359,6 +360,34 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     await send('Plan my week', 'regenerate-message')
     await send('Plan my week', 'regenerate-message')
     expect(stored().filter((row) => row.role === 'user')).toHaveLength(1)
+  })
+
+  // #899, #872: a page reloaded while a Retry runs reads it as pending (the
+  // conversation's turn lock held, its newest row the user's), as for a sent
+  // turn: the Retry takes the same lock before the model runs, and its stored
+  // question stays the newest row until the reply lands.
+  it('a Retry holds the turn lock while it runs, its stored question the newest row', async () => {
+    model.plan = [REFUSED, ANSWERED]
+    await send('Plan my week', 'submit-message')
+    const runTurn = vi.mocked(streamText).getMockImplementation()!
+    let whileRunning: Array<{ role: string; content: unknown }> = []
+    let releasedWhileRunning = 0
+    vi.mocked(streamText).mockImplementationOnce((options) => {
+      whileRunning = stored()
+      releasedWhileRunning = lockRelease.mock.calls.length
+      return runTurn(options)
+    })
+    vi.mocked(acquireChatTurnLock).mockClear()
+    lockRelease.mockClear()
+    await send('Plan my week', 'regenerate-message')
+    expect(acquireChatTurnLock).toHaveBeenCalledTimes(1)
+    expect(acquireChatTurnLock).toHaveBeenCalledWith('u1', CONVO_ID)
+    expect(vi.mocked(acquireChatTurnLock).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(streamText).mock.invocationCallOrder.at(-1)!,
+    )
+    expect(releasedWhileRunning).toBe(0)
+    expect(whileRunning).toEqual([{ role: 'user', content: 'Plan my week' }])
+    expect(lockRelease).toHaveBeenCalledTimes(1)
   })
 
   it('a new identical message after an assistant reply is stored', async () => {

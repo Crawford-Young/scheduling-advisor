@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const mockWhereUpdate = vi.hoisted(() => vi.fn().mockResolvedValue([]))
@@ -11,8 +11,36 @@ const mockWhereSelect = vi.hoisted(() =>
 const mockFromSelect = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhereSelect }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFromSelect }))
 
-const mockWhereInsert = vi.hoisted(() => vi.fn().mockResolvedValue([]))
-const mockValuesInsert = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhereInsert }))
+// A stand-in token_ledger with its primary key: a plain insert of an id that is
+// already there fails as Postgres would, and `onConflictDoNothing()` skips it.
+// A row without an id gets a fresh one, as the column's default would.
+interface LedgerRow {
+  readonly id?: string
+  readonly userId: string
+  readonly type: string
+  readonly amount: number
+}
+const ledger = vi.hoisted(() => [] as LedgerRow[])
+const mockOnConflictDoNothing = vi.hoisted(() => vi.fn())
+const mockValuesInsert = vi.hoisted(() =>
+  vi.fn((row: LedgerRow) => {
+    const taken = (): boolean => row.id !== undefined && ledger.some((r) => r.id === row.id)
+    const insert = (): Promise<unknown[]> => {
+      if (taken()) return Promise.reject(new Error('duplicate key value'))
+      ledger.push({ ...row, id: row.id ?? `random-${ledger.length}` })
+      return Promise.resolve([])
+    }
+    return {
+      then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
+        insert().then(resolve, reject),
+      onConflictDoNothing: (...args: unknown[]) => {
+        mockOnConflictDoNothing(...args)
+        if (!taken()) ledger.push({ ...row, id: row.id! })
+        return Promise.resolve([])
+      },
+    }
+  }),
+)
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockValuesInsert }))
 
 const mockConstructEvent = vi.hoisted(() => vi.fn())
@@ -24,7 +52,7 @@ vi.mock('@/db', () => ({
   db: { update: mockUpdate, select: mockSelect, insert: mockInsert },
 }))
 
-vi.mock('@/db/schema', () => ({ users: {}, tokenLedger: {} }))
+vi.mock('@/db/schema', () => ({ users: {}, tokenLedger: { id: 'token_ledger.id' } }))
 
 vi.mock('@/lib/stripe', () => ({
   stripe: {
@@ -32,6 +60,9 @@ vi.mock('@/lib/stripe', () => ({
     subscriptions: { retrieve: mockRetrieveSubscription },
   },
 }))
+
+const mockLoggerWarn = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/logger', () => ({ logger: { warn: mockLoggerWarn } }))
 
 vi.mock('@/env', () => ({
   env: {
@@ -43,6 +74,7 @@ vi.mock('@/env', () => ({
 }))
 
 import { POST } from '@/app/api/stripe/webhook/route'
+import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
 
 function makeRequest(body = '{}', sig = 'valid-sig'): NextRequest {
   return new NextRequest('http://localhost/api/stripe/webhook', {
@@ -53,7 +85,10 @@ function makeRequest(body = '{}', sig = 'valid-sig'): NextRequest {
 }
 
 describe('POST /api/stripe/webhook', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ledger.length = 0
+  })
 
   it('returns 400 when stripe-signature header is missing', async () => {
     const req = new NextRequest('http://localhost/api/stripe/webhook', {
@@ -74,6 +109,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles checkout.session.completed subscription — sets tier plan and credits tokens', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'checkout.session.completed',
       data: {
         object: {
@@ -95,10 +131,12 @@ describe('POST /api/stripe/webhook', () => {
     expect(mockValuesInsert).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-123', type: 'monthly_grant', amount: 1500 }),
     )
+    expect(mockLoggerWarn).not.toHaveBeenCalled()
   })
 
   it('handles checkout.session.completed subscription — starter tier', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'checkout.session.completed',
       data: {
         object: {
@@ -120,6 +158,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles checkout.session.completed pack payment — credits tokens as purchase', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'checkout.session.completed',
       data: {
         object: {
@@ -141,6 +180,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles checkout.session.completed — skips when no client_reference_id', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'checkout.session.completed',
       data: {
         object: {
@@ -158,6 +198,7 @@ describe('POST /api/stripe/webhook', () => {
 
   function completed(object: Record<string, unknown>): void {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'checkout.session.completed',
       data: { object: { client_reference_id: 'user-123', ...object } },
     })
@@ -187,13 +228,50 @@ describe('POST /api/stripe/webhook', () => {
     expect(mockSetUpdate).toHaveBeenCalledWith({ plan: 'pro', stripeCustomerId: 'cus_abc' })
   })
 
-  it('checkout subscription with an unknown tier credits zero tokens', async () => {
-    completed({ customer: null, mode: 'subscription', subscription: null, metadata: { tier: 'x' } })
-    await POST(makeRequest())
-    expect(mockValuesInsert).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'monthly_grant', amount: 0 }),
-    )
-  })
+  // Checkout only ever sets starter, growth or pro; `comped` is granted in-app,
+  // never bought, and the rest are no tier at all (#565).
+  it.each(['x', 'comped', 'constructor', '__proto__', 'Pro'])(
+    'checkout subscription with the unknown tier %j writes nothing and is acknowledged',
+    async (tier) => {
+      completed({
+        customer: 'cus_abc',
+        mode: 'subscription',
+        subscription: 'sub_123',
+        metadata: { tier, credits: '1500' },
+      })
+      const res = await POST(makeRequest())
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ received: true })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockRetrieveSubscription).not.toHaveBeenCalled()
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        { event: 'stripe_unknown_tier', tier, stripeEventId: expect.any(String) },
+        expect.any(String),
+      )
+    },
+  )
+
+  it.each(['constructor', 'toString', '__proto__'])(
+    'invoice.paid for the unknown plan %j credits nothing and is logged',
+    async (plan) => {
+      mockWhereSelect.mockReturnValueOnce({
+        limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan }]),
+      })
+      mockConstructEvent.mockReturnValueOnce({
+        id: 'evt_test',
+        type: 'invoice.paid',
+        data: { object: { customer: 'cus_abc', subscription: 'sub_123' } },
+      })
+      expect((await POST(makeRequest())).status).toBe(200)
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        { event: 'stripe_unknown_plan', plan, stripeEventId: 'evt_test' },
+        expect.any(String),
+      )
+    },
+  )
 
   it.each([
     ['subscription without metadata', { mode: 'subscription' }],
@@ -214,6 +292,7 @@ describe('POST /api/stripe/webhook', () => {
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'legacy' }]),
     })
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'invoice.paid',
       data: { object: { customer: 'cus_abc', subscription: 'sub_123' } },
     })
@@ -227,6 +306,7 @@ describe('POST /api/stripe/webhook', () => {
     })
     mockRetrieveSubscription.mockResolvedValueOnce({ items: { data: [] } })
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'invoice.paid',
       data: { object: { customer: 'cus_abc', subscription: 'sub_123' } },
     })
@@ -237,6 +317,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('subscription.updated with no price at all changes nothing while active', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'customer.subscription.updated',
       data: { object: { customer: 'cus_abc', status: 'active', items: { data: [] } } },
     })
@@ -249,6 +330,7 @@ describe('POST /api/stripe/webhook', () => {
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
     })
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'invoice.paid',
       data: {
         object: {
@@ -270,6 +352,7 @@ describe('POST /api/stripe/webhook', () => {
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
     })
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'invoice.paid',
       data: {
         object: {
@@ -292,6 +375,7 @@ describe('POST /api/stripe/webhook', () => {
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
     })
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'invoice.paid',
       data: {
         object: {
@@ -312,6 +396,7 @@ describe('POST /api/stripe/webhook', () => {
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
     })
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'invoice.paid',
       data: { object: { customer: 'cus_abc', subscription: 'sub_123', parent: null } },
     })
@@ -324,6 +409,7 @@ describe('POST /api/stripe/webhook', () => {
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
     })
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'invoice.paid',
       data: { object: { customer: 'cus_abc', parent: null } },
     })
@@ -338,6 +424,7 @@ describe('POST /api/stripe/webhook', () => {
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: null }]),
     })
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'invoice.paid',
       data: { object: { customer: 'cus_abc', subscription: null } },
     })
@@ -348,6 +435,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles customer.subscription.deleted — sets plan to null', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'customer.subscription.deleted',
       data: { object: { customer: 'cus_abc' } },
     })
@@ -358,6 +446,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles customer.subscription.updated with active status and known price — sets tier', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'customer.subscription.updated',
       data: {
         object: {
@@ -374,6 +463,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles customer.subscription.updated with active status and unknown price — no update', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'customer.subscription.updated',
       data: {
         object: {
@@ -390,6 +480,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles customer.subscription.updated with past_due — sets plan to null', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'customer.subscription.updated',
       data: {
         object: {
@@ -406,6 +497,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles customer.subscription.updated with canceled — sets plan to null', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'customer.subscription.updated',
       data: {
         object: {
@@ -422,6 +514,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('handles customer.subscription.updated with paused — sets plan to null', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'customer.subscription.updated',
       data: {
         object: {
@@ -438,6 +531,7 @@ describe('POST /api/stripe/webhook', () => {
 
   it('ignores unknown subscription status', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'customer.subscription.updated',
       data: {
         object: {
@@ -452,8 +546,87 @@ describe('POST /api/stripe/webhook', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
+  describe('a redelivered event credits at most once (#837)', () => {
+    const subscriptionCheckout = (id: string): Record<string, unknown> => ({
+      id,
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          client_reference_id: 'user-123',
+          customer: 'cus_abc',
+          mode: 'subscription',
+          subscription: 'sub_123',
+          metadata: { tier: 'pro', credits: '1500' },
+        },
+      },
+    })
+    const packCheckout = (id: string): Record<string, unknown> => ({
+      id,
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          client_reference_id: 'user-456',
+          customer: null,
+          mode: 'payment',
+          subscription: null,
+          metadata: { pack: 'medium', credits: '300' },
+        },
+      },
+    })
+    const invoicePaid = (id: string): Record<string, unknown> => ({
+      id,
+      type: 'invoice.paid',
+      data: { object: { customer: 'cus_abc', subscription: 'sub_123' } },
+    })
+
+    function subscriber(): void {
+      mockWhereSelect.mockReturnValue({
+        limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
+      })
+    }
+
+    afterEach(() => {
+      mockWhereSelect.mockReturnValue({ limit: vi.fn().mockResolvedValue([]) })
+    })
+
+    it.each([
+      ['a subscription checkout', subscriptionCheckout],
+      ['a pack checkout', packCheckout],
+      ['a paid invoice', invoicePaid],
+    ])('%s delivered twice writes one credit row', async (_label, make) => {
+      subscriber()
+      mockConstructEvent.mockReturnValue(make('evt_same'))
+      expect((await POST(makeRequest())).status).toBe(200)
+      expect((await POST(makeRequest())).status).toBe(200)
+      expect(ledger).toHaveLength(1)
+      expect(ledger[0]!.id).toBe(stripeEventLedgerId('evt_same'))
+    })
+
+    it.each([
+      ['subscription checkouts', subscriptionCheckout],
+      ['pack checkouts', packCheckout],
+      ['paid invoices', invoicePaid],
+    ])('two %s with different event ids credit twice', async (_label, make) => {
+      subscriber()
+      mockConstructEvent.mockReturnValueOnce(make('evt_a')).mockReturnValueOnce(make('evt_b'))
+      await POST(makeRequest())
+      await POST(makeRequest())
+      expect(ledger.map((row) => row.id)).toEqual([
+        stripeEventLedgerId('evt_a'),
+        stripeEventLedgerId('evt_b'),
+      ])
+    })
+
+    it('keys the credit on the ledger id', async () => {
+      mockConstructEvent.mockReturnValueOnce(packCheckout('evt_1'))
+      await POST(makeRequest())
+      expect(mockOnConflictDoNothing).toHaveBeenCalledWith({ target: 'token_ledger.id' })
+    })
+  })
+
   it('ignores unhandled event types', async () => {
     mockConstructEvent.mockReturnValueOnce({
+      id: 'evt_test',
       type: 'payment_intent.succeeded',
       data: { object: {} },
     })
