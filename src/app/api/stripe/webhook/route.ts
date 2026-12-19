@@ -11,6 +11,8 @@ import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
 type CheckoutTier = 'starter' | 'growth' | 'pro'
 type Plan = CheckoutTier | 'comped'
 
+const COMPED_PLAN = 'comped' satisfies Plan
+
 const TIER_CREDITS: Readonly<Record<Plan, number>> = {
   starter: 200,
   growth: 600,
@@ -59,8 +61,12 @@ const CREDITABLE_PAYMENT_STATUSES: readonly string[] = [
 
 const MS_PER_SECOND = 1000
 
+interface PeriodItem {
+  readonly current_period_end?: number
+}
+
 // Stripe timestamps are Unix seconds.
-function periodEndDate(item: { readonly current_period_end?: number } | undefined): Date | null {
+function periodEndDate(item: PeriodItem | undefined): Date | null {
   return item?.current_period_end != null ? new Date(item.current_period_end * MS_PER_SECOND) : null
 }
 
@@ -110,6 +116,16 @@ async function getUserByCustomerId(
     .where(eq(users.stripeCustomerId, customerId))
     .limit(1)
   return user
+}
+
+// The price the invoice itself billed (its first line). The pinned API version
+// carries it under `pricing.price_details`, older webhook versions as `price`.
+function invoicePriceId(invoice: Stripe.Invoice): string | undefined {
+  const line = invoice.lines?.data[0] as
+    (Stripe.InvoiceLineItem & { readonly price?: { readonly id: string } | null }) | undefined
+  const ref = line?.pricing?.price_details?.price ?? line?.price
+  if (!ref) return undefined
+  return typeof ref === 'string' ? ref : ref.id
 }
 
 // The webhook endpoint's API version decides the payload shape: basil and
@@ -239,15 +255,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true })
     }
 
-    // The tier the subscription is billed at now decides the grant: past_due
-    // clears users.plan before a retried renewal is paid, and a plan change's
-    // subscription.updated may not have arrived yet. users.plan is the
-    // fallback for a price this deployment does not know.
+    // The tier the invoice billed decides the grant: a renewal can be paid
+    // late, after an upgrade, and past_due clears users.plan before a retried
+    // renewal is paid. Then the subscription's current price, then users.plan
+    // for a price this deployment does not know. A comped account keeps its
+    // comped grant.
     const subscriptionId = invoiceSubscriptionId(invoice)
     const item = subscriptionId
       ? (await stripe.subscriptions.retrieve(subscriptionId)).items.data[0]
       : undefined
-    const plan = tierForPrice(item?.price?.id) ?? user.plan
+    const plan =
+      user.plan === COMPED_PLAN
+        ? COMPED_PLAN
+        : (tierForPrice(invoicePriceId(invoice)) ?? tierForPrice(item?.price?.id) ?? user.plan)
     if (plan === null || !isPlan(plan)) {
       logger.warn(
         { event: 'stripe_unknown_plan', plan, stripeEventId: event.id },
@@ -258,8 +278,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     await creditTokens(event.id, user.id, TIER_CREDITS[plan], 'monthly_grant')
 
+    // An invoice paid after its subscription ended (an open invoice settled
+    // late) still credits the period it paid for, but never moves the reset
+    // date into the past.
     const resetAt = periodEndDate(item)
-    if (resetAt) {
+    if (resetAt && resetAt.getTime() > Date.now()) {
       await db.update(users).set({ tokenResetAt: resetAt }).where(eq(users.id, user.id))
     }
   }

@@ -91,6 +91,13 @@ vi.mock('@/env', () => ({
 import { POST } from '@/app/api/stripe/webhook/route'
 import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
 
+// Stripe timestamps are Unix seconds.
+const MS_PER_SECOND = 1000
+
+// Pinned so a period end in these fixtures stays in the future: a renewal never
+// moves tokenResetAt into the past.
+const NOW = new Date('2026-12-01T00:00:00Z')
+
 function makeRequest(body = '{}', sig = 'valid-sig'): NextRequest {
   return new NextRequest('http://localhost/api/stripe/webhook', {
     method: 'POST',
@@ -103,6 +110,12 @@ describe('POST /api/stripe/webhook', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     ledger.length = 0
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('returns 400 when stripe-signature header is missing', async () => {
@@ -406,7 +419,9 @@ describe('POST /api/stripe/webhook', () => {
     const res = await POST(makeRequest())
     expect(res.status).toBe(200)
     expect(mockRetrieveSubscription).toHaveBeenCalledWith('sub_456')
-    expect(mockSetUpdate).toHaveBeenCalledWith({ tokenResetAt: new Date(1800000000 * 1000) })
+    expect(mockSetUpdate).toHaveBeenCalledWith({
+      tokenResetAt: new Date(1800000000 * MS_PER_SECOND),
+    })
   })
 
   it('handles invoice.paid — reads an expanded subscription object in parent.subscription_details', async () => {
@@ -702,13 +717,18 @@ describe('POST /api/stripe/webhook', () => {
         },
       },
     })
-    const invoice = (id: string, billingReason: string | null): Record<string, unknown> => ({
+    const invoice = (
+      id: string,
+      billingReason: string | null,
+      lines?: readonly Record<string, unknown>[],
+    ): Record<string, unknown> => ({
       id,
       type: 'invoice.paid',
       data: {
         object: {
           customer: 'cus_abc',
           billing_reason: billingReason,
+          ...(lines ? { lines: { data: lines } } : {}),
           parent: {
             type: 'subscription_details',
             subscription_details: { subscription: 'sub_123' },
@@ -723,16 +743,19 @@ describe('POST /api/stripe/webhook', () => {
       })
     }
 
-    function liveSubscription(status: string, priceId?: string): void {
+    function liveSubscription(status: string, priceId?: string, periodEnd = PERIOD_END): void {
       mockRetrieveSubscription.mockResolvedValue({
         status,
         items: {
-          data: [
-            { current_period_end: PERIOD_END, ...(priceId ? { price: { id: priceId } } : {}) },
-          ],
+          data: [{ current_period_end: periodEnd, ...(priceId ? { price: { id: priceId } } : {}) }],
         },
       })
     }
+
+    // An invoice line as the pinned API version shapes it.
+    const pricedLine = (price: string | { id: string }): Record<string, unknown> => ({
+      pricing: { type: 'price_details', price_details: { price, product: 'prod_x' } },
+    })
 
     async function deliver(...events: Record<string, unknown>[]): Promise<void> {
       for (const event of events) {
@@ -801,7 +824,9 @@ describe('POST /api/stripe/webhook', () => {
         [stripeEventLedgerId('evt_checkout'), 1500],
         [stripeEventLedgerId('evt_renewal'), 1500],
       ])
-      expect(mockSetUpdate).toHaveBeenLastCalledWith({ tokenResetAt: new Date(PERIOD_END * 1000) })
+      expect(mockSetUpdate).toHaveBeenLastCalledWith({
+        tokenResetAt: new Date(PERIOD_END * MS_PER_SECOND),
+      })
     })
 
     // A plan change's proration invoice, a manual invoice and the rest are not
@@ -848,7 +873,7 @@ describe('POST /api/stripe/webhook', () => {
       expect(mockSetUpdate).toHaveBeenLastCalledWith({
         plan: 'pro',
         stripeCustomerId: 'cus_abc',
-        tokenResetAt: new Date(PERIOD_END * 1000),
+        tokenResetAt: new Date(PERIOD_END * MS_PER_SECOND),
       })
       expect(ledger.map((row) => row.amount)).toEqual([200])
     })
@@ -984,7 +1009,9 @@ describe('POST /api/stripe/webhook', () => {
         expect(ledger.map((row) => [row.id, row.amount])).toEqual([
           [stripeEventLedgerId('evt_retried_renewal'), 600],
         ])
-        expect(mockSetUpdate).toHaveBeenCalledWith({ tokenResetAt: new Date(PERIOD_END * 1000) })
+        expect(mockSetUpdate).toHaveBeenCalledWith({
+          tokenResetAt: new Date(PERIOD_END * MS_PER_SECOND),
+        })
       })
 
       it('a stale plan on the account follows the newer price', async () => {
@@ -1011,6 +1038,57 @@ describe('POST /api/stripe/webhook', () => {
           { event: 'stripe_unknown_plan', plan: null, stripeEventId: 'evt_renewal' },
           expect.any(String),
         )
+      })
+
+      // A renewal invoice can be paid late (a retried card, an open invoice
+      // settled by hand); it credits the tier it billed, not the one on now.
+      it.each([
+        ['a price id', [pricedLine('price_starter')]],
+        ['an expanded price', [pricedLine({ id: 'price_starter' })]],
+        ['the legacy line price', [{ price: { id: 'price_starter' } }]],
+      ])(
+        'a delayed starter renewal paid after an upgrade to pro credits starter (%s)',
+        async (_l, lines) => {
+          account({ id: 'user-123', plan: 'pro' })
+          liveSubscription('active', 'price_pro')
+          await deliver(invoice('evt_late_renewal', 'subscription_cycle', lines))
+          expect(ledger.map((row) => row.amount)).toEqual([200])
+        },
+      )
+
+      it('a line with no known price falls back to the subscription price', async () => {
+        account({ id: 'user-123', plan: 'starter' })
+        liveSubscription('active', 'price_growth')
+        await deliver(
+          invoice('evt_renewal', 'subscription_cycle', [pricedLine('price_unknown'), {}]),
+        )
+        expect(ledger.map((row) => row.amount)).toEqual([600])
+      })
+
+      it('a comped account keeps the comped grant whatever the price', async () => {
+        account({ id: 'user-123', plan: 'comped' })
+        liveSubscription('active', 'price_starter')
+        await deliver(invoice('evt_renewal', 'subscription_cycle', [pricedLine('price_starter')]))
+        expect(ledger.map((row) => row.amount)).toEqual([1500])
+      })
+
+      it('a renewal paid after the subscription ended still credits and keeps the reset date', async () => {
+        const endedAt = NOW.getTime() / MS_PER_SECOND - 1
+        account({ id: 'user-123', plan: null })
+        liveSubscription('canceled', 'price_growth', endedAt)
+        await deliver(
+          invoice('evt_late_renewal', 'subscription_cycle', [pricedLine('price_growth')]),
+        )
+        expect(ledger.map((row) => row.amount)).toEqual([600])
+        expect(mockUpdate).not.toHaveBeenCalled()
+      })
+
+      it('a period ending exactly now does not move the reset date', async () => {
+        account({ id: 'user-123', plan: 'growth' })
+        liveSubscription('active', 'price_growth', NOW.getTime() / MS_PER_SECOND)
+        await deliver(invoice('evt_renewal', 'subscription_cycle'))
+        expect(ledger).toHaveLength(1)
+        expect(mockUpdate).not.toHaveBeenCalled()
       })
 
       it('no account for the customer: credits nothing and warns without naming it', async () => {
