@@ -102,6 +102,8 @@ interface EntryActions {
 }
 
 export interface SeriesEntry extends EntryActions {
+  /** A save or delete is running: the Delete button waits (#258). */
+  readonly isPending: boolean
   readonly tracked: boolean
   readonly toggleTracked: (next: boolean) => void
   /** The repeat pattern in words (`describeSeriesPattern`, cybond-specs#46). */
@@ -121,7 +123,7 @@ export function useSeriesEntry(
   )
   // The dialogs edit what the entry shows, so a save mid-toggle keeps the new tracking.
   const shown: SeriesActionsRow = { ...series, tracked }
-  const { openEdit, openDelete, dialogs } = useSeriesActions({
+  const { isPending, openEdit, openDelete, dialogs } = useSeriesActions({
     series: shown,
     use24h,
     shareDetailsByDefault,
@@ -129,6 +131,7 @@ export function useSeriesEntry(
   return {
     tracked,
     toggleTracked,
+    isPending,
     pattern: describeSeriesPattern(series),
     timing: formatSeriesTiming(
       { ...series, until: series.until === null ? null : new Date(series.until) },
@@ -398,7 +401,11 @@ export function SeriesActions({
       <IconAction label={`Edit series: ${title}`} onClick={entry.openEdit}>
         <Pencil className="h-4 w-4" aria-hidden />
       </IconAction>
-      <IconAction label={`Delete series: ${title}`} onClick={entry.openDelete}>
+      <IconAction
+        label={`Delete series: ${title}`}
+        onClick={entry.openDelete}
+        disabled={entry.isPending}
+      >
         <Trash2 className="h-4 w-4" aria-hidden />
       </IconAction>
       {entry.dialogs}
@@ -424,7 +431,11 @@ export function OneOffActions({
       <IconAction label={`Edit event: ${title}`} onClick={entry.openEdit}>
         <Pencil className="h-4 w-4" aria-hidden />
       </IconAction>
-      <IconAction label={`Delete event: ${title}`} onClick={entry.openDelete}>
+      <IconAction
+        label={`Delete event: ${title}`}
+        onClick={entry.openDelete}
+        disabled={entry.isPending}
+      >
         <Trash2 className="h-4 w-4" aria-hidden />
       </IconAction>
       {entry.dialogs}

@@ -30,6 +30,7 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
 const seriesActions = vi.hoisted(() => ({
   openEdit: vi.fn(),
   openDelete: vi.fn(),
+  isPending: false,
   args: [] as unknown[],
 }))
 const eventActions = vi.hoisted(() => ({
@@ -43,7 +44,7 @@ vi.mock('@/components/habits/use-row-actions', () => ({
   useSeriesActions: (args: { series: { title: string } }) => {
     seriesActions.args.push(args)
     return {
-      isPending: false,
+      isPending: seriesActions.isPending,
       openEdit: seriesActions.openEdit,
       openDelete: seriesActions.openDelete,
       dialogs: <span data-testid="series-dialogs" data-title={args.series.title} />,
@@ -77,6 +78,7 @@ beforeEach(() => {
   seriesActions.args = []
   eventActions.completeLabel = 'Mark complete'
   eventActions.isPending = false
+  seriesActions.isPending = false
   vi.mocked(updateSeries).mockResolvedValue({ data: {} } as never)
   vi.mocked(updateEvent).mockResolvedValue({ data: {} } as never)
 })
@@ -302,6 +304,18 @@ describe('EventCard — a one-off event', () => {
     eventActions.completeLabel = 'Mark pending'
     renderCard(eventTableRow())
     expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeDisabled()
+  })
+
+  it('holds the delete button while a delete is in flight (#258)', () => {
+    eventActions.isPending = true
+    renderCard(eventTableRow())
+    expect(screen.getByRole('button', { name: 'Delete event: Dentist' })).toBeDisabled()
+  })
+
+  it('holds a series delete button while a delete is in flight (#258)', () => {
+    seriesActions.isPending = true
+    renderCard(seriesTableRow())
+    expect(screen.getByRole('button', { name: 'Delete series: Morning run' })).toBeDisabled()
   })
 })
 

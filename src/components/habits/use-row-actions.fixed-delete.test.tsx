@@ -305,3 +305,104 @@ describe('useSeriesActions: deleting a fixed series (issue #256)', () => {
     expect(buttonNames(dialog)).toEqual(SERIES_BUTTONS)
   })
 })
+
+// Issue #258: a dialog opened from code, not a Trigger, still gives focus back
+// to the button that opened it, and a delete in flight cannot be started twice.
+
+describe('delete dialogs return focus to their opener (issue #258)', () => {
+  beforeEach(() => {
+    deleteEventMock.mockReset().mockResolvedValue({ data: { success: true } })
+    deleteSeriesMock.mockReset().mockResolvedValue({ data: { success: true } })
+  })
+  afterEach(cleanup)
+
+  async function openAndClose(
+    harness: React.JSX.Element,
+    opener: string,
+    close: 'Cancel' | 'Escape',
+  ): Promise<HTMLElement> {
+    const user = userEvent.setup()
+    render(harness)
+    const button = screen.getByRole('button', { name: opener })
+    await user.click(button)
+    await screen.findByRole('alertdialog')
+    if (close === 'Escape') await user.keyboard('{Escape}')
+    else await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    return button
+  }
+
+  for (const close of ['Cancel', 'Escape'] as const) {
+    it(`event delete confirm, after ${close}`, async () => {
+      const button = await openAndClose(
+        <Harness event={makeEvent({ fixed: false })} />,
+        'delete-event',
+        close,
+      )
+      await waitFor(() => expect(button).toHaveFocus())
+    })
+
+    it(`fixed event question, after ${close}`, async () => {
+      const button = await openAndClose(<Harness event={makeEvent()} />, 'delete-event', close)
+      await waitFor(() => expect(button).toHaveFocus())
+    })
+
+    it(`series delete confirm, after ${close}`, async () => {
+      const button = await openAndClose(
+        <SeriesHarness series={makeSeries()} />,
+        'delete-series',
+        close,
+      )
+      await waitFor(() => expect(button).toHaveFocus())
+    })
+  }
+})
+
+describe('openDelete while a delete is in flight (issue #258)', () => {
+  afterEach(cleanup)
+
+  it('does not open a second confirm for an event while its delete runs', async () => {
+    let finish: (value: unknown) => void = () => undefined
+    deleteEventMock.mockReset().mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const user = userEvent.setup()
+    render(<Harness event={makeEvent({ fixed: false })} />)
+    await user.click(screen.getByRole('button', { name: 'delete-event' }))
+    await user.click(await screen.findByRole('button', { name: 'Confirm delete' }))
+    await waitFor(() => expect(deleteEventMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'delete-event' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    finish({ data: { success: true } })
+  })
+
+  it('does not ask the fixed question again while its delete runs', async () => {
+    let finish: (value: unknown) => void = () => undefined
+    deleteEventMock.mockReset().mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const user = userEvent.setup()
+    render(<Harness event={makeEvent()} />)
+    await user.click(screen.getByRole('button', { name: 'delete-event' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete anyway' }))
+    await waitFor(() => expect(deleteEventMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'delete-event' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    finish({ data: { success: true } })
+  })
+
+  it('does not open a second confirm for a series while its delete runs', async () => {
+    let finish: (value: unknown) => void = () => undefined
+    deleteSeriesMock.mockReset().mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'delete-series' }))
+    await user.click(await screen.findByRole('button', { name: 'Keep events' }))
+    await waitFor(() => expect(deleteSeriesMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'delete-series' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    finish({ data: { success: true } })
+  })
+})
