@@ -1409,6 +1409,7 @@ describe('planSync: Google changes', () => {
         // The run's `now` lies weeks past the old row: older than the occurrence read.
         const OLD_NOW = new Date('2027-03-01T00:00:00Z')
         const helds = [
+          ['upcoming completed', 'completed', NOW],
           ['old completed', 'completed', OLD_NOW],
           ['old pending', 'pending', OLD_NOW],
         ] as const
@@ -1441,13 +1442,19 @@ describe('planSync: Google changes', () => {
                   const withHeld = plan(childStatus, childLink, [...base, held])
                   const without = plan(childStatus, childLink, base)
                   const label = `${heldLabel} at candidate ${k}, ${base.length} loose: ${childStatus} ${childLink?.kind} ${childLink?.state} ${childLink?.etag} ${childLink?.eventId}`
-                  if (!selected) expect(withHeld, label).toEqual(without)
+                  // An upcoming row is in the occurrence read of a series this run rewrites,
+                  // so its own plan reads it too: only the child's plan is under test there.
+                  const rewritten = masters.length > 0 && now === NOW
+                  if (!selected && !rewritten) expect(withHeld, label).toEqual(without)
                   else changed ||= JSON.stringify(withHeld) !== JSON.stringify(without)
                 }
-              // Not vacuous: a new override always looks its slot up. (A cancellation
-              // deletes no past row either way; an upcoming completed one is the
-              // occurrence read's, held by the #420 cancellation cases.)
-              if (childLink === undefined && childStatus === 'confirmed') {
+              // Not vacuous: a new override always looks its slot up, and so does a
+              // new cancellation, which only a held row it may not delete can stop.
+              const probe = childLink === undefined
+              if (
+                probe &&
+                (childStatus === 'confirmed' || (status === 'completed' && now === NOW))
+              ) {
                 expect(changed, `${heldLabel}: ${childStatus} with no link`).toBe(true)
               }
             }

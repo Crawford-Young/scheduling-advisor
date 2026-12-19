@@ -1821,8 +1821,9 @@ export function planSync(input: SyncState): SyncPlan {
    * calendar points at (`state.links`), which the series clear spares (as
    * `notLinked()` does), unless this run deletes it, at the start this run
    * moves it to; every override this run inserts into a series; and a rebuilt
-   * series' kept rows (`clearKeptStarts`, #771). Pending
-   * only, as a rule edit's `linkedStartsAfter` reads them. The plan of a series
+   * series' kept rows (`clearKeptStarts`, #771: upcoming completed,
+   * checked-in or fixed rows, of any status). The linked and inserted rows are
+   * pending only, as a rule edit's `linkedStartsAfter` reads them. The plan of a series
    * reads the rows as removed, so it is told these instants and puts no new
    * occurrence on one. Also, of any status, the rows of the `instance` links of
    * each master this run writes as a series (`instanceRows`): an adopted row
