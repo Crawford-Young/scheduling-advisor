@@ -34,6 +34,9 @@ vi.mock('@/auth', () => ({
 vi.mock('@/server/queries/conversations', () => ({
   getConversationMessages: vi.fn(),
 }))
+// #899, #872: the turn lock (Redis) and the newest-turn read, as the chat page reads them.
+vi.mock('@/server/chat-turn-lock', () => ({ getChatTurnInFlight: vi.fn() }))
+vi.mock('@/server/queries/chat-turns', () => ({ getNewestTurn: vi.fn() }))
 const revalidatePathMock = vi.hoisted(() => vi.fn())
 vi.mock('next/cache', () => ({ revalidatePath: (path: string) => revalidatePathMock(path) }))
 
@@ -45,8 +48,12 @@ import {
   setConversationModel,
   getLatestConversation,
   getConversationMessagesAction,
+  getReplyPendingAction,
 } from '@/server/actions/conversations'
 import { getConversationMessages } from '@/server/queries/conversations'
+import { getChatTurnInFlight } from '@/server/chat-turn-lock'
+import { getNewestTurn } from '@/server/queries/chat-turns'
+import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
 // Helper: wires the select().from().where().orderBy().limit() chain used by
@@ -331,6 +338,8 @@ describe('setConversationModel', () => {
 describe('getLatestConversation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(getChatTurnInFlight).mockResolvedValue(null)
+    vi.mocked(getNewestTurn).mockResolvedValue(undefined)
   })
 
   it('returns newest non-expired conversation', async () => {
@@ -339,12 +348,15 @@ describe('getLatestConversation', () => {
       id: 'c1',
       title: 'Newest',
       model: 'sonnet',
+      replyPending: false,
     })
   })
 
-  it('returns null when none', async () => {
+  it('returns null when none, and reads no turn', async () => {
     mockDbSelectReturning([])
     await expect(getLatestConversation()).resolves.toBeNull()
+    expect(getChatTurnInFlight).not.toHaveBeenCalled()
+    expect(getNewestTurn).not.toHaveBeenCalled()
   })
 
   it('orders by updatedAt desc and limits to 1', async () => {
@@ -358,6 +370,113 @@ describe('getLatestConversation', () => {
     const { auth } = await import('@/auth')
     vi.mocked(auth).mockResolvedValueOnce(null as never)
     await expect(getLatestConversation()).rejects.toThrow('Unauthorized')
+  })
+
+  // #899, #872: the popup opens on the latest conversation, so a reload while
+  // Cy is still replying must show the reply pending there too, by the same
+  // rule and turn-lock signal as /chat/[conversationId] (cybond-specs#48).
+  describe('replyPending (#899, #872)', () => {
+    const LATEST = { id: 'c1', title: 'Newest', model: 'sonnet' } as const
+
+    beforeEach(() => {
+      mockDbSelectReturning([LATEST])
+    })
+
+    it("is pending while this conversation's turn runs and its newest row is the user's", async () => {
+      vi.mocked(getChatTurnInFlight).mockResolvedValue('c1')
+      vi.mocked(getNewestTurn).mockResolvedValue({ role: 'user', createdAt: new Date() })
+      await expect(getLatestConversation()).resolves.toEqual({ ...LATEST, replyPending: true })
+      // Owner-bound: the session's user, never a caller value.
+      expect(getChatTurnInFlight).toHaveBeenCalledWith('user-1')
+      expect(getNewestTurn).toHaveBeenCalledWith('user-1', 'c1')
+    })
+
+    // As on the chat page: a turn that ends between the two reads then shows
+    // its reply, never a lone user turn read as not pending.
+    it('reads the lock before the newest turn', async () => {
+      vi.mocked(getChatTurnInFlight).mockResolvedValue('c1')
+      vi.mocked(getNewestTurn).mockResolvedValue({ role: 'user', createdAt: new Date() })
+      await getLatestConversation()
+      expect(vi.mocked(getChatTurnInFlight).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(getNewestTurn).mock.invocationCallOrder[0]!,
+      )
+    })
+
+    it('is not pending once the reply has landed', async () => {
+      vi.mocked(getChatTurnInFlight).mockResolvedValue('c1')
+      vi.mocked(getNewestTurn).mockResolvedValue({ role: 'assistant', createdAt: new Date() })
+      await expect(getLatestConversation()).resolves.toMatchObject({ replyPending: false })
+    })
+
+    // A refused, failed or cut turn stores no reply, but its end frees the lock.
+    it('is not pending once the turn has ended with no reply', async () => {
+      vi.mocked(getNewestTurn).mockResolvedValue({ role: 'user', createdAt: new Date() })
+      await expect(getLatestConversation()).resolves.toMatchObject({ replyPending: false })
+    })
+
+    it('is not pending when the turn in flight is in another conversation', async () => {
+      vi.mocked(getChatTurnInFlight).mockResolvedValue('c2')
+      vi.mocked(getNewestTurn).mockResolvedValue({ role: 'user', createdAt: new Date() })
+      await expect(getLatestConversation()).resolves.toMatchObject({ replyPending: false })
+    })
+
+    // A Retry stores no second user row: its question, stored by the turn
+    // that failed, stays the newest row while the Retry's turn holds the lock.
+    it('is pending while a Retry of a failed turn runs', async () => {
+      vi.mocked(getChatTurnInFlight).mockResolvedValue('c1')
+      const failedAt = new Date(Date.now() - REPLY_PENDING_WINDOW_MS / 2)
+      vi.mocked(getNewestTurn).mockResolvedValue({ role: 'user', createdAt: failedAt })
+      await expect(getLatestConversation()).resolves.toMatchObject({ replyPending: true })
+    })
+  })
+})
+
+// ── getReplyPendingAction ─────────────────────────────────────────────────────
+// #899, #872: what the popup polls while it waits for a reply.
+describe('getReplyPendingAction (#899, #872)', () => {
+  const CONVERSATION_ID = '123e4567-e89b-42d3-a456-426614174000'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(getChatTurnInFlight).mockResolvedValue(CONVERSATION_ID)
+    vi.mocked(getNewestTurn).mockResolvedValue({ role: 'user', createdAt: new Date() })
+  })
+
+  it("is pending while the caller's turn runs here and the newest row is the user's", async () => {
+    await expect(getReplyPendingAction(CONVERSATION_ID)).resolves.toBe(true)
+    expect(getChatTurnInFlight).toHaveBeenCalledWith('user-1')
+    expect(getNewestTurn).toHaveBeenCalledWith('user-1', CONVERSATION_ID)
+    expect(vi.mocked(getChatTurnInFlight).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(getNewestTurn).mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('is not pending once the reply has landed', async () => {
+    vi.mocked(getNewestTurn).mockResolvedValue({ role: 'assistant', createdAt: new Date() })
+    await expect(getReplyPendingAction(CONVERSATION_ID)).resolves.toBe(false)
+  })
+
+  it('is not pending once the turn has ended', async () => {
+    vi.mocked(getChatTurnInFlight).mockResolvedValue(null)
+    await expect(getReplyPendingAction(CONVERSATION_ID)).resolves.toBe(false)
+  })
+
+  it('reads nothing for an id that is no uuid, and is not pending', async () => {
+    await expect(getReplyPendingAction('not-a-uuid')).resolves.toBe(false)
+    expect(getChatTurnInFlight).not.toHaveBeenCalled()
+    expect(getNewestTurn).not.toHaveBeenCalled()
+  })
+
+  it('throws Unauthorized, reading nothing, if unauthenticated', async () => {
+    const { auth } = await import('@/auth')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    await expect(getReplyPendingAction(CONVERSATION_ID)).rejects.toThrow('Unauthorized')
+    expect(getChatTurnInFlight).not.toHaveBeenCalled()
+    expect(getNewestTurn).not.toHaveBeenCalled()
+  })
+
+  it('takes the conversation only: identity comes from the session', () => {
+    expect(getReplyPendingAction).toHaveLength(1)
   })
 })
 
