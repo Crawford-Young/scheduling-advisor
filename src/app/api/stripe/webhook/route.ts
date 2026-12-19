@@ -5,6 +5,7 @@ import { stripe } from '@/lib/stripe'
 import { db } from '@/db'
 import { users, tokenLedger } from '@/db/schema'
 import { env } from '@/env'
+import { stripeEventLedgerId } from '@/lib/stripe-ledger-id'
 
 const TIER_CREDITS: Record<string, number> = {
   starter: 200,
@@ -13,12 +14,19 @@ const TIER_CREDITS: Record<string, number> = {
   comped: 1500,
 }
 
+// Stripe delivers an event at least once and can resend it, so the credit's
+// ledger id comes from the event id: a second delivery hits the same primary
+// key and inserts nothing. Each event pays out at most one credit.
 async function creditTokens(
+  eventId: string,
   userId: string,
   amount: number,
   type: 'monthly_grant' | 'purchase',
 ): Promise<void> {
-  await db.insert(tokenLedger).values({ userId, type, amount })
+  await db
+    .insert(tokenLedger)
+    .values({ id: stripeEventLedgerId(eventId), userId, type, amount })
+    .onConflictDoNothing({ target: tokenLedger.id })
 }
 
 async function getUserByCustomerId(
@@ -87,13 +95,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         })
         .where(eq(users.id, userId))
 
-      await creditTokens(userId, credits, 'monthly_grant')
+      await creditTokens(event.id, userId, credits, 'monthly_grant')
     }
 
     if (session.mode === 'payment' && metadata?.credits) {
       const credits = parseInt(metadata.credits, 10)
       if (credits > 0) {
-        await creditTokens(userId, credits, 'purchase')
+        await creditTokens(event.id, userId, credits, 'purchase')
       }
     }
   }
@@ -106,7 +114,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     const credits = TIER_CREDITS[user.plan] ?? 0
     if (credits > 0) {
-      await creditTokens(user.id, credits, 'monthly_grant')
+      await creditTokens(event.id, user.id, credits, 'monthly_grant')
 
       const subscriptionId = invoiceSubscriptionId(invoice)
       if (subscriptionId) {
