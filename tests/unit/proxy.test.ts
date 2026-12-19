@@ -243,6 +243,7 @@ describe('proxy handler', () => {
   // Unchanged by #461: these are let through signed out, because each answers
   // for itself (tests/unit/api-auth-gate.test.ts holds the reasons).
   it.each([
+    '/api/auth',
     '/api/auth/session',
     '/api/auth/signin/google',
     '/api/auth/callback/google',
@@ -252,6 +253,17 @@ describe('proxy handler', () => {
   ])('still lets a signed-out request through to %s', async (pathname) => {
     expect(passedThrough(await proxy(proxyRequest(pathname)))).toBe(true)
   })
+
+  // Only Auth.js's own segment passes (#466): a path that merely starts with
+  // the same letters is another route, and a signed-out request to it is refused.
+  it.each(['/api/auth-extras', '/api/auth-extras/abc', '/api/authz', '/api/authz/session'])(
+    'refuses a signed-out request to the lookalike %s with the 401',
+    async (pathname) => {
+      const response = await proxy(proxyRequest(pathname))
+      expect(passedThrough(response)).toBe(false)
+      expect(response.status).toBe(401)
+    },
+  )
 
   it.each(['/calendar?view=week', '/oauth/consent', '/api/chat', '/api/calendar/events'])(
     'lets a signed-in request through to %s',

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { and, eq } from 'drizzle-orm'
+import { z } from 'zod'
 import { auth, signIn } from '@/auth'
 import { db } from '@/db'
 import { accounts } from '@/db/schema'
@@ -19,15 +20,21 @@ import { disconnectImport } from '@/server/google-import/manage'
 import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
 // Not exported: a 'use server' file exports only its async actions.
-async function connectWithScope(redirectTo: string, scope: string): Promise<void> {
+// `redirectTo` is the client's value, so only its type is checked here; which
+// paths are kept is `sameOriginPathOr`'s rule (`src/lib/same-origin-path.ts`).
+const redirectToSchema = z.string()
+
+async function connectWithScope(redirectTo: unknown, scope: string): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
   const limit = await checkRateLimit(session.user.id)
   if (limit === 'limited') throw new Error('Too many requests')
+  const parsed = redirectToSchema.safeParse(redirectTo)
+  if (!parsed.success) throw new Error('Invalid input')
 
   await signIn(
     'google',
-    { redirectTo: sameOriginPathOr(redirectTo, '/') },
+    { redirectTo: sameOriginPathOr(parsed.data, '/') },
     {
       scope,
       access_type: 'offline',
@@ -38,7 +45,7 @@ async function connectWithScope(redirectTo: string, scope: string): Promise<void
 }
 
 /** The insert-only connect: one calendar scope, never the import read scopes. */
-export async function connectGoogleCalendar(redirectTo: string): Promise<void> {
+export async function connectGoogleCalendar(redirectTo: unknown): Promise<void> {
   await connectWithScope(redirectTo, CALENDAR_CONNECT_SCOPE)
 }
 
@@ -46,7 +53,7 @@ export async function connectGoogleCalendar(redirectTo: string): Promise<void> {
  * The import connect (cybond-specs#44): the same incremental consent, adding
  * the two sensitive read scopes. Test users only until Google's verification.
  */
-export async function connectGoogleCalendarImport(redirectTo: string): Promise<void> {
+export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<void> {
   await connectWithScope(redirectTo, CALENDAR_IMPORT_CONNECT_SCOPE)
 }
 

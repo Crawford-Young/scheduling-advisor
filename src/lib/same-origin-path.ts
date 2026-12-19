@@ -4,6 +4,13 @@
 // them and never rewrites a value: what is returned is exactly what was checked.
 // `loginCallbackTarget` (`src/lib/login-callback.ts`) layers its stricter
 // page-only rules on top of this.
+//
+// Dot segments are not refused: `/a/..//evil` passes, and a URL parser
+// resolves it to the path `//evil`. That is safe only while the value is used
+// behind Auth.js's baseUrl prefix (the connect actions' `signIn` `redirectTo`,
+// `src/server/actions/google-calendar.ts`), where it stays a path on this
+// origin. Sent bare, as a Location or an `href`, `//evil` is another host:
+// such a use needs `loginCallbackTarget` or a dot-segment check first.
 
 /** Whitespace, C0/C1 controls and DEL anywhere, or any backslash. */
 const UNSAFE_CHARS = /[\s\u0000-\u001f\u007f-\u009f\\]/
