@@ -205,35 +205,52 @@ describe('openNewConversation ("New conversation" on Reflections)', () => {
 
 // ── deleteConversation ────────────────────────────────────────────────────────
 describe('deleteConversation', () => {
+  const GUID = '3f0c1a52-8d1e-4b7a-9c3e-2a6f5d4b1c70'
+  const dialect = new PgDialect()
+
   beforeEach(() => {
     vi.clearAllMocks()
-    mockSelectWhere.mockResolvedValue([{ id: 'conv-1', userId: 'user-1' }])
-    mockUpdateWhere.mockResolvedValue(undefined)
+    mockUpdateWhere.mockReturnValue({ returning: mockReturning })
+    mockReturning.mockResolvedValue([{ id: GUID }])
   })
 
-  it('soft deletes by setting deletedAt', async () => {
-    await deleteConversation('conv-1')
+  it('soft deletes by setting deletedAt and returns no error', async () => {
+    await expect(deleteConversation(GUID)).resolves.toEqual({})
     expect(mockUpdate).toHaveBeenCalledOnce()
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({ deletedAt: expect.any(Date) }),
     )
   })
 
-  it('throws Unauthorized if unauthenticated', async () => {
+  it('binds the update to the id and the session user', async () => {
+    await deleteConversation(GUID)
+    const where = mockUpdateWhere.mock.calls[0]![0] as SQL
+    const { sql, params } = dialect.sqlToQuery(where)
+    expect(sql).toContain('"id" = $1')
+    expect(sql).toContain('"user_id" = $2')
+    expect(params).toEqual([GUID, 'user-1'])
+  })
+
+  it('returns unauthorized and writes nothing when unauthenticated', async () => {
     const { auth } = await import('@/auth')
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     vi.mocked(auth).mockResolvedValueOnce(null as any)
-    await expect(deleteConversation('conv-1')).rejects.toThrow('Unauthorized')
+    await expect(deleteConversation(GUID)).resolves.toEqual({ error: 'unauthorized' })
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('throws Forbidden if user does not own conversation', async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: 'conv-1', userId: 'other-user' }])
-    await expect(deleteConversation('conv-1')).rejects.toThrow('Forbidden')
+  it('returns invalid for a malformed id without touching the database', async () => {
+    await expect(deleteConversation('conv-1')).resolves.toEqual({ error: 'invalid' })
+    await expect(deleteConversation(undefined as unknown as string)).resolves.toEqual({
+      error: 'invalid',
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it('throws NotFound if conversation does not exist', async () => {
-    mockSelectWhere.mockResolvedValueOnce([])
-    await expect(deleteConversation('conv-1')).rejects.toThrow('NotFound')
+  it("returns not_found when no row matches, which is also another user's conversation", async () => {
+    mockReturning.mockResolvedValueOnce([])
+    await expect(deleteConversation(GUID)).resolves.toEqual({ error: 'not_found' })
   })
 })
 

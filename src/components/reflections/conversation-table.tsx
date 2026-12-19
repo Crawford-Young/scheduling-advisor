@@ -85,16 +85,20 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
     setPendingDeleteId(null)
     setDeletedIds((prev) => new Set(prev).add(id))
     startTransition(async () => {
-      try {
-        await deleteConversation(id)
-      } catch {
-        // The optimistic hide was wrong: bring the row back.
+      // The optimistic hide was wrong: bring the row back.
+      function restore(rowId: string): void {
         setDeletedIds((prev) => {
           const next = new Set(prev)
-          next.delete(id)
+          next.delete(rowId)
           return next
         })
         toast.error(DELETE_ERROR)
+      }
+      try {
+        const result = await deleteConversation(id)
+        if (result.error) restore(id)
+      } catch {
+        restore(id)
       }
     })
   }

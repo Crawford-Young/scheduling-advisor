@@ -23,7 +23,7 @@ vi.mock('next/link', () => ({
 }))
 
 vi.mock('@/server/actions/conversations', () => ({
-  deleteConversation: vi.fn().mockResolvedValue(undefined),
+  deleteConversation: vi.fn().mockResolvedValue({}),
 }))
 
 // The AlertDialog mock mirrors Radix: Cancel and Action both close the dialog
@@ -336,6 +336,18 @@ describe('ConversationTable', () => {
     expect(deleteConversation).toHaveBeenCalledTimes(1)
     // The second click hides nothing else: the other row stays.
     expect(screen.getByText('Untitled')).toBeInTheDocument()
+  })
+
+  it('restores the row and shows the toast when the action returns an error', async () => {
+    vi.mocked(deleteConversation).mockResolvedValueOnce({ error: 'not_found' })
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await vi.waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not delete the conversation. Try again.')
+    })
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('link', { name: 'My first chat' })).toBeInTheDocument()
   })
 
   it('restores the row and shows a generic toast when the delete fails', async () => {
