@@ -4237,6 +4237,7 @@ describe('planSync: RDATE occurrences (#756)', () => {
       expect(p.eventDeletes).toEqual([])
       // The master changed since it was stored: the plain rows take its text,
       // the fixed one keeps its own, as any Google edit leaves it.
+      // Marked as the adoption's, so the sync leaves their links as written (#419).
       expect(p.eventUpdates).toEqual(
         ['i2', 'i5'].map((id) => ({
           id,
@@ -4245,6 +4246,7 @@ describe('planSync: RDATE occurrences (#756)', () => {
             description: WEEKEND.description,
             location: WEEKEND.location,
           },
+          adoption: true,
         })),
       )
       // Only Nov 6 is new; Nov 4's original slot is held by its moved row.
@@ -4276,6 +4278,40 @@ describe('planSync: RDATE occurrences (#756)', () => {
       expect(p.linkDeletes).toEqual(['weekend0001_x5'])
       const options = generationOptions(p.generations[0]!, RDATE_NOW)
       expect(options.skipStartAtMs?.has(movedTo.getTime())).toBe(true)
+    })
+
+    it('marks an adopted row’s own Google edit as no adoption’s (#419)', () => {
+      // A listed child of the converting master edits the moved, so not exact, row:
+      // that rewrite is the child's, and the sync judges its link as any other.
+      const movedTo = nov(4, 15)
+      const p = planSync(
+        state({
+          now: RDATE_NOW,
+          firstSync: false,
+          fullList: true,
+          items: [
+            { ...WEEKEND, etag: '"w2"' },
+            child(nov(4, 14), {
+              start: { dateTime: movedTo.toISOString(), timeZone: TZ },
+              end: {
+                dateTime: new Date(movedTo.getTime() + HALF_HOUR_MS).toISOString(),
+                timeZone: TZ,
+              },
+            }),
+          ],
+          links: map<LinkRow>([
+            ['weekend0001', link('weekend0001', { kind: 'fallback' })],
+            [instanceId(nov(2, 14)), instance(nov(2, 14), 'i2')],
+            [instanceId(nov(4, 14)), instance(nov(4, 14), 'i4')],
+          ]),
+          events: map([row('i2', nov(2, 14)), row('i4', movedTo)]),
+        }),
+      )
+      expect(p.adoptions.map((a) => a.eventId)).toEqual(['i2', 'i4'])
+      expect(p.eventUpdates).toEqual([
+        expect.objectContaining({ id: 'i2', adoption: true }),
+        { id: 'i4', fields: expect.objectContaining({ title: 'Stretch (long)' }) },
+      ])
     })
 
     it('puts no RDATE row on the start of an off-rule row it keeps (#904)', () => {
@@ -5012,6 +5048,7 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
             startAt: jan(7),
             endAt: new Date(jan(7).getTime() + HALF),
           }),
+          adoption: true,
         },
       ])
       expect(synced.linkDeletes).toContain(here('20270107T150000Z'))
@@ -5133,7 +5170,11 @@ describe('a fallback master a delta brings back as a series (#756 review 2)', ()
     expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId }])
     expect(p.linkDeletes).toEqual([INSTANCE])
     expect(p.eventUpdates).toEqual([
-      { id: 'i1', fields: { title: 'Gym (renamed)', description: null, location: null } },
+      {
+        id: 'i1',
+        fields: { title: 'Gym (renamed)', description: null, location: null },
+        adoption: true,
+      },
     ])
     // The adopted row is the new series' own occurrence, not an updated event.
     expect(p.summary).toMatchObject({ created: 1, updated: 0, removed: 0 })
@@ -5329,6 +5370,7 @@ describe('a fallback master that now maps, after review 3 (#756)', () => {
             startAt: AT,
             endAt: new Date(AT.getTime() + 1.5 * HOUR),
           },
+          adoption: true,
         },
       ])
       // The person's own edit stays theirs: an override, untouched.

@@ -266,6 +266,17 @@ export interface Adoption {
   readonly seriesId: string
 }
 
+/** A row this run rewrites from Google. */
+export interface EventUpdate {
+  readonly id: string
+  readonly fields: EventFields
+  /**
+   * The series' text an adoption (#756) gives its exact row, not the row's own
+   * Google item's edit: the sync leaves its link as the plan wrote it (#419).
+   */
+  readonly adoption?: true
+}
+
 export interface SyncPlan {
   readonly seriesInserts: PlannedSeries[]
   readonly seriesUpdates: { readonly id: string; readonly fields: Partial<PlannedSeries> }[]
@@ -283,7 +294,7 @@ export interface SyncPlan {
   readonly seriesEnds: string[]
   readonly eventDeletes: string[]
   readonly eventInserts: EventInsert[]
-  readonly eventUpdates: { readonly id: string; readonly fields: EventFields }[]
+  readonly eventUpdates: EventUpdate[]
   readonly links: LinkWrite[]
   /**
    * Google ids of stored active `instance` or `override` links the batch
@@ -1459,7 +1470,8 @@ export function planSync(input: SyncState): SyncPlan {
       // The row is the new series' occurrence: counted with it, not as an update.
       if (exact && edited && changeable(row, now)) {
         const times = sameEnd ? {} : { startAt: at, endAt: end }
-        plan.eventUpdates.push({ id: row.id, fields: { ...masterText(item), ...times } })
+        const fields = { ...masterText(item), ...times }
+        plan.eventUpdates.push({ id: row.id, fields, adoption: true })
       }
     }
   }
