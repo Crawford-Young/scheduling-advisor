@@ -226,8 +226,7 @@ describe('deleteConversation', () => {
     await deleteConversation(GUID)
     const where = mockUpdateWhere.mock.calls[0]![0] as SQL
     const { sql, params } = dialect.sqlToQuery(where)
-    expect(sql).toContain('"id" = $1')
-    expect(sql).toContain('"user_id" = $2')
+    expect(sql).toMatch(/^\("conversations"\."id" = \$1 and "conversations"\."user_id" = \$2\)$/)
     expect(params).toEqual([GUID, 'user-1'])
   })
 
