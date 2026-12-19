@@ -33,6 +33,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DayVariant } from '@/lib/schemas/series-variants'
+import { importNoteApplies } from '@/lib/google-import'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 
@@ -348,7 +349,7 @@ export function useEventActions({
           use24h={use24h}
           showRecurrence={false}
           shareDetailsByDefault={shareDetailsByDefault}
-          imported={event.imported}
+          imported={importNoteApplies(event.imported, event.startAt)}
           initialValues={{
             title: event.title,
             startAt: event.startAt ?? undefined,

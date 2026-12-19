@@ -61,6 +61,7 @@ import { createDaySeries, createSeries } from '@/server/actions/series'
 import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
 import { seriesScopeEdit, type SeriesScopeEdit } from '@/lib/series-scope-edit'
+import { importNoteApplies } from '@/lib/google-import'
 import {
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
@@ -1172,7 +1173,11 @@ export function CalendarClient({
           shareDetailsByDefault={shareDetailsByDefault}
           myTemplates={myTemplates}
           onSaveAsTemplate={saveEditedAsTemplate}
-          imported={editedEvent?.imported}
+          imported={
+            editedEvent === undefined
+              ? undefined
+              : importNoteApplies(editedEvent.imported, editedEvent.start)
+          }
           importLinked={editedEvent?.importLinked}
           seriesOccurrence={editedEvent?.seriesId != null}
           seriesLink={editedEvent === undefined ? undefined : seriesLinkByEvent.get(editedEvent.id)}
