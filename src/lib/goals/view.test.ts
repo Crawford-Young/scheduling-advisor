@@ -10,6 +10,7 @@ import {
   buildGoalView,
   buildMeasureViews,
   formatLocalDate,
+  NEAR_CAP_SHARE,
   goalHeadline,
   plainAmount,
 } from './view'
@@ -119,6 +120,13 @@ describe('goalHeadline', () => {
     expect(goalHeadline('milestone', { status: 'missed', progress: 0.2 })).toEqual({
       statusLabel: 'Missed',
       progressPercent: 20,
+    })
+  })
+
+  it('shows no percent when the roll-up has none (every target a limit, #238)', () => {
+    expect(goalHeadline('ongoing', { status: 'on_track', progress: null })).toEqual({
+      statusLabel: 'On track',
+      progressPercent: null,
     })
   })
 })
@@ -541,7 +549,7 @@ describe('buildGoalView', () => {
     })
   })
 
-  it('a running at-most total gone over reads 0% and does not lift the goal', () => {
+  it('a running at-most total fills its bar with the share used and leaves the goal % (#238)', () => {
     const limit = target({
       kind: 'reach',
       comparator: 'lte',
@@ -568,17 +576,73 @@ describe('buildGoalView', () => {
       )
     const over = view([10, 120])
     expect(over.targets.map((t) => [t.status, t.progressPercent])).toEqual([
-      ['missed', 0],
+      ['missed', 100],
       ['maintained', 100],
     ])
-    expect(over).toMatchObject({ status: 'missed', progressPercent: 50 })
+    // The goal's percent is the mean of its non-limit targets only.
+    expect(over).toMatchObject({ status: 'missed', progressPercent: 100 })
     const under = view([10, 80])
-    expect(under.targets[0]).toMatchObject({ status: 'behind', progressPercent: 100 })
-    expect(under.progressPercent).toBe(100)
+    expect(under.targets[0]).toMatchObject({ status: 'behind', progressPercent: 90 })
+    // Under its cap the limit counts as on track for the goal, whatever its pace.
+    expect(under).toMatchObject({
+      status: 'on_track',
+      statusLabel: 'On track',
+      progressPercent: 100,
+    })
   })
 
-  it('a running limit under its limit names the limit and the pace, not "100% there" (#238)', () => {
-    // Its progress reads 1 until it fails, so the card must not imply "done".
+  it('an at-most limit reads the share used, in a warning tone near the cap (#238)', () => {
+    // "2 of 3 = 67%": a running count of at most 3.
+    const cap = target({ kind: 'reach', comparator: 'lte', aggregation: 'count', value: 3 })
+    const taken = (values: readonly number[]): OwnerMeasure =>
+      measure({
+        dimension: 'count',
+        entries: values.map((v, i) => entry(`2027-01-0${4 + i}`, v)),
+      })
+    const read = (t: OwnerTarget, values: readonly number[]): TargetView | undefined =>
+      buildGoalView(goal([t]), [taken(values)], '2027-01-12', DEFAULT_UNIT_PREFS).targets[0]
+    expect(read(cap, [1, 1])).toMatchObject({
+      status: 'on_track',
+      progressPercent: 67,
+      progressLabel: '67% used',
+      nearCap: false,
+    })
+    expect(read(cap, [])).toMatchObject({
+      status: 'no_data',
+      progressPercent: 0,
+      progressLabel: '0% used',
+      nearCap: false,
+    })
+    // NEAR_CAP_SHARE of the cap used turns the bar to the warning tone.
+    expect(NEAR_CAP_SHARE).toBe(0.8)
+    const total = target({ kind: 'reach', comparator: 'lte', aggregation: 'sum', value: 100 })
+    expect(read(total, [79])).toMatchObject({ progressPercent: 79, nearCap: false })
+    expect(read(total, [80])).toMatchObject({ progressPercent: 80, nearCap: true })
+    expect(read(total, [100])).toMatchObject({ status: 'on_track', nearCap: true })
+    expect(read(total, [130])).toMatchObject({
+      status: 'missed',
+      progressPercent: 100,
+      progressLabel: '100% used',
+      nearCap: true,
+    })
+    // A cap of 0 is used up by anything at all.
+    const none = target({ kind: 'reach', comparator: 'lte', aggregation: 'sum', value: 0 })
+    expect(read(none, [0])).toMatchObject({ progressPercent: 0, nearCap: false })
+    expect(read(none, [2])).toMatchObject({ status: 'missed', progressPercent: 100, nearCap: true })
+  })
+
+  it('a goal of limits only shows no percent (#238)', () => {
+    const cap = target({ kind: 'reach', comparator: 'lte', aggregation: 'sum', value: 100 })
+    const spent = measure({ entries: [entry('2027-01-04', 50)] })
+    expect(buildGoalView(goal([cap]), [spent], '2027-01-12', DEFAULT_UNIT_PREFS)).toMatchObject({
+      status: 'on_track',
+      progressPercent: null,
+      targets: [{ progressPercent: 50 }],
+    })
+  })
+
+  it('a running limit under its limit names the share used, the limit and the pace (#238)', () => {
+    // Its engine progress reads 1 until it fails, so the card reads the share used instead.
     const limit = target({
       kind: 'reach',
       comparator: 'lte',
@@ -593,20 +657,21 @@ describe('buildGoalView', () => {
     // and the check allows 10% of the 90 km span past it: 33.46.
     expect(view(limit, '2027-01-12')).toMatchObject({
       status: 'behind',
-      progressPercent: 100,
-      progressLabel: 'Under the limit',
+      progressPercent: 90,
+      progressLabel: '90% used',
+      nearCap: true,
       reading: 'Now 90 km, limit 100 km; pace allows 33.46 km by today',
     })
     expect(view({ ...limit, dueOn: null }, '2027-01-12')).toMatchObject({
       status: 'on_track',
-      progressLabel: 'Under the limit',
+      progressLabel: '90% used',
       reading: 'Now 90 km, limit 100 km',
     })
     const over = measure({ entries: [entry('2027-01-04', 120)] })
     const gone = buildGoalView(goal([limit]), [over], '2027-01-12', DEFAULT_UNIT_PREFS)
     expect(gone.targets[0]).toMatchObject({
       status: 'missed',
-      progressLabel: '0% there',
+      progressLabel: '100% used',
       reading: 'Now 120 km, limit 100 km',
     })
   })
@@ -633,6 +698,7 @@ describe('buildGoalView', () => {
       status: 'behind',
       progressPercent: 100,
       progressLabel: 'Above the floor',
+      nearCap: false,
       reading: 'Now 55.0 kg, floor 50.0 kg; pace needs at least 57.4 kg by today',
     })
     // On track never names a pace past the current value.
@@ -698,13 +764,13 @@ describe('buildGoalView', () => {
     })
     const spent = measure({ entries: [entry('2027-01-04', 40)] })
     const [view] = buildGoalView(goal([reach]), [spent], '2027-01-12', DEFAULT_UNIT_PREFS).targets
-    expect(view).toMatchObject({ progressPercent: 40, progressLabel: '40% there' })
+    expect(view).toMatchObject({ progressPercent: 40, progressLabel: '40% there', nearCap: false })
   })
 
   it('a goal with no targets has no data', () => {
     expect(buildGoalView(goal([]), [], '2027-02-02', DEFAULT_UNIT_PREFS)).toMatchObject({
       status: 'no_data',
-      progressPercent: 0,
+      progressPercent: null,
       targets: [],
     })
   })

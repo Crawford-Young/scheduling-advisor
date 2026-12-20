@@ -28,7 +28,9 @@ export function GoalList({ goals }: GoalListProps): React.JSX.Element {
               <p className="text-muted-foreground text-xs">{`Habits: ${goal.habits.join(', ')}`}</p>
             )}
           </div>
-          <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+          {goal.progressPercent !== null && (
+            <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+          )}
           {goal.targets.length > 0 && (
             <ul className="text-muted-foreground space-y-1 text-sm">
               {goal.targets.map((t) => (

@@ -826,25 +826,50 @@ const SEVERITY: Readonly<Record<TargetStatus, number>> = {
   met: 6,
 }
 
+export interface RollUpTarget {
+  readonly kind: TargetKind
+  /** `runningLimitOf(target)`: a limit's progress is no part of the goal's. */
+  readonly limit: RunningLimit | null
+  readonly result: TargetStatusResult
+}
+
 export interface RollUpInput {
   readonly kind: 'ongoing' | 'milestone'
   readonly targetDate: string | null
   readonly today: string
   /** The done event's completion; null when the goal has none. */
   readonly doneEventCompleted: boolean | null
-  readonly targets: readonly { readonly kind: TargetKind; readonly result: TargetStatusResult }[]
+  readonly targets: readonly RollUpTarget[]
 }
 
 export interface GoalRollUp {
   readonly status: TargetStatus
-  readonly progress: number
+  /** Null when the goal has no target but limits: a held limit is not progress (#238). */
+  readonly progress: number | null
 }
 
-/** A goal's headline status and progress (the mean of its targets', 1 when met). */
+/**
+ * The status a target lends its goal: a running limit not yet broken counts as
+ * on track whatever its pace (#238), since under its cap it has not failed.
+ */
+function rolledStatus(target: RollUpTarget): TargetStatus {
+  return target.limit !== null && target.result.status === 'behind'
+    ? 'on_track'
+    : target.result.status
+}
+
+/**
+ * A goal's headline status (the worst its targets lend it) and progress: the
+ * mean of its non-limit targets' (1 when met), or null when it has none.
+ */
 export function rollUpGoal(input: RollUpInput): GoalRollUp {
   const { targets } = input
-  if (targets.length === 0) return { status: 'no_data', progress: 0 }
-  const progress = targets.reduce((total, t) => total + t.result.progress, 0) / targets.length
+  const counted = targets.filter((t) => t.limit === null)
+  const progress =
+    counted.length === 0
+      ? null
+      : counted.reduce((total, t) => total + t.result.progress, 0) / counted.length
+  if (targets.length === 0) return { status: 'no_data', progress }
   if (input.kind === 'milestone') {
     const achievements = targets.filter((t) => ACHIEVEMENT_KINDS.has(t.kind))
     const met =
@@ -852,14 +877,12 @@ export function rollUpGoal(input: RollUpInput): GoalRollUp {
       (input.doneEventCompleted === null &&
         achievements.length > 0 &&
         achievements.every((t) => t.result.status === 'met'))
-    if (met) return { status: 'met', progress: 1 }
+    if (met) return { status: 'met', progress: progress === null ? null : 1 }
     if (input.targetDate !== null && input.today > input.targetDate) {
       return { status: 'missed', progress }
     }
   }
-  const worst = targets
-    .map((t) => t.result.status)
-    .reduce((a, b) => (SEVERITY[b] < SEVERITY[a] ? b : a))
+  const worst = targets.map(rolledStatus).reduce((a, b) => (SEVERITY[b] < SEVERITY[a] ? b : a))
   // An ongoing goal is never met as a whole: its targets carry that.
   return { status: worst === 'met' ? 'maintained' : worst, progress }
 }

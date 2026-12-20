@@ -287,7 +287,7 @@ describe('getFriendGoalProgress', () => {
       {
         title: 'Finish the 10k',
         status: 'No data yet',
-        progressPercent: 0,
+        progressPercent: null,
         targetDate: '2027-03-01',
       },
     ])
@@ -296,6 +296,24 @@ describe('getFriendGoalProgress', () => {
       'events',
       'goals',
       'goalTargets',
+    ])
+  })
+
+  it('reads a limit under its cap as On track, past its pace, and a goal of limits with no percent (#238)', async () => {
+    // A running total of at most 30 km by Feb 28: 21 km by Jan 20 is over the pace, under the cap.
+    const cap = {
+      ...WEEKLY,
+      kind: 'reach',
+      window: 'entry',
+      comparator: 'lte',
+      dueOn: '2027-02-28',
+    }
+    state.rows.set('goals', [[RUN]])
+    state.rows.set('goalTargets', [[cap]])
+    state.rows.set('measures', [[{ id: MEASURE_ID, dimension: 'distance' }]])
+    state.rows.set('measureEntries', [[entry('2027-01-19', 12), entry('2027-01-18', 9)]])
+    expect(await getFriendGoalProgress(OWNER)).toEqual([
+      { title: 'Run 30 km a week', status: 'On track', progressPercent: null, targetDate: null },
     ])
   })
 

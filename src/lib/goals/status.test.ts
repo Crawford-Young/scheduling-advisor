@@ -1422,7 +1422,7 @@ describe('logged zeros, the unlogged flag and 0 low ends', () => {
       targetDate: null,
       today: '2027-01-05',
       doneEventCompleted: null,
-      targets: [{ kind: shape.kind, result }],
+      targets: [{ kind: shape.kind, limit: null, result }],
     })
     expect(rolled.progress).toBe(progress)
   })
@@ -1610,9 +1610,9 @@ describe('rollUpGoal', () => {
       targetDate: '2027-04-11',
       doneEventCompleted: false,
       targets: [
-        { kind: 'above', result: r('on_track', 0.4) },
-        { kind: 'reach', result: r('on_track', 0.69) },
-        { kind: 'checkpoint', result: r('met', 1) },
+        { kind: 'above', limit: null, result: r('on_track', 0.4) },
+        { kind: 'reach', limit: null, result: r('on_track', 0.69) },
+        { kind: 'checkpoint', limit: null, result: r('met', 1) },
       ],
     })
     expect(result.status).toBe('on_track')
@@ -1626,7 +1626,7 @@ describe('rollUpGoal', () => {
         kind: 'milestone',
         targetDate: '2027-04-11',
         doneEventCompleted: true,
-        targets: [{ kind: 'above', result: r('behind', 0.2) }],
+        targets: [{ kind: 'above', limit: null, result: r('behind', 0.2) }],
       }),
     ).toEqual({ status: 'met', progress: 1 })
   })
@@ -1637,13 +1637,14 @@ describe('rollUpGoal', () => {
       rollUpGoal({
         ...goal,
         targets: [
-          { kind: 'reach', result: r('met', 1) },
-          { kind: 'above', result: r('breached', 0) },
+          { kind: 'reach', limit: null, result: r('met', 1) },
+          { kind: 'above', limit: null, result: r('breached', 0) },
         ],
       }).status,
     ).toBe('met')
     expect(
-      rollUpGoal({ ...goal, targets: [{ kind: 'above', result: r('maintained', 1) }] }).status,
+      rollUpGoal({ ...goal, targets: [{ kind: 'above', limit: null, result: r('maintained', 1) }] })
+        .status,
     ).toBe('maintained')
   })
 
@@ -1654,7 +1655,7 @@ describe('rollUpGoal', () => {
         kind: 'milestone',
         targetDate: '2027-02-01',
         doneEventCompleted: false,
-        targets: [{ kind: 'reach', result: r('on_track', 0.5) }],
+        targets: [{ kind: 'reach', limit: null, result: r('on_track', 0.5) }],
       }),
     ).toEqual({ status: 'missed', progress: 0.5 })
   })
@@ -1664,9 +1665,9 @@ describe('rollUpGoal', () => {
       rollUpGoal({
         ...base,
         targets: [
-          { kind: 'above', result: r('maintained', 1) },
-          { kind: 'reach', result: r('behind', 0.2) },
-          { kind: 'below', result: r('breached', 0) },
+          { kind: 'above', limit: null, result: r('maintained', 1) },
+          { kind: 'reach', limit: null, result: r('behind', 0.2) },
+          { kind: 'below', limit: null, result: r('breached', 0) },
         ],
       }).status,
     ).toBe('breached')
@@ -1674,8 +1675,8 @@ describe('rollUpGoal', () => {
       rollUpGoal({
         ...base,
         targets: [
-          { kind: 'reach', result: r('met', 1) },
-          { kind: 'change', result: r('met', 1) },
+          { kind: 'reach', limit: null, result: r('met', 1) },
+          { kind: 'change', limit: null, result: r('met', 1) },
         ],
       }),
     ).toEqual({ status: 'maintained', progress: 1 })
@@ -1683,16 +1684,106 @@ describe('rollUpGoal', () => {
       rollUpGoal({
         ...base,
         targets: [
-          { kind: 'reach', result: r('no_data', 0) },
-          { kind: 'above', result: r('upcoming', 0) },
-          { kind: 'above', result: r('on_track', 0.5) },
+          { kind: 'reach', limit: null, result: r('no_data', 0) },
+          { kind: 'above', limit: null, result: r('upcoming', 0) },
+          { kind: 'above', limit: null, result: r('on_track', 0.5) },
         ],
       }).status,
     ).toBe('no_data')
   })
 
-  it('a goal with no targets has no data', () => {
-    expect(rollUpGoal({ ...base, targets: [] })).toEqual({ status: 'no_data', progress: 0 })
+  it('a goal with no targets has no data and no percent', () => {
+    expect(rollUpGoal({ ...base, targets: [] })).toEqual({ status: 'no_data', progress: null })
+  })
+
+  it('a running limit under its cap counts as on track, whatever its pace (#238)', () => {
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('behind', 1) },
+          { kind: 'above', limit: null, result: r('maintained', 1) },
+        ],
+      }).status,
+    ).toBe('on_track')
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [{ kind: 'reach', limit: 'floor', result: r('behind', 1) }],
+      }).status,
+    ).toBe('on_track')
+    // A non-limit target behind its pace still reads Behind.
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('on_track', 1) },
+          { kind: 'reach', limit: null, result: r('behind', 0.2) },
+        ],
+      }).status,
+    ).toBe('behind')
+  })
+
+  it('a limit gone over its cap still counts against the goal', () => {
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('missed', 0) },
+          { kind: 'above', limit: null, result: r('maintained', 1) },
+        ],
+      }),
+    ).toEqual({ status: 'missed', progress: 1 })
+  })
+
+  it('progress is the mean of the non-limit targets, and null when every target is a limit', () => {
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('on_track', 1) },
+          { kind: 'reach', limit: null, result: r('on_track', 0.4) },
+          { kind: 'above', limit: null, result: r('on_track', 0.6) },
+        ],
+      }).progress,
+    ).toBeCloseTo(0.5, 10)
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('behind', 1) },
+          { kind: 'reach', limit: 'floor', result: r('on_track', 1) },
+        ],
+      }),
+    ).toEqual({ status: 'on_track', progress: null })
+    const milestone = {
+      ...base,
+      kind: 'milestone' as const,
+      targetDate: '2027-04-11',
+      doneEventCompleted: true,
+    }
+    expect(
+      rollUpGoal({
+        ...milestone,
+        targets: [{ kind: 'reach', limit: 'ceiling', result: r('on_track', 1) }],
+      }),
+    ).toEqual({ status: 'met', progress: null })
+    expect(
+      rollUpGoal({
+        ...milestone,
+        doneEventCompleted: null,
+        today: '2027-04-12',
+        targets: [{ kind: 'reach', limit: 'ceiling', result: r('met', 1) }],
+      }),
+    ).toEqual({ status: 'met', progress: null })
+    expect(
+      rollUpGoal({
+        ...milestone,
+        doneEventCompleted: null,
+        today: '2027-04-12',
+        targets: [{ kind: 'reach', limit: 'ceiling', result: r('on_track', 1) }],
+      }),
+    ).toEqual({ status: 'missed', progress: null })
   })
 })
 
@@ -1778,12 +1869,16 @@ describe('example D: marathon milestone (above week sum, reach entry max, checkp
   })
 
   it('goal: on track at 70% while the race is pending, met once it is completed', () => {
-    const targets = TARGETS.map(([, target]) => ({ kind: target.kind, result: compute(target) }))
+    const targets = TARGETS.map(([, target]) => ({
+      kind: target.kind,
+      limit: runningLimitOf({ ...BASE_TARGET, ...target }),
+      result: compute(target),
+    }))
     const goal = { kind: 'milestone', targetDate: MARATHON.targetDate, today: TODAY } as const
     const pending = rollUpGoal({ ...goal, doneEventCompleted: false, targets })
     expect(pending.status).toBe('on_track')
     expect(pending.progress).toBeCloseTo((0.4 + LONGEST_PROGRESS + 1) / 3, 10)
-    expect(Math.round(pending.progress * 100)).toBe(70)
+    expect(Math.round((pending.progress as number) * 100)).toBe(70)
     expect(rollUpGoal({ ...goal, doneEventCompleted: true, targets })).toEqual({
       status: 'met',
       progress: 1,

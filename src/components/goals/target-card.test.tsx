@@ -12,6 +12,7 @@ const WEEKLY: TargetView = {
   status: 'on_track',
   progressPercent: 60,
   progressLabel: '60% there',
+  nearCap: false,
   rule: 'Weekly total: at least 30 km',
   reading: '18 of 30 km this week',
   history: 'Met 5 of the last 6 weeks',
@@ -44,25 +45,39 @@ describe('TargetCard', () => {
     expect(c.getByRole('img', { name: /Weekly running chart/ })).toBeInTheDocument()
   })
 
-  it('shows a running limit as under its limit, not as "100% there", beside its status (#238)', () => {
-    render(
-      <TargetCard
-        target={{
-          ...WEEKLY,
-          status: 'behind',
-          progressPercent: 100,
-          progressLabel: 'Under the limit',
-          reading: 'Now 90 km, limit 100 km; pace allows 24.46 km by today',
-        }}
-      />,
-    )
+  const NEAR_CAP: TargetView = {
+    ...WEEKLY,
+    status: 'behind',
+    progressPercent: 90,
+    progressLabel: '90% used',
+    nearCap: true,
+    reading: 'Now 90 km, limit 100 km; pace allows 24.46 km by today',
+  }
+
+  it('shows a running limit by the share used, beside its status (#238)', () => {
+    render(<TargetCard target={NEAR_CAP} />)
     const card = within(screen.getByRole('article', { name: 'Weekly running' }))
     expect(card.getByText('Behind')).toBeInTheDocument()
-    expect(card.getByText('Under the limit')).toBeInTheDocument()
-    expect(card.queryByText('100% there')).not.toBeInTheDocument()
+    expect(card.getByText('90% used')).toBeInTheDocument()
+    expect(card.queryByText(/% there/)).not.toBeInTheDocument()
+    expect(card.getByRole('progressbar', { name: 'Weekly running progress' })).toHaveAttribute(
+      'aria-valuenow',
+      '90',
+    )
     expect(
       card.getByText('Now 90 km, limit 100 km; pace allows 24.46 km by today'),
     ).toBeInTheDocument()
+  })
+
+  it('fills the bar in the warning tone near the cap, and the primary tone otherwise (#238)', () => {
+    const { unmount } = render(<TargetCard target={NEAR_CAP} />)
+    const fill = (): Element | null => screen.getByRole('progressbar').firstElementChild
+    expect(fill()).toHaveClass('bg-warning-text')
+    expect(fill()).not.toHaveClass('bg-primary')
+    unmount()
+    render(<TargetCard target={WEEKLY} />)
+    expect(fill()).toHaveClass('bg-primary')
+    expect(fill()).not.toHaveClass('bg-warning-text')
   })
 
   it('leaves out the history line and the hint when there are none', () => {
@@ -91,6 +106,7 @@ describe('TargetCard', () => {
     const { container } = render(
       <main>
         <TargetCard target={WEEKLY} />
+        <TargetCard target={{ ...NEAR_CAP, id: 't2', label: 'Spend cap' }} />
       </main>,
     )
     expect(await axe(container)).toHaveNoViolations()

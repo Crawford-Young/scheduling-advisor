@@ -32,7 +32,8 @@ export interface CyTarget {
 export interface CyGoal {
   readonly title: string
   readonly status: string
-  readonly progressPercent: number
+  /** Null for a goal of limits only, which shows no percent (#238). */
+  readonly progressPercent: number | null
   /** A milestone's date (`YYYY-MM-DD`); null for an ongoing goal. */
   readonly targetDate: string | null
   readonly targets: readonly CyTarget[]

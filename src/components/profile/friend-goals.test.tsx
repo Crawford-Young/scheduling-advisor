@@ -41,6 +41,14 @@ describe('FriendGoals', () => {
     ).toHaveAttribute('aria-valuenow', '60')
   })
 
+  it('shows the status word with no percent and no bar for a goal of limits only (#238)', () => {
+    render(<FriendGoals goals={[{ ...RUN, progressPercent: null }]} />)
+    const item = screen.getByRole('listitem')
+    expect(within(item).getByText('On track')).toBeInTheDocument()
+    expect(item).not.toHaveTextContent('%')
+    expect(within(item).queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
   it('shows a milestone’s target date, and none for an ongoing goal', () => {
     render(<FriendGoals goals={[RUN, RACE]} />)
     const [run, race] = screen.getAllByRole('listitem')
@@ -58,7 +66,7 @@ describe('FriendGoals', () => {
     render(
       <main>
         <h1>Ada</h1>
-        <FriendGoals goals={[RUN, RACE]} />
+        <FriendGoals goals={[RUN, RACE, { ...RUN, title: 'Spend less', progressPercent: null }]} />
       </main>,
     )
     expect(await axe(document.body)).toHaveNoViolations()
