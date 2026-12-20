@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 // stretches to the card (preserveAspectRatio none) and every stroke is
 // non-scaling, so entry dots are zero-length round-capped lines: they stay
 // round at any width. The "Show as table" view carries the same numbers.
+// A not-judged bar is hollow and dashed, so it never reads as met by colour alone.
 // A milestone's entry chart has a timeline: x is the date, a checkpoint is a
 // square at its due date and value, and the target date is a vertical line.
 // Every geometry attribute is a plain number (SVG ignores CSS calc()).
@@ -29,6 +30,7 @@ const DOT_WIDTH = 8
 const LINE_WIDTH = 2
 const CHECKPOINT_WIDTH = 10
 const TARGET_DATE_DASH = '2 4'
+const NOT_JUDGED_DASH = '4 3'
 
 type Result = 'met' | 'missed' | 'in-progress' | 'not-judged'
 
@@ -43,7 +45,7 @@ const BAR_CLASS: Readonly<Record<Result, string>> = {
   met: 'fill-primary',
   missed: 'fill-destructive',
   'in-progress': 'fill-muted-foreground',
-  'not-judged': 'fill-primary',
+  'not-judged': 'stroke-primary',
 }
 
 const PASSING_DOT = 'stroke-primary'
@@ -185,6 +187,14 @@ function ChartSvg({ label, chart }: TargetChartProps): React.JSX.Element {
               y={scale.y(p.value)}
               height={scale.y(0) - scale.y(p.value)}
               className={BAR_CLASS[resultOf(p)]}
+              {...(resultOf(p) === 'not-judged'
+                ? {
+                    ...stroke,
+                    fill: 'none',
+                    strokeWidth: LINE_WIDTH,
+                    strokeDasharray: NOT_JUDGED_DASH,
+                  }
+                : {})}
             />
           ))
         : chart.points.length > 1 && (
@@ -340,8 +350,15 @@ export function TargetChart({ label, chart }: TargetChartProps): React.JSX.Eleme
         <ChartSvg label={label} chart={chart} />
       )}
       {chart.timeline !== undefined && <KeyDates label={label} timeline={chart.timeline} />}
-      <Button type="button" variant="ghost" size="sm" onClick={() => setAsTable((v) => !v)}>
-        {asTable ? 'Show as chart' : 'Show as table'}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-pressed={asTable}
+        className="aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+        onClick={() => setAsTable((v) => !v)}
+      >
+        Show as table
       </Button>
     </div>
   )
