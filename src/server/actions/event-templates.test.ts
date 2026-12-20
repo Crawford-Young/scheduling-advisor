@@ -294,6 +294,17 @@ describe('saveEventAsTemplate', () => {
     expectTemplatesRevalidated()
   })
 
+  it('stores each block’s own Shared flag exactly as the event has it', async () => {
+    const mixed = [
+      { ...NOTE, id: 'a', shared: true },
+      { ...NOTE, id: 'b', shared: false },
+      { ...NOTE, id: 'c', shared: true },
+    ]
+    mockSelectWhere.mockResolvedValue([{ ...STORED_EVENT, details: mixed }])
+    await saveEventAsTemplate({ eventId: EVENT_ID, name: 'Leg day' })
+    expect(insertedSelect().fields.details?.values).toEqual([JSON.stringify(mixed)])
+  })
+
   it('uses the template name when the event title is blank', async () => {
     mockSelectWhere.mockResolvedValue([{ ...STORED_EVENT, title: '   ' }])
     await saveEventAsTemplate({ eventId: EVENT_ID, name: 'Leg day' })

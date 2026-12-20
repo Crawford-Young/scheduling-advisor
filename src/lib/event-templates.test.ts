@@ -167,6 +167,26 @@ describe('freshTemplateBlocks', () => {
   })
 })
 
+describe('the Shared flag in a template', () => {
+  // Ruling (#367): each block keeps the flag it was saved with; it never follows
+  // the person's share-details-by-default.
+  const MIXED: DetailBlock[] = [
+    { ...NOTE, id: 'a', shared: true },
+    { ...CHECKLIST, id: 'b', shared: false },
+    { ...LINK, id: 'c', shared: true },
+    { ...NOTE, id: 'd', shared: false },
+  ]
+  const FLAGS = [true, false, true, false]
+
+  it('is kept per block when the details are saved', () => {
+    expect(templateDetails(MIXED)?.map((b) => b.shared)).toEqual(FLAGS)
+  })
+
+  it('is kept per block, in order, when the template is applied', () => {
+    expect(freshTemplateBlocks(MIXED).map((b) => b.shared)).toEqual(FLAGS)
+  })
+})
+
 describe('templateEndTime', () => {
   it('adds the duration to the start', () => {
     expect(templateEndTime('09:00', 90)).toBe('10:30')
