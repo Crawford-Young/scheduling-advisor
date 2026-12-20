@@ -157,7 +157,10 @@ describe('AppLayout stored time zone (#362)', () => {
     storedZoneMock.mockRejectedValueOnce(failure)
     const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     await renderLayout()
-    expect(report).toHaveBeenCalledWith(failure)
+    // reportError prints a copy rebuilt from the log allowlist, never the error itself (#267).
+    expect(report).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Error', message: 'db down', stack: failure.stack }),
+    )
     expect(screen.getByText('page body')).toBeInTheDocument()
     expect(screen.queryByTestId('time-zone-capture')).toBeNull()
   })
