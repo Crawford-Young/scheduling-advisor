@@ -21,7 +21,7 @@ import {
   getCalendarConnection,
   hasGoogleImportScopes,
 } from '@/server/queries/google-calendar-connection'
-import { listImportCalendars } from '@/server/google-import/manage'
+import { hasSelectedImportCalendars, listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
@@ -30,6 +30,17 @@ import {
   DEFAULT_SLEEP_MINUTES,
   MAX_DISPLAY_MINUTES,
 } from '@/lib/calendar-windows'
+
+/**
+ * Seconds this page's server actions may run (Next takes their `maxDuration`
+ * from the page), pinned rather than left to the platform's default (#407
+ * review). The function dies this long after its request starts, so "Sync now"
+ * and a pick's first sync (in that action's `after()`) end every lease at the
+ * request's start plus `SETTINGS_MAX_DURATION_S`, less a margin: this must equal
+ * it, and the page's test holds the two together. A literal: Next reads it
+ * statically.
+ */
+export const maxDuration = 60
 
 interface SettingsPageProps {
   readonly searchParams: Promise<{ from?: string | string[] }>
@@ -53,6 +64,12 @@ export default async function SettingsPage({
         listImportCalendars(session.user.id),
       ])
     : [false, []]
+  // #407: not connected, yet a calendar is still selected for import (a
+  // disconnect whose import step failed, or a grant Google revoked): Integrations
+  // offers to reconnect or to stop the import.
+  const importWithoutConnection = googleConnected
+    ? false
+    : await hasSelectedImportCalendars(session.user.id)
   const [connections, timeZone] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
@@ -108,6 +125,7 @@ export default async function SettingsPage({
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
             hasImportedCalendars={importCalendars.length > 0}
+            importWithoutConnection={importWithoutConnection}
           />
           {/* Each control saves on its own: nothing here joins the sticky Save. */}
           {googleConnected ? (

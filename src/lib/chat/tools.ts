@@ -21,6 +21,7 @@ import {
 } from '@/lib/schemas/detail-blocks'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { syncAfterRead } from '@/server/google-import/on-read'
+import { CHAT_ROUTE_MAX_DURATION_S } from '@/lib/chat/reply-pending'
 import {
   CHAT_TOOL_DEFINITIONS,
   CHAT_TOOL_NAMES,
@@ -204,9 +205,15 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * and proposeMeasureEntry reads "today" in it. createEvent and createEvents go
  * through a 'use server' action that re-derives identity from auth() itself;
  * the propose tools write nothing. Event mutation tools return the built
- * `WeekScheduleEvent` shape, never the action's raw rows.
+ * `WeekScheduleEvent` shape, never the action's raw rows. `requestStartedMs`
+ * is when the chat request began: getWeekSchedule's Google sync ends its leases
+ * at that request's deadline.
  */
-export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
+export function buildChatTools(
+  userId: string,
+  timeZone: string,
+  requestStartedMs: number,
+): ChatToolSet {
   return {
     // ── Data tools ──────────────────────────────────────────────────────────
     getWeekSchedule: tool({
@@ -216,7 +223,12 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
         if (week === null) return BAD_WEEK_START
         // cybond-specs#44: a Google import over an hour old syncs after the
         // response (`after()` holds in this streaming route), never awaited here.
-        syncAfterRead(userId)
+        // `after()` dies with the chat request, so its leases end at that
+        // request's deadline, however late in the reply the round starts (#407).
+        syncAfterRead(userId, {
+          startedMs: requestStartedMs,
+          maxDurationS: CHAT_ROUTE_MAX_DURATION_S,
+        })
         const { start, end } = week
         const weekEvents = await db
           .select()

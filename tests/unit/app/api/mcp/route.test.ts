@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // The /api/mcp route file is thin: POST hands the request to handleMcp, and
 // OPTIONS answers 405 so Next never auto-answers a preflight with 204 (design
@@ -24,8 +24,34 @@ describe('/api/mcp route', () => {
     handleMcp.mockResolvedValueOnce(answer)
     const request = new Request('https://cybond.test/api/mcp', { method: 'POST' })
     await expect(route.POST(request)).resolves.toBe(answer)
-    expect(handleMcp).toHaveBeenCalledExactlyOnceWith(request, { onScheduleRead: syncAfterRead })
+    expect(handleMcp).toHaveBeenCalledExactlyOnceWith(request, {
+      onScheduleRead: expect.any(Function),
+    })
     expect(syncAfterRead).not.toHaveBeenCalled()
+  })
+
+  // #407 review: the function dies at maxDuration counted from the request's
+  // start, so a schedule read's sync takes the request's start, measured before
+  // the request is handled, and this route's maxDuration as its lifetime.
+  it("passes a schedule read's sync this request's start and maxDuration", async () => {
+    const REQUEST_START = new Date('2027-01-05T12:00:00Z')
+    const HANDLED_AFTER_MS = 4_000
+    vi.useFakeTimers({ now: REQUEST_START })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    handleMcp.mockImplementationOnce(
+      async (_req: Request, hooks: { onScheduleRead: (userId: string) => void }) => {
+        vi.advanceTimersByTime(HANDLED_AFTER_MS)
+        hooks.onScheduleRead('user-1')
+        return new Response('{}', { status: HTTP_OK })
+      },
+    )
+    await route.POST(new Request('https://cybond.test/api/mcp', { method: 'POST' }))
+    expect(syncAfterRead).toHaveBeenCalledExactlyOnceWith('user-1', {
+      startedMs: REQUEST_START.getTime(),
+      maxDurationS: MAX_DURATION_SECONDS,
+    })
   })
 
   it('answers OPTIONS with 405 and Allow: POST, with no CORS headers', () => {

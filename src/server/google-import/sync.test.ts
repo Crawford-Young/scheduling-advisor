@@ -59,6 +59,7 @@ import { eventSeries } from '@/db/schema'
 import {
   DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
+  SYNC_LEASE_EXPIRED_ERROR,
   type GoogleImportSummary,
 } from '@/lib/google-import'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
@@ -80,6 +81,11 @@ const USER = 'user-a'
 const CAL = 'person@example.com'
 const NOW = new Date('2026-01-05T09:30:00.000Z')
 const LEASE = new Date(NOW.getTime() + SYNC_LEASE_MS)
+/** The batch guard's answer once it matches no row: `select 1 / count(*)` divides by zero. */
+const DIVISION_ERROR = Object.assign(new Error('division by zero'), {
+  name: 'NeonDbError',
+  code: '22012',
+})
 /**
  * A batch guard's "not yet started" test (#421): the run's `now` carried to the
  * batch's own instant by the time since the claim, on the database's clock.
@@ -231,6 +237,8 @@ interface Scenario {
   readonly keptOverrides?: unknown[][]
   /** Throws for the first statement that matches. */
   readonly fail?: { readonly on: RegExp; readonly error: Error }
+  /** The run's own lease ran out: the lease-expired write matches its row (#407). */
+  readonly leaseExpired?: boolean
 }
 
 const CLAIM =
@@ -254,6 +262,9 @@ const DONOR_TARGET_READ =
   /^select .* from "google_event_links" inner join "events" .*"google_event_links"\."id" in /
 const DONOR_SERIES_READ = /^select .* from "event_series" where /
 const MOVE = /^with "moved" as \(update "google_event_links" /
+/** The lease-expired write: `last_error` set only while this run's own lease has run out (#407). */
+const EXPIRED_WRITE =
+  /^update "google_import_calendars" set "last_error" = .* <= now\(\)\) returning /
 const RELEASED_READ =
   /^select "calendar_id", "google_event_id", "series_id", "ical_uid" from "google_event_links" /
 const KEPT_ROW_READ = /^select .* from "events" left join "check_ins" /
@@ -298,6 +309,7 @@ function play(scenario: Scenario): void {
     if (DONOR_SERIES_READ.test(call.sql)) return scenario.donorSeries ?? []
     if (MOVE.test(call.sql)) return [[1]]
     if (GUARD.test(call.sql)) return [[1]]
+    if (EXPIRED_WRITE.test(call.sql)) return scenario.leaseExpired === true ? [[USER]] : []
     return []
   }
 }
@@ -392,6 +404,20 @@ describe('the lease', () => {
     )
   })
 
+  // #407 / #411: a round bounds each calendar's lease to the time it has left,
+  // so a run its function outlives (or a killed function) frees the calendar soon.
+  it('claims for the lease length the round passes, never past SYNC_LEASE_MS', async () => {
+    play({ claimed: null })
+    const ROUND_LEASE_MS = 30_000
+
+    await syncGoogleCalendar(USER, CAL, NOW, undefined, ROUND_LEASE_MS)
+    await syncGoogleCalendar(USER, CAL, NOW, undefined, 2 * SYNC_LEASE_MS)
+    await syncGoogleCalendar(USER, CAL, NOW, undefined, 0.5)
+
+    const intervals = sent().map((statement) => /interval '(\d+) milliseconds'/.exec(statement)![1])
+    expect(intervals).toEqual([String(ROUND_LEASE_MS), String(SYNC_LEASE_MS), '1'])
+  })
+
   it('releases only the lease it claimed, after a successful run', async () => {
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
 
@@ -479,10 +505,13 @@ describe('the lease', () => {
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
 
     // drizzle wraps a failed statement in DrizzleQueryError: the code is its cause's.
-    // A lost lease is told apart from a failure, and records no last_error: the
-    // calendar is a newer run's (or was deselected) now.
+    // A lost lease is told apart from a failure. Its last_error is written only
+    // while the lease is still this run's and has run out (#407): here no row
+    // matches (the calendar is a newer run's, or was deselected), so none is.
     expect(outcome).toEqual({ kind: 'lost-lease' })
-    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
+    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([
+      expect.objectContaining({ sql: expect.stringMatching(EXPIRED_WRITE) }),
+    ])
     expect(logger.error).not.toHaveBeenCalled()
     expect(logger.info).toHaveBeenCalledWith(
       { userId: USER },
@@ -514,6 +543,74 @@ describe('the lease', () => {
     expect(
       batchCalls().filter((call) => !/^update "google_import_calendars"/.test(call.sql)),
     ).toEqual([guard])
+  })
+
+  // #407 review: a run that outlives its own lease is a failure the person can
+  // see, recorded only while the lease is still this run's and has run out, so
+  // staleness backs the next on-read round off instead of repeating it at once.
+  it('records write:LeaseExpired when its own lease ran out before the batch', async () => {
+    play({ fail: { on: GUARD, error: DIVISION_ERROR }, leaseExpired: true })
+
+    const outcome = await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(outcome).toEqual({ kind: 'failed', error: SYNC_LEASE_EXPIRED_ERROR })
+    const writes = callsMatching(/^update "google_import_calendars" set "last_error"/)
+    expect(writes).toHaveLength(1)
+    expect(shape(writes[0]!.sql)).toBe(
+      'update "google_import_calendars" set "last_error" = ?, "last_error_at" = ?, "updated_at" = ? where ' +
+        '((("google_import_calendars"."user_id" = ? and "google_import_calendars"."calendar_id" = ?)' +
+        ' and "google_import_calendars"."sync_locked_until" = ?) and "google_import_calendars"."selected" = ?' +
+        ' and "google_import_calendars"."sync_locked_until" <= now()) returning "user_id"',
+    )
+    expect(writes[0]!.params).toEqual([
+      SYNC_LEASE_EXPIRED_ERROR,
+      NOW.toISOString(),
+      NOW.toISOString(),
+      USER,
+      CAL,
+      LEASE.toISOString(),
+      true,
+    ])
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, stage: 'write', errorName: 'LeaseExpired' },
+      'Google calendar sync failed',
+    )
+    expect(logger.info).not.toHaveBeenCalledWith(
+      { userId: USER },
+      'Google calendar sync lost its lease',
+    )
+    // The release still follows, under the lease this run claimed.
+    expect(proxy.calls.at(-1)!.sql).toMatch(
+      /^update "google_import_calendars" set "sync_locked_until"/,
+    )
+  })
+
+  // #966's best-effort rule (#401 m9) holds for the LeaseExpired record too: its
+  // write failing is logged, the run ends as a lost lease and the release follows.
+  it('ends as a lost lease when its LeaseExpired record cannot be stored', async () => {
+    play({ fail: { on: GUARD, error: DIVISION_ERROR }, leaseExpired: true })
+    const respond = proxy.respond
+    proxy.respond = (call) => {
+      if (EXPIRED_WRITE.test(call.sql)) throw failure('NeonDbError')
+      return respond(call)
+    }
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'lost-lease' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, errorName: 'NeonDbError' },
+      'Google calendar sync could not store its failure',
+    )
+    expect(logger.error).not.toHaveBeenCalledWith(
+      expect.objectContaining({ errorName: 'LeaseExpired' }),
+      'Google calendar sync failed',
+    )
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER },
+      'Google calendar sync lost its lease',
+    )
+    expect(proxy.calls.at(-1)!.sql).toMatch(
+      /^update "google_import_calendars" set "sync_locked_until"/,
+    )
   })
 })
 
@@ -3125,6 +3222,24 @@ describe('the batch', () => {
     expect(batch.join('\n')).not.toContain('"events"."start_at" > ?')
   })
 
+  it('judges the batch instant from a shorter lease’s own claim (#421, #411)', async () => {
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+    const ROUND_LEASE_MS = 30_000
+
+    await syncGoogleCalendar(USER, CAL, NOW, undefined, ROUND_LEASE_MS)
+
+    const claimedAt = new Date(LEASE.getTime() - ROUND_LEASE_MS).toISOString()
+    const guarded = batchCalls().filter((call) => shape(call.sql).includes(NOT_STARTED))
+    // The end's DELETE and detach, the retire's DELETE, the link detach (#419) and the update.
+    expect(guarded).toHaveLength(5)
+    for (const { params } of guarded) {
+      const at = params.findIndex(
+        (param, i) => param === NOW.toISOString() && params[i + 1] === claimedAt,
+      )
+      expect(at).toBeGreaterThanOrEqual(0)
+    }
+  })
+
   it('deletes the links the plan drops before it writes the others (#756 RDATE)', async () => {
     vi.mocked(planSync).mockReturnValueOnce({
       ...everyWrite(),
@@ -3478,8 +3593,9 @@ describe('the batch', () => {
   })
 
   /** The check right after the event delete: a kind change's retired row it spared (#399). */
+  const SPARED_CHECK = /^select ln\(\(count/
   const SPARED_RETARGET =
-    'select 1 / (count(*) = 0)::int from "google_event_links"' +
+    'select ln((count(*) = 0)::int) from "google_event_links"' +
     ' where (("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)' +
     ' and "google_event_links"."google_event_id" in (?)' +
     ' and "google_event_links"."state" = ? and "google_event_links"."event_id" in (?))'
@@ -3499,10 +3615,37 @@ describe('the batch', () => {
       sql.startsWith('delete from "events" where ("events"."user_id" = ? and "events"."id" in'),
     )
     // Still naming the row after the delete, the link's row was spared (fixed,
-    // started, completed, checked in or edited since the read): the batch divides
-    // by zero, rolls back as a lost lease, and the next run plans from the row as it is.
+    // started, completed, checked in or edited since the read): the batch takes the
+    // log of zero, rolls back as a lost lease, and the next run plans from the row as it is.
     expect(statements[deleted + 1]).toBe(SPARED_RETARGET)
     expect(batchCalls()[deleted + 1]!.params).toEqual([USER, CAL, 'dentist', 'active', EVENT])
+  })
+
+  // #407 round 4: the lease guard, the batch's first statement, passed, so the
+  // batch ran within the lease; only that guard's division by zero can be read as
+  // LeaseExpired. A spared row's own SQLSTATE always ends as a lost lease.
+  it('never records LeaseExpired for a kind change’s spared row, even once its lease has run out', async () => {
+    const plan = everyWrite()
+    vi.mocked(planSync).mockReturnValueOnce({ ...plan, links: retargeted(plan) })
+    play({
+      fail: {
+        on: SPARED_CHECK,
+        error: Object.assign(new Error('cannot take logarithm of zero'), {
+          name: 'NeonDbError',
+          code: '2201E',
+        }),
+      },
+      leaseExpired: true,
+    })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'lost-lease' })
+    expect(callsMatching(SPARED_CHECK)).toHaveLength(1)
+    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER },
+      'Google calendar sync lost its lease',
+    )
   })
 
   it.each<[string, (plan: SyncPlan) => Partial<SyncPlan>]>([
@@ -3518,7 +3661,7 @@ describe('the batch', () => {
 
     await syncGoogleCalendar(USER, CAL, NOW)
 
-    expect(callsMatching(/^select 1 \/ \(count/)).toEqual([])
+    expect(callsMatching(SPARED_CHECK)).toEqual([])
   })
 
   /** The plan's one link, rewritten onto a new series. */
@@ -3566,9 +3709,14 @@ describe('#377 a deselected calendar’s link moves here', () => {
   const DONOR = '66666666-6666-4666-8666-ffffffffffff'
   const SERIES_DONOR = '77777777-7777-4777-8777-ffffffffffff'
   const COPY: GoogleEvent = { ...DENTIST, id: 'dentist-b', iCalUID: UID }
-  const DIVISION = Object.assign(new Error('division by zero'), {
+  /**
+   * A move guard's answer once it matches no row (#407 review): `ln(count(*))`
+   * of zero, a SQLSTATE of its own, so a missed move is never read as the lease
+   * guard's division by zero.
+   */
+  const MOVE_MISSED = Object.assign(new Error('cannot take logarithm of zero'), {
     name: 'NeonDbError',
-    code: '22012',
+    code: '2201E',
   })
   /** The donor link as the read answers it: id, calendar, created, then the link's columns. */
   const donorRow = (
@@ -3743,7 +3891,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
           ' and "google_event_links"\\."state" = \\?',
           ' and "google_event_links"\\."etag" = \\?',
           ' and "google_event_links"\\."released_at" is not null\\) returning "id"\\)',
-          ' select 1 / count\\(\\*\\) from "moved"$',
+          ' select ln\\(count\\(\\*\\)\\) from "moved"$',
         ].join(''),
       ),
     )
@@ -3777,18 +3925,34 @@ describe('#377 a deselected calendar’s link moves here', () => {
 
   it('ends as a lost lease when a move misses: nothing applies, token and cursor stay', async () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
-    movePlayed({ fail: { on: MOVE, error: DIVISION } })
+    movePlayed({ fail: { on: MOVE, error: MOVE_MISSED } })
 
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(outcome).toEqual({ kind: 'lost-lease' })
-    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
-    // The guard's token and cursor rolled back with the batch: the move was its last statement.
+    // The guard's token and cursor rolled back with the batch: the move was its last
+    // statement. A missed move is another writer's, never this run's lease running
+    // out, so no lease-expired write is sent: only the release follows.
     expect(batchCalls().map((call) => call.sql)).toEqual([
       expect.stringMatching(GUARD),
       expect.stringMatching(MOVE),
       expect.stringMatching(/^update "google_import_calendars" set "sync_locked_until"/),
     ])
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER },
+      'Google calendar sync lost its lease',
+    )
+  })
+
+  // #407 review: the lease guard passed, so the batch was sent within the lease;
+  // a lease that has run out by the time the move misses is still no LeaseExpired.
+  it('never records LeaseExpired for a missed move, even once its lease has run out', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
+    movePlayed({ fail: { on: MOVE, error: MOVE_MISSED }, leaseExpired: true })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'lost-lease' })
+    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
     expect(logger.error).not.toHaveBeenCalled()
   })
 

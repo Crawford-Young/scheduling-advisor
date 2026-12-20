@@ -67,9 +67,35 @@ export const FIRST_SYNC_PAST_DAYS = 30
 
 /**
  * Owner ruling, no scheduler: a read syncs the person's import on demand once
- * their newest run (a success or a recorded failure) is more than this old.
+ * their newest attempt (a success, a recorded failure or a killed run's leftover
+ * lease) is more than this old.
  */
 export const SYNC_INTERVAL_MINUTES = 60
+
+/**
+ * The Settings page's `maxDuration` (#407 review): its server actions, and the
+ * `after()` a pick schedules, die that long after their request starts, so
+ * their sync rounds take their deadline from it. Next reads `maxDuration` as a
+ * literal, so the page spells it out and its test pins the two together.
+ */
+export const SETTINGS_MAX_DURATION_S = 60
+
+/**
+ * The request a sync round runs within (#407 review): when it started (epoch
+ * ms, read first thing in the action or route handler) and its route's
+ * `maxDuration`. The round's leases end at that deadline, less a margin.
+ */
+export interface SyncLifetime {
+  readonly startedMs: number
+  readonly maxDurationS: number
+}
+
+/**
+ * The `last_error` of a run that outlived its own lease (#407 review): its
+ * batch rolled back, so it saved nothing. Recorded so Settings names the cause
+ * and the on-demand sync waits out `SYNC_INTERVAL_MINUTES` before retrying.
+ */
+export const SYNC_LEASE_EXPIRED_ERROR = 'write:LeaseExpired'
 
 /**
  * The two answers to "keep or remove the imported rows?" on disconnect: `keep`
@@ -85,8 +111,18 @@ export interface GoogleSyncTally {
   readonly failed: number
   /** Not run: deselected, or another run holds the calendar's lease. */
   readonly skipped: number
-  /** Ran, but lost its lease or selection before it wrote: nothing applied, no error. */
+  /**
+   * Ran, but another run took its lease over (or the calendar was deselected)
+   * before it wrote: nothing applied, no error. A run whose own lease ran out
+   * is `failed` (`SYNC_LEASE_EXPIRED_ERROR`).
+   */
   readonly lostLease: number
+}
+
+/** A round with a time hold ("Sync now", a pick's first sync): its tally and what it left. */
+export interface SyncNowTally extends GoogleSyncTally {
+  /** Not started: under half the round's hold was left (#407). A later round syncs them. */
+  readonly deferred: number
 }
 
 /** A `calendarList` id is an address or a generated one; anything longer is not one. */
@@ -148,7 +184,7 @@ export interface GoogleImportDone<T> {
 }
 
 /** "Sync now": the tally of the caller's selected calendars, or why it did not run. */
-export type SyncNowResult = GoogleImportDone<GoogleSyncTally> | GoogleImportActionError
+export type SyncNowResult = GoogleImportDone<SyncNowTally> | GoogleImportActionError
 
 /** Restore: done (the next run re-imports), or why not. */
 export type RestoreImportResult = GoogleImportDone<null> | GoogleImportActionError
@@ -191,12 +227,19 @@ function plural(count: number, one: string, many: string): string {
 }
 
 /** "Sync now"'s tally as one plain sentence for Settings. */
-export function syncTallyText({ synced, failed, skipped, lostLease }: GoogleSyncTally): string {
-  if (synced + failed + skipped + lostLease === 0) return 'No calendars are selected.'
+export function syncTallyText({
+  synced,
+  failed,
+  skipped,
+  lostLease,
+  deferred,
+}: SyncNowTally): string {
+  if (synced + failed + skipped + lostLease + deferred === 0) return 'No calendars are selected.'
   const parts = [`${plural(synced, 'calendar', 'calendars')} synced`]
   if (failed > 0) parts.push(`${failed} failed`)
   if (skipped > 0) parts.push(`${skipped} skipped (already syncing)`)
   if (lostLease > 0) parts.push(`${lostLease} interrupted`)
+  if (deferred > 0) parts.push(`${deferred} not started (press Sync now again)`)
   return `${parts.join(', ')}.`
 }
 

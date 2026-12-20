@@ -23,6 +23,27 @@ export const redeemRatelimit = new Ratelimit({
   analytics: true,
 })
 
+// The Google Calendar actions (#407), each with its own prefix so its windows
+// stay apart from the shared limiter's and from each other's: a burst of other
+// actions never blocks a disconnect, and Sync now (up to 20 calendar syncs a
+// press) stays few. Both fail open in their actions, with analytics off.
+
+/** "Sync now", per user. */
+export const googleSyncNowRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(6, '10 m'),
+  prefix: 'ratelimit:google-sync-now',
+  analytics: false,
+})
+
+/** Disconnect Google Calendar (and its retry), per user. */
+export const googleDisconnectRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(10, '10 m'),
+  prefix: 'ratelimit:google-disconnect',
+  analytics: false,
+})
+
 // The MCP authorization server (cybond-specs#37, design §9). Each has its own
 // prefix, so its windows stay apart from every other limiter's. The fail-open
 // or fail-closed posture of each lives with its caller (src/server/oauth/limits.ts).

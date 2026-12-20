@@ -7,6 +7,7 @@ import { auth, signIn } from '@/auth'
 import { db } from '@/db'
 import { accounts } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { googleDisconnectRatelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { sameOriginPathOr } from '@/lib/same-origin-path'
 import { decryptToken } from '@/lib/token-crypto'
@@ -63,11 +64,14 @@ export async function connectGoogleCalendarImport(redirectTo: unknown): Promise<
  * person's answer: `{ imported: 'keep' }` (the default, also for no input)
  * detaches the imported rows, `{ imported: 'remove' }` deletes the ones the
  * sync could delete. The input is parsed by a strict schema before anything runs.
+ * It also finishes a disconnect whose import step failed after the tokens were
+ * cleared (#407): Settings offers it while a calendar is still selected. Its own
+ * limiter, failing open, so other actions' bursts never block it.
  */
 export async function disconnectGoogleCalendar(input?: unknown): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
-  const limit = await checkRateLimit(session.user.id)
+  const limit = await checkRateLimit(session.user.id, { limiter: googleDisconnectRatelimit })
   if (limit === 'limited') throw new Error('Too many requests')
   const parsed = disconnectImportSchema.safeParse(input)
   if (!parsed.success) throw new Error('Invalid input')
