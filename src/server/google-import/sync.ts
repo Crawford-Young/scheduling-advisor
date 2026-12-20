@@ -1005,7 +1005,38 @@ async function readDonorLinks(
       )
     donors.push(...rows)
   }
-  return donors
+  return withCalendarZones(userId, donors)
+}
+
+/**
+ * The donors with their calendars' zones (#751), read only for a child with an
+ * original start: an all-day one's stored instant is that day's midnight in its
+ * own calendar's zone, which the match in `withDonors` needs. Owner-scoped.
+ */
+async function withCalendarZones(
+  userId: string,
+  donors: readonly DonorLink[],
+): Promise<DonorLink[]> {
+  const from = new Set(
+    donors.flatMap((d) => (d.recurringEventId !== null && d.originalStartAt ? [d.calendarId] : [])),
+  )
+  if (from.size === 0) return [...donors]
+  const rows = await db
+    .select({
+      calendarId: googleImportCalendars.calendarId,
+      timeZone: googleImportCalendars.timeZone,
+    })
+    .from(googleImportCalendars)
+    .where(
+      and(
+        eq(googleImportCalendars.userId, userId),
+        inArray(googleImportCalendars.calendarId, [...from]),
+      ),
+    )
+  const zones = new Map(rows.map((row) => [row.calendarId, row.timeZone]))
+  return donors.map((d) =>
+    zones.get(d.calendarId) ? { ...d, calendarTimeZone: zones.get(d.calendarId) } : d,
+  )
 }
 
 /**
