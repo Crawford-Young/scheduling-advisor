@@ -3,10 +3,13 @@ import {
   CHAT_FIXTURE_ID,
   createSession,
   deleteSession,
+  deleteUser,
   executeRaw,
   resetDatabase,
   seedBaseline,
   seedChatFixtures,
+  seedGoalsUser,
+  seedRunningGoal,
 } from './support/database'
 import {
   SEEDED_USER,
@@ -32,7 +35,8 @@ const WARM_ROUTES = [
   // The daily check-in's own page (#804).
   '/check-in',
   '/me',
-  // Goals (cybond-specs#39): the list and the builder (a goal page needs a goal).
+  // Goals (cybond-specs#39): the list and the builder. A goal's own pages are
+  // warmed below, on a throwaway user's goal, so the seeded user keeps none.
   '/goals',
   '/goals/new',
   `/u/${SEEDED_USER.username}`,
@@ -46,6 +50,26 @@ const WARM_ROUTES = [
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200
 
+/** A goal's page and its edit page, warmed on a throwaway user's seeded goal and then dropped. */
+async function warmGoalPages(
+  get: (route: string, token: string) => Promise<number>,
+): Promise<void> {
+  const user = await seedGoalsUser()
+  try {
+    const { goalId } = await seedRunningGoal(user.id, {
+      title: 'Warm-up goal',
+      measureName: 'Warm-up runs',
+      archived: false,
+    })
+    const token = await createSession(user.id)
+    for (const route of [`/goals/${goalId}`, `/goals/${goalId}/edit`]) {
+      expect(await get(route, token), `${route} should render for its owner`).toBe(HTTP_OK)
+    }
+  } finally {
+    await deleteUser(user.id)
+  }
+}
+
 // Runs once before the signed-in project (a project dependency): an empty
 // database, every migration, the baseline user and events, then a signed-in
 // request per route, which also proves the session cookie is honoured.
@@ -55,18 +79,26 @@ setup('reset, migrate, seed and warm the signed-in routes', async ({ request }) 
   await resetDatabase()
   await seedBaseline()
   await seedChatFixtures()
+  const get = async (route: string, session: string): Promise<number> => {
+    const response = await request.get(route, {
+      headers: { cookie: `${SESSION_COOKIE}=${session}` },
+      maxRedirects: 0,
+    })
+    return response.status()
+  }
   const token = await createSession()
   try {
     for (const route of WARM_ROUTES) {
-      const response = await request.get(route, {
-        headers: { cookie: `${SESSION_COOKIE}=${token}` },
-        maxRedirects: 0,
-      })
-      expect(response.status(), `${route} should render for a signed-in session`).toBe(HTTP_OK)
+      expect(await get(route, token), `${route} should render for a signed-in session`).toBe(
+        HTTP_OK,
+      )
     }
   } finally {
     await deleteSession(token)
   }
+  // The goal specs reach a goal page by client navigation from the builder:
+  // warm, its first visit there is not also its compile.
+  await warmGoalPages(get)
 })
 
 // Neon's HTTP endpoint runs one statement per request, so a migration missing a

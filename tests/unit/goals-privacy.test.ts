@@ -34,6 +34,8 @@ const CROSS_USER_AND_CY_PATHS = [
   'src/lib/chat',
   'src/components/chat',
   'src/server/actions/chat-mutations.ts',
+  // The day check-in prompt Cy is handed by the chat page.
+  'src/lib/day-check-in.ts',
 ] as const
 
 // The one write Cy can lead to (slice 4): the measure proposal card calls

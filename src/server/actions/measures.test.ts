@@ -163,6 +163,29 @@ describe('logMeasureEntry', () => {
     expect(m.values).not.toHaveBeenCalled()
   })
 
+  it('treats a client-sent cy source as a label on the caller’s own entry only', async () => {
+    const CY_ENTRY = { ...ENTRY, source: 'cy' }
+    expect(await logMeasureEntry({ ...CY_ENTRY, userId: 'someone' })).toHaveProperty('error')
+    expect(m.selectWhere).not.toHaveBeenCalled()
+
+    expect(await logMeasureEntry(CY_ENTRY)).toEqual({ data: { id: ENTRY_ID } })
+    expect(m.selectWhere).toHaveBeenCalledWith({
+      and: [{ eq: ['measures.id', MEASURE_ID] }, { eq: ['measures.userId', USER] }],
+    })
+    expect(m.values).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER, measureId: MEASURE_ID, source: 'cy' }),
+    )
+
+    // Another user's measure: the owner-bound read finds nothing and nothing is written.
+    vi.clearAllMocks()
+    m.measureRows = []
+    expect(await logMeasureEntry(CY_ENTRY)).toEqual({ error: 'Measure not found' })
+    expect(m.selectWhere).toHaveBeenCalledWith({
+      and: [{ eq: ['measures.id', MEASURE_ID] }, { eq: ['measures.userId', USER] }],
+    })
+    expect(m.values).not.toHaveBeenCalled()
+  })
+
   it('refuses a unit that does not fit the measure', async () => {
     m.measureRows = [{ dimension: 'duration' }]
     expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'This measure takes no unit' })

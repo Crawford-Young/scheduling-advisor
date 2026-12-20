@@ -50,9 +50,18 @@ describe('TargetCard', () => {
   })
 
   it('shows the no-data hint for an unlogged period', () => {
-    render(<TargetCard target={{ ...WEEKLY, hint: 'Log 0 to count a week with none' }} />)
+    render(
+      <TargetCard
+        target={{
+          ...WEEKLY,
+          hint: 'Log 0 dated between Jan 10, 2027 and Jan 16, 2027 to count that week',
+        }}
+      />,
+    )
     const card = within(screen.getByRole('article', { name: 'Weekly running' }))
-    expect(card.getByText('Log 0 to count a week with none')).toBeInTheDocument()
+    expect(
+      card.getByText('Log 0 dated between Jan 10, 2027 and Jan 16, 2027 to count that week'),
+    ).toBeInTheDocument()
   })
 
   it.each(['dark', 'light'])('has no axe violations (%s)', async (theme) => {

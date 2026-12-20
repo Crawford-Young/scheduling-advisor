@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
@@ -159,22 +160,64 @@ describe('MeasureLogForm', () => {
     expect(logMock).not.toHaveBeenCalled()
   })
 
-  it('refuses a duration with neither hours nor minutes', async () => {
-    const user = userEvent.setup()
-    render(
+  describe('a duration', () => {
+    const sleep = (): ReactElement => (
       <MeasureLogForm
         measure={measure({ name: 'Sleep', dimension: 'duration', inputUnit: null })}
         today={TODAY}
-      />,
+      />
     )
-    await user.click(form('Log Sleep').getByRole('button', { name: 'Log' }))
-    expect(form('Log Sleep').getByLabelText('Hours')).toHaveAccessibleDescription('Enter a value')
-    await user.type(form('Log Sleep').getByLabelText('Minutes'), '-5')
-    await user.click(form('Log Sleep').getByRole('button', { name: 'Log' }))
-    expect(form('Log Sleep').getByLabelText('Hours')).toHaveAccessibleDescription(
-      'Enter zero or more',
-    )
-    expect(logMock).not.toHaveBeenCalled()
+
+    it('groups Hours and Minutes under a Duration legend', async () => {
+      const { container } = render(sleep())
+      const group = form('Log Sleep').getByRole('group', { name: 'Duration' })
+      expect(within(group).getByLabelText('Hours')).toBeInTheDocument()
+      expect(within(group).getByLabelText('Minutes')).toBeInTheDocument()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('with neither hours nor minutes, marks both fields', async () => {
+      const user = userEvent.setup()
+      const { container } = render(sleep())
+      const f = form('Log Sleep')
+      await user.click(f.getByRole('button', { name: 'Log' }))
+      for (const name of ['Hours', 'Minutes']) {
+        expect(f.getByLabelText(name)).toHaveAttribute('aria-invalid', 'true')
+        expect(f.getByLabelText(name)).toHaveAccessibleDescription('Enter a value')
+      }
+      expect(f.getAllByText('Enter a value')).toHaveLength(1)
+      expect(await axe(container)).toHaveNoViolations()
+      expect(logMock).not.toHaveBeenCalled()
+    })
+
+    it('ties a negative minutes error to Minutes, not Hours', async () => {
+      const user = userEvent.setup()
+      render(sleep())
+      const f = form('Log Sleep')
+      await user.type(f.getByLabelText('Hours'), '1')
+      await user.type(f.getByLabelText('Minutes'), '-5')
+      await user.click(f.getByRole('button', { name: 'Log' }))
+      expect(f.getByLabelText('Minutes')).toHaveAttribute('aria-invalid', 'true')
+      expect(f.getByLabelText('Minutes')).toHaveAccessibleDescription('Enter zero or more')
+      expect(f.getByLabelText('Hours')).not.toHaveAttribute('aria-invalid')
+      expect(f.getByLabelText('Hours')).toHaveAccessibleDescription('')
+      expect(logMock).not.toHaveBeenCalled()
+    })
+
+    it('ties a negative hours error to Hours, and clears it once fixed', async () => {
+      const user = userEvent.setup()
+      render(sleep())
+      const f = form('Log Sleep')
+      await user.type(f.getByLabelText('Hours'), '-2')
+      await user.click(f.getByRole('button', { name: 'Log' }))
+      expect(f.getByLabelText('Hours')).toHaveAccessibleDescription('Enter zero or more')
+      expect(f.getByLabelText('Minutes')).not.toHaveAttribute('aria-invalid')
+      await user.clear(f.getByLabelText('Hours'))
+      await user.type(f.getByLabelText('Hours'), '2')
+      await user.click(f.getByRole('button', { name: 'Log' }))
+      expect(f.getByLabelText('Hours')).not.toHaveAttribute('aria-invalid')
+      expect(logMock).toHaveBeenCalledWith(expect.objectContaining({ value: 120 }))
+    })
   })
 
   it('shows the server refusal and keeps the typed value', async () => {

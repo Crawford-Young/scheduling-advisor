@@ -387,3 +387,74 @@ describe('actionErrorText', () => {
     expect(actionErrorText(null, 'x')).toBe('x')
   })
 })
+
+describe('two targets on one new measure', () => {
+  // A measure's name is unique per person, so two new-measure drafts with the
+  // same name can only mean the same measure: it is sent once, under one id.
+  const weekly = draft({
+    newName: 'Running',
+    newDimension: 'distance',
+    kind: 'above',
+    window: 'week',
+    aggregation: 'sum',
+    value: '30',
+  })
+  const eachRun = draft({
+    key: 'b',
+    newName: ' running ',
+    newDimension: 'distance',
+    kind: 'above',
+    label: 'Each run',
+    value: '8',
+  })
+
+  it('sends the measure once and points both targets at it', () => {
+    const result = buildGoalInput('Run more', [weekly, eachRun], [], DEFAULT_UNIT_PREFS, ids())
+    expect(result).toMatchObject({
+      input: {
+        measures: [{ id: ID_1, name: 'Running', dimension: 'distance' }],
+        targets: [
+          { measureId: ID_1, label: 'Running', value: 30 },
+          { measureId: ID_1, label: 'Each run', value: 8 },
+        ],
+      },
+    })
+    if (!('input' in result)) throw new Error('expected an input')
+    expect(result.input.measures).toHaveLength(1)
+    expect(createGoalSchema.safeParse(result.input).success).toBe(true)
+  })
+
+  it('refuses the later draft when the same name is given another type or unit', () => {
+    const asCount = { ...eachRun, newDimension: 'count' as const }
+    expect(buildGoalInput('Run more', [weekly, asCount], [], DEFAULT_UNIT_PREFS, ids())).toEqual({
+      errors: { 'b.newName': 'Another new measure has this name with a different type or unit' },
+    })
+    const pages = { ...weekly, newDimension: 'free' as const, newFreeUnit: 'pages' }
+    const chapters = { ...eachRun, newDimension: 'free' as const, newFreeUnit: 'chapters' }
+    expect(buildGoalInput('Read', [pages, chapters], [], DEFAULT_UNIT_PREFS, ids())).toEqual({
+      errors: { 'b.newName': 'Another new measure has this name with a different type or unit' },
+    })
+  })
+
+  it('leaves unnamed new measures apart, each asked for a name', () => {
+    const unnamed = { ...weekly, newName: ' ' }
+    const asCount = { ...eachRun, newName: '', newDimension: 'count' as const }
+    expect(buildGoalInput('Run more', [unnamed, asCount], [], DEFAULT_UNIT_PREFS, ids())).toEqual({
+      errors: { 'a.newName': 'Name the measure', 'b.newName': 'Name the measure' },
+    })
+  })
+
+  it('keeps differently named new measures apart', () => {
+    const walking = { ...eachRun, newName: 'Walking' }
+    const result = buildGoalInput('Move', [weekly, walking], [], DEFAULT_UNIT_PREFS, ids())
+    expect(result).toMatchObject({
+      input: {
+        measures: [
+          { id: ID_1, name: 'Running' },
+          { id: ID_2, name: 'Walking' },
+        ],
+        targets: [{ measureId: ID_1 }, { measureId: ID_2 }],
+      },
+    })
+  })
+})

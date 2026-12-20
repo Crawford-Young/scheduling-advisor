@@ -193,11 +193,32 @@ interface MeasureRef {
   readonly isNew: boolean
 }
 
-/** Drafts sharing a template measure share one id, and the first of them adds it. */
-function measureRefs(newId: () => string): (draft: GoalTargetDraft, id: string) => MeasureRef {
+/** A draft's measure ref; null for a new measure's name already given another type or unit. */
+type RefOf = (draft: GoalTargetDraft, measure: ExistingMeasure) => MeasureRef | null
+
+/**
+ * Drafts sharing a template measure share one id, and the first of them adds it.
+ * So do new-measure drafts sharing a name: a name is unique per person, so it
+ * can only mean one measure, and it must keep one type and unit.
+ */
+function measureRefs(newId: () => string): RefOf {
   const keyed = new Map<MeasureKey, string>()
-  return (draft, id) => {
-    if (draft.measure === NEW_MEASURE) return { id: newId(), isNew: true }
+  const named = new Map<string, ExistingMeasure & { readonly ref: string }>()
+  return (draft, measure) => {
+    const { id } = measure
+    if (draft.measure === NEW_MEASURE) {
+      // An unnamed one is refused already ("Name the measure").
+      if (measure.name === '') return { id: newId(), isNew: true }
+      const name = measure.name.toLowerCase()
+      const seen = named.get(name)
+      if (seen === undefined) {
+        const fresh = newId()
+        named.set(name, { ...measure, ref: fresh })
+        return { id: fresh, isNew: true }
+      }
+      const same = seen.dimension === measure.dimension && seen.freeUnit === measure.freeUnit
+      return same ? { id: seen.ref, isNew: false } : null
+    }
     const key = templateMeasureKey(draft.measure)
     if (key === null) return { id, isNew: false }
     const known = keyed.get(key)
@@ -212,7 +233,7 @@ function convertDraft(
   draft: GoalTargetDraft,
   existing: readonly ExistingMeasure[],
   prefs: UnitPrefs,
-  refOf: (draft: GoalTargetDraft, id: string) => MeasureRef,
+  refOf: RefOf,
   errors: Record<string, string>,
 ): Converted {
   const fail = (field: string, message: string): void => {
@@ -248,7 +269,11 @@ function convertDraft(
   if (value === null || valueHi === null || baseline === null)
     return { measure: null, target: null }
 
-  const ref = refOf(draft, measure.id)
+  const ref = refOf(draft, measure)
+  if (ref === null) {
+    fail('newName', 'Another new measure has this name with a different type or unit')
+    return { measure: null, target: null }
+  }
   const target: TargetInput = {
     measureId: ref.id,
     label: draft.label.trim() || measure.name,
