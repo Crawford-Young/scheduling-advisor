@@ -4,6 +4,7 @@ import { and, eq, gt, notExists, or, sql, type Column, type SQL } from 'drizzle-
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
+import { NOT_FOUND, NO_TIME } from '@/lib/refusals'
 import { logger } from '@/lib/logger'
 import {
   NOT_ON_SERIES_DAY,
@@ -60,9 +61,8 @@ interface Failure {
 }
 export type SeriesEditResult = SeriesEdited | Failure
 
-export const NOT_FOUND = 'Not found'
+export { NOT_FOUND, NO_TIME }
 export const NOT_IN_SERIES = 'This event is not in a series'
-export const NO_TIME = 'This event has no time'
 /** Lives in the pure schemas module so the calendar client can toast it. */
 export { SERIES_EDIT_FAILED }
 /** Live in the pure `src/lib/fixed-refusals.ts`, so the client can toast them (#888). */

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { STORABLE_YEAR_MESSAGE, hasStorableYear, instantSchema } from '@/lib/schemas/instant'
 import { visibilitySchema } from '@/lib/schemas/visibility'
 import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, updateEventSchema } from '@/lib/schemas/event'
 import { wallClockSlotSchema } from '@/lib/schemas/series'
@@ -30,7 +31,9 @@ const allowFixed = z.boolean().optional()
 // Millisecond ISO times only (Date#toISOString): Postgres would keep a finer
 // time, which no Date the app reads back can represent.
 const MOVE_TIME_PRECISION = 3
-const moveTime = z.iso.datetime({ precision: MOVE_TIME_PRECISION })
+const moveTime = z.iso
+  .datetime({ precision: MOVE_TIME_PRECISION, abort: true })
+  .refine(hasStorableYear, { message: STORABLE_YEAR_MESSAGE })
 
 const moveSchema = z
   .object({ id: z.uuid(), startAt: moveTime, endAt: moveTime })
@@ -105,8 +108,8 @@ export type SeriesOccurrenceFields = z.infer<typeof seriesOccurrenceFieldsSchema
 export const updateSeriesOccurrencesSchema = z
   .object({
     eventId: z.uuid(),
-    startAt: z.iso.datetime().optional(),
-    endAt: z.iso.datetime().optional(),
+    startAt: instantSchema.optional(),
+    endAt: instantSchema.optional(),
     allDay: z.boolean().optional(),
     fields: seriesOccurrenceFieldsSchema.optional(),
     wallClockSlot: wallClockSlotSchema.optional(),
@@ -149,8 +152,8 @@ export const updateSeriesDaySchema = z
     eventId: z.uuid(),
     title: dayVariantSchema.shape.title,
     description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
-    startAt: z.iso.datetime().optional(),
-    endAt: z.iso.datetime().optional(),
+    startAt: instantSchema.optional(),
+    endAt: instantSchema.optional(),
     wallClockSlot: wallClockSlotSchema.optional(),
     allowFixed,
   })
@@ -212,6 +215,13 @@ export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save aga
 
 /** A series delete's write threw (a deadlock with an import sync, say): nothing was deleted. */
 export const SERIES_DELETE_FAILED = "Couldn't delete this series. Try again."
+
+/**
+ * A series delete took its upcoming events, but the series row's own DELETE
+ * was refused: an occurrence was made fixed between the two (#281).
+ */
+export const SERIES_PARTLY_DELETED =
+  "This series' upcoming events were deleted, but the series was kept because one of its events is fixed."
 
 /** "All in series" changed the occurrences, but the series row's write failed. */
 export const SERIES_UPDATE_ERROR =

@@ -9,7 +9,7 @@ const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsert
 const mockSelectLimit = vi.hoisted(() => vi.fn())
 // `for` is the "delete future" batch's lock on the series row (#447).
 const mockSelectWhere = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ limit: mockSelectLimit, for: vi.fn() }),
+  vi.fn().mockReturnValue({ limit: mockSelectLimit, for: vi.fn(() => [{ id: 'locked-series' }]) }),
 )
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
@@ -124,7 +124,7 @@ import {
 import { revalidatePath } from 'next/cache'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
-import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, exists, gt, or } from 'drizzle-orm'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
@@ -1660,6 +1660,15 @@ describe('deleteSeries', () => {
     const result = await deleteSeries({ id: VALID_ID, mode: 'keep' })
 
     expect(result).toEqual({ error: 'Not found' })
+  })
+
+  // #281: the series row's DELETE refused after the occurrences' took rows.
+  it('passes on the answer that the upcoming events went and the series stayed', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: 'upcoming-1' }]).mockResolvedValueOnce([])
+
+    const result = await deleteSeries({ id: VALID_ID, mode: 'deleteFuture' })
+
+    expect(result).toEqual({ error: SERIES_PARTLY_DELETED })
   })
 
   it('answers the retry text, without throwing, when the delete’s batch fails (#494)', async () => {

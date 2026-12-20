@@ -103,6 +103,23 @@ describe('getDayReflection', () => {
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
+  it('uses the viewer it is handed, with no auth or zone lookup of its own', async () => {
+    signIn(null)
+    vi.mocked(getViewerTimeZone).mockResolvedValue('UTC')
+    const reflection = await getDayReflection({ userId: USER_ID, timeZone: 'America/New_York' })
+    expect(reflection?.date).toBe('2026-12-07')
+    expect(auth).not.toHaveBeenCalled()
+    expect(getViewerTimeZone).not.toHaveBeenCalled()
+    expect(mockEventWhere).toHaveBeenCalledWith(
+      and(
+        eq(events.userId, USER_ID),
+        eq(events.tracked, true),
+        gte(events.startAt, DAY_START),
+        lt(events.startAt, DAY_END),
+      ),
+    )
+  })
+
   it('reads only the session user’s tracked events starting in the viewer’s day, in order, capped', async () => {
     await getDayReflection()
     // #798: only a tracked event asks "did you do it?".

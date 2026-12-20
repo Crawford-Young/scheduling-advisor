@@ -1,6 +1,7 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
+import { waitForHydration } from '../support/hydration'
 import {
   EVENTS_TABLE_ONE_OFFS,
   EVENTS_TABLE_PAST_TITLES,
@@ -49,6 +50,11 @@ const test = base.extend<{ readonly eventsUser: EventsTableUser }>({
   ],
 })
 
+test.beforeEach(() => {
+  // Fixture seeding, a cold route and hydration all share the test budget.
+  test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+})
+
 const PHONE_HEIGHT = 812
 const PHONE = { width: 375, height: PHONE_HEIGHT } as const
 // Narrow Android, iPhone mini/SE-class and Plus/Max-class widths, all below `sm`.
@@ -75,6 +81,8 @@ const SEARCH_MATCHES = ['One-off 20', 'One-off 21']
 const GROUP_STORAGE_PREFIX = 'events-group-'
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
+// The first paint of a cold route can take far longer than the 5s default under parallel load.
+const PAGE_READY_TIMEOUT_MS = 30_000
 // Each hydration probe waits this long for the URL before retrying.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 2_000
 
@@ -118,7 +126,11 @@ function entry(page: Page, title: string): Locator {
 
 async function openEvents(page: Page, path = '/events'): Promise<void> {
   await page.goto(path)
-  await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible({
+    timeout: PAGE_READY_TIMEOUT_MS,
+  })
+  // The group toggles are client components: a press before React wires them is lost.
+  await waitForHydration(page, 'h2 > button[aria-expanded]')
 }
 
 /** Picks a toolbar Select option, retried until hydration makes the trigger live. */
@@ -459,7 +471,6 @@ for (const viewport of [PHONE, DESKTOP]) {
 
     for (const theme of THEMES) {
       test(`has no WCAG AA axe violations in the ${theme} theme`, async ({ page }) => {
-        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
         await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
         // Past open, so every group's entries are on the page.
         await openEvents(page, '/events?past=1')

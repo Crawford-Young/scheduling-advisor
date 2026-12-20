@@ -2,6 +2,7 @@ import * as React from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { axe } from 'jest-axe'
 import {
   MAX_CHECKLIST_ITEMS,
   MAX_DETAIL_BLOCKS,
@@ -461,5 +462,43 @@ describe('DetailsEditor — My templates', () => {
       'aria-disabled',
       'true',
     )
+  })
+
+  describe('with the list full', () => {
+    const FULL = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, i) => ({ ...NOTE, id: `n${i}` }))
+
+    it('keeps "Add from template" visible but aria-disabled, with the reason as its description', () => {
+      render(<MineHarness initial={FULL} />)
+      const trigger = screen.getByRole('button', { name: 'Add from template' })
+      expect(trigger).toHaveAttribute('aria-disabled', 'true')
+      expect(trigger).toHaveAccessibleDescription(
+        `A list holds at most ${MAX_DETAIL_BLOCKS} blocks. Remove one to add from a template.`,
+      )
+    })
+
+    it('opens no menu and adds nothing when pressed', async () => {
+      const onChange = vi.fn()
+      const user = userEvent.setup()
+      render(<MineHarness initial={FULL} onChange={onChange} />)
+      await user.click(screen.getByRole('button', { name: 'Add from template' }))
+      expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
+      expect(onChange).not.toHaveBeenCalled()
+    })
+
+    it('still hides the note, checklist and link buttons', () => {
+      render(<MineHarness initial={FULL} />)
+      expect(screen.queryByRole('button', { name: 'Add note' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Add checklist' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Add link' })).not.toBeInTheDocument()
+    })
+
+    it('has no axe violations in either theme', async () => {
+      render(<MineHarness initial={FULL} />)
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(document.body)).toHaveNoViolations()
+      }
+      document.documentElement.className = ''
+    })
   })
 })

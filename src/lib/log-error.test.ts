@@ -1,7 +1,17 @@
+import { runInNewContext } from 'node:vm'
 import pino from 'pino'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { describe, expect, it } from 'vitest'
-import { LOG_SERIALIZERS, MAX_CAUSE_DEPTH, errorName, serializeLoggedError } from './log-error'
+import {
+  LOG_HOOKS,
+  LOG_SERIALIZERS,
+  MAX_CAUSE_DEPTH,
+  MAX_VALUE_DEPTH,
+  REDACTION_FAILED,
+  errorName,
+  redactLoggedValue,
+  serializeLoggedError,
+} from './log-error'
 
 // A failed query must never put a bound value (a day note, a token, an email)
 // into a log line. These run a REAL pino instance writing to a stream, with the
@@ -9,6 +19,7 @@ import { LOG_SERIALIZERS, MAX_CAUSE_DEPTH, errorName, serializeLoggedError } fro
 
 const SECRET = 'SECRET-NOTE-TEXT a private thought'
 const SQL = 'insert into "day_ratings" ("user_id", "note") values ($1, $2)'
+const WITHHELD = 'Failed query (statement and parameters withheld)'
 
 interface Logged {
   readonly line: string
@@ -46,8 +57,11 @@ describe('logged errors', () => {
       // The frames survive, so the failing call site is still in the log.
       expect(error.stack).toMatch(/^Error: Failed query \(statement and parameters withheld\)\n/)
       expect(error.stack).toMatch(/\n\s+at /)
-      expect(error.cause).toMatchObject({ name: 'Error', message: 'db down' })
-      expect((error.cause as { stack: string }).stack).toContain('db down')
+      // Its cause is the driver's account of the failure, which can echo a bound
+      // value, so only its name and frames are kept.
+      expect(error.cause).toMatchObject({ name: 'Error', message: WITHHELD })
+      expect(line).not.toContain('db down')
+      expect((error.cause as { stack: string }).stack).toMatch(/\n\s+at /)
     },
   )
 
@@ -170,6 +184,284 @@ describe('logged errors', () => {
   })
 })
 
+/** What a real pino instance with the app's serializers AND hooks writes for one call. */
+function loggedCall(...args: readonly unknown[]): Logged {
+  const lines: string[] = []
+  const logger = pino(
+    { level: 'info', serializers: LOG_SERIALIZERS, hooks: LOG_HOOKS },
+    { write: (line: string) => lines.push(line) },
+  )
+  ;(logger.error as (...values: readonly unknown[]) => void)(...args)
+  const line = lines.join('')
+  return { line, entry: JSON.parse(line) as Record<string, unknown> }
+}
+
+/** A driver error as Postgres raises it for a bad uuid: its message echoes the bound value. */
+function driverError(name = 'NeonDbError'): Error {
+  return Object.assign(new Error(`invalid input syntax for type uuid: "${SECRET}"`), {
+    name,
+    code: '22P02',
+    severity: 'ERROR',
+    detail: `Key (note)=(${SECRET})`,
+    table: 'day_ratings',
+    column: 'user_id',
+    constraint: 'day_ratings_user_id_users_id_fk',
+  })
+}
+
+describe('a failed query logged under any key or argument', () => {
+  it('is cleaned under another key, nested in objects and arrays', () => {
+    const { line, entry } = loggedCall(
+      { result: { failure: queryError() }, failures: [queryError()] },
+      'write failed',
+    )
+
+    expect(line).not.toContain('SECRET-NOTE-TEXT')
+    expect(line).not.toContain('insert into')
+    expect(entry.result).toEqual({ failure: expect.objectContaining({ message: WITHHELD }) })
+    expect(entry.failures).toEqual([expect.objectContaining({ message: WITHHELD })])
+  })
+
+  it.each(['%s', '%o', '%O', '%j'])('is cleaned as a printf-style %s argument', (token) => {
+    const { line, entry } = loggedCall(`write failed: ${token}`, queryError())
+
+    expect(line).not.toContain('SECRET-NOTE-TEXT')
+    expect(line).not.toContain('insert into')
+    expect(entry.msg).toContain(WITHHELD)
+  })
+
+  it('is cleaned when an object holding it is a printf argument', () => {
+    const { line } = loggedCall({ userId: 'user-1' }, 'write failed: %j', { failure: queryError() })
+
+    expect(line).not.toContain('SECRET-NOTE-TEXT')
+    expect(line).toContain(WITHHELD)
+  })
+
+  it('logged bare, it lands under err and its message never becomes the line message', () => {
+    const { line, entry } = loggedCall(queryError())
+
+    expect(line).not.toContain('SECRET-NOTE-TEXT')
+    expect(entry.err).toMatchObject({ message: WITHHELD })
+    expect(entry.msg).toBe(WITHHELD)
+  })
+
+  it('logged as { err } with no message, the line message is the withheld one', () => {
+    const { line, entry } = loggedCall({ err: queryError() })
+
+    expect(line).not.toContain('SECRET-NOTE-TEXT')
+    expect(entry.msg).toBe(WITHHELD)
+  })
+
+  it('a bare error with its own message keeps that message', () => {
+    const { entry } = loggedCall(new TypeError('boom'), 'save failed')
+
+    expect(entry.err).toMatchObject({ name: 'TypeError', message: 'boom' })
+    expect(entry.msg).toBe('save failed')
+  })
+
+  it('leaves everything that is no error as it was', () => {
+    const when = new Date('2026-01-02T03:04:05.000Z')
+
+    const { entry } = loggedCall(
+      { userId: 'user-1', counts: [1, 2], when, nested: { ok: true, none: null } },
+      'done %s %d',
+      'text',
+      7,
+    )
+
+    expect(entry).toMatchObject({
+      userId: 'user-1',
+      counts: [1, 2],
+      when: '2026-01-02T03:04:05.000Z',
+      nested: { ok: true, none: null },
+      msg: 'done text 7',
+    })
+  })
+
+  it('still censors secrets by the redact paths', () => {
+    const lines: string[] = []
+    const logger = pino(
+      {
+        level: 'info',
+        serializers: LOG_SERIALIZERS,
+        hooks: LOG_HOOKS,
+        redact: { paths: ['*.token'], censor: '[redacted]' },
+      },
+      { write: (line: string) => lines.push(line) },
+    )
+
+    logger.info({ grant: { token: 'tok-SECRET', id: 'g1' } }, 'granted')
+
+    expect(lines.join('')).not.toContain('tok-SECRET')
+    expect(JSON.parse(lines.join(''))).toMatchObject({ grant: { token: '[redacted]', id: 'g1' } })
+  })
+})
+
+describe('redactLoggedValue', () => {
+  it('stops at a cycle and at the depth cap without throwing', () => {
+    const loop: Record<string, unknown> = { name: 'loop' }
+    loop.self = loop
+    let deep: Record<string, unknown> = { failure: queryError() }
+    for (let level = 0; level < MAX_VALUE_DEPTH + 2; level += 1) deep = { deep }
+
+    expect(redactLoggedValue(loop)).toEqual({ name: 'loop', self: '[Circular]' })
+    expect(JSON.stringify(redactLoggedValue(deep))).not.toContain('SECRET-NOTE-TEXT')
+  })
+
+  it('passes primitives through untouched and writes a toJSON value through it', () => {
+    const when = new Date()
+
+    expect(redactLoggedValue('text')).toBe('text')
+    expect(redactLoggedValue(3)).toBe(3)
+    expect(redactLoggedValue(null)).toBeNull()
+    expect(redactLoggedValue(when)).toBe(when.toJSON())
+  })
+
+  it('serializes an error with the safe serializer', () => {
+    expect(redactLoggedValue(queryError())).toMatchObject({ message: WITHHELD })
+  })
+})
+
+describe('driver errors', () => {
+  it('a driver cause whose message echoes a bound value is withheld too', () => {
+    const { line, entry } = logged('error', queryError(driverError('Error')))
+
+    expect(line).not.toContain('SECRET-NOTE-TEXT')
+    const cause = (entry.error as { cause: Record<string, unknown> }).cause
+    expect(cause.message).toBe(WITHHELD)
+    expect(cause.stack).toMatch(/^Error: Failed query \(statement and parameters withheld\)\n/)
+    expect(cause).not.toHaveProperty('detail')
+  })
+
+  it('every cause below a failed query is withheld, however deep', () => {
+    const inner = new Error(`fetch failed for ${SECRET}`)
+    const failure = queryError(new Error('driver wrapper', { cause: inner }))
+
+    const serialized = JSON.stringify(serializeLoggedError(failure))
+
+    expect(serialized).not.toContain('SECRET-NOTE-TEXT')
+    expect(serialized).not.toContain('driver wrapper')
+  })
+
+  it.each(['NeonDbError', 'DatabaseError'])('a %s on its own is withheld', (name) => {
+    const { line, entry } = logged('err', driverError(name))
+
+    expect(line).not.toContain('SECRET-NOTE-TEXT')
+    expect(entry.err).toMatchObject({ name, message: WITHHELD })
+  })
+
+  it('keeps the safe driver fields: constraint, table, column, severity, code', () => {
+    const { entry } = logged('error', queryError(driverError()))
+
+    expect((entry.error as { cause: unknown }).cause).toMatchObject({
+      name: 'NeonDbError',
+      code: '22P02',
+      severity: 'ERROR',
+      table: 'day_ratings',
+      column: 'user_id',
+      constraint: 'day_ratings_user_id_users_id_fk',
+    })
+  })
+
+  it('keeps an HTTP statusCode', () => {
+    const error = Object.assign(new Error('Server error'), { statusCode: 503 })
+
+    expect(serializeLoggedError(error)).toMatchObject({ statusCode: 503 })
+  })
+
+  it('drops a safe-named field that holds free text or the wrong type', () => {
+    const error = Object.assign(new Error('odd'), {
+      table: `day_ratings ${SECRET}`,
+      column: { nested: SECRET },
+      constraint: 'x'.repeat(64),
+      severity: 7,
+      statusCode: '503',
+    })
+    const fractional = Object.assign(new Error('odd'), { statusCode: 503.5 })
+
+    const serialized = serializeLoggedError(error)
+
+    expect(JSON.stringify(serialized)).not.toContain('SECRET-NOTE-TEXT')
+    for (const field of ['table', 'column', 'constraint', 'severity', 'statusCode']) {
+      expect(serialized).not.toHaveProperty(field)
+    }
+    expect(serializeLoggedError(fractional)).not.toHaveProperty('statusCode')
+  })
+})
+
+describe('hardening (#267 review)', () => {
+  it('a value whose getter throws still writes one line, the fixed placeholder, no secret', () => {
+    const lines: string[] = []
+    const logger = pino(
+      { level: 'info', serializers: LOG_SERIALIZERS, hooks: LOG_HOOKS },
+      { write: (line: string) => lines.push(line) },
+    )
+    const trap = {
+      note: SECRET,
+      get boom(): never {
+        throw new Error(SECRET)
+      },
+    }
+    const proxy = new Proxy(
+      { note: SECRET },
+      {
+        ownKeys: () => {
+          throw new Error(SECRET)
+        },
+      },
+    )
+
+    logger.error({ trap }, 'write failed %s', SECRET)
+    logger.error({ userId: 'user-1' }, 'write failed %j', proxy)
+
+    expect(lines).toHaveLength(2)
+    for (const line of lines) {
+      expect(line).not.toContain('SECRET-NOTE-TEXT')
+      expect((JSON.parse(line) as { msg: string }).msg).toBe(REDACTION_FAILED)
+    }
+  })
+
+  it('an error from another realm is cleaned like any other', () => {
+    const foreign = runInNewContext('Object.assign(new Error(text), { params: [text] })', {
+      text: SECRET,
+    }) as unknown
+
+    expect(foreign instanceof Error).toBe(false)
+    for (const line of [
+      loggedCall({ failure: foreign }, 'write failed').line,
+      loggedCall(foreign).line,
+      loggedCall('write failed: %s', foreign).line,
+      loggedCall({ error: new Error('outer', { cause: foreign }) }).line,
+    ]) {
+      expect(line).not.toContain('SECRET-NOTE-TEXT')
+      expect(line).toContain(WITHHELD)
+    }
+    expect(serializeLoggedError(foreign)).toMatchObject({ name: 'Error', message: WITHHELD })
+    expect(errorName(foreign)).toBe('Error')
+  })
+
+  it('what toJSON answers is cleaned too, with the same cycle and depth guards', () => {
+    const wrapper = { toJSON: () => ({ failure: queryError() }) }
+    const selfish: { toJSON?: () => unknown } = {}
+    selfish.toJSON = () => selfish
+
+    const { line } = loggedCall({ wrapper }, 'write failed')
+
+    expect(line).not.toContain('SECRET-NOTE-TEXT')
+    expect(line).toContain(WITHHELD)
+    expect(redactLoggedValue({ selfish })).toEqual({ selfish: '[Circular]' })
+  })
+
+  it('a string code that is not one identifier is dropped; real codes stay', () => {
+    const freeText = Object.assign(new Error('bad'), { code: `bad ${SECRET}`.slice(0, 40) })
+
+    expect(serializeLoggedError(freeText)).not.toHaveProperty('code')
+    for (const code of ['23505', '22P02', 'ECONNRESET', 'ERR_SOCKET_CLOSED', 'ETIMEDOUT']) {
+      expect(serializeLoggedError(Object.assign(new Error('x'), { code }))).toMatchObject({ code })
+    }
+  })
+})
+
 describe('the app logger', () => {
   it('serializes both error keys with the safe serializer', async () => {
     const { logger } = await import('./logger')
@@ -179,6 +471,15 @@ describe('the app logger', () => {
 
     expect(serializers.error).toBe(serializeLoggedError)
     expect(serializers.err).toBe(serializeLoggedError)
+  })
+
+  it('cleans every argument of every call through the log method hook', async () => {
+    const { logger } = await import('./logger')
+    const hooks = (logger as unknown as Record<symbol, Record<string, unknown>>)[
+      pino.symbols.hooksSym
+    ]!
+
+    expect(hooks.logMethod).toBe(LOG_HOOKS.logMethod)
   })
 })
 

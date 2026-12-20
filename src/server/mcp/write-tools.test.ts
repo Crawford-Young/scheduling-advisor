@@ -43,6 +43,7 @@ import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
 import {
   SERIES_DAYS_ERROR,
   SERIES_DELETE_FAILED,
+  SERIES_PARTLY_DELETED,
   SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
@@ -54,7 +55,6 @@ import {
   COMPLETED_DIDNT_ERROR,
   GOAL_DONE_CHECK_IN_ERROR,
   FIXED_DIDNT_ERROR,
-  EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
   saveDayCheckInFor,
 } from '@/server/core/check-ins'
@@ -615,6 +615,16 @@ describe('delete_event', () => {
     expect(answer).toEqual({ outcome: 'error', message: WRITE_FAILED })
   })
 
+  // #281: the upcoming events went and the series row stayed, so the caller must hear it.
+  it('passes on, as an error, a series delete that took the upcoming events only', async () => {
+    target(A_SERIES)
+    cores.deleteSeriesFor.mockResolvedValue({ error: SERIES_PARTLY_DELETED })
+
+    const answer = await run('delete_event', { id: A_EVENT, scope: 'series' })
+
+    expect(answer).toEqual({ outcome: 'error', message: SERIES_PARTLY_DELETED })
+  })
+
   it('refuses a goal’s done event with its own text, which names no goal', async () => {
     target(null)
     cores.deleteEventFor.mockResolvedValue({ error: GOAL_DONE_EVENT_ERROR })
@@ -691,7 +701,7 @@ describe('log_check_in', () => {
 
   it.each([
     EVENT_NOT_FOUND,
-    EVENT_HAS_NO_TIME,
+    NO_TIME,
     SESSION_CHECK_IN_ERROR,
     CHECK_IN_WINDOW_ERROR,
     FIXED_DIDNT_ERROR,

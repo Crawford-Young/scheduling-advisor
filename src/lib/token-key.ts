@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 // The OAuth-token encryption key (TOKEN_ENC_KEY): 32 random bytes, base64.
-// One decoder for both the boot check in src/env.ts and the encryption in
+// One decoder for both the boot and build check in src/env.ts and the encryption in
 // src/lib/token-crypto.ts, so a key that boots is a key that encrypts (#190).
 
 export const TOKEN_KEY_BYTES = 32
@@ -13,7 +13,7 @@ export function decodeTokenKey(value: string): Buffer {
   return Buffer.from(value, 'base64')
 }
 
-/** Refuses at boot a key that would fail at the first token read or write. */
+/** Refuses at boot (and in `next build`) a key that would fail at the first token read or write. */
 export const tokenEncKeySchema = z
   .string()
   .refine((value) => decodeTokenKey(value).length === TOKEN_KEY_BYTES, { message: WRONG_LENGTH })

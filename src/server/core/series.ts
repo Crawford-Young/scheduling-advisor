@@ -19,7 +19,8 @@ import {
   type CreateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
-import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { NOT_FOUND } from '@/lib/refusals'
+import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
   DEFAULT_TIME_ZONE,
@@ -88,7 +89,6 @@ const MARK_INCLUSIVE_OFFSET_MS = 1
 // Sunday-first weekdays, as `extract(dow …)` and `Date#getDay()` number them.
 const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const
 
-export const NOT_FOUND = 'Not found'
 /** Lives in the pure `src/lib/fixed-refusals.ts`, so the client can toast it (#888). */
 export { SERIES_FIXED }
 export const CREATE_FAILED = "Couldn't create this series. Try again."
@@ -1479,7 +1479,9 @@ export async function countKeptFixedOccurrencesFor(
  * EXISTS subqueries, so no series with a row fixed in the app after a caller's
  * check is deleted; an occurrence fixed between the two DELETEs (one batch,
  * whose statements each see what another transaction committed before it ran)
- * keeps the series row, and the call answers the refusal. A write that throws
+ * keeps the series row. When the occurrences' DELETE took rows first, the call
+ * answers `SERIES_PARTLY_DELETED`, either way, since those rows are gone
+ * (#281); otherwise the refusal. A write that throws
  * deleted nothing (one statement, or one batch) and answers
  * `SERIES_DELETE_FAILED`, logged by the error's class name.
  */
@@ -1533,16 +1535,26 @@ export async function deleteSeriesFor(
   // Past/completed rows are untouched either way.
   const removeSeries = () => db.delete(eventSeries).where(series).returning({ id: eventSeries.id })
   const removeWithFuture = async () => {
-    const [, , removed] = await db.batch([
+    const [locked, upcomingRemoved, removed] = await db.batch([
       db.select({ id: eventSeries.id }).from(eventSeries).where(seriesRow).for('update'),
-      db.delete(events).where(occurrences),
+      db.delete(events).where(occurrences).returning({ id: events.id }),
       removeSeries(),
     ])
-    return removed
+    // Only the caller's own series row is locked: rows taken from a series the
+    // caller does not own are not a partial delete of theirs.
+    return { upcomingRemoved: locked.length > 0 ? upcomingRemoved : [], removed }
   }
   let deleted: { id: string }[]
+  // The upcoming occurrences the batch removed: none for "keep".
+  let upcomingRemoved: { id: string }[] = []
   try {
-    deleted = await (mode === 'deleteFuture' ? removeWithFuture() : removeSeries())
+    if (mode === 'deleteFuture') {
+      const batch = await removeWithFuture()
+      upcomingRemoved = batch.upcomingRemoved
+      deleted = batch.removed
+    } else {
+      deleted = await removeSeries()
+    }
   } catch (err) {
     // Either mode can meet an import sync in a deadlock (#494): the sync locks
     // event rows, then needs a KEY SHARE on their series row, which this write
@@ -1558,6 +1570,14 @@ export async function deleteSeriesFor(
   }
 
   if (deleted.length === 0) {
+    // The series row's DELETE was refused after the occurrences' took rows
+    // (#281): the caller hears that part of the delete happened.
+    if (upcomingRemoved.length > 0) {
+      revalidatePath('/calendar')
+      revalidatePath('/events')
+      logger.info({ userId, seriesId: id, mode }, 'Series partly deleted')
+      return { error: SERIES_PARTLY_DELETED }
+    }
     if (!guarded) return { error: NOT_FOUND }
     // A series row that is still there was kept by the condition above.
     const [kept] = await db

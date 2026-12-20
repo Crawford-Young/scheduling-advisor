@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { instantSchema } from '@/lib/schemas/instant'
 import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
@@ -13,8 +14,8 @@ export const eventStatusSchema = z.enum(['pending', 'completed'])
 
 const eventBaseShape = z.object({
   title: z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH),
-  startAt: z.iso.datetime().nullable().optional(),
-  endAt: z.iso.datetime().nullable().optional(),
+  startAt: instantSchema.nullable().optional(),
+  endAt: instantSchema.nullable().optional(),
   allDay: z.boolean().optional(),
   color: z.string().max(MAX_COLOR_LENGTH).nullable().optional(),
   visibility: visibilitySchema.optional(),

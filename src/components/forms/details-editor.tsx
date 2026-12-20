@@ -334,6 +334,7 @@ export function DetailsEditor({
   const myTemplatesLabelId = `${baseId}-my-templates`
   const builtInLabelId = `${baseId}-built-in`
   const errorId = `${baseId}-error`
+  const fullHintId = `${baseId}-full`
   const headingRef = React.useRef<HTMLHeadingElement>(null)
   const names = detailBlockNames(blocks)
   const room = MAX_DETAIL_BLOCKS - blocks.length
@@ -470,6 +471,25 @@ export function DetailsEditor({
             )
           })}
         </ol>
+      )}
+
+      {room <= 0 && myTemplates.length > 0 && (
+        <div className="flex flex-col gap-1">
+          {/* aria-disabled, not disabled: it stays focusable so the reason is reachable. */}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="self-start"
+            aria-disabled="true"
+            aria-describedby={fullHintId}
+          >
+            Add from template
+          </Button>
+          <p id={fullHintId} className="text-muted-foreground text-xs">
+            A list holds at most {MAX_DETAIL_BLOCKS} blocks. Remove one to add from a template.
+          </p>
+        </div>
       )}
 
       {room > 0 && (

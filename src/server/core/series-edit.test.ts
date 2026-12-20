@@ -7,20 +7,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // own contract.
 
 const mockSelectLimit = vi.hoisted(() => vi.fn())
-const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockSelectLimit }))
-const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
-const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
+const mockSelectWhere = vi.hoisted(() => vi.fn())
+const mockSelectFrom = vi.hoisted(() => vi.fn())
+const mockSelect = vi.hoisted(() => vi.fn())
 
 const mockUpdateReturning = vi.hoisted(() => vi.fn())
-const mockUpdateWhere = vi.hoisted(() =>
-  vi
-    .fn()
-    .mockImplementation(() =>
-      Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
-    ),
-)
-const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
-const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+const mockUpdateWhere = vi.hoisted(() => vi.fn())
+const mockUpdateSet = vi.hoisted(() => vi.fn())
+const mockUpdate = vi.hoisted(() => vi.fn())
 // The series row's UPDATE and the occurrences' go in one db.batch (#446): its
 // statements are the builders above, so it answers their results in order.
 const mockBatch = vi.hoisted(() =>
@@ -86,7 +80,15 @@ const EVENT_ID = '550e8400-e29b-41d4-a716-446655440000'
 const SERIES_ID = '660e8400-e29b-41d4-a716-446655440001'
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  mockSelectWhere.mockReturnValue({ limit: mockSelectLimit })
+  mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
+  mockSelect.mockReturnValue({ from: mockSelectFrom })
+  mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
+  mockUpdate.mockReturnValue({ set: mockUpdateSet })
+  mockUpdateWhere.mockImplementation(() =>
+    Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
+  )
 })
 
 /** What each `.returning()` built so far answered, in the order the statements were built. */

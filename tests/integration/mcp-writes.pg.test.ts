@@ -21,16 +21,17 @@ import { db } from '@/db'
 import { calendarPrefs, checkIns, dayRatings, events, eventSeries, goals, users } from '@/db/schema'
 import { SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { FUTURE_DATE_ERROR, RATING_EDIT_DAYS_BACK, STALE_DATE_ERROR } from '@/lib/day-rating'
+import { NO_TIME } from '@/lib/refusals'
 import { canonicalSeriesTimeZone } from '@/lib/schemas/series'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import {
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
-  EVENT_HAS_NO_TIME,
   FIXED_DIDNT_ERROR,
 } from '@/server/core/check-ins'
 import {
   FIXED_EVENT_ERROR,
+  createEventFor,
   deleteEventFor,
   updateEventFor,
   type WriteOptions,
@@ -328,6 +329,51 @@ describe('create_event and update_event', () => {
     })
   })
 
+  // The MCP tools refuse a year before 2000 in their own input; the core is what
+  // the calendar's actions call, and its schema alone keeps year 0000 (which
+  // Postgres has no row for) from reaching the write as a failed statement.
+  it('the core stores year 0001, the first year Postgres holds', async () => {
+    const result = await createEventFor(OWNER, {
+      title: 'Ancient',
+      startAt: '0001-01-01T10:00:00Z',
+      endAt: '0001-01-01T11:00:00Z',
+    })
+
+    expect(result).toHaveProperty('data')
+    const { id } = (result as { data: EventRow }).data
+    // Read as text: neon-http returns the value as text and drizzle maps it with `new Date(text)`,
+    // whose legacy parser reads years 0000-0049 as 20xx and 0050-0099 as 19xx.
+    const stored = await db.execute(
+      sql`select to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI') as at from events where id = ${id}`,
+    )
+    expect(stored.rows).toEqual([{ at: '0001-01-01T10:00' }])
+  })
+
+  it('the core refuses year 0000 as input and stores nothing', async () => {
+    const before = await db.select().from(events).where(eq(events.userId, OWNER))
+
+    const result = await createEventFor(OWNER, {
+      title: 'Never',
+      startAt: '0000-01-01T10:00:00Z',
+      endAt: '0000-01-01T11:00:00Z',
+    })
+
+    expect(result).toMatchObject({ error: { fieldErrors: { startAt: expect.any(Array) } } })
+    expect(await db.select().from(events).where(eq(events.userId, OWNER))).toEqual(before)
+  })
+
+  it.each(['startAt', 'endAt'])(
+    'the core refuses year 0000 for %s on an update as input, and the row is unchanged',
+    async (key) => {
+      const event = await seedEvent()
+
+      const result = await updateEventFor(OWNER, { id: event.id, [key]: '0000-01-01T10:00:00Z' })
+
+      expect(result).toMatchObject({ error: { fieldErrors: { [key]: expect.any(Array) } } })
+      expect(await eventRow(event.id)).toEqual(event)
+    },
+  )
+
   it.each(['title', 'startAt', 'endAt'])(
     'update_event: null for %s is refused and the row is unchanged',
     async (key) => {
@@ -438,13 +484,16 @@ describe('delete_event', () => {
   it('deletes the event and keeps its check-in, with the event emptied', async () => {
     const event = await seedEvent()
     await seedCheckIn(event, 'done')
+    // Found by its own id: rows of earlier cases stay, and with the clock held still
+    // two seeded events share one instant, so `occurredAt` alone names several.
+    const [saved] = await db.select().from(checkIns).where(eq(checkIns.eventId, event.id))
 
     expectSaved(await call('delete_event', { id: event.id, scope: 'this' }))
 
     expect(await eventRow(event.id)).toBeUndefined()
-    const kept = await db.select().from(checkIns).where(eq(checkIns.occurredAt, event.startAt!))
+    const kept = await db.select().from(checkIns).where(eq(checkIns.id, saved!.id))
     expect(kept).toHaveLength(1)
-    expect(kept[0]).toMatchObject({ userId: OWNER, eventId: null })
+    expect(kept[0]).toMatchObject({ userId: OWNER, eventId: null, occurredAt: event.startAt })
   })
 
   it('a goal’s done event is refused: event and goal intact; allowed once the goal lets go', async () => {
@@ -737,7 +786,7 @@ describe('an event with no time', () => {
     expect(renamed).toMatchObject({ title: 'One day', startAt: null, endAt: null })
 
     for (const answer of ANSWERS) {
-      expectRefused(await call('log_check_in', { eventId: id, answer }), EVENT_HAS_NO_TIME)
+      expectRefused(await call('log_check_in', { eventId: id, answer }), NO_TIME)
     }
     expect(await eventRow(id)).toEqual(renamed)
     expect(await answersOf(id)).toEqual([])

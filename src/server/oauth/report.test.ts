@@ -58,7 +58,30 @@ describe('redactedError', () => {
   })
 })
 
+describe('redactedError prefix', () => {
+  it('names OAuth by default and the given source otherwise, redacting just as strictly', () => {
+    expect(redactedError(pgError('40001'), 'bearer check', 'MCP').message).toBe(
+      'MCP bearer check failed: NeonDbError (SQLSTATE 40001)',
+    )
+    const redacted = redactedError(queryError(pgError('23505')), 'request', 'MCP')
+    expect(redacted.message).toBe('MCP request failed: Error < NeonDbError (SQLSTATE 23505)')
+    expect(redacted.message).not.toContain(HASH)
+  })
+})
+
 describe('reportRedacted', () => {
+  it('reports under the given source', () => {
+    reportRedacted(pgError('40001'), 'grant stamp', 'MCP')
+    const [reported] = reportError.mock.lastCall as [Error]
+    expect(reported.message).toBe('MCP grant stamp failed: NeonDbError (SQLSTATE 40001)')
+  })
+
+  it('defaults to the OAuth source', () => {
+    reportRedacted(pgError('40001'), 'token')
+    const [reported] = reportError.mock.lastCall as [Error]
+    expect(reported.message).toBe('OAuth token failed: NeonDbError (SQLSTATE 40001)')
+  })
+
   it('passes only the redacted error to the reporting seam', () => {
     reportRedacted(queryError(pgError('23505')), 'token')
     expect(reportError).toHaveBeenCalledOnce()

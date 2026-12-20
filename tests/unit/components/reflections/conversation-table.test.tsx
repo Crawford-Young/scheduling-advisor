@@ -167,6 +167,12 @@ describe('ConversationTable', () => {
     expect(screen.queryByText(/no conversations yet/i)).not.toBeInTheDocument()
   })
 
+  it('points the empty state only at New conversation, which every screen size has', () => {
+    render(<ConversationTable conversations={[]} />)
+    expect(screen.getByText('Start one with New conversation.')).toBeInTheDocument()
+    expect(screen.queryByText(/chat button/i)).not.toBeInTheDocument()
+  })
+
   it('centres either empty state as one panel with a decorative icon', () => {
     const { container } = render(<ConversationTable conversations={[]} filtered />)
     const panel = screen.getByTestId('reflections-empty')

@@ -6,28 +6,22 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // src/server/actions/events.test.ts; these cases pin the core's own contract.
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
-const mockInsertValues = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockInsertReturning }),
-)
-const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
+const mockInsertValues = vi.hoisted(() => vi.fn())
+const mockInsert = vi.hoisted(() => vi.fn())
 
 const mockSelectLimit = vi.hoisted(() => vi.fn())
-const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockSelectLimit }))
-const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
-const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
+const mockSelectWhere = vi.hoisted(() => vi.fn())
+const mockSelectFrom = vi.hoisted(() => vi.fn())
+const mockSelect = vi.hoisted(() => vi.fn())
 
 const mockUpdateReturning = vi.hoisted(() => vi.fn())
-const mockUpdateWhere = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockUpdateReturning }),
-)
-const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
-const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+const mockUpdateWhere = vi.hoisted(() => vi.fn())
+const mockUpdateSet = vi.hoisted(() => vi.fn())
+const mockUpdate = vi.hoisted(() => vi.fn())
 
 const mockDeleteReturning = vi.hoisted(() => vi.fn())
-const mockDeleteWhere = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockDeleteReturning }),
-)
-const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteWhere }))
+const mockDeleteWhere = vi.hoisted(() => vi.fn())
+const mockDelete = vi.hoisted(() => vi.fn())
 
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
@@ -37,11 +31,11 @@ vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit })
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({
-  resolveSharingFor: vi.fn().mockResolvedValue({
+  resolveSharingFor: vi.fn(async () => ({
     visibility: 'private',
     locationVisible: false,
     descriptionVisible: false,
-  }),
+  })),
 }))
 
 vi.mock('@/db', () => ({
@@ -130,7 +124,17 @@ function storedRow(overrides: Record<string, unknown> = {}): Record<string, unkn
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  mockInsertValues.mockReturnValue({ returning: mockInsertReturning })
+  mockInsert.mockReturnValue({ values: mockInsertValues })
+  mockSelectWhere.mockReturnValue({ limit: mockSelectLimit })
+  mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
+  mockSelect.mockReturnValue({ from: mockSelectFrom })
+  mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+  mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
+  mockUpdate.mockReturnValue({ set: mockUpdateSet })
+  mockDeleteWhere.mockReturnValue({ returning: mockDeleteReturning })
+  mockDelete.mockReturnValue({ where: mockDeleteWhere })
 })
 
 describe('createEventFor', () => {

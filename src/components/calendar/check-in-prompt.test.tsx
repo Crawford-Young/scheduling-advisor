@@ -206,7 +206,7 @@ describe('CheckInPrompt', () => {
     }
   })
 
-  it('leaves focus where it was when nothing after the card can take it', () => {
+  it('drops focus to the body when nothing after the card can take it', () => {
     render(
       <>
         {prompt()}

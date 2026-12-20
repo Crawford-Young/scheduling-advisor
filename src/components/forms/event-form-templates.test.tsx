@@ -93,6 +93,26 @@ describe('creating from one of my templates', () => {
     expect(values.details![0]!.id).not.toBe(NOTE.id)
   })
 
+  it.each([[true], [false]])(
+    'applies each block with the Shared flag it was saved with (share by default: %s)',
+    async (shareDetailsByDefault) => {
+      const user = userEvent.setup()
+      const mixed: DetailBlock[] = [
+        { ...NOTE, id: 'a', shared: true },
+        { ...NOTE, id: 'b', shared: false },
+        { ...NOTE, id: 'c', shared: true },
+      ]
+      const { onSubmit } = renderDialog({
+        shareDetailsByDefault,
+        myTemplates: [{ ...MINE, details: mixed }],
+      })
+      await user.click(screen.getByRole('button', { name: 'Add from template' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Leg day' }))
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(submitted(onSubmit).details!.map((b) => b.shared)).toEqual([true, false, true])
+    },
+  )
+
   it('keeps an all-day event all day', async () => {
     const user = userEvent.setup()
     const { onSubmit } = renderDialog({ initialValues: { ...TIMED, allDay: true } })

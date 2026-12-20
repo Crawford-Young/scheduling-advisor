@@ -122,6 +122,30 @@ describe('clients', () => {
     expect(first!.params).toEqual([CLIENT])
   })
 
+  it('throws a clear error when the upsert returns no row', async () => {
+    client.rows.push([])
+    await expect(
+      upsertCimdClient({
+        id: 'https://client.example.test/meta.json',
+        clientName: 'Meta',
+        redirectUris: ['https://client.example.test/cb'],
+        clientUri: null,
+        cacheSeconds: 300,
+      }),
+    ).rejects.toThrow('CIMD client upsert returned no row')
+  })
+
+  it('throws a clear error when the DCR insert returns no row', async () => {
+    client.rows.push([])
+    await expect(
+      insertDcrClient({
+        clientName: 'Dcr',
+        redirectUris: ['https://client.example.test/cb'],
+        clientUri: null,
+      }),
+    ).rejects.toThrow('DCR client insert returned no row')
+  })
+
   it('upserts a CIMD client by id in one statement, stamping its cache window in SQL', async () => {
     const id = 'https://client.example.test/meta.json'
     client.rows.push([{ ...CLIENT_ROW, id, kind: 'cimd', metadata_expires_at: STAMP }])

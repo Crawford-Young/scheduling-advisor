@@ -148,6 +148,7 @@ describe('cacheSecondsOf', () => {
     ['public, max-age=7200', 7200],
     ['max-age=10', CIMD_MIN_CACHE_SECONDS],
     ['max-age=9999999', CIMD_MAX_CACHE_SECONDS],
+    ['public', CIMD_MIN_CACHE_SECONDS],
     ['no-store', CIMD_MIN_CACHE_SECONDS],
     ['no-cache, max-age=3600', CIMD_MIN_CACHE_SECONDS],
     [null, CIMD_MIN_CACHE_SECONDS],

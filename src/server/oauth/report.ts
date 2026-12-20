@@ -25,15 +25,28 @@ function reportableState(value: unknown): string | null {
 /**
  * A new Error naming what failed: the error's name, its cause's name, and a
  * SQLSTATE when one is there. Never a message, query, params, detail or cause.
+ * `source` names the caller's area in the message: OAuth endpoints by default,
+ * 'MCP' for the MCP route.
  */
-export function redactedError(error: unknown, context: string): Error {
+/** The caller's area, named in the logged message. A literal union, so no caller logs free text. */
+export type ReportSource = 'OAuth' | 'MCP'
+
+export function redactedError(
+  error: unknown,
+  context: string,
+  source: ReportSource = 'OAuth',
+): Error {
   const cause = error instanceof Error ? error.cause : undefined
   const names = cause === undefined ? nameOf(error) : `${nameOf(error)} < ${nameOf(cause)}`
   const state = reportableState(error) ?? reportableState(cause)
-  return new Error(`OAuth ${context} failed: ${names}${state ? ` (SQLSTATE ${state})` : ''}`)
+  return new Error(`${source} ${context} failed: ${names}${state ? ` (SQLSTATE ${state})` : ''}`)
 }
 
 /** reportError, given only the redacted error. */
-export function reportRedacted(error: unknown, context: string): void {
-  reportError(redactedError(error, context))
+export function reportRedacted(
+  error: unknown,
+  context: string,
+  source: ReportSource = 'OAuth',
+): void {
+  reportError(redactedError(error, context, source))
 }

@@ -32,18 +32,30 @@ async function readDayRating(userId: string, date: string): Promise<DayRating | 
   return null
 }
 
+/** The session user and zone a caller already resolved from `auth()` and the `tz` cookie. */
+export interface DayViewer {
+  readonly userId: string
+  readonly timeZone: string
+}
+
+async function resolveViewer(): Promise<DayViewer | null> {
+  const session = await auth()
+  if (!session?.user?.id) return null
+  return { userId: session.user.id, timeZone: await getViewerTimeZone() }
+}
+
 /**
  * The session user's day in their own zone (the `tz` cookie): their tracked
  * events starting in it (#798), oldest first, capped at `MAX_DAY_EVENTS`, each with what its
  * check-in says, plus the local date (`YYYY-MM-DD`) and its private rating.
- * Null when signed out.
+ * Null when signed out. A caller that has already resolved the session user
+ * and the zone (the calendar page) passes them as `viewer`, so neither lookup
+ * runs twice; without it both resolve here.
  */
-export async function getDayReflection(): Promise<DayReflection | null> {
-  const session = await auth()
-  if (!session?.user?.id) return null
-  const userId = session.user.id
-
-  const timeZone = await getViewerTimeZone()
+export async function getDayReflection(viewer?: DayViewer): Promise<DayReflection | null> {
+  const resolved = viewer ?? (await resolveViewer())
+  if (resolved === null) return null
+  const { userId, timeZone } = resolved
   const now = new Date()
   const { start, end } = zonedDayBounds(now, timeZone)
 

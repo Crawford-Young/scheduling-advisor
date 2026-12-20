@@ -92,6 +92,7 @@ describe('the untrusted-content envelope', () => {
     ['a Hangul filler', 0x3164],
     ['a Hangul choseong filler', 0x115f],
     ['a Hangul jungseong filler', 0x1160],
+    ['a halfwidth Hangul filler', 0xffa0],
   ])('%s is removed', (_name, point) => {
     expect(sanitizeUntrusted(`a${cp(point)}b`, CAP)).toBe('ab')
   })
@@ -210,6 +211,12 @@ describe('sanitizeUntrustedMultiline: a description or a check-in note keeps its
     ['a run of CRLFs collapses to two', 'a\r\n\r\n\r\nb', 'a\n\nb'],
     ['a run with spaces and tabs between collapses to two', 'a\n \t\n\t \n  b', 'a\n\nb'],
     ['a run of mixed breaks collapses to two', `a\r${cp(0x2028)}\v${cp(0x2029)}b`, 'a\n\nb'],
+    ['NBSP between breaks does not hold a run apart', `a\n${cp(0xa0)}\n${cp(0xa0)}\n\nb`, 'a\n\nb'],
+    [
+      'U+3000 and a thin space around a line are trimmed',
+      `${cp(0x3000)}a${cp(0x2009)}\n${cp(0x3000)}b`,
+      'a\nb',
+    ],
     ['spaces and tabs around each line are trimmed', '  a \t\n\t b  \n c', 'a\nb\nc'],
     ['a tab inside a line becomes one space', 'Sets\t3', 'Sets 3'],
     ['spaces inside a line are kept', 'a  b', 'a  b'],
@@ -228,12 +235,18 @@ describe('sanitizeUntrustedMultiline: a description or a check-in note keeps its
 
   it('counts the cap in code points, a line break as one, and ends a cut with the ellipsis', () => {
     expect(sanitizeUntrustedMultiline('ab\ncd', 5)).toBe('ab\ncd')
-    const cut = sanitizeUntrustedMultiline('ab\ncd', 4)
-    expect(cut).toBe(`ab\n${ELLIPSIS}`)
+    const cut = sanitizeUntrustedMultiline('a\nbcde', 4)
+    expect(cut).toBe(`a\nb${ELLIPSIS}`)
     expect(Array.from(cut)).toHaveLength(4)
     expect(sanitizeUntrustedMultiline(`😀\n${'😀'.repeat(CAP)}`, CAP)).toBe(
       `😀\n${'😀'.repeat(CAP - 3)}${ELLIPSIS}`,
     )
+  })
+
+  it('drops the break a cut lands just after, so no blank line sits before the ellipsis', () => {
+    expect(sanitizeUntrustedMultiline('ab\ncd', 4)).toBe(`ab${ELLIPSIS}`)
+    expect(sanitizeUntrustedMultiline('ab\n\ncd', 5)).toBe(`ab${ELLIPSIS}`)
+    expect(sanitizeUntrustedMultiline('ab\ncde', 5)).toBe(`ab\nc${ELLIPSIS}`)
   })
 
   it('counts the cap after a run collapses, so blank lines cannot pad it', () => {
@@ -309,6 +322,7 @@ describe('showsSomething: the blank-text test the write tools share with the rea
     ['a Hangul filler', cp(0x3164)],
     ['a Hangul choseong filler', cp(0x115f)],
     ['a Hangul jungseong filler', cp(0x1160)],
+    ['a halfwidth Hangul filler', cp(0xffa0)],
     ['the first supplementary variation selector', cp(0xe0100)],
     ['the last supplementary variation selector', cp(0xe01ef)],
     ['a blank braille pattern', cp(0x2800)],

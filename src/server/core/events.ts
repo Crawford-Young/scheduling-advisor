@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { events, goals } from '@/db/schema'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
+import { NOT_FOUND } from '@/lib/refusals'
 import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -30,7 +31,6 @@ interface Failure {
 export type EventResult = EventSaved | Failure
 export type DeleteEventResult = EventDeleted | Failure
 
-export const NOT_FOUND = 'Not found'
 /** Lives in the pure `src/lib/fixed-refusals.ts`, so the client can toast it (#888). */
 export { FIXED_EVENT_ERROR }
 /** A delete with `unlessFixed` left the event alone: a goal of the caller's names it as its done event. */
