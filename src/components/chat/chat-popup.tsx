@@ -14,6 +14,7 @@ import {
 } from '@/lib/ui'
 import { ChatSurface } from '@/components/chat/chat-surface'
 import { COMPOSER_LABEL } from '@/components/chat/composer-label'
+import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import { useFabPosition } from '@/components/chat/use-fab-position'
@@ -126,6 +127,13 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // #179: each load takes a token; a New chat (or a newer load) bumps it, so a
   // late response never overwrites what the person started meanwhile.
   const loadTokenRef = React.useRef(0)
+  // The token of the load whose balance read was last applied.
+  const balanceTokenRef = React.useRef(0)
+  // The balance the mounted surface seeded itself with (it reads it once), or
+  // null while no surface is mounted; recorded by the effect below.
+  const surfaceSeedRef = React.useRef<{ readonly key: number; readonly balance: number } | null>(
+    null,
+  )
   const loadLatest = React.useCallback(async () => {
     loadTokenRef.current += 1
     const token = loadTokenRef.current
@@ -135,11 +143,18 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         getLatestConversation(),
         getTokenBalanceAction(),
       ])
-      setTokenBalance(balance)
+      // Load tokens rise with each load, so a balance read before one already
+      // applied is older and dropped.
+      if (token > balanceTokenRef.current) {
+        balanceTokenRef.current = token
+        setTokenBalance(balance)
+      }
       if (token !== loadTokenRef.current) {
-        // A New chat already mounted its surface with the initial balance, which
-        // the surface seeds once: remount it so it sees the balance just read.
-        setSurfaceKey((key) => key + 1)
+        // A surface seeded below the minimum shows the Get tokens CTA, so it
+        // holds no draft and no stream: remount it to see the balance just
+        // read. A surface with a composer is left alone, whatever it holds.
+        const seeded = surfaceSeedRef.current
+        if (seeded && seeded.balance < MIN_TOKEN_BALANCE) setSurfaceKey((key) => key + 1)
         return
       }
       if (latest) {
@@ -168,6 +183,15 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // fails waits for the next. Closing the panel, a New chat or a /chat route
   // (where the popup renders nothing and /chat polls itself) stops it.
   const onChatRoute = pathname.startsWith(CHAT_ROUTE_PREFIX)
+  const surfaceMounted = isOpen && !isLoading && !onChatRoute
+  React.useEffect(() => {
+    if (!surfaceMounted) {
+      surfaceSeedRef.current = null
+      return
+    }
+    if (surfaceSeedRef.current?.key === surfaceKey) return
+    surfaceSeedRef.current = { key: surfaceKey, balance: tokenBalance }
+  }, [surfaceMounted, surfaceKey, tokenBalance])
   const pendingConversationId =
     awaitingReply && isOpen && !onChatRoute ? conversation?.id : undefined
   React.useEffect(() => {

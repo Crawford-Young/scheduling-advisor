@@ -887,6 +887,98 @@ describe('ChatPopup', () => {
       expect(screen.getByRole('textbox', { name: 'Message Cy' })).toBeInTheDocument()
       await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus())
     })
+
+    // The next getLatestConversation call stays pending until the returned function delivers it.
+    function deferLatest(): (latest: unknown) => void {
+      let deliver: (latest: unknown) => void = () => {}
+      getLatestConversationMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          deliver = resolve
+        }),
+      )
+      return (latest) => deliver(latest)
+    }
+
+    function composer(): HTMLElement {
+      return screen.getByRole('textbox', { name: 'Message Cy' })
+    }
+
+    it('keeps a draft typed in a New chat made during a reopen load', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByRole('textbox', { name: 'Message Cy' })
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      const deliver = deferLatest()
+      openFab()
+      fireEvent.click(await screen.findByRole('button', { name: 'New chat' }))
+      fireEvent.change(await screen.findByRole('textbox', { name: 'Message Cy' }), {
+        target: { value: 'hello' },
+      })
+      const mounts = chatSurfaceMountCount
+      await act(async () => {
+        deliver(null)
+      })
+      expect(chatSurfaceMountCount).toBe(mounts)
+      expect(composer()).toHaveValue('hello')
+    })
+
+    it('keeps the draft and the newer balance when a load from before a reopen lands last', async () => {
+      getTokenBalanceActionMock.mockResolvedValueOnce(10).mockResolvedValueOnce(30)
+      const deliverOld = deferLatest()
+      render(<ChatPopup />)
+      openFab()
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      openFab()
+      fireEvent.change(await screen.findByRole('textbox', { name: 'Message Cy' }), {
+        target: { value: 'hi' },
+      })
+      expect(screen.getByTestId('cs-token-balance')).toHaveTextContent('30')
+      const mounts = chatSurfaceMountCount
+      await act(async () => {
+        deliverOld(null)
+      })
+      expect(chatSurfaceMountCount).toBe(mounts)
+      expect(composer()).toHaveValue('hi')
+      expect(screen.getByTestId('cs-token-balance')).toHaveTextContent('30')
+    })
+
+    it('does not remount a New chat that already sent its first turn', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByRole('textbox', { name: 'Message Cy' })
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      const deliver = deferLatest()
+      openFab()
+      fireEvent.click(await screen.findByRole('button', { name: 'New chat' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'ensure' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('new-conv'),
+      )
+      const mounts = chatSurfaceMountCount
+      await act(async () => {
+        deliver(null)
+      })
+      expect(chatSurfaceMountCount).toBe(mounts)
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('new-conv')
+    })
+
+    it('keeps the spinner up when a load from before a reopen lands before the newer one', async () => {
+      const deliverOld = deferLatest()
+      render(<ChatPopup />)
+      openFab()
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      const deliverNew = deferLatest()
+      openFab()
+      await act(async () => {
+        deliverOld(null)
+      })
+      expect(screen.getByTestId('popup-spinner')).toBeInTheDocument()
+      expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
+      await act(async () => {
+        deliverNew(null)
+      })
+      expect(await screen.findByTestId('chat-surface')).toBeInTheDocument()
+    })
   })
 
   describe('a New chat started while the latest messages load (#179)', () => {
