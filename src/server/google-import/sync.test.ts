@@ -4013,6 +4013,10 @@ describe('#377 a deselected calendar’s link moves here', () => {
     expect(occurrences).toHaveLength(1)
     expect(occurrences[0]!.params).toEqual(expect.arrayContaining([USER, SERIES]))
     expect(occurrences[0]!.params).not.toContain('pending')
+    // The donor's occurrences carry `checkedIn` too, so a check-in's row is held (#813).
+    expect(shape(occurrences[0]!.sql)).toMatch(
+      /^select "id", "series_id", "start_at", "end_at", "all_day", "status", "fixed", exists \(select "id" from "check_ins" where "check_ins"\."event_id" = "events"\."id"\) from "events" /,
+    )
     expect(callsMatching(DONOR_TARGET_READ)).toEqual([])
     expect(vi.mocked(planSync).mock.calls[0]![0].series.get(SERIES)).toMatchObject({ id: SERIES })
     expect(callsMatching(MOVE)).toHaveLength(1)

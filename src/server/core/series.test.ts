@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH } from '@/lib/schemas/event'
 
 // The userId-parameter series core (cybond-specs#37): identity is the caller's
 // argument, never a session read, and every statement is scoped to it. The
@@ -762,6 +763,32 @@ describe('updateSeriesFor', () => {
     // Kept by never being written: a save that changes no rule writes no rule column (#922).
     expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ tracked: true }))
     expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('timeZone')
+  })
+
+  it('still saves other fields of a series whose stored text is past the caps (#871)', async () => {
+    // Form-created series predate the caps; an edit that leaves the text alone must not be refused.
+    const long = {
+      description: 'd'.repeat(MAX_DESCRIPTION_LENGTH + 1),
+      location: 'l'.repeat(MAX_LOCATION_LENGTH + 1),
+      color: 'c'.repeat(MAX_COLOR_LENGTH + 1),
+    }
+    mockSelectLimit.mockResolvedValueOnce([seriesRow(long)])
+    const updated = seriesRow({ ...long, tracked: true })
+    mockUpdateReturning.mockResolvedValueOnce([updated])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true })
+
+    expect(result).toEqual({ data: updated })
+  })
+
+  it('still refuses a sent description past the cap', async () => {
+    const result = await updateSeriesFor(USER_B, {
+      id: SERIES_ID,
+      description: 'd'.repeat(MAX_DESCRIPTION_LENGTH + 1),
+    })
+
+    expect(result).toHaveProperty('error')
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('refuses a raw offset sent as the new zone', async () => {

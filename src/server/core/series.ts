@@ -1248,9 +1248,14 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
 
   // A stored zone from before #299 (a raw offset) may no longer parse; it must
   // not block an edit that leaves the zone alone, so only a sent zone is checked.
-  const revalidated = createSeriesSchema.safeParse(
-    fields.timeZone === undefined ? { ...merged, timeZone: undefined } : merged,
-  )
+  // The same goes for text stored before the caps (#871): only sent text is checked.
+  const revalidated = createSeriesSchema.safeParse({
+    ...merged,
+    timeZone: fields.timeZone === undefined ? undefined : merged.timeZone,
+    description: fields.description === undefined ? undefined : merged.description,
+    location: fields.location === undefined ? undefined : merged.location,
+    color: fields.color === undefined ? undefined : merged.color,
+  })
   if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
 
   // A rule-shape edit (any field that changes what/when the sweep generates)

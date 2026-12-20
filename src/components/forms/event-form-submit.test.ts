@@ -107,7 +107,7 @@ describe('nextFullHourRange across a DST change (#191)', () => {
 
     const range = nextFullHourRange()
     expect(range.startAt).toBe('2026-04-05T02:00:00.000Z') // 23:00, UTC-3
-    expect(range.endAt).toBe('2026-04-05T02:59:00.000Z') // 23:59, UTC-3
+    expect(range.endAt).toBe('2026-04-05T03:59:00.000Z') // the later 23:59, UTC-4 (#871)
     expect(localHourMinute(range.startAt)).toEqual([23, 0])
     expect(localHourMinute(range.endAt)).toEqual([UNTIL_END_HOUR, UNTIL_END_MINUTE])
   })

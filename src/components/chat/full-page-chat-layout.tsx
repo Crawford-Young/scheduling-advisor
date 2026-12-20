@@ -16,6 +16,7 @@ import type { CalendarEvent } from '@/lib/ui'
 import type { SignupDeal } from '@/lib/signup-deal'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
+import { isTabHidden } from '@/lib/chat/tab-hidden'
 
 const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> = {
   habit: 'green',
@@ -110,6 +111,8 @@ export function FullPageChatLayout({
     if (!awaitingReply) return
     let refreshes = 0
     const poll = setInterval(() => {
+      // A hidden tab pauses the poll; a skipped tick does not count toward the limit.
+      if (isTabHidden()) return
       router.refresh()
       refreshes += 1
       if (refreshes < REPLY_POLL_LIMIT) return

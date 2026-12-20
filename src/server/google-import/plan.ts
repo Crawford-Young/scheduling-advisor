@@ -144,7 +144,8 @@ export interface TargetEvent {
   /**
    * A check-in names the row (#771, `hasCheckIn()`): a rebuild's series clear
    * keeps it, and the sync never deletes it (#813). Read for every row the
-   * plan reads: link targets, a linked series' occurrences and slot rows.
+   * plan reads: link targets and a linked series' occurrences and slot rows, and a
+   * donor's target and its series' occurrences (#901).
    */
   readonly checkedIn?: boolean
 }

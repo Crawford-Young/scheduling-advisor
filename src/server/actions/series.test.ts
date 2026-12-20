@@ -127,6 +127,7 @@ import { reportError } from '@/lib/report-error'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, exists, gt, or } from 'drizzle-orm'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { nextGeneratedThrough, type GenerationWindow } from '@/lib/series-generation'
 
@@ -673,6 +674,17 @@ describe('updateSeries', () => {
 
   it('rejects invalid input (bad uuid) before touching the db', async () => {
     const result = await updateSeries({ id: 'not-a-uuid' })
+
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an empty title', ''],
+    ['a title past the cap', 'a'.repeat(MAX_TITLE_LENGTH + 1)],
+  ])('rejects %s on update, as create does, before touching the db', async (_label, title) => {
+    const result = await updateSeries({ id: VALID_ID, title })
 
     expect(result).toHaveProperty('error')
     expect(mockSelect).not.toHaveBeenCalled()

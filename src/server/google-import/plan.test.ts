@@ -1260,6 +1260,26 @@ describe('planSync: Google changes', () => {
     }
   })
 
+  it('of two rows at one slot, the checked-in one holds it, so the loose row beside it is not deleted (#813)', () => {
+    const master = link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })
+    const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+    const slot = new Date('2027-01-15T12:00:00Z')
+    // The loose row is listed first: only the preference picks the checked-in one.
+    const p = planSync(
+      state({
+        items: [item],
+        links: map<LinkRow>([['gym0001', master]]),
+        events: map([
+          ['loose', event('loose', { seriesId: 's1', startAt: slot })],
+          ['ci', event('ci', { seriesId: 's1', startAt: slot, checkedIn: true })],
+        ]),
+      }),
+    )
+    expect(p.eventDeletes).not.toContain('ci')
+    expect(p.eventInserts).toEqual([])
+    expect(linkOf(p, item.id!)).toMatchObject({ kind: 'override', state: 'suppressed' })
+  })
+
   it.each([
     ['a completed row', 'completed', NOW],
     // The run's `now` lies weeks past the row: older than the occurrence read's window.
