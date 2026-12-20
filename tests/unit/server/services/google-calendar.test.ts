@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 
 vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
@@ -61,6 +63,12 @@ function encryptUnderOtherKey(plain: string): string {
 }
 import { logger } from '@/lib/logger'
 import { isCybondInserted } from '@/lib/google-import'
+
+const dialect = new PgDialect()
+/** The clear's WHERE as SQL text and params, from the last `where` call. */
+function lastClearWhere(): { sql: string; params: unknown[] } {
+  return dialect.sqlToQuery(mockWhere.mock.lastCall![0] as SQL)
+}
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
@@ -160,6 +168,37 @@ describe('googleCalendarService', () => {
       },
     )
 
+    it('clears only while the row still holds the undecryptable refresh token it read', async () => {
+      const stale = encryptUnderOtherKey('rt')
+      mockFindFirst.mockResolvedValue({
+        access_token: encryptToken('at'),
+        refresh_token: stale,
+        expires_at: 1,
+        scope: FULL_SCOPE,
+      })
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
+        CalendarNotConnectedError,
+      )
+      const where = lastClearWhere()
+      expect(where.sql).toContain('"accounts"."refresh_token" = $3')
+      expect(where.params).toEqual([userId, 'google', stale])
+    })
+
+    it('clears a row with no refresh token only while it still has none', async () => {
+      mockFindFirst.mockResolvedValue({
+        access_token: encryptUnderOtherKey('at'),
+        refresh_token: null,
+        expires_at: 1,
+        scope: FULL_SCOPE,
+      })
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
+        CalendarNotConnectedError,
+      )
+      const where = lastClearWhere()
+      expect(where.sql).toContain('"accounts"."refresh_token" is null')
+      expect(where.params).toEqual([userId, 'google'])
+    })
+
     it('does not clear tokens when TOKEN_ENC_KEY is misconfigured', async () => {
       const mutableEnv = env as { TOKEN_ENC_KEY: string }
       const good = mutableEnv.TOKEN_ENC_KEY
@@ -254,6 +293,16 @@ describe('googleCalendarService', () => {
       expect(setArg.refresh_token).toBeNull()
       expect(setArg.expires_at).toBeNull()
       expect(setArg.scope).toBe('openid email profile')
+    })
+
+    it('invalid_grant clears only while the row still holds the refresh token it read', async () => {
+      mockEventsInsert.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
+        CalendarNotConnectedError,
+      )
+      const where = lastClearWhere()
+      expect(where.sql).toContain('"accounts"."refresh_token" = $3')
+      expect(where.params).toEqual([userId, 'google', 'test-refresh-token'])
     })
 
     it('invalid_grant on a reconnected grant strips both the old and new events scopes', async () => {
