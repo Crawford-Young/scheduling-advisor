@@ -8,7 +8,7 @@ import { getPendingFirstRun } from '@/server/queries/first-run'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
-import { getDayReflection } from '@/server/queries/day-reflection'
+import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
 import { getSeriesForUser } from '@/server/queries/series'
@@ -20,9 +20,10 @@ import { importedColors, importedTargets } from '@/server/google-import/links'
 import { eventFollowsGoogle, importedEventColor } from '@/lib/google-import'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
+import { logger } from '@/lib/logger'
 import { getDayNote } from '@/server/queries/day-ratings'
 import { FirstRun } from '@/components/first-run/first-run'
-import { answerableEvents, isDayCheckedIn } from '@/lib/day-check-in'
+import { answerableEvents, isDayCheckedIn, type DayReflection } from '@/lib/day-check-in'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
@@ -45,6 +46,19 @@ const MINUTES_PER_HOUR = 60
  * that deadline. A literal, since Next reads it statically.
  */
 export const maxDuration = 60
+
+/**
+ * The evening card is optional: a failed day read drops the card, never the page.
+ * The viewer is passed in, so the read repeats neither the auth nor the zone lookup.
+ */
+async function readReflection(viewer: DayViewer): Promise<DayReflection | null> {
+  try {
+    return await getDayReflection(viewer)
+  } catch (error) {
+    logger.error({ error }, 'calendar day reflection read failed')
+    return null
+  }
+}
 
 interface CalendarPageProps {
   readonly searchParams: Promise<{ view?: string; date?: string; week?: string }>
@@ -123,20 +137,23 @@ export default async function CalendarPage({
   // (cybond-specs#46): only the words, the link, whether a weekday has its
   // own fields, the series' zone and its rule days reach the client.
   const now = new Date()
-  const [dbEvents, reflection, timeZone, myTemplates, imported, colors, series] = await Promise.all(
-    [
-      getUserEvents(),
-      getDayReflection(),
-      getViewerTimeZone(),
-      getMyTemplates(),
-      importedTargets(userId, now),
-      importedColors(userId),
-      getSeriesForUser(userId),
-    ],
-  )
+  const timeZone = await getViewerTimeZone()
+  const [dbEvents, reflection, myTemplates, imported, colors, series] = await Promise.all([
+    getUserEvents(),
+    readReflection({ userId, timeZone }),
+    getMyTemplates(),
+    importedTargets(userId, now),
+    importedColors(userId),
+    getSeriesForUser(userId),
+  ])
   const seriesInfo = buildSeriesLinks(series)
   const answerable = reflection === null ? [] : answerableEvents(reflection)
   const dayEventIds = new Set(reflection?.events.map((e) => e.id))
+  // The card's clock reads every answerable event of the day, grid or not: an
+  // event with no end time (unschedulable, so absent from the grid) ends at its start.
+  const promptEvents = dbEvents
+    .filter((e) => e.startAt !== null && dayEventIds.has(e.id))
+    .map((e) => ({ start: e.startAt!.toISOString(), end: (e.endAt ?? e.startAt!).toISOString() }))
   // The evening card mounts only with an event to answer; the day's private
   // note is read for the owner only when it can.
   const promptDay = reflection !== null && answerable.length > 0 ? reflection : null
@@ -206,9 +223,7 @@ export default async function CalendarPage({
         {promptDay !== null && (
           <CheckInPrompt
             timeZone={timeZone}
-            events={events
-              .filter((e) => dayEventIds.has(e.id))
-              .map((e) => ({ start: e.start, end: e.end }))}
+            events={promptEvents}
             checkedIn={isDayCheckedIn(answerable)}
             date={promptDay.date}
             rating={promptDay.rating}

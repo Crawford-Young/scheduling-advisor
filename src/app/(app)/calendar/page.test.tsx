@@ -90,7 +90,7 @@ vi.mock('@/server/promotions', () => ({
 }))
 
 vi.mock('@/server/queries/day-reflection', () => ({
-  getDayReflection: () => getDayReflectionMock(),
+  getDayReflection: (...args: unknown[]) => getDayReflectionMock(...args),
 }))
 
 vi.mock('@/server/queries/day-ratings', () => ({
@@ -145,6 +145,8 @@ vi.mock('@/server/google-import/links', () => ({
 
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 import { reportMessage } from '@/lib/report-error'
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
+import { logger } from '@/lib/logger'
 
 interface MockClientEvent {
   readonly id: string
@@ -900,6 +902,48 @@ describe('CalendarPage', () => {
       expect(prompt.compareDocumentPosition(screen.getByTestId('calendar-client'))).toBe(
         Node.DOCUMENT_POSITION_FOLLOWING,
       )
+    })
+
+    it('hands the day read the session user and the one zone lookup, so it repeats neither', async () => {
+      await CalendarPage({ searchParams: Promise.resolve({}) })
+      expect(getViewerTimeZoneMock).toHaveBeenCalledTimes(1)
+      expect(getDayReflectionMock).toHaveBeenCalledWith({
+        userId: 'user-1',
+        timeZone: 'America/New_York',
+      })
+    })
+
+    it('renders the page without the card, and logs, when the day read fails', async () => {
+      const failure = new Error('db down')
+      getDayReflectionMock.mockRejectedValue(failure)
+      getUserEventsMock.mockResolvedValue([WALK])
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(screen.getByTestId('calendar-client')).toBeInTheDocument()
+      expect(screen.queryByTestId('check-in-prompt')).not.toBeInTheDocument()
+      expect(getDayNoteMock).not.toHaveBeenCalled()
+      expect(logger.error).toHaveBeenCalledWith(
+        { error: failure },
+        'calendar day reflection read failed',
+      )
+    })
+
+    it('lets an event with no end time feed the card, ending at its start', async () => {
+      const OPEN_ENDED = makeEvent({
+        id: 'open',
+        startAt: new Date('2026-12-07T16:00:00.000Z'),
+        endAt: null,
+      })
+      getUserEventsMock.mockResolvedValue([OPEN_ENDED])
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        date: '2026-12-07',
+        rating: null,
+        events: [reflectionEvent('open')],
+      })
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(promptProps()).toMatchObject({
+        events: [{ start: '2026-12-07T16:00:00.000Z', end: '2026-12-07T16:00:00.000Z' }],
+      })
     })
 
     it('reads no note when the card cannot mount', async () => {
