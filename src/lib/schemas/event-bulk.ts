@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { visibilitySchema } from '@/lib/schemas/visibility'
-import { MAX_DESCRIPTION_LENGTH, updateEventSchema } from '@/lib/schemas/event'
+import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, updateEventSchema } from '@/lib/schemas/event'
 import { wallClockSlotSchema } from '@/lib/schemas/series'
 import { dayVariantSchema } from '@/lib/schemas/series-variants'
 
@@ -13,7 +13,6 @@ import { dayVariantSchema } from '@/lib/schemas/series-variants'
  * week's selection, and a move's three binds stay far under Postgres' limit.
  */
 export const MAX_BULK_EVENT_IDS = 500
-const MAX_COLOR_LENGTH = 32
 
 function unique(ids: readonly string[]): boolean {
   return new Set(ids).size === ids.length

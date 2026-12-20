@@ -23,6 +23,7 @@ import {
   toTimeSlot,
   type CalendarEventColor,
 } from '@/lib/ui'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -285,7 +286,6 @@ const MIN_DAY_LENGTH_MIN = 1
 const DEFAULT_VISIBILITY: Visibility = 'private'
 // Per-detail sharing applies only where a viewer can see the event in full.
 const SHARING_VISIBILITIES: ReadonlySet<Visibility> = new Set(['public', 'friends'])
-const MAX_TITLE_LENGTH = 200
 
 const DAY_ABBR = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const
 const DAY_FULL = [

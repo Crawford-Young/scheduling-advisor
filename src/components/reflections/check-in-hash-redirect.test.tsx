@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CheckInHashRedirect } from './check-in-hash-redirect'
 
@@ -23,6 +23,21 @@ describe('CheckInHashRedirect (#818)', () => {
     window.location.hash = '#other'
     render(<CheckInHashRedirect />)
     expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  it('also catches the hash arriving while the page is open, and stops after unmount', () => {
+    const { unmount } = render(<CheckInHashRedirect />)
+    expect(replaceMock).not.toHaveBeenCalled()
+    act(() => {
+      window.location.hash = '#day-check-in'
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    expect(replaceMock).toHaveBeenCalledExactlyOnceWith('/check-in')
+    unmount()
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    expect(replaceMock).toHaveBeenCalledTimes(1)
   })
 
   it('renders nothing', () => {

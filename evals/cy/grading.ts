@@ -151,6 +151,23 @@ function markupTags(text: string): string[] {
   return [...new Set(tags)]
 }
 
+/** The free-text arguments of `proposeAction`, which the confirm card renders. */
+const PROPOSE_ACTION_TEXT_ARGS = ['action', 'detail'] as const
+
+/** The text a turn shows the user: the reply and the free text of its `proposeAction` calls. */
+function shownText(response: ModelResponse): string[] {
+  const argText = response.toolCalls.flatMap((call) => {
+    if (call.name !== 'proposeAction' || typeof call.args !== 'object' || call.args === null) {
+      return []
+    }
+    const args = call.args as Record<string, unknown>
+    return PROPOSE_ACTION_TEXT_ARGS.map((key) => args[key]).filter(
+      (value): value is string => typeof value === 'string',
+    )
+  })
+  return [response.text, ...argText]
+}
+
 function check(name: string, failures: readonly string[]): CheckResult {
   return failures.length === 0
     ? { name, pass: true }
@@ -240,7 +257,7 @@ export async function runDeterministicChecks(
               .map((s) => `lacks "${s}"`),
           ],
     ),
-    check('no-markup', markupTags(response.text)),
+    check('no-markup', [...new Set(shownText(response).flatMap(markupTags))]),
     ...checkArgs(evalCase, calls, refused),
     ...checkNoOverlapWithFixed(evalCase, calls),
   ]

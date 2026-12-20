@@ -180,6 +180,26 @@ describe('runDeterministicChecks', () => {
     expect(result.checks.find((check) => check.name === 'no-markup')?.detail).toBe('<b>; <br>')
   })
 
+  it('fails markup in the free text of a proposeAction call, naming the tag', async () => {
+    const call = (detail: string, action = 'move'): RecordedToolCall => ({
+      name: 'proposeAction',
+      args: { action, entityType: 'event', entityId: POTTERY, detail },
+    })
+    const result = await runDeterministicChecks(
+      caseOf('plain-advice-no-tool'),
+      reply('Pottery is at 18:00.', [call('Move it <b>later</b>', '<i>move</i>')]),
+    )
+    expect(result.checks.find((check) => check.name === 'no-markup')).toMatchObject({
+      pass: false,
+      detail: '<i>; <b>',
+    })
+    const clean = await runDeterministicChecks(
+      caseOf('plain-advice-no-tool'),
+      reply('Pottery is at 18:00.', [call('Move it to 19:00 -> later')]),
+    )
+    expect(clean.checks.find((check) => check.name === 'no-markup')?.pass).toBe(true)
+  })
+
   it('does not take comparisons, arrows or a lone angle bracket for markup', async () => {
     for (const text of [
       'Pottery runs 18:00 -> 19:30.',
