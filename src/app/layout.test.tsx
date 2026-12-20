@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { INTRO_GATE_SCRIPT } from '@/lib/intro-preference'
 import RootLayout from './layout'
 import NotFound from './not-found'
@@ -8,8 +8,10 @@ vi.mock('next/font/google', () => ({
   Geist: () => ({ variable: 'font-geist-sans' }),
   Geist_Mono: () => ({ variable: 'font-geist-mono' }),
 }))
-vi.mock('@vercel/analytics/next', () => ({ Analytics: () => null }))
-vi.mock('@vercel/speed-insights/next', () => ({ SpeedInsights: () => null }))
+vi.mock('@vercel/analytics/next', () => ({ Analytics: () => <i data-analytics /> }))
+vi.mock('@vercel/speed-insights/next', () => ({
+  SpeedInsights: () => <i data-speed-insights />,
+}))
 
 async function renderRoot(children: React.ReactNode): Promise<string> {
   return renderToStaticMarkup(await RootLayout({ children }))
@@ -28,5 +30,25 @@ describe('RootLayout — intro splash gate (#128, #117)', () => {
     expect(html).toContain('Page not found')
     expect(html).not.toContain('data-intro-cover')
     expect(html).not.toMatch(/role="status"/)
+  })
+})
+
+describe('RootLayout — Analytics and Speed Insights', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('renders neither under next dev, where their debug scripts are blocked by the CSP', async () => {
+    vi.stubEnv('NODE_ENV', 'development')
+    const html = await renderRoot(<p>page</p>)
+    expect(html).not.toContain('data-analytics')
+    expect(html).not.toContain('data-speed-insights')
+  })
+
+  it('renders both in production, where the scripts are served from the same origin', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    const html = await renderRoot(<p>page</p>)
+    expect(html).toContain('data-analytics')
+    expect(html).toContain('data-speed-insights')
   })
 })
