@@ -589,6 +589,7 @@ describe('verifier failure', () => {
     expect(reportError).toHaveBeenCalledTimes(1)
     const reported = reportError.mock.calls[0]?.[0] as Error
     expect(reported).not.toBe(failure)
+    expect(reported.message).toMatch(/^MCP bearer check failed: /)
     expect(reported.message).toContain('SQLSTATE 08006')
     for (const secret of [hash, 'params', 'select', MCP_RESOURCE]) {
       expect(reported.message).not.toContain(secret)
@@ -740,6 +741,7 @@ describe('last used (grant stamp)', () => {
     expect(reportError).toHaveBeenCalledTimes(1)
     const reported = reportError.mock.calls[0]?.[0] as Error
     expect(reported).not.toBe(failure)
+    expect(reported.message).toMatch(/^MCP grant stamp failed: /)
     for (const secret of ['grant-1', 'params', 'update']) {
       expect(reported.message).not.toContain(secret)
     }

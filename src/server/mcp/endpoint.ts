@@ -152,7 +152,7 @@ async function authenticate(
     // cannot lock each other out. A store fault is not a bad token: report it (redacted:
     // the query holds the token hash) before the SDK's generic 500.
     if (error instanceof OAuthError) await mcpIpSpend(ip)
-    else reportRedacted(error, 'MCP bearer check')
+    else reportRedacted(error, 'bearer check', 'MCP')
     return bearerAuthChallengeResponse(error, { resourceMetadataUrl: RESOURCE_METADATA_URL })
   }
 }
@@ -280,7 +280,9 @@ export async function handleMcp(req: Request, options: McpEndpointOptions = {}):
   // `last_used_at`, once the answer is out; it never fails the request. Only
   // for a request the limits let through: a refusal queues no UPDATE.
   after(() =>
-    touchGrant(record.grantId).catch((error: unknown) => reportRedacted(error, 'MCP grant stamp')),
+    touchGrant(record.grantId).catch((error: unknown) =>
+      reportRedacted(error, 'grant stamp', 'MCP'),
+    ),
   )
 
   const parsed = await parsedBody(req)
@@ -309,7 +311,7 @@ export async function handleMcp(req: Request, options: McpEndpointOptions = {}):
     legacy: 'stateless',
     maxRequestBodySize: MCP_BODY_MAX_BYTES,
     // Redacted: a handler error can quote caller headers or a store query.
-    onerror: (error) => reportRedacted(error, 'MCP request'),
+    onerror: (error) => reportRedacted(error, 'request', 'MCP'),
   })
   return handler.fetch(req, { authInfo, parsedBody: parsed.body })
 }

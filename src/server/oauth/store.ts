@@ -347,7 +347,8 @@ export async function upsertCimdClient(input: CimdClientInput): Promise<OAuthCli
       metadata_fetched_at = EXCLUDED.metadata_fetched_at,
       metadata_expires_at = EXCLUDED.metadata_expires_at
     RETURNING ${CLIENT_COLUMNS}`)
-  return toClient(row!)
+  if (!row) throw new Error('CIMD client upsert returned no row')
+  return toClient(row)
 }
 
 /** Registers a public DCR client under a fresh `dcr_` id. It grants nothing on its own. */
@@ -357,7 +358,8 @@ export async function insertDcrClient(input: ClientMetadata): Promise<OAuthClien
     VALUES (${mintDcrClientId()}, 'dcr', ${input.clientName}, ${jsonb(input.redirectUris)},
       ${input.clientUri})
     RETURNING ${CLIENT_COLUMNS}`)
-  return toClient(row!)
+  if (!row) throw new Error('DCR client insert returned no row')
+  return toClient(row)
 }
 
 /**
