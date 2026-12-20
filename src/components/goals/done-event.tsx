@@ -8,12 +8,13 @@ import { setGoalDoneEvent } from '@/server/actions/goals'
 import { actionErrorText } from '@/lib/goals/builder'
 import { Button } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
-import { runFollowUps } from './goal-follow-ups'
+import { addDoneEvent } from './goal-follow-ups'
 
 // A milestone's done event on its goal page (cybond-specs#39 slice 3): the
 // event whose completion achieves the goal. Every write is an existing server
 // action that takes the caller from `auth()`; only the goal and event ids are
-// sent. Creating the event reuses the builder's follow-up (`runFollowUps`).
+// sent. Creating the event reuses the builder's follow-up (`addDoneEvent`), and
+// an event created but not linked is linked on a retry, never created twice.
 
 const CHOOSE_EVENT = 'Choose an event'
 const SAVE_FAILED = 'Could not update the done event. Try again.'
@@ -61,6 +62,8 @@ export function DoneEvent({
   const [pending, startTransition] = React.useTransition()
   const [error, setError] = React.useState('')
   const [picked, setPicked] = React.useState('')
+  // An event "Add" created but could not link: "Try again" links it.
+  const [unlinked, setUnlinked] = React.useState<string | null>(null)
   const headingId = `done-event-${goalId}`
   const choices = options.filter((option) => option.id !== event?.id)
 
@@ -86,12 +89,15 @@ export function DoneEvent({
 
   function createEvent(): void {
     run(async () => {
-      const [missed] = await runFollowUps({
-        goalId,
-        doneEvent: { title: eventTitle, date: targetDate },
-        habits: [],
-      })
-      return missed === undefined ? null : `Could not add ${missed}. Try again.`
+      if (unlinked !== null) {
+        const result = await setGoalDoneEvent({ goalId, eventId: unlinked })
+        if ('error' in result) return actionErrorText(result.error, SAVE_FAILED)
+        setUnlinked(null)
+        return null
+      }
+      const outcome = await addDoneEvent(goalId, { title: eventTitle, date: targetDate })
+      setUnlinked(outcome.unlinkedId)
+      return outcome.missed === null ? null : `Could not add ${outcome.missed}. Try again.`
     })
   }
 
