@@ -50,9 +50,26 @@ async function signIn(
   return user
 }
 
+/** The Did / Didn't list's disclosure; its name is the counts (#800). */
+function answersToggle(page: Page) {
+  return page.getByRole('button', {
+    name: /^Did(?: \d+ · Didn't \d+| \/ Didn't · none answered yet)$/,
+  })
+}
+
+/** Opens the list when it is collapsed, retrying a click that landed before hydration. */
+async function expandAnswers(page: Page): Promise<void> {
+  const toggle = answersToggle(page)
+  await expect(async () => {
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true', { timeout: 1_000 })
+  }).toPass({ timeout: SETTLE_TIMEOUT_MS })
+}
+
 async function openToday(page: Page): Promise<void> {
   await page.goto('/check-in')
   await expect(page.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
+  await expandAnswers(page)
   await expect(page.getByText(WALK, { exact: true })).toBeVisible()
   // #798: the day check-in lists tracked events only; the reading block is not.
   await expect(page.getByText(READ, { exact: true })).toHaveCount(0)
@@ -134,6 +151,35 @@ test.describe('day check-in', () => {
         'Rained, stayed in',
       )
       await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
+    } finally {
+      await deleteUser(user.id)
+    }
+  })
+
+  test('starts collapsed with the counts, and remembers expanding across a reload (#800)', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const user = await signIn(context, baseURL)
+    try {
+      await page.goto('/check-in')
+      const toggle = answersToggle(page)
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      await expect(toggle).toHaveText("Did 1 · Didn't 0")
+      await expect(page.getByText(WALK, { exact: true })).toBeHidden()
+      await expandAnswers(page)
+      await expect(page.getByText(WALK, { exact: true })).toBeVisible()
+      await choice(page, WALK, "Didn't").click()
+      await expect(toggle).toHaveText("Did 1 · Didn't 1")
+
+      await page.reload()
+      await expect(answersToggle(page)).toHaveAttribute('aria-expanded', 'true')
+      await expect(page.getByText(WALK, { exact: true })).toBeVisible()
+
+      await answersToggle(page).click()
+      await page.reload()
+      await expect(answersToggle(page)).toHaveAttribute('aria-expanded', 'false')
     } finally {
       await deleteUser(user.id)
     }

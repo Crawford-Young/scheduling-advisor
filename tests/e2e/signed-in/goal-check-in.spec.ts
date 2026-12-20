@@ -120,6 +120,19 @@ async function answerDid(page: Page): Promise<void> {
   }).toPass()
 }
 
+/** Opens the day check-in's collapsed Did / Didn't list (#800), retrying across hydration. */
+async function expandAnswers(page: Page): Promise<void> {
+  const toggle = page.getByRole('button', {
+    name: /^Did(?: \d+ · Didn't \d+| \/ Didn't · none answered yet)$/,
+  })
+  await expect(async () => {
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true', {
+      timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
+    })
+  }).toPass()
+}
+
 async function saveDay(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Save check-in' }).click()
   await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
@@ -160,6 +173,7 @@ test.describe('goal values at check-in, 1280px', () => {
 
     // Check in: Did, 8 km.
     await open(page, '/check-in', /^Today · /)
+    await expandAnswers(page)
     await expect(page.getByRole('group', { name: `For your goals, ${HABIT}` })).toBeVisible()
     await answerDid(page)
     await page.getByRole('spinbutton', { name: DISTANCE_FIELD }).fill('8')
@@ -171,6 +185,7 @@ test.describe('goal values at check-in, 1280px', () => {
 
     // A reload shows the logged value; changing only it resends only it, in place.
     await open(page, '/check-in', /^Today · /)
+    await expandAnswers(page)
     const distance = page.getByRole('spinbutton', { name: DISTANCE_FIELD })
     await expect(distance).toHaveValue('8')
     await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
@@ -228,6 +243,7 @@ for (const [label, viewport] of WIDTHS) {
         await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
 
         await open(page, '/check-in', /^Today · /)
+        await expandAnswers(page)
         await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
         await expect(page.getByRole('group', { name: `For your goals, ${HABIT}` })).toBeVisible()
         await cleanPage(page)
