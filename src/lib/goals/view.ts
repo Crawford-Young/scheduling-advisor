@@ -113,12 +113,15 @@ export interface TargetView {
   readonly reading: string
   /**
    * "Met 5 of the last 6 weeks", for bucketed maintain targets with judged
-   * periods; "... logged weeks" when the latest closed one went unlogged.
+   * periods; "... logged weeks" when a whole period after the first judged one
+   * went unjudged.
    */
   readonly history: string | null
   /**
    * "Log 0 to count a week with none" ("Mark Not done ..." for a done measure)
-   * when the last period had no entries, went unjudged, and a 0 there would count.
+   * when a period had no entries, went unjudged, and a 0 there would count; for
+   * a running total over its due date with nothing logged, "Log 0 dated <due>
+   * or earlier to count none".
    */
   readonly hint: string | null
   readonly chart: ChartModel
@@ -309,28 +312,33 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
   return `So far ${amount(m, current)} ${now}`
 }
 
-/** When the latest closed period went unlogged, it claims nothing about that period. */
+/** When a period went unjudged, it claims nothing about that period: it counts logged ones. */
 function historyOf(window: TargetWindow, result: TargetStatusResult): string | null {
-  const { history, unlogged } = result
+  const { history, skipped } = result
   if (history === null || history.judged === 0 || window === 'entry') return null
   if (history.judged === 1) {
     const verdict = history.passed === 1 ? 'Met' : 'Missed'
-    return unlogged ? `${verdict} the last logged ${window}` : `${verdict} ${PERIOD_LAST[window]}`
+    return skipped ? `${verdict} the last logged ${window}` : `${verdict} ${PERIOD_LAST[window]}`
   }
-  const logged = unlogged ? 'logged ' : ''
+  const logged = skipped ? 'logged ' : ''
   return `Met ${history.passed} of the last ${history.judged} ${logged}${PERIOD_PLURAL[window]}`
 }
 
 /** An empty period is no data, not a pass (#229): logging a 0 (Not done) makes it count. */
 function hintOf(
-  window: TargetWindow,
+  target: OwnerTarget,
+  goal: OwnerGoal,
   dimension: MeasureDimension,
   result: TargetStatusResult,
 ): string | null {
   if (!result.unlogged) return null
   const action = dimension === 'done' ? 'Mark Not done' : 'Log 0'
-  // Only a day, week or month period can be unlogged.
-  return `${action} to count a ${window as Period} with none`
+  if (target.window === 'entry') {
+    // A running total is unlogged only once its due date is over.
+    const due = (target.dueOn ?? goal.targetDate) as string
+    return `${action} dated ${formatLocalDate(due)} or earlier to count none`
+  }
+  return `${action} to count a ${target.window} with none`
 }
 
 function isCounting(target: OwnerTarget, dimension: MeasureDimension): boolean {
@@ -478,7 +486,7 @@ export function buildGoalView(
       rule: ruleOf(target, m),
       reading: readingOf(target, result, m),
       history: historyOf(target.window, result),
-      hint: hintOf(target.window, dimension, result),
+      hint: hintOf(target, goal, dimension, result),
       chart: chartOf(target, goal, result, m, today),
     }
     return { kind: target.kind, result, view }

@@ -8,7 +8,7 @@ import type { MeasureView } from '@/lib/goals/view'
 import { shiftDate } from '@/lib/day-rating'
 import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE } from '@/lib/schemas/goals'
 import { Button, Input } from '@/lib/ui'
-import { FormField, SELECT_CLASS } from './form-field'
+import { FormField, SELECT_CLASS, type FieldAria } from './form-field'
 
 const MINUTES_PER_HOUR = 60
 const ENTER_VALUE = 'Enter a value'
@@ -27,8 +27,12 @@ interface ParsedValue {
   readonly value: number
 }
 
+type DurationField = 'hours' | 'minutes'
+
 interface ParsedError {
   readonly error: string
+  /** For a duration, the boxes at fault: the error is tied to these only. */
+  readonly fields?: readonly DurationField[]
 }
 
 type Parsed = ParsedValue | ParsedError
@@ -45,10 +49,14 @@ function parseAmount(text: string): Parsed {
 
 /** Hours and minutes as minutes; either may be blank, not both. */
 function parseDuration(hours: string, minutes: string): Parsed {
-  if (hours === '' && minutes === '') return { error: ENTER_VALUE }
+  if (hours === '' && minutes === '') return { error: ENTER_VALUE, fields: ['hours', 'minutes'] }
   const h = Number(hours || 0)
   const m = Number(minutes || 0)
-  return Math.min(h, m) < 0 ? { error: NOT_NEGATIVE } : { value: h * MINUTES_PER_HOUR + m }
+  const negative: DurationField[] = []
+  if (h < 0) negative.push('hours')
+  if (m < 0) negative.push('minutes')
+  if (negative.length > 0) return { error: NOT_NEGATIVE, fields: negative }
+  return { value: h * MINUTES_PER_HOUR + m }
 }
 
 function valueLabel(measure: LoggedMeasure): string {
@@ -67,6 +75,7 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
   const [date, setDate] = React.useState(today)
   const [note, setNote] = React.useState('')
   const [fieldError, setFieldError] = React.useState<string | undefined>(undefined)
+  const [faulty, setFaulty] = React.useState<readonly DurationField[]>([])
   const [formError, setFormError] = React.useState<string | null>(null)
   const [logged, setLogged] = React.useState(false)
   const [pending, startTransition] = React.useTransition()
@@ -84,9 +93,11 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
     const result = parsed()
     if ('error' in result) {
       setFieldError(result.error)
+      setFaulty(result.fields ?? [])
       return
     }
     setFieldError(undefined)
+    setFaulty([])
     const trimmed = note.trim()
     const input = {
       measureId: measure.id,
@@ -115,6 +126,14 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
     })
   }
 
+  const durationErrorId = `${prefix}-duration-error`
+  /** Ties the one duration error line to the boxes at fault only. */
+  function durationAria(field: DurationField): Omit<FieldAria, 'id'> {
+    return faulty.includes(field)
+      ? { 'aria-invalid': true, 'aria-describedby': durationErrorId }
+      : {}
+  }
+
   return (
     <form
       noValidate
@@ -139,34 +158,44 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
           </FormField>
         )}
         {measure.dimension === 'duration' && (
-          <div className="grid grid-cols-2 gap-4">
-            <FormField id={`${prefix}-hours`} label="Hours" error={fieldError}>
-              {(aria) => (
-                <Input
-                  {...aria}
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={1}
-                  value={hours}
-                  onChange={(e) => setHours(e.target.value)}
-                />
-              )}
-            </FormField>
-            <FormField id={`${prefix}-minutes`} label="Minutes">
-              {(aria) => (
-                <Input
-                  {...aria}
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={1}
-                  value={minutes}
-                  onChange={(e) => setMinutes(e.target.value)}
-                />
-              )}
-            </FormField>
-          </div>
+          <fieldset className="min-w-0 space-y-2">
+            <legend className="text-sm font-medium">Duration</legend>
+            <div className="grid grid-cols-2 gap-4">
+              <FormField id={`${prefix}-hours`} label="Hours">
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    {...durationAria('hours')}
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    step={1}
+                    value={hours}
+                    onChange={(e) => setHours(e.target.value)}
+                  />
+                )}
+              </FormField>
+              <FormField id={`${prefix}-minutes`} label="Minutes">
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    {...durationAria('minutes')}
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    step={1}
+                    value={minutes}
+                    onChange={(e) => setMinutes(e.target.value)}
+                  />
+                )}
+              </FormField>
+            </div>
+            {faulty.length > 0 && (
+              <p id={durationErrorId} className="text-destructive-text text-sm">
+                {fieldError}
+              </p>
+            )}
+          </fieldset>
         )}
         {measure.dimension !== 'done' && measure.dimension !== 'duration' && (
           <FormField id={`${prefix}-value`} label={valueLabel(measure)} error={fieldError}>

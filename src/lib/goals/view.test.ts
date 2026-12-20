@@ -438,6 +438,75 @@ describe('buildGoalView', () => {
       expect(view.targets[0]).toMatchObject({ status: 'met', hint: null })
     })
 
+    it('history names logged weeks after a skipped week on max, min, avg and latest', () => {
+      // Jan 3 2027 is a Sunday. None of these has a value for an empty week.
+      const each = (['max', 'min', 'avg', 'latest'] as const).map((aggregation, i) =>
+        target({ id: `t${i}`, kind: 'above', window: 'week', aggregation, value: 10 }),
+      )
+      const histories = (entries: OwnerEntry[], today: string): (string | null)[] =>
+        buildGoalView(goal(each), [measure({ entries })], today, DEFAULT_UNIT_PREFS).targets.map(
+          (t) => t.history,
+        )
+      const lastWeekEmpty = histories([entry('2027-01-04', 12)], '2027-01-18')
+      expect(lastWeekEmpty).toEqual(Array(4).fill('Met the last logged week'))
+      const gap = histories([entry('2027-01-04', 12), entry('2027-01-18', 12)], '2027-01-25')
+      expect(gap).toEqual(Array(4).fill('Met 2 of the last 2 logged weeks'))
+      const unbroken = histories([entry('2027-01-11', 12)], '2027-01-18')
+      expect(unbroken).toEqual(Array(4).fill('Met last week'))
+    })
+
+    it('an at-most running total with nothing logged by its due date says how to settle it', () => {
+      const limit = target({
+        kind: 'reach',
+        comparator: 'lte',
+        aggregation: 'sum',
+        value: 100,
+        dueOn: '2027-01-31',
+      })
+      const view = buildGoalView(goal([limit]), [drinks([])], '2027-02-02', DEFAULT_UNIT_PREFS)
+      expect(view.targets[0]).toMatchObject({
+        status: 'no_data',
+        hint: 'Log 0 dated Jan 31, 2027 or earlier to count none',
+      })
+    })
+
+    it("a running total with no due date of its own is settled by its milestone goal's date", () => {
+      const limit = target({ kind: 'reach', comparator: 'lte', aggregation: 'sum', value: 100 })
+      const milestone = { ...goal([limit]), kind: 'milestone' as const, targetDate: '2027-01-31' }
+      const view = buildGoalView(milestone, [drinks([])], '2027-02-02', DEFAULT_UNIT_PREFS)
+      expect(view.targets[0]?.hint).toBe('Log 0 dated Jan 31, 2027 or earlier to count none')
+    })
+
+    it('a lenient target logged only in cut weeks points at its empty whole weeks', () => {
+      const reach = target({
+        kind: 'reach',
+        window: 'week',
+        aggregation: 'sum',
+        comparator: 'lte',
+        value: 600,
+        dueOn: '2027-03-09',
+      })
+      const cut = { ...goal([reach]), startedOn: '2027-02-19' }
+      const logged = drinks([entry('2027-02-19', 200), entry('2027-03-08', 100)])
+      const view = buildGoalView(cut, [logged], '2027-03-15', DEFAULT_UNIT_PREFS)
+      expect(view.targets[0]).toMatchObject({
+        status: 'no_data',
+        hint: 'Log 0 to count a week with none',
+      })
+    })
+
+    it('a 0-5 range on max with nothing logged reads no entries, not on track at 100%', () => {
+      const range = target({ kind: 'range', window: 'week', aggregation: 'max', value: 0 })
+      const view = buildGoalView(
+        goal([{ ...range, valueHi: 5 }]),
+        [drinks([])],
+        '2027-01-05',
+        DEFAULT_UNIT_PREFS,
+      )
+      expect(view.targets[0]).toMatchObject({ status: 'no_data', progressPercent: 0 })
+      expect(view.progressPercent).toBe(0)
+    })
+
     it('a 0 low end reads 100%, for the target and the goal', () => {
       const above = target({ kind: 'above', window: 'week', aggregation: 'sum', value: 0 })
       const view = buildGoalView(goal([above]), [drinks([])], '2027-01-05', DEFAULT_UNIT_PREFS)

@@ -182,8 +182,34 @@ describe('TargetChart', () => {
       'Jan 31, 202712Missed',
       'Feb 14, 202718In progress',
     ])
-    await user.click(screen.getByRole('button', { name: 'Show as chart' }))
+    await user.click(screen.getByRole('button', { name: 'Show as table' }))
     expect(screen.getByRole('img')).toBeInTheDocument()
+  })
+
+  it('is a toggle button whose pressed state says the table is showing', async () => {
+    const user = userEvent.setup()
+    render(<TargetChart label="Weekly running" chart={WEEKLY} />)
+    const toggle = screen.getByRole('button', { name: 'Show as table' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await user.click(toggle)
+    expect(screen.getByRole('button', { name: 'Show as table' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+  })
+
+  it('draws a not-judged bar hollow and dashed, so it is not told from a met bar by colour alone', () => {
+    const leading = point(9, { start: '2027-01-31', label: 'Jan 31, 2027' })
+    const chart = { ...WEEKLY, points: [leading, WEEKLY.points[0]!] }
+    const { container } = render(<TargetChart label="Weekly running" chart={chart} />)
+    const [notJudged, met] = container.querySelectorAll('[data-bar]')
+    expect(notJudged).toHaveAttribute('data-result', 'not-judged')
+    expect(notJudged).toHaveAttribute('fill', 'none')
+    expect(notJudged).toHaveAttribute('stroke-dasharray')
+    expect(notJudged).toHaveAttribute('vector-effect', 'non-scaling-stroke')
+    expect(met).toHaveAttribute('data-result', 'met')
+    expect(met).not.toHaveAttribute('fill')
+    expect(met).not.toHaveAttribute('stroke-dasharray')
   })
 
   it('labels a leading partial week that is over as not judged, never in progress', async () => {
