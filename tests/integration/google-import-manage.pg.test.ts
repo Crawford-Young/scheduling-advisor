@@ -34,7 +34,7 @@ import {
   setImportCalendarSelected,
 } from '@/server/google-import/manage'
 import { SYNC_DEADLINE_MARGIN_MS, syncIfStale } from '@/server/google-import/runs'
-import type { SyncLifetime } from '@/lib/google-import'
+import { DESELECTED_ETAG, type SyncLifetime } from '@/lib/google-import'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '7b000000-0000-4000-8000-00000000007b'
@@ -660,6 +660,40 @@ describe('the picker (slice 3b)', () => {
         [TEAM, '#16a765'],
       ]),
     )
+  })
+
+  it('a second deselect releases the links a reselect left unreleased and unmoved (#751)', async () => {
+    const first = new Date('2027-01-06T09:00:00Z')
+    const reselected = new Date('2027-01-07T09:00:00Z')
+    const second = new Date('2027-01-08T09:00:00Z')
+    const kept = await newEvent()
+    const fixedKept = await newEvent({ fixed: true })
+    await db.insert(googleEventLinks).values([
+      link({ googleEventId: 'kept', kind: 'event', eventId: kept, icalUid: 'kept@x' }),
+      link({ googleEventId: 'fixed', kind: 'event', eventId: fixedKept, icalUid: 'fixed@x' }),
+      // Detached by the sync, not by a deselect: it keeps its row for good.
+      link({
+        googleEventId: 'synced',
+        kind: 'event',
+        state: 'detached',
+        eventId: await newEvent(),
+        icalUid: 'synced@x',
+      }),
+    ])
+    await setImportCalendarSelected(OWNER, CAL, false, first)
+    await setImportCalendarSelected(OWNER, CAL, true, reselected)
+    expect(await linkOf('kept')).toMatchObject({ releasedAt: null, etag: DESELECTED_ETAG })
+
+    await setImportCalendarSelected(OWNER, CAL, false, second)
+
+    for (const id of ['kept', 'fixed']) {
+      expect(await linkOf(id)).toMatchObject({
+        state: 'detached',
+        etag: DESELECTED_ETAG,
+        releasedAt: second,
+      })
+    }
+    expect(await linkOf('synced')).toMatchObject({ etag: '"1"', releasedAt: null })
   })
 
   it("selects and deselects the caller's calendar only", async () => {

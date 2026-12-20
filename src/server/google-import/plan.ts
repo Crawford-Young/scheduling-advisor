@@ -110,6 +110,11 @@ export interface DonorLink extends LinkRow {
   readonly id: string
   readonly calendarId: string
   readonly createdAt: Date
+  /**
+   * The donor calendar's zone, when the read has it (#751): an all-day child's
+   * stored original start is that day's midnight in it. Null or absent: unknown.
+   */
+  readonly calendarTimeZone?: string | null
 }
 
 /** One donor link the batch moves into this calendar, under this calendar's Google ids. */
@@ -833,14 +838,26 @@ export function withDonors(
     const key = uidKeyOf(donor)
     if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), donor])
   }
+  // An all-day child's original start is a bare date, read as midnight in a
+  // calendar's own zone: a donor stored it in its calendar's zone, so the item
+  // is also tried in each donor zone (#751). A timed one has one instant.
+  const donorZones = new Set(
+    ordered.flatMap((d) => (d.calendarTimeZone ? [d.calendarTimeZone] : [])),
+  )
+  const keysOf = (item: Item): string[] => {
+    const zones = item.originalStartTime?.date ? [timeZone, ...donorZones] : [timeZone]
+    return [
+      ...new Set(zones.map((zone) => uidKey(item, zone)).filter((k): k is string => k !== null)),
+    ]
+  }
   const used = new Set<string>()
   const take = (item: Item, masterId: string | null): void => {
     if (merged.has(item.id)) return
     const master = masterId === null ? undefined : donated.get(masterId)
     if (masterId !== null && !master && !links.has(masterId)) return
-    const donor = byKey
-      .get(uidKey(item, timeZone) ?? '')
-      ?.find((d) => !used.has(d.id) && (!master || d.calendarId === master.calendarId))
+    const donor = keysOf(item)
+      .flatMap((key) => byKey.get(key) ?? [])
+      .find((d) => !used.has(d.id) && (!master || d.calendarId === master.calendarId))
     if (!donor) return
     used.add(donor.id)
     donated.set(item.id, donor)

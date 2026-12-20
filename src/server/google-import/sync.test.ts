@@ -229,6 +229,8 @@ interface Scenario {
   readonly donorTargets?: unknown[][]
   /** The donors' series rows. */
   readonly donorSeries?: unknown[][]
+  /** The donor calendars' zones (#751): calendar id, zone. */
+  readonly donorZones?: unknown[][]
   /** Released series links of the listed masters' meetings (#735): calendar, id, series, uid. */
   readonly released?: unknown[][]
   /** Their kept upcoming rows: series, check-in's series, start. */
@@ -261,6 +263,7 @@ const DONOR_READ =
 const DONOR_TARGET_READ =
   /^select .* from "google_event_links" inner join "events" .*"google_event_links"\."id" in /
 const DONOR_SERIES_READ = /^select .* from "event_series" where /
+const DONOR_ZONE_READ = /^select "calendar_id", "time_zone" from "google_import_calendars" where /
 const MOVE = /^with "moved" as \(update "google_event_links" /
 /** The lease-expired write: `last_error` set only while this run's own lease has run out (#407). */
 const EXPIRED_WRITE =
@@ -307,6 +310,7 @@ function play(scenario: Scenario): void {
     if (ADOPT_READ.test(call.sql)) return scenario.adoptable ?? []
     if (DONOR_READ.test(call.sql)) return scenario.donors ?? []
     if (DONOR_SERIES_READ.test(call.sql)) return scenario.donorSeries ?? []
+    if (DONOR_ZONE_READ.test(call.sql)) return scenario.donorZones ?? []
     if (MOVE.test(call.sql)) return [[1]]
     if (GUARD.test(call.sql)) return [[1]]
     if (EXPIRED_WRITE.test(call.sql)) return scenario.leaseExpired === true ? [[USER]] : []
@@ -2498,6 +2502,31 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
     )
   })
 
+  it('a full page keeps the first-sync window: a released meeting the list does not hold is never looked up or moved (#751)', async () => {
+    // Decided: a released meeting that ended before `FIRST_SYNC_PAST_DAYS` stays
+    // where it is. The list is windowed, so the donor read sees only listed
+    // iCalUIDs; a past row is unchangeable anyway, and no calendar imports it.
+    const rows = tied(MAX_ADOPTIONS_PER_RUN + 1)
+    play({ adoptable: rows })
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    expect(read.listGoogleEvents.mock.calls).toEqual([
+      [USER, { calendarId: CAL, syncToken: null, now: NOW }],
+    ])
+    expect(read.listGoogleEventsByUid).not.toHaveBeenCalled()
+    const [donors] = callsMatching(DONOR_READ)
+    expect(donors!.params).toEqual([USER, CAL, 'detached', DESELECTED_ETAG, COPY.iCalUID])
+    expect(donors!.params.join(' ')).not.toContain('uid-0@example.test')
+    const planned = vi.mocked(planSync).mock.calls[0]![0]
+    expect(planned.donors).toEqual([])
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ moved: 0, adoptLookups: 0, adoptionList: true }),
+      'Google calendar synced',
+    )
+  })
+
   it('never reads the page on a calendar with no token: it lists in full anyway', async () => {
     play({ claimed: { ...LATER_RUN, syncToken: null }, adoptable: tied(MAX_ADOPTIONS_PER_RUN) })
 
@@ -4003,6 +4032,35 @@ describe('#377 a deselected calendar’s link moves here', () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST]))
     await syncGoogleCalendar(USER, CAL, NOW)
     expect(callsMatching(DONOR_READ)).toEqual([])
+  })
+
+  it('reads the donor calendars’ zones for the all-day children it may match, owner-scoped (#751)', async () => {
+    const child = donorRow({ kind: 'override' })
+    child[8] = 'dentist-parent'
+    child[9] = '2026-01-12 15:00:00+00'
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
+    play({ donors: [child], donorZones: [[FROM, 'Asia/Tokyo']] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const [zones] = callsMatching(DONOR_ZONE_READ)
+    expect(shape(zones!.sql)).toMatch(
+      /where \("google_import_calendars"\."user_id" = \? and "google_import_calendars"\."calendar_id" in \(\?\)\)$/,
+    )
+    expect(zones!.params).toEqual([USER, FROM])
+    const state = vi.mocked(planSync).mock.calls[0]![0]
+    expect(state.donors).toEqual([
+      expect.objectContaining({ id: DONOR, calendarTimeZone: 'Asia/Tokyo' }),
+    ])
+  })
+
+  it('reads no zones when no donor is a child with an original start (#751)', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
+    movePlayed()
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(DONOR_ZONE_READ)).toEqual([])
   })
 
   it('logs counts only: never the calendar id it moved from, nor an iCalUID', async () => {

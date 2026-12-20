@@ -229,8 +229,8 @@ export async function setImportCalendarSelected(
 }
 
 /**
- * A deselect's release (#377): the calendar's `active` links with an iCalUID
- * that still hold their row (or are a fallback master) become `detached`,
+ * A deselect's release (#377): the calendar's `active` links, and the sentinel
+ * links a reselect left unreleased (#751), with an iCalUID that still hold their row (or are a fallback master) become `detached`,
  * stamped `released_at` and `DESELECTED_ETAG`, so another selected calendar
  * holding the same meeting moves the link to itself (sync.ts, `readDonors`)
  * instead of importing a copy beside the kept row. A link with no iCalUID keeps
@@ -247,7 +247,16 @@ function releaseLinks(userId: string, calendarId: string, now: Date): BatchItem<
     .where(
       and(
         userLinks(userId, calendarId),
-        eq(googleEventLinks.state, 'active'),
+        or(
+          eq(googleEventLinks.state, 'active'),
+          // A reselect left it detached, unreleased and unmoved: it owns again, so a
+          // second deselect releases it again (#751). A sync's own detach has no sentinel.
+          and(
+            eq(googleEventLinks.state, 'detached'),
+            eq(googleEventLinks.etag, DESELECTED_ETAG),
+            isNull(googleEventLinks.releasedAt),
+          ),
+        ),
         isNotNull(googleEventLinks.icalUid),
         or(
           eq(googleEventLinks.kind, 'fallback'),
