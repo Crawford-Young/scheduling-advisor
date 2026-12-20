@@ -1,4 +1,4 @@
-// Pure rotation for the top bar's quotes (cybond-specs#35): a seeded shuffle that
+// Pure rotation for the quote line's quotes (cybond-specs#35): a seeded shuffle that
 // shows every line once before any repeats, reshuffles per cycle, and never shows
 // the same line twice in a row across a cycle boundary. The seed is picked once
 // per browser session (in an effect, never during render), so each session opens

@@ -6,7 +6,7 @@ import { listConversations, type ConversationRow } from '@/server/queries/conver
 import { ConversationTable } from '@/components/reflections/conversation-table'
 import { ConversationFilters } from '@/components/reflections/conversation-filters'
 import { NewConversationButton } from '@/components/reflections/new-conversation-button'
-import { getAllDayRatings, getYourDays } from '@/server/queries/day-ratings'
+import { getYourDays } from '@/server/queries/day-ratings'
 import { YourDays } from '@/components/day-ratings/your-days'
 import { StaggerReveal } from '@/lib/ui'
 import { CheckInHashRedirect } from '@/components/reflections/check-in-hash-redirect'
@@ -33,11 +33,9 @@ export default async function ReflectionsPage({
   const { type, q } = await searchParams
   const filter = resolveFilter(type)
 
+  // getYourDays reads the whole rating history (for the life-in-weeks grid) only
+  // once a birth year is set, in its one select, so the page makes one round trip.
   const [allConversations, yourDays] = await Promise.all([listConversations(), getYourDays()])
-  // The whole history feeds only the life-in-weeks grid, so it is read only
-  // once a birth year is set; the year heatmap needs the year alone.
-  const lifeRatings =
-    yourDays !== null && yourDays.birthYear !== null ? await getAllDayRatings() : null
   const conversations = allConversations
     .filter((c) => filter === 'all' || c.type === filter)
     .filter((c) => !q || (c.title ?? '').toLowerCase().includes(q.toLowerCase()))
@@ -65,7 +63,7 @@ export default async function ReflectionsPage({
               <YourDays
                 today={yourDays.today}
                 birthYear={yourDays.birthYear}
-                ratings={lifeRatings ?? yourDays.ratings}
+                ratings={yourDays.ratings}
                 notes={yourDays.notes}
                 joined={yourDays.joined}
               />

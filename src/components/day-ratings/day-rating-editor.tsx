@@ -2,42 +2,21 @@
 
 import * as React from 'react'
 import type { DayRating } from '@/lib/day-rating'
-import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
-import { DayNoteField, NOTE_SAVED } from './day-note-field'
+import { DayNoteField } from './day-note-field'
 import { RatingChoice } from './rating-choice'
+import { useRatingPick } from './use-rating-pick'
 
 // One day's 1-5 rating, saved on tap and clearable (cybond-specs#34): the
-// Your days sheet and the yesterday card share it. One write in flight at a
-// time; a failure puts the previous rating back and shows the error.
+// Your days sheet and the yesterday card share it. Picking and saving is
+// `useRatingPick`, shared with the calendar's evening card: one write in flight
+// at a time, a failure puts the previous rating back and shows the error, and a
+// rating changed elsewhere wins over the last tap.
 //
 // Once the day has a rating, its optional private note sits beside it
 // (DayNoteField): the note lives on the rating's row, so there is none without
 // a rating and clearing the rating removes it. A rating tap sends no `note`
 // field (the server then leaves the saved note alone). The rating and the note
 // share this editor's one status line and one alert, and never write at once.
-
-const SAVE_FAILED = 'Failed to save rating'
-const CLEAR_FAILED = 'Failed to clear rating'
-
-/** A tapped (or cleared) rating, shown until the server's own value moves elsewhere. */
-interface RatingPick {
-  readonly value: DayRating | null
-}
-
-interface ShownError {
-  readonly id: number
-  readonly text: string
-}
-
-interface WriteOk {
-  readonly data: unknown
-}
-
-interface WriteFailure {
-  readonly error: unknown
-}
-
-type WriteResult = WriteOk | WriteFailure
 
 export interface DayRatingEditorProps {
   /** The local date, `YYYY-MM-DD`; the server refuses one out of its window. */
@@ -59,94 +38,7 @@ export function DayRatingEditor({
   label,
   subject,
 }: DayRatingEditorProps): React.JSX.Element {
-  const [pick, setPick] = React.useState<RatingPick | null>(null)
-  const [saving, setSaving] = React.useState(false)
-  // The ref closes the gap before `saving` re-renders, so two quick taps never race.
-  const savingRef = React.useRef(false)
-  const [status, setStatus] = React.useState<string | null>(null)
-  const [error, setError] = React.useState<ShownError | null>(null)
-  const shown = pick !== null ? pick.value : rating
-  // A changed server value that is not this editor's own write (cleared or
-  // changed from another surface) wins: drop the pick and its status so a stale
-  // "Rating saved." never outlives it. Held while a write is in flight; judged
-  // when it lands. The editor's own revalidated save equals the pick, so it stays.
-  const [seen, setSeen] = React.useState(rating)
-  // The note field's own save: it and a rating write wait for each other.
-  const [noteSaving, setNoteSaving] = React.useState(false)
-  const noteSavingRef = React.useRef(false)
-  // Counts the cleared ratings, each of which took the note with it.
-  const [cleared, setCleared] = React.useState(0)
-  const writing = saving || noteSaving
-  if (!writing && rating !== seen) {
-    setSeen(rating)
-    if (pick?.value !== rating) {
-      setPick(null)
-      setStatus(null)
-      setError(null)
-    }
-  }
-
-  function showError(text: string): void {
-    setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
-  }
-
-  /** Runs one rating write (never two at once), then says how it went. */
-  function run(
-    request: Promise<WriteResult>,
-    done: string,
-    failed: string,
-    after: (saved: boolean) => void,
-  ): void {
-    savingRef.current = true
-    setSaving(true)
-    setStatus(null)
-    // A thrown action (network) reads as a failed write, never a crash.
-    void request
-      .catch(() => null)
-      .then((result) => {
-        savingRef.current = false
-        setSaving(false)
-        const saved = result !== null && !('error' in result)
-        after(saved)
-        if (saved) {
-          setStatus(done)
-          setError(null)
-          return
-        }
-        showError(typeof result?.error === 'string' ? result.error : failed)
-      })
-  }
-
-  function write(value: DayRating | null): void {
-    if (savingRef.current || noteSavingRef.current) return
-    const previous = pick
-    setPick({ value })
-    if (value === null) {
-      // The note goes with its rating's row.
-      run(clearDayRating({ date }), 'Rating cleared.', CLEAR_FAILED, (saved) => {
-        if (!saved) return setPick(previous)
-        setCleared((count) => count + 1)
-      })
-      return
-    }
-    run(setDayRating({ date, rating: value }), 'Rating saved.', SAVE_FAILED, (saved) => {
-      if (!saved) setPick(previous)
-    })
-  }
-
-  function noteSaveStarted(): void {
-    noteSavingRef.current = true
-    setNoteSaving(true)
-    setStatus(null)
-  }
-
-  function noteSaveLanded(failure: string | null): void {
-    noteSavingRef.current = false
-    setNoteSaving(false)
-    if (failure !== null) return showError(failure)
-    setStatus(NOTE_SAVED)
-    setError(null)
-  }
+  const pick = useRatingPick(date, rating)
 
   return (
     <div className="space-y-1">
@@ -157,29 +49,29 @@ export function DayRatingEditor({
       <RatingChoice
         label={label}
         subject={subject}
-        value={shown}
-        onChange={write}
-        onClear={() => write(null)}
-        busy={writing}
+        value={pick.shown}
+        onChange={pick.rate}
+        onClear={() => pick.rate(null)}
+        busy={pick.busy}
       />
       {/* Always mounted, so a cleared rating never reads as the field going away. */}
       <DayNoteField
         date={date}
-        rating={shown}
+        rating={pick.shown}
         note={note}
         subject={subject}
-        busy={saving}
-        cleared={cleared}
-        onSaving={noteSaveStarted}
-        onSaved={noteSaveLanded}
+        busy={pick.saving}
+        cleared={pick.cleared}
+        onSaving={pick.noteSaveStarted}
+        onSaved={pick.noteSaveLanded}
       />
       <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
-        {status}
+        {pick.status}
       </p>
       {/* Always mounted so it is a live region before text arrives; keyed so the
           same message twice is a new node, announced again. */}
       <p role="alert" className="text-destructive-text text-sm empty:hidden">
-        {error !== null && <span key={error.id}>{error.text}</span>}
+        {pick.error !== null && <span key={pick.error.id}>{pick.error.text}</span>}
       </p>
     </div>
   )

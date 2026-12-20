@@ -29,6 +29,7 @@ import {
   type DayNoteFieldHandle,
 } from '@/components/day-ratings/day-note-field'
 import { RatingChoice } from '@/components/day-ratings/rating-choice'
+import { useServerRatingMove } from '@/components/day-ratings/use-rating-pick'
 import { CheckInMeasureFields } from '@/components/goals/check-in-measure-fields'
 import {
   changedMeasureEntries,
@@ -64,6 +65,11 @@ import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 // stays, a clear that lands takes the text the field held when the clear was
 // saved (the note, edited or not), so a rating picked before its answer came
 // back is saved alone; only text changed since stays beside that pick.
+//
+// A rating changed elsewhere (the calendar card, the reflections editor, Cy)
+// wins over this card's pick, saved or not, as DayRatingEditor's does
+// (`useServerRatingMove`); the card's own save coming back revalidated keeps
+// it, and a move seen while a write is in flight is judged once it lands.
 
 const SAVE_FAILED = 'Failed to save check-in'
 const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
@@ -380,6 +386,14 @@ export function DayCheckIn({
   const rating = ratingOf(ratingDraft)
   const storedRating = ratingOf(ratingSaved)
   const ratingDirty = rating !== storedRating
+  const waiting = pending || noteSaving
+  useServerRatingMove(reflection.rating, waiting, (server) => {
+    // This card's own save, revalidated: keep it and any pick made since.
+    if (ratingSaved?.date === date && ratingSaved.value === server) return
+    setRatingDraft(null)
+    setRatingSaved(null)
+    setNoteStatus(null)
+  })
 
   function fieldsOf(event: DayReflectionEvent): readonly CheckInMeasureField[] {
     return measureFields[event.id] ?? NO_FIELDS
@@ -604,8 +618,6 @@ export function DayCheckIn({
     },
     { did: 0, didnt: 0 },
   )
-
-  const waiting = pending || noteSaving
 
   return (
     <section aria-labelledby={headingId} className="space-y-4">
