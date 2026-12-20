@@ -2259,6 +2259,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
         path.join(h.results, 'measurement.json'),
         JSON.stringify({
           ...CLEAN,
+          requestFingerprint: await requestPrefixFingerprint(),
           probe: {
             failures: [
               { model: 'model-b', reason: 'model mismatch (served x)' },
@@ -2290,9 +2291,13 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
       models: { 'model-a': entry(1111), 'model-b': entry(2222) },
       probe: { failures: [], verified: ['model-a', 'model-b', 'grader'] },
     }
-    function earlier(h: Harness, body: unknown = EARLIER): void {
+    /** An earlier file taken on the current request shape, so a re-measure merges with it. */
+    async function earlier(h: Harness, body: object = EARLIER): Promise<void> {
       mkdirSync(h.results, { recursive: true })
-      writeFileSync(path.join(h.results, 'measurement.json'), JSON.stringify(body))
+      writeFileSync(
+        path.join(h.results, 'measurement.json'),
+        JSON.stringify({ ...body, requestFingerprint: await requestPrefixFingerprint() }),
+      )
     }
     function modelsOf(
       h: Harness,
@@ -2306,7 +2311,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
 
     it('keeps the earlier entry of a model left out of this run', async () => {
       const h = harness(answeredBy({}))
-      earlier(h)
+      await earlier(h)
 
       expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
 
@@ -2321,7 +2326,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
           ? { ...served(turnReply(request), request.model), usage: undefined }
           : answeredBy({})(request),
       )
-      earlier(h)
+      await earlier(h)
 
       await h.run(['measure', '--confirm-spend'])
 
@@ -2349,7 +2354,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
 
     it('lifts a recorded failure of a sweep model that is not the measured one', async () => {
       const h = harness(answeredBy({}))
-      earlier(h, {
+      await earlier(h, {
         ...EARLIER,
         probe: { failures: [{ model: 'model-b', reason: 'old failure' }], verified: ['model-a'] },
       })
@@ -2364,7 +2369,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
 
     it('lifts a recorded failure of the grader once a clean full measure checked it', async () => {
       const h = harness(answeredBy({}))
-      earlier(h, {
+      await earlier(h, {
         ...EARLIER,
         probe: { failures: [{ model: 'grader', reason: 'old failure' }], verified: ['model-a'] },
       })
@@ -2566,6 +2571,85 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
         expect(await h.run(['sweep'], ROOMY)).toBe(EXIT_OK)
 
         expect(h.output()).not.toMatch(/another request shape|no request fingerprint/)
+      })
+
+      describe('a partial re-measure', () => {
+        const REQUEST = { estimatedInputTokens: 4000, inputTokens: 400, outputTokens: 20 }
+
+        /** A file that sized and verified both models and the grader, on the given shape. */
+        function bothModels(h: Harness, requestFingerprint: string | undefined): void {
+          mkdirSync(h.results, { recursive: true })
+          writeFileSync(
+            path.join(h.results, 'measurement.json'),
+            JSON.stringify({
+              version: 1,
+              ...(requestFingerprint === undefined ? {} : { requestFingerprint }),
+              models: {
+                'model-a': { prefixCachedOnSecondRequest: false, requests: [REQUEST] },
+                'model-b': { prefixCachedOnSecondRequest: false, requests: [REQUEST] },
+              },
+              graders: { grader: { ...REQUEST, inputTokens: 40, outputTokens: 10 } },
+              probe: {
+                failures: [{ model: 'model-b', reason: 'model mismatch' }],
+                verified: ['model-b', 'other-grader'],
+              },
+            }),
+          )
+        }
+
+        function written(h: Harness): {
+          models: Record<string, unknown>
+          graders: Record<string, unknown>
+          probe: { failures: { model: string }[]; verified: string[] }
+        } {
+          return JSON.parse(readFileSync(path.join(h.results, 'measurement.json'), 'utf8'))
+        }
+
+        it.each([
+          ['another request shape', 'f'.repeat(64)],
+          ['no recorded request shape', undefined],
+        ])('drops what %s measured of the models it did not check', async (_name, recorded) => {
+          const h = harness(answeredBy({}))
+          bothModels(h, recorded)
+
+          expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+
+          const file = written(h)
+          expect(Object.keys(file.models)).toEqual(['model-a'])
+          expect(Object.keys(file.graders)).toEqual(['grader'])
+          expect(file.probe.verified).toEqual(['model-a', 'grader'])
+          expect(file.probe.failures.map(({ model }) => model)).toEqual(['model-b'])
+        })
+
+        it('leaves a following sweep over both models refusing the one it never checked', async () => {
+          const h = harness(answeredBy({}))
+          bothModels(h, 'f'.repeat(64))
+          // The failure is what a re-measure of model-b would clear; here it is not the point.
+          expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+          const body = written(h)
+          body.probe.failures = []
+          writeFileSync(path.join(h.results, 'measurement.json'), JSON.stringify(body))
+          const sentBefore = h.sent.length
+
+          expect(
+            await h.run(['sweep', '--confirm-spend', '--models', 'model-a,model-b'], ROOMY),
+          ).toBe(EXIT_STOP)
+
+          expect(h.output()).toMatch(/Refused: model-b has not been verified/)
+          expect(h.sent).toHaveLength(sentBefore)
+        })
+
+        it('keeps what a matching request shape measured of the others', async () => {
+          const h = harness(answeredBy({}))
+          bothModels(h, await requestPrefixFingerprint())
+
+          expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+
+          const file = written(h)
+          expect(Object.keys(file.models).sort()).toEqual(['model-a', 'model-b'])
+          expect(file.graders).toHaveProperty('grader')
+          expect(file.probe.verified).toEqual(['model-b', 'other-grader', 'model-a', 'grader'])
+        })
       })
 
       it('warns, and goes on, for a measurement file written before fingerprints', async () => {
