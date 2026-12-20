@@ -51,7 +51,7 @@ import {
   smokeFailures,
   type SmokeSetResult,
 } from './oracle'
-import { buildEvalRequest, type ModelRequest } from './request'
+import { buildEvalRequest, requestPrefixFingerprint, type ModelRequest } from './request'
 import {
   meanInterval,
   newcombeDifference,
@@ -210,6 +210,8 @@ const measuredRequestSchema = measuredUsageSchema.extend({
 /** What `measure` saw, per model: the file a later sweep sizes its holds from. */
 const measurementSchema = z.object({
   version: z.literal(MEASUREMENT_VERSION),
+  /** Fingerprint of the request prefix (system prompt, tools) the run that wrote this file sent; absent in older files. */
+  requestFingerprint: z.string().optional(),
   models: z.record(
     z.string(),
     z.object({
@@ -819,6 +821,7 @@ async function measureReport(
   const measuredNow = armModels.filter((model) => ownRequests.get(model)!.length > 0)
   const measurement: Measurement = {
     version: MEASUREMENT_VERSION,
+    requestFingerprint: await requestPrefixFingerprint(),
     models: {
       ...ctx.rawMeasurement?.models,
       ...Object.fromEntries(
@@ -1794,6 +1797,20 @@ async function run(
       `Refused: the measurement names ${failedProbes.map(({ model, reason }) => `${model} (${reason})`).join(', ')} as failing the served-model check: nothing is sent. Stop and report; the owner decides. Run measure again once it is settled.`,
     )
     return EXIT_SMOKE_STOP
+  }
+  // A measurement taken on another request shape sizes and verifies nothing for this one.
+  if (paying && ctx.rawMeasurement !== null) {
+    const recorded = ctx.rawMeasurement.requestFingerprint
+    if (recorded === undefined) {
+      out(
+        'Warning: the measurement records no request fingerprint (written before they were recorded), so it cannot be checked against the request that would be sent; run measure again to record one.',
+      )
+    } else if (recorded !== (await requestPrefixFingerprint())) {
+      out(
+        'Refused: the measurement was taken on another request shape (the system prompt or the tools differ from the ones that would be sent now): nothing is sent. Run measure again.',
+      )
+      return EXIT_SMOKE_STOP
+    }
   }
   // Every model the run would pay for must have been verified by measure; checked before any key.
   const unverified = paying

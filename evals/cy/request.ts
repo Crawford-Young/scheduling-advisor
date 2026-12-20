@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { asSchema, tool, type FlexibleSchema, type SystemModelMessage, type Tool } from 'ai'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
@@ -133,4 +134,28 @@ export async function buildEvalRequest(
     maxOutputTokens,
     estimatedInputTokens: estimateTokens(bytes),
   }
+}
+
+/**
+ * A sha-256 of what every turn request shares before the case: the system prompt, and each tool's
+ * name, description and input schema, in the order they are sent. A measurement records it so a
+ * later run can tell the request shape it was taken on from the one that would be sent now.
+ */
+export async function fingerprintPrefix(
+  systemPrompt: string,
+  tools: Record<string, Tool>,
+): Promise<string> {
+  const described = []
+  for (const [name, definition] of Object.entries(tools)) {
+    const schema = await asSchema(definition.inputSchema).jsonSchema
+    described.push({ name, description: definition.description, schema })
+  }
+  return createHash('sha256')
+    .update(JSON.stringify({ systemPrompt, tools: described }))
+    .digest('hex')
+}
+
+/** The fingerprint of the request prefix the harness would send now. */
+export function requestPrefixFingerprint(): Promise<string> {
+  return fingerprintPrefix(buildSystemPrompt(), buildRecordOnlyTools())
 }
