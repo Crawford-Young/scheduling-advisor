@@ -25,12 +25,15 @@ import {
   pendingMigrations,
   summaryMarkdown,
   unrecordedMigrations,
+  validateAppliedRows,
 } from './migration-state.mjs'
 
 const url = process.env.DATABASE_URL ?? ''
 const migrationsFolder = path.resolve(process.env.MIGRATIONS_DIR || './src/db/migrations')
 const apply = process.env.APPLY === 'true'
 const targetSha = isCommitSha(process.env.TARGET_SHA) ? process.env.TARGET_SHA : undefined
+// Set once the migrator is about to run: an error after it is not "before anything ran".
+let applyStarted = false
 const UNRECORDED_LABEL = 'Not recorded as applied (the migrator will skip these)'
 
 /** Every row of drizzle's table, or [] when the table does not exist yet (nothing applied). */
@@ -39,8 +42,10 @@ async function readApplied(sql) {
     `"${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}"`,
   ])
   if (!exists) return []
-  return sql.query(
-    `SELECT hash, created_at FROM "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}" ORDER BY id`,
+  return validateAppliedRows(
+    await sql.query(
+      `SELECT hash, created_at FROM "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}" ORDER BY id`,
+    ),
   )
 }
 
@@ -68,6 +73,9 @@ function requireRegularFile(file, what) {
  * missing. parseJournal validates every tag before any of them reaches a path or the output.
  */
 function readEntries() {
+  if (fs.lstatSync(migrationsFolder).isSymbolicLink()) {
+    throw new Error('migrations folder is a symlink')
+  }
   const metaDir = path.join(migrationsFolder, 'meta')
   if (fs.lstatSync(metaDir).isSymbolicLink()) throw new Error('meta is a symlink')
   const journalPath = path.join(metaDir, '_journal.json')
@@ -166,6 +174,7 @@ async function main() {
 
   let failed = null
   if (pending.length > 0) {
+    applyStarted = true
     try {
       await migrate(drizzle(sql), { migrationsFolder })
     } catch (error) {
@@ -209,7 +218,7 @@ main().then(
   (error) => {
     const message = cleanErrorText(error instanceof Error ? error.message : String(error), url)
     console.error(`Error: ${message}`)
-    writeSummary(errorSummary(message))
+    writeSummary(errorSummary(message, { afterApply: applyStarted }))
     process.exitCode = 1
   },
 )

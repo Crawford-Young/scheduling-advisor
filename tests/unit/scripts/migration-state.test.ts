@@ -18,6 +18,7 @@ import {
   pendingMigrations,
   summaryMarkdown,
   unrecordedMigrations,
+  validateAppliedRows,
 } from '../../../scripts/db/migration-state.mjs'
 
 const journal = [
@@ -375,6 +376,44 @@ describe('errorSummary', () => {
   })
 })
 
+describe('errorSummary after an apply started', () => {
+  it('does not claim nothing ran', () => {
+    const md = errorSummary('connection reset', { afterApply: true })
+    expect(md).not.toContain('before anything ran')
+    expect(md).toContain('## Migrations: FAILED after the apply started')
+    expect(md).toContain('state unknown')
+    expect(md).toContain('connection reset')
+  })
+})
+
+describe('validateAppliedRows', () => {
+  const hash = 'a'.repeat(64)
+
+  it('returns well-formed rows untouched, including a null created_at', () => {
+    const rows = [
+      { hash, created_at: '1700000000000' },
+      { hash, created_at: 5 },
+      { hash, created_at: null },
+    ]
+    expect(validateAppliedRows(rows)).toBe(rows)
+  })
+
+  it.each([
+    ['a hash with a fake summary line', { hash: `${hash}\n::error::x`, created_at: '1' }],
+    ['a short hash', { hash: 'abc', created_at: '1' }],
+    ['a non-string hash', { hash: 7, created_at: '1' }],
+    ['a null hash', { hash: null, created_at: '1' }],
+    ['a created_at with text', { hash, created_at: '1\n- fake' }],
+    ['a negative created_at', { hash, created_at: '-1' }],
+    ['a fractional created_at', { hash, created_at: 1.5 }],
+    ['an object created_at', { hash, created_at: {} }],
+  ])('rejects %s without echoing it', (_label, row) => {
+    expect(() => validateAppliedRows([{ hash, created_at: '1' }, row as never])).toThrow(
+      /^migrations table row 1 has a malformed hash or created_at$/,
+    )
+  })
+})
+
 describe('summaryMarkdown', () => {
   const base = { journalCount: 3, appliedCount: 3, pending: [] as string[] }
 
@@ -408,6 +447,18 @@ describe('summaryMarkdown', () => {
     expect(md).toContain('**Apply refused: nothing ran.**')
     expect(md.indexOf('Apply refused')).toBeLessThan(md.indexOf('Not recorded as applied'))
     expect(md).not.toContain('Applied now')
+  })
+
+  it('gives the missing-file reason, not "not recorded", when .sql files are missing', () => {
+    const md = summaryMarkdown({
+      ...base,
+      apply: true,
+      refused: true,
+      missing: ['0003_gone'],
+    })
+    expect(md).toContain('**Apply refused: nothing ran.**')
+    expect(md).toContain('journal names .sql files that do not exist')
+    expect(md).not.toContain('listed as not recorded')
   })
 
   it('reports a failed apply: where, what may have landed, and the cause', () => {

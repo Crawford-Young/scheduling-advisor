@@ -57,6 +57,30 @@ export function parseJournal(text) {
   })
 }
 
+const HASH_PATTERN = /^[0-9a-f]{64}$/
+const CREATED_AT_PATTERN = /^\d{1,16}$/
+
+/**
+ * Rows read back from the migrations table are printed (hash, created_at), and a hostile
+ * migration can write anything into them: refuse a row whose hash is not sha256 hex or whose
+ * created_at is not a non-negative integer (or null, which reads as 0). Never echoes the value.
+ * @param {readonly AppliedRow[]} rows
+ * @returns {readonly AppliedRow[]}
+ */
+export function validateAppliedRows(rows) {
+  rows.forEach((row, i) => {
+    const at = row.created_at
+    const okAt =
+      at === null ||
+      (typeof at === 'number' && Number.isSafeInteger(at) && at >= 0) ||
+      (typeof at === 'string' && CREATED_AT_PATTERN.test(at))
+    if (typeof row.hash !== 'string' || !HASH_PATTERN.test(row.hash) || !okAt) {
+      throw new Error(`migrations table row ${i} has a malformed hash or created_at`)
+    }
+  })
+  return rows
+}
+
 /**
  * The `created_at` the migrator compares against: the newest row, or null when the table is
  * empty or missing. Postgres sorts NULL first under DESC, so a null row wins and reads as 0.
@@ -183,11 +207,16 @@ export function errorCause(error, secret) {
 }
 
 /**
- * Summary for a run that stopped before reading the database. Pass text built by this script.
+ * Summary for a run that stopped on an error. By default nothing ran; with `afterApply` the
+ * apply had started, so the database state is unknown. Pass text built by this script.
  * @param {string} message
+ * @param {{ afterApply?: boolean }} [options]
  */
-export function errorSummary(message) {
-  return `## Migrations: FAILED before anything ran\n\n${message}\n`
+export function errorSummary(message, options = {}) {
+  const title = options.afterApply
+    ? 'FAILED after the apply started (state unknown: re-run a dry run to read it)'
+    : 'FAILED before anything ran'
+  return `## Migrations: ${title}\n\n${message}\n`
 }
 
 /**
@@ -244,7 +273,9 @@ export function summaryMarkdown(report) {
   if (report.targetSha) parts.push(`Target commit: \`${report.targetSha}\``)
   if (report.refused) {
     parts.push(
-      '**Apply refused: nothing ran.** The entries listed as not recorded need a manual decision first (see README, "Applying migrations").',
+      missing.length > 0
+        ? '**Apply refused: nothing ran.** The journal names .sql files that do not exist, so the migrator would fail.'
+        : '**Apply refused: nothing ran.** The entries listed as not recorded need a manual decision first (see README, "Applying migrations").',
     )
   }
   if (report.failure) parts.push(failureBlock(report.failure))
