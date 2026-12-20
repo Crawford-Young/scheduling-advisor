@@ -57,7 +57,7 @@ async function caller(limiter?: RateLimiter): Promise<SignedIn | GoogleImportAct
 
 /**
  * "Sync now": syncs the caller's selected calendars, one at a time, within the
- * round's budget, and returns the tally. A press costs up to 20 calendar syncs,
+ * round's hold, and returns the tally. A press costs up to 20 calendar syncs,
  * so it has its own, slower limiter (#407).
  */
 export async function syncGoogleImportNow(): Promise<SyncNowResult> {
@@ -179,7 +179,7 @@ export async function setGoogleImportCalendarSelected(
 
 /**
  * Runs the calendars' first syncs after the response, as Sync now's bounded
- * round (`syncPickedCalendars`: one at a time, within its budget, each lease
+ * round (`syncPickedCalendars`: one at a time, within its hold, each lease
  * ending with the round's, #414). Never throws: a round that throws is logged
  * by its error's class name and Google's status and reason only.
  */

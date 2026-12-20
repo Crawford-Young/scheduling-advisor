@@ -21,6 +21,7 @@ import {
 } from '@/lib/schemas/detail-blocks'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { syncAfterRead } from '@/server/google-import/on-read'
+import { CHAT_ROUTE_MAX_DURATION_S } from '@/lib/chat/reply-pending'
 import {
   CHAT_TOOL_DEFINITIONS,
   CHAT_TOOL_NAMES,
@@ -132,6 +133,7 @@ const eventIdSchema = z.guid()
 
 const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
+const MS_PER_SECOND = 1000
 
 /**
  * The viewer-zone week holding `weekStart`: a bare `YYYY-MM-DD` is a day on
@@ -215,8 +217,9 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
         const week = weekOf(weekStart, timeZone)
         if (week === null) return BAD_WEEK_START
         // cybond-specs#44: a Google import over an hour old syncs after the
-        // response (`after()` holds in this streaming route), never awaited here.
-        syncAfterRead(userId)
+        // response (`after()` holds in this streaming route), never awaited here,
+        // its leases held for the route's whole lifetime (#407).
+        syncAfterRead(userId, CHAT_ROUTE_MAX_DURATION_S * MS_PER_SECOND)
         const { start, end } = week
         const weekEvents = await db
           .select()

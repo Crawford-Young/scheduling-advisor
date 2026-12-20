@@ -58,6 +58,7 @@ vi.mock('next/server', () => ({ after: afterMock }))
 vi.mock('@/server/google-import/runs', () => ({ syncIfStale: syncIfStaleMock }))
 
 import { reportMessage } from '@/lib/report-error'
+import { CHAT_ROUTE_MAX_DURATION_S } from '@/lib/chat/reply-pending'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { createEvent } from '@/server/actions/events'
@@ -69,6 +70,7 @@ import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
 import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
 import { logMeasureEntry } from '@/server/actions/measures'
 
+const MS_PER_SECOND = 1000
 const FIXED_EVENT_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 
 type ToolExecute = (params: unknown, options: unknown) => Promise<unknown>
@@ -334,7 +336,14 @@ describe('buildChatTools (habits model)', () => {
       })
       expect(result).toEqual({ weekStart: expect.any(String), events: [] })
       expect(afterMock).toHaveBeenCalledTimes(1)
-      await vi.waitFor(() => expect(syncIfStaleMock).toHaveBeenCalledExactlyOnceWith('u1'))
+      // Held for the chat route's whole lifetime (#407 review): `after()` lives that long here.
+      await vi.waitFor(() =>
+        expect(syncIfStaleMock).toHaveBeenCalledExactlyOnceWith(
+          'u1',
+          undefined,
+          CHAT_ROUTE_MAX_DURATION_S * MS_PER_SECOND,
+        ),
+      )
     })
 
     it('schedules no sync for a week start it refuses, which reads nothing', async () => {

@@ -14,12 +14,14 @@ import { logger } from '@/lib/logger'
  * `after()` cannot run (no request scope) the read goes on without a sync. The
  * sync is loaded only when the task runs, so a reader (Cy's chat route) never
  * loads the Google client, or the env it checks, just to schedule it.
+ * `holdForMs` is the reader's route lifetime (its `maxDuration`), which `after()`
+ * lives within; with none, the round holds for `SYNC_ON_READ_HOLD_MS` (#407).
  */
-export function syncAfterRead(userId: string): void {
+export function syncAfterRead(userId: string, holdForMs?: number): void {
   try {
     after(async () => {
       const { syncIfStale } = await import('@/server/google-import/runs')
-      return syncIfStale(userId)
+      return syncIfStale(userId, undefined, holdForMs)
     })
   } catch (err) {
     logger.warn(

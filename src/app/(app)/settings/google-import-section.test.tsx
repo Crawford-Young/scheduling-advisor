@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import type { ImportCalendarView } from '@/lib/google-import'
+import { SYNC_LEASE_EXPIRED_ERROR, type ImportCalendarView } from '@/lib/google-import'
 
 const mockConnectImport = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/google-calendar', () => ({
@@ -234,6 +234,14 @@ describe('GoogleImportSection', () => {
       )
       expect(screen.getByRole('checkbox', { name: 'Broken' })).toHaveAccessibleDescription(
         'The last sync failed. Try Sync now.',
+      )
+    })
+
+    // #407 review: a run that outlived its own lease names the cause, not a bare failure.
+    it('says a calendar whose last sync ran out of time saved nothing', () => {
+      renderSection([{ ...BROKEN, lastError: SYNC_LEASE_EXPIRED_ERROR }])
+      expect(screen.getByRole('checkbox', { name: 'Broken' })).toHaveAccessibleDescription(
+        'The last sync ran out of time and saved nothing. Try Sync now.',
       )
     })
 

@@ -31,6 +31,15 @@ import {
   MAX_DISPLAY_MINUTES,
 } from '@/lib/calendar-windows'
 
+/**
+ * Seconds this page's server actions may run (Next takes their `maxDuration`
+ * from the page). "Sync now" and a pick's first sync hold their calendars for
+ * `SYNC_NOW_HOLD_MS` (runs.ts, 60 s): pinned to the same, the function lives
+ * as long as the round's leases, whatever the platform's default (#407).
+ * A literal: Next reads it statically.
+ */
+export const maxDuration = 60
+
 interface SettingsPageProps {
   readonly searchParams: Promise<{ from?: string | string[] }>
 }

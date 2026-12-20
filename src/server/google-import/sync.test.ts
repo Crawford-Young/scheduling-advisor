@@ -59,6 +59,7 @@ import { eventSeries } from '@/db/schema'
 import {
   DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
+  SYNC_LEASE_EXPIRED_ERROR,
   type GoogleImportSummary,
 } from '@/lib/google-import'
 import { MAPPER_VERSION } from '@/lib/google-rrule'
@@ -80,6 +81,11 @@ const USER = 'user-a'
 const CAL = 'person@example.com'
 const NOW = new Date('2026-01-05T09:30:00.000Z')
 const LEASE = new Date(NOW.getTime() + SYNC_LEASE_MS)
+/** The batch guard's answer once it matches no row: `select 1 / count(*)` divides by zero. */
+const DIVISION_ERROR = Object.assign(new Error('division by zero'), {
+  name: 'NeonDbError',
+  code: '22012',
+})
 /**
  * A batch guard's "not yet started" test (#421): the run's `now` carried to the
  * batch's own instant by the time since the claim, on the database's clock.
@@ -223,6 +229,8 @@ interface Scenario {
   readonly keptOverrides?: unknown[][]
   /** Throws for the first statement that matches. */
   readonly fail?: { readonly on: RegExp; readonly error: Error }
+  /** The run's own lease ran out: the lease-expired write matches its row (#407). */
+  readonly leaseExpired?: boolean
 }
 
 const CLAIM =
@@ -246,6 +254,9 @@ const DONOR_TARGET_READ =
   /^select .* from "google_event_links" inner join "events" .*"google_event_links"\."id" in /
 const DONOR_SERIES_READ = /^select .* from "event_series" where /
 const MOVE = /^with "moved" as \(update "google_event_links" /
+/** The lease-expired write: `last_error` set only while this run's own lease has run out (#407). */
+const EXPIRED_WRITE =
+  /^update "google_import_calendars" set "last_error" = .* <= now\(\)\) returning /
 const RELEASED_READ =
   /^select "calendar_id", "google_event_id", "series_id", "ical_uid" from "google_event_links" /
 const KEPT_ROW_READ = /^select .* from "events" left join "check_ins" /
@@ -290,6 +301,7 @@ function play(scenario: Scenario): void {
     if (DONOR_SERIES_READ.test(call.sql)) return scenario.donorSeries ?? []
     if (MOVE.test(call.sql)) return [[1]]
     if (GUARD.test(call.sql)) return [[1]]
+    if (EXPIRED_WRITE.test(call.sql)) return scenario.leaseExpired === true ? [[USER]] : []
     return []
   }
 }
@@ -430,10 +442,13 @@ describe('the lease', () => {
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
 
     // drizzle wraps a failed statement in DrizzleQueryError: the code is its cause's.
-    // A lost lease is told apart from a failure, and records no last_error: the
-    // calendar is a newer run's (or was deselected) now.
+    // A lost lease is told apart from a failure. Its last_error is written only
+    // while the lease is still this run's and has run out (#407): here no row
+    // matches (the calendar is a newer run's, or was deselected), so none is.
     expect(outcome).toEqual({ kind: 'lost-lease' })
-    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
+    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([
+      expect.objectContaining({ sql: expect.stringMatching(EXPIRED_WRITE) }),
+    ])
     expect(logger.error).not.toHaveBeenCalled()
     expect(logger.info).toHaveBeenCalledWith(
       { userId: USER },
@@ -465,6 +480,46 @@ describe('the lease', () => {
     expect(
       batchCalls().filter((call) => !/^update "google_import_calendars"/.test(call.sql)),
     ).toEqual([guard])
+  })
+
+  // #407 review: a run that outlives its own lease is a failure the person can
+  // see, recorded only while the lease is still this run's and has run out, so
+  // staleness backs the next on-read round off instead of repeating it at once.
+  it('records write:LeaseExpired when its own lease ran out before the batch', async () => {
+    play({ fail: { on: GUARD, error: DIVISION_ERROR }, leaseExpired: true })
+
+    const outcome = await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(outcome).toEqual({ kind: 'failed', error: SYNC_LEASE_EXPIRED_ERROR })
+    const writes = callsMatching(/^update "google_import_calendars" set "last_error"/)
+    expect(writes).toHaveLength(1)
+    expect(shape(writes[0]!.sql)).toBe(
+      'update "google_import_calendars" set "last_error" = ?, "last_error_at" = ?, "updated_at" = ? where ' +
+        '((("google_import_calendars"."user_id" = ? and "google_import_calendars"."calendar_id" = ?)' +
+        ' and "google_import_calendars"."sync_locked_until" = ?) and "google_import_calendars"."selected" = ?' +
+        ' and "google_import_calendars"."sync_locked_until" <= now()) returning "user_id"',
+    )
+    expect(writes[0]!.params).toEqual([
+      SYNC_LEASE_EXPIRED_ERROR,
+      NOW.toISOString(),
+      NOW.toISOString(),
+      USER,
+      CAL,
+      LEASE.toISOString(),
+      true,
+    ])
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER, stage: 'write', errorName: 'LeaseExpired' },
+      'Google calendar sync failed',
+    )
+    expect(logger.info).not.toHaveBeenCalledWith(
+      { userId: USER },
+      'Google calendar sync lost its lease',
+    )
+    // The release still follows, under the lease this run claimed.
+    expect(proxy.calls.at(-1)!.sql).toMatch(
+      /^update "google_import_calendars" set "sync_locked_until"/,
+    )
   })
 })
 
@@ -3401,11 +3456,12 @@ describe('#377 a deselected calendar’s link moves here', () => {
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(outcome).toEqual({ kind: 'lost-lease' })
-    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
-    // The guard's token and cursor rolled back with the batch: the move was its last statement.
+    // The guard's token and cursor rolled back with the batch: the move was its last
+    // statement. The lease is still live, so the lease-expired write matches nothing.
     expect(batchCalls().map((call) => call.sql)).toEqual([
       expect.stringMatching(GUARD),
       expect.stringMatching(MOVE),
+      expect.stringMatching(EXPIRED_WRITE),
       expect.stringMatching(/^update "google_import_calendars" set "sync_locked_until"/),
     ])
     expect(logger.error).not.toHaveBeenCalled()

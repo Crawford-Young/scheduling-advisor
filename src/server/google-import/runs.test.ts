@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The rounds of calendar syncs (cybond-specs#44): one person's "Sync now", and
 // the on-read sync that runs it when their newest sync is over an hour old,
-// within a time budget. The reads go through a real drizzle query builder on
+// within a time hold. The reads go through a real drizzle query builder on
 // the pg-proxy driver, as sync.test.ts does; the one-calendar engine is mocked.
 
 interface Call {
@@ -40,9 +40,8 @@ vi.mock('@/db', async () => {
 import { SYNC_INTERVAL_MINUTES } from '@/lib/google-import'
 import {
   MAX_SYNC_NOW_CALENDARS,
-  SYNC_NOW_BUDGET_MS,
+  MIN_LEASE_SHARE,
   SYNC_NOW_HOLD_MS,
-  SYNC_ON_READ_BUDGET_MS,
   SYNC_ON_READ_HOLD_MS,
   syncIfStale,
   syncPickedCalendars,
@@ -78,6 +77,16 @@ const T1 = new Date('2027-01-05T12:00:00Z')
 const T2 = new Date('2027-01-05T12:00:01Z')
 const T3 = new Date('2027-01-05T12:00:02Z')
 const T4 = new Date('2027-01-05T12:00:03Z')
+
+/**
+ * The shortest lease a round starts a calendar with (#407 review): with less of
+ * its hold left, the calendar waits for a later round.
+ */
+const SYNC_NOW_MIN_LEASE_MS = SYNC_NOW_HOLD_MS * MIN_LEASE_SHARE
+const ON_READ_MIN_LEASE_MS = SYNC_ON_READ_HOLD_MS * MIN_LEASE_SHARE
+/** The first instant after a round's start that leaves under the minimum lease. */
+const SYNC_NOW_TOO_LATE_MS = SYNC_NOW_HOLD_MS - SYNC_NOW_MIN_LEASE_MS + 1
+const ON_READ_TOO_LATE_MS = SYNC_ON_READ_HOLD_MS - ON_READ_MIN_LEASE_MS + 1
 
 /** The lease a Sync now round gives a calendar it starts at `now`: until its hold ends (#407). */
 function syncNowLease(now: Date, start = T1): number {
@@ -241,35 +250,64 @@ describe('syncUserCalendars', () => {
     })
   })
 
-  // #407: up to 20 calendars in one server action. The round starts none past
-  // its budget, and each calendar's lease ends when the round's hold does, so a
-  // killed function leaves no calendar leased for the full SYNC_LEASE_MS.
+  // #407: up to 20 calendars in one server action. Each calendar's lease ends
+  // when the round's hold does, so a killed function leaves no calendar leased
+  // for the full SYNC_LEASE_MS, and none starts with under the minimum lease.
   it("holds every calendar it starts only until the round's hold ends (#407, #411)", async () => {
     proxy.rows = [
       [USER, CAL],
       [USER, WORK],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const late = new Date(T1.getTime() + SYNC_NOW_BUDGET_MS - 1)
+    const late = new Date(T1.getTime() + SYNC_NOW_TOO_LATE_MS - 1)
     await syncUserCalendars(USER, clockOf(T1, late))
-    const ends = engine.syncGoogleCalendar.mock.calls.map(
-      ([, , now, , leaseMs]) => (now as Date).getTime() + (leaseMs as number),
-    )
+    const calls = engine.syncGoogleCalendar.mock.calls
+    const ends = calls.map(([, , now, , leaseMs]) => (now as Date).getTime() + (leaseMs as number))
     expect(ends).toEqual([T1.getTime() + SYNC_NOW_HOLD_MS, T1.getTime() + SYNC_NOW_HOLD_MS])
-    expect(SYNC_NOW_HOLD_MS).toBeGreaterThan(SYNC_NOW_BUDGET_MS)
+    // The last calendar a round starts still has the minimum lease (#407 review).
+    expect(calls.map((call) => call[4])).toEqual([SYNC_NOW_HOLD_MS, SYNC_NOW_MIN_LEASE_MS])
   })
 
-  it('starts no calendar once its budget is spent, and counts the rest as deferred (#407)', async () => {
+  it('starts no calendar with under the minimum lease left, and counts the rest as deferred (#407)', async () => {
     proxy.rows = [
       [USER, CAL],
       [USER, WORK],
       [USER, 'third'],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const spent = new Date(T1.getTime() + SYNC_NOW_BUDGET_MS)
+    const spent = new Date(T1.getTime() + SYNC_NOW_TOO_LATE_MS)
     const tally = await syncUserCalendars(USER, clockOf(T1, T2, spent))
     expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0, deferred: 1 })
     expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[1])).toEqual([CAL, WORK])
+  })
+
+  // #407 review: a clock that steps back never stretches a lease past the hold.
+  it('gives a calendar at most the whole hold when the clock steps back', async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    const stepBack = new Date(T1.getTime() - SYNC_NOW_HOLD_MS)
+    await syncUserCalendars(USER, clockOf(T1, stepBack))
+    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[4])).toEqual([
+      SYNC_NOW_HOLD_MS,
+      SYNC_NOW_HOLD_MS,
+    ])
+  })
+})
+
+// #407 review: each round's hold is its reader's whole lifetime, and a calendar
+// starts only with at least half of it left.
+describe('the round holds', () => {
+  const SETTINGS_PAGE_MAX_DURATION_MS = 60_000
+  const MCP_ROUTE_MAX_DURATION_MS = 30_000
+  const HALF = 0.5
+
+  it("match their readers' lifetimes: the Settings page's actions, and the MCP route", () => {
+    expect(SYNC_NOW_HOLD_MS).toBe(SETTINGS_PAGE_MAX_DURATION_MS)
+    expect(SYNC_ON_READ_HOLD_MS).toBe(MCP_ROUTE_MAX_DURATION_MS)
+    expect(MIN_LEASE_SHARE).toBe(HALF)
   })
 })
 
@@ -288,9 +326,9 @@ describe('syncPickedCalendars', () => {
     expect(proxy.calls).toEqual([])
   })
 
-  it('starts no pick past the budget and logs counts only', async () => {
+  it('starts no pick with under the minimum lease left and logs counts only', async () => {
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'failed', error: 'list:Error' })
-    const spent = new Date(T1.getTime() + SYNC_NOW_BUDGET_MS)
+    const spent = new Date(T1.getTime() + SYNC_NOW_TOO_LATE_MS)
     const tally = await syncPickedCalendars(USER, [CAL, WORK], clockOf(T1, spent))
     expect(tally).toEqual({ synced: 0, failed: 1, skipped: 0, lostLease: 0, deferred: 1 })
     expect(logger.info).toHaveBeenCalledWith(
@@ -430,7 +468,7 @@ describe('syncIfStale', () => {
     expect(engine.syncGoogleCalendar).toHaveBeenCalledTimes(1)
   })
 
-  it('starts no calendar once the budget is spent and defers the rest to a later read', async () => {
+  it('starts no calendar with under the minimum lease left and defers the rest to a later read', async () => {
     proxy.queue = [
       state(3, null),
       [
@@ -440,23 +478,51 @@ describe('syncIfStale', () => {
       ],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const clock = clockOf(T1, at(SYNC_ON_READ_BUDGET_MS - 1), at(SYNC_ON_READ_BUDGET_MS))
+    const clock = clockOf(T1, at(ON_READ_TOO_LATE_MS - 1), at(ON_READ_TOO_LATE_MS))
     expect(await syncIfStale(USER, clock)).toEqual({
       kind: 'ran',
       tally: { synced: 1, failed: 0, skipped: 0, lostLease: 0 },
       deferred: 2,
     })
+    // The calendar started last still has the minimum lease.
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [
-        USER,
-        CAL,
-        at(SYNC_ON_READ_BUDGET_MS - 1),
-        expect.any(Function),
-        SYNC_ON_READ_HOLD_MS - (SYNC_ON_READ_BUDGET_MS - 1),
-      ],
+      [USER, CAL, at(ON_READ_TOO_LATE_MS - 1), expect.any(Function), ON_READ_MIN_LEASE_MS],
     ])
-    // A calendar started at the budget's edge still holds its lease a while.
-    expect(SYNC_ON_READ_HOLD_MS).toBeGreaterThan(SYNC_ON_READ_BUDGET_MS)
+  })
+
+  // #407 review: each reader's round holds for its route's own lifetime, so a
+  // long-lived reader (Cy's chat route, 300 s) gives a slow calendar the time.
+  it("holds for the reader's lifetime when the read passes one", async () => {
+    const CHAT_HOLD_MS = 300_000
+    proxy.queue = [
+      state(3, null),
+      [
+        [USER, CAL],
+        [USER, WORK],
+        [USER, 'third'],
+      ],
+    ]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    const tooLate = CHAT_HOLD_MS * (1 - MIN_LEASE_SHARE) + 1
+    const clock = clockOf(T1, at(1), at(tooLate - 1), at(tooLate))
+    expect(await syncIfStale(USER, clock, CHAT_HOLD_MS)).toEqual({
+      kind: 'ran',
+      tally: { synced: 2, failed: 0, skipped: 0, lostLease: 0 },
+      deferred: 1,
+    })
+    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[4])).toEqual([
+      CHAT_HOLD_MS - 1,
+      CHAT_HOLD_MS * MIN_LEASE_SHARE,
+    ])
+  })
+
+  it("never gives a calendar more than the hold when the clock reads before the round's start", async () => {
+    proxy.queue = [state(1, null), [[USER, CAL]]]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    await syncIfStale(USER, clockOf(T1, ago(SYNC_ON_READ_HOLD_MS)))
+    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[4])).toEqual([
+      SYNC_ON_READ_HOLD_MS,
+    ])
   })
 
   it('swallows a failed read: logs a class name, never the message, and never throws', async () => {
@@ -558,7 +624,7 @@ describe('the duplicate collapse after a round (#377)', () => {
     expect(collapse.collapseDuplicates).not.toHaveBeenCalled()
   })
 
-  it('plans the collapse after a stale round, within its budget', async () => {
+  it('plans the collapse after a stale round, within its hold', async () => {
     proxy.queue = [
       [[1, ago(SYNC_INTERVAL_MINUTES * 60_000 + 1).toISOString(), false]],
       [[USER, CAL]],
@@ -568,7 +634,7 @@ describe('the duplicate collapse after a round (#377)', () => {
     expect(collapse.collapseDuplicates.mock.calls).toEqual([[USER]])
   })
 
-  it('leaves the collapse to a later read when the budget cut the round', async () => {
+  it('leaves the collapse to a later read when the hold cut the round', async () => {
     proxy.queue = [
       [[2, null, false]],
       [
@@ -577,7 +643,7 @@ describe('the duplicate collapse after a round (#377)', () => {
       ],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const later = new Date(T1.getTime() + SYNC_ON_READ_BUDGET_MS)
+    const later = new Date(T1.getTime() + ON_READ_TOO_LATE_MS)
     await syncIfStale(USER, clockOf(T1, T1, later))
     expect(engine.syncGoogleCalendar).toHaveBeenCalledTimes(1)
     expect(collapse.collapseDuplicates).not.toHaveBeenCalled()

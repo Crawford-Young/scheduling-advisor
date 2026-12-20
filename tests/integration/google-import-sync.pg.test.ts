@@ -26,7 +26,11 @@ import {
   googleImportCalendars,
   users,
 } from '@/db/schema'
-import { DESELECTED_ETAG, FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import {
+  DESELECTED_ETAG,
+  FIRST_SYNC_PAST_DAYS,
+  SYNC_LEASE_EXPIRED_ERROR,
+} from '@/lib/google-import'
 import {
   disconnectImport,
   restoreImport,
@@ -1112,6 +1116,55 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     expect(outcome).toMatchObject({ kind: 'synced' })
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, syncLockedUntil: null })
     expect((await counts()).events).toBeGreaterThan(0)
+  })
+
+  // #407 review: a run that outlives its own lease records why, so Settings shows
+  // it and the on-read sync backs off for its hour instead of repeating it at once.
+  const SHORT_LEASE_MS = 1
+  const OUTRUN_LEASE_MS = 50
+  const outrunLease = () => new Promise((resolve) => setTimeout(resolve, OUTRUN_LEASE_MS))
+
+  it('#407: a run that outlives its own lease records write:LeaseExpired and backs off', async () => {
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      await outrunLease()
+      return listed(FIRST, TOKEN_1)
+    })
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, NOW, undefined, SHORT_LEASE_MS)
+
+    expect(outcome).toEqual({ kind: 'failed', error: SYNC_LEASE_EXPIRED_ERROR })
+    expect(await counts()).toEqual({ links: 0, events: 0, series: 0 })
+    expect(await calendarState()).toMatchObject({
+      syncToken: null,
+      firstSyncedAt: null,
+      lastError: SYNC_LEASE_EXPIRED_ERROR,
+      lastErrorAt: NOW,
+      // Its own lease, so its release still frees the calendar.
+      syncLockedUntil: null,
+    })
+    // The recorded failure is the newest run: the on-read sync waits out its hour.
+    expect(await syncIfStale(OWNER, () => NOW)).toEqual({ kind: 'fresh' })
+  })
+
+  it('#407: a run whose lease ran out and another run took over stays silent', async () => {
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      await outrunLease()
+      await db
+        .update(googleImportCalendars)
+        .set({ syncLockedUntil: OTHER_LEASE })
+        .where(eq(googleImportCalendars.userId, OWNER))
+      return listed(FIRST, TOKEN_1)
+    })
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, NOW, undefined, SHORT_LEASE_MS)
+
+    expect(outcome).toEqual({ kind: 'lost-lease' })
+    expect(await counts()).toEqual({ links: 0, events: 0, series: 0 })
+    expect(await calendarState()).toMatchObject({
+      syncLockedUntil: OTHER_LEASE,
+      lastError: null,
+      lastErrorAt: null,
+    })
   })
 })
 

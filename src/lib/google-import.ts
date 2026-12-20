@@ -72,6 +72,13 @@ export const FIRST_SYNC_PAST_DAYS = 30
 export const SYNC_INTERVAL_MINUTES = 60
 
 /**
+ * The `last_error` of a run that outlived its own lease (#407 review): its
+ * batch rolled back, so it saved nothing. Recorded so Settings names the cause
+ * and the on-demand sync waits out `SYNC_INTERVAL_MINUTES` before retrying.
+ */
+export const SYNC_LEASE_EXPIRED_ERROR = 'write:LeaseExpired'
+
+/**
  * The two answers to "keep or remove the imported rows?" on disconnect: `keep`
  * detaches the links, `remove` deletes the rows the sync itself could delete.
  */
@@ -85,13 +92,17 @@ export interface GoogleSyncTally {
   readonly failed: number
   /** Not run: deselected, or another run holds the calendar's lease. */
   readonly skipped: number
-  /** Ran, but lost its lease or selection before it wrote: nothing applied, no error. */
+  /**
+   * Ran, but another run took its lease over (or the calendar was deselected)
+   * before it wrote: nothing applied, no error. A run whose own lease ran out
+   * is `failed` (`SYNC_LEASE_EXPIRED_ERROR`).
+   */
   readonly lostLease: number
 }
 
-/** A round with a time budget ("Sync now", a pick's first sync): its tally and what it left. */
+/** A round with a time hold ("Sync now", a pick's first sync): its tally and what it left. */
 export interface SyncNowTally extends GoogleSyncTally {
-  /** Not started: the round's time ran out first (#407). A later round syncs them. */
+  /** Not started: under half the round's hold was left (#407). A later round syncs them. */
   readonly deferred: number
 }
 

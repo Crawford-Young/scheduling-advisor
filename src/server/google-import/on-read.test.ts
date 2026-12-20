@@ -29,12 +29,22 @@ describe('syncAfterRead', () => {
     expect(runs.syncIfStale).not.toHaveBeenCalled()
   })
 
-  it("runs the person's stale sync when after() calls back", async () => {
+  it("runs the person's stale sync when after() calls back, with the default hold", async () => {
     runs.syncIfStale.mockResolvedValueOnce({ kind: 'fresh' })
     syncAfterRead(USER)
     const task = next.after.mock.calls[0]![0] as () => Promise<unknown>
     await expect(task()).resolves.toEqual({ kind: 'fresh' })
-    expect(runs.syncIfStale).toHaveBeenCalledWith(USER)
+    // The wall clock, and the round's own default hold (`SYNC_ON_READ_HOLD_MS`).
+    expect(runs.syncIfStale).toHaveBeenCalledExactlyOnceWith(USER, undefined, undefined)
+  })
+
+  // #407 review: a reader whose route lives longer passes its lifetime as the hold.
+  it("passes the reader's lifetime on as the round's hold", async () => {
+    const READER_LIFETIME_MS = 300_000
+    syncAfterRead(USER, READER_LIFETIME_MS)
+    const task = next.after.mock.calls[0]![0] as () => Promise<unknown>
+    await task()
+    expect(runs.syncIfStale).toHaveBeenCalledExactlyOnceWith(USER, undefined, READER_LIFETIME_MS)
   })
 
   it('never throws when after() is unavailable: logs the class name and the read goes on', () => {

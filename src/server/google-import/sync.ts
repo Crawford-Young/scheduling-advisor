@@ -29,6 +29,7 @@ import {
   DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
   MAX_IMPORT_ERROR_LENGTH,
+  SYNC_LEASE_EXPIRED_ERROR,
   googleCalendarColor,
   type GoogleImportSummary,
 } from '@/lib/google-import'
@@ -132,6 +133,8 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
 /** Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with no row. */
 const DIVISION_BY_ZERO = '22012'
+/** The error name a run that outlived its own lease logs (`SYNC_LEASE_EXPIRED_ERROR`'s, #407). */
+const LEASE_EXPIRED_NAME = 'LeaseExpired'
 const HTTP_CLIENT_ERROR = 400
 const HTTP_SERVER_ERROR = 500
 /**
@@ -148,7 +151,11 @@ export type SyncOutcome =
   | { readonly kind: 'skipped' }
   | { readonly kind: 'synced'; readonly summary: GoogleImportSummary }
   | { readonly kind: 'failed'; readonly error: string }
-  /** The guard found the lease gone (expired and re-claimed) or the calendar deselected. */
+  /**
+   * The guard found the lease another run's or freed (a Restore, a disconnect),
+   * or the calendar deselected. A run that outlived its own lease is `failed`
+   * with `SYNC_LEASE_EXPIRED_ERROR` instead (#407 review).
+   */
   | { readonly kind: 'lost-lease' }
 
 /** A stage name for `last_error`: where the run stopped, never what it read. */
@@ -1664,7 +1671,8 @@ async function run(
  * `readCalendarList` serves the colour backfill: a round passes its one shared
  * reader (runs.ts); alone, the run reads calendarList at most once. `leaseMs`
  * is how long the claim holds: a round's time left, whole milliseconds, at
- * least one and never more than `SYNC_LEASE_MS` (#407, #411).
+ * least one and never more than `SYNC_LEASE_MS` (#407, #411). A run that
+ * outlives it writes nothing and records `SYNC_LEASE_EXPIRED_ERROR`.
  */
 export async function syncGoogleCalendar(
   userId: string,
@@ -1719,8 +1727,28 @@ export async function syncGoogleCalendar(
     const { stage, original }: { readonly stage: Stage; readonly original: unknown } =
       err instanceof StageError ? err : { stage: 'write', original: err }
     if (stage === 'write' && sqlState(original) === DIVISION_BY_ZERO) {
-      // The guard matched no row: another run holds the calendar now, or it was
-      // deselected. Nothing applied, and its last_error is not this run's to write.
+      // The guard matched no row, so nothing applied. When the lease is still
+      // this run's and has run out, the run outlived it: record that, so the
+      // person sees it and the on-demand sync backs off (#407 review). Otherwise
+      // another run holds the calendar now, or it was deselected: not ours to write.
+      const [expired] = await db
+        .update(googleImportCalendars)
+        .set({ lastError: SYNC_LEASE_EXPIRED_ERROR, lastErrorAt: now, updatedAt: now })
+        .where(
+          and(
+            held,
+            eq(googleImportCalendars.selected, true),
+            lte(googleImportCalendars.syncLockedUntil, sql`now()`),
+          ),
+        )
+        .returning({ userId: googleImportCalendars.userId })
+      if (expired) {
+        logger.error(
+          { userId, stage: 'write', errorName: LEASE_EXPIRED_NAME },
+          'Google calendar sync failed',
+        )
+        return { kind: 'failed', error: SYNC_LEASE_EXPIRED_ERROR }
+      }
       logger.info({ userId }, 'Google calendar sync lost its lease')
       return { kind: 'lost-lease' }
     }

@@ -471,7 +471,10 @@ describe('CalendarPage', () => {
     render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     expect(screen.getByTestId('calendar-client')).toBeInTheDocument()
     expect(afterMock).toHaveBeenCalledTimes(1)
-    await vi.waitFor(() => expect(syncIfStaleMock).toHaveBeenCalledExactlyOnceWith('user-1'))
+    // The page pins no maxDuration, so it passes no hold: the on-read default.
+    await vi.waitFor(() =>
+      expect(syncIfStaleMock).toHaveBeenCalledExactlyOnceWith('user-1', undefined, undefined),
+    )
   })
 
   it('schedules no sync for the first run, which shows no stored events', async () => {

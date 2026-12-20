@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
-import SettingsPage from './page'
+import SettingsPage, { maxDuration } from './page'
 import SettingsLoading from './loading'
 
 const authMock = vi.hoisted(() => vi.fn())
@@ -106,6 +106,9 @@ function headingLevels(): number[] {
   return screen.getAllByRole('heading').map((heading) => Number(heading.tagName.slice(1)))
 }
 
+/** A Sync now round's hold, `SYNC_NOW_HOLD_MS` in `runs.ts`, in seconds (#407). */
+const SYNC_NOW_HOLD_S = 60
+
 describe('SettingsPage', () => {
   // cybond-specs#44: the import picker shows only while Google Calendar is connected.
   describe('Import from Google Calendar', () => {
@@ -166,35 +169,43 @@ describe('SettingsPage', () => {
     })
   })
 
-  // #407: a disconnect that cleared the tokens but failed to stop the import
-  // leaves calendars selected while Google is not connected. The control to
-  // finish it (keep or remove the imported events) stays reachable.
-  describe('An unfinished disconnect', () => {
+  // #407: calendars still selected while Google is not connected (a disconnect
+  // whose import step failed, or a grant Google revoked). Reconnect, and stopping
+  // the import (keep or remove the imported events), stay reachable.
+  describe('Not connected with calendars still selected', () => {
+    const STOP = 'Stop the import'
     beforeEach(() => hasSelectedMock.mockClear())
 
-    it('offers to finish it, asking about the imported events, while not connected', async () => {
+    it('offers Reconnect, and stopping the import with its question, while not connected', async () => {
       hasSelectedMock.mockResolvedValueOnce(true)
       await renderPage()
       expect(hasSelectedMock).toHaveBeenCalledWith('user-1')
       const integrations = screen.getByRole('region', { name: 'Integrations' })
-      expect(within(integrations).getByRole('button', { name: 'Connect' })).toBeInTheDocument()
-      fireEvent.click(within(integrations).getByRole('button', { name: 'Finish disconnecting' }))
+      expect(within(integrations).getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+      fireEvent.click(within(integrations).getByRole('button', { name: STOP }))
       expect(
-        await screen.findByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
+        await screen.findByRole('alertdialog', { name: 'Stop the Google Calendar import?' }),
       ).toBeInTheDocument()
     })
 
     it('offers nothing when no calendar is still selected', async () => {
       await renderPage()
-      expect(screen.queryByRole('button', { name: 'Finish disconnecting' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: STOP })).not.toBeInTheDocument()
     })
 
     it('is not read while Google Calendar is connected', async () => {
       connectionMock.mockResolvedValueOnce('connected')
       await renderPage()
       expect(hasSelectedMock).not.toHaveBeenCalled()
-      expect(screen.queryByRole('button', { name: 'Finish disconnecting' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: STOP })).not.toBeInTheDocument()
     })
+  })
+
+  // #407 review: Sync now and a pick's first sync are this page's server
+  // actions, which live as long as its maxDuration. Pinned to their round's
+  // whole hold (SYNC_NOW_HOLD_MS, 60 s), a run never outlives its function.
+  it("lives as long as a Sync now round's hold (maxDuration)", () => {
+    expect(maxDuration).toBe(SYNC_NOW_HOLD_S)
   })
 
   it('shows the Reminders switch off when there are no saved prefs', async () => {

@@ -89,13 +89,17 @@ export function IntegrationsSection({
           label="Google Calendar"
           description={
             unfinished
-              ? "Not connected, but the last disconnect didn't finish: finish it to stop the import."
+              ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
               : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
           }
           trailing={
             connected ? (
               hasImportedCalendars ? (
-                <DisconnectWithImport onDisconnect={handleDisconnect} disabled={isPending} />
+                <DisconnectWithImport
+                  onDisconnect={handleDisconnect}
+                  disabled={isPending}
+                  copy={DISCONNECT_COPY}
+                />
               ) : (
                 <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
                   Disconnect
@@ -103,14 +107,14 @@ export function IntegrationsSection({
               )
             ) : unfinished ? (
               <div className="flex flex-wrap justify-end gap-2">
+                <Button onClick={handleConnect} disabled={isPending}>
+                  Reconnect
+                </Button>
                 <DisconnectWithImport
                   onDisconnect={handleDisconnect}
                   disabled={isPending}
-                  triggerLabel="Finish disconnecting"
+                  copy={STOP_IMPORT_COPY}
                 />
-                <Button onClick={handleConnect} disabled={isPending}>
-                  Connect
-                </Button>
               </div>
             ) : (
               <Button onClick={handleConnect} disabled={isPending}>
@@ -126,18 +130,43 @@ export function IntegrationsSection({
   )
 }
 
+/** The words of a keep-or-remove dialog: its button, title, description and action. */
+interface DisconnectCopy {
+  readonly trigger: string
+  readonly title: string
+  readonly description: string
+  readonly action: string
+}
+
+const DISCONNECT_COPY: DisconnectCopy = {
+  trigger: 'Disconnect',
+  title: 'Disconnect Google Calendar?',
+  description: 'Cy stops adding events to Google, and nothing more is imported from it.',
+  action: 'Disconnect',
+}
+
+/**
+ * Not connected with calendars still selected (#407): a disconnect whose import
+ * step failed, or a grant Google revoked. The same action stops the import.
+ */
+const STOP_IMPORT_COPY: DisconnectCopy = {
+  trigger: 'Stop the import',
+  title: 'Stop the Google Calendar import?',
+  description: 'Nothing more is imported from Google Calendar.',
+  action: 'Stop the import',
+}
+
 interface DisconnectWithImportProps {
   readonly onDisconnect: (imported: ImportDisconnectMode) => void
   readonly disabled: boolean
-  /** The button that opens the dialog: Disconnect, or Finish disconnecting (#407). */
-  readonly triggerLabel?: string
+  readonly copy: DisconnectCopy
 }
 
-/** Disconnect for a person importing from Google: keep (the default) or remove its events. */
+/** Disconnect, or stop the import, for a person importing from Google: keep (the default) or remove its events. */
 function DisconnectWithImport({
   onDisconnect,
   disabled,
-  triggerLabel = 'Disconnect',
+  copy,
 }: DisconnectWithImportProps): React.JSX.Element {
   const id = useId()
   const [imported, setImported] = useState<ImportDisconnectMode>('keep')
@@ -145,15 +174,13 @@ function DisconnectWithImport({
     <AlertDialog onOpenChange={(open) => (open ? setImported('keep') : undefined)}>
       <AlertDialogTrigger asChild>
         <Button variant="outline" disabled={disabled}>
-          {triggerLabel}
+          {copy.trigger}
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
         <AlertDialogHeader>
-          <AlertDialogTitle>Disconnect Google Calendar?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Cy stops adding events to Google, and nothing more is imported from it.
-          </AlertDialogDescription>
+          <AlertDialogTitle>{copy.title}</AlertDialogTitle>
+          <AlertDialogDescription>{copy.description}</AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-2">
           <p id={`${id}-label`} className="text-foreground text-sm font-medium">
@@ -190,7 +217,9 @@ function DisconnectWithImport({
         </div>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={() => onDisconnect(imported)}>Disconnect</AlertDialogAction>
+          <AlertDialogAction onClick={() => onDisconnect(imported)}>
+            {copy.action}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
