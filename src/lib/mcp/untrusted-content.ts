@@ -32,17 +32,19 @@ const LF = '\n'
 // Every other control character (C0, DEL, C1) is removed. LF is spared: only
 // a multi-line field still holds one at this point.
 const CONTROL_CHARACTERS = /(?!\n)\p{Cc}/gu
-// Spaces around a line break, then three or more breaks in a row (two is one
-// blank line, the most kept).
-const SPACES_AROUND_BREAK = / *\n */g
+// Spaces of any kind (NBSP, U+3000, every Zs) around a line break, then three
+// or more breaks in a row (two is one blank line, the most kept).
+const SPACES_AROUND_BREAK = /[^\S\n]*\n[^\S\n]*/g
 const EXTRA_BREAKS = /\n{3,}/g
 const BLANK_LINE = '\n\n'
+// A cut that lands just after a break leaves breaks at its end.
+const TRAILING_BREAKS = /\n+$/
 // Bidi controls: the Arabic letter mark, the direction marks, the embeddings
 // and overrides (U+202A to U+202E) and the isolates (U+2066 to U+2069).
 const BIDI_CONTROLS = /\p{Bidi_Control}/gu
 // Characters that draw nothing and so can hide text from the person reading
 // while a model still reads it: the soft hyphen (AD), the Hangul fillers
-// (115F, 1160, 3164), the Mongolian vowel separator (180E), the zero-width
+// (115F, 1160, 3164, FFA0), the Mongolian vowel separator (180E), the zero-width
 // space (200B), the word joiner and invisible operators (2060 to 2064), the
 // deprecated format characters (206A to 206F), the byte-order mark (FEFF),
 // the interlinear annotation marks (FFF9 to FFFB), the whole tag block (E0000
@@ -54,7 +56,7 @@ const BIDI_CONTROLS = /\p{Bidi_Control}/gu
 // emoji sequences, Indic scripts and Persian need, and the variation
 // selectors FE00 to FE0F, which pick an emoji's presentation.
 const INVISIBLE_CHARACTERS =
-  /[\u{AD}\u{115F}\u{1160}\u{180E}\u{200B}\u{2060}-\u{2064}\u{206A}-\u{206F}\u{3164}\u{FEFF}\u{FFF9}-\u{FFFB}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu
+  /[\u{AD}\u{115F}\u{1160}\u{180E}\u{200B}\u{2060}-\u{2064}\u{206A}-\u{206F}\u{3164}\u{FFA0}\u{FEFF}\u{FFF9}-\u{FFFB}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu
 
 // Characters the reads KEEP, because real text needs them, that still draw
 // nothing when they are all a text holds: every format character (category
@@ -98,7 +100,12 @@ function cut(text: string, max: number, lines: Lines): string {
   const clean = stripped(text, lines)
   const characters = Array.from(clean)
   if (characters.length <= cap) return clean
-  return characters.slice(0, cap - ELLIPSIS.length).join('') + ELLIPSIS
+  return (
+    characters
+      .slice(0, cap - ELLIPSIS.length)
+      .join('')
+      .replace(TRAILING_BREAKS, '') + ELLIPSIS
+  )
 }
 
 /**
@@ -117,9 +124,11 @@ export function sanitizeUntrusted(text: string, max: number): string {
 /**
  * `sanitizeUntrusted` for a field whose lines matter: a description or a
  * check-in note. Every break (CRLF, CR, VT, FF, NEL, U+2028, U+2029) becomes
- * LF, a tab becomes one space, spaces around each line are trimmed and three
- * or more breaks in a row become two. Everything else, the cut included, is
- * the same as `sanitizeUntrusted`; an LF counts as one character.
+ * LF, a tab becomes one space, spaces of any kind (NBSP, U+3000, every Zs)
+ * around each line are trimmed and three or more breaks in a row become two.
+ * A cut that lands just after a break drops the trailing breaks before the
+ * ellipsis. Everything else is the same as `sanitizeUntrusted`; an LF counts
+ * as one character.
  */
 export function sanitizeUntrustedMultiline(text: string, max: number): string {
   return cut(text, max, 'many')
