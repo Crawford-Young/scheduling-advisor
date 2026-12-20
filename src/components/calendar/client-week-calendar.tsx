@@ -20,9 +20,10 @@ export interface ClientWeekCalendarProps extends WeekCalendarViewProps {}
  * false, so this wrapper itself never remounts the calendar — every re-seed
  * still goes through a `resyncToken` identity change, and in-calendar range
  * navigation survives. A caller may remount it deliberately with a `key`
- * (the profile week view does, when the page's week changes under it). An uncontrolled calendar seeds from
- * `defaultWeekStart` (when absent, the library picks the current week in the
- * viewer's zone); a controlled one (`date`, the calendar page) follows it.
+ * (the profile week view does, on a week change the calendar did not
+ * report). An uncontrolled calendar seeds from `defaultWeekStart` (when
+ * absent, the library picks the current week in the viewer's zone); a
+ * controlled one (`date`, the calendar page) follows it.
  */
 export function ClientWeekCalendar(props: ClientWeekCalendarProps): React.JSX.Element {
   const isClient = useIsClient()
