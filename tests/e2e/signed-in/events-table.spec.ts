@@ -50,6 +50,11 @@ const test = base.extend<{ readonly eventsUser: EventsTableUser }>({
   ],
 })
 
+test.beforeEach(() => {
+  // Fixture seeding, a cold route and hydration all share the test budget.
+  test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+})
+
 const PHONE_HEIGHT = 812
 const PHONE = { width: 375, height: PHONE_HEIGHT } as const
 // Narrow Android, iPhone mini/SE-class and Plus/Max-class widths, all below `sm`.
@@ -466,7 +471,6 @@ for (const viewport of [PHONE, DESKTOP]) {
 
     for (const theme of THEMES) {
       test(`has no WCAG AA axe violations in the ${theme} theme`, async ({ page }) => {
-        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
         await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
         // Past open, so every group's entries are on the page.
         await openEvents(page, '/events?past=1')

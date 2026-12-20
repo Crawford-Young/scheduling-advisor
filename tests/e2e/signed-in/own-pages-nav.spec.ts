@@ -68,8 +68,10 @@ async function follow(page: Page, link: Locator, path: RegExp, heading: string):
     if (!path.test(page.url())) {
       // A click is lost until React has wired the link (its __reactProps appear on hydration).
       await expect
-        .poll(() =>
-          link.evaluate((el) => Object.keys(el).some((key) => key.startsWith('__reactProps'))),
+        .poll(
+          () =>
+            link.evaluate((el) => Object.keys(el).some((key) => key.startsWith('__reactProps'))),
+          { timeout: SETTLE_TIMEOUT_MS },
         )
         .toBe(true)
       await link.click({ timeout: 2_000 })
