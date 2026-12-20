@@ -6,6 +6,7 @@ import {
   buildLifeInWeeks,
   buildYearHeatmap,
   earlierDaysToRate,
+  olderRatedDays,
   isoWeekday,
   lifeSummaryText,
   lifeWeekOf,
@@ -376,5 +377,27 @@ describe('earlierDaysToRate', () => {
   it('leaves out days before sign-up', () => {
     const map = buildYearHeatmap(MONDAY, [], '2026-12-04')
     expect(earlierDaysToRate(map).map((day) => day.date)).toEqual(['2026-12-05', '2026-12-04'])
+  })
+})
+
+describe('olderRatedDays', () => {
+  it('lists the rated days past the edit window, newest first, and nothing else', () => {
+    const map = buildYearHeatmap(MONDAY, [
+      rated('2026-12-05', 3),
+      rated('2026-11-07', 4),
+      rated('2026-11-06', 2),
+      rated('2026-03-02', 5),
+    ])
+    const days = olderRatedDays(map)
+    expect(days.map((day) => [day.date, day.rating])).toEqual([
+      ['2026-11-06', 2],
+      ['2026-03-02', 5],
+    ])
+    expect(days.every((day) => !day.editable)).toBe(true)
+    expect(days[0]!.label).toBe('Friday, November 6, 2026: 2 of 5, Hard')
+  })
+
+  it('is empty while every rated day is still editable', () => {
+    expect(olderRatedDays(buildYearHeatmap(MONDAY, [rated('2026-12-05', 3)]))).toEqual([])
   })
 })

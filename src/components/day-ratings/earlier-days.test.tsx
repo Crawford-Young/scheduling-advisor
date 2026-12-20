@@ -77,6 +77,61 @@ describe('EarlierDays', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  // #280: an older rated day opens a read-only sheet; its heatmap square is
+  // 12 px, so the day also gets a full-height row.
+  describe('older rated days', () => {
+    const OLDER = [
+      { date: '2026-12-05', rating: 3 as const },
+      { date: '2026-11-06', rating: 2 as const },
+      { date: '2026-03-02', rating: 5 as const },
+    ]
+
+    function renderOlder(
+      onEditDay: (date: string, opener: HTMLElement) => void = vi.fn(),
+    ): ReturnType<typeof render> {
+      return render(<EarlierDays heatmap={buildYearHeatmap(TODAY, OLDER)} onEditDay={onEditDay} />)
+    }
+
+    it('lists each rated day past the edit window, newest first, as a 44 px button', () => {
+      renderOlder()
+      const section = screen.getByRole('region', { name: 'Read an older day' })
+      expect(section).toHaveTextContent('Rated days from before then, newest first.')
+      const rows = within(within(section).getByRole('list')).getAllByRole('button')
+      expect(rows.map((row) => row.getAttribute('aria-label') ?? row.textContent)).toEqual([
+        'Friday, November 6, 2026: 2 of 5, Hard',
+        'Monday, March 2, 2026: 5 of 5, Great',
+      ])
+      for (const row of rows) {
+        expect(row).toHaveClass('min-h-11')
+        expect(row).toHaveAttribute('aria-haspopup', 'dialog')
+      }
+      // The sheet's focus fallback finds the row by its date.
+      expect(rows[0]).toHaveAttribute('data-earlier-row', '2026-11-06')
+      // The edit list keeps its own days only.
+      const edit = screen.getByRole('region', { name: 'Rate or change an earlier day' })
+      expect(within(edit).queryByRole('button', { name: /November 6/ })).toBeNull()
+    })
+
+    it('opens the day with the activated row as the focus opener', async () => {
+      const user = userEvent.setup()
+      const onEditDay = vi.fn()
+      renderOlder(onEditDay)
+      const row = screen.getByRole('button', { name: /^Monday, March 2, 2026/ })
+      await user.click(row)
+      expect(onEditDay).toHaveBeenCalledWith('2026-03-02', row)
+    })
+
+    it('is absent with no rated day before the edit window', () => {
+      renderList()
+      expect(screen.queryByRole('region', { name: 'Read an older day' })).toBeNull()
+    })
+
+    it('has no axe violations', async () => {
+      const { container } = renderOlder()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+  })
+
   it('has no axe violations', async () => {
     const { container } = renderList()
     expect(await axe(container)).toHaveNoViolations()

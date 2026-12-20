@@ -20,7 +20,10 @@ const SUMMARY_ID = 'your-year-summary'
 const WEEKDAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', ''] as const
 
 // Today is left out: its own card asks, so there is one writer of today's rating.
-const EDIT_HINT = `Tap yesterday or any day up to ${RATING_EDIT_DAYS_BACK} days back to rate it, or an older rated day to read it.`
+// The squares are 12 px, so the hint points at the full-size rows (EarlierDays).
+const EDIT_HINT =
+  `Tap yesterday or any day up to ${RATING_EDIT_DAYS_BACK} days back to rate it, ` +
+  'or an older rated day to read it. The lists below hold the same days as full-size rows.'
 // What marks a cell that opens the day's sheet, for RatingGrid and for AT.
 const OPENS_SHEET = { 'data-activate': '', 'aria-haspopup': 'dialog' } as const
 

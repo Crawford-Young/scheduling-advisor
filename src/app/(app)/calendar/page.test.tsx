@@ -958,6 +958,56 @@ describe('CalendarPage', () => {
       expect(getDayNoteMock).not.toHaveBeenCalled()
     })
 
+    // #280: the note read waits on the day read alone (it needs the date), not
+    // on the events, templates and import reads beside it.
+    it('reads the note in parallel with the other reads', async () => {
+      let landEvents: (events: unknown[]) => void = () => undefined
+      getUserEventsMock.mockReturnValue(new Promise((resolve) => (landEvents = resolve)))
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        date: '2026-12-07',
+        rating: 4,
+        events: [reflectionEvent('walk')],
+      })
+      getDayNoteMock.mockResolvedValue('long walk')
+      const page = CalendarPage({ searchParams: Promise.resolve({}) })
+      await vi.waitFor(() => expect(getDayNoteMock).toHaveBeenCalledWith('2026-12-07'))
+      landEvents([WALK])
+      render(await page)
+      expect(promptProps()).toMatchObject({ note: 'long walk' })
+    })
+
+    // A checked-in day never shows the card, so its note is never needed.
+    it('reads no note once the day is checked in', async () => {
+      getUserEventsMock.mockResolvedValue([WALK])
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        date: '2026-12-07',
+        rating: 4,
+        events: [reflectionEvent('walk', { answer: 'did', checkedIn: true })],
+      })
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(getDayNoteMock).not.toHaveBeenCalled()
+      expect(promptProps()).toMatchObject({ checkedIn: true, note: null })
+    })
+
+    // A card with a blank note field could save over the note it failed to show.
+    it('renders the page without the card, and logs, when the note read fails', async () => {
+      const failure = new Error('db down')
+      getUserEventsMock.mockResolvedValue([WALK])
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        date: '2026-12-07',
+        rating: 4,
+        events: [reflectionEvent('walk')],
+      })
+      getDayNoteMock.mockRejectedValue(failure)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(screen.getByTestId('calendar-client')).toBeInTheDocument()
+      expect(screen.queryByTestId('check-in-prompt')).not.toBeInTheDocument()
+      expect(logger.error).toHaveBeenCalledWith({ error: failure }, 'calendar day note read failed')
+    })
+
     it('reads the day only after the sweeps, like the events', async () => {
       await CalendarPage({ searchParams: Promise.resolve({}) })
       const generateOrder = safeGenerateEventsMock.mock.invocationCallOrder[0]!

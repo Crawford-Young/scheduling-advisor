@@ -1360,6 +1360,15 @@ describe('DayCheckIn — goal values', () => {
       expect(alertText()).toBe('')
     })
 
+    it('drops "Note saved." once the text is edited again', async () => {
+      render(day(4, null))
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await pressSaveNote()
+      expect(screen.getByText('Note saved.')).toBeInTheDocument()
+      fireEvent.change(noteBox(), { target: { value: `${NOTE}!` } })
+      expect(screen.queryByText('Note saved.')).toBeNull()
+    })
+
     it('shows a failed note save in the card’s alert and keeps the text', async () => {
       setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
       render(day(4, null))
@@ -1384,6 +1393,10 @@ describe('DayCheckIn — goal values', () => {
       const talk = screen.getByRole('button', { name: 'Talk it through with Cy' })
       expect(save).toHaveAttribute('aria-disabled', 'true')
       expect(talk).toHaveAttribute('aria-disabled', 'true')
+      // The pending state shows, not only reads: both carry the aria-disabled style.
+      for (const button of [save, talk]) {
+        expect(button).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50')
+      }
       await pressSave()
       await act(async () => {
         fireEvent.click(talk)

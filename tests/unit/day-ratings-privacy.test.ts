@@ -218,6 +218,19 @@ describe('day ratings privacy', () => {
       expect(filesNaming(CY_PATHS, NOTE_NAMES)).toEqual([])
     })
 
+    // The MCP server and its read core answer an outside client: the read core
+    // returns a day's `date` and `rating` only, and no MCP module may name the
+    // note, its reader or the reader's module.
+    const MCP_PATHS = ['src/server/mcp', 'src/server/core/reads.ts']
+
+    it.each(MCP_PATHS)('%s exists (the MCP scan is not vacuous)', (relative) => {
+      expect(sourceFiles(relative).length).toBeGreaterThan(0)
+    })
+
+    it('the MCP server and its read core do not name the note or its reader', () => {
+      expect(filesNaming(MCP_PATHS, NOTE_NAMES)).toEqual([])
+    })
+
     it('the profile and friend shapes exclude the note', () => {
       expect(PROFILE_AND_FRIEND_PATHS.length).toBeGreaterThan(0)
       expect(filesNaming(PROFILE_AND_FRIEND_PATHS, NOTE_NAMES)).toEqual([])

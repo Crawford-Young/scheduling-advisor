@@ -105,7 +105,8 @@ describe('YearHeatmapView', () => {
     renderMap(onEditDay)
     expect(
       screen.getByText(
-        'Tap yesterday or any day up to 30 days back to rate it, or an older rated day to read it.',
+        'Tap yesterday or any day up to 30 days back to rate it, or an older rated day to read it. ' +
+          'The lists below hold the same days as full-size rows.',
       ),
     ).toBeInTheDocument()
     // Day 30 back opens a dialog; day 31 back does not.

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { ConversationTable } from '@/components/reflections/conversation-table'
 import { deleteConversation } from '@/server/actions/conversations'
@@ -342,6 +342,28 @@ describe('ConversationTable', () => {
     expect(deleteConversation).toHaveBeenCalledTimes(1)
     // The second click hides nothing else: the other row stays.
     expect(screen.getByText('Untitled')).toBeInTheDocument()
+  })
+
+  // aria-disabled, not native disabled: a focused trash button keeps its focus.
+  it('holds the other delete buttons with aria-disabled while a delete is pending', async () => {
+    let land: (result: object) => void = () => undefined
+    vi.mocked(deleteConversation).mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    const other = screen.getByRole('button', { name: 'Delete conversation: Untitled' })
+    other.focus()
+    await vi.waitFor(() => expect(other).toHaveAttribute('aria-disabled', 'true'))
+    expect(other).not.toBeDisabled()
+    expect(other).toHaveFocus()
+    expect(other).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50')
+    // A press while held opens no second dialog.
+    fireEvent.click(other)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await act(async () => land({}))
+    expect(other).toHaveAttribute('aria-disabled', 'false')
+    fireEvent.click(other)
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
   })
 
   it('restores the row and shows the toast when the action returns an error', async () => {

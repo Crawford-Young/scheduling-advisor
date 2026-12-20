@@ -186,6 +186,7 @@ export function CheckInPrompt({
           busy={pick.saving}
           onSaving={pick.noteSaveStarted}
           onSaved={pick.noteSaveLanded}
+          onEdited={pick.noteEdited}
         />
         <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
           {pick.status}

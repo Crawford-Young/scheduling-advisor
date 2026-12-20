@@ -1,7 +1,7 @@
 import * as React from 'react'
 import type { DayRating } from '@/lib/day-rating'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
-import { NOTE_SAVED } from './day-note-field'
+import { NOTE_SAVED, trackDayWrite } from './day-note-field'
 
 // One day's 1-5 rating saved on tap (cybond-specs#34): the one implementation
 // behind DayRatingEditor (the Your days sheet and the yesterday card) and the
@@ -70,6 +70,8 @@ export interface RatingPick {
   readonly noteSaveStarted: () => void
   /** For the note field's `onSaved`. */
   readonly noteSaveLanded: (failure: string | null) => void
+  /** For the note field's `onEdited`: "Note saved." no longer speaks for the text. */
+  readonly noteEdited: () => void
 }
 
 export function useRatingPick(date: string, rating: DayRating | null): RatingPick {
@@ -98,8 +100,9 @@ export function useRatingPick(date: string, rating: DayRating | null): RatingPic
     setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
   }
 
-  /** Runs one rating write, then says how it went. */
+  /** Runs one write of `value` (null clears the day), then says how it went. */
   function run(
+    value: DayRating | null,
     request: Promise<WriteResult>,
     done: string,
     failed: string,
@@ -109,7 +112,7 @@ export function useRatingPick(date: string, rating: DayRating | null): RatingPic
     setSaving(true)
     setStatus(null)
     // A thrown action (network) reads as a failed write, never a crash.
-    void request
+    const landed = request
       .catch(() => null)
       .then((result) => {
         savingRef.current = false
@@ -119,10 +122,15 @@ export function useRatingPick(date: string, rating: DayRating | null): RatingPic
         if (saved) {
           setStatus(done)
           setError(null)
-          return
+        } else {
+          showError(typeof result?.error === 'string' ? result.error : failed)
         }
-        showError(typeof result?.error === 'string' ? result.error : failed)
+        return saved
       })
+    // The note field shows the tap as the day's rating before the server took
+    // it: a note saved as the field goes away waits for this write and goes out
+    // with the rating the server holds once it lands.
+    trackDayWrite(date, value, tap !== null ? tap.value : rating, landed)
   }
 
   function rate(value: DayRating | null): void {
@@ -131,13 +139,13 @@ export function useRatingPick(date: string, rating: DayRating | null): RatingPic
     setTap({ value })
     if (value === null) {
       // The note goes with its rating's row.
-      run(clearDayRating({ date }), RATING_CLEARED, CLEAR_FAILED, (saved) => {
+      run(null, clearDayRating({ date }), RATING_CLEARED, CLEAR_FAILED, (saved) => {
         if (!saved) return setTap(previous)
         setCleared((count) => count + 1)
       })
       return
     }
-    run(setDayRating({ date, rating: value }), RATING_SAVED, SAVE_FAILED, (saved) => {
+    run(value, setDayRating({ date, rating: value }), RATING_SAVED, SAVE_FAILED, (saved) => {
       if (!saved) setTap(previous)
     })
   }
@@ -156,6 +164,10 @@ export function useRatingPick(date: string, rating: DayRating | null): RatingPic
     setError(null)
   }
 
+  function noteEdited(): void {
+    setStatus((line) => (line === NOTE_SAVED ? null : line))
+  }
+
   return {
     shown: tap !== null ? tap.value : rating,
     saving,
@@ -166,5 +178,6 @@ export function useRatingPick(date: string, rating: DayRating | null): RatingPic
     rate,
     noteSaveStarted,
     noteSaveLanded,
+    noteEdited,
   }
 }

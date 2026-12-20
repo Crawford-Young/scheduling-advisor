@@ -60,6 +60,33 @@ async function readReflection(viewer: DayViewer): Promise<DayReflection | null> 
   }
 }
 
+/** The day the evening card is for, and that day's private note. */
+interface PromptDay {
+  readonly reflection: DayReflection
+  readonly checkedIn: boolean
+  readonly note: string | null
+}
+
+/**
+ * The day read, then its note only when the card can show (#280): an event left
+ * to answer and the day not yet checked in. Run beside the page's other reads,
+ * the note waits on the day read alone. A failed note read drops the card too,
+ * since a blank note field could save over the note it failed to show.
+ */
+async function readPromptDay(viewer: DayViewer): Promise<PromptDay | null> {
+  const reflection = await readReflection(viewer)
+  if (reflection === null) return null
+  const answerable = answerableEvents(reflection)
+  if (answerable.length === 0) return null
+  if (isDayCheckedIn(answerable)) return { reflection, checkedIn: true, note: null }
+  try {
+    return { reflection, checkedIn: false, note: await getDayNote(reflection.date) }
+  } catch (error) {
+    logger.error({ error }, 'calendar day note read failed')
+    return null
+  }
+}
+
 interface CalendarPageProps {
   readonly searchParams: Promise<{ view?: string; date?: string; week?: string }>
 }
@@ -138,26 +165,21 @@ export default async function CalendarPage({
   // own fields, the series' zone and its rule days reach the client.
   const now = new Date()
   const timeZone = await getViewerTimeZone()
-  const [dbEvents, reflection, myTemplates, imported, colors, series] = await Promise.all([
+  const [dbEvents, promptDay, myTemplates, imported, colors, series] = await Promise.all([
     getUserEvents(),
-    readReflection({ userId, timeZone }),
+    readPromptDay({ userId, timeZone }),
     getMyTemplates(),
     importedTargets(userId, now),
     importedColors(userId),
     getSeriesForUser(userId),
   ])
   const seriesInfo = buildSeriesLinks(series)
-  const answerable = reflection === null ? [] : answerableEvents(reflection)
-  const dayEventIds = new Set(reflection?.events.map((e) => e.id))
+  const dayEventIds = new Set(promptDay?.reflection.events.map((e) => e.id))
   // The card's clock reads every answerable event of the day, grid or not: an
   // event with no end time (unschedulable, so absent from the grid) ends at its start.
   const promptEvents = dbEvents
     .filter((e) => e.startAt !== null && dayEventIds.has(e.id))
     .map((e) => ({ start: e.startAt!.toISOString(), end: (e.endAt ?? e.startAt!).toISOString() }))
-  // The evening card mounts only with an event to answer; the day's private
-  // note is read for the owner only when it can.
-  const promptDay = reflection !== null && answerable.length > 0 ? reflection : null
-  const dayNote = promptDay === null ? null : await getDayNote(promptDay.date)
 
   // cybond-specs#44: the stored rows are served now; a Google import over an
   // hour old syncs after the response (`after()`), never awaited here. Scheduled
@@ -224,10 +246,10 @@ export default async function CalendarPage({
           <CheckInPrompt
             timeZone={timeZone}
             events={promptEvents}
-            checkedIn={isDayCheckedIn(answerable)}
-            date={promptDay.date}
-            rating={promptDay.rating}
-            note={dayNote}
+            checkedIn={promptDay.checkedIn}
+            date={promptDay.reflection.date}
+            rating={promptDay.reflection.rating}
+            note={promptDay.note}
           />
         )}
         <CalendarClient

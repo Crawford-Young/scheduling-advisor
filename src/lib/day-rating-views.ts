@@ -218,6 +218,18 @@ export function earlierDaysToRate(heatmap: YearHeatmap): readonly HeatmapDay[] {
     .sort((a, b) => (a.date < b.date ? 1 : -1))
 }
 
+/**
+ * The rated days past the edit window, most recent first: each opens a
+ * read-only sheet, so they get their own list beside "Rate or change an
+ * earlier day" (#280), a full-height row in place of a 12 px square only.
+ */
+export function olderRatedDays(heatmap: YearHeatmap): readonly HeatmapDay[] {
+  return heatmap.rows
+    .flat()
+    .filter((day): day is HeatmapDay => day !== null && !day.editable && day.rating !== null)
+    .sort((a, b) => (a.date < b.date ? 1 : -1))
+}
+
 // ------------------------------------------------------------- life in weeks
 
 export type LifeWeekState = 'rated' | 'unrated' | 'future'
