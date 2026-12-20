@@ -403,9 +403,6 @@ describe('ChatMessagesPanel', () => {
     expect(screen.queryByTestId('tool-result')).not.toBeInTheDocument()
   })
 
-  // #894 ruling: a turn its deadline cut short is replayed after a reload as a
-  // cut-off message (no parts, cut-off metadata): "Cy was cut off" under the
-  // question, in plain text, with Retry to run the turn again.
   // #801: the page reads as a chat. Each bubble is rounded with one squarer
   // corner on its speaker's side, pointing at who said it.
   describe('message bubbles', () => {
@@ -429,6 +426,9 @@ describe('ChatMessagesPanel', () => {
     })
   })
 
+  // #894 ruling: a turn its deadline cut short is replayed after a reload as a
+  // cut-off message (no parts, cut-off metadata): "Cy was cut off" under the
+  // question, in plain text, with Retry to run the turn again.
   describe('a cut-off row (#894)', () => {
     const asked = textMessage('u1', 'user', 'Plan my week')
     const cutOff: UIMessage = { id: 'c1', role: 'assistant', parts: [], metadata: { cutOff: true } }
