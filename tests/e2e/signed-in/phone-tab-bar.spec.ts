@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { TAB_BAR_HEIGHT_REM } from '@/lib/tab-bar'
 
 // Owner phone QA: "can scroll under the bottom navigation ... are we using px
 // instead of something more industry standard?" The tab bar's height is one
@@ -28,7 +29,7 @@ const CASES: readonly PhoneCase[] = [
   },
 ]
 // The bar is 4rem tall (plus the safe-area inset, zero in Chromium).
-const BAR_HEIGHT_REM = 4
+const BAR_HEIGHT_REM = TAB_BAR_HEIGHT_REM
 // iOS Safari zooms the page when an editable control's font is under 16px.
 const MIN_EDITABLE_FONT_PX = 16
 // Layout rounds edges to fractions of a pixel; a whole pixel is a real overlap.

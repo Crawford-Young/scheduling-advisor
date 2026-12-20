@@ -15,6 +15,7 @@ import {
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
 import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
+import { STICKY_BAR_FAB_CLEARANCE_CLASS } from '@/lib/shell-padding'
 import { cn } from '@/lib/utils'
 import { formatDay, formatDose, formatItemCount } from '@/lib/session-plan-format'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -648,7 +649,7 @@ export function SessionPlanView({
       {showBar && (
         // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it,
         // so from md the fab clearance moves above the bar (md:mt-24).
-        <StickyActionBar label="Session actions" className="md:mt-24">
+        <StickyActionBar label="Session actions" className={STICKY_BAR_FAB_CLEARANCE_CLASS}>
           <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center gap-x-3 gap-y-2 lg:max-w-5xl">
             {timedItems.length > 0 && (
               <Button
