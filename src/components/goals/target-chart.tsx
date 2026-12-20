@@ -355,6 +355,7 @@ export function TargetChart({ label, chart }: TargetChartProps): React.JSX.Eleme
         variant="ghost"
         size="sm"
         aria-pressed={asTable}
+        className="aria-pressed:bg-accent aria-pressed:text-accent-foreground"
         onClick={() => setAsTable((v) => !v)}
       >
         Show as table

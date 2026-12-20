@@ -198,6 +198,13 @@ describe('TargetChart', () => {
     )
   })
 
+  it('looks pressed while the table shows, not only to a screen reader', () => {
+    render(<TargetChart label="Weekly running" chart={WEEKLY} />)
+    const toggle = screen.getByRole('button', { name: 'Show as table' })
+    expect(toggle.className).toContain('aria-pressed:bg-accent')
+    expect(toggle.className).toContain('aria-pressed:text-accent-foreground')
+  })
+
   it('draws a not-judged bar hollow and dashed, so it is not told from a met bar by colour alone', () => {
     const leading = point(9, { start: '2027-01-31', label: 'Jan 31, 2027' })
     const chart = { ...WEEKLY, points: [leading, WEEKLY.points[0]!] }

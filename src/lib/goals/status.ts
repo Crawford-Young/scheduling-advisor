@@ -85,19 +85,26 @@ export interface TargetStatusResult {
   /** Judged complete periods (bucketed maintain targets only). */
   readonly history: PeriodHistory | null
   /**
-   * A closed period had no entries and was not judged, because an empty period
-   * can only fail: nothing logged would have passed it (#229). Set only when
-   * logging a 0 there would count: never once a target is met, nor for a
-   * truncated period a lenient target never meets in. A bucketed achievement
-   * target looks at every closed period, a maintain target at its last one, and
-   * a running total (entry window) at a due date passed with nothing logged.
+   * The days of a closed period that had no entries and was not judged, because
+   * an empty period can only fail: nothing logged would have passed it (#229).
+   * Set only when logging a 0 there would count: never once a target is met,
+   * nor for a truncated period a lenient target never meets in. A bucketed
+   * achievement target names its latest such period, a maintain target its last
+   * whole one, and a running total (entry window) its span once the due date
+   * passed with nothing logged. Null otherwise.
    */
-  readonly unlogged: boolean
+  readonly unlogged: UnloggedDays | null
   /**
    * A whole period after the first judged one went unjudged (empty), so the
    * history counts logged periods only (bucketed maintain targets only).
    */
   readonly skipped: boolean
+}
+
+/** The first and last day (inclusive) on which a logged 0 would settle an unlogged target. */
+export interface UnloggedDays {
+  readonly start: string
+  readonly end: string
 }
 
 /** Fraction of the total change a reading may lag the pace line and still be on track. */
@@ -146,6 +153,10 @@ export function daysBetween(from: string, to: string): number {
   return Math.round(
     (Date.UTC(b.year, b.month, b.day) - Date.UTC(a.year, a.month, a.day)) / MS_PER_DAY,
   )
+}
+
+function maxDate(a: string, b: string): string {
+  return a > b ? a : b
 }
 
 function minDate(a: string, b: string): string {
@@ -432,7 +443,7 @@ const UPCOMING: TargetStatusResult = {
   metOn: null,
   periods: [],
   history: null,
-  unlogged: false,
+  unlogged: null,
   skipped: false,
 }
 
@@ -457,7 +468,7 @@ interface Points {
   readonly points: Point[]
   readonly partial: Bucket | null
   /** A closed period a logged 0 would meet in was empty and dropped as no data. */
-  readonly unlogged: boolean
+  readonly unlogged: UnloggedDays | null
   /** An entry-window lenient target: once its running value fails, it is final. */
   readonly failsForGood: boolean
 }
@@ -499,7 +510,10 @@ function achievementPoints(input: StatusInput, span: Span, inSpan: readonly Stat
       }
     })
     // Over with nothing logged: a logged 0 would meet it on the due date.
-    const unlogged = lenient && closedOn !== null && running.length === 0 && passes(0)
+    const unlogged =
+      lenient && closedOn !== null && running.length === 0 && passes(0)
+        ? { start: span.start, end: closedOn }
+        : null
     return { points, partial: null, unlogged, failsForGood: lenient }
   }
   const { closed, current } = achievementBuckets(
@@ -533,8 +547,11 @@ function achievementPoints(input: StatusInput, span: Span, inSpan: readonly Stat
   })
   // A logged 0 in an empty period would pass, so it is worth asking for only if
   // that pass would count: a lenient target logged only in its cut periods
-  // points at its empty whole ones.
-  const unlogged = closed.some((b) => unloggedPass(b, passes) && mayPass(b))
+  // points at its latest empty whole one. Entries before the span start do not
+  // count, so a period cut by it is named from the start on.
+  const empty = closed.findLast((b) => unloggedPass(b, passes) && mayPass(b))
+  const unlogged =
+    empty === undefined ? null : { start: maxDate(empty.start, span.start), end: empty.end }
   const shown = current !== null && current.value !== null ? current : null
   if (shown !== null && leniency === 'strict' && passes(shown.value as number)) {
     points.push({
@@ -578,7 +595,7 @@ function achievementStatus(
   const metPoint = points.find((p) => p.mayMeet && meets(p.value, cmp, t))
   const metOn = metPoint?.date ?? null
   // Met is sticky: a logged 0 can no longer change anything.
-  const unlogged = found.unlogged && metOn === null
+  const unlogged = metOn === null ? found.unlogged : null
   const first = points[0]
   const last = points.at(-1)
   if (first === undefined || last === undefined) {
@@ -651,7 +668,7 @@ function entryMaintainStatus(
     metOn: null,
     periods,
     history: null,
-    unlogged: false,
+    unlogged: null,
     skipped: false,
   }
 }
@@ -719,12 +736,16 @@ function bucketMaintainStatus(
   const fromHistory: TargetStatusResult = {
     status: lastJudged === undefined ? 'no_data' : lastJudged.passed ? 'maintained' : 'breached',
     progress: periodProgress,
-    current: current?.value ?? lastJudged?.bucket.value ?? null,
+    // An empty current period has no reading: an earlier period's value is not this one's.
+    current: current === null ? (lastJudged?.bucket.value ?? null) : current.value,
     expected: null,
     metOn: null,
     periods,
     history,
-    unlogged: lastComplete !== undefined && unloggedPass(lastComplete, passes),
+    unlogged:
+      lastComplete !== undefined && unloggedPass(lastComplete, passes)
+        ? { start: lastComplete.start, end: lastComplete.end }
+        : null,
     skipped,
   }
   if (today < buckets.firstStart) {

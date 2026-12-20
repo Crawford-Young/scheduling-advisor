@@ -118,10 +118,11 @@ export interface TargetView {
    */
   readonly history: string | null
   /**
-   * "Log 0 to count a week with none" ("Mark Not done ..." for a done measure)
-   * when a period had no entries, went unjudged, and a 0 there would count; for
-   * a running total over its due date with nothing logged, "Log 0 dated <due>
-   * or earlier to count none".
+   * "Log 0 dated between <start> and <end> to count that week" ("... dated
+   * <day> to count that day"; "Mark Not done ..." for a done measure) when a
+   * period had no entries, went unjudged, and a 0 there would count; for a
+   * running total over its due date with nothing logged, "Log 0 dated between
+   * <span start> and <due> to count none".
    */
   readonly hint: string | null
   readonly chart: ChartModel
@@ -324,21 +325,24 @@ function historyOf(window: TargetWindow, result: TargetStatusResult): string | n
   return `Met ${history.passed} of the last ${history.judged} ${logged}${PERIOD_PLURAL[window]}`
 }
 
-/** An empty period is no data, not a pass (#229): logging a 0 (Not done) makes it count. */
+/**
+ * An empty period is no data, not a pass (#229): logging a 0 (Not done) on one
+ * of its days makes it count. A running total names its whole span.
+ */
 function hintOf(
-  target: OwnerTarget,
-  goal: OwnerGoal,
+  window: TargetWindow,
   dimension: MeasureDimension,
   result: TargetStatusResult,
 ): string | null {
-  if (!result.unlogged) return null
+  const days = result.unlogged
+  if (days === null) return null
   const action = dimension === 'done' ? 'Mark Not done' : 'Log 0'
-  if (target.window === 'entry') {
-    // A running total is unlogged only once its due date is over.
-    const due = (target.dueOn ?? goal.targetDate) as string
-    return `${action} dated ${formatLocalDate(due)} or earlier to count none`
-  }
-  return `${action} to count a ${target.window} with none`
+  const dated =
+    days.start === days.end
+      ? formatLocalDate(days.start)
+      : `between ${formatLocalDate(days.start)} and ${formatLocalDate(days.end)}`
+  const counts = window === 'entry' ? 'none' : `that ${window}`
+  return `${action} dated ${dated} to count ${counts}`
 }
 
 function isCounting(target: OwnerTarget, dimension: MeasureDimension): boolean {
@@ -486,7 +490,7 @@ export function buildGoalView(
       rule: ruleOf(target, m),
       reading: readingOf(target, result, m),
       history: historyOf(target.window, result),
-      hint: hintOf(target, goal, dimension, result),
+      hint: hintOf(target.window, dimension, result),
       chart: chartOf(target, goal, result, m, today),
     }
     return { kind: target.kind, result, view }
