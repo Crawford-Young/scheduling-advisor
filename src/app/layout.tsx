@@ -19,8 +19,8 @@ const geistMono = Geist_Mono({
   subsets: ['latin'],
 })
 
-// Speed Insights loads its debug script from va.vercel-scripts.com under `next dev`,
-// which the CSP script-src blocks; production loads it same-origin, so render it there only.
+// Analytics and Speed Insights load debug scripts from va.vercel-scripts.com under `next dev`,
+// which the CSP script-src blocks; production loads them same-origin, so render them there only.
 const isProduction = (): boolean => process.env.NODE_ENV === 'production'
 
 export const metadata: Metadata = {
@@ -57,8 +57,12 @@ export default async function RootLayout({
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
           {children}
         </ThemeProvider>
-        <Analytics />
-        {isProduction() && <SpeedInsights />}
+        {isProduction() && (
+          <>
+            <Analytics />
+            <SpeedInsights />
+          </>
+        )}
       </body>
     </html>
   )

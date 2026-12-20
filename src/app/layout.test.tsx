@@ -8,7 +8,7 @@ vi.mock('next/font/google', () => ({
   Geist: () => ({ variable: 'font-geist-sans' }),
   Geist_Mono: () => ({ variable: 'font-geist-mono' }),
 }))
-vi.mock('@vercel/analytics/next', () => ({ Analytics: () => null }))
+vi.mock('@vercel/analytics/next', () => ({ Analytics: () => <i data-analytics /> }))
 vi.mock('@vercel/speed-insights/next', () => ({
   SpeedInsights: () => <i data-speed-insights />,
 }))
@@ -33,18 +33,22 @@ describe('RootLayout — intro splash gate (#128, #117)', () => {
   })
 })
 
-describe('RootLayout — Speed Insights', () => {
+describe('RootLayout — Analytics and Speed Insights', () => {
   afterEach(() => {
     vi.unstubAllEnvs()
   })
 
-  it('does not render it under next dev, where its debug script is blocked by the CSP', async () => {
+  it('renders neither under next dev, where their debug scripts are blocked by the CSP', async () => {
     vi.stubEnv('NODE_ENV', 'development')
-    expect(await renderRoot(<p>page</p>)).not.toContain('data-speed-insights')
+    const html = await renderRoot(<p>page</p>)
+    expect(html).not.toContain('data-analytics')
+    expect(html).not.toContain('data-speed-insights')
   })
 
-  it('renders it in production, where the script is served from the same origin', async () => {
+  it('renders both in production, where the scripts are served from the same origin', async () => {
     vi.stubEnv('NODE_ENV', 'production')
-    expect(await renderRoot(<p>page</p>)).toContain('data-speed-insights')
+    const html = await renderRoot(<p>page</p>)
+    expect(html).toContain('data-analytics')
+    expect(html).toContain('data-speed-insights')
   })
 })
