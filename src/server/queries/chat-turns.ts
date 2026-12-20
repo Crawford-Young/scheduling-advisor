@@ -1,8 +1,9 @@
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { and, desc, eq, isNull, ne, type SQL } from 'drizzle-orm'
+import { and, desc, eq, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import type { NewestTurn } from '@/lib/chat/reply-pending'
+import { tokenBalanceOf } from '@/server/queries/tokens'
 
 /** What a resent user turn finds stored: see `readResentTurn`. */
 export type ResentTurn = 'stored' | 'answered' | 'unstored'
@@ -104,12 +105,46 @@ export async function getNewestTurn(
   userId: string,
   conversationId: string,
 ): Promise<NewestTurn | undefined> {
-  const [newest] = await db
+  const [newest] = await newestTurnRow(userId, conversationId)
+  return newest
+}
+
+// getNewestTurn's read, not yet run: alone, or as a subquery.
+function newestTurnRow(userId: string, conversationId: string) {
+  return db
     .select({ role: messages.role, createdAt: messages.createdAt })
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
     .where(ownLiveConversation(userId, conversationId))
     .orderBy(desc(messages.createdAt))
     .limit(1)
-  return newest
+}
+
+/** The chat page's reload read: the newest turn beside the user's balance. */
+export interface NewestTurnAndBalance {
+  readonly newestTurn: NewestTurn | undefined
+  readonly tokenBalance: number
+}
+
+/**
+ * The newest turn of the user's own live conversation (as getNewestTurn) and
+ * their token balance, in ONE statement, so from one snapshot (#871): a reply
+ * and its charge, written in one transaction, are seen together or not at
+ * all. Two reads could straddle that commit, and a page reloaded mid-reply
+ * would show the reply beside the balance from before its charge. Plain server
+ * module: the userId is the one the caller got from auth().
+ */
+export async function getNewestTurnAndBalance(
+  userId: string,
+  conversationId: string,
+): Promise<NewestTurnAndBalance> {
+  const newest = newestTurnRow(userId, conversationId).as('newest')
+  const [row] = await db
+    .select({
+      tokenBalance: tokenBalanceOf(userId),
+      newestTurn: { role: newest.role, createdAt: newest.createdAt },
+    })
+    .from(sql`(select 1) as "one"`)
+    .leftJoin(newest, sql`true`)
+  return { newestTurn: row?.newestTurn ?? undefined, tokenBalance: Number(row?.tokenBalance) || 0 }
 }

@@ -189,9 +189,21 @@ vi.mock('@/server/queries/conversation-expiry', () => ({
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
+// The charges storeChargedReply wrote: one per call whose write landed.
+const charges = vi.hoisted(() => vi.fn())
+// storeChargedReply writes the reply row and its charge as one batch (#871):
+// this fake records the row through mockInsertValues, then the charge, so a
+// failure injected there rejects the whole write, row and charge together.
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: vi.fn().mockResolvedValue(100),
-  deductTokens: vi.fn().mockResolvedValue(undefined),
+  storeChargedReply: vi.fn(async (userId: string, total: number, reply: ChargedReply) => {
+    await mockInsertValues({
+      conversationId: reply.conversationId,
+      role: 'assistant',
+      content: reply.content,
+    })
+    charges(userId, total)
+  }),
 }))
 vi.mock('@/lib/chat/context-builder', () => ({
   buildContextBlock: vi.fn().mockResolvedValue('test-context-block'),
@@ -221,7 +233,7 @@ vi.mock('drizzle-orm', () => ({
 import { APICallError, RetryError, StreamProviderError, streamText } from 'ai'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { auth } from '@/auth'
-import { deductTokens } from '@/server/queries/tokens'
+import type { ChargedReply } from '@/server/queries/tokens'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import { logger } from '@/lib/logger'
 import { POST } from '@/app/api/chat/route'
@@ -343,7 +355,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
 
     it('deducts no tokens', async () => {
       await runTurn()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
     })
 
     it('still logs its usage, flagged failed, and bumps the expiry as usual', async () => {
@@ -733,7 +745,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         }
         expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
-        expect(deductTokens).not.toHaveBeenCalled()
+        expect(charges).not.toHaveBeenCalled()
         expect(assistantInserts()).toEqual([])
         expect(logger.info).toHaveBeenCalledWith(
           expect.objectContaining({ failed: true, refused: false }),
@@ -749,7 +761,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
     const body = await runTurn()
     expect(assistantInserts()).toEqual([])
-    expect(deductTokens).not.toHaveBeenCalled()
+    expect(charges).not.toHaveBeenCalled()
     expect(logger.info).not.toHaveBeenCalledWith(expect.anything(), 'chat token usage')
     expect(body).not.toContain(PROVIDER_ERROR_TEXT)
   })
@@ -762,7 +774,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     await runTurn()
     expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
     expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
-    expect(deductTokens).not.toHaveBeenCalled()
+    expect(charges).not.toHaveBeenCalled()
   })
 
   it('a failed end-of-turn bump is logged by name, and the turn still ends', async () => {
@@ -806,7 +818,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     const body = await runTurn()
     expect(model.calls).toBeGreaterThanOrEqual(2)
     expect(assistantInserts()).toEqual([])
-    expect(deductTokens).not.toHaveBeenCalled()
+    expect(charges).not.toHaveBeenCalled()
     expect(logger.info).toHaveBeenCalledWith(
       expect.objectContaining({ failed: true }),
       'chat token usage',
@@ -842,7 +854,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       model.plan = [{ parts }]
       await runTurn()
       expect(assistantInserts()).toEqual([])
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(logger.info).toHaveBeenCalledWith(
         expect.objectContaining({ failed: true }),
         'chat token usage',
@@ -899,8 +911,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         [{ conversationId: CONVO_ID, role: 'assistant', content: 'Here is your week: Mon' }],
       ])
       expect(cutOffInserts()).toEqual([])
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 2400)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 2400)
       expect(logger.info).toHaveBeenCalledWith(
         expect.objectContaining({ failed: false, refused: false }),
         'chat token usage',
@@ -931,8 +943,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     expect(assistantInserts()).toEqual([
       [{ conversationId: CONVO_ID, role: 'assistant', content: 'All done.' }],
     ])
-    expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
-    expect(deductTokens).toHaveBeenCalledTimes(1)
+    expect(charges).toHaveBeenCalledWith('u1', 1200)
+    expect(charges).toHaveBeenCalledTimes(1)
     expect(logger.info).toHaveBeenCalledWith(
       expect.not.objectContaining({ estimated: true }),
       'chat token usage',
@@ -965,7 +977,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         { errorName: 'Error', conversationId: CONVO_ID },
         'Failed to persist assistant message',
       )
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
@@ -973,7 +985,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       const bumpError = new Error('bump failed')
       vi.mocked(bumpConversationExpiryForUser).mockRejectedValueOnce(bumpError)
       await runTurn()
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(logger.error).toHaveBeenCalledWith(
         { errorName: 'Error', conversationId: CONVO_ID },
         'Failed to bump conversation expiry',
@@ -1028,7 +1040,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     }
     // Never charged, never a reply row: only the marker.
     const expectMarkedNotCharged = (): void => {
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(assistantInserts()).toEqual([])
       expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
     }
@@ -1167,7 +1179,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         },
       ]
       await runTurn()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(usageLog()).toMatchObject({
         cutStepChars: delivered.length,
         cutStepOutputTokens: 3,
@@ -1251,7 +1263,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         mockInsertValues.mockResolvedValue([])
       }
       expect(errorLogs(MARKER_FAILED)).toEqual([{ errorName: 'Error', conversationId: CONVO_ID }])
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
       expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
     })
@@ -1372,7 +1384,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           mockInsertValues.mockReset()
           mockInsertValues.mockResolvedValue([])
         }
-        expect(deductTokens).not.toHaveBeenCalled()
+        expect(charges).not.toHaveBeenCalled()
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
       })
 
@@ -1529,8 +1541,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(assistantInserts()).toEqual([
         [{ conversationId: CONVO_ID, role: 'assistant', content: `${FIRST}${REST}` }],
       ])
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', charged)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', charged)
       expect(usageLogs()).toEqual([expect.not.objectContaining({ aborted: true })])
       expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
     }
@@ -1674,7 +1686,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         finishReason: 'stop',
       } as never)
       // The cut turn is never charged (#894), and onEnd charges nothing.
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       // Only the cut turn's own marker: onEnd stores no reply.
       expect(assistantInserts()).toEqual([])
       expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
@@ -1703,8 +1715,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         ],
       } as never)
       await Promise.all(afterTasks)
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
     })
   })
   // #48 review: one turn per user is in flight. The balance is read before a
@@ -1728,9 +1740,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     it('a stored, charged reply releases the lock once, after its charge and bump', async () => {
       model.plan = [{ parts: reply('All done.') }]
       await runTurn()
-      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledTimes(1)
       expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
-      releasedAfter(vi.mocked(deductTokens))
+      releasedAfter(charges)
       releasedAfter(vi.mocked(bumpConversationExpiryForUser))
       expect(turnLock.holder).toBeNull()
     })
@@ -1744,7 +1756,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       model.plan = [{ parts: reply('All done.') }]
       await runTurn()
       await vi.waitFor(() => expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1))
-      releasedAfter(vi.mocked(deductTokens))
+      releasedAfter(charges)
       expect(turnLock.holder).toBeNull()
     })
 
@@ -1784,7 +1796,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         },
       ]
       await runTurn()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(cutOffInserts()).toEqual([CUT_OFF_INSERT])
       expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
       releasedAfter(mockInsertValues)
@@ -1812,7 +1824,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(streamText).toHaveBeenCalledTimes(1)
       expect(model.calls).toBe(1)
       expect(mockInsertValues.mock.calls.length).toBe(userRows)
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(releaseTurn).not.toHaveBeenCalled()
 
       // The first turn ends; only then may the user start another.
@@ -1822,7 +1834,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
       expect(await runTurn()).toContain('Hi.')
       expect(model.calls).toBe(2)
-      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledTimes(1)
     })
 
     // #883: the browser offers Retry as soon as an error chunk arrives. Sent

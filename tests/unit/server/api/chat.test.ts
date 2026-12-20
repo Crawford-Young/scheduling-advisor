@@ -90,9 +90,21 @@ vi.mock('ai', async () => {
     createUIMessageStreamResponse: vi.fn(() => new Response('ok')),
   }
 })
+// The charges storeChargedReply wrote: one per call whose write landed.
+const charges = vi.hoisted(() => vi.fn())
+// storeChargedReply writes the reply row and its charge as one batch (#871):
+// this fake records the row through mockInsertValues, then the charge, so a
+// failure injected there rejects the whole write, row and charge together.
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: vi.fn().mockResolvedValue(100),
-  deductTokens: vi.fn().mockResolvedValue(undefined),
+  storeChargedReply: vi.fn(async (userId: string, total: number, reply: ChargedReply) => {
+    await mockInsertValues({
+      conversationId: reply.conversationId,
+      role: 'assistant',
+      content: reply.content,
+    })
+    charges(userId, total)
+  }),
 }))
 vi.mock('@/lib/chat/context-builder', () => ({
   buildContextBlock: vi.fn().mockResolvedValue('test-context-block'),
@@ -138,7 +150,7 @@ import { auth } from '@/auth'
 import { buildContextBlock } from '@/lib/chat/context-builder'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
-import { deductTokens, getTokenBalance } from '@/server/queries/tokens'
+import { getTokenBalance, storeChargedReply, type ChargedReply } from '@/server/queries/tokens'
 import { CHAT_ROUTE_MAX_DURATION_S, CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 import { buildChatTools } from '@/lib/chat/tools'
 import { ratelimit } from '@/lib/redis'
@@ -325,8 +337,8 @@ describe('POST /api/chat', () => {
 
     it('is charged once, in full, like a normal answer', async () => {
       await endAtCap()
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1280)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 1280)
     })
 
     it('logs its usage as neither failed nor refused, and ends the turn', async () => {
@@ -407,7 +419,7 @@ describe('POST /api/chat', () => {
         expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ role: 'user' }))
         expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
-        expect(deductTokens).not.toHaveBeenCalled()
+        expect(charges).not.toHaveBeenCalled()
         expect(streamText).not.toHaveBeenCalled()
         expect(releaseTurnLock).toHaveBeenCalledTimes(1)
       },
@@ -446,7 +458,7 @@ describe('POST /api/chat', () => {
       expect(releaseTurnLock.mock.invocationCallOrder[0]).toBeGreaterThan(
         vi.mocked(bumpConversationExpiryForUser).mock.invocationCallOrder[0]!,
       )
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
     })
   })
 
@@ -484,7 +496,7 @@ describe('POST /api/chat', () => {
       expect(await res.json()).toEqual({ error: 'turn_in_flight', here: true })
       expect(mockInsert).not.toHaveBeenCalled()
       expect(streamText).not.toHaveBeenCalled()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(bumpConversationExpiryForUser).not.toHaveBeenCalled()
     })
 
@@ -566,7 +578,6 @@ describe('POST /api/chat', () => {
 
   it('deducts cache-class-weighted tokens via onFinish', async () => {
     mockAuthed()
-    const { deductTokens } = await import('@/server/queries/tokens')
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
@@ -579,7 +590,7 @@ describe('POST /api/chat', () => {
       },
     } as never)
     // noCacheTokens is net of cache tokens: 1000 + 200 + 800 * 0.1 = 1280
-    expect(deductTokens).toHaveBeenCalledWith('u1', 1280)
+    expect(charges).toHaveBeenCalledWith('u1', 1280)
   })
 
   it('returns 403 and inserts no message when the conversation is not owned by the user', async () => {
@@ -610,7 +621,6 @@ describe('POST /api/chat', () => {
     // 'haiku' was removed as a tier; a pre-existing row must degrade to Sonnet ×1
     // rather than leaving tierConfig undefined.
     mockConvWhere.mockResolvedValueOnce([{ model: 'haiku' }])
-    const { deductTokens } = await import('@/server/queries/tokens')
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
@@ -624,7 +634,7 @@ describe('POST /api/chat', () => {
       },
     } as never)
     // raw = 1000 + 200 + 800*0.1 = 1280; ceil(1280 * 1) = 1280
-    expect(deductTokens).toHaveBeenCalledWith('u1', 1280)
+    expect(charges).toHaveBeenCalledWith('u1', 1280)
     expect(logger.info).toHaveBeenCalledWith(
       expect.objectContaining({ weighted: 1280, tier: 'sonnet' }),
       'chat token usage',
@@ -634,7 +644,6 @@ describe('POST /api/chat', () => {
   it('persisted: opus tier resolves the opus model and bills raw×2 (single ceil)', async () => {
     mockAuthed()
     mockConvWhere.mockResolvedValueOnce([{ model: 'opus' }])
-    const { deductTokens } = await import('@/server/queries/tokens')
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
@@ -648,7 +657,7 @@ describe('POST /api/chat', () => {
       },
     } as never)
     // raw = 1280; ceil(1280 * 2) = 2560
-    expect(deductTokens).toHaveBeenCalledWith('u1', 2560)
+    expect(charges).toHaveBeenCalledWith('u1', 2560)
     expect(logger.info).toHaveBeenCalledWith(
       expect.objectContaining({ weighted: 2560, tier: 'opus' }),
       'chat token usage',
@@ -772,7 +781,6 @@ describe('POST /api/chat', () => {
     }
 
     it('usage that cannot be weighed is logged by name, and the completed steps are still charged', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'stop' } as never)
@@ -784,8 +792,8 @@ describe('POST /api/chat', () => {
       expect(errorLogs('Failed to weigh a turn — charging its completed steps')).toEqual([
         { errorName: 'TypeError' },
       ])
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
@@ -834,7 +842,6 @@ describe('POST /api/chat', () => {
     })
 
     it('a step that cannot be weighed either is skipped alone, and the bump still runs', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'tool-calls' } as never)
@@ -849,8 +856,8 @@ describe('POST /api/chat', () => {
         { errorName: 'TypeError' },
       ])
       expect(errorLogs('Failed to weigh a cancelled step — step not charged')).toEqual([])
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
@@ -864,7 +871,6 @@ describe('POST /api/chat', () => {
       }
 
       it('usage that cannot be weighed: the steps are still charged once and the expiry bumped', async () => {
-        const { deductTokens } = await import('@/server/queries/tokens')
         const { bumpConversationExpiryForUser } =
           await import('@/server/queries/conversation-expiry')
         const args = await startedTurn()
@@ -880,13 +886,12 @@ describe('POST /api/chat', () => {
         } finally {
           vi.mocked(logger.error).mockReset()
         }
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(charges).toHaveBeenCalledTimes(1)
+        expect(charges).toHaveBeenCalledWith('u1', 1200)
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
       })
 
       it('a usage log that throws: the turn is still charged once and the expiry bumped', async () => {
-        const { deductTokens } = await import('@/server/queries/tokens')
         const { bumpConversationExpiryForUser } =
           await import('@/server/queries/conversation-expiry')
         const args = await startedTurn()
@@ -903,14 +908,13 @@ describe('POST /api/chat', () => {
         } finally {
           vi.mocked(logger.error).mockReset()
         }
-        expect(deductTokens).toHaveBeenCalledTimes(1)
-        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(charges).toHaveBeenCalledTimes(1)
+        expect(charges).toHaveBeenCalledWith('u1', 1200)
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
       })
     })
 
     it('a refused turn whose usage cannot be weighed is still not charged', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'content-filter' } as never)
@@ -919,12 +923,11 @@ describe('POST /api/chat', () => {
         usage: UNWEIGHABLE_USAGE,
         finishReason: 'content-filter',
       } as never)
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
     it('a usage log that throws is logged by name, and the turn is still charged', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       vi.mocked(logger.info).mockImplementationOnce(() => {
@@ -936,7 +939,7 @@ describe('POST /api/chat', () => {
         finishReason: 'stop',
       } as never)
       expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'RangeError' }])
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
   })
@@ -976,13 +979,14 @@ describe('POST /api/chat', () => {
       vi.mocked(logger.info).mockReset()
     }
 
-    it('a failed deduction is logged by name and the user id only', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
+    // #871: the charge is written with the reply row, so its failure is the
+    // reply write's, logged as one.
+    it('a failed charge write is logged by name and the conversation id only', async () => {
       const args = await startedTurn()
-      vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down: secret detail'))
+      vi.mocked(storeChargedReply).mockRejectedValueOnce(new Error('db down: secret detail'))
       await args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never)
-      expect(errorLogs('Failed to deduct tokens — user may have free usage')).toEqual([
-        { errorName: 'Error', userId: 'u1' },
+      expect(errorLogs('Failed to persist assistant message')).toEqual([
+        { errorName: 'Error', conversationId: CONVO_ID },
       ])
     })
 
@@ -998,11 +1002,10 @@ describe('POST /api/chat', () => {
       ])
     })
 
-    it('a failed deduction whose log throws: charged once, the expiry still bumped', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
+    it('a failed charge write whose log throws: charged once, the expiry still bumped', async () => {
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
-      vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down'))
+      vi.mocked(storeChargedReply).mockRejectedValueOnce(new Error('db down'))
       try {
         breakErrorLog()
         await expect(
@@ -1011,13 +1014,12 @@ describe('POST /api/chat', () => {
       } finally {
         restoreLogs()
       }
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
     it('a failed expiry bump whose log throws: the turn still settles without a throw', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       vi.mocked(bumpConversationExpiryForUser).mockRejectedValueOnce(new Error('bump failed'))
@@ -1029,12 +1031,11 @@ describe('POST /api/chat', () => {
       } finally {
         restoreLogs()
       }
-      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledTimes(1)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
     })
 
     it('a failed assistant row whose log throws: charged once, the expiry still bumped', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       mockInsertValues.mockRejectedValueOnce(new Error('insert failed'))
@@ -1050,35 +1051,14 @@ describe('POST /api/chat', () => {
       } finally {
         restoreLogs()
       }
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
-    // #886: a failed reply row is retried as an empty row, which marks the
-    // turn answered; the charge follows it.
-    it('a failed assistant row stores an empty row in its place, then charges', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
-      const args = await startedTurn()
-      mockInsertValues.mockClear()
-      mockInsertValues.mockRejectedValueOnce(new Error('insert failed'))
-      await args.onEnd!({
-        responseMessages: REPLY,
-        usage: STEP_USAGE,
-        finishReason: 'stop',
-      } as never)
-      const contents = (assistantRows() as Array<[{ readonly content: unknown }]>).map(
-        ([row]) => row.content,
-      )
-      expect(contents).toEqual(['All done.', ''])
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
-    })
-
-    // #886: with no row at all a Retry would run and charge again, so this
-    // turn is not charged; the usage is still logged as our cost.
-    it('no reply row stored at all: not charged, logged, usage logged, bumped', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
-      const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
+    // #886: a reply row that fails twice (#871: once more with its text) is
+    // stored as an empty row, which marks the turn answered; the charge is in it.
+    it('an assistant row failed twice stores an empty row in its place, charged', async () => {
       const args = await startedTurn()
       mockInsertValues.mockClear()
       mockInsertValues
@@ -1089,8 +1069,31 @@ describe('POST /api/chat', () => {
         usage: STEP_USAGE,
         finishReason: 'stop',
       } as never)
-      expect(assistantRows()).toHaveLength(2)
-      expect(errorLogs('Failed to persist assistant message')).toHaveLength(2)
+      const contents = (assistantRows() as Array<[{ readonly content: unknown }]>).map(
+        ([row]) => row.content,
+      )
+      expect(contents).toEqual(['All done.', 'All done.', ''])
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
+    })
+
+    // #886: with no row at all a Retry would run and charge again, so this
+    // turn is not charged; the usage is still logged as our cost.
+    it('no reply row stored at all: not charged, logged, usage logged, bumped', async () => {
+      const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
+      const args = await startedTurn()
+      mockInsertValues.mockClear()
+      mockInsertValues
+        .mockRejectedValueOnce(new Error('insert failed'))
+        .mockRejectedValueOnce(new Error('insert failed'))
+        .mockRejectedValueOnce(new Error('insert failed'))
+      await args.onEnd!({
+        responseMessages: REPLY,
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(assistantRows()).toHaveLength(3)
+      expect(errorLogs('Failed to persist assistant message')).toHaveLength(3)
       expect(logger.info).toHaveBeenCalledWith(
         { conversationId: CONVO_ID },
         'chat turn not charged: no reply row stored',
@@ -1099,7 +1102,7 @@ describe('POST /api/chat', () => {
         expect.objectContaining({ weighted: 1200 }),
         'chat token usage',
       )
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
@@ -1119,7 +1122,6 @@ describe('POST /api/chat', () => {
     // #886: the charged turn still leaves a row, an empty one, so its Retry
     // reads as answered and is not charged again.
     it('a reply that cannot be read is logged by name: an empty row, charged once, bumped', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       mockInsertValues.mockClear()
@@ -1135,13 +1137,12 @@ describe('POST /api/chat', () => {
       expect(assistantRows()).toEqual([
         [{ conversationId: CONVO_ID, role: 'assistant', content: '' }],
       ])
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
     it('a reply that cannot be read, and an error log that throws: charged once, bumped', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       try {
@@ -1156,26 +1157,24 @@ describe('POST /api/chat', () => {
       } finally {
         restoreLogs()
       }
-      expect(deductTokens).toHaveBeenCalledTimes(1)
-      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', 1200)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
     it.each(['content-filter', 'error'])(
       "a '%s' turn whose reply cannot be read stays uncharged, and is bumped",
       async (finishReason) => {
-        const { deductTokens } = await import('@/server/queries/tokens')
         const { bumpConversationExpiryForUser } =
           await import('@/server/queries/conversation-expiry')
         const args = await startedTurn()
         await args.onEnd!({ responseMessages: [null], usage: STEP_USAGE, finishReason } as never)
-        expect(deductTokens).not.toHaveBeenCalled()
+        expect(charges).not.toHaveBeenCalled()
         expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
       },
     )
 
     it('a refused-turn log that throws is logged by name: uncharged, usage logged, bumped', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       try {
@@ -1193,13 +1192,12 @@ describe('POST /api/chat', () => {
       } finally {
         restoreLogs()
       }
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(assistantRows()).toEqual([])
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
     })
 
     it('a refused turn whose every log throws: uncharged, the expiry still bumped', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       const args = await startedTurn()
       try {
@@ -1217,8 +1215,122 @@ describe('POST /api/chat', () => {
       } finally {
         restoreLogs()
       }
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+    })
+  })
+
+  // #871: a charged reply's row and its charge are one write
+  // (storeChargedReply, one db.batch). Written apart, a page reloaded
+  // mid-reply read the reply while its charge was still to come (a stale
+  // balance), and a charge that failed, or a function stopped between the
+  // two, left a stored reply its Retry (answered) would never charge.
+  describe('a charged reply is stored and charged in one write (#871)', () => {
+    const USAGE = { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 }
+    const WEIGHTED = 1200
+    const TEXT = 'Here is your week.'
+    const REPLY = [{ role: 'assistant', content: [{ type: 'text', text: TEXT }] }]
+    const STORED_EMPTY = 'chat reply stored empty after a failed write'
+    const writes = (): ChargedReply[] =>
+      vi.mocked(storeChargedReply).mock.calls.map(([, , reply]) => reply)
+    const endAnswered = async (): Promise<void> => {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls.at(-1)![0]
+      mockInsert.mockClear()
+      await args.onEnd!({ responseMessages: REPLY, usage: USAGE, finishReason: 'stop' } as never)
+    }
+
+    it('writes the reply and its charge through storeChargedReply, never a row of its own', async () => {
+      await endAnswered()
+      expect(storeChargedReply).toHaveBeenCalledTimes(1)
+      expect(storeChargedReply).toHaveBeenCalledWith('u1', WEIGHTED, {
+        conversationId: CONVO_ID,
+        content: TEXT,
+        replyId: expect.any(String),
+        chargeId: expect.any(String),
+      })
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+    })
+
+    it('a write that fails is tried once more with its text under the same ids', async () => {
+      vi.mocked(storeChargedReply).mockRejectedValueOnce(new Error('db down: Here is your week.'))
+      await endAnswered()
+      const [first, second] = writes()
+      expect(writes()).toHaveLength(2)
+      expect(first!.content).toBe(TEXT)
+      expect(second).toEqual(first)
+      expect(first!.replyId).not.toBe(first!.chargeId)
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(charges).toHaveBeenCalledWith('u1', WEIGHTED)
+      expect(logger.error).toHaveBeenCalledWith(
+        { errorName: 'Error', conversationId: CONVO_ID },
+        'Failed to persist assistant message',
+      )
+      expect(logger.info).not.toHaveBeenCalledWith(expect.anything(), STORED_EMPTY)
+    })
+
+    it('two failed text writes fall back to an empty reply under the same ids, logged', async () => {
+      vi.mocked(storeChargedReply)
+        .mockRejectedValueOnce(new Error('db down'))
+        .mockRejectedValueOnce(new Error('db down'))
+      await endAnswered()
+      const [first, second, third] = writes()
+      expect(writes()).toHaveLength(3)
+      expect(second).toEqual(first)
+      expect(third).toEqual({ ...first, content: '' })
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(logger.info).toHaveBeenCalledWith({ conversationId: CONVO_ID }, STORED_EMPTY)
+      expect(logger.info).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'chat turn not charged: no reply row stored',
+      )
+    })
+
+    it('three failed writes: nothing stored or charged, logged, and the turn still ends', async () => {
+      vi.mocked(storeChargedReply)
+        .mockRejectedValueOnce(new Error('db down'))
+        .mockRejectedValueOnce(new Error('db down'))
+        .mockRejectedValueOnce(new Error('db down'))
+      await endAnswered()
+      expect(writes()).toHaveLength(3)
+      expect(charges).not.toHaveBeenCalled()
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        { conversationId: CONVO_ID },
+        'chat turn not charged: no reply row stored',
+      )
+      expect(logger.info).not.toHaveBeenCalledWith(expect.anything(), STORED_EMPTY)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+    })
+
+    it('an empty reply whose write fails is repeated empty, once, and not logged as emptied', async () => {
+      vi.mocked(storeChargedReply).mockRejectedValueOnce(new Error('db down'))
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls.at(-1)![0]
+      await args.onEnd!({
+        responseMessages: [{ role: 'assistant', content: [{ type: 'text', text: '' }] }],
+        usage: USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(writes().map((reply) => reply.content)).toEqual(['', ''])
+      expect(charges).toHaveBeenCalledTimes(1)
+      expect(logger.info).not.toHaveBeenCalledWith(expect.anything(), STORED_EMPTY)
+    })
+
+    it('each turn writes under ids of its own', async () => {
+      await endAnswered()
+      await endAnswered()
+      const [first, second] = writes()
+      expect(second!.replyId).not.toBe(first!.replyId)
+      expect(second!.chargeId).not.toBe(first!.chargeId)
     })
   })
 
@@ -1257,9 +1369,8 @@ describe('POST /api/chat', () => {
 
     // Owner ruling (#275): a refused turn charges the user nothing.
     it('deducts no tokens', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       await endRefused()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
     })
 
     it('still logs the usage it reported, as our cost', async () => {
@@ -1271,7 +1382,6 @@ describe('POST /api/chat', () => {
     })
 
     it('deducts nothing and still logs the refusal when no usage is reported', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       mockAuthed()
       await POST(
         makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
@@ -1282,7 +1392,7 @@ describe('POST /api/chat', () => {
         responseMessages: [],
         usage: undefined,
       } as never)
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(logger.info).toHaveBeenCalledWith(
         expect.objectContaining({ conversationId: CONVO_ID }),
         'chat turn refused',
@@ -1329,9 +1439,8 @@ describe('POST /api/chat', () => {
     })
 
     it('deducts no tokens', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       await endFailed()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
     })
 
     it('still logs the usage it reported, flagged failed', async () => {
@@ -1351,7 +1460,6 @@ describe('POST /api/chat', () => {
     // A later step's call failing before output: the error part fires
     // onError, and onEnd sees the earlier step's finish reason.
     it('treats a turn whose stream errored as failed whatever the finish reason', async () => {
-      const { deductTokens } = await import('@/server/queries/tokens')
       mockAuthed()
       await POST(
         makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
@@ -1370,7 +1478,7 @@ describe('POST /api/chat', () => {
         },
       } as never)
       expect(mockInsertValues).not.toHaveBeenCalled()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       expect(logger.info).toHaveBeenCalledWith(
         expect.objectContaining({ failed: true }),
         'chat token usage',
@@ -1452,7 +1560,6 @@ describe('POST /api/chat', () => {
     } finally {
       vi.mocked(logger.error).mockReset()
     }
-    const { deductTokens } = await import('@/server/queries/tokens')
     const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
     await args.onEnd!({
       finishReason: 'stop',
@@ -1466,7 +1573,7 @@ describe('POST /api/chat', () => {
       expect.objectContaining({ failed: true }),
       'chat token usage',
     )
-    expect(deductTokens).not.toHaveBeenCalled()
+    expect(charges).not.toHaveBeenCalled()
     expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
   })
 

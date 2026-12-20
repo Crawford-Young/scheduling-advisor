@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { after, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
@@ -28,7 +29,7 @@ import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
+import { getTokenBalance, storeChargedReply } from '@/server/queries/tokens'
 import { readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
@@ -104,6 +105,9 @@ interface FinishedTurnWeight {
 }
 // The usage log's `weighedFrom` value on that fallback; the field is absent otherwise.
 const WEIGHED_FROM_STEPS = 'steps'
+// The info log of a charged reply stored as the empty row after its text
+// failed to store twice (#871): the user is charged for a reply they cannot see.
+const STORED_EMPTY_AFTER_FAILED_WRITE = 'chat reply stored empty after a failed write'
 
 // What the model call is built from, read after the user turn is stored.
 interface TurnInputs {
@@ -350,15 +354,6 @@ export async function POST(req: NextRequest): Promise<Response> {
       // Nothing left to report to.
     }
   }
-  // Neither settle step (this and bumpExpiry) throws: a failure, and a logger
-  // that throws while reporting it, cannot skip what comes after (#460).
-  const charge = async (total: number): Promise<void> => {
-    try {
-      await deductTokens(userId, total)
-    } catch (err) {
-      safeLogError('Failed to deduct tokens — user may have free usage', err, { userId })
-    }
-  }
   // #433: as weighStep does for one step (#390), so for a finished turn. Its
   // usage is the sum of its steps', so when the total cannot be weighed the
   // steps are weighed one by one instead:
@@ -376,10 +371,21 @@ export async function POST(req: NextRequest): Promise<Response> {
       return { raw, fromSteps: true }
     }
   }
-  // Stores the turn's one reply row; true when it stored. Never throws.
-  const storeReply = async (content: string): Promise<boolean> => {
+  // The turn's one reply row, and its ids when it is charged: fixed for the
+  // turn, so the empty-row repeat below (#886) after a write whose answer was
+  // lost stores and charges nothing more (#871).
+  const replyIds = { replyId: randomUUID(), chargeId: randomUUID() }
+  // Stores the turn's one reply row; with a charge, the row and the charge go
+  // in one write (#871), so a reply is never stored uncharged, nor charged
+  // unstored. True when it stored. Never throws: a failure, and a logger that
+  // throws while reporting it, cannot skip what comes after (#460).
+  const storeReply = async (content: string, charge: number | null): Promise<boolean> => {
     try {
-      await db.insert(messages).values({ conversationId, role: 'assistant', content })
+      if (charge === null) {
+        await db.insert(messages).values({ conversationId, role: 'assistant', content })
+      } else {
+        await storeChargedReply(userId, charge, { conversationId, content, ...replyIds })
+      }
       return true
     } catch (err) {
       // By name only: a failed write's error can carry the reply text.
@@ -490,22 +496,13 @@ export async function POST(req: NextRequest): Promise<Response> {
           }
         }
         const assistantText = readAssistantText()
-        const charged = !unanswered && usage !== undefined
-        // Empty text (the model only called a tool and said nothing) stores an
-        // empty row when the turn is charged (cybond-specs#48): it marks the
-        // turn answered, so its Retry is refused as one whose reply landed
-        // rather than answered and charged twice. Replay drops it, and the
-        // panel draws nothing for it. An uncharged turn stores nothing.
-        const answered = !unanswered && assistantText !== null && (assistantText !== '' || charged)
-        let recorded = answered && (await storeReply(assistantText))
-        // #886: a charged turn whose reply could not be read, or whose row
-        // failed to store, gets that empty row instead, for the same reason.
-        if (charged && !recorded) recorded = await storeReply('')
 
+        // v7 aggregates usage across ALL steps. Cache weighting × tier
+        // multiplier is ceiled exactly once so the two weightings share a
+        // single rounding step. A refused or failed turn is weighed and logged
+        // as our cost, never charged.
+        let charge: number | null = null
         if (usage) {
-          // v7 aggregates usage across ALL steps. Cache weighting × tier
-          // multiplier is ceiled exactly once so the two weightings share a
-          // single rounding step.
           const weight = weighFinishedTurn(usage)
           const total = Math.ceil(weight.raw * tierConfig.multiplier)
           safeLogInfo('chat token usage', () => ({
@@ -517,13 +514,32 @@ export async function POST(req: NextRequest): Promise<Response> {
             failed,
             ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
           }))
-          // #886: a charged turn with no row at all would be run and charged
-          // again by its Retry, so it is not charged; its usage is logged above.
-          if (recorded) {
-            await charge(total)
-          } else if (!unanswered) {
-            safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId }))
+          if (!unanswered) charge = total
+        }
+        // Empty text (the model only called a tool and said nothing) stores an
+        // empty row when the turn is charged (cybond-specs#48): it marks the
+        // turn answered, so its Retry is refused as one whose reply landed
+        // rather than answered and charged twice. Replay drops it, and the
+        // panel draws nothing for it. An uncharged turn stores nothing.
+        const answered =
+          !unanswered && assistantText !== null && (assistantText !== '' || charge !== null)
+        const hasText = answered && assistantText !== ''
+        let recorded = answered && (await storeReply(assistantText, charge))
+        if (charge !== null) {
+          // #871: a charged reply whose write failed is written once more with
+          // its text. Its ids are fixed, so a first write that landed but lost
+          // its answer makes this a no-op, never a second charge.
+          if (!recorded && hasText) recorded = await storeReply(assistantText, charge)
+          // #886: a charged turn whose reply could not be read, or whose writes
+          // failed, gets that empty row instead, for the same reason. The row
+          // and its charge are one write (#871): a charged turn with no row at
+          // all would be run and charged again by its Retry, so it is not charged.
+          if (!recorded) {
+            recorded = await storeReply('', charge)
+            if (recorded && hasText)
+              safeLogInfo(STORED_EMPTY_AFTER_FAILED_WRITE, () => ({ conversationId }))
           }
+          if (!recorded) safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId }))
         }
 
         await endTurn()
