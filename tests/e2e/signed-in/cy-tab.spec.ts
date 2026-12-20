@@ -71,8 +71,10 @@ async function expectNewChat(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('New chat')
   await expect(composer(page)).toBeVisible()
   await expect(composer(page)).toHaveValue('')
-  // The conversation list lives on Reflections only.
-  await expect(page.getByRole('link', { name: CHAT_FIXTURE_TITLE })).toHaveCount(0)
+  // #801: the conversation list beside the chat leads with this new chat, current.
+  await expect(
+    page.locator('nav[aria-label="Conversations"] a[aria-current="page"]').first(),
+  ).toHaveText('New chat')
   // The fixture's history is not on screen: nothing was resumed.
   await expect(page.getByText('Can you look at my week?')).toHaveCount(0)
   await expect(page.getByText(CY_REPLY)).toHaveCount(0)
@@ -227,7 +229,8 @@ test.describe('phone', () => {
     const started = await startChat(page)
     const next = await openNewChat(page)
     expect(next).not.toBe(started.id)
-    await expect(page.getByText(started.title)).toHaveCount(0)
+    // Its messages are gone; its row stays in the conversation list, a closed sheet here.
+    await expect(page.getByText(started.title).filter({ visible: true })).toHaveCount(0)
   })
 
   test('New conversation twice with nothing sent opens the same chat and lists no empty row', async ({

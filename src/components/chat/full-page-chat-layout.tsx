@@ -4,15 +4,16 @@ import { Panel, Group, Separator } from 'react-resizable-panels'
 import { useRouter } from 'next/navigation'
 import { ChatHeader } from '@/components/chat/chat-header'
 import { ChatSurface } from '@/components/chat/chat-surface'
+import { ConversationList } from '@/components/chat/conversation-list'
 import { SchedulePanel, type ScheduleState } from '@/components/chat/schedule-panel'
 import type { AppEvent, EventProposal, CreatedEvent } from '@/components/chat/tool-result-renderer'
-import type { ConversationRow } from '@/server/queries/conversations'
+import type { ConversationRow, ConversationTitle } from '@/server/queries/conversations'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { setConversationModel } from '@/server/actions/conversations'
 import { clearPendingProposals, readPendingProposals } from '@/lib/chat/pending-proposals'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
-import type { CalendarEvent } from '@/lib/ui'
+import { Sheet, SheetContent, SheetTitle, type CalendarEvent } from '@/lib/ui'
 import type { SignupDeal } from '@/lib/signup-deal'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
@@ -35,6 +36,8 @@ const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> =
 // slivers until the client measures.
 // A chat with no message and no title yet is headed as new until its first exchange titles it.
 const NEW_CHAT_TITLE = 'New chat'
+/** The header's own name for a chat with messages and no title yet. */
+const UNTITLED = 'Untitled'
 const CHAT_PANEL_ID = 'chat-panel'
 const SCHEDULE_PANEL_ID = 'schedule-panel'
 const CHAT_DEFAULT_SIZE = '60%'
@@ -90,6 +93,8 @@ export interface FullPageChatLayoutProps {
    * (a reload mid-reply, cybond-specs#48). Re-read on every page refresh.
    */
   readonly replyPending?: boolean
+  /** The caller's other conversations for the list (#801), newest first. */
+  readonly conversations?: readonly ConversationTitle[]
 }
 
 export function FullPageChatLayout({
@@ -99,6 +104,7 @@ export function FullPageChatLayout({
   signupDeal,
   prefill,
   replyPending = false,
+  conversations = [],
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
   // #48: only a reply pending when the page loaded is waited for, and only
@@ -131,6 +137,9 @@ export function FullPageChatLayout({
   // Seeded from the row; ChatSurface reports the auto-generated title after the
   // first exchange so the header stops reading "Untitled" without a reload.
   const [title, setTitle] = React.useState<string | null>(conversation.title)
+  const headerTitle = title ?? (initialMessages.length === 0 ? NEW_CHAT_TITLE : null)
+  // The list sheet below xl; a navigation closes it at once, before the next page renders.
+  const [listOpen, setListOpen] = React.useState(false)
   // No weekStart until a tool or proposal names one: ClientWeekCalendar then
   // opens on the viewer's own current week (a UTC date substring is the wrong
   // day near midnight away from UTC — issue #98's class).
@@ -257,52 +266,76 @@ export function FullPageChatLayout({
     bumpResync()
   }
 
-  return (
-    <div className="flex h-full flex-col">
-      <ChatHeader
-        title={title ?? (initialMessages.length === 0 ? NEW_CHAT_TITLE : null)}
-        onBack={() => router.push('/reflections')}
-        model={model}
-        onModelChange={handleModelChange}
+  function conversationList(onNavigate?: () => void): React.JSX.Element {
+    return (
+      <ConversationList
+        conversations={conversations}
+        activeId={conversationId}
+        activeTitle={headerTitle ?? UNTITLED}
+        onNavigate={onNavigate}
       />
-      <Group orientation="horizontal" className="flex-1" defaultLayout={DEFAULT_PANEL_LAYOUT}>
-        <Panel id={CHAT_PANEL_ID} defaultSize={CHAT_DEFAULT_SIZE} minSize={CHAT_MIN_SIZE}>
-          <div className="flex h-full flex-col overflow-hidden">
-            <ChatSurface
-              conversation={{ id: conversationId, title }}
-              initialMessages={initialMessages}
-              initialTokenBalance={initialBalance}
-              onScheduleUpdate={handleScheduleUpdate}
-              onItemConfirmed={handleItemConfirmed}
-              onEventProposed={handleEventProposed}
-              onEventResolved={handleEventResolved}
-              carriedProposals={carriedProposals}
-              inlineDayPreview={isPhone}
-              onTitleGenerated={setTitle}
-              signupDeal={signupDeal}
-              prefill={prefill}
-              awaitingReply={awaitingReply}
-            />
-          </div>
-        </Panel>
-        {/* No schedule column until Cy shows a week or proposes a time (no empty
+    )
+  }
+
+  return (
+    <div className="flex h-full">
+      {/* From xl the list is a column beside the chat; below xl, a sheet. */}
+      <div className="border-border hidden w-60 shrink-0 flex-col border-r pr-3 xl:flex">
+        {conversationList()}
+      </div>
+      <Sheet open={listOpen} onOpenChange={setListOpen}>
+        <SheetContent side="left" aria-describedby={undefined}>
+          <SheetTitle>Conversations</SheetTitle>
+          {conversationList(() => setListOpen(false))}
+        </SheetContent>
+      </Sheet>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <ChatHeader
+          title={headerTitle}
+          onBack={() => router.push('/reflections')}
+          model={model}
+          onModelChange={handleModelChange}
+          onOpenConversations={() => setListOpen(true)}
+        />
+        <Group orientation="horizontal" className="flex-1" defaultLayout={DEFAULT_PANEL_LAYOUT}>
+          <Panel id={CHAT_PANEL_ID} defaultSize={CHAT_DEFAULT_SIZE} minSize={CHAT_MIN_SIZE}>
+            <div className="flex h-full flex-col overflow-hidden">
+              <ChatSurface
+                conversation={{ id: conversationId, title }}
+                initialMessages={initialMessages}
+                initialTokenBalance={initialBalance}
+                onScheduleUpdate={handleScheduleUpdate}
+                onItemConfirmed={handleItemConfirmed}
+                onEventProposed={handleEventProposed}
+                onEventResolved={handleEventResolved}
+                carriedProposals={carriedProposals}
+                inlineDayPreview={isPhone}
+                onTitleGenerated={setTitle}
+                signupDeal={signupDeal}
+                prefill={prefill}
+                awaitingReply={awaitingReply}
+              />
+            </div>
+          </Panel>
+          {/* No schedule column until Cy shows a week or proposes a time (no empty
             "Schedule preview" panel), and never on phones: Panel puts className
             on an inner div, so `hidden` alone left an empty 40% column. The chat
             Panel stays first, so the live ChatSurface never remounts. */}
-        {!isPhone && scheduleState.visible && (
-          <>
-            <Separator className="bg-border hover:bg-border/80 hidden w-1 cursor-col-resize transition-colors hover:w-1 md:block" />
-            <Panel
-              id={SCHEDULE_PANEL_ID}
-              defaultSize={SCHEDULE_DEFAULT_SIZE}
-              minSize={SCHEDULE_MIN_SIZE}
-              className="hidden md:flex"
-            >
-              <SchedulePanel state={scheduleState} resyncToken={resyncToken} />
-            </Panel>
-          </>
-        )}
-      </Group>
+          {!isPhone && scheduleState.visible && (
+            <>
+              <Separator className="bg-border hover:bg-border/80 hidden w-1 cursor-col-resize transition-colors hover:w-1 md:block" />
+              <Panel
+                id={SCHEDULE_PANEL_ID}
+                defaultSize={SCHEDULE_DEFAULT_SIZE}
+                minSize={SCHEDULE_MIN_SIZE}
+                className="hidden md:flex"
+              >
+                <SchedulePanel state={scheduleState} resyncToken={resyncToken} />
+              </Panel>
+            </>
+          )}
+        </Group>
+      </div>
     </div>
   )
 }

@@ -10,6 +10,7 @@ const balanceMock = vi.hoisted(() => vi.fn())
 const reflectionMock = vi.hoisted(() => vi.fn())
 const newestTurnMock = vi.hoisted(() => vi.fn())
 const inFlightMock = vi.hoisted(() => vi.fn())
+const titlesMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: () => authMock() }))
 vi.mock('next/navigation', () => ({
@@ -25,6 +26,7 @@ vi.mock('@/db', () => ({
 }))
 vi.mock('@/server/queries/conversations', () => ({
   getConversationMessages: (id: string) => messagesMock(id),
+  listConversationTitles: (userId: string) => titlesMock(userId),
 }))
 vi.mock('@/server/queries/day-reflection', () => ({
   getDayReflection: () => reflectionMock(),
@@ -49,11 +51,13 @@ vi.mock('@/components/chat/full-page-chat-layout', () => ({
     tokenBalance,
     prefill,
     replyPending,
+    conversations,
   }: {
     readonly conversation: { readonly id: string; readonly type: string }
     readonly tokenBalance: number
     readonly prefill?: string
     readonly replyPending?: boolean
+    readonly conversations?: readonly { readonly id: string }[]
   }) => (
     <div
       data-testid="layout"
@@ -62,6 +66,7 @@ vi.mock('@/components/chat/full-page-chat-layout', () => ({
       data-balance={tokenBalance}
       data-prefill={prefill ?? 'none'}
       data-reply-pending={String(replyPending)}
+      data-conversations={conversations?.map((c) => c.id).join(',') ?? 'none'}
     />
   ),
 }))
@@ -125,6 +130,7 @@ describe('ChatPage', () => {
     reflectionMock.mockReset().mockResolvedValue(REFLECTION)
     newestTurnMock.mockReset().mockResolvedValue(undefined)
     inFlightMock.mockReset().mockResolvedValue(null)
+    titlesMock.mockReset().mockResolvedValue([])
   })
 
   it('redirects to /login when signed out', async () => {
@@ -165,6 +171,17 @@ describe('ChatPage', () => {
     expect(balanceMock).toHaveBeenCalledWith('user-1')
     expect(prefill()).toBe('none')
     expect(reflectionMock).not.toHaveBeenCalled()
+  })
+
+  // #801: the page lists the caller's conversations beside the chat.
+  it('hands the layout the caller’s conversation list', async () => {
+    titlesMock.mockResolvedValueOnce([
+      { id: 'conv-b', title: 'Newer' },
+      { id: CONVO_ID, title: 'This one' },
+    ])
+    await renderPage()
+    expect(titlesMock).toHaveBeenCalledWith('user-1')
+    expect(screen.getByTestId('layout')).toHaveAttribute('data-conversations', `conv-b,${CONVO_ID}`)
   })
 
   // #871: two reads could straddle a reply's commit and show the reply beside
