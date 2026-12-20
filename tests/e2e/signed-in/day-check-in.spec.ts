@@ -2,6 +2,7 @@ import { test, expect, type BrowserContext, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { axeViolations } from '../support/axe'
+import { DAY_ANSWERS_STORAGE_KEY, answersToggle, expandAnswers } from '../support/day-answers'
 import {
   REFLECTION_EVENT_TITLES,
   REFLECTION_SESSION_RESULTS,
@@ -53,6 +54,7 @@ async function signIn(
 async function openToday(page: Page): Promise<void> {
   await page.goto('/check-in')
   await expect(page.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
+  await expandAnswers(page)
   await expect(page.getByText(WALK, { exact: true })).toBeVisible()
   // #798: the day check-in lists tracked events only; the reading block is not.
   await expect(page.getByText(READ, { exact: true })).toHaveCount(0)
@@ -134,6 +136,45 @@ test.describe('day check-in', () => {
         'Rained, stayed in',
       )
       await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
+    } finally {
+      await deleteUser(user.id)
+    }
+  })
+
+  test('starts collapsed with the counts, and remembers expanding across a reload (#800)', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const user = await signIn(context, baseURL)
+    try {
+      await page.goto('/check-in')
+      const toggle = answersToggle(page)
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      await expect(toggle).toHaveText("Did 1 · Didn't 0")
+      await expect(page.getByText(WALK, { exact: true })).toBeHidden()
+      await expandAnswers(page)
+      await expect(page.getByText(WALK, { exact: true })).toBeVisible()
+      await choice(page, WALK, "Didn't").click()
+      await expect(toggle).toHaveText("Did 1 · Didn't 1")
+
+      await page.reload()
+      await expect(answersToggle(page)).toHaveAttribute('aria-expanded', 'true')
+      await expect(page.getByText(WALK, { exact: true })).toBeVisible()
+
+      await answersToggle(page).click()
+      // The collapse reached storage, not just this page's state.
+      await expect
+        .poll(() =>
+          page.evaluate((key) => window.localStorage.getItem(key), DAY_ANSWERS_STORAGE_KEY),
+        )
+        .toBeNull()
+      await page.reload()
+      await expect(page.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
+      expect(
+        await page.evaluate((key) => window.localStorage.getItem(key), DAY_ANSWERS_STORAGE_KEY),
+      ).toBeNull()
+      await expect(answersToggle(page)).toHaveAttribute('aria-expanded', 'false')
     } finally {
       await deleteUser(user.id)
     }

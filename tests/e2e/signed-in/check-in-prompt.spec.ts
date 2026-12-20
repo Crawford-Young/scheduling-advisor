@@ -1,4 +1,5 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { expandAnswers } from '../support/day-answers'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { checkInPromptDismissedKey } from '@/lib/check-in-prompt'
 import { axeViolations } from '../support/axe'
@@ -189,6 +190,7 @@ test.describe('at 1280px', () => {
       '/calendar',
     )
     // #798: the check-in lists tracked events only.
+    await expandAnswers(page)
     await expect(main.getByText(REFLECTION_EVENT_TITLES.walk, { exact: true })).toBeVisible()
     await expect(main.getByText(REFLECTION_EVENT_TITLES.read, { exact: true })).toHaveCount(0)
   })

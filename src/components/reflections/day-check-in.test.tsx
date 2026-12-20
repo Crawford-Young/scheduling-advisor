@@ -12,6 +12,7 @@ import { DayCheckIn, type DayCheckInProps } from './day-check-in'
 import { STALE_DATE_ERROR } from '@/lib/day-rating'
 import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
+import { DAY_EVENTS_OPEN_STORAGE_KEY } from '@/hooks/use-day-events-open'
 
 const pushMock = vi.hoisted(() => vi.fn())
 const saveMock = vi.hoisted(() => vi.fn())
@@ -105,6 +106,12 @@ function status(): HTMLElement {
 function alertText(): string {
   return screen.getByRole('alert').textContent ?? ''
 }
+
+// The Did / Didn't list starts collapsed (#800); every suite below drives the rows,
+// so it starts from a browser that remembers the list expanded.
+beforeEach(() => {
+  window.localStorage.setItem(DAY_EVENTS_OPEN_STORAGE_KEY, '1')
+})
 
 describe('DayCheckIn', () => {
   beforeEach(() => {
@@ -886,6 +893,38 @@ describe('DayCheckIn — goal values', () => {
     expect(saveMock).not.toHaveBeenCalled()
   })
 
+  /** Collapses the list (the stored flag is set by the suite's beforeEach), rows still mounted. */
+  function collapse(): void {
+    const toggle = screen.getByRole('button', { name: /^Did/ })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  }
+
+  function expectRevealed(): void {
+    expect(screen.getByRole('button', { name: /^Did/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('radiogroup', { name: 'Did you do it? Walk' })).toBeVisible()
+    expect(window.localStorage.getItem(DAY_EVENTS_OPEN_STORAGE_KEY)).toBeNull()
+  }
+
+  it('expands a collapsed list for a goal value on an unanswered row, without remembering it', async () => {
+    renderGoals()
+    fireEvent.change(distance(), { target: { value: '8' } })
+    collapse()
+    await pressSave()
+    expect(alertText()).toBe("Choose Did or Didn't for “Walk” to log its goal values.")
+    expectRevealed()
+  })
+
+  it('expands a collapsed list for a refused goal value, without remembering it', async () => {
+    renderGoals()
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.change(distance(), { target: { value: '-2' } })
+    collapse()
+    await pressSave()
+    expect(alertText()).toBe('Enter zero or more for Run distance')
+    expectRevealed()
+  })
+
   it('sends only the values when an answered row changed nothing else', async () => {
     renderGoals([{ ...WALK, answer: 'did', checkedIn: true }])
     expect(status()).toHaveTextContent('Saved.')
@@ -1600,5 +1639,130 @@ describe('DayCheckIn — goal values', () => {
         expect(await axe(document.body)).toHaveNoViolations()
       }
     })
+  })
+})
+
+describe('DayCheckIn collapsible answers list (#800)', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    saveMock.mockReset().mockResolvedValue({ data: { savedAt: '2026-12-07T20:00:00.000Z' } })
+    setRatingMock.mockReset().mockResolvedValue({ data: { date: '2026-12-07', rating: 4 } })
+  })
+
+  const DID = event({ id: WALK_ID, title: 'Walk', answer: 'did', checkedIn: true })
+  const DIDNT = event({ id: READ_ID, title: 'Read', answer: 'didnt', checkedIn: true })
+
+  function disclosure(name: string | RegExp): HTMLElement {
+    return screen.getByRole('button', { name })
+  }
+
+  it('is collapsed by default, with the counts in its header', () => {
+    renderDay([DID, DIDNT, GYM, event({ id: 'x', title: 'Extra', answer: 'did' })])
+    const button = disclosure("Did 3 · Didn't 1")
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('radiogroup', { name: 'Did you do it? Walk' })).toBeNull()
+    expect(screen.queryByRole('list')).toBeNull()
+  })
+
+  it('names itself for the zero cases', () => {
+    renderDay([WALK, READ])
+    expect(disclosure("Did / Didn't · none answered yet")).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('links the button to the list it shows', () => {
+    renderDay([WALK])
+    const button = disclosure(/Did/)
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(document.getElementById(button.getAttribute('aria-controls')!)).toContainElement(
+      screen.getByRole('list'),
+    )
+  })
+
+  it('expands and collapses, and remembers the choice for the next visit', () => {
+    const first = renderDay([WALK])
+    fireEvent.click(disclosure(/Did/))
+    expect(screen.getByRole('radiogroup', { name: 'Did you do it? Walk' })).toBeVisible()
+    expect(window.localStorage.getItem(DAY_EVENTS_OPEN_STORAGE_KEY)).toBe('1')
+    first.unmount()
+
+    renderDay([WALK])
+    expect(disclosure(/Did/)).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(disclosure(/Did/))
+    expect(screen.queryByRole('radiogroup', { name: 'Did you do it? Walk' })).toBeNull()
+    expect(window.localStorage.getItem(DAY_EVENTS_OPEN_STORAGE_KEY)).toBeNull()
+  })
+
+  it('counts live as answers are chosen, and keeps them when the list is hidden again', () => {
+    renderDay([WALK, READ])
+    fireEvent.click(disclosure(/Did/))
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.click(choice('Read', "Didn't"))
+    expect(disclosure(/Did 1/)).toHaveTextContent("Did 1 · Didn't 1")
+    fireEvent.click(disclosure(/Did 1/))
+    fireEvent.click(disclosure(/Did 1/))
+    expect(choice('Walk', 'Did')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('shows no disclosure on a day with no events', () => {
+    renderDay([])
+    expect(screen.queryByRole('button', { name: /Did/ })).toBeNull()
+    expect(screen.getByText('Nothing on your calendar today.')).toBeInTheDocument()
+  })
+
+  it('still saves answers chosen before collapsing', async () => {
+    renderDay([WALK])
+    fireEvent.click(disclosure(/Did/))
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.click(disclosure(/Did 1/))
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledWith({
+      entries: [{ eventId: WALK_ID, answer: 'did', note: '' }],
+    })
+  })
+
+  it('expands on a problem that names an event, without remembering that', async () => {
+    renderDay([WALK, READ])
+    fireEvent.click(disclosure(/Did/))
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.click(screen.getByRole('button', { name: 'Add a note, Read' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Note, Read' }), {
+      target: { value: 'Long' },
+    })
+    fireEvent.click(disclosure(/Did 1/))
+    expect(screen.queryByRole('list')).toBeNull()
+    window.localStorage.clear()
+
+    await pressSave()
+    expect(alertText()).toBe("Choose Did or Didn't for “Read” to keep its note.")
+    expect(disclosure(/Did 1/)).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('radiogroup', { name: 'Did you do it? Read' })).toBeVisible()
+    expect(window.localStorage.getItem(DAY_EVENTS_OPEN_STORAGE_KEY)).toBeNull()
+
+    fireEvent.click(disclosure(/Did 1/))
+    expect(screen.queryByRole('list')).toBeNull()
+  })
+
+  it('expands on "nothing answered" when events are listed, without remembering it', async () => {
+    renderDay([WALK])
+    expect(screen.queryByRole('list')).toBeNull()
+    await pressSave()
+    expect(alertText()).toBe("Rate today, or choose Did or Didn't for an event.")
+    expect(disclosure(/^Did/)).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('radiogroup', { name: 'Did you do it? Walk' })).toBeVisible()
+    expect(window.localStorage.getItem(DAY_EVENTS_OPEN_STORAGE_KEY)).toBeNull()
+  })
+
+  it('has no axe violations collapsed or expanded, in either theme', async () => {
+    renderDay([DID, DIDNT, WALK])
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(document.body)).toHaveNoViolations()
+    }
+    fireEvent.click(disclosure(/Did/))
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(document.body)).toHaveNoViolations()
+    }
   })
 })
