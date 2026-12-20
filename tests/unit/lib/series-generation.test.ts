@@ -1214,6 +1214,42 @@ describe('generateSeriesSeeds — a slot inside a repeated fall-back hour (#294)
   })
 })
 
+// #297 probe: a window opening BETWEEN the two readings of a repeated hour. The
+// slot's one occurrence is its first reading, already past, so it is skipped:
+// no second-reading duplicate, no crash, and the next day is unaffected.
+describe('generateSeriesSeeds — a window opening inside a repeated hour (#297)', () => {
+  it.each([
+    {
+      zone: 'Pacific/Chatham',
+      startMinutes: 3 * 60,
+      // 2026-04-05 03:45 CHADT (+13:45) -> 02:45 CHAST (+12:45): 03:00 is read at 13:15Z and 14:15Z.
+      before: '2026-04-04T13:00:00.000Z',
+      between: '2026-04-04T13:45:00.000Z',
+      first: '2026-04-04T13:15:00.000Z',
+      next: '2026-04-05T14:15:00.000Z',
+    },
+    {
+      zone: TROLL,
+      startMinutes: 2 * 60,
+      // 2026-10-25 03:00 CEST (+2) -> 01:00 UTC (+0): 02:00 is read at 00:00Z and 02:00Z.
+      before: '2026-10-24T23:30:00.000Z',
+      between: '2026-10-25T01:00:00.000Z',
+      first: '2026-10-25T00:00:00.000Z',
+      next: '2026-10-26T02:00:00.000Z',
+    },
+  ])('$zone: a past first reading is skipped once, never duplicated', (c) => {
+    const series = makeSeries({ freq: 'daily', timeZone: c.zone, startMinutes: c.startMinutes })
+    const to = new Date(new Date(c.next).getTime() + MS_PER_DAY)
+    const run = (from: string): string[] =>
+      starts(generateSeriesSeeds({ series, window: { from: new Date(from), to } }))
+
+    expect(run(c.before)).toContain(iso(c.first))
+    expect(run(c.between)).not.toContain(iso(c.first))
+    expect(run(c.between)[0]).toBe(iso(c.next))
+    expect(new Set(run(c.between)).size).toBe(run(c.between).length)
+  })
+})
+
 describe('generateSeriesSeeds — a slot inside a spring-forward gap (#150)', () => {
   it('places a skipped-midnight slot on its own day, at the first instant after the gap', () => {
     // Daily 00:00 in Santiago; Sunday 2026-09-06 has no midnight.
