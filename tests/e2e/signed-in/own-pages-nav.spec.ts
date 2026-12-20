@@ -45,6 +45,8 @@ const SETTLE_TIMEOUT_MS = 10_000
 const CHECK_IN_HEADING = 'Daily check-in'
 const SETTINGS_HEADING = 'Settings'
 const TOUCH_TARGET_PX = 44
+// A 44px box can measure 43.9999 after fractional layout; that is not a smaller target.
+const LAYOUT_ROUNDING_PX = 0.01
 
 test.beforeEach(() => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
@@ -63,7 +65,15 @@ async function expectPage(page: Page, path: RegExp, heading: string): Promise<vo
 /** Clicks a link until the page it leads to shows: a click before hydration can be lost. */
 async function follow(page: Page, link: Locator, path: RegExp, heading: string): Promise<void> {
   await expect(async () => {
-    if (!path.test(page.url())) await link.click({ timeout: 2_000 })
+    if (!path.test(page.url())) {
+      // A click is lost until React has wired the link (its __reactProps appear on hydration).
+      await expect
+        .poll(() =>
+          link.evaluate((el) => Object.keys(el).some((key) => key.startsWith('__reactProps'))),
+        )
+        .toBe(true)
+      await link.click({ timeout: 2_000 })
+    }
     await expectPage(page, path, heading)
   }).toPass()
 }
@@ -153,7 +163,9 @@ test.describe('phones, 375px', () => {
     await expect(meTab).toHaveAttribute('aria-current', 'page')
     const back = backLink(page, 'Me')
     // A touch target on phones.
-    expect((await back.boundingBox())?.height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+    expect((await back.boundingBox())?.height).toBeGreaterThanOrEqual(
+      TOUCH_TARGET_PX - LAYOUT_ROUNDING_PX,
+    )
     await follow(page, back, /\/me$/, 'Me')
   })
 })
