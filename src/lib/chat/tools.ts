@@ -4,7 +4,7 @@ import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { zonedWeekBounds, zonedWeekBoundsForDay, type WeekBounds } from '@/lib/weekly-fit'
-import { listHabits, toHabitToolSummary } from '@/lib/habits'
+import { listTrackedSeries, toHabitToolSummary } from '@/lib/habits'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
@@ -244,7 +244,7 @@ export function buildChatTools(
       ...CHAT_TOOL_DEFINITIONS.getHabits,
       execute: async () => {
         const [series, allEvents] = await Promise.all([getSeriesForUser(userId), getUserEvents()])
-        return listHabits(series, allEvents, new Date(), timeZone).map(toHabitToolSummary)
+        return listTrackedSeries(series, allEvents, new Date(), timeZone).map(toHabitToolSummary)
       },
     }),
     getGoals: tool({

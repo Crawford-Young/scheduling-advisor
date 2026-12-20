@@ -61,6 +61,12 @@ describe('buildSystemPrompt', () => {
     expect(sys).not.toContain('Habits page')
   })
 
+  it('does not claim a one-off event can never be tracked', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).not.toContain('a one-off event is never a habit')
+    expect(sys).toContain('A one-off event can be tracked too')
+  })
+
   // The calendar's Edit dialog hides the tracking fields; only its Add menu's
   // "Habit" entry creates a tracked series, so Cy must not claim tracking can
   // be switched on "from the calendar".

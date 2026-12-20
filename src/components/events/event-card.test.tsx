@@ -87,7 +87,7 @@ describe('EventCard — a series', () => {
   it('heads the card with the title and stacks its type, pattern and next start', () => {
     renderCard(seriesTableRow())
     expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
-    expect(card()).toHaveTextContent('Repeating · Mon, Wed, Fri · 7:00 AM · 30m')
+    expect(card()).toHaveTextContent('Habit · Mon, Wed, Fri · 7:00 AM · 30m')
     expect(card()).toHaveTextContent(/Next Dec 9/)
   })
 
@@ -107,14 +107,26 @@ describe('EventCard — a series', () => {
     expect(card()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · ends 8/1/2026')
   })
 
+  it('types an untracked series "Repeating", not "Habit"', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
+    expect(card()).toHaveTextContent(/Repeating · /)
+    expect(card()).not.toHaveTextContent(/Habit/)
+  })
+
+  it('types a tracked series "Habit", not "Repeating"', () => {
+    renderCard(seriesTableRow())
+    expect(card()).toHaveTextContent(/Habit · /)
+    expect(card()).not.toHaveTextContent(/Repeating/)
+  })
+
   it('says "Every weekday" for a Monday-to-Friday series', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ weekdays: [1, 2, 3, 4, 5] }) }))
-    expect(card()).toHaveTextContent('Repeating · Every weekday')
+    expect(card()).toHaveTextContent('Habit · Every weekday')
   })
 
   it('says "Every day" for a daily series', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ freq: 'daily', weekdays: null }) }))
-    expect(card()).toHaveTextContent('Repeating · Every day')
+    expect(card()).toHaveTextContent('Habit · Every day')
   })
 
   it('names the goal the series works toward in its meta lines, linked to the goal', () => {

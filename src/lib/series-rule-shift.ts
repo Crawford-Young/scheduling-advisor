@@ -101,8 +101,9 @@ export function shiftSeriesRule(
   if (rule.freq === 'monthly' || rule.freq === 'yearly') return null
   return {
     ...patch,
-    ...(rule.freq === 'weekly'
-      ? { weekdays: rule.weekdays!.map((w) => mod(w + days, DAYS_PER_WEEK)).sort((a, b) => a - b) }
+    // A weekly row with no stored days has none to move: leave them unset.
+    ...(rule.freq === 'weekly' && rule.weekdays !== null
+      ? { weekdays: rule.weekdays.map((w) => mod(w + days, DAYS_PER_WEEK)).sort((a, b) => a - b) }
       : {}),
     ...(rule.until !== null
       ? { until: shiftedUntil(rule.until, days, rule.timeZone ?? DEFAULT_TIME_ZONE) }

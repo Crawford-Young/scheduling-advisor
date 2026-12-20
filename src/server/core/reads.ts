@@ -22,7 +22,7 @@ import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/d
 import { readWholeEventCheckIn, sessionAnswer, type DayAnswer } from '@/lib/day-check-in'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { daysBefore, shiftDate } from '@/lib/day-rating'
-import { listHabits, toHabitToolSummary, type HabitToolSummary } from '@/lib/habits'
+import { listTrackedSeries, toHabitToolSummary, type HabitToolSummary } from '@/lib/habits'
 import { logger } from '@/lib/logger'
 import { errorName } from '@/lib/log-error'
 import {
@@ -694,7 +694,7 @@ export async function getEventFor(
  * id, after `cursor` when given.
  *
  * Paged in memory, after the shared sort: `getSeriesForUser` is the query the
- * app shares and has no order, and the title order is `listHabits`' own
+ * app shares and has no order, and the title order is `listTrackedSeries`' own
  * (`localeCompare`), which SQL cannot repeat. A person's series are few. The
  * cursor is the count already answered, so a habit added or removed between
  * two pages can shift the rest by one.
@@ -729,9 +729,9 @@ export async function getHabitsFor(
           ),
         ),
     ])
-    // In id order first: `listHabits` sorts by title and keeps the order of a tie.
+    // In id order first: `listTrackedSeries` sorts by title and keeps the order of a tie.
     const byId = [...series].sort((a, b) => (a.id < b.id ? -1 : 1))
-    const listed = listHabits(byId, occurrences, now, timeZone)
+    const listed = listTrackedSeries(byId, occurrences, now, timeZone)
     const habits = listed.slice(offset, offset + limit).map((habit) => {
       const summary = toHabitToolSummary(habit)
       return {

@@ -2,7 +2,7 @@ import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { NewHabitButton } from './new-habit-button'
+import { NewSeriesButton } from './new-series-button'
 
 const refreshMock = vi.fn()
 const createEventMock = vi.fn()
@@ -102,7 +102,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
   },
 }))
 
-describe('NewHabitButton', () => {
+describe('NewSeriesButton', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mountCount = 0
@@ -112,7 +112,7 @@ describe('NewHabitButton', () => {
 
   it('opens a create dialog seeded as a weekly tracked habit', async () => {
     const user = userEvent.setup()
-    render(<NewHabitButton use24h defaultVisibility="friends" />)
+    render(<NewSeriesButton use24h defaultVisibility="friends" />)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'New habit' }))
@@ -127,7 +127,7 @@ describe('NewHabitButton', () => {
 
   it('threads shareDetailsByDefault to the create dialog (seeds the Shared toggles)', async () => {
     const user = userEvent.setup()
-    render(<NewHabitButton shareDetailsByDefault />)
+    render(<NewSeriesButton shareDetailsByDefault />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
       'data-share-details-by-default',
@@ -137,7 +137,7 @@ describe('NewHabitButton', () => {
 
   it('carries the Shared flags into createSeries', async () => {
     const user = userEvent.setup()
-    render(<NewHabitButton />)
+    render(<NewSeriesButton />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
     await user.click(screen.getByRole('button', { name: 'save-series' }))
     await waitFor(() =>
@@ -150,7 +150,7 @@ describe('NewHabitButton', () => {
   // cybond-specs#5: the Remind me choice rides into either create action.
   it('carries the reminder lead time into createSeries and createEvent', async () => {
     const user = userEvent.setup()
-    render(<NewHabitButton />)
+    render(<NewSeriesButton />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
     await user.click(screen.getByRole('button', { name: 'save-series' }))
     await waitFor(() =>
@@ -169,7 +169,7 @@ describe('NewHabitButton', () => {
 
   it('creates a repeating habit through createSeries, then closes and refreshes', async () => {
     const user = userEvent.setup()
-    render(<NewHabitButton />)
+    render(<NewSeriesButton />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
     await user.click(screen.getByRole('button', { name: 'save-series' }))
 
@@ -185,7 +185,7 @@ describe('NewHabitButton', () => {
 
   it('creates a plain, untracked event when Repeat was turned off', async () => {
     const user = userEvent.setup()
-    render(<NewHabitButton />)
+    render(<NewSeriesButton />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
     await user.click(screen.getByRole('button', { name: 'save-one-off' }))
 
@@ -200,7 +200,7 @@ describe('NewHabitButton', () => {
   it('keeps the dialog open and toasts when the create fails', async () => {
     createSeriesMock.mockResolvedValueOnce({ error: 'Too many requests' })
     const user = userEvent.setup()
-    render(<NewHabitButton />)
+    render(<NewSeriesButton />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
     await user.click(screen.getByRole('button', { name: 'save-series' }))
 
@@ -211,7 +211,7 @@ describe('NewHabitButton', () => {
 
   it('stays open on an onOpenChange(true) no-op', async () => {
     const user = userEvent.setup()
-    render(<NewHabitButton />)
+    render(<NewSeriesButton />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
     await user.click(screen.getByRole('button', { name: 'open-noop' }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
@@ -219,7 +219,7 @@ describe('NewHabitButton', () => {
 
   it('remounts the dialog fresh on each open (no stale draft)', async () => {
     const user = userEvent.setup()
-    render(<NewHabitButton />)
+    render(<NewSeriesButton />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
     await user.click(screen.getByRole('button', { name: 'close' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
