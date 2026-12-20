@@ -5,7 +5,11 @@ const mockAuth = vi.hoisted(() => vi.fn())
 const mockSignIn = vi.hoisted(() => vi.fn())
 vi.mock('@/auth', () => ({ auth: mockAuth, signIn: mockSignIn }))
 const mockLimit = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
+const mockDisconnectLimit = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/redis', () => ({
+  ratelimit: { limit: mockLimit },
+  googleDisconnectRatelimit: { limit: mockDisconnectLimit },
+}))
 const mockFindFirst = vi.hoisted(() => vi.fn())
 const mockUpdate = vi.hoisted(() => vi.fn())
 const mockSet = vi.hoisted(() => vi.fn())
@@ -42,6 +46,7 @@ describe('google-calendar actions', () => {
     vi.clearAllMocks()
     mockAuth.mockResolvedValue({ user: { id: 'u1' } })
     mockLimit.mockResolvedValue({ success: true })
+    mockDisconnectLimit.mockResolvedValue({ success: true })
     mockUpdate.mockReturnValue({ set: mockSet.mockReturnValue({ where: mockWhere }) })
     mockFetch.mockResolvedValue({ ok: true })
     mockDisconnectImport.mockResolvedValue(undefined)
@@ -247,8 +252,27 @@ describe('google-calendar actions', () => {
       expect(mockSet).toHaveBeenCalled()
     })
     it('rate limits', async () => {
-      mockLimit.mockResolvedValueOnce({ success: false })
+      mockDisconnectLimit.mockResolvedValueOnce({ success: false })
       await expect(disconnectGoogleCalendar()).rejects.toThrow('Too many requests')
+      expect(mockDisconnectImport).not.toHaveBeenCalled()
+    })
+    // #407: its own window, so a burst of other actions (Sync now, picks) on
+    // the shared limiter can never block a person disconnecting.
+    it('spends its own limiter, never the shared one (#407)', async () => {
+      mockFindFirst.mockResolvedValue({ refresh_token: null, scope: 'openid' })
+      mockLimit.mockResolvedValue({ success: false })
+      await disconnectGoogleCalendar()
+      expect(mockDisconnectLimit).toHaveBeenCalledExactlyOnceWith('u1')
+      expect(mockLimit).not.toHaveBeenCalled()
+      expect(mockDisconnectImport).toHaveBeenCalled()
+    })
+    it('fails OPEN when its limiter is unreachable', async () => {
+      mockFindFirst.mockResolvedValue({ refresh_token: null, scope: 'openid' })
+      mockDisconnectLimit.mockRejectedValueOnce(new Error('upstash down'))
+      const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      await disconnectGoogleCalendar()
+      expect(mockDisconnectImport).toHaveBeenCalledWith('u1', 'keep', expect.any(Date))
+      reported.mockRestore()
     })
     it('rejects unauthenticated', async () => {
       mockAuth.mockResolvedValueOnce(null as never)

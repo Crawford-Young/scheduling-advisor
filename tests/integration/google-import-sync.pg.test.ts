@@ -26,7 +26,13 @@ import {
   googleImportCalendars,
   users,
 } from '@/db/schema'
-import { DESELECTED_ETAG, FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import {
+  DESELECTED_ETAG,
+  FIRST_SYNC_PAST_DAYS,
+  SETTINGS_MAX_DURATION_S,
+  SYNC_LEASE_EXPIRED_ERROR,
+  type SyncLifetime,
+} from '@/lib/google-import'
 import {
   disconnectImport,
   restoreImport,
@@ -63,6 +69,12 @@ const DENTIST_START = new Date('2027-01-07T20:30:00Z')
 const OVERRIDE_ID = 'gym0001_20270113T120000Z'
 const TEAM_INSTANCE_ID = 'teamsync0001_20270112T150000Z'
 const LEASE_HELD_MS = 60_000
+/** The MCP route's `maxDuration`, in seconds: the on-read rounds here are its reads. */
+const MCP_MAX_DURATION_S = 30
+/** A schedule read whose request started at `started` (the wall clock by default). */
+function readAt(started: Date = new Date()): SyncLifetime {
+  return { startedMs: started.getTime(), maxDurationS: MCP_MAX_DURATION_S }
+}
 const HOUR_MS = 60 * 60_000
 const REFUSED = 'link write refused by the test trigger'
 /** One millisecond: the least step SERIES_STAMP moves a stamp past the one the row held (#473). */
@@ -279,7 +291,7 @@ describe('the calendar colour backfill (#674)', () => {
     ])
     read.listGoogleEvents.mockResolvedValue(listed([], TOKEN_1))
 
-    expect(await syncIfStale(OWNER)).toMatchObject({
+    expect(await syncIfStale(OWNER, readAt())).toMatchObject({
       kind: 'ran',
       tally: { synced: 2, failed: 0, skipped: 0, lostLease: 0 },
     })
@@ -1215,11 +1227,15 @@ describe('tracking an imported series (#798)', () => {
 
     const info = vi.spyOn(logger, 'info')
     onTestFinished(() => info.mockRestore())
-    // Primary first, then by id: this calendar's delta is empty; the other lists its copy.
+    // Both last synced at NOW, so by id: this calendar's delta is empty; the other lists its copy.
     read.listGoogleEvents
       .mockResolvedValueOnce(listed([], TOKEN_2))
       .mockResolvedValueOnce(listed([copy], TOKEN_2))
-    expect(await syncUserCalendars(OWNER, () => LATER)).toMatchObject({ synced: 2, failed: 0 })
+    const sync = { startedMs: LATER.getTime(), maxDurationS: SETTINGS_MAX_DURATION_S }
+    expect(await syncUserCalendars(OWNER, sync, () => LATER)).toMatchObject({
+      synced: 2,
+      failed: 0,
+    })
 
     expect(await linkOf('gym-b', OTHER_CAL)).toMatchObject({ icalUid: copy.iCalUID })
     const planned = info.mock.calls.find(
@@ -1279,9 +1295,10 @@ describe('the lease and the one batch', () => {
     expect((await calendarState()).lastError).toMatch(/^write:/)
   })
 
-  it('a run whose lease ran out, unreclaimed, rolls its batch back as lost-lease (#745)', async () => {
+  it('a run whose lease ran out, unreclaimed, rolls its batch back (#745)', async () => {
     // Every lease this run claims has already run out: nothing reclaimed it, but
-    // its batch lands past it, which bounds how late a release can land.
+    // its batch lands past it, which bounds how late a release can land. The lease
+    // is still this run's, so the rollback is recorded as write:LeaseExpired (#407).
     await executeRaw(
       `CREATE FUNCTION outlive_lease() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.sync_locked_until := date_trunc('milliseconds', now() - interval '1 second'); RETURN NEW; END $$`,
     )
@@ -1293,14 +1310,14 @@ describe('the lease and the one batch', () => {
       await executeRaw('DROP FUNCTION IF EXISTS outlive_lease()')
     })
 
-    expect(await firstSync()).toEqual({ kind: 'lost-lease' })
+    expect(await firstSync()).toEqual({ kind: 'failed', error: SYNC_LEASE_EXPIRED_ERROR })
 
     expect(read.listGoogleEvents).toHaveBeenCalledOnce()
     expect(await counts()).toEqual({ links: 0, events: 0, series: 0 })
     expect(await calendarState()).toMatchObject({
       syncToken: null,
       firstSyncedAt: null,
-      lastError: null,
+      lastError: SYNC_LEASE_EXPIRED_ERROR,
       syncLockedUntil: null,
     })
   })
@@ -1503,6 +1520,72 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     expect(claimed!.getTime()).toBeGreaterThanOrEqual(start + SYNC_LEASE_MS - CLOCK_SKEW_MS)
     expect(claimed!.getTime()).toBeLessThanOrEqual(Date.now() + SYNC_LEASE_MS + CLOCK_SKEW_MS)
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, syncLockedUntil: null })
+  })
+
+  it('#407, #411: a round’s shorter lease is claimed for that length, and its batch still lands', async () => {
+    const ROUND_LEASE_MS = 30_000
+    let claimed: Date | null = null
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      claimed = (await calendarState()).syncLockedUntil
+      return listed(FIRST, TOKEN_1)
+    })
+    const start = Date.now()
+    const outcome = await syncGoogleCalendar(OWNER, CAL, NOW, undefined, ROUND_LEASE_MS)
+
+    expect(claimed!.getTime()).toBeGreaterThanOrEqual(start + ROUND_LEASE_MS - CLOCK_SKEW_MS)
+    expect(claimed!.getTime()).toBeLessThanOrEqual(Date.now() + ROUND_LEASE_MS + CLOCK_SKEW_MS)
+    expect(outcome).toMatchObject({ kind: 'synced' })
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, syncLockedUntil: null })
+    expect((await counts()).events).toBeGreaterThan(0)
+  })
+
+  // #407 review: a run that outlives its own lease records why, so Settings shows
+  // it and the on-read sync backs off for its hour instead of repeating it at once.
+  const SHORT_LEASE_MS = 1
+  const OUTRUN_LEASE_MS = 50
+  const outrunLease = () => new Promise((resolve) => setTimeout(resolve, OUTRUN_LEASE_MS))
+
+  it('#407: a run that outlives its own lease records write:LeaseExpired and backs off', async () => {
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      await outrunLease()
+      return listed(FIRST, TOKEN_1)
+    })
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, NOW, undefined, SHORT_LEASE_MS)
+
+    expect(outcome).toEqual({ kind: 'failed', error: SYNC_LEASE_EXPIRED_ERROR })
+    expect(await counts()).toEqual({ links: 0, events: 0, series: 0 })
+    expect(await calendarState()).toMatchObject({
+      syncToken: null,
+      firstSyncedAt: null,
+      lastError: SYNC_LEASE_EXPIRED_ERROR,
+      lastErrorAt: NOW,
+      // Its own lease, so its release still frees the calendar.
+      syncLockedUntil: null,
+    })
+    // The recorded failure is the newest run: the on-read sync waits out its hour.
+    expect(await syncIfStale(OWNER, readAt(NOW), () => NOW)).toEqual({ kind: 'fresh' })
+  })
+
+  it('#407: a run whose lease ran out and another run took over stays silent', async () => {
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      await outrunLease()
+      await db
+        .update(googleImportCalendars)
+        .set({ syncLockedUntil: OTHER_LEASE })
+        .where(eq(googleImportCalendars.userId, OWNER))
+      return listed(FIRST, TOKEN_1)
+    })
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, NOW, undefined, SHORT_LEASE_MS)
+
+    expect(outcome).toEqual({ kind: 'lost-lease' })
+    expect(await counts()).toEqual({ links: 0, events: 0, series: 0 })
+    expect(await calendarState()).toMatchObject({
+      syncLockedUntil: OTHER_LEASE,
+      lastError: null,
+      lastErrorAt: null,
+    })
   })
 })
 
@@ -1739,8 +1822,8 @@ describe('syncIfStale (the on-read sync)', () => {
       return listed(FIRST, TOKEN_1)
     })
     const outcomes = await Promise.all([
-      syncIfStale(OWNER, () => NOW),
-      syncIfStale(OWNER, () => NOW),
+      syncIfStale(OWNER, readAt(NOW), () => NOW),
+      syncIfStale(OWNER, readAt(NOW), () => NOW),
     ])
     expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
     const synced = outcomes.map((o) => (o.kind === 'ran' ? o.tally.synced : 0))
@@ -1753,7 +1836,7 @@ describe('syncIfStale (the on-read sync)', () => {
     expect(new Set(links.map((l) => l.googleEventId)).size).toBe(links.length)
     expect(await calendarState()).toMatchObject({ lastSyncedAt: NOW, syncLockedUntil: null })
 
-    expect(await syncIfStale(OWNER, () => LATER)).toEqual({ kind: 'fresh' })
+    expect(await syncIfStale(OWNER, readAt(LATER), () => LATER)).toEqual({ kind: 'fresh' })
     expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
   })
 })

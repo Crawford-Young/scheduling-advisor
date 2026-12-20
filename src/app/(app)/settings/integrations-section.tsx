@@ -37,6 +37,12 @@ interface IntegrationsSectionProps {
   readonly vapidPublicKey: string
   /** The person has Google calendars in the import picker: Disconnect asks about their events. */
   readonly hasImportedCalendars?: boolean
+  /**
+   * Not connected, yet a calendar is still selected for import (#407): a
+   * disconnect whose import step failed, or a grant Google revoked. Offers to
+   * reconnect, or to stop the import.
+   */
+  readonly importWithoutConnection?: boolean
 }
 
 export function IntegrationsSection({
@@ -44,10 +50,12 @@ export function IntegrationsSection({
   remindersEnabled,
   vapidPublicKey,
   hasImportedCalendars = false,
+  importWithoutConnection = false,
 }: IntegrationsSectionProps): React.JSX.Element {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const connected = status === 'connected'
+  const selectedWithoutConnection = !connected && importWithoutConnection
 
   function handleConnect(): void {
     startTransition(async () => {
@@ -80,16 +88,35 @@ export function IntegrationsSection({
       <div className="divide-border divide-y">
         <Row
           label="Google Calendar"
-          description={`${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`}
+          description={
+            selectedWithoutConnection
+              ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
+              : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
+          }
           trailing={
             connected ? (
               hasImportedCalendars ? (
-                <DisconnectWithImport onDisconnect={handleDisconnect} disabled={isPending} />
+                <DisconnectWithImport
+                  onDisconnect={handleDisconnect}
+                  disabled={isPending}
+                  copy={DISCONNECT_COPY}
+                />
               ) : (
                 <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
                   Disconnect
                 </Button>
               )
+            ) : selectedWithoutConnection ? (
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button onClick={handleConnect} disabled={isPending}>
+                  Reconnect
+                </Button>
+                <DisconnectWithImport
+                  onDisconnect={handleDisconnect}
+                  disabled={isPending}
+                  copy={STOP_IMPORT_COPY}
+                />
+              </div>
             ) : (
               <Button onClick={handleConnect} disabled={isPending}>
                 Connect
@@ -104,15 +131,43 @@ export function IntegrationsSection({
   )
 }
 
+/** The words of a keep-or-remove dialog: its button, title, description and action. */
+interface DisconnectCopy {
+  readonly trigger: string
+  readonly title: string
+  readonly description: string
+  readonly action: string
+}
+
+const DISCONNECT_COPY: DisconnectCopy = {
+  trigger: 'Disconnect',
+  title: 'Disconnect Google Calendar?',
+  description: 'Cy stops adding events to Google, and nothing more is imported from it.',
+  action: 'Disconnect',
+}
+
+/**
+ * Not connected with calendars still selected (#407): a disconnect whose import
+ * step failed, or a grant Google revoked. The same action stops the import.
+ */
+const STOP_IMPORT_COPY: DisconnectCopy = {
+  trigger: 'Stop the import',
+  title: 'Stop the Google Calendar import?',
+  description: 'Nothing more is imported from Google Calendar.',
+  action: 'Stop the import',
+}
+
 interface DisconnectWithImportProps {
   readonly onDisconnect: (imported: ImportDisconnectMode) => void
   readonly disabled: boolean
+  readonly copy: DisconnectCopy
 }
 
-/** Disconnect for a person importing from Google: keep (the default) or remove its events. */
+/** Disconnect, or stop the import, for a person importing from Google: keep (the default) or remove its events. */
 function DisconnectWithImport({
   onDisconnect,
   disabled,
+  copy,
 }: DisconnectWithImportProps): React.JSX.Element {
   const id = useId()
   const [imported, setImported] = useState<ImportDisconnectMode>('keep')
@@ -120,15 +175,13 @@ function DisconnectWithImport({
     <AlertDialog onOpenChange={(open) => (open ? setImported('keep') : undefined)}>
       <AlertDialogTrigger asChild>
         <Button variant="outline" disabled={disabled}>
-          Disconnect
+          {copy.trigger}
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
         <AlertDialogHeader>
-          <AlertDialogTitle>Disconnect Google Calendar?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Cy stops adding events to Google, and nothing more is imported from it.
-          </AlertDialogDescription>
+          <AlertDialogTitle>{copy.title}</AlertDialogTitle>
+          <AlertDialogDescription>{copy.description}</AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-2">
           <p id={`${id}-label`} className="text-foreground text-sm font-medium">
@@ -165,7 +218,9 @@ function DisconnectWithImport({
         </div>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={() => onDisconnect(imported)}>Disconnect</AlertDialogAction>
+          <AlertDialogAction onClick={() => onDisconnect(imported)}>
+            {copy.action}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

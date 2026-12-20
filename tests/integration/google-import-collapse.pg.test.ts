@@ -59,6 +59,8 @@ const SLOT_1 = new Date('2027-02-08T15:00:00Z')
 const SLOT_2 = new Date('2027-02-15T15:00:00Z')
 const HOUR_MS = 3_600_000
 const DAY_MS = 86_400_000
+/** The MCP route's `maxDuration`, in seconds: the on-read round here is its read. */
+const MCP_MAX_DURATION_S = 30
 /** One reference instant for the file, so every derived day comes from the same date. */
 const REFERENCE_NOW = Date.now()
 
@@ -721,7 +723,10 @@ describe('collapseDuplicates on Postgres: system stamps are not edits (#377 PR 2
       .set({ lastSyncedAt: new Date(Date.now() - DAY_MS) })
       .where(eq(googleImportCalendars.userId, OWNER))
     google.listGoogleEvents.mockResolvedValue(listed([], 'token-next'))
-    const outcome = await syncIfStale(OWNER)
+    const outcome = await syncIfStale(OWNER, {
+      startedMs: Date.now(),
+      maxDurationS: MCP_MAX_DURATION_S,
+    })
     expect(outcome).toMatchObject({ kind: 'ran', deferred: 0 })
     const collapse = logger.info.mock.calls.find(
       ([, message]) => message === 'Google import duplicates planned (log only)',

@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import CalendarPage from './page'
+import { describe, expect, it, vi, beforeEach, onTestFinished } from 'vitest'
+import CalendarPage, { maxDuration } from './page'
 
 const authMock = vi.fn()
 const getUserEventsMock = vi.fn()
@@ -468,10 +468,35 @@ describe('CalendarPage', () => {
       void task()
     })
     syncIfStaleMock.mockReturnValue(new Promise(() => {}))
+    // #407 review: the function dies at maxDuration counted from the request's
+    // start, so the sync's lifetime is the page's maxDuration from the instant the
+    // page began, measured before its reads (here auth takes two seconds).
+    const REQUEST_START = new Date('2027-01-05T12:00:00Z')
+    const AUTH_MS = 2_000
+    vi.useFakeTimers({ now: REQUEST_START, toFake: ['Date'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    authMock.mockImplementationOnce(async () => {
+      vi.setSystemTime(REQUEST_START.getTime() + AUTH_MS)
+      return makeSession()
+    })
     render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     expect(screen.getByTestId('calendar-client')).toBeInTheDocument()
     expect(afterMock).toHaveBeenCalledTimes(1)
-    await vi.waitFor(() => expect(syncIfStaleMock).toHaveBeenCalledExactlyOnceWith('user-1'))
+    await vi.waitFor(() =>
+      expect(syncIfStaleMock).toHaveBeenCalledExactlyOnceWith('user-1', {
+        startedMs: REQUEST_START.getTime(),
+        maxDurationS: maxDuration,
+      }),
+    )
+  })
+
+  // #407 review: the page's server work and the after() sync it schedules live
+  // within its maxDuration; pinned here, never a platform default.
+  it('pins its maxDuration to 60 seconds', () => {
+    const CALENDAR_MAX_DURATION_S = 60
+    expect(maxDuration).toBe(CALENDAR_MAX_DURATION_S)
   })
 
   it('schedules no sync for the first run, which shows no stored events', async () => {

@@ -126,25 +126,34 @@ describe('canImportCalendar', () => {
 
 describe('syncTallyText', () => {
   it('says how many calendars synced, in plain words', () => {
-    expect(syncTallyText({ synced: 1, failed: 0, skipped: 0, lostLease: 0 })).toBe(
+    expect(syncTallyText({ synced: 1, failed: 0, skipped: 0, lostLease: 0, deferred: 0 })).toBe(
       '1 calendar synced.',
     )
-    expect(syncTallyText({ synced: 2, failed: 0, skipped: 0, lostLease: 0 })).toBe(
+    expect(syncTallyText({ synced: 2, failed: 0, skipped: 0, lostLease: 0, deferred: 0 })).toBe(
       '2 calendars synced.',
     )
   })
 
   it('adds each other outcome only when it happened', () => {
-    expect(syncTallyText({ synced: 1, failed: 2, skipped: 1, lostLease: 1 })).toBe(
+    expect(syncTallyText({ synced: 1, failed: 2, skipped: 1, lostLease: 1, deferred: 0 })).toBe(
       '1 calendar synced, 2 failed, 1 skipped (already syncing), 1 interrupted.',
     )
-    expect(syncTallyText({ synced: 0, failed: 1, skipped: 0, lostLease: 0 })).toBe(
+    expect(syncTallyText({ synced: 0, failed: 1, skipped: 0, lostLease: 0, deferred: 0 })).toBe(
       '0 calendars synced, 1 failed.',
     )
   })
 
+  it('says how many calendars the round left unstarted, and to press again (#407)', () => {
+    expect(syncTallyText({ synced: 3, failed: 0, skipped: 0, lostLease: 0, deferred: 1 })).toBe(
+      '3 calendars synced, 1 not started (press Sync now again).',
+    )
+    expect(syncTallyText({ synced: 0, failed: 0, skipped: 0, lostLease: 0, deferred: 2 })).toBe(
+      '0 calendars synced, 2 not started (press Sync now again).',
+    )
+  })
+
   it('says so when nothing is selected', () => {
-    expect(syncTallyText({ synced: 0, failed: 0, skipped: 0, lostLease: 0 })).toBe(
+    expect(syncTallyText({ synced: 0, failed: 0, skipped: 0, lostLease: 0, deferred: 0 })).toBe(
       'No calendars are selected.',
     )
   })

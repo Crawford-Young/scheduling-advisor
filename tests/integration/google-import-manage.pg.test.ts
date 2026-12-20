@@ -27,13 +27,14 @@ import {
 } from '@/db/schema'
 import {
   disconnectImport,
+  hasSelectedImportCalendars,
   listImportCalendars,
   refreshImportCalendars,
   restoreImport,
   setImportCalendarSelected,
 } from '@/server/google-import/manage'
-import { syncIfStale } from '@/server/google-import/runs'
-import { DESELECTED_ETAG } from '@/lib/google-import'
+import { SYNC_DEADLINE_MARGIN_MS, syncIfStale } from '@/server/google-import/runs'
+import { DESELECTED_ETAG, type SyncLifetime } from '@/lib/google-import'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '7b000000-0000-4000-8000-00000000007b'
@@ -393,6 +394,17 @@ describe('disconnectImport', () => {
   })
 })
 
+describe('hasSelectedImportCalendars (#407: selected with no connection)', () => {
+  it("is true while one of the person's own calendars is still selected, false after a disconnect", async () => {
+    expect(await hasSelectedImportCalendars(OWNER)).toBe(true)
+    await disconnectImport(OWNER, 'keep', NOW)
+    expect(await hasSelectedImportCalendars(OWNER)).toBe(false)
+    // The stranger's selected calendar never counts for anyone else.
+    expect(await hasSelectedImportCalendars(STRANGER)).toBe(true)
+    expect(await hasSelectedImportCalendars(IDLE)).toBe(false)
+  })
+})
+
 describe('restoreImport', () => {
   it('clears the suppressed and target-less non-fallback links, and resets the token and expansion', async () => {
     const live = await newEvent()
@@ -438,6 +450,17 @@ describe('restoreImport', () => {
 describe('syncIfStale', () => {
   const RECENT = new Date(NOW.getTime() - HOUR_MS / 2)
   const STALE = new Date(NOW.getTime() - 2 * HOUR_MS)
+  const MINUTE_MS = 60_000
+  const MS_PER_SECOND = 1_000
+  /** The MCP route's `maxDuration`, in seconds. */
+  const MCP_MAX_DURATION_S = 30
+  /** An MCP schedule read whose request started at `started`. */
+  const mcpRead = (started: Date): SyncLifetime => ({
+    startedMs: started.getTime(),
+    maxDurationS: MCP_MAX_DURATION_S,
+  })
+  /** The lease a round started at its request's start gives a calendar: the hold. */
+  const HOLD_MS = MCP_MAX_DURATION_S * MS_PER_SECOND - SYNC_DEADLINE_MARGIN_MS
 
   async function setOwn(
     calendarId: string,
@@ -454,26 +477,29 @@ describe('syncIfStale', () => {
       )
   }
 
-  it("syncs the person's own selected calendars, primary first, when none has run", async () => {
+  it("syncs the person's own selected calendars, the primary first when none has run", async () => {
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran', deferred: 0 })
+    expect(await syncIfStale(OWNER, mcpRead(NOW), () => NOW)).toMatchObject({
+      kind: 'ran',
+      deferred: 0,
+    })
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [OWNER, CAL, NOW, expect.any(Function)],
-      [OWNER, WORK, NOW, expect.any(Function)],
+      [OWNER, CAL, NOW, expect.any(Function), HOLD_MS],
+      [OWNER, WORK, NOW, expect.any(Function), HOLD_MS],
     ])
   })
 
   it('reads the newest run across the calendars: one fresh one keeps the person fresh', async () => {
     await setOwn(CAL, { lastSyncedAt: STALE })
     await setOwn(WORK, { lastSyncedAt: RECENT })
-    expect(await syncIfStale(OWNER, () => NOW)).toEqual({ kind: 'fresh' })
+    expect(await syncIfStale(OWNER, mcpRead(NOW), () => NOW)).toEqual({ kind: 'fresh' })
     expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
   })
 
   it('counts a recorded failure as a run, so a broken grant is not retried on every read', async () => {
     await setOwn(CAL, { lastSyncedAt: STALE, lastError: 'list:Error', lastErrorAt: RECENT })
     await setOwn(WORK, { lastSyncedAt: STALE })
-    expect(await syncIfStale(OWNER, () => NOW)).toEqual({ kind: 'fresh' })
+    expect(await syncIfStale(OWNER, mcpRead(NOW), () => NOW)).toEqual({ kind: 'fresh' })
   })
 
   it("ignores another person's calendars and the person's unselected ones", async () => {
@@ -484,18 +510,40 @@ describe('syncIfStale', () => {
       .where(eq(googleImportCalendars.userId, STRANGER))
     await setOwn(WORK, { selected: false, lastSyncedAt: RECENT })
     await setOwn(CAL, { lastSyncedAt: STALE })
-    expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran' })
-    expect(engine.syncGoogleCalendar.mock.calls).toEqual([[OWNER, CAL, NOW, expect.any(Function)]])
-    expect(await syncIfStale(IDLE, () => NOW)).toEqual({ kind: 'none-selected' })
+    expect(await syncIfStale(OWNER, mcpRead(NOW), () => NOW)).toMatchObject({ kind: 'ran' })
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
+      [OWNER, CAL, NOW, expect.any(Function), HOLD_MS],
+    ])
+    expect(await syncIfStale(IDLE, mcpRead(NOW), () => NOW)).toEqual({ kind: 'none-selected' })
   })
 
   it("skips while a run holds a live lease on one of the person's calendars", async () => {
     await setOwn(WORK, { syncLockedUntil: new Date(Date.now() + HOUR_MS) })
-    expect(await syncIfStale(OWNER, () => NOW)).toEqual({ kind: 'busy' })
-    // An expired lease is no run.
-    await setOwn(WORK, { syncLockedUntil: new Date(Date.now() - HOUR_MS) })
+    expect(await syncIfStale(OWNER, mcpRead(NOW), () => NOW)).toEqual({ kind: 'busy' })
+    // A lease that ran out over an hour ago is an old attempt: the round runs.
+    await setOwn(WORK, { syncLockedUntil: new Date(Date.now() - 2 * HOUR_MS) })
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran' })
+    expect(await syncIfStale(OWNER, mcpRead(NOW), () => NOW)).toMatchObject({ kind: 'ran' })
+  })
+
+  // #407 review: a function killed mid-run records no failure, but the lease it
+  // claimed stays behind, so it still counts as the person's newest attempt and
+  // the next read waits out the hour instead of repeating the run at once.
+  it("counts a killed run's leftover lease as an attempt, so the next read backs off", async () => {
+    await setOwn(CAL, { syncLockedUntil: new Date(Date.now() - MINUTE_MS) })
+    expect(await syncIfStale(OWNER, mcpRead(new Date()))).toEqual({ kind: 'fresh' })
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  // #407 review: least recently attempted first, the primary only as the
+  // tiebreak, so a primary that keeps outliving its rounds starves no other.
+  it('starts with the calendar attempted least recently, a killed run counted as an attempt', async () => {
+    const started = new Date()
+    await setOwn(CAL, { syncLockedUntil: new Date(started.getTime() - (3 * HOUR_MS) / 2) })
+    await setOwn(WORK, { lastSyncedAt: new Date(started.getTime() - 3 * HOUR_MS) })
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    expect(await syncIfStale(OWNER, mcpRead(started))).toMatchObject({ kind: 'ran', deferred: 0 })
+    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[1])).toEqual([WORK, CAL])
   })
 })
 

@@ -29,6 +29,7 @@ import {
   DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
   MAX_IMPORT_ERROR_LENGTH,
+  SYNC_LEASE_EXPIRED_ERROR,
   googleCalendarColor,
   type GoogleImportSummary,
 } from '@/lib/google-import'
@@ -82,7 +83,11 @@ import {
   type GoogleEventsList,
 } from '@/server/services/impl/google-calendar-read'
 
-/** How long one run holds a calendar: past it, another run may claim it. */
+/**
+ * The longest one run holds a calendar: past it, another run may claim it. A
+ * round passes a shorter lease, ending when its own time does (runs.ts), so a
+ * run its function cannot finish frees the calendar soon after (#407, #411).
+ */
 export const SYNC_LEASE_MS = 10 * 60_000
 /** A calendar with no zone of its own reads all-day dates in UTC. */
 const FALLBACK_TIME_ZONE = 'UTC'
@@ -127,10 +132,20 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
  */
 const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
 /**
- * Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with
- * no row, a move's with no row, or a kind change's spared-row check (#399).
+ * Postgres' SQLSTATE for division_by_zero: only the lease guard's `1 / count(*)`
+ * with no row, the batch's first statement, raises it.
  */
 const DIVISION_BY_ZERO = '22012'
+/**
+ * Postgres' SQLSTATE for invalid_argument_for_logarithm: a later guard's `ln` of
+ * zero, a donor move's `ln(count(*))` with no row (#377) or a kind change's
+ * spared-row check (#399) (#407 review). Its own code, so a world changed since
+ * the read is never read as the lease guard's: that ran first and passed, so
+ * the lease was live when the batch ran.
+ */
+const LATER_GUARD_MISSED = '2201E'
+/** The error name a run that outlived its own lease logs (`SYNC_LEASE_EXPIRED_ERROR`'s, #407). */
+const LEASE_EXPIRED_NAME = 'LeaseExpired'
 const HTTP_CLIENT_ERROR = 400
 const HTTP_SERVER_ERROR = 500
 /**
@@ -147,7 +162,13 @@ export type SyncOutcome =
   | { readonly kind: 'skipped' }
   | { readonly kind: 'synced'; readonly summary: GoogleImportSummary }
   | { readonly kind: 'failed'; readonly error: string }
-  /** The guard found the lease gone (expired and re-claimed) or the calendar deselected. */
+  /**
+   * The guard found the lease another run's or freed (a Restore, a disconnect),
+   * or the calendar deselected; or a later guard missed (2201E: a donor move's
+   * miss, a kind change's spared row); or the LeaseExpired record failed. A run
+   * that outlived its own lease is otherwise `failed` with
+   * `SYNC_LEASE_EXPIRED_ERROR` (#407 review).
+   */
   | { readonly kind: 'lost-lease' }
 
 /** A stage name for `last_error`: where the run stopped, never what it read. */
@@ -1177,15 +1198,15 @@ async function generate(plan: SyncPlan, now: Date): Promise<Map<string, Generati
 
 /**
  * The instant the batch runs at, on the run's clock (#421): its `now` carried
- * on by the time since its claim (`lease` less `SYNC_LEASE_MS`), which the
+ * on by the time since its claim (`lease` less its length, `leaseMs`), which the
  * database measures at write time (`now()` stands still for the batch, one
  * transaction). The batch lands up to a lease after `now`, so a row that
  * started in between has started by this instant and no guard rewrites or
  * deletes it. On the run's clock, as the plan's `changeable` rule is: the
  * database's clock only measures the wait, so one clock's offset cancels.
  */
-function batchInstant(now: Date, lease: Date): SQL {
-  const claimed = new Date(lease.getTime() - SYNC_LEASE_MS)
+function batchInstant(now: Date, lease: Date, leaseMs: number): SQL {
+  const claimed = new Date(lease.getTime() - leaseMs)
   return sql`(${now.toISOString()}::timestamptz + (now() - ${claimed.toISOString()}::timestamptz))`
 }
 
@@ -1209,11 +1230,12 @@ function batchOf(
     /** Whether this calendar's iCalUID backfill list has run, this run or before (#736). */
     readonly uidBackfilled: boolean
   },
+  leaseMs: number,
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
   // Upcoming at the batch's own instant, never at the run's `now` (#421).
-  const upcoming = gt(events.startAt, batchInstant(now, lease))
+  const upcoming = gt(events.startAt, batchInstant(now, lease, leaseMs))
   // The plan's `changeable` rule again, at that instant: one predicate for an
   // event update and its link's detach, so the two never judge a row apart (#419).
   const changeable = [eq(events.fixed, false), eq(events.status, 'pending'), upcoming] as const
@@ -1265,8 +1287,9 @@ function batchOf(
   const writes: BatchItem<'pg'>[] = []
   // Each donor link moves here first (#377), one row at a time, and only while
   // it is still the deselect's release: a reselect, another calendar's move or
-  // a removal since the read makes its `1 / count(*)` divide by zero, so the
-  // whole batch rolls back as a lost lease and the next run reads again.
+  // a removal since the read makes its `ln(count(*))` take the log of zero
+  // (`LATER_GUARD_MISSED`), so the whole batch rolls back as a lost lease and
+  // the next run reads again. ln(1) is 0, a value nothing reads.
   for (const move of plan.moves) {
     const moved = db.$with('moved').as(
       db
@@ -1294,7 +1317,7 @@ function batchOf(
     writes.push(
       db
         .with(moved)
-        .select({ matched: sql<number>`1 / count(*)` })
+        .select({ matched: sql<number>`ln(count(*))` })
         .from(moved),
     )
   }
@@ -1355,8 +1378,9 @@ function batchOf(
     // plan writes onto another target, or none (a fallback), that still names a
     // row the plan deleted names one that became fixed, completed, started,
     // checked in or edited since the read. Moved off it, the link would leave
-    // the kept row unlinked beside the new target, so `1 / (count(*) = 0)`
-    // divides by zero, the whole batch rolls back as a lost lease, and the next
+    // the kept row unlinked beside the new target, so `ln((count(*) = 0)::int)`
+    // takes the log of zero (`LATER_GUARD_MISSED`, never the lease guard's
+    // division by zero), the whole batch rolls back as a lost lease, and the next
     // run reads the row as kept and detaches the link on it (the plan's `retire`).
     const retargeted = plan.links.flatMap((link) =>
       link.state === 'active' &&
@@ -1367,7 +1391,7 @@ function batchOf(
     for (const ids of chunks(retargeted)) {
       writes.push(
         db
-          .select({ matched: sql<number>`1 / (count(*) = 0)::int` })
+          .select({ matched: sql<number>`ln((count(*) = 0)::int)` })
           .from(googleEventLinks)
           .where(
             and(
@@ -1674,6 +1698,7 @@ async function run(
     readonly lastSummary: GoogleImportSummary | null
   },
   readCalendarList: CalendarListReader,
+  leaseMs: number,
 ): Promise<GoogleImportSummary> {
   const timeZone = claimed.timeZone ?? FALLBACK_TIME_ZONE
   const backgroundColor =
@@ -1813,16 +1838,26 @@ async function run(
   const keptToken = keepToken || adoptionRelist ? claimed.syncToken! : nextSyncToken
   await at('write', () =>
     db.batch(
-      batchOf(userId, calendarId, lease, now, keptToken, plan, backgroundColor, {
-        adoptCursor: fullList
-          ? fullListCursor(
-              adoptStart({ ...claimed, firstSyncedAt: firstSyncedAt ?? now }),
-              page?.cursor ?? null,
-              now,
-            )
-          : adoptable.cursor,
-        uidBackfilled: uidBackfill || uidBackfilled === true,
-      }),
+      batchOf(
+        userId,
+        calendarId,
+        lease,
+        now,
+        keptToken,
+        plan,
+        backgroundColor,
+        {
+          adoptCursor: fullList
+            ? fullListCursor(
+                adoptStart({ ...claimed, firstSyncedAt: firstSyncedAt ?? now }),
+                page?.cursor ?? null,
+                now,
+              )
+            : adoptable.cursor,
+          uidBackfilled: uidBackfill || uidBackfilled === true,
+        },
+        leaseMs,
+      ),
     ),
   )
   logger.info(
@@ -1857,21 +1892,26 @@ async function run(
  * run); on a failure records `stage:errorName` in `last_error` and keeps the
  * old token; always releases the lease it claimed, and only that one.
  * `readCalendarList` serves the colour backfill: a round passes its one shared
- * reader (runs.ts); alone, the run reads calendarList at most once.
+ * reader (runs.ts); alone, the run reads calendarList at most once. `leaseMs`
+ * is how long the claim holds: a round's time left, whole milliseconds, at
+ * least one and never more than `SYNC_LEASE_MS` (#407, #411). A run that
+ * outlives it writes nothing and records `SYNC_LEASE_EXPIRED_ERROR`.
  */
 export async function syncGoogleCalendar(
   userId: string,
   calendarId: string,
   now: Date,
   readCalendarList: CalendarListReader = calendarListOnce(userId),
+  leaseMs = SYNC_LEASE_MS,
 ): Promise<SyncOutcome> {
   const own = ownCalendar(userId, calendarId)
+  const holdMs = Math.min(SYNC_LEASE_MS, Math.max(1, Math.ceil(leaseMs)))
   // The lease is set and judged by the database's clock, never the caller's
   // `now`, cut to milliseconds so the value read back compares equal later.
   const [claimed] = await db
     .update(googleImportCalendars)
     .set({
-      syncLockedUntil: sql`date_trunc('milliseconds', now() + interval '${sql.raw(String(SYNC_LEASE_MS))} milliseconds')`,
+      syncLockedUntil: sql`date_trunc('milliseconds', now() + interval '${sql.raw(String(holdMs))} milliseconds')`,
     })
     .where(
       and(
@@ -1903,17 +1943,33 @@ export async function syncGoogleCalendar(
   try {
     return {
       kind: 'synced',
-      summary: await run(userId, calendarId, lease, now, claimed, readCalendarList),
+      summary: await run(userId, calendarId, lease, now, claimed, readCalendarList, holdMs),
     }
   } catch (err) {
     // Every step of the run is staged; anything else (the success log) is the batch's.
     const { stage, original }: { readonly stage: Stage; readonly original: unknown } =
       err instanceof StageError ? err : { stage: 'write', original: err }
+    if (stage === 'write' && sqlState(original) === LATER_GUARD_MISSED) {
+      // A donor link moved on, or a kind change's retired row was spared, since
+      // the read (#377, #399); nothing applied, and the next run reads again.
+      // The lease guard ran first and passed, so the lease was live: never a
+      // LeaseExpired, and no last_error of this run's.
+      logger.info({ userId }, 'Google calendar sync lost its lease')
+      return { kind: 'lost-lease' }
+    }
     if (stage === 'write' && sqlState(original) === DIVISION_BY_ZERO) {
-      // The guard matched no row (another run holds the calendar now, or it was
-      // deselected), or a move or a kind change found the world changed since the
-      // read (#377, #399). Nothing applied, the next run reads again, and its
-      // last_error is not this run's to write.
+      // The lease guard matched no row, so nothing applied. When the lease is
+      // still this run's, still selected, and had run out when the batch ran,
+      // the run outlived it: record that, so the person sees it and the
+      // on-demand sync backs off (#407 review). Otherwise another run holds the
+      // calendar now, or it was deselected: not ours to write.
+      if (await recordLeaseExpired(held, now, userId)) {
+        logger.error(
+          { userId, stage: 'write', errorName: LEASE_EXPIRED_NAME },
+          'Google calendar sync failed',
+        )
+        return { kind: 'failed', error: SYNC_LEASE_EXPIRED_ERROR }
+      }
       logger.info({ userId }, 'Google calendar sync lost its lease')
       return { kind: 'lost-lease' }
     }
@@ -1940,6 +1996,39 @@ export async function syncGoogleCalendar(
       userId,
       'Google calendar sync lease release failed',
     )
+  }
+}
+
+/**
+ * Records `SYNC_LEASE_EXPIRED_ERROR` on the calendar while `held` (still this
+ * run's lease value) is selected and its lease has run out; whether it did.
+ * Best-effort, as every failure record is (#401 m9): a failed write logs the
+ * class name only and reads as not recorded, so the run ends as a lost lease.
+ */
+async function recordLeaseExpired(
+  held: SQL | undefined,
+  now: Date,
+  userId: string,
+): Promise<boolean> {
+  try {
+    const [expired] = await db
+      .update(googleImportCalendars)
+      .set({ lastError: SYNC_LEASE_EXPIRED_ERROR, lastErrorAt: now, updatedAt: now })
+      .where(
+        and(
+          held,
+          eq(googleImportCalendars.selected, true),
+          lte(googleImportCalendars.syncLockedUntil, sql`now()`),
+        ),
+      )
+      .returning({ userId: googleImportCalendars.userId })
+    return expired !== undefined
+  } catch (err) {
+    logger.error(
+      { userId, errorName: failureName(err) },
+      'Google calendar sync could not store its failure',
+    )
+    return false
   }
 }
 

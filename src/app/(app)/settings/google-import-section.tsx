@@ -7,6 +7,7 @@ import { Row } from '@/components/ui-shims/row'
 import {
   canImportCalendar,
   importSummaryText,
+  SYNC_LEASE_EXPIRED_ERROR,
   syncTallyText,
   type GoogleImportDone,
   type GoogleImportRefusal,
@@ -33,6 +34,8 @@ const FREE_BUSY_NOTE = "Shows only free and busy times, so its events can't be i
 /** A calendar the person only reads (subscribed, holidays, someone else's): pickable, not advised. */
 const READ_ONLY_NOTE = 'Not recommended: read-only, its events are changed elsewhere'
 const FAILED_NOTE = 'The last sync failed. Try Sync now.'
+/** A run that outlived its lease (#407): its batch rolled back, so nothing was saved. */
+const TIMED_OUT_NOTE = 'The last sync ran out of time and saved nothing. Try Sync now.'
 
 interface GoogleImportSectionProps {
   /** The Google grant holds both import read scopes. */
@@ -72,7 +75,7 @@ function calendarNote(calendar: ImportCalendarView, clock: Clock): string {
   const parts = calendar.isPrimary ? ['Primary'] : []
   if (calendar.accessRole === 'reader') parts.push(READ_ONLY_NOTE)
   if (calendar.lastError) {
-    parts.push(FAILED_NOTE)
+    parts.push(calendar.lastError === SYNC_LEASE_EXPIRED_ERROR ? TIMED_OUT_NOTE : FAILED_NOTE)
   } else if (calendar.lastSyncedAt) {
     parts.push(`Synced ${formatSyncedAt(calendar.lastSyncedAt, clock)}`)
     if (calendar.lastSummary) parts.push(importSummaryText(calendar.lastSummary))

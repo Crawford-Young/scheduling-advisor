@@ -5,25 +5,27 @@ import { auth } from '@/auth'
 import {
   restoreImportSchema,
   selectImportCalendarSchema,
+  SETTINGS_MAX_DURATION_S,
   type GoogleImportActionError,
   type RefreshCalendarsResult,
   type RestoreImportResult,
   type SelectImportCalendarResult,
+  type SyncLifetime,
   type SyncNowResult,
 } from '@/lib/google-import'
 import { googleErrorFields, isGoogleApiNotSetUp } from '@/lib/google-error'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { checkRateLimit, type RateLimiter } from '@/lib/rate-limit-guard'
+import { googleSyncNowRatelimit } from '@/lib/redis'
 import {
   refreshImportCalendars,
   restoreImport,
   setImportCalendarSelected,
   type RefreshedCalendars,
 } from '@/server/google-import/manage'
-import { syncUserCalendars } from '@/server/google-import/runs'
-import { syncGoogleCalendar } from '@/server/google-import/sync'
+import { syncPickedCalendars, syncUserCalendars } from '@/server/google-import/runs'
 import { CalendarNotConnectedError } from '@/server/services/errors'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
@@ -41,23 +43,40 @@ interface SignedIn {
   readonly userId: string
 }
 
-/** The session user's id, or the refusal: signed out or over the rate limit. */
-async function caller(): Promise<SignedIn | GoogleImportActionError> {
+/**
+ * The session user's id, or the refusal: signed out or over the rate limit
+ * (the shared one, or the action's own `limiter`).
+ */
+async function caller(limiter?: RateLimiter): Promise<SignedIn | GoogleImportActionError> {
   const session = await auth()
   const userId = session?.user?.id
   if (!userId) return { error: 'Sign in to continue', code: 'unauthorized' }
-  if ((await checkRateLimit(userId)) === 'limited') {
+  if ((await checkRateLimit(userId, { limiter })) === 'limited') {
     return { error: 'Too many requests, try again shortly', code: 'rate_limited' }
   }
   return { userId }
 }
 
-/** "Sync now": syncs the caller's selected calendars, one at a time, and returns the tally. */
+/**
+ * This Settings request's lifetime (#407 review): it began at `startedMs`, read
+ * first thing in the action, and dies at the page's `maxDuration`, so its sync
+ * rounds end their leases before then.
+ */
+function settingsLifetime(startedMs: number): SyncLifetime {
+  return { startedMs, maxDurationS: SETTINGS_MAX_DURATION_S }
+}
+
+/**
+ * "Sync now": syncs the caller's selected calendars, one at a time, before the
+ * request's deadline, and returns the tally. A press costs up to 20 calendar
+ * syncs, so it has its own, slower limiter (#407).
+ */
 export async function syncGoogleImportNow(): Promise<SyncNowResult> {
-  const who = await caller()
+  const startedMs = Date.now()
+  const who = await caller(googleSyncNowRatelimit)
   if ('error' in who) return who
   try {
-    const tally = await syncUserCalendars(who.userId)
+    const tally = await syncUserCalendars(who.userId, settingsLifetime(startedMs))
     revalidatePath('/', 'layout')
     return { data: tally }
   } catch (err) {
@@ -108,6 +127,7 @@ export async function restoreGoogleImport(input: unknown): Promise<RestoreImport
  * for Cybond (403 accessNotConfigured or SERVICE_DISABLED).
  */
 export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsResult> {
+  const startedMs = Date.now()
   const who = await caller()
   if ('error' in who) return who
   let refreshed: RefreshedCalendars
@@ -127,7 +147,9 @@ export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsRe
     }
     return { error: 'Could not load your calendars, try again', code: 'failed' }
   }
-  if (refreshed.newlySelected.length > 0) syncAfterPick(who.userId, refreshed.newlySelected)
+  if (refreshed.newlySelected.length > 0) {
+    syncAfterPick(who.userId, refreshed.newlySelected, settingsLifetime(startedMs))
+  }
   revalidatePath('/settings')
   return { data: { calendars: refreshed.calendars } }
 }
@@ -143,6 +165,7 @@ export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsRe
 export async function setGoogleImportCalendarSelected(
   input: unknown,
 ): Promise<SelectImportCalendarResult> {
+  const startedMs = Date.now()
   const who = await caller()
   if ('error' in who) return who
   const parsed = selectImportCalendarSchema.safeParse(input)
@@ -165,28 +188,33 @@ export async function setGoogleImportCalendarSelected(
     )
     return { error: 'Could not save your choice, try again', code: 'failed' }
   }
-  if (parsed.data.selected) syncAfterPick(who.userId, [parsed.data.calendarId])
+  if (parsed.data.selected) {
+    syncAfterPick(who.userId, [parsed.data.calendarId], settingsLifetime(startedMs))
+  }
   revalidatePath('/settings')
   return { data: null }
 }
 
 /**
- * Runs the calendars' syncs after the response, one at a time (never two at
- * once, as a round does). Never throws: a run that throws is logged by its
- * error's class name and Google's status and reason only, and the next
- * calendar still runs.
+ * Runs the calendars' first syncs after the response, as Sync now's bounded
+ * round (`syncPickedCalendars`: one at a time, each lease ending at the picking
+ * request's deadline, which `after()` dies at, #414). Never throws: a round
+ * that throws is logged by its error's class name and Google's status and
+ * reason only.
  */
-function syncAfterPick(userId: string, calendarIds: readonly string[]): void {
+function syncAfterPick(
+  userId: string,
+  calendarIds: readonly string[],
+  lifetime: SyncLifetime,
+): void {
   after(async () => {
-    for (const calendarId of calendarIds) {
-      try {
-        await syncGoogleCalendar(userId, calendarId, new Date())
-      } catch (err) {
-        logger.error(
-          { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
-          'Google import first sync threw',
-        )
-      }
+    try {
+      await syncPickedCalendars(userId, calendarIds, lifetime)
+    } catch (err) {
+      logger.error(
+        { userId, errorName: errorName(unwrapQueryError(err)), ...googleErrorFields(err) },
+        'Google import first sync threw',
+      )
     }
   })
 }

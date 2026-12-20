@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
-import SettingsPage from './page'
+import SettingsPage, { maxDuration } from './page'
 import SettingsLoading from './loading'
+import { SETTINGS_MAX_DURATION_S } from '@/lib/google-import'
 
 const authMock = vi.hoisted(() => vi.fn())
 const findUserMock = vi.hoisted(() => vi.fn())
@@ -50,8 +51,12 @@ vi.mock('@/server/queries/google-calendar-connection', () => ({
 const listImportCalendarsMock = vi.hoisted(() =>
   vi.fn<(userId: string) => Promise<unknown[]>>(async () => []),
 )
+const hasSelectedMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<boolean>>(async () => false),
+)
 vi.mock('@/server/google-import/manage', () => ({
   listImportCalendars: (userId: string) => listImportCalendarsMock(userId),
+  hasSelectedImportCalendars: (userId: string) => hasSelectedMock(userId),
 }))
 vi.mock('@/server/actions/google-import', () => ({
   refreshGoogleImportCalendars: vi.fn(),
@@ -119,6 +124,7 @@ describe('SettingsPage', () => {
     beforeEach(() => {
       listImportCalendarsMock.mockClear()
       importScopesMock.mockClear()
+      hasSelectedMock.mockClear()
     })
 
     it('is absent, and nothing is read, while Google Calendar is not connected', async () => {
@@ -159,6 +165,48 @@ describe('SettingsPage', () => {
         await screen.findByRole('alertdialog', { name: 'Disconnect Google Calendar?' }),
       ).toBeInTheDocument()
     })
+  })
+
+  // #407: calendars still selected while Google is not connected (a disconnect
+  // whose import step failed, or a grant Google revoked). Reconnect, and stopping
+  // the import (keep or remove the imported events), stay reachable.
+  describe('Not connected with calendars still selected', () => {
+    const STOP = 'Stop the import'
+    beforeEach(() => hasSelectedMock.mockClear())
+
+    it('offers Reconnect, and stopping the import with its question, while not connected', async () => {
+      hasSelectedMock.mockResolvedValueOnce(true)
+      await renderPage()
+      expect(hasSelectedMock).toHaveBeenCalledWith('user-1')
+      const integrations = screen.getByRole('region', { name: 'Integrations' })
+      expect(within(integrations).getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+      fireEvent.click(within(integrations).getByRole('button', { name: STOP }))
+      expect(
+        await screen.findByRole('alertdialog', { name: 'Stop the Google Calendar import?' }),
+      ).toBeInTheDocument()
+    })
+
+    it('offers nothing when no calendar is still selected', async () => {
+      await renderPage()
+      expect(screen.queryByRole('button', { name: STOP })).not.toBeInTheDocument()
+    })
+
+    it('is not read while Google Calendar is connected', async () => {
+      connectionMock.mockResolvedValueOnce('connected')
+      await renderPage()
+      expect(hasSelectedMock).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: STOP })).not.toBeInTheDocument()
+    })
+  })
+
+  // #407 review: Sync now and a pick's first sync are this page's server
+  // actions, and the function dies at its maxDuration counted from the
+  // request's start. Their rounds end every lease before that deadline, so they
+  // take it from SETTINGS_MAX_DURATION_S, which this pins the page's export to.
+  it('pins its maxDuration to the one its import rounds take their deadline from', () => {
+    const SIXTY_SECONDS = 60
+    expect(maxDuration).toBe(SETTINGS_MAX_DURATION_S)
+    expect(SETTINGS_MAX_DURATION_S).toBe(SIXTY_SECONDS)
   })
 
   it('shows the Reminders switch off when there are no saved prefs', async () => {

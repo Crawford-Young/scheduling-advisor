@@ -176,6 +176,79 @@ describe('IntegrationsSection', () => {
     })
   })
 
+  // #407: Google Calendar reads as not connected while calendars are still
+  // selected. That is a disconnect whose import step failed, or a grant Google
+  // revoked (invalid_grant clears the tokens), so the wording names neither:
+  // Reconnect comes first, then stopping the import with its keep-or-remove question.
+  describe('Not connected with calendars still selected', () => {
+    const STOP = 'Stop the import'
+    const STOP_DIALOG = 'Stop the Google Calendar import?'
+
+    function renderSelectedWithoutConnection(): void {
+      render(<IntegrationsSection {...PROPS} status="not_connected" importWithoutConnection />)
+    }
+
+    it('says Google Calendar is no longer connected, offering Reconnect before stopping the import', () => {
+      renderSelectedWithoutConnection()
+      expect(
+        screen.getByText(
+          'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.',
+        ),
+      ).toBeInTheDocument()
+      expect(screen.queryByText(/disconnect/i)).not.toBeInTheDocument()
+      const buttons = screen.getAllByRole('button').map((button) => button.textContent)
+      expect(buttons.indexOf('Reconnect')).toBeGreaterThanOrEqual(0)
+      expect(buttons.indexOf('Reconnect')).toBeLessThan(buttons.indexOf(STOP))
+      expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument()
+    })
+
+    it('reconnects through the calendar connect flow', async () => {
+      mockConnect.mockResolvedValue(undefined)
+      renderSelectedWithoutConnection()
+      await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+      expect(mockConnect).toHaveBeenCalledExactlyOnceWith('/settings')
+    })
+
+    it('stops the import with the chosen answer, then refreshes', async () => {
+      mockDisconnect.mockResolvedValue(undefined)
+      renderSelectedWithoutConnection()
+      await userEvent.click(screen.getByRole('button', { name: STOP }))
+      const dialog = screen.getByRole('alertdialog', { name: STOP_DIALOG })
+      expect(
+        within(dialog).getByText('Nothing more is imported from Google Calendar.'),
+      ).toBeInTheDocument()
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'Remove upcoming ones' }))
+      await userEvent.click(within(dialog).getByRole('button', { name: STOP }))
+      await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
+      expect(mockDisconnect).toHaveBeenCalledExactlyOnceWith({ imported: 'remove' })
+    })
+
+    it('shows the plain status when no calendar is left selected', () => {
+      render(<IntegrationsSection {...PROPS} status="not_connected" />)
+      expect(screen.queryByRole('button', { name: STOP })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument()
+    })
+
+    it('axe clean, in dark and light themes, with the stop dialog closed and open', async () => {
+      renderSelectedWithoutConnection()
+      const { axe } = await import('jest-axe')
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(document.body)).toHaveNoViolations()
+      }
+      await userEvent.click(screen.getByRole('button', { name: STOP }))
+      expect(screen.getByRole('alertdialog', { name: STOP_DIALOG })).toBeInTheDocument()
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
+        expect(
+          await axe(document.body, { rules: { 'aria-hidden-focus': { enabled: false } } }),
+        ).toHaveNoViolations()
+      }
+      document.documentElement.className = ''
+    })
+  })
+
   it('axe clean', async () => {
     const { container } = render(<IntegrationsSection {...PROPS} status="connected" />)
     const { axe } = await import('jest-axe')

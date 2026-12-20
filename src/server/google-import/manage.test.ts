@@ -37,6 +37,7 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 import { DESELECTED_ETAG } from '@/lib/google-import'
 import {
   disconnectImport,
+  hasSelectedImportCalendars,
   listImportCalendars,
   refreshImportCalendars,
   RESTORED_ETAG,
@@ -438,5 +439,25 @@ describe('listImportCalendars', () => {
     )
     expect(list!.params).toEqual([USER])
     expect(list!.sql).not.toContain('sync_token')
+  })
+})
+
+// #407: a calendar can stay selected though Google is not connected (a
+// disconnect whose import step failed, or a grant Google revoked): Settings
+// reads this to offer reconnecting or stopping the import.
+describe('hasSelectedImportCalendars', () => {
+  it("asks only whether one of the owner's calendars is still selected", async () => {
+    proxy.rows.push([[1]])
+    expect(await hasSelectedImportCalendars(USER)).toBe(true)
+    const [read] = proxy.calls
+    expect(read!.sql).toBe(
+      'select 1 from "google_import_calendars" where ("google_import_calendars"."user_id" = $1' +
+        ' and "google_import_calendars"."selected" = $2) limit $3',
+    )
+    expect(read!.params).toEqual([USER, true, 1])
+  })
+
+  it('answers false when none is', async () => {
+    expect(await hasSelectedImportCalendars(USER)).toBe(false)
   })
 })
