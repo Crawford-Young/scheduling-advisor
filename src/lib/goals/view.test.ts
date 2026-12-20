@@ -589,12 +589,13 @@ describe('buildGoalView', () => {
     const spent = measure({ entries: [entry('2027-01-04', 10), entry('2027-01-05', 80)] })
     const view = (t: OwnerTarget, today: string): TargetView | undefined =>
       buildGoalView(goal([t]), [spent], today, DEFAULT_UNIT_PREFS).targets[0]
-    // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 10 to 100 is at 24.46.
+    // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 10 to 100 is at 24.46,
+    // and the check allows 10% of the 90 km span past it: 33.46.
     expect(view(limit, '2027-01-12')).toMatchObject({
       status: 'behind',
       progressPercent: 100,
       progressLabel: 'Under the limit',
-      reading: 'Now 90 km, limit 100 km; pace allows 24.46 km by today',
+      reading: 'Now 90 km, limit 100 km; pace allows 33.46 km by today',
     })
     expect(view({ ...limit, dueOn: null }, '2027-01-12')).toMatchObject({
       status: 'on_track',
@@ -626,12 +627,19 @@ describe('buildGoalView', () => {
       })
     const view = (t: OwnerTarget, values: readonly number[]): TargetView | undefined =>
       buildGoalView(goal([t]), [lows(values)], '2027-01-12', DEFAULT_UNIT_PREFS).targets[0]
-    // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 60 to 50 is at 58.4 (mass reads to 0.1).
+    // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 60 to 50 is at 58.39,
+    // and the check allows 10% of the 10 kg span below it: 57.39 (mass reads to 0.1).
     expect(view(floor, [60, 55])).toMatchObject({
       status: 'behind',
       progressPercent: 100,
       progressLabel: 'Above the floor',
-      reading: 'Now 55.0 kg, floor 50.0 kg; pace needs at least 58.4 kg by today',
+      reading: 'Now 55.0 kg, floor 50.0 kg; pace needs at least 57.4 kg by today',
+    })
+    // On track never names a pace past the current value.
+    expect(view(floor, [60, 57.5])).toMatchObject({
+      status: 'on_track',
+      progressLabel: 'Above the floor',
+      reading: 'Now 57.5 kg, floor 50.0 kg; pace needs at least 57.4 kg by today',
     })
     expect(view({ ...floor, dueOn: null }, [60, 55])).toMatchObject({
       status: 'on_track',
@@ -644,6 +652,41 @@ describe('buildGoalView', () => {
       reading: 'Now 45.0 kg, floor 50.0 kg',
     })
   })
+
+  it.each([
+    [
+      'a change down 5 from 70 judged by its highest',
+      { kind: 'change', aggregation: 'max', value: -5, baseline: 70 },
+      64,
+      'Now 64.0 kg, limit 65.0 kg',
+    ],
+    [
+      'a change up 5 from 60 judged by its lowest',
+      { kind: 'change', aggregation: 'min', value: 5, baseline: 60 },
+      66,
+      'Now 66.0 kg, floor 65.0 kg',
+    ],
+    [
+      'a lowest at least 50 from a baseline of 45',
+      { kind: 'reach', comparator: 'gte', aggregation: 'min', value: 50, baseline: 45 },
+      52,
+      'Now 52.0 kg, floor 50.0 kg',
+    ],
+  ] as const)(
+    'names no pace when the baseline already fails the threshold: %s (#238)',
+    (_name, fields, value, reading) => {
+      const limit = target({ ...fields, dueOn: '2027-02-28' })
+      const weighed = measure({ dimension: 'mass', entries: [entry('2027-01-04', value)] })
+      const [view] = buildGoalView(
+        goal([limit]),
+        [weighed],
+        '2027-01-12',
+        DEFAULT_UNIT_PREFS,
+      ).targets
+      expect(view?.reading).toBe(reading)
+      expect(view?.status).toMatch(/^(on_track|behind)$/)
+    },
+  )
 
   it('every other target reads its percent', () => {
     const reach = target({

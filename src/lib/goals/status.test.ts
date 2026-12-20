@@ -347,6 +347,7 @@ describe('§2 edge cases', () => {
       progress: 0,
       current: null,
       expected: null,
+      paceBound: null,
       metOn: null,
       periods: [],
       history: null,
@@ -1221,6 +1222,53 @@ describe('an entry-window lenient target reads 100% until it fails, then 0%', ()
   })
 })
 
+describe('paceBound is the value the pace check compares against (#238)', () => {
+  // Spans Jan 3 to Feb 28 (56 days); Jan 12 is 9 days in. Tolerance is 10% of |t - b|.
+  const lowest = {
+    kind: 'reach' as const,
+    aggregation: 'min' as const,
+    comparator: 'gte' as const,
+    value: 50,
+    dueOn: '2027-02-28',
+  }
+  const lows = [entry('2027-01-04', 60), entry('2027-01-05', 57.5)]
+
+  it('is the pace line less the tolerance for "at least", so on track never reads past it', () => {
+    const result = status(lowest, lows, '2027-01-12')
+    expect(result.status).toBe('on_track')
+    expect(result.expected).toBeCloseTo(60 - (10 * 9) / 56, 10)
+    expect(result.paceBound).toBeCloseTo(60 - (10 * 9) / 56 - 1, 10)
+    expect(result.current as number).toBeGreaterThanOrEqual(result.paceBound as number)
+  })
+
+  it('is the pace line plus the tolerance for "at most"', () => {
+    const atMost = {
+      ...lowest,
+      aggregation: 'sum' as const,
+      comparator: 'lte' as const,
+      value: 100,
+    }
+    const spent = [entry('2027-01-04', 10), entry('2027-01-05', 80)]
+    const result = status(atMost, spent, '2027-01-12')
+    expect(result.status).toBe('behind')
+    expect(result.paceBound).toBeCloseTo(10 + (90 * 9) / 56 + 9, 10)
+  })
+
+  it('keeps the bound for a strict target, whose baseline fails by design', () => {
+    const climb = { ...lowest, aggregation: 'latest' as const, value: 100, baseline: 0 }
+    const result = status(climb, [entry('2027-01-04', 20)], '2027-01-12')
+    expect(result.status).toBe('on_track')
+    expect(result.paceBound).toBeCloseTo((100 * 9) / 56 - 10, 10)
+  })
+
+  it('is null when the baseline of a running limit already fails it, and with no due date', () => {
+    const below = status({ ...lowest, baseline: 45 }, [entry('2027-01-04', 52)], '2027-01-12')
+    expect(below.expected).not.toBeNull()
+    expect(below.paceBound).toBeNull()
+    expect(status({ ...lowest, dueOn: null }, lows, '2027-01-12').paceBound).toBeNull()
+  })
+})
+
 describe('a lenient target with only truncated periods is judged after its due date (#229)', () => {
   // Fri Feb 19 2027 starts the goal; the due date, Tue Feb 23, cuts the next
   // week short: the span holds no whole week, so its cut periods are all it has.
@@ -1541,6 +1589,7 @@ describe('rollUpGoal', () => {
     progress,
     current: null,
     expected: null,
+    paceBound: null,
     metOn: null,
     periods: [],
     history: null,

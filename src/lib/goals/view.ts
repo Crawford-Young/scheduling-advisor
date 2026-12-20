@@ -111,17 +111,19 @@ export interface TargetView {
   readonly status: TargetStatus
   readonly progressPercent: number
   /**
-   * Beside the status word: "60% there", or "Under the limit" for a running
-   * limit not yet settled, whose progress reads 100% until it fails, so a
-   * "Behind" one is never shown as all the way there (#238).
+   * Beside the status word: "60% there", or "Under the limit" ("Above the
+   * floor" for a floor) for a running limit not yet settled, whose progress
+   * reads 100% until it fails, so a "Behind" one is never shown as all the way
+   * there (#238).
    */
   readonly progressLabel: string
   /** What the target asks: "Weekly total: at least 20 mi". */
   readonly rule: string
   /**
    * Where it stands: "11.18 of 20 mi this week"; a running limit names its
-   * limit and, with a due date, the pace: "Now 90 km, limit 100 km; pace
-   * allows 24.46 km by today".
+   * limit and, with a due date, the bound its pace check uses: "Now 90 km,
+   * limit 100 km; pace allows 33.46 km by today", or for a floor "Now 55.0 kg,
+   * floor 50.0 kg; pace needs at least 57.4 kg by today".
    */
   readonly reading: string
   /**
@@ -334,8 +336,8 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
     if (side !== null) {
       const words = LIMIT_WORDS[side]
       const limit = `Now ${amount(m, current)}, ${words.name} ${amount(m, aimOf(target))}`
-      const { expected } = result
-      return expected === null ? limit : `${limit}; ${words.pace} ${amount(m, expected)} by today`
+      const { paceBound } = result
+      return paceBound === null ? limit : `${limit}; ${words.pace} ${amount(m, paceBound)} by today`
     }
     return `Now ${amount(m, current)}, aiming for ${amount(m, aimOf(target))}`
   }

@@ -81,6 +81,13 @@ export interface TargetStatusResult {
   readonly current: number | null
   /** The pace line's value today, when there is one. */
   readonly expected: number | null
+  /**
+   * The value the pace check compares against today: the pace line less its
+   * tolerance for "at least", plus it for "at most". Null with no pace, or for a
+   * running limit whose baseline already fails it, since a pace from there would
+   * point past the limit itself (#238).
+   */
+  readonly paceBound: number | null
   readonly metOn: string | null
   readonly periods: readonly StatusPeriod[]
   /** Judged complete periods (bucketed maintain targets only). */
@@ -424,6 +431,7 @@ const UPCOMING: TargetStatusResult = {
   progress: 0,
   current: null,
   expected: null,
+  paceBound: null,
   metOn: null,
   periods: [],
   history: null,
@@ -604,6 +612,7 @@ function achievementStatus(
       progress: 0,
       current: null,
       expected: null,
+      paceBound: null,
       metOn,
       periods,
       history: null,
@@ -620,7 +629,15 @@ function achievementStatus(
     : t === b
       ? 0
       : clamp01((c - b) / (t - b))
-  const base = { current: c, metOn, periods, history: null, unlogged, skipped: false }
+  const base = {
+    current: c,
+    paceBound: null,
+    metOn,
+    periods,
+    history: null,
+    unlogged,
+    skipped: false,
+  }
   if (metOn !== null) return { ...base, status: 'met', progress: 1, expected: null }
   const over = span.due !== null && today > span.due
   if (over || (failsForGood && !meets(c, cmp, t))) {
@@ -635,8 +652,11 @@ function achievementStatus(
   const length = daysBetween(span.start, span.due)
   const expected = length === 0 ? t : b + ((t - b) * daysBetween(span.start, today)) / length
   const tol = PACE_TOLERANCE * Math.abs(t - b)
-  const onPace = cmp === 'gte' ? c >= expected - tol : c <= expected + tol
-  return { ...base, status: onPace ? 'on_track' : 'behind', progress, expected }
+  const bound = cmp === 'gte' ? expected - tol : expected + tol
+  const onPace = cmp === 'gte' ? c >= bound : c <= bound
+  // A running limit whose baseline already fails would read a pace past its own limit.
+  const paceBound = failsForGood && !meets(b, cmp, t) ? null : bound
+  return { ...base, status: onPace ? 'on_track' : 'behind', progress, expected, paceBound }
 }
 
 // ── Maintain kinds: above, below, range ──────────────────────────────────────
@@ -665,6 +685,7 @@ function entryMaintainStatus(
     progress,
     current: latest?.value ?? null,
     expected: null,
+    paceBound: null,
     metOn: null,
     periods,
     history: null,
@@ -739,6 +760,7 @@ function bucketMaintainStatus(
     // An empty current period has no reading: an earlier period's value is not this one's.
     current: current === null ? (lastJudged?.bucket.value ?? null) : current.value,
     expected: null,
+    paceBound: null,
     metOn: null,
     periods,
     history,
