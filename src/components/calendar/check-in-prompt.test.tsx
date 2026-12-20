@@ -377,6 +377,33 @@ describe('CheckInPrompt', () => {
       expect(chosenRating()).toBe('Rate today 1 of 5')
     })
 
+    // #239: the card picks a rating the way DayRatingEditor does (one shared
+    // implementation): a rating changed elsewhere drops the tap and its status,
+    // its own revalidated save keeps both, and a write in flight is judged
+    // only once it lands.
+    it('yields to a rating changed elsewhere, dropping "Rating saved."', async () => {
+      const { rerender } = renderPrompt(false, 2)
+      await tapRating(4)
+      rerender(prompt(false, 4)) // its own save, revalidated
+      expect(chosenRating()).toBe('Rate today 4 of 5')
+      expect(screen.getByText('Rating saved.')).toBeInTheDocument()
+      rerender(prompt(false, 5)) // changed on the Today card
+      expect(chosenRating()).toBe('Rate today 5 of 5')
+      expect(screen.queryByText('Rating saved.')).toBeNull()
+    })
+
+    it('holds its tap while the save is in flight, then yields once it lands', async () => {
+      let resolveSave: (value: unknown) => void = () => {}
+      setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (resolveSave = resolve)))
+      const { rerender } = renderPrompt()
+      await tapRating(4)
+      rerender(prompt(false, 1)) // an outside change mid-flight
+      expect(chosenRating()).toBe('Rate today 4 of 5')
+      await act(async () => resolveSave({ data: { date: DATE, rating: 4 } }))
+      expect(chosenRating()).toBe('Rate today 1 of 5')
+      expect(screen.queryByText('Rating saved.')).toBeNull()
+    })
+
     it('wraps the rating onto its own full-width row, so the card fits 375 px', () => {
       renderPrompt()
       expect(card()).toHaveClass('flex-wrap')

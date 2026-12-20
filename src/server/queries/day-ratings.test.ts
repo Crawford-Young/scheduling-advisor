@@ -29,14 +29,16 @@ vi.mock('drizzle-orm', () => ({
   lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
+  or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  exists: vi.fn((subquery: unknown) => ({ op: 'exists', subquery })),
 }))
 
 import { auth } from '@/auth'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { reportMessage } from '@/lib/report-error'
 import { dayRatings, users } from '@/db/schema'
-import { and, asc, eq, gte, isNotNull, lte } from 'drizzle-orm'
-import { getAllDayRatings, getDayNote, getYourDays } from './day-ratings'
+import { and, asc, eq, exists, gte, isNotNull, lte, or } from 'drizzle-orm'
+import { getDayNote, getYourDays } from './day-ratings'
 
 const USER_ID = 'user-1'
 // 03:00 UTC on Dec 8 is still Monday Dec 7 in New York.
@@ -85,17 +87,37 @@ describe('getYourDays', () => {
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it('reads only the session user’s ratings for the last year of local days, oldest first', async () => {
+  // One select reads the last year of local days, or every rating once a birth
+  // year is set (the life-in-weeks grid), so the page needs no second round trip.
+  it('reads only the session user’s ratings: the last year of local days, or all once a birth year is set, oldest first', async () => {
     await getYourDays()
     expect(mockSelect).toHaveBeenCalledWith({ date: dayRatings.date, rating: dayRatings.rating })
+    expect(mockRatingWhere).toHaveBeenCalledTimes(1)
     expect(mockRatingWhere).toHaveBeenCalledWith(
       and(
         eq(dayRatings.userId, USER_ID),
-        gte(dayRatings.date, FIRST_DAY),
-        lte(dayRatings.date, TODAY),
+        or(
+          and(gte(dayRatings.date, FIRST_DAY), lte(dayRatings.date, TODAY)),
+          exists(expect.anything()),
+        ),
       ),
     )
     expect(mockRatingOrderBy).toHaveBeenCalledWith(asc(dayRatings.date))
+  })
+
+  it('widens to the whole history only when the session user’s birth year is set', async () => {
+    await getYourDays()
+    expect(mockSelect).toHaveBeenCalledWith({ id: users.id })
+    expect(mockUserWhere).toHaveBeenCalledWith(
+      and(eq(users.id, USER_ID), isNotNull(users.birthYear)),
+    )
+    expect(exists).toHaveBeenCalledWith({ limit: mockUserLimit })
+  })
+
+  it('never reads the note with the ratings, the whole history included', async () => {
+    await getYourDays()
+    const shapes = mockSelect.mock.calls.map(([fields]) => Object.keys(fields as object).join())
+    expect(shapes.sort()).toEqual(['birthYear,createdAt', 'date,note', 'date,rating', 'id'])
   })
 
   it('reads only the session user’s birth year and sign-up instant', async () => {
@@ -168,30 +190,6 @@ describe('getYourDays', () => {
     ])
     expect((await getYourDays())!.ratings).toEqual([{ date: TODAY, rating: 3 }])
     expect(reportMessage).toHaveBeenCalledWith(expect.stringContaining('2026-12-01'))
-  })
-})
-
-describe('getAllDayRatings', () => {
-  it('returns null when signed out, before any read', async () => {
-    signIn(null)
-    expect(await getAllDayRatings()).toBeNull()
-    expect(mockSelect).not.toHaveBeenCalled()
-  })
-
-  it('reads every rating of the session user only, oldest first', async () => {
-    expect(await getAllDayRatings()).toEqual([
-      { date: '2026-12-01', rating: 2 },
-      { date: TODAY, rating: 5 },
-    ])
-    expect(mockRatingWhere).toHaveBeenCalledWith(eq(dayRatings.userId, USER_ID))
-    expect(mockRatingOrderBy).toHaveBeenCalledWith(asc(dayRatings.date))
-  })
-
-  it('never reads the note: the life-in-weeks history is ratings only', async () => {
-    await getAllDayRatings()
-    expect(mockSelect).toHaveBeenCalledTimes(1)
-    expect(mockSelect).toHaveBeenCalledWith({ date: dayRatings.date, rating: dayRatings.rating })
-    expect(mockNoteFrom).not.toHaveBeenCalled()
   })
 })
 

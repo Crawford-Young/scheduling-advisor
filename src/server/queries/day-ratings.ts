@@ -1,16 +1,11 @@
-import { and, asc, eq, gte, isNotNull, lte } from 'drizzle-orm'
+import { and, asc, eq, exists, gte, isNotNull, lte, or } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { dayRatings, users } from '@/db/schema'
 import { reportMessage } from '@/lib/report-error'
 import { localDateKey } from '@/lib/check-in-prompt'
-import {
-  HEATMAP_DAYS,
-  RATING_EDIT_DAYS_BACK,
-  isDayRating,
-  shiftDate,
-  type DayRating,
-} from '@/lib/day-rating'
+import { HEATMAP_DAYS, RATING_EDIT_DAYS_BACK, isDayRating, shiftDate } from '@/lib/day-rating'
+import type { RatedDay } from '@/lib/day-rating-views'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // Plain module, not `'use server'`: called from server components only, never
@@ -21,21 +16,18 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // rating sheet can open) and `getDayNote` (one day), and on demand by the
 // `readDayNote` action. It never goes to Cy or to another person
 // (tests/unit/day-ratings-privacy.test.ts pins that), and notes are read in
-// their own selects so the rating lists never carry one.
-
-export interface DayRatingEntry {
-  /** The local date, `YYYY-MM-DD`. */
-  readonly date: string
-  readonly rating: DayRating
-}
+// their own select so the rating list never carries one.
 
 export interface YourDays {
   /** The viewer's local date (the `tz` cookie zone). */
   readonly today: string
   /** The first local date of the year heatmap (`HEATMAP_DAYS` back, today included). */
   readonly from: string
-  /** Ratings from `from` to `today`, oldest first. */
-  readonly ratings: readonly DayRatingEntry[]
+  /**
+   * Ratings from `from` to `today`, or every rating once a birth year is set
+   * (the life-in-weeks grid), oldest first.
+   */
+  readonly ratings: readonly RatedDay[]
   /**
    * The owner's day notes by local date, only for the days the rating sheet can
    * open (`RATING_EDIT_DAYS_BACK` back to today).
@@ -52,7 +44,7 @@ interface StoredRatingRow {
 }
 
 // The CHECK keeps rows in 1-5; a row that is not still never reaches the UI.
-function toEntries(rows: readonly StoredRatingRow[]): DayRatingEntry[] {
+function toEntries(rows: readonly StoredRatingRow[]): RatedDay[] {
   return rows.flatMap((row) => {
     if (isDayRating(row.rating)) return [{ date: row.date, rating: row.rating }]
     reportMessage(`Invalid day rating on ${row.date}`)
@@ -66,8 +58,9 @@ async function sessionUserId(): Promise<string | null> {
 }
 
 /**
- * The session user's year of days: their ratings for the last `HEATMAP_DAYS`
- * local days and their birth year. Null when signed out.
+ * The session user's days: their ratings for the last `HEATMAP_DAYS` local days
+ * (all of them once their birth year is set, in the same one select), the notes
+ * the rating sheet can open, and their birth year. Null when signed out.
  */
 export async function getYourDays(): Promise<YourDays | null> {
   const userId = await sessionUserId()
@@ -81,7 +74,18 @@ export async function getYourDays(): Promise<YourDays | null> {
       .select({ date: dayRatings.date, rating: dayRatings.rating })
       .from(dayRatings)
       .where(
-        and(eq(dayRatings.userId, userId), gte(dayRatings.date, from), lte(dayRatings.date, today)),
+        and(
+          eq(dayRatings.userId, userId),
+          or(
+            and(gte(dayRatings.date, from), lte(dayRatings.date, today)),
+            exists(
+              db
+                .select({ id: users.id })
+                .from(users)
+                .where(and(eq(users.id, userId), isNotNull(users.birthYear))),
+            ),
+          ),
+        ),
       )
       .orderBy(asc(dayRatings.date)),
     db
@@ -128,20 +132,4 @@ export async function getDayNote(date: string): Promise<string | null> {
     .from(dayRatings)
     .where(and(eq(dayRatings.userId, userId), eq(dayRatings.date, date)))
   return rows[0]?.note ?? null
-}
-
-/**
- * Every rating the session user has, oldest first, for the life-in-weeks grid.
- * Null when signed out.
- */
-export async function getAllDayRatings(): Promise<readonly DayRatingEntry[] | null> {
-  const userId = await sessionUserId()
-  if (userId === null) return null
-
-  const rows = await db
-    .select({ date: dayRatings.date, rating: dayRatings.rating })
-    .from(dayRatings)
-    .where(eq(dayRatings.userId, userId))
-    .orderBy(asc(dayRatings.date))
-  return toEntries(rows)
 }

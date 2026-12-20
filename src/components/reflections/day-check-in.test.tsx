@@ -755,6 +755,113 @@ describe('DayCheckIn', () => {
       expect(status()).toHaveTextContent('Saved.')
     })
 
+    // #239: a rating changed or cleared elsewhere (the calendar's evening card,
+    // another tab) wins over this card's pick and its own last save, as in
+    // DayRatingEditor (#235). Its own revalidated save keeps both, and nothing
+    // yields while a write is in flight: it is judged once the write lands.
+    describe('a rating changed elsewhere', () => {
+      function day(rating: DayRating | null, note: string | null = null): React.JSX.Element {
+        return (
+          <DayCheckIn reflection={reflection([WALK], rating)} note={note} canTalkToCy={false} />
+        )
+      }
+
+      /** A rating write that stays in flight until the returned function lands it. */
+      function heldSave(): (result: unknown) => void {
+        let land: (result: unknown) => void = () => undefined
+        setRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+        return (result) => land(result)
+      }
+
+      it('yields to a rating cleared elsewhere after its own save', async () => {
+        const { rerender } = render(day(null))
+        rate(3)
+        await pressSave()
+        rerender(day(3)) // its own save, revalidated
+        expect(chosenRating()).toBe('Rate today 3 of 5')
+        expect(status()).toHaveTextContent('Saved.')
+        rerender(day(null)) // cleared on another surface
+        expect(chosenRating()).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Clear rating' })).toBeNull()
+        expect(status()).toHaveTextContent('Saved.')
+      })
+
+      it('yields to a rating changed elsewhere after its own save, with nothing left to send', async () => {
+        const { rerender } = render(day(2))
+        rate(4)
+        await pressSave()
+        rerender(day(4))
+        rerender(day(5)) // changed on the evening card
+        expect(chosenRating()).toBe('Rate today 5 of 5')
+        expect(status()).toHaveTextContent('Saved.')
+        await pressSave()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(alertText()).toBe('Nothing new to save.')
+      })
+
+      it('drops an unsaved pick when the rating changes elsewhere', () => {
+        const { rerender } = render(day(2))
+        rate(5)
+        expect(status()).toHaveTextContent('Not saved yet.')
+        rerender(day(4))
+        expect(chosenRating()).toBe('Rate today 4 of 5')
+        expect(status()).toHaveTextContent('Saved.')
+      })
+
+      it('keeps its own save, and a pick made since, when that save comes back revalidated', async () => {
+        const { rerender } = render(day(2))
+        rate(4)
+        await pressSave()
+        rate(5)
+        rerender(day(4)) // its own save of 4, revalidated late
+        expect(chosenRating()).toBe('Rate today 5 of 5')
+        expect(status()).toHaveTextContent('Not saved yet.')
+        await pressSave()
+        expect(setRatingMock).toHaveBeenLastCalledWith({ date: '2026-12-07', rating: 5 })
+        expect(status()).toHaveTextContent('Saved.')
+      })
+
+      it('holds its pick while its save is in flight, then yields once the save lands', async () => {
+        const land = heldSave()
+        const { rerender } = render(day(null))
+        rate(4)
+        await pressSave()
+        expect(status()).toHaveTextContent('Saving…')
+        rerender(day(2)) // an outside change mid-flight
+        expect(chosenRating()).toBe('Rate today 4 of 5')
+        await act(async () => land({ data: { date: '2026-12-07', rating: 4 } }))
+        expect(chosenRating()).toBe('Rate today 2 of 5')
+        expect(status()).toHaveTextContent('Saved.')
+      })
+
+      it('keeps its save when its own revalidated rating arrives while the save is in flight', async () => {
+        const land = heldSave()
+        const { rerender } = render(day(null))
+        rate(4)
+        await pressSave()
+        rerender(day(4)) // the revalidation renders before the save's answer is read
+        await act(async () => land({ data: { date: '2026-12-07', rating: 4 } }))
+        expect(chosenRating()).toBe('Rate today 4 of 5')
+        expect(status()).toHaveTextContent('Saved.')
+      })
+
+      it('drops "Note saved." when the rating changes elsewhere', async () => {
+        const { rerender } = render(day(4))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Note for today (optional)' }), {
+          target: { value: 'long walk' },
+        })
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Save note' }))
+        })
+        expect(screen.getByText('Note saved.')).toBeInTheDocument()
+        rerender(day(4, 'long walk')) // its own note, revalidated
+        expect(screen.getByText('Note saved.')).toBeInTheDocument()
+        rerender(day(3, 'long walk')) // the rating changed on the evening card
+        expect(chosenRating()).toBe('Rate today 3 of 5')
+        expect(screen.queryByText('Note saved.')).toBeNull()
+      })
+    })
+
     it('drops a draft rating once the day it was for has passed', async () => {
       const { rerender } = renderRated([], 2)
       rate(5)

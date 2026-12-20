@@ -5,8 +5,9 @@ import Link from 'next/link'
 import { X } from 'lucide-react'
 import { Button } from '@/lib/ui'
 import { LinkPendingReporter } from '@/components/layout/nav-progress'
-import { DayNoteField, NOTE_SAVED } from '@/components/day-ratings/day-note-field'
+import { DayNoteField } from '@/components/day-ratings/day-note-field'
 import { RatingChoice } from '@/components/day-ratings/rating-choice'
+import { useRatingPick } from '@/components/day-ratings/use-rating-pick'
 import {
   CHECK_IN_PROMPT_DISMISSED_PREFIX,
   checkInPromptDismissedKey,
@@ -15,31 +16,19 @@ import {
   type CheckInPromptEvent,
 } from '@/lib/check-in-prompt'
 import type { DayRating } from '@/lib/day-rating'
-import { setDayRating } from '@/server/actions/day-ratings'
 
 // The calendar's evening "Check in on today" card: the day check-in has its own
 // page (/check-in), which no phone tab reaches, so the main screen points at it
 // once the day is done. It also takes the day's 1-5 rating (cybond-specs#34), saved
-// on tap, and once the day is rated its optional private note (DayNoteField):
-// the two share the card's one status line and alert, and never write at once.
+// on tap by `useRatingPick`, the one implementation it shares with
+// DayRatingEditor, and once the day is rated its optional private note
+// (DayNoteField): the two share the card's one status line and alert, and never
+// write at once.
 // Dismissing the card with unsaved note text saves it. Visibility depends on the browser's clock and storage, so nothing
 // renders on the server or during hydration.
 
 const MINUTE_MS = 60_000
 const RATING_LABEL = 'How was today?'
-const RATING_FAILED = 'Failed to save rating'
-const RATING_SAVED = 'Rating saved.'
-
-/** A tapped rating, and the server's rating it replaced (a new server value wins). */
-interface RatingPick {
-  readonly value: DayRating
-  readonly from: DayRating | null
-}
-
-interface ShownError {
-  readonly id: number
-  readonly text: string
-}
 const DISMISSED_VALUE = '1'
 // What Tab could land on, for handing focus on once the card is gone.
 const FOCUSABLE =
@@ -128,58 +117,8 @@ export function CheckInPrompt({
     serverMinute,
   )
   const [dismissedHere, setDismissedHere] = React.useState<string | null>(null)
-  const [pick, setPick] = React.useState<RatingPick | null>(null)
-  const [saving, setSaving] = React.useState(false)
-  // One write at a time, so two quick taps never land out of order; the ref
-  // closes the gap before `saving` re-renders.
-  const savingRef = React.useRef(false)
-  // The note field's own save: it and a rating tap wait for each other.
-  const [noteSaving, setNoteSaving] = React.useState(false)
-  const noteSavingRef = React.useRef(false)
-  const [status, setStatus] = React.useState<string | null>(null)
-  const [error, setError] = React.useState<ShownError | null>(null)
-  const shownRating = pick !== null && pick.from === rating ? pick.value : rating
-
-  function showError(text: string): void {
-    setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
-  }
-
-  function rate(value: DayRating): void {
-    if (savingRef.current || noteSavingRef.current) return
-    savingRef.current = true
-    const previous = pick
-    setPick({ value, from: rating })
-    setSaving(true)
-    setStatus(null)
-    // A thrown action (network) reads as a failed save, never a crash.
-    void setDayRating({ date, rating: value })
-      .catch(() => null)
-      .then((result) => {
-        savingRef.current = false
-        setSaving(false)
-        if (result !== null && !('error' in result)) {
-          setStatus(RATING_SAVED)
-          setError(null)
-          return
-        }
-        setPick(previous)
-        showError(typeof result?.error === 'string' ? result.error : RATING_FAILED)
-      })
-  }
-
-  function noteSaveStarted(): void {
-    noteSavingRef.current = true
-    setNoteSaving(true)
-    setStatus(null)
-  }
-
-  function noteSaveLanded(failure: string | null): void {
-    noteSavingRef.current = false
-    setNoteSaving(false)
-    if (failure !== null) return showError(failure)
-    setStatus(NOTE_SAVED)
-    setError(null)
-  }
+  // Called before the early returns below: hooks run on every render.
+  const pick = useRatingPick(date, rating)
 
   if (minute === null) return null
   const now = new Date(minute * MINUTE_MS)
@@ -234,27 +173,27 @@ export function CheckInPrompt({
         </p>
         <RatingChoice
           label={RATING_LABEL}
-          value={shownRating}
-          onChange={rate}
-          busy={saving || noteSaving}
+          value={pick.shown}
+          onChange={pick.rate}
+          busy={pick.busy}
         />
         <DayNoteField
           key={date}
           date={date}
-          rating={shownRating}
+          rating={pick.shown}
           note={note}
           subject="today"
-          busy={saving}
-          onSaving={noteSaveStarted}
-          onSaved={noteSaveLanded}
+          busy={pick.saving}
+          onSaving={pick.noteSaveStarted}
+          onSaved={pick.noteSaveLanded}
         />
         <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
-          {status}
+          {pick.status}
         </p>
         {/* Always mounted so it is a live region before text arrives; keyed so the
             same message twice is a new node, announced again. */}
         <p role="alert" className="text-destructive-text text-sm empty:hidden">
-          {error !== null && <span key={error.id}>{error.text}</span>}
+          {pick.error !== null && <span key={pick.error.id}>{pick.error.text}</span>}
         </p>
       </div>
     </section>

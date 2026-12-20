@@ -8,7 +8,7 @@ import { YourDaysViews } from './your-days-views'
 // "Your days" on /reflections (cybond-specs#34): the owner's own ratings as a
 // year heatmap and, once a birth year is set, a life in weeks, led by the
 // yesterday catch-up while yesterday is unrated. Owner-only data: rendered
-// from getYourDays / getAllDayRatings on the owner's page only.
+// from getYourDays on the owner's page only.
 
 export interface YourDaysProps {
   readonly today: string
