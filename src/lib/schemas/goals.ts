@@ -337,6 +337,8 @@ export const logMeasureEntrySchema = z.strictObject({
   measureId: z.guid(),
   ...entryFields,
   // `check_in` is written by the check-in path only (slice 2).
+  // Client-settable provenance label; affects only the caller's own rows; never
+  // used for authorization, billing or branching (#230).
   source: z.enum(['manual', 'cy']).default('manual'),
 })
 export type LogMeasureEntryInput = z.infer<typeof logMeasureEntrySchema>
