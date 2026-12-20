@@ -390,6 +390,7 @@ describe('DetailsEditor — My templates', () => {
     name: 'Leg day',
     title: 'Gym',
     durationMinutes: 90,
+    allDay: false,
     color: 'green',
     details: [NOTE, CHECKLIST],
   }

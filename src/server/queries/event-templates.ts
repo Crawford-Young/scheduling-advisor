@@ -21,6 +21,7 @@ export async function getMyTemplates(): Promise<readonly EventTemplate[]> {
       name: eventTemplates.name,
       title: eventTemplates.title,
       durationMinutes: eventTemplates.durationMinutes,
+      allDay: eventTemplates.allDay,
       color: eventTemplates.color,
       details: eventTemplates.details,
     })

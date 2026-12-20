@@ -14,6 +14,7 @@ vi.mock('@/db/schema', () => ({
     name: 'eventTemplates.name',
     title: 'eventTemplates.title',
     durationMinutes: 'eventTemplates.durationMinutes',
+    allDay: 'eventTemplates.allDay',
     color: 'eventTemplates.color',
     details: 'eventTemplates.details',
     createdAt: 'eventTemplates.createdAt',
@@ -35,6 +36,7 @@ const ROW = {
   name: 'Leg day',
   title: 'Gym',
   durationMinutes: 90,
+  allDay: false,
   color: 'green',
   details: [NOTE],
 }
@@ -63,6 +65,7 @@ describe('getMyTemplates', () => {
       name: eventTemplates.name,
       title: eventTemplates.title,
       durationMinutes: eventTemplates.durationMinutes,
+      allDay: eventTemplates.allDay,
       color: eventTemplates.color,
       details: eventTemplates.details,
     })
@@ -76,6 +79,11 @@ describe('getMyTemplates', () => {
       { op: 'asc', col: eventTemplates.createdAt },
       { op: 'asc', col: eventTemplates.id },
     )
+  })
+
+  it('reads an all-day template as all-day (#368)', async () => {
+    mockOrderBy.mockResolvedValue([{ ...ROW, allDay: true, durationMinutes: 1440 }])
+    expect(await getMyTemplates()).toEqual([{ ...ROW, allDay: true, durationMinutes: 1440 }])
   })
 
   it('re-validates stored details: an invalid list reads as no blocks', async () => {

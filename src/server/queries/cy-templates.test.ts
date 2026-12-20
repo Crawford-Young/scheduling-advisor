@@ -15,6 +15,7 @@ const LEG_DAY: EventTemplate = {
   name: 'Leg day',
   title: 'Legs',
   durationMinutes: 90,
+  allDay: false,
   color: 'blue',
   details: [
     {
@@ -43,6 +44,7 @@ const READING: EventTemplate = {
   name: 'Reading',
   title: 'Read',
   durationMinutes: 30,
+  allDay: false,
   color: null,
   details: [
     {

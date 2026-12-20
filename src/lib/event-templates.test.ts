@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { MAX_COLOR_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import {
+  ALL_DAY_TEMPLATE_DURATION_MINUTES,
   DEFAULT_TEMPLATE_DURATION_MINUTES,
   MAX_TEMPLATE_DURATION_MINUTES,
   MAX_TEMPLATE_NAME_LENGTH,
   MAX_TEMPLATE_TITLE_LENGTH,
+  TEMPLATE_ALL_DAY_DURATION_ERROR,
   TEMPLATE_DETAILS_ERROR,
   TEMPLATE_DURATION_ERROR,
   TEMPLATE_TITLE_EMPTY_ERROR,
@@ -18,6 +20,7 @@ import {
   templateDetails,
   templateDurationMinutes,
   templateEndTime,
+  templateTime,
   updateTemplateSchema,
 } from './event-templates'
 
@@ -124,6 +127,41 @@ describe('templateDurationMinutes', () => {
   })
 })
 
+describe('templateTime (#368: an all-day event stays all-day)', () => {
+  const start = new Date('2026-12-10T00:00:00Z')
+  const lastMinute = new Date('2026-12-10T23:59:00Z')
+
+  it('keeps an all-day event all-day, a whole day long', () => {
+    expect(templateTime({ startAt: start, endAt: lastMinute, allDay: true })).toEqual({
+      allDay: true,
+      durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES,
+    })
+    expect(ALL_DAY_TEMPLATE_DURATION_MINUTES).toBe(MAX_TEMPLATE_DURATION_MINUTES)
+  })
+
+  it('keeps an all-day event all-day whatever its stored instants say', () => {
+    expect(templateTime({ startAt: null, endAt: null, allDay: true })).toEqual({
+      allDay: true,
+      durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES,
+    })
+  })
+
+  it('keeps a timed event timed, with its own length', () => {
+    const end = new Date('2026-12-10T01:30:00Z')
+    expect(templateTime({ startAt: start, endAt: end, allDay: false })).toEqual({
+      allDay: false,
+      durationMinutes: 90,
+    })
+  })
+
+  it('keeps a timed event that runs all day timed: only the all-day flag makes a template all-day', () => {
+    expect(templateTime({ startAt: start, endAt: lastMinute, allDay: false })).toEqual({
+      allDay: false,
+      durationMinutes: 1439,
+    })
+  })
+})
+
 describe('templateDetails', () => {
   it('keeps notes, checklists and https links', () => {
     expect(templateDetails([NOTE, CHECKLIST, LINK])).toEqual([NOTE, CHECKLIST, LINK])
@@ -206,6 +244,7 @@ describe('createTemplateSchema and updateTemplateSchema', () => {
     name: ' Leg day ',
     title: ' Gym ',
     durationMinutes: 90,
+    allDay: false,
     color: 'green',
     details: [NOTE, EXERCISE],
   }
@@ -213,6 +252,7 @@ describe('createTemplateSchema and updateTemplateSchema', () => {
     name: 'Leg day',
     title: 'Gym',
     durationMinutes: 90,
+    allDay: false,
     color: 'green',
     details: [NOTE],
   }
@@ -286,6 +326,44 @@ describe('createTemplateSchema and updateTemplateSchema', () => {
     const result = createTemplateSchema.safeParse({ ...FIELDS, durationMinutes })
     expect(result.success).toBe(ok)
     if (!ok) expect(result.error?.issues[0]?.message).toBe(TEMPLATE_DURATION_ERROR)
+  })
+
+  it('keeps the all-day flag on create and update (#368)', () => {
+    const allDay = { ...FIELDS, allDay: true, durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES }
+    expect(createTemplateSchema.parse(allDay)).toMatchObject({ allDay: true })
+    expect(updateTemplateSchema.parse({ ...allDay, id: ID })).toMatchObject({ allDay: true })
+  })
+
+  it('refuses an all-day template with any length but the whole day, at the length (#368)', () => {
+    for (const durationMinutes of [90, 1, ALL_DAY_TEMPLATE_DURATION_MINUTES - 1]) {
+      const fields = { ...FIELDS, allDay: true, durationMinutes }
+      for (const result of [
+        createTemplateSchema.safeParse(fields),
+        updateTemplateSchema.safeParse({ ...fields, id: ID }),
+      ]) {
+        expect(result.success).toBe(false)
+        expect(result.error?.issues).toEqual([
+          expect.objectContaining({
+            path: ['durationMinutes'],
+            message: TEMPLATE_ALL_DAY_DURATION_ERROR,
+          }),
+        ])
+      }
+    }
+    expect(TEMPLATE_ALL_DAY_DURATION_ERROR).toBe('An all-day template lasts the whole day')
+  })
+
+  it('keeps a timed template a whole day long timed: only the flag makes it all-day', () => {
+    const timed = { ...FIELDS, allDay: false, durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES }
+    expect(createTemplateSchema.parse(timed)).toMatchObject({ allDay: false })
+    expect(updateTemplateSchema.parse({ ...timed, id: ID })).toMatchObject({ allDay: false })
+  })
+
+  it('refuses a missing or non-boolean all-day flag, so an update never drops it', () => {
+    const noAllDay = Object.fromEntries(Object.entries(FIELDS).filter(([key]) => key !== 'allDay'))
+    expect(createTemplateSchema.safeParse(noAllDay).success).toBe(false)
+    expect(updateTemplateSchema.safeParse({ ...noAllDay, id: ID }).success).toBe(false)
+    expect(createTemplateSchema.safeParse({ ...FIELDS, allDay: 'true' }).success).toBe(false)
   })
 
   it('refuses a duration that is not a number', () => {

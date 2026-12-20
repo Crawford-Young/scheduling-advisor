@@ -6,6 +6,7 @@ import {
   Input,
   Label,
   NumberInput,
+  Switch,
   type CalendarEventColor,
 } from '@/lib/ui'
 import { DetailsEditor, type DetailsEditorError } from '@/components/forms/details-editor'
@@ -13,6 +14,7 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { dropBlankChecklistItems, findDetailsProblem } from '@/lib/detail-blocks-draft'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import {
+  ALL_DAY_TEMPLATE_DURATION_MINUTES,
   DEFAULT_TEMPLATE_DURATION_MINUTES,
   MAX_TEMPLATE_DURATION_MINUTES,
   createTemplateSchema,
@@ -22,7 +24,7 @@ import {
 import { DEFAULT_COLOR, knownColor } from './template-color'
 
 // The one dialog behind New template and each row's Edit on /templates (#828):
-// name, title, length, colour and detail blocks. It checks the fields with the
+// name, title, all day or a length, colour and detail blocks. It checks the fields with the
 // action's own schema before sending, so a refusal lands on its field; the
 // save itself is handed in (the page passes the action down as a prop).
 // Templates are OWNER-ONLY (docs/agents/event-templates.md).
@@ -40,6 +42,7 @@ export interface TemplateFields {
   readonly name: string
   readonly title: string
   readonly durationMinutes: number
+  readonly allDay: boolean
   readonly color: string | null
   readonly details: readonly DetailBlock[]
 }
@@ -77,11 +80,16 @@ export function TemplateFormDialog({
     durationMinutes: `${baseId}-length`,
   }
   const colorLabelId = `${baseId}-color`
+  const allDayId = `${baseId}-all-day`
   const [name, setName] = React.useState(template?.name ?? '')
   const [title, setTitle] = React.useState(template?.title ?? '')
+  const [allDay, setAllDay] = React.useState(template?.allDay ?? false)
   // Empty while the person retypes it; the schema refuses an empty length at its field.
+  // An all-day template's whole day is no length to offer once All day is off.
   const [durationMinutes, setDurationMinutes] = React.useState<number | undefined>(
-    template?.durationMinutes ?? DEFAULT_TEMPLATE_DURATION_MINUTES,
+    template === null || template.allDay
+      ? DEFAULT_TEMPLATE_DURATION_MINUTES
+      : template.durationMinutes,
   )
   const [color, setColor] = React.useState<CalendarEventColor>(knownColor(template?.color ?? null))
   const [details, setDetails] = React.useState<readonly DetailBlock[]>(template?.details ?? [])
@@ -121,7 +129,8 @@ export function TemplateFormDialog({
     const parsed = createTemplateSchema.safeParse({
       name,
       title,
-      durationMinutes,
+      durationMinutes: allDay ? ALL_DAY_TEMPLATE_DURATION_MINUTES : durationMinutes,
+      allDay,
       color: color === DEFAULT_COLOR ? null : color,
       details: savedDetails,
     })
@@ -203,20 +212,35 @@ export function TemplateFormDialog({
           />
           {fieldError('title')}
         </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={ids.durationMinutes}>Length in minutes</Label>
-          <NumberInput
-            id={ids.durationMinutes}
-            allowEmpty
-            value={durationMinutes}
-            onChange={setDurationMinutes}
-            min={MIN_DURATION_MINUTES}
-            max={MAX_TEMPLATE_DURATION_MINUTES}
-            aria-invalid={fieldErrors.durationMinutes !== undefined}
-            aria-describedby={describedBy('durationMinutes')}
+        <div className="flex items-center gap-2">
+          {/* aria-labelledby: a <label for> does not name a switch <button> in the
+          browser's axe button-name check. */}
+          <Switch
+            id={allDayId}
+            checked={allDay}
+            onCheckedChange={setAllDay}
+            aria-labelledby={`${allDayId}-label`}
           />
-          {fieldError('durationMinutes')}
+          <Label id={`${allDayId}-label`} htmlFor={allDayId}>
+            All day
+          </Label>
         </div>
+        {!allDay && (
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={ids.durationMinutes}>Length in minutes</Label>
+            <NumberInput
+              id={ids.durationMinutes}
+              allowEmpty
+              value={durationMinutes}
+              onChange={setDurationMinutes}
+              min={MIN_DURATION_MINUTES}
+              max={MAX_TEMPLATE_DURATION_MINUTES}
+              aria-invalid={fieldErrors.durationMinutes !== undefined}
+              aria-describedby={describedBy('durationMinutes')}
+            />
+            {fieldError('durationMinutes')}
+          </div>
+        )}
         <div className="flex flex-col gap-1.5">
           <span id={colorLabelId} className="text-sm leading-none font-medium">
             Color

@@ -4301,6 +4301,7 @@ describe('CalendarClient — My templates', () => {
       name: 'Leg day',
       title: 'Legs',
       durationMinutes: 45,
+      allDay: false,
       color: 'blue',
       details: [],
     },

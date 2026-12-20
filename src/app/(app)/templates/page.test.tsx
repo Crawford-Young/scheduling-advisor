@@ -62,6 +62,7 @@ const LEG_DAY: EventTemplate = {
   name: 'Leg day',
   title: 'Legs',
   durationMinutes: 90,
+  allDay: false,
   color: 'blue',
   details: [],
 }
