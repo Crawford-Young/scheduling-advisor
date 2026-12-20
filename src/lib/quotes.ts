@@ -1,4 +1,4 @@
-// The top bar's rotating lines (cybond-specs#35): mostly real philosophy, some
+// The quote line's rotating lines (cybond-specs#35): mostly real philosophy, some
 // original joke lines. Real quotes are public-domain authors only, in the wording
 // of a public-domain translation named in `source`, so each one can be checked.
 // Add a real quote only when its wording and author are certain; a misattributed
@@ -265,7 +265,7 @@ const JOKE_LINES: readonly JokeLine[] = [
   joke('Habit tracker tracks itself, reports strong streak.'),
 ]
 
-/** Every line the top bar can show: the real quotes, then the joke lines. */
+/** Every line the quote line can show: the real quotes, then the joke lines. */
 export const QUOTES: readonly Quote[] = [...REAL_QUOTES, ...JOKE_LINES]
 
 /** The line as shown and read out: a real quote ends with an em dash and its author. */

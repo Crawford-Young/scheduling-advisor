@@ -4,6 +4,7 @@ import type { GoalTargetRow } from '@/server/goal-writes'
 import {
   addMeasureEntry,
   archiveGoalRow,
+  constraintDeferral,
   deleteMeasure,
   deleteUser,
   goalRowCounts,
@@ -224,6 +225,15 @@ test.describe('goal foreign keys on delete (real Postgres)', () => {
     await addMeasureEntry(userId, unused, 72, STARTED_ON)
     return { used, unused }
   }
+
+  test('goal_targets_measure_user_fk is DEFERRABLE INITIALLY DEFERRED', async () => {
+    // The two behaviours below only hold while the constraint keeps this state; a regenerated
+    // migration that drops the hand-added clause fails here by name.
+    expect(await constraintDeferral('goal_targets_measure_user_fk')).toEqual({
+      deferrable: true,
+      deferred: true,
+    })
+  })
 
   test('deleting a user with goals, measures, targets and entries removes them all', async () => {
     await seedGoal()

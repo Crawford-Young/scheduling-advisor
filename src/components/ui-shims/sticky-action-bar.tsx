@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useEffect, useRef } from 'react'
+import { STICKY_BAR_BLEED_CLASS } from '@/lib/shell-padding'
 import { cn } from '@/lib/utils'
 
 // App-side shim until the library ships a sticky action bar
@@ -63,7 +64,8 @@ export function StickyActionBar({
       role="group"
       aria-label={label}
       className={cn(
-        'border-border bg-background sticky bottom-0 z-20 -mx-4 -mb-4 border-t px-4 py-3 sm:-mx-6 sm:-mb-6 sm:px-6 md:-mb-24 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]',
+        'border-border bg-background sticky bottom-0 z-20 -mx-4 border-t px-4 py-3 sm:-mx-6 sm:px-6 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]',
+        STICKY_BAR_BLEED_CLASS,
         className,
       )}
     >

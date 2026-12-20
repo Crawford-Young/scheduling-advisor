@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { TAB_BAR_HEIGHT_REM } from '@/lib/tab-bar'
 import { axeViolations } from '../support/axe'
 import { fabOverlaps } from '../support/fab-overlap'
 import { SEEDED_SESSION_EVENT_ID, SEEDED_SESSION_EVENT_TITLE } from '../support/e2e-config'
@@ -61,7 +62,8 @@ async function buttonAtCentreOf(page: Page, name: string): Promise<string | null
   )
 }
 
-const TAB_BAR_HEIGHT_PX = 64
+// Default root font size 16px: the bar is TAB_BAR_HEIGHT_REM rem tall.
+const TAB_BAR_HEIGHT_PX = TAB_BAR_HEIGHT_REM * 16
 
 test('at 1280px the Cy fab covers neither Start session nor Save check-in', async ({ page }) => {
   await page.setViewportSize(DESKTOP)
