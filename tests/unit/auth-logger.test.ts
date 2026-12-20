@@ -2,8 +2,6 @@ import { NeonDbError } from '@neondatabase/serverless'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import pino from 'pino'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LOG_HOOKS, LOG_SERIALIZERS } from '@/lib/log-error'
-import { LOG_REDACT } from '@/lib/log-redact'
 
 // Auth.js's default logger writes to console, and an AdapterError carries the
 // failed query's statement and bound values (personal data) in its cause. The
@@ -12,9 +10,9 @@ import { LOG_REDACT } from '@/lib/log-redact'
 // replaced by a real pino instance with the same options, writing to `lines`.
 
 interface AuthLogger {
-  readonly error?: (error: Error) => void
+  // Auth.js types it Error, but a thrown non-Error reaches it too.
+  readonly error?: (error: unknown) => void
   readonly warn?: (code: string) => void
-  readonly debug?: (message: string, metadata?: unknown) => void
 }
 
 const { captured, lines } = vi.hoisted(() => ({
@@ -67,9 +65,10 @@ const SQL = 'insert into "user" ("id", "email") values ($1, $2)'
 const WITHHELD = 'Failed query (statement and parameters withheld)'
 
 /**
- * Auth.js's AdapterError as @auth/core 0.41.3 builds it (errors.js, AuthError's
- * constructor): no message of its own, and a PLAIN OBJECT cause holding the
- * thrown error under `err` with that error's own cause spread beside it.
+ * Auth.js's AdapterError as AuthError's constructor builds it: no message of
+ * its own, and a PLAIN OBJECT cause holding the thrown error under `err` with
+ * that error's own cause spread beside it. A copy pinned to @auth/core 0.41.3
+ * errors.js, because vi.importActual('next-auth') cannot load next/server.
  */
 class AdapterError extends Error {
   static readonly type = 'AdapterError'
@@ -183,12 +182,15 @@ describe('the Auth.js logger', () => {
     expect(entries()[0]).not.toHaveProperty('authErrorType')
   })
 
-  it('a type that is not a short identifier is not logged', () => {
-    const odd = Object.assign(new Error('odd'), { type: `not an identifier ${EMAIL}` })
+  it.each([
+    ['free text', `not an identifier ${EMAIL}`],
+    ['too long', `${'A'.repeat(41)}${EMAIL.replace(/\W/g, '')}`],
+  ])('a type that is %s is not logged', (_label, type) => {
+    const odd = Object.assign(new Error('odd'), { type })
 
     authLogger().error!(odd)
 
-    expect(written()).not.toContain(EMAIL)
+    expect(written()).not.toContain(type)
     expect(entries()[0]).not.toHaveProperty('authErrorType')
   })
 
@@ -201,32 +203,24 @@ describe('the Auth.js logger', () => {
     ])
   })
 
-  it('debug logs the message only: its metadata (args, cookies, tokens) never', () => {
-    authLogger().debug!('adapter_getUserByEmail', { args: [EMAIL], cookie: TOKEN })
+  it('has no debug, so Auth.js keeps its own no-op while `debug` is unset', () => {
+    expect(authLogger()).not.toHaveProperty('debug')
+  })
+
+  it.each([
+    ['a thrown string', `sign-in failed for ${EMAIL} with ${TOKEN}`, 'string'],
+    ['a plain object', { email: EMAIL, secret: TOKEN, type: 'AdapterError' }, 'object'],
+    ['null', null, 'object'],
+  ])('%s is logged as its typeof only, never its content', (_label, thrown, kind) => {
+    authLogger().error!(thrown)
 
     expectNoConsole()
     expect(written()).not.toContain(EMAIL)
     expect(written()).not.toContain(TOKEN)
     expect(entries()).toEqual([
-      expect.objectContaining({
-        level: pino.levels.values.debug,
-        authDebug: 'adapter_getUserByEmail',
-      }),
+      expect.objectContaining({ level: pino.levels.values.error, authErrorValue: kind }),
     ])
-  })
-})
-
-describe('createAuthLogger at the production level', () => {
-  it('debug writes nothing when the app logger is at info', async () => {
-    const { createAuthLogger } = await import('@/lib/auth-logger')
-    const production: string[] = []
-    const log = pino(
-      { level: 'info', serializers: LOG_SERIALIZERS, hooks: LOG_HOOKS, redact: LOG_REDACT },
-      { write: (line: string) => production.push(line) },
-    )
-
-    createAuthLogger(log).debug!('adapter_getSessionAndUser', { args: ['session-token'] })
-
-    expect(production).toEqual([])
+    expect(entries()[0]).not.toHaveProperty('err')
+    expect(entries()[0]).not.toHaveProperty('authErrorType')
   })
 })
