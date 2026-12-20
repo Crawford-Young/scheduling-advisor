@@ -475,6 +475,15 @@ describe('CheckInPrompt', () => {
       expect(screen.getByRole('alert')).toBeEmptyDOMElement()
     })
 
+    it('drops "Note saved." once the text is edited again', async () => {
+      render(prompt(false, 4))
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await pressSaveNote()
+      expect(screen.getByText('Note saved.')).toBeInTheDocument()
+      fireEvent.change(noteBox(), { target: { value: `${NOTE}!` } })
+      expect(screen.queryByText('Note saved.')).toBeNull()
+    })
+
     it('shows a failed note save in the card’s alert, cleared by the next save', async () => {
       setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
       render(prompt(false, 4))
@@ -528,6 +537,21 @@ describe('CheckInPrompt', () => {
       )
       expect(card()).toBeNull()
       expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: NOTE })
+    })
+
+    // The card shows a tap before the server took it: dismissing then must not
+    // write a rating the server refused.
+    it('saves dismissed text with the rating held before a refused tap', async () => {
+      let land: (value: unknown) => void = () => {}
+      setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+      render(prompt(false, 4))
+      await tapRating(2)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      fireEvent.click(dismissButton())
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      await act(async () => land({ error: 'Too many requests' }))
+      expect(setRatingMock).toHaveBeenCalledTimes(2)
+      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 4, note: NOTE })
     })
 
     it('has no axe violations with a note, in either theme', async () => {

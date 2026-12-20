@@ -55,7 +55,7 @@ describe('NewConversationButton', () => {
     expect(openNewConversationMock).toHaveBeenCalledWith()
   })
 
-  it('is disabled while the action is pending and asks once for two presses', async () => {
+  it('is aria-disabled while the action is pending and asks once for two presses', async () => {
     let resolveOpen: (value: { id: string }) => void = () => {}
     openNewConversationMock.mockImplementationOnce(
       () =>
@@ -66,17 +66,34 @@ describe('NewConversationButton', () => {
 
     render(<NewConversationButton />)
     const button = screen.getByRole('button', { name: 'New conversation' })
-    // The first press disables the button before the second can land.
+    button.focus()
+    // The first press holds the button before the second can land.
     fireEvent.click(button)
     fireEvent.click(button)
 
-    await vi.waitFor(() => expect(button).toBeDisabled())
+    // aria-disabled, not native disabled: the pressed button keeps its focus.
+    await vi.waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+    expect(button).not.toBeDisabled()
+    expect(button).toHaveFocus()
+    expect(button).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50')
+    fireEvent.click(button)
     expect(openNewConversationMock).toHaveBeenCalledOnce()
     expect(pushMock).not.toHaveBeenCalled()
 
     resolveOpen({ id: 'conv-new' })
     await vi.waitFor(() => expect(pushMock).toHaveBeenCalledWith('/chat/conv-new'))
     expect(pushMock).toHaveBeenCalledOnce()
+  })
+
+  // The transition stays pending through the navigation it starts, so the button
+  // holds after the action has landed, too.
+  it('takes no press between the open landing and the transition ending', async () => {
+    render(<NewConversationButton />)
+    const button = screen.getByRole('button', { name: 'New conversation' })
+    pushMock.mockImplementationOnce(() => queueMicrotask(() => fireEvent.click(button)))
+    fireEvent.click(button)
+    await vi.waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'))
+    expect(openNewConversationMock).toHaveBeenCalledOnce()
   })
 
   // A failed open is the segment error boundary's to show (it offers a retry).

@@ -195,13 +195,15 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
                 <Button
                   variant="ghost"
                   size="icon"
-                  disabled={isPending}
+                  // aria-disabled, not native disabled: a held button keeps its focus.
+                  aria-disabled={isPending}
                   aria-label={`Delete conversation: ${row.title ?? UNTITLED}`}
                   onClick={(e) => {
                     e.stopPropagation()
+                    if (isPending) return
                     setPendingDeleteId(row.id)
                   }}
-                  className="text-muted-foreground hover:text-destructive"
+                  className="text-muted-foreground hover:text-destructive aria-disabled:hover:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>

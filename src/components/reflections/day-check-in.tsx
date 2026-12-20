@@ -80,6 +80,8 @@ const NOTHING_NEW = 'Nothing new to save.'
 const RATING_LABEL = 'How was today?'
 const START_FAILED = 'Could not start the chat. Try again.'
 const NO_TOKENS_MESSAGE = 'You are out of tokens, so Cy cannot chat right now.'
+/** A pending button stays focusable (aria-disabled), so it has to look held, too. */
+const PENDING_STYLE = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
 
 const ANSWER_OPTIONS = [
   { value: 'did', label: 'Did' },
@@ -703,6 +705,7 @@ export function DayCheckIn({
           cleared={noteCleared}
           onSaving={noteSaveStarted}
           onSaved={noteSaveLanded}
+          onEdited={() => setNoteStatus(null)}
           onDirtyChange={setNoteDirty}
         />
         <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
@@ -711,7 +714,13 @@ export function DayCheckIn({
       </div>
       <div className="flex flex-wrap items-center gap-3">
         {/* Always offered: even an empty day can be rated. */}
-        <Button type="button" size="lg" aria-disabled={waiting} onClick={save}>
+        <Button
+          type="button"
+          size="lg"
+          aria-disabled={waiting}
+          className={PENDING_STYLE}
+          onClick={save}
+        >
           Save check-in
         </Button>
         {canTalkToCy && (
@@ -720,6 +729,7 @@ export function DayCheckIn({
             size="lg"
             variant="outline"
             aria-disabled={waiting}
+            className={PENDING_STYLE}
             onClick={talkToCy}
           >
             Talk it through with Cy

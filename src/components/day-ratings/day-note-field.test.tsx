@@ -2,17 +2,25 @@ import * as React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DayRating } from '@/lib/day-rating'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MAX_DAY_NOTE_LENGTH, type DayRating } from '@/lib/day-rating'
 
 const setRatingMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/day-ratings', () => ({
   setDayRating: (input: unknown) => setRatingMock(input),
 }))
+const toastErrorMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: (message: string) => toastErrorMock(message) },
+}))
 
 import {
   DayNoteField,
   NOTE_SAVED,
+  NOTE_COUNT_PAUSE_MS,
+  NOTE_DAY_CLEARED,
+  NOTE_UNCHANGED,
   type DayNoteFieldHandle,
   type DayNoteFieldProps,
 } from './day-note-field'
@@ -45,17 +53,43 @@ function saveButton(): HTMLElement {
   return screen.getByRole('button', { name: 'Save note' })
 }
 
+/** Lets every promise chained on a landed write run. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+// Every write `held` or `heldSave` makes lands by the end of its test, even one
+// whose assertion failed, so no write of the day stays in flight for the tests after it.
+const landers: ((failure: string | null) => void)[] = []
+afterEach(async () => {
+  if (landers.length === 0) return
+  for (const land of landers.splice(0)) land(null)
+  await settle()
+})
+
 /** A save that stays in flight until `land` is called. */
 function heldSave(): (result: unknown) => void {
   let land: (result: unknown) => void = () => undefined
   setRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+  landers.push(() => land(null))
   return (result) => land(result)
+}
+
+/** A rating write a host carries, in flight until the returned `land` is called. */
+function held(): [Promise<string | null>, (failure: string | null) => void] {
+  let land: (failure: string | null) => void = () => undefined
+  const write = new Promise<string | null>((resolve) => (land = resolve))
+  landers.push((failure) => land(failure))
+  return [write, (failure) => land(failure)]
 }
 
 beforeEach(() => {
   setRatingMock.mockReset().mockResolvedValue({ data: { date: DATE, rating: 4 } })
   onSaving.mockReset()
   onSaved.mockReset()
+  toastErrorMock.mockReset()
 })
 
 describe('DayNoteField', () => {
@@ -104,12 +138,37 @@ describe('DayNoteField', () => {
     expect(saveButton()).toHaveAttribute('aria-disabled', 'false')
     expect(saveButton()).toHaveFocus()
     await user.keyboard('{Enter}')
-    expect(setRatingMock).toHaveBeenCalledTimes(2)
+    // Live again: the press is answered, and the saved text is not sent twice.
+    expect(onSaved).toHaveBeenLastCalledWith(NOTE_UNCHANGED)
+    expect(setRatingMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells its host of every edit, so a "Note saved." line can go', async () => {
+    const user = userEvent.setup()
+    const onEdited = vi.fn()
+    render(field({ onEdited }))
+    expect(onEdited).not.toHaveBeenCalled()
+    await user.type(textbox(), 'Ab')
+    expect(onEdited).toHaveBeenCalledTimes(2)
+  })
+
+  it('writes nothing when the text is the saved note, and says so', async () => {
+    const user = userEvent.setup()
+    render(field({ note: 'Slept well' }))
+    await user.click(saveButton())
+    await user.type(textbox(), '  ')
+    await user.click(saveButton())
+    expect(setRatingMock).not.toHaveBeenCalled()
+    expect(onSaving).not.toHaveBeenCalled()
+    expect(onSaved).toHaveBeenCalledTimes(2)
+    expect(onSaved).toHaveBeenLastCalledWith(NOTE_UNCHANGED)
+    expect(NOTE_UNCHANGED).toBe('Nothing new to save.')
   })
 
   it('sends one write for two presses in the same tick', () => {
     heldSave()
     render(field())
+    fireEvent.change(textbox(), { target: { value: 'Typed' } })
     act(() => {
       saveButton().click()
       saveButton().click()
@@ -121,6 +180,7 @@ describe('DayNoteField', () => {
   it('reports the server’s reason, a field error or a plain failure', async () => {
     const user = userEvent.setup()
     render(field())
+    await user.type(textbox(), 'Typed')
     setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
     await user.click(saveButton())
     expect(onSaved).toHaveBeenLastCalledWith('Too many requests')
@@ -138,6 +198,7 @@ describe('DayNoteField', () => {
   it('reports a plain failure for an error with nothing in it', async () => {
     const user = userEvent.setup()
     render(field())
+    await user.type(textbox(), 'Typed')
     setRatingMock.mockResolvedValueOnce({ error: null })
     await user.click(saveButton())
     expect(onSaved).toHaveBeenLastCalledWith('Failed to save note')
@@ -217,8 +278,7 @@ describe('DayNoteField', () => {
     const onDirtyChange = vi.fn()
     const handle = React.createRef<DayNoteFieldHandle>()
     const shown = { ref: handle, note: 'Old note', onDirtyChange }
-    let land: (failure: string | null) => void = () => undefined
-    const clear = new Promise<string | null>((resolve) => (land = resolve))
+    const [clear, land] = held()
     const { rerender } = render(field({ ...shown, rating: null, stored: 4 }))
     act(() => handle.current!.carry(null, clear))
     rerender(field({ ...shown, rating: 3, stored: 4 }))
@@ -255,6 +315,36 @@ describe('DayNoteField', () => {
       expect(setRatingMock).not.toHaveBeenCalled()
     })
 
+    // Nothing is left on screen to show it in, so it is said in a toast.
+    it('says so, naming the day, when that save is refused or throws', async () => {
+      const user = userEvent.setup()
+      const failed = 'Your note for Monday, December 7, 2026 was not saved.'
+      setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      const refused = render(field())
+      await user.type(textbox(), 'Refused')
+      refused.unmount()
+      await act(async () => undefined)
+      expect(toastErrorMock).toHaveBeenCalledTimes(1)
+      expect(toastErrorMock).toHaveBeenLastCalledWith(failed)
+      setRatingMock.mockRejectedValueOnce(new Error('offline'))
+      const thrown = render(field())
+      await user.type(textbox(), 'Thrown')
+      thrown.unmount()
+      await act(async () => undefined)
+      expect(toastErrorMock).toHaveBeenCalledTimes(2)
+      expect(toastErrorMock).toHaveBeenLastCalledWith(failed)
+    })
+
+    it('says nothing when that save lands', async () => {
+      const user = userEvent.setup()
+      const { unmount } = render(field())
+      await user.type(textbox(), 'Kept')
+      unmount()
+      await act(async () => undefined)
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(toastErrorMock).not.toHaveBeenCalled()
+    })
+
     // A host that passes no `stored` (the sheet, the yesterday and evening
     // cards): its `rating` is the rating the server holds, and the newest word.
     it('sends later text with the host’s latest rating while a "Save note" is in flight', async () => {
@@ -271,6 +361,106 @@ describe('DayNoteField', () => {
       expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 5, note: 'abcde' })
       await act(async () => land({ data: { date: DATE, rating: 3 } }))
       expect(setRatingMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  // A reload, a closed tab or a phone putting the browser away unmounts nothing:
+  // the page going out of sight saves the text the way "Save note" does.
+  describe('when the page is hidden', () => {
+    function hide(): void {
+      fireEvent(window, new Event('pagehide'))
+    }
+
+    function setVisibility(state: DocumentVisibilityState): void {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+      fireEvent(document, new Event('visibilitychange'))
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'visibilityState')
+    })
+
+    it('saves unsaved text as "Save note" does, once, on pagehide', async () => {
+      const user = userEvent.setup()
+      const { unmount } = render(field({ note: 'Slept' }))
+      await user.type(textbox(), ' well')
+      await act(async () => hide())
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: 'Slept well' })
+      expect(onSaving).toHaveBeenCalledTimes(1)
+      expect(onSaved).toHaveBeenCalledWith(null)
+      await act(async () => hide())
+      unmount()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('saves when the tab is hidden, and not when it shows again', async () => {
+      const user = userEvent.setup()
+      render(field())
+      await user.type(textbox(), 'Typed')
+      act(() => setVisibility('visible'))
+      expect(setRatingMock).not.toHaveBeenCalled()
+      await act(async () => setVisibility('hidden'))
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: 'Typed' })
+    })
+
+    it('shows a failed save in the host’s alert', async () => {
+      const user = userEvent.setup()
+      setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      render(field())
+      await user.type(textbox(), 'Typed')
+      await act(async () => hide())
+      expect(onSaved).toHaveBeenCalledWith('Too many requests')
+    })
+
+    it('writes nothing with nothing unsaved, no stored rating, text the schema refuses, or a write in flight', async () => {
+      const user = userEvent.setup()
+      const unchanged = render(field({ note: 'Saved' }))
+      await act(async () => hide())
+      unchanged.unmount()
+      const unstored = render(field({ stored: null }))
+      await user.type(textbox(), 'Typed')
+      await act(async () => hide())
+      unstored.unmount()
+      setRatingMock.mockClear()
+      const refused = render(field())
+      fireEvent.change(textbox(), { target: { value: 'bad\u0000text' } })
+      await act(async () => hide())
+      refused.unmount()
+      const busy = render(field({ busy: true }))
+      await user.type(textbox(), 'Typed')
+      await act(async () => hide())
+      expect(setRatingMock).not.toHaveBeenCalled()
+      expect(onSaving).not.toHaveBeenCalled()
+      // Hiding the page is no press: nothing is answered in the host's alert either.
+      expect(onSaved).not.toHaveBeenCalled()
+      busy.unmount()
+    })
+
+    // Sent now, it would land before that write and could be taken back by it.
+    it('writes nothing while a write of the day’s rating is in flight', async () => {
+      const user = userEvent.setup()
+      const [write, land] = held()
+      const handle = React.createRef<DayNoteFieldHandle>()
+      render(field({ ref: handle }))
+      act(() => handle.current!.carry(5, write))
+      await user.type(textbox(), 'Typed')
+      await act(async () => hide())
+      expect(setRatingMock).not.toHaveBeenCalled()
+      await act(async () => land(null))
+      await act(async () => hide())
+      // With the rating that write left, before the host has shown it.
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 5, note: 'Typed' })
+    })
+
+    it('stops listening once it went away', async () => {
+      const user = userEvent.setup()
+      const { unmount } = render(field())
+      await user.type(textbox(), 'Typed')
+      unmount()
+      setRatingMock.mockClear()
+      await act(async () => hide())
+      expect(setRatingMock).not.toHaveBeenCalled()
     })
   })
 
@@ -390,13 +580,6 @@ describe('DayNoteField', () => {
       return [field({ ref: handle, rating: PICKED, stored: STORED, ...overrides }), handle]
     }
 
-    /** Lets every promise chained on a landed write run. */
-    async function settle(): Promise<void> {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
-    }
-
     /** Lets a landed write's promise chain run with no render in between. */
     async function drain(): Promise<void> {
       for (let turn = 0; turn < DRAIN_TURNS; turn += 1) await Promise.resolve()
@@ -425,6 +608,350 @@ describe('DayNoteField', () => {
       await user.click(saveButton())
       expect(setRatingMock).toHaveBeenCalledTimes(1)
       expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Typed' })
+    })
+
+    // The field still shows its rating until the host's `stored` moves: the press is answered.
+    it('"Save note" writes nothing after its own clear landed, and says the day was cleared', async () => {
+      const user = userEvent.setup()
+      const [element, handle] = picked()
+      render(element)
+      act(() => handle.current!.carry(null, Promise.resolve(null)))
+      await settle()
+      await user.type(textbox(), 'Typed')
+      await user.click(saveButton())
+      expect(setRatingMock).not.toHaveBeenCalled()
+      expect(onSaving).not.toHaveBeenCalled()
+      expect(onSaved).toHaveBeenCalledWith(NOTE_DAY_CLEARED)
+    })
+
+    it('"Save note" sends a rating that landed before the host showed it as stored', async () => {
+      const user = userEvent.setup()
+      const [element, handle] = picked()
+      render(element)
+      act(() => handle.current!.carry(PICKED, Promise.resolve(null)))
+      await drain()
+      await user.type(textbox(), 'Typed')
+      await user.click(saveButton())
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: PICKED, note: 'Typed' })
+    })
+
+    // Another surface's rating write of the day is still in flight (the sheet
+    // reopened before its tap landed): a note sent now would land after it and
+    // put the rating this field still shows back.
+    describe('"Save note" beside a rating write in flight elsewhere', () => {
+      /** A field that went away mid-write, and a second one for the day still showing STORED. */
+      function reopened(
+        write: Promise<string | null>,
+        carried: DayRating | null = PICKED,
+      ): () => void {
+        const [element, handle] = picked()
+        const { unmount } = render(element)
+        act(() => handle.current!.carry(carried, write))
+        unmount()
+        return render(field({ rating: STORED })).unmount
+      }
+
+      it('waits for it, then sends the rating it leaves', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        reopened(write)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        expect(setRatingMock).not.toHaveBeenCalled()
+        expect(onSaving).toHaveBeenCalledTimes(1)
+        expect(saveButton()).toHaveAttribute('aria-busy', 'true')
+        land(null)
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: PICKED, note: 'Newer' })
+        expect(onSaved).toHaveBeenLastCalledWith(null)
+      })
+
+      it('sends the rating held before it when it is refused', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        reopened(write)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        land('Too many requests')
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Newer' })
+      })
+
+      it('writes nothing after a clear that landed, and says the day was cleared', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        reopened(write, null)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        land(null)
+        await settle()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        expect(onSaved).toHaveBeenCalledTimes(1)
+        expect(onSaved).toHaveBeenCalledWith(NOTE_DAY_CLEARED)
+        expect(saveButton()).toHaveAttribute('aria-busy', 'false')
+      })
+
+      // The field still shows STORED, but the server holds no rating since the clear.
+      it('remembers a clear it waited for: a second press and going away write nothing', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        const unmount = reopened(write, null)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        land(null)
+        await settle()
+        await user.click(saveButton())
+        expect(onSaved).toHaveBeenLastCalledWith(NOTE_DAY_CLEARED)
+        expect(onSaving).toHaveBeenCalledTimes(1)
+        unmount()
+        await settle()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        expect(toastErrorMock).not.toHaveBeenCalled()
+      })
+
+      // A host bug must surface without leaving every later note write of the day waiting.
+      it('still sends a later save of the day when the host’s answer to a waited press throws', async () => {
+        const user = userEvent.setup()
+        const unhandled = vi.fn()
+        process.on('unhandledRejection', unhandled)
+        try {
+          const [write, land] = held()
+          const unmount = reopened(write, null)
+          onSaved.mockImplementationOnce(() => {
+            throw new Error('host bug')
+          })
+          await user.type(textbox(), 'Newer')
+          await user.click(saveButton())
+          land(null)
+          await settle()
+          expect(unhandled).toHaveBeenCalledTimes(1)
+          expect(unhandled.mock.calls[0]![0]).toEqual(new Error('host bug'))
+          unmount()
+          render(field({ rating: STORED }))
+          await user.type(textbox(), 'Later')
+          await user.click(saveButton())
+          await settle()
+          expect(setRatingMock).toHaveBeenCalledTimes(1)
+          expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Later' })
+          expect(saveButton()).toHaveAttribute('aria-busy', 'false')
+        } finally {
+          process.off('unhandledRejection', unhandled)
+        }
+      })
+
+      // P5: the press sends 'Newer', going away sends what was typed after it;
+      // both wait, and they go out in the order made, so the newest text lands last.
+      it('sends a press and the save made on going away after it in that order', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        const unmount = reopened(write)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        await user.type(textbox(), ' more')
+        unmount()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        land(null)
+        await settle()
+        expect(setRatingMock.mock.calls).toEqual([
+          [{ date: DATE, rating: PICKED, note: 'Newer' }],
+          [{ date: DATE, rating: PICKED, note: 'Newer more' }],
+        ])
+      })
+
+      // P8: another field of the day goes away with newer text while this press waits.
+      it('sends a press and another field’s later save on going away in that order', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        reopened(write)
+        await user.type(textbox(), 'Older')
+        await user.click(saveButton())
+        const other = render(field({ rating: STORED }))
+        await user.type(screen.getAllByRole('textbox', { name: NOTE_LABEL })[1]!, 'Newest')
+        other.unmount()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        land(null)
+        await settle()
+        expect(setRatingMock.mock.calls).toEqual([
+          [{ date: DATE, rating: PICKED, note: 'Older' }],
+          [{ date: DATE, rating: PICKED, note: 'Newest' }],
+        ])
+      })
+
+      // P11: nothing is left on screen to show the failure in, so a toast says it.
+      it('says so in a toast when it went away and the write it waited to send failed', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        const unmount = reopened(write)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        unmount()
+        setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+        land(null)
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(toastErrorMock).toHaveBeenCalledWith(
+          'Your note for Monday, December 7, 2026 was not saved.',
+        )
+      })
+
+      // P19: the later write of the same field holds the newer text, so its
+      // landing speaks for the field; a failure of both is said once.
+      it('says nothing of a waited press that failed once the field’s later save landed', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        const unmount = reopened(write)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        await user.type(textbox(), ' more')
+        unmount()
+        setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+        land(null)
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(2)
+        expect(toastErrorMock).not.toHaveBeenCalled()
+      })
+
+      it('says once that the note was not saved when the press and the later save both failed', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        const unmount = reopened(write)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        await user.type(textbox(), ' more')
+        unmount()
+        setRatingMock
+          .mockResolvedValueOnce({ error: 'Too many requests' })
+          .mockResolvedValueOnce({ error: 'Too many requests' })
+        land(null)
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(2)
+        expect(toastErrorMock).toHaveBeenCalledTimes(1)
+      })
+
+      // P12: "Save check-in" (`flush`) is a note write too: sent at once, it
+      // would land before the waiting save of a field that went away, whose
+      // older text (and the tap's rating) would then land over it.
+      describe('and a host saves the day through the field meanwhile', () => {
+        const SAVED: DayRating = 4
+
+        /** A field that went away with 'Older' unsaved, then a host's field holding 'Newer'. */
+        function flushing(): React.RefObject<DayNoteFieldHandle | null> {
+          const [write] = held()
+          const unmount = reopened(write)
+          fireEvent.change(textbox(), { target: { value: 'Older' } })
+          unmount()
+          const handle = React.createRef<DayNoteFieldHandle>()
+          render(field({ ref: handle, rating: SAVED, stored: STORED }))
+          fireEvent.change(textbox(), { target: { value: 'Newer' } })
+          return handle
+        }
+
+        it('sends its save after the waiting one, so the newest text lands last', async () => {
+          const handle = flushing()
+          let flushed: Promise<string | null> = Promise.resolve('unset')
+          act(() => {
+            flushed = handle.current!.flush(SAVED)
+          })
+          expect(setRatingMock).not.toHaveBeenCalled()
+          for (const land of landers) land(null)
+          await settle()
+          expect(setRatingMock.mock.calls).toEqual([
+            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: SAVED, note: 'Newer' }],
+          ])
+          await expect(flushed).resolves.toBeNull()
+        })
+
+        it('still sends text the schema refuses once it has waited', async () => {
+          const handle = flushing()
+          fireEvent.change(textbox(), { target: { value: 'Bad\u0000' } })
+          act(() => {
+            void handle.current!.flush(SAVED)
+          })
+          expect(setRatingMock).not.toHaveBeenCalled()
+          for (const land of landers) land(null)
+          await settle()
+          expect(setRatingMock.mock.calls).toEqual([
+            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: SAVED, note: 'Bad\u0000' }],
+          ])
+        })
+
+        // P12b: neither the older text nor the tap's rating lands after the save.
+        it('lands last with the stored rating it was asked to save', async () => {
+          const handle = flushing()
+          act(() => {
+            void handle.current!.flush(STORED)
+          })
+          for (const land of landers) land(null)
+          await settle()
+          expect(setRatingMock.mock.calls).toEqual([
+            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: STORED, note: 'Newer' }],
+          ])
+        })
+
+        // Its rating write is in flight once it goes out: a save waiting behind it
+        // goes out once it lands, with its rating.
+        it('makes a save queued after it wait for its rating, then carry it', async () => {
+          const handle = flushing()
+          act(() => {
+            void handle.current!.flush(SAVED)
+          })
+          const later = render(field({ rating: STORED }))
+          fireEvent.change(screen.getAllByRole('textbox', { name: NOTE_LABEL })[1]!, {
+            target: { value: 'Latest' },
+          })
+          later.unmount()
+          setRatingMock.mockResolvedValueOnce({ data: { date: DATE, rating: PICKED } })
+          const landSave = heldSave()
+          for (const land of landers.slice(0, 1)) land(null)
+          await settle()
+          expect(setRatingMock).toHaveBeenCalledTimes(2)
+          landSave({ data: { date: DATE, rating: SAVED } })
+          await settle()
+          expect(setRatingMock.mock.calls).toEqual([
+            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: SAVED, note: 'Newer' }],
+            [{ date: DATE, rating: SAVED, note: 'Latest' }],
+          ])
+        })
+      })
+
+      // As without a wait: the server's reason for refusing it is what shows.
+      it('still sends text the schema refuses once it has waited', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        reopened(write)
+        fireEvent.change(textbox(), { target: { value: 'Bad\u0000' } })
+        await user.click(saveButton())
+        expect(setRatingMock).not.toHaveBeenCalled()
+        land(null)
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: PICKED,
+          note: 'Bad\u0000',
+        })
+      })
+
+      it('sends once, for a second press and for going away while it waits', async () => {
+        const user = userEvent.setup()
+        const [write, land] = held()
+        const unmount = reopened(write)
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        await user.click(saveButton())
+        unmount()
+        land(null)
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: PICKED, note: 'Newer' })
+      })
     })
 
     describe('when it goes away', () => {
@@ -530,8 +1057,7 @@ describe('DayNoteField', () => {
       // The host's own write of a changed rating alone (no note text to send).
       it('waits for the host’s own rating write, then sends the text with that rating', async () => {
         const user = userEvent.setup()
-        let land: (failure: string | null) => void = () => undefined
-        const hostWrite = new Promise<string | null>((resolve) => (land = resolve))
+        const [hostWrite, land] = held()
         const [element, handle] = picked()
         const { unmount } = render(element)
         act(() => handle.current!.carry(PICKED, hostWrite))
@@ -550,8 +1076,7 @@ describe('DayNoteField', () => {
 
       it('sends the text with the stored rating when the host’s rating write failed', async () => {
         const user = userEvent.setup()
-        let land: (failure: string | null) => void = () => undefined
-        const hostWrite = new Promise<string | null>((resolve) => (land = resolve))
+        const [hostWrite, land] = held()
         const [element, handle] = picked()
         const { unmount } = render(element)
         act(() => handle.current!.carry(PICKED, hostWrite))
@@ -570,8 +1095,7 @@ describe('DayNoteField', () => {
       // A clear is a rating write too: the note went with the row, so nothing follows it.
       it('waits for the host’s clear in flight and writes nothing once it landed', async () => {
         const user = userEvent.setup()
-        let land: (failure: string | null) => void = () => undefined
-        const hostWrite = new Promise<string | null>((resolve) => (land = resolve))
+        const [hostWrite, land] = held()
         const [element, handle] = picked({ note: 'Abc' })
         const { unmount } = render(element)
         act(() => handle.current!.carry(null, hostWrite))
@@ -585,8 +1109,7 @@ describe('DayNoteField', () => {
 
       it('sends the text with the stored rating when the host’s clear was refused', async () => {
         const user = userEvent.setup()
-        let land: (failure: string | null) => void = () => undefined
-        const hostWrite = new Promise<string | null>((resolve) => (land = resolve))
+        const [hostWrite, land] = held()
         const [element, handle] = picked({ note: 'Abc' })
         const { unmount } = render(element)
         act(() => handle.current!.carry(null, hostWrite))
@@ -603,8 +1126,8 @@ describe('DayNoteField', () => {
         const user = userEvent.setup()
         const unhandled = vi.fn()
         process.on('unhandledRejection', unhandled)
+        let fail: (reason: Error) => void = () => undefined
         try {
-          let fail: (reason: Error) => void = () => undefined
           const hostWrite = new Promise<string | null>((_, reject) => (fail = reject))
           // The host looks after its own promise; the field must look after what it chains.
           hostWrite.catch(() => null)
@@ -623,16 +1146,17 @@ describe('DayNoteField', () => {
           })
           expect(unhandled).not.toHaveBeenCalled()
         } finally {
+          // Settles even when an assertion above failed, so the write leaves the registry.
+          fail(new Error('network'))
+          await settle()
           process.off('unhandledRejection', unhandled)
         }
       })
 
       it('keeps waiting for a later write when an earlier one lands', async () => {
         const user = userEvent.setup()
-        let landFirst: (failure: string | null) => void = () => undefined
-        let landSecond: (failure: string | null) => void = () => undefined
-        const first = new Promise<string | null>((resolve) => (landFirst = resolve))
-        const second = new Promise<string | null>((resolve) => (landSecond = resolve))
+        const [first, landFirst] = held()
+        const [second, landSecond] = held()
         const LATER: DayRating = 2
         const [element, handle] = picked()
         const { unmount } = render(element)
@@ -657,8 +1181,7 @@ describe('DayNoteField', () => {
       // re-rendered the field with it as `stored`.
       it('sends the text with a rating that landed before the host showed it as stored', async () => {
         const user = userEvent.setup()
-        let land: (failure: string | null) => void = () => undefined
-        const hostWrite = new Promise<string | null>((resolve) => (land = resolve))
+        const [hostWrite, land] = held()
         const [element, handle] = picked()
         const { unmount } = render(element)
         act(() => handle.current!.carry(PICKED, hostWrite))
@@ -676,8 +1199,7 @@ describe('DayNoteField', () => {
 
       it('writes nothing after a clear that landed before the host showed the day as cleared', async () => {
         const user = userEvent.setup()
-        let land: (failure: string | null) => void = () => undefined
-        const hostWrite = new Promise<string | null>((resolve) => (land = resolve))
+        const [hostWrite, land] = held()
         const [element, handle] = picked({ note: 'Abc' })
         const { unmount } = render(element)
         act(() => handle.current!.carry(null, hostWrite))
@@ -691,10 +1213,8 @@ describe('DayNoteField', () => {
 
       it('falls back to a rating that landed earlier when a later write is refused', async () => {
         const user = userEvent.setup()
-        let landFirst: (failure: string | null) => void = () => undefined
-        let landSecond: (failure: string | null) => void = () => undefined
-        const first = new Promise<string | null>((resolve) => (landFirst = resolve))
-        const second = new Promise<string | null>((resolve) => (landSecond = resolve))
+        const [first, landFirst] = held()
+        const [second, landSecond] = held()
         const LATER: DayRating = 2
         const [element, handle] = picked()
         const { unmount } = render(element)
@@ -734,6 +1254,85 @@ describe('DayNoteField', () => {
         expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: PICKED, note: 'Abcd' })
       })
 
+      // Another surface rates the day while this save waits (a sheet reopened, a
+      // card on the next page): server actions go out one at a time in the order
+      // called, so a save sent with the first write's rating would land last and
+      // put that rating back over the newer one.
+      it('waits for a rating write another surface starts meanwhile, then sends its rating', async () => {
+        const user = userEvent.setup()
+        const [first, landFirst] = held()
+        const [second, landSecond] = held()
+        const LATER: DayRating = 4
+        const [element, handle] = picked()
+        const { unmount } = render(element)
+        act(() => handle.current!.carry(PICKED, first))
+        await user.type(textbox(), 'Typed')
+        unmount()
+        const other = React.createRef<DayNoteFieldHandle>()
+        render(field({ ref: other, rating: PICKED }))
+        act(() => other.current!.carry(LATER, second))
+        landFirst(null)
+        await settle()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        landSecond(null)
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: LATER, note: 'Typed' })
+      })
+
+      it('keeps the rating that landed when the other surface’s write is refused', async () => {
+        const user = userEvent.setup()
+        const [first, landFirst] = held()
+        const [second, landSecond] = held()
+        const [element, handle] = picked()
+        const { unmount } = render(element)
+        act(() => handle.current!.carry(PICKED, first))
+        await user.type(textbox(), 'Typed')
+        unmount()
+        const other = React.createRef<DayNoteFieldHandle>()
+        render(field({ ref: other, rating: PICKED }))
+        act(() => other.current!.carry(2, second))
+        landFirst(null)
+        await settle()
+        landSecond('Too many requests')
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: PICKED, note: 'Typed' })
+      })
+
+      // Both wait for the rating write, and go out in the order made: the newer
+      // text, sent last, lands last.
+      it('sends a waiting save before a "Save note" pressed after it, both with the new rating', async () => {
+        const user = userEvent.setup()
+        const [hostWrite, land] = held()
+        const [element, handle] = picked()
+        const { unmount } = render(element)
+        act(() => handle.current!.carry(PICKED, hostWrite))
+        await user.type(textbox(), 'Older')
+        unmount()
+        render(field({ rating: STORED }))
+        await user.type(textbox(), 'Newer')
+        await user.click(saveButton())
+        expect(setRatingMock).not.toHaveBeenCalled()
+        land(null)
+        await settle()
+        expect(setRatingMock.mock.calls).toEqual([
+          [{ date: DATE, rating: PICKED, note: 'Older' }],
+          [{ date: DATE, rating: PICKED, note: 'Newer' }],
+        ])
+      })
+
+      it('waits only for writes of its own day', async () => {
+        const user = userEvent.setup()
+        const other = React.createRef<DayNoteFieldHandle>()
+        render(field({ ref: other, date: '2026-12-06', rating: 2 }))
+        act(() => other.current!.carry(3, held()[0]))
+        const { unmount } = render(picked()[0])
+        await user.type(screen.getAllByRole('textbox', { name: NOTE_LABEL })[1]!, 'Typed')
+        unmount()
+        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Typed' })
+      })
+
       it('follows the host’s stored rating once it moves after a write landed', async () => {
         const user = userEvent.setup()
         const LATER: DayRating = 2
@@ -751,6 +1350,61 @@ describe('DayNoteField', () => {
           note: 'Typed later',
         })
       })
+    })
+  })
+
+  // The visible count changes with every key; a screen reader hears it once typing pauses.
+  describe('the characters left', () => {
+    const NEAR_CAP = 'a'.repeat(MAX_DAY_NOTE_LENGTH - 5)
+
+    function announcer(): HTMLElement {
+      return document.querySelector<HTMLElement>('[data-note-count-announcer]')!
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('announces the count once typing pauses, not on every key', () => {
+      render(field())
+      const count = document.querySelector<HTMLElement>('[data-note-count]')!
+      expect(count).not.toHaveAttribute('aria-live')
+      expect(announcer()).toHaveAttribute('aria-live', 'polite')
+      fireEvent.change(textbox(), { target: { value: NEAR_CAP } })
+      expect(count).toHaveTextContent('5 characters left')
+      act(() => vi.advanceTimersByTime(NOTE_COUNT_PAUSE_MS - 1))
+      fireEvent.change(textbox(), { target: { value: `${NEAR_CAP}b` } })
+      act(() => vi.advanceTimersByTime(NOTE_COUNT_PAUSE_MS - 1))
+      expect(announcer()).toBeEmptyDOMElement()
+      act(() => vi.advanceTimersByTime(1))
+      expect(announcer()).toHaveTextContent('4 characters left')
+    })
+
+    it('says nothing for a long note the field opens with, nor once the text is short again', () => {
+      render(field({ note: NEAR_CAP }))
+      act(() => vi.advanceTimersByTime(NOTE_COUNT_PAUSE_MS))
+      expect(announcer()).toBeEmptyDOMElement()
+      fireEvent.change(textbox(), { target: { value: `${NEAR_CAP}b` } })
+      act(() => vi.advanceTimersByTime(NOTE_COUNT_PAUSE_MS))
+      expect(announcer()).toHaveTextContent('4 characters left')
+      fireEvent.change(textbox(), { target: { value: 'Short' } })
+      act(() => vi.advanceTimersByTime(NOTE_COUNT_PAUSE_MS))
+      expect(announcer()).toBeEmptyDOMElement()
+    })
+
+    it('announces nothing after it went away', () => {
+      const consoleError = vi.spyOn(console, 'error')
+      const { unmount } = render(field())
+      fireEvent.change(textbox(), { target: { value: NEAR_CAP } })
+      unmount()
+      act(() => vi.advanceTimersByTime(NOTE_COUNT_PAUSE_MS))
+      expect(consoleError).not.toHaveBeenCalled()
+      consoleError.mockRestore()
+      expect(vi.getTimerCount()).toBe(0)
     })
   })
 

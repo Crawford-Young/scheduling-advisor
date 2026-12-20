@@ -221,6 +221,20 @@ describe('DayRatingEditor', () => {
       expect(radio(3)).toHaveAttribute('aria-checked', 'true')
     })
 
+    it('drops "Note saved." once the text is edited again, but not "Rating saved."', async () => {
+      const user = userEvent.setup()
+      renderEditor(3)
+      await user.type(noteField(), 'long walk')
+      await user.click(saveNoteButton())
+      await screen.findByText('Note saved.')
+      await user.type(noteField(), '!')
+      expect(screen.queryByText('Note saved.')).toBeNull()
+      await user.click(radio(4))
+      await screen.findByText('Rating saved.')
+      await user.type(noteField(), '?')
+      expect(screen.getByText('Rating saved.')).toBeInTheDocument()
+    })
+
     it('a rating tap sends no note field, so the saved note is left alone', async () => {
       const user = userEvent.setup()
       renderEditor(3, 'slept well')
@@ -239,6 +253,15 @@ describe('DayRatingEditor', () => {
       await user.type(noteField(), 'x')
       await user.click(saveNoteButton())
       expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 4, note: 'x' })
+    })
+
+    it('"Save note" writes nothing for the saved text, and says so in the alert', async () => {
+      const user = userEvent.setup()
+      renderEditor(3, 'slept well')
+      await user.click(saveNoteButton())
+      expect(setRatingMock).not.toHaveBeenCalled()
+      expect(within(alertLine()).getByText('Nothing new to save.')).toBeInTheDocument()
+      expect(saveNoteButton()).toHaveAttribute('aria-disabled', 'false')
     })
 
     it('saving an emptied field clears the note', async () => {
@@ -269,6 +292,7 @@ describe('DayRatingEditor', () => {
       let resolveSave: (value: unknown) => void = () => undefined
       setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (resolveSave = resolve)))
       renderEditor(3, 'slept well')
+      await user.type(noteField(), '!')
       await user.click(saveNoteButton())
       expect(saveNoteButton()).toHaveAttribute('aria-busy', 'true')
       // Marked unavailable, not only busy, and still focusable.
@@ -337,7 +361,8 @@ describe('DayRatingEditor', () => {
         const user = userEvent.setup()
         renderEditor(3, 'a'.repeat(MAX_DAY_NOTE_LENGTH - NOTE_COUNT_SHOWN_FROM - 1))
         expect(countLine()).toBeEmptyDOMElement()
-        expect(countLine()).toHaveAttribute('aria-live', 'polite')
+        // Not a live region: a pause in typing announces it (DayNoteField's own tests).
+        expect(countLine()).not.toHaveAttribute('aria-live')
         await user.type(noteField(), 'b')
         expect(countLine()).toHaveTextContent(`${NOTE_COUNT_SHOWN_FROM} characters left`)
       })
@@ -350,6 +375,17 @@ describe('DayRatingEditor', () => {
         expect(countLine()).toHaveTextContent(/^1 character left$/)
         await user.type(noteField(), 'b')
         expect(countLine()).toHaveTextContent('0 characters left')
+      })
+
+      // The save trims the text, so outer spaces take none of the room.
+      it('counts the text as it will be saved, without outer spaces', async () => {
+        const user = userEvent.setup()
+        renderEditor(3, 'a'.repeat(MAX_DAY_NOTE_LENGTH - 2))
+        await user.type(noteField(), ' ')
+        expect(countLine()).toHaveTextContent('2 characters left')
+        expect(noteField()).toHaveAccessibleDescription(
+          'Only you can see it. Clearing the rating removes the note. 2 characters left',
+        )
       })
     })
 
@@ -449,6 +485,53 @@ describe('DayRatingEditor', () => {
         await screen.findByText('Rating cleared.')
         cleared.unmount()
         expect(setRatingMock).not.toHaveBeenCalled()
+      })
+
+      // The shown rating is the tap: until the server took it, the note waits.
+      it('waits for a tap in flight, then saves with the rating the server holds', async () => {
+        const user = userEvent.setup()
+        let land: (value: unknown) => void = () => undefined
+        setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+        const refused = renderEditor(3)
+        await user.click(radio(5))
+        await user.type(noteField(), 'long walk')
+        refused.unmount()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        await act(async () => land({ error: 'Too many requests' }))
+        expect(setRatingMock).toHaveBeenCalledTimes(2)
+        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 3, note: 'long walk' })
+        setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+        const took = renderEditor(3)
+        await user.click(radio(5))
+        await user.type(noteField(), 'home')
+        took.unmount()
+        expect(setRatingMock).toHaveBeenCalledTimes(3)
+        await act(async () => land({ data: { date: DATE, rating: 5 } }))
+        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 5, note: 'home' })
+      })
+
+      // The sheet reopened on the same day before its tap landed: it still shows
+      // the old rating, and a "Save note" sent with it would land last.
+      it('"Save note" on a reopened day waits for a tap still in flight, and keeps its rating', async () => {
+        const user = userEvent.setup()
+        let land: (value: unknown) => void = () => undefined
+        setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+        try {
+          const first = renderEditor(3)
+          await user.click(radio(5))
+          first.unmount()
+          renderEditor(3)
+          await user.type(noteField(), 'Newer')
+          await user.click(saveNoteButton())
+          expect(setRatingMock).toHaveBeenCalledTimes(1)
+        } finally {
+          // Lands even when an assertion above failed, so no tap stays in flight for the next test.
+          await act(async () => land({ data: { date: DATE, rating: 5 } }))
+        }
+        expect(setRatingMock.mock.calls).toEqual([
+          [{ date: DATE, rating: 5 }],
+          [{ date: DATE, rating: 5, note: 'Newer' }],
+        ])
       })
 
       it('keeps what is being typed when its own saved note comes back from the server', async () => {
