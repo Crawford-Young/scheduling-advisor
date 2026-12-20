@@ -403,6 +403,29 @@ describe('ChatMessagesPanel', () => {
     expect(screen.queryByTestId('tool-result')).not.toBeInTheDocument()
   })
 
+  // #801: the page reads as a chat. Each bubble is rounded with one squarer
+  // corner on its speaker's side, pointing at who said it.
+  describe('message bubbles', () => {
+    it("puts the person's message on the right, on the accent, its tail at the bottom right", () => {
+      render(<ChatMessagesPanel messages={[textMessage('1', 'user', 'Hello Cy')]} {...noopFns} />)
+      const bubble = screen.getByText('Hello Cy').parentElement as HTMLElement
+      expect(bubble.parentElement).toHaveClass('justify-end')
+      expect(tokens(bubble)).toEqual(expect.arrayContaining(['bg-accent', 'rounded-2xl']))
+      expect(tokens(bubble)).toContain('rounded-br-md')
+    })
+
+    it("puts Cy's message on the left, on the raised surface, its tail at the bottom left", () => {
+      render(
+        <ChatMessagesPanel messages={[textMessage('1', 'assistant', 'Hi there')]} {...noopFns} />,
+      )
+      const bubble = screen.getByText('Hi there').parentElement as HTMLElement
+      expect(bubble.closest('.flex.justify-start')).not.toBeNull()
+      expect(tokens(bubble)).toEqual(
+        expect.arrayContaining(['bg-surface-raised', 'rounded-2xl', 'rounded-bl-md']),
+      )
+    })
+  })
+
   // #894 ruling: a turn its deadline cut short is replayed after a reload as a
   // cut-off message (no parts, cut-off metadata): "Cy was cut off" under the
   // question, in plain text, with Retry to run the turn again.

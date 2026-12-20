@@ -1,6 +1,6 @@
 'use client'
 import * as React from 'react'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, PanelLeft } from 'lucide-react'
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/lib/ui'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ModelTierSelect } from '@/components/chat/model-tier-select'
@@ -12,6 +12,8 @@ export interface ChatHeaderProps {
   readonly onBack: () => void
   readonly model: ModelTier
   readonly onModelChange: (tier: ModelTier) => void
+  /** Opens the conversation list, a sheet below xl (#801); no button without it. */
+  readonly onOpenConversations?: () => void
 }
 
 export function ChatHeader({
@@ -19,6 +21,7 @@ export function ChatHeader({
   onBack,
   model,
   onModelChange,
+  onOpenConversations,
 }: ChatHeaderProps): React.JSX.Element {
   const displayTitle = title ?? 'Untitled'
   return (
@@ -33,8 +36,20 @@ export function ChatHeader({
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         <span className="text-xs">Reflections</span>
       </Button>
+      {onOpenConversations && (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Conversations"
+          onClick={onOpenConversations}
+          className="size-8 max-md:size-11 xl:hidden"
+        >
+          <PanelLeft className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      )}
       <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-4">
-        <CyAvatar size="sm" />
+        {/* Hidden where the list button needs its room, as in the popup header. */}
+        <CyAvatar size="sm" className="max-[420px]:hidden" />
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>

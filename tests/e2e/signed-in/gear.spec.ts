@@ -2,6 +2,7 @@ import { test, expect, type BrowserContext, type Locator, type Page } from '@pla
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { GEAR_OTHER_LABEL, MAX_GEAR_ITEMS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import { axeViolations } from '../support/axe'
+import { waitForHydration } from '../support/hydration'
 import { settle } from '../support/settle'
 import {
   createSession,
@@ -114,29 +115,11 @@ function field(page: Page, title: string): Locator {
   return gear(page).getByRole('textbox', { name: `Add to ${title}`, exact: true })
 }
 
-/**
- * Waits until React has attached its handlers to every element `selector`
- * matches (at least one): a press on a client component before hydration is lost.
- */
-async function hydrated(page: Page, selector: string): Promise<void> {
-  await page.waitForFunction(
-    (css) => {
-      const found = [...document.querySelectorAll(css)]
-      return (
-        found.length > 0 &&
-        found.every((element) => Object.keys(element).some((key) => key.startsWith('__reactProps')))
-      )
-    },
-    selector,
-    { timeout: SETTLE_TIMEOUT_MS },
-  )
-}
-
 async function openMe(page: Page): Promise<void> {
   await page.goto('/me')
   await expect(gear(page).getByRole('heading', { level: 2, name: 'My gear' })).toBeVisible()
   // Other's field is always rendered.
-  await hydrated(page, `#${OTHER_FIELD_ID}`)
+  await waitForHydration(page, `#${OTHER_FIELD_ID}`, SETTLE_TIMEOUT_MS)
   await settle(page)
 }
 
@@ -152,7 +135,7 @@ async function openSeriesEdit(page: Page, title: string): Promise<Locator> {
   await page.goto('/events')
   await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
   const label = `Edit series: ${title}`
-  await hydrated(page, `button[aria-label="${label}"]`)
+  await waitForHydration(page, `button[aria-label="${label}"]`, SETTLE_TIMEOUT_MS)
   await page.getByRole('button', { name: label }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit event' })
   await expect(dialog).toBeVisible()

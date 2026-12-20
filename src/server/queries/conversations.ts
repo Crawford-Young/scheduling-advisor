@@ -1,7 +1,7 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { eq, and, isNull, gt, desc, asc, ne, sql } from 'drizzle-orm'
+import { eq, and, isNull, gt, desc, asc, ne, sql, type SQL } from 'drizzle-orm'
 import { CUT_OFF_ROLE, shownCutOffs } from '@/lib/chat/cut-off'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
@@ -63,6 +63,20 @@ function previewText(contents: readonly unknown[]): string {
   return typeof newest === 'string' ? newest : ''
 }
 
+/** The most conversations a list shows. */
+const LISTED_CONVERSATIONS = 50
+
+/** A user's listed conversations: live, unexpired and used. */
+function listedConversationsOf(userId: string): SQL | undefined {
+  return and(
+    eq(conversations.userId, userId),
+    isNull(conversations.deletedAt),
+    gt(conversations.expiresAt, new Date()),
+    // A chat opened and never used has no row here; its own URL still opens it.
+    sql`exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`,
+  )
+}
+
 export async function listConversations(): Promise<ConversationRow[]> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
@@ -70,17 +84,9 @@ export async function listConversations(): Promise<ConversationRow[]> {
   const rows = await db
     .select()
     .from(conversations)
-    .where(
-      and(
-        eq(conversations.userId, session.user.id),
-        isNull(conversations.deletedAt),
-        gt(conversations.expiresAt, new Date()),
-        // A chat opened and never used has no row here; its own URL still opens it.
-        sql`exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`,
-      ),
-    )
+    .where(listedConversationsOf(session.user.id))
     .orderBy(desc(conversations.updatedAt))
-    .limit(50)
+    .limit(LISTED_CONVERSATIONS)
 
   const result: ConversationRow[] = []
 
@@ -107,4 +113,23 @@ export async function listConversations(): Promise<ConversationRow[]> {
   }
 
   return result
+}
+
+export interface ConversationTitle {
+  readonly id: string
+  readonly title: string | null
+}
+
+/**
+ * The /chat conversation list (#801): the same rows as the Reflections list,
+ * titles only, in one query. `userId` is the page's own `auth()` id; this is a
+ * plain server module, never client-reachable.
+ */
+export async function listConversationTitles(userId: string): Promise<ConversationTitle[]> {
+  return db
+    .select({ id: conversations.id, title: conversations.title })
+    .from(conversations)
+    .where(listedConversationsOf(userId))
+    .orderBy(desc(conversations.updatedAt))
+    .limit(LISTED_CONVERSATIONS)
 }

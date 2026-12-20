@@ -204,6 +204,77 @@ const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, GuardAl
 )
 /** The core/events guard's allowance (#667). */
 const DONE_EVENT_GUARD = TRANSITIVE_ALLOWED_TABLES.get('src/server/core/events.ts')!.get('goals')!
+
+/**
+ * The goal reads of a file the walk does not reach, held on the real file all the same by the
+ * walk's own checks (#770): no reference to `table` outside `guard` and `reader`, both declared
+ * exactly as pinned over their pinned imports, the guard called only in `caller` with that
+ * function's own user id and its bit folded into a condition, `caller` named only as a direct
+ * callee, and `caller` and `reader` called only in `entries`, each with that function's own user
+ * id first.
+ */
+interface HeldGoalReads {
+  /** The schema table (its export name) the file value-imports. */
+  readonly table: string
+  /** The non-exported top-level function whose bit must fold into a condition. */
+  readonly guard: string
+  /** The top-level function the guard may be called from, with its own first parameter. */
+  readonly caller: string
+  /** The non-exported top-level function that reads the table for a boolean beside the guard. */
+  readonly reader: string
+  /** The argument count every call of `reader` has. */
+  readonly readerArity: number
+  /** The top-level functions `caller` and `reader` may be called from, with their own first parameter first. */
+  readonly entries: readonly string[]
+  /** The whole declaration of `guard` and of `reader`, compared token for token (`sourceTokens`). */
+  readonly declarations: ReadonlyMap<string, string>
+  /** Each name those declarations use, with the module (`drizzle-orm`, or a repo path) it comes from. */
+  readonly imports: ReadonlyMap<string, string>
+}
+
+/**
+ * - `src/server/core/check-ins.ts` (#770): `notGoalDoneEvent` is the done-event rule in an
+ *   unattended status UPDATE's own WHERE (`updateStatus`, spread in through its `goalRule`
+ *   array), and `anyGoalDoneEvent` reads, only after a refused UPDATE, whether a goal of the
+ *   caller's names one of the ids, to tell `GOAL_DONE_CHECK_IN_ERROR` from the window refusal.
+ *   Both run only from `saveDayCheckInFor`, which takes the caller's user id by design
+ *   (docs/agents/mcp-core.md). The file stays out of `TRANSITIVE_ALLOWED_TABLES`, so a walk that
+ *   ever reaches it still fails on the import itself.
+ */
+const HELD_GOAL_READS: ReadonlyMap<string, HeldGoalReads> = new Map([
+  [
+    'src/server/core/check-ins.ts',
+    {
+      table: 'goals',
+      guard: 'notGoalDoneEvent',
+      caller: 'updateStatus',
+      reader: 'anyGoalDoneEvent',
+      readerArity: 2,
+      entries: ['saveDayCheckInFor'],
+      declarations: new Map([
+        [
+          'notGoalDoneEvent',
+          'function notGoalDoneEvent(userId: string): SQL { return notExists(db.select({ id: goals.id }).from(goals).where(and(eq(goals.doneEventId, events.id), eq(goals.userId, userId)))) }',
+        ],
+        [
+          'anyGoalDoneEvent',
+          'async function anyGoalDoneEvent(userId: string, ids: readonly string[]): Promise<boolean> { const naming = await db.select({ eventId: goals.doneEventId }).from(goals).where(and(eq(goals.userId, userId), inArray(goals.doneEventId, [...ids]))) return naming.length > 0 }',
+        ],
+      ]),
+      imports: new Map([
+        ['notExists', 'drizzle-orm'],
+        ['and', 'drizzle-orm'],
+        ['eq', 'drizzle-orm'],
+        ['inArray', 'drizzle-orm'],
+        ['db', 'src/db'],
+        ['goals', 'src/db/schema'],
+        ['events', 'src/db/schema'],
+      ]),
+    },
+  ],
+])
+/** The check-ins core's held reads (#770). */
+const CHECK_IN_READS = HELD_GOAL_READS.get('src/server/core/check-ins.ts')!
 /** Every root the importer scans read. */
 const SCANNED_ROOTS = ['src', 'evals', 'scripts'] as const
 /** Where a source with no stated file is taken to live (a cross-user module's depth). */
@@ -2484,7 +2555,8 @@ function declaredFunction(binding: ts.Node): ts.FunctionLikeDeclaration | undefi
  * name binds that one function (else this fails closed), and every use of the matching parameter
  * (plain: no rest, no destructuring) in its body and other parameters is held to `isFoldedBit`,
  * returning it whole included. A function that is not an arrow and names `arguments` anywhere
- * fails closed. The call's own result is then held at the call site too.
+ * fails closed, as does a spread argument at or before `argument` (#770: a spread array's elements
+ * land on parameters past the one checked). The call's own result is then held at the call site too.
  */
 function parameterStaysFolded(
   call: ts.CallExpression,
@@ -2492,13 +2564,14 @@ function parameterStaysFolded(
   argument: ts.Node,
   bindings: ReadonlyMap<string, readonly ts.Node[]>,
   open: ReadonlySet<ts.Node>,
+  foldsSpreads: boolean,
 ): boolean {
   const [binding, ...others] = bindings.get(name) ?? []
   const declared =
     binding === undefined || others.length > 0 ? undefined : declaredFunction(binding)
   if (declared === undefined || open.has(declared)) return false
   const index = call.arguments.findIndex((each) => each === argument)
-  if (call.arguments.slice(0, index).some(ts.isSpreadElement)) return false
+  if (call.arguments.slice(0, index + 1).some(ts.isSpreadElement)) return false
   const parameter = declared.parameters[index]
   if (
     parameter === undefined ||
@@ -2518,7 +2591,7 @@ function parameterStaysFolded(
       node.text === own.text &&
       node !== own &&
       !isNamePosition(node) &&
-      !isFoldedBit(node, bindings, declared, inner)
+      !isFoldedBit(node, bindings, declared, inner, foldsSpreads)
     )
       folded = false
     ts.forEachChild(node, visit)
@@ -2538,7 +2611,9 @@ function parameterStaysFolded(
  * (`foldsAsCondition`: `and(writable, tie)`, `.where(tie)`, a join's `on`) or as a value that a
  * `sql` template's text folds (`${a} or ${tie}`, `sqlValueFolds`), unless that condition filters a
  * subquery (`subqueryOf`), whose value is then carried on instead; inside a followed function
- * (`owner`), returning it whole is allowed. Anywhere else (an object property, so a
+ * (`owner`), returning it whole is allowed. With `foldsSpreads` (the held reads only, #770; the
+ * walk keeps an array element a value), an array element is held to `spreadStaysFolded` (an array
+ * spread into a call, directly or through one `const`). Anywhere else (an object property, so a
  * `.select({ … })` column or a row shape, a variable, another return, an array element, an
  * operand) it is a value of its own.
  */
@@ -2547,6 +2622,7 @@ function isFoldedBit(
   bindings: ReadonlyMap<string, readonly ts.Node[]>,
   owner?: ts.FunctionLikeDeclaration,
   open: ReadonlySet<ts.Node> = new Set(),
+  foldsSpreads = false,
 ): boolean {
   let bit: ts.Node = start
   for (;;) {
@@ -2573,11 +2649,16 @@ function isFoldedBit(
       const callee = peeledCallee(parent.expression)
       if (isInlineFunction(callee)) return false
       const local = ts.isIdentifier(callee) && bindings.has(callee.text) ? callee.text : undefined
-      if (local !== undefined && !parameterStaysFolded(parent, local, bit, bindings, open))
+      if (
+        local !== undefined &&
+        !parameterStaysFolded(parent, local, bit, bindings, open, foldsSpreads)
+      )
         return false
       folds = local === undefined && !carriesItsArgument(parent)
       if (folds && !foldsAsCondition(parent, bit)) return false
       if (!folds) bit = parent
+    } else if (foldsSpreads && ts.isArrayLiteralExpression(parent)) {
+      return spreadStaysFolded(parent, bindings, owner, open)
     } else
       return (
         owner !== undefined &&
@@ -2592,8 +2673,63 @@ function isFoldedBit(
   }
 }
 
-/** The 1-based line of the first call of the guard `functionName` whose bit is not folded (`isFoldedBit`). */
-function unfoldedCallLine(source: string, file: string, functionName: string): number | undefined {
+/**
+ * Whether a bit standing as an element of `array` stays folded (#770): the array, past cast
+ * wrappers and the branches (not the test) of conditionals, is spread straight into a call's
+ * arguments, or is the whole initializer of a `const` whose name the file binds once and uses
+ * at least once, each use spread straight into a call's arguments. Each spread is then held to
+ * `isFoldedBit`, so a spread into a local function fails closed (`parameterStaysFolded`). An
+ * array reached again from its own spread fails closed too.
+ */
+function spreadStaysFolded(
+  array: ts.ArrayLiteralExpression,
+  bindings: ReadonlyMap<string, readonly ts.Node[]>,
+  owner: ts.FunctionLikeDeclaration | undefined,
+  open: ReadonlySet<ts.Node>,
+): boolean {
+  if (open.has(array)) return false
+  const inner = new Set([...open, array])
+  const spreadFolds = (node: ts.Node): boolean =>
+    ts.isSpreadElement(node) &&
+    ts.isCallExpression(node.parent) &&
+    isFoldedBit(node, bindings, owner, inner, true)
+  let held: ts.Node = array
+  while (
+    isCastWrapper(held.parent) ||
+    (ts.isConditionalExpression(held.parent) && held.parent.condition !== held)
+  )
+    held = held.parent
+  const holder = held.parent
+  if (ts.isSpreadElement(holder)) return spreadFolds(holder)
+  if (
+    !ts.isVariableDeclaration(holder) ||
+    holder.initializer !== held ||
+    !ts.isIdentifier(holder.name) ||
+    (holder.parent.flags & ts.NodeFlags.Const) === 0 ||
+    bindings.get(holder.name.text)?.length !== 1
+  )
+    return false
+  const name = holder.name
+  const uses: ts.Identifier[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === name.text && node !== name && !isNamePosition(node))
+      uses.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(holder.getSourceFile())
+  return uses.length > 0 && uses.every((use) => spreadFolds(use.parent))
+}
+
+/**
+ * The 1-based line of the first call of the guard `functionName` whose bit is not folded
+ * (`isFoldedBit`); a spread array counts as folding only when `foldsSpreads` (the held reads, #770).
+ */
+function unfoldedCallLine(
+  source: string,
+  file: string,
+  functionName: string,
+  foldsSpreads = false,
+): number | undefined {
   const tree = parsed(source, file)
   const bindings = localBindings(tree)
   let line: number | undefined
@@ -2603,7 +2739,7 @@ function unfoldedCallLine(source: string, file: string, functionName: string): n
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === functionName &&
-      !isFoldedBit(node, bindings)
+      !isFoldedBit(node, bindings, undefined, new Set(), foldsSpreads)
     )
       line = lineOf(tree, node)
     ts.forEachChild(node, visit)
@@ -2812,6 +2948,125 @@ function guardShapeLine(
     parameter?.dotDotDotToken === undefined &&
     parameter?.initializer === undefined
   return plain ? undefined : lineOf(tree, guard.name)
+}
+
+/**
+ * Why a file's held goal reads (`HELD_GOAL_READS`) do not hold, or undefined when they do: the
+ * walk's own checks, run on a file it does not reach, in the order the walk runs them.
+ */
+function heldGoalReadReason(source: string, file: string, held: HeldGoalReads): string | undefined {
+  const { table, guard, caller, reader, readerArity, entries } = held
+  const outsideReader = new Set(escapingReferences(source, file, table, reader))
+  const escape = escapingReferences(source, file, table, guard).find((line) =>
+    outsideReader.has(line),
+  )
+  if (escape !== undefined)
+    return `${table} is referenced outside ${guard} and ${reader} at line ${escape}`
+  const unpinned = unpinnedDeclaration(source, file, held)
+  if (unpinned !== undefined) return unpinned
+  const entryList = entries.join(' or ')
+  const guardLine = pinnedCallLine(source, file, {
+    callee: guard,
+    callers: [caller],
+    arity: 1,
+    reads: isCallArgument,
+  })
+  if (guardLine !== undefined)
+    return `${guard} may be called only in ${caller}, with that function's own user id parameter, at line ${guardLine}`
+  const unfolded = unfoldedCallLine(source, file, guard, true)
+  if (unfolded !== undefined)
+    return `${guard} may only be folded into a condition, never be a value of its own, at line ${unfolded}`
+  const escaped = functionEscapeLine(source, file, caller)
+  if (escaped !== undefined)
+    return `${caller} may not be exported, and may be named only as the callee of a direct call, at line ${escaped}`
+  for (const [callee, arity] of [
+    [caller, undefined],
+    [reader, readerArity],
+  ] as const) {
+    const line = pinnedCallLine(source, file, {
+      callee,
+      callers: entries,
+      arity,
+      reads: isCallOrShorthandArgument,
+    })
+    if (line !== undefined)
+      return `${callee} may be called only in ${entryList}, with that function's own user id parameter first, at line ${line}`
+  }
+  return undefined
+}
+
+/**
+ * Why a held declaration is not as pinned, or undefined when each is: its tokens are the pin's
+ * (`sourceTokens`), and every pinned import it names is a value import of that name, unrenamed,
+ * from its module, with no other binding of the name in the file.
+ */
+function unpinnedDeclaration(
+  source: string,
+  file: string,
+  held: HeldGoalReads,
+): string | undefined {
+  const tree = parsed(source, file)
+  for (const [name, pinned] of held.declarations) {
+    const declaration = topLevelFunction(tree, name)
+    if (declaration === undefined) return `${name} is not declared as pinned`
+    const tokens = sourceTokens(pinned)
+    const exact =
+      sourceTokens(declaration.getText(tree)).join(' ') === tokens.join(' ') &&
+      [...held.imports].every(
+        ([imported, module]) =>
+          !tokens.includes(imported) || importsPinned(tree, file, imported, module),
+      )
+    if (!exact)
+      return `${name} must be declared exactly as pinned, over its pinned imports, at line ${lineOf(tree, declaration)}`
+  }
+  return undefined
+}
+
+/** A source's tokens, trivia aside, with a trailing comma before a closing bracket dropped. */
+function sourceTokens(text: string): string[] {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text)
+  const tokens: string[] = []
+  while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) tokens.push(scanner.getTokenText())
+  return tokens.filter(
+    (token, index) => token !== ',' || !CLOSING_BRACKETS.has(tokens[index + 1] ?? ''),
+  )
+}
+/** The tokens a trailing comma may stand before. */
+const CLOSING_BRACKETS: ReadonlySet<string> = new Set([')', ']', '}'])
+
+/**
+ * Whether a parsed file binds `name` only by a value import of that very name, unrenamed, from
+ * `module` (`drizzle-orm`, or a repo path its specifier resolves to), and nowhere else.
+ */
+function importsPinned(tree: ts.SourceFile, file: string, name: string, module: string): boolean {
+  const accepts = (specifier: string): boolean =>
+    isRepoSpecifier(specifier) ? resolveSpecifier(specifier, file) === module : specifier === module
+  const imports = tree.statements.flatMap((statement) => {
+    const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined
+    const bindings = clause?.namedBindings
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      bindings === undefined ||
+      !ts.isNamedImports(bindings)
+    )
+      return []
+    const specifier = statement.moduleSpecifier.text
+    return bindings.elements
+      .filter((element) => element.name.text === name)
+      .map((element) => ({ element, specifier, typeOnly: clause?.isTypeOnly === true }))
+  })
+  return (
+    imports.length > 0 &&
+    imports.every(
+      ({ element, specifier, typeOnly }) =>
+        accepts(specifier) &&
+        !typeOnly &&
+        !element.isTypeOnly &&
+        (element.propertyName ?? element.name).text === name,
+    ) &&
+    !rebindsName(tree, name, accepts)
+  )
 }
 
 /** SQL text as the guard pin compares it: lower case, every run of whitespace one space. */
@@ -4286,6 +4541,14 @@ describe('goals privacy', () => {
     },
     TRANSITIVE_SCAN_TIMEOUT_MS,
   )
+
+  it('holds the goal reads of a file the walk does not reach on the real file (#770)', () => {
+    const offending = [...HELD_GOAL_READS].flatMap(([file, held]) => {
+      const reason = heldGoalReadReason(readFileSync(path.join(ROOT, file), 'utf8'), file, held)
+      return reason === undefined ? [] : [`${file} (${reason})`]
+    })
+    expect(offending).toEqual([])
+  })
 
   describe('the transitive scan', () => {
     const consumer = 'src/lib/chat/fixture.ts'
@@ -6689,6 +6952,12 @@ describe('goals privacy', () => {
           9,
         ],
         [
+          'an array element spread into a condition (only the held reads fold spreads, #770)',
+          whereRead('and(ok, ...[goalDoneTie(userId)])'),
+          'goalDoneTie',
+          9,
+        ],
+        [
           'a reassigned let wrapper (fails closed)',
           whereRead(
             'cols(goalDoneTie(userId))',
@@ -7078,6 +7347,389 @@ describe('goals privacy', () => {
           expect(pinnedCallLine(source, collapse, entryPin(allowance))).toBeUndefined()
         }
         expect(source.match(/\breadDuplicates\(/g)).toHaveLength(2)
+      })
+    })
+
+    describe('the core/check-ins goal reads hold on the real file, unwalked (#770)', () => {
+      const checkIns = 'src/server/core/check-ins.ts'
+      const check = (source: string) => heldGoalReadReason(source, checkIns, CHECK_IN_READS)
+      const readReal = () => readFileSync(path.join(ROOT, checkIns), 'utf8')
+      /** Lines 1-3. */
+      const IMPORTS =
+        "import { and, eq, inArray, notExists } from 'drizzle-orm'\nimport { db } from '@/db'\nimport { events, goals } from '@/db/schema'"
+      /** Lines 4-6. */
+      const GUARD_FN =
+        'function notGoalDoneEvent(userId: string): SQL {\n  return notExists(db.select({ id: goals.id }).from(goals).where(and(eq(goals.doneEventId, events.id), eq(goals.userId, userId))))\n}'
+      /** Lines 7-10. */
+      const READER_FN =
+        'async function anyGoalDoneEvent(userId: string, ids: readonly string[]): Promise<boolean> {\n  const naming = await db.select({ eventId: goals.doneEventId }).from(goals).where(and(eq(goals.userId, userId), inArray(goals.doneEventId, [...ids])))\n  return naming.length > 0\n}'
+      const RULE = 'keep ? [notGoalDoneEvent(userId)] : []'
+      const WHERE = 'and(eq(events.userId, userId), inArray(events.id, [...ids]), ...goalRule)'
+      const TAIL = '.returning({ id: events.id })'
+      /** Lines 11-14: the rule on line 12, the UPDATE on line 13. */
+      const callerFn = (rule = RULE, where = WHERE, tail = TAIL, binding = 'const') =>
+        `async function updateStatus(userId: string, ids: readonly string[], keep: boolean) {\n  ${binding} goalRule = ${rule}\n  return db.update(events).set({ status: 'pending' }).where(${where})${tail}\n}`
+      /** Lines 15-20: `updateStatus` on line 17, `anyGoalDoneEvent` on line 17 too. */
+      const ENTRY_FN =
+        "export async function saveDayCheckInFor(userId: string, input: unknown) {\n  const ids = parse(input)\n  if ((await updateStatus(userId, ids, true)).length === 0) return (await anyGoalDoneEvent(userId, ids)) ? 'goal' : 'window'\n  logger.info({ userId }, 'saved')\n  return ids\n}"
+      interface Parts {
+        readonly imports?: string
+        readonly guard?: string
+        readonly reader?: string
+        readonly caller?: string
+        readonly entry?: string
+      }
+      /** The fixture file, then `rest` from line 21. */
+      const source = (rest = '', parts: Parts = {}) =>
+        [
+          parts.imports ?? IMPORTS,
+          parts.guard ?? GUARD_FN,
+          parts.reader ?? READER_FN,
+          parts.caller ?? callerFn(),
+          parts.entry ?? ENTRY_FN,
+          rest,
+        ].join('\n')
+
+      const escape = (line: number) =>
+        `goals is referenced outside notGoalDoneEvent and anyGoalDoneEvent at line ${line}`
+      const declared = (name: string, line: number) =>
+        `${name} must be declared exactly as pinned, over its pinned imports, at line ${line}`
+      const guardCall = (line: number) =>
+        `notGoalDoneEvent may be called only in updateStatus, with that function's own user id parameter, at line ${line}`
+      const unfolded = (line: number) =>
+        `notGoalDoneEvent may only be folded into a condition, never be a value of its own, at line ${line}`
+      const callerEscape = (line: number) =>
+        `updateStatus may not be exported, and may be named only as the callee of a direct call, at line ${line}`
+      const entryCall = (name: string, line: number) =>
+        `${name} may be called only in saveDayCheckInFor, with that function's own user id parameter first, at line ${line}`
+
+      it('passes the clean file', () => {
+        expect(check(source())).toBeUndefined()
+      })
+
+      it('holds exactly the check-ins reads, and leaves them out of the walk allowances', () => {
+        expect([...HELD_GOAL_READS.keys()]).toEqual([checkIns])
+        expect(TRANSITIVE_ALLOWED_TABLES.has(checkIns)).toBe(false)
+      })
+
+      it('fails a walk that reaches the real file on its goals import', () => {
+        expect(
+          run({
+            [consumer]: "import { saveDayCheckInFor } from '@/server/core/check-ins'",
+            [checkIns]: readReal(),
+            ...SCHEMA_STUB,
+          }),
+        ).toBe(`${consumer} -> ${checkIns} (imports or re-exports goals from @/db/schema)`)
+      })
+
+      it('pins the real reads in src/server/core/check-ins.ts, so the pin matches what ships', () => {
+        const real = readReal()
+        expect(check(real)).toBeUndefined()
+        expect(real.match(/\bnotGoalDoneEvent\(/g)).toHaveLength(2)
+        expect(real.match(/\banyGoalDoneEvent\(/g)).toHaveLength(2)
+        expect(real.match(/\bupdateStatus\(/g)).toHaveLength(5)
+        expect(real).toContain(
+          'const goalRule = rules.keepGoalState ? [notGoalDoneEvent(userId)] : []',
+        )
+        expect(real.match(/\.\.\.goalRule\b/g)).toHaveLength(1)
+      })
+
+      it.each([
+        ['an exported constant', source('export const t = goals'), 21],
+        [
+          'a third function reading a goal column',
+          source(
+            'function titles(userId: string) {\n  return db.select({ title: goals.title }).from(goals).where(eq(goals.userId, userId))\n}',
+          ),
+          22,
+        ],
+        ['the guard exported', source('', { guard: `export ${GUARD_FN}` }), 5],
+        ['the guard aliased', source('export const f = notGoalDoneEvent'), 5],
+        ['the reader exported', source('', { reader: `export ${READER_FN}` }), 8],
+        ['the reader bound to a copy', source('export const f = anyGoalDoneEvent.bind(null)'), 8],
+      ])(
+        'fails on goals referenced outside the two reads: %s, naming the line',
+        (_n, file, line) => {
+          expect(check(file)).toBe(escape(line))
+        },
+      )
+
+      it.each([
+        [
+          'a goal-title predicate in the guard',
+          {
+            guard: GUARD_FN.replace(
+              'eq(goals.userId, userId)',
+              "eq(goals.userId, userId), eq(goals.title, 'x')",
+            ),
+          },
+          '',
+          'notGoalDoneEvent',
+          4,
+        ],
+        [
+          'the guard bound to a column instead of its parameter',
+          { guard: GUARD_FN.replace('eq(goals.userId, userId)', 'eq(goals.userId, goals.userId)') },
+          '',
+          'notGoalDoneEvent',
+          4,
+        ],
+        [
+          'a goal title selected by the reader',
+          { reader: READER_FN.replace('eventId: goals.doneEventId', 'eventId: goals.title') },
+          '',
+          'anyGoalDoneEvent',
+          7,
+        ],
+        [
+          'a reader that hands back its rows',
+          { reader: READER_FN.replace('naming.length > 0', 'naming') },
+          '',
+          'anyGoalDoneEvent',
+          7,
+        ],
+        [
+          'and rebound in the file',
+          {},
+          'const and = (...xs: unknown[]) => xs[0]',
+          'notGoalDoneEvent',
+          4,
+        ],
+        [
+          'and imported as another drizzle builder',
+          { imports: IMPORTS.replace('{ and,', '{ or as and,') },
+          '',
+          'notGoalDoneEvent',
+          4,
+        ],
+        [
+          'goals naming another schema table',
+          {
+            imports: IMPORTS.replace(
+              '{ events, goals }',
+              '{ events, goals as g, measures as goals }',
+            ),
+          },
+          '',
+          'notGoalDoneEvent',
+          4,
+        ],
+        [
+          'db from another module',
+          { imports: IMPORTS.replace("from '@/db'", "from '@/lib/other-db'") },
+          '',
+          'notGoalDoneEvent',
+          4,
+        ],
+      ])('fails on %s, naming the declaration line', (_n, parts, rest, name, line) => {
+        expect(check(source(rest, parts))).toBe(declared(name, line))
+      })
+
+      it('fails when a held read is not declared at all', () => {
+        expect(check(source('', { reader: '' }))).toBe('anyGoalDoneEvent is not declared as pinned')
+      })
+
+      it.each([
+        [
+          'another function passing its own parameter',
+          source(
+            'function other(userId: string) {\n  return db.select().from(events).where(notGoalDoneEvent(userId))\n}',
+          ),
+          22,
+        ],
+        [
+          'a victim id from an export (a done-event oracle)',
+          source(
+            'export const leak = (victim: string) => db.select({ id: events.id }).from(events).where(not(notGoalDoneEvent(victim)))',
+          ),
+          21,
+        ],
+        [
+          "the caller's second parameter",
+          source('', { caller: callerFn('keep ? [notGoalDoneEvent(ids[0] as string)] : []') }),
+          12,
+        ],
+        [
+          'a literal id',
+          source('', { caller: callerFn("keep ? [notGoalDoneEvent('u')] : []") }),
+          12,
+        ],
+      ])('fails on a guard call with %s, naming the line', (_n, file, line) => {
+        expect(check(file)).toBe(guardCall(line))
+      })
+
+      it.each([
+        [
+          'a .returning() column',
+          callerFn(RULE, WHERE, '.returning({ id: events.id, done: notGoalDoneEvent(userId) })'),
+          '',
+          13,
+        ],
+        [
+          'the goalRule array as a column',
+          callerFn(RULE, WHERE, '.returning({ id: events.id, rule: goalRule })'),
+          '',
+          12,
+        ],
+        [
+          'an element of goalRule as a column',
+          callerFn(RULE, WHERE, '.returning({ done: goalRule[0] })'),
+          '',
+          12,
+        ],
+        [
+          'goalRule spread into an orderBy() too',
+          callerFn(RULE, WHERE, '.orderBy(...goalRule)'),
+          '',
+          12,
+        ],
+        [
+          'goalRule spread into a local rest wrapper (fails closed)',
+          callerFn(RULE, 'wrap(...goalRule)'),
+          'const wrap = (...xs: SQL[]) => and(...xs)',
+          12,
+        ],
+        [
+          'goalRule spread into a local wrapper whose first parameter folds (fails closed)',
+          callerFn(RULE, 'wrap(...goalRule)'),
+          'const wrap = (a: SQL) => and(a)',
+          12,
+        ],
+        [
+          'an array spread into a carrying call inside itself (fails closed)',
+          callerFn('keep ? [notGoalDoneEvent(userId), not(...goalRule)] : []'),
+          '',
+          12,
+        ],
+        [
+          'goalRule spread into another array',
+          callerFn(RULE, 'and(eq(events.userId, userId), ...[...goalRule])'),
+          '',
+          12,
+        ],
+        ['goalRule never used', callerFn(RULE, 'eq(events.userId, userId)'), '', 12],
+        ['a let goalRule', callerFn(RULE, WHERE, TAIL, 'let'), '', 12],
+        [
+          'goalRule bound twice in the file',
+          callerFn(),
+          'function other() {\n  const goalRule = 1\n  return goalRule\n}',
+          12,
+        ],
+        [
+          'the array handed to inArray()',
+          callerFn(
+            '[]',
+            'and(inArray(events.id, keep ? [notGoalDoneEvent(userId)] : []), ...goalRule)',
+          ),
+          '',
+          13,
+        ],
+        [
+          'the array as the test of a conditional',
+          callerFn('[notGoalDoneEvent(userId)] ? [] : []'),
+          '',
+          12,
+        ],
+      ])('fails on the bit used as %s, naming the line', (_n, caller, rest, line) => {
+        expect(check(source(rest, { caller }))).toBe(unfolded(line))
+      })
+
+      it.each([
+        [
+          'an array literal spread in place',
+          callerFn('[]', `${WHERE.slice(0, -1)}, ...[notGoalDoneEvent(userId)])`),
+        ],
+        [
+          'a bracketed conditional spread in place',
+          callerFn(
+            '[]',
+            'and(eq(events.userId, userId), ...(keep ? [notGoalDoneEvent(userId)] : []))',
+          ),
+        ],
+        [
+          'goalRule spread into two folds',
+          callerFn(
+            RULE,
+            'or(and(eq(events.userId, userId), ...goalRule), and(eq(events.id, userId), ...goalRule))',
+          ),
+        ],
+        ['a lone and() of goalRule', callerFn(RULE, 'and(...goalRule)')],
+      ])('passes the bit folded through %s', (_n, caller) => {
+        expect(check(source('', { caller }))).toBeUndefined()
+      })
+
+      it.each([
+        ['exported in its declaration', source('', { caller: `export ${callerFn()}` }), 11],
+        ['exported by name', source('export { updateStatus }'), 21],
+        ['an exported alias', source('export const f = updateStatus'), 21],
+      ])('fails when updateStatus escapes: %s, naming the line', (_n, file, line) => {
+        expect(check(file)).toBe(callerEscape(line))
+      })
+
+      it.each([
+        [
+          'updateStatus handed a victim id',
+          source('function other(victim: string) {\n  return updateStatus(victim, [], true)\n}'),
+          'updateStatus',
+          22,
+        ],
+        [
+          'updateStatus from an exported arrow',
+          source('export const d = (u: string) => updateStatus(u, [], true)'),
+          'updateStatus',
+          21,
+        ],
+        [
+          'the entry owner written before the call',
+          source('', {
+            entry: ENTRY_FN.replace(
+              'const ids = parse(input)',
+              'userId = String(input)\n  const ids = parse(input)',
+            ),
+          }),
+          'updateStatus',
+          18,
+        ],
+        [
+          'anyGoalDoneEvent handed a victim id',
+          source("export const leak = (victim: string) => anyGoalDoneEvent(victim, ['e'])"),
+          'anyGoalDoneEvent',
+          21,
+        ],
+        [
+          'anyGoalDoneEvent with a third argument',
+          source('', {
+            entry: ENTRY_FN.replace(
+              'anyGoalDoneEvent(userId, ids)',
+              'anyGoalDoneEvent(userId, ids, 1)',
+            ),
+          }),
+          'anyGoalDoneEvent',
+          17,
+        ],
+      ])('fails on %s, naming the line', (_n, file, name, line) => {
+        expect(check(file)).toBe(entryCall(name, line))
+      })
+
+      it('fails the real file with the done bit selected as a column, naming the line', () => {
+        const real = readReal()
+        expect(real.split(TAIL)).toHaveLength(2)
+        const line = real.split('\n').findIndex((each) => each.includes(TAIL)) + 1
+        const mutated = real.replace(
+          TAIL,
+          '.returning({ id: events.id, done: notGoalDoneEvent(userId) })',
+        )
+        expect(check(mutated)).toBe(unfolded(line))
+      })
+
+      it('fails the real file with the guard handed another id, naming the line', () => {
+        const real = readReal()
+        const call = '[notGoalDoneEvent(userId)]'
+        expect(real.split(call)).toHaveLength(2)
+        const line = real.split('\n').findIndex((each) => each.includes(call)) + 1
+        expect(check(real.replace(call, '[notGoalDoneEvent(ids[0] as string)]'))).toBe(
+          guardCall(line),
+        )
       })
     })
 

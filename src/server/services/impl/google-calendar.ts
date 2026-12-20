@@ -1,7 +1,7 @@
 import { google } from 'googleapis'
 import { db } from '@/db'
 import { accounts } from '@/db/schema'
-import { eq, and } from 'drizzle-orm'
+import { eq, and, isNull } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken, TokenDecryptError } from '@/lib/token-crypto'
 import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
@@ -19,7 +19,16 @@ function isInvalidGrantError(err: unknown): boolean {
   )
 }
 
-async function clearCalendarConnection(userId: string): Promise<void> {
+/**
+ * Clears the stored tokens and calendar scopes, compare-and-clear (#193): only
+ * while the row still holds `staleRefreshToken`, the stored (encrypted) refresh
+ * token the failing request read. A reconnect between that read and this write
+ * stores a new refresh token, so its fresh tokens are never wiped.
+ */
+async function clearCalendarConnection(
+  userId: string,
+  staleRefreshToken: string | null,
+): Promise<void> {
   const account = await db.query.accounts.findFirst({
     where: and(eq(accounts.userId, userId), eq(accounts.provider, 'google')),
   })
@@ -31,7 +40,15 @@ async function clearCalendarConnection(userId: string): Promise<void> {
       expires_at: null,
       scope: stripCalendarScopes(account?.scope ?? null),
     })
-    .where(and(eq(accounts.userId, userId), eq(accounts.provider, 'google')))
+    .where(
+      and(
+        eq(accounts.userId, userId),
+        eq(accounts.provider, 'google'),
+        staleRefreshToken === null
+          ? isNull(accounts.refresh_token)
+          : eq(accounts.refresh_token, staleRefreshToken),
+      ),
+    )
 }
 
 async function persistRefreshedTokens(
@@ -74,7 +91,7 @@ async function getClient(userId: string, hasScopes: ScopeCheck) {
     // TOKEN_ENC_KEY was rotated (or the row is corrupt): the stored tokens can never be
     // read again, so treat the calendar as not connected and let the user reconnect.
     logger.warn({ userId }, 'Stored Google tokens are undecryptable; clearing calendar connection')
-    await clearCalendarConnection(userId)
+    await clearCalendarConnection(userId, account.refresh_token)
     throw new CalendarNotConnectedError()
   }
   oauth2Client.setCredentials({
@@ -89,15 +106,22 @@ async function getClient(userId: string, hasScopes: ScopeCheck) {
   })
   // The e2e fake Google's root when the test-only override is set; otherwise the googleapis default.
   const rootUrl = googleApiRootOverride()
-  return google.calendar({ version: 'v3', auth: oauth2Client, ...(rootUrl ? { rootUrl } : {}) })
+  const calendar = google.calendar({
+    version: 'v3',
+    auth: oauth2Client,
+    ...(rootUrl ? { rootUrl } : {}),
+  })
+  // The stored refresh token as read: a later clear compares against it (#193).
+  return { calendar, storedRefreshToken: account.refresh_token }
 }
 
-export type CalendarClient = Awaited<ReturnType<typeof getClient>>
+export type CalendarClient = Awaited<ReturnType<typeof getClient>>['calendar']
 
 /**
  * Runs one Google Calendar call for `userId`, with the stored tokens. A missing
  * scope (per `hasScopes`) or undecryptable tokens throw CalendarNotConnectedError;
- * a revoked grant clears the connection and throws the same; any other token
+ * a revoked grant clears the connection (unless a reconnect has since replaced
+ * the refresh token) and throws the same; any other token
  * refresh failure throws GoogleTokenRefreshError (no status, #753). Plain server-only
  * module: `userId` must come from a verified identity.
  */
@@ -106,12 +130,12 @@ export async function callCalendar<T>(
   fn: (calendar: CalendarClient) => Promise<T>,
   hasScopes: ScopeCheck = hasCalendarScopes,
 ): Promise<T> {
-  const calendar = await getClient(userId, hasScopes)
+  const { calendar, storedRefreshToken } = await getClient(userId, hasScopes)
   try {
     return await fn(calendar)
   } catch (err) {
     if (isInvalidGrantError(err)) {
-      await clearCalendarConnection(userId)
+      await clearCalendarConnection(userId, storedRefreshToken)
       throw new CalendarNotConnectedError()
     }
     if (isTokenRefreshError(err)) throw new GoogleTokenRefreshError(err)

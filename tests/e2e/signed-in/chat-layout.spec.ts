@@ -99,6 +99,28 @@ test.describe('phone', () => {
     await expect.poll(async () => (await box.boundingBox())?.height ?? 0).toBeGreaterThan(before)
   })
 
+  // #801: below xl the conversation list is a sheet from a 44px header button,
+  // and the composer sits above the tab bar.
+  test('the conversation list opens in a sheet; the composer clears the tab bar', async ({
+    page,
+  }) => {
+    await openChat(page)
+    const tabBar = (await page.locator('nav[aria-label="Main"]').boundingBox())?.y ?? 0
+    const box = await composer(page).boundingBox()
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(tabBar)
+    const open = page.getByRole('button', { name: 'Conversations' })
+    const openBox = await open.boundingBox()
+    expect(openBox?.width ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+    expect(openBox?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+    await open.click()
+    const sheet = page.getByRole('dialog', { name: 'Conversations' })
+    await expect(sheet.getByRole('button', { name: 'New conversation' })).toBeVisible()
+    await expect(sheet.getByRole('link', { name: CHAT_FIXTURE_TITLE })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+  })
+
   for (const theme of THEMES) {
     test(`/chat/[id] has no axe violations at 375px in the ${theme} theme`, async ({ page }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
@@ -130,10 +152,28 @@ test.describe('desktop', () => {
     await composer(page).press('Enter')
     const calendar = page.locator('[data-panel][id="schedule-panel"]')
     await expect(calendar).toBeVisible()
-    const main = (await page.locator('main').boundingBox())?.width ?? 0
-    const share = ((await calendar.boundingBox())?.width ?? 0) / main
+    // A share of the chat's own panel group: from xl the conversation list (#801)
+    // takes a fixed column of main beside it.
+    const group = (await page.locator('[data-group]').boundingBox())?.width ?? 0
+    const share = ((await calendar.boundingBox())?.width ?? 0) / group
     expect(share).toBeGreaterThan(MIN_SCHEDULE_SHARE)
     expect(share).toBeLessThan(MAX_SCHEDULE_SHARE)
+  })
+
+  // #801: from xl the conversation list is a column beside the chat, led by
+  // "New conversation", with no sheet button.
+  test('the conversation list sits beside the chat, this chat current', async ({ page }) => {
+    await openChat(page)
+    const list = page.getByRole('navigation', { name: 'Conversations' })
+    await expect(list.getByRole('button', { name: 'New conversation' })).toBeVisible()
+    await expect(list.getByRole('link', { name: CHAT_FIXTURE_TITLE })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    const listBox = await list.boundingBox()
+    const composerBox = await composer(page).boundingBox()
+    expect((listBox?.x ?? 0) + (listBox?.width ?? 0)).toBeLessThanOrEqual(composerBox?.x ?? 0)
+    await expect(page.getByRole('button', { name: 'Conversations' })).toBeHidden()
   })
 
   for (const theme of THEMES) {

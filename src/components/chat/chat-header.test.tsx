@@ -135,6 +135,32 @@ describe('ChatHeader', () => {
     expect(onModelChange).toHaveBeenCalledWith('opus')
   })
 
+  // #801: below xl the conversation list is a sheet, opened from the header.
+  describe('conversations', () => {
+    it('opens the conversation list from a button shown below xl only', async () => {
+      const user = userEvent.setup()
+      const onOpenConversations = vi.fn()
+      render(<ChatHeader title="Chat" {...baseProps} onOpenConversations={onOpenConversations} />)
+      const button = screen.getByRole('button', { name: 'Conversations' })
+      expect(button).toHaveClass('xl:hidden', 'max-md:size-11')
+      await user.click(button)
+      expect(onOpenConversations).toHaveBeenCalledOnce()
+    })
+
+    it('shows no list button without a list to open', () => {
+      render(<ChatHeader title="Chat" {...baseProps} />)
+      expect(screen.queryByRole('button', { name: 'Conversations' })).not.toBeInTheDocument()
+    })
+
+    // The list button takes 44px of a phone's row; the avatar gives it back,
+    // as in the popup header, so the title keeps its room.
+    it('hides the avatar at 420px and below', () => {
+      render(<ChatHeader title="My chat" {...baseProps} />)
+      const heading = screen.getByRole('heading', { level: 1, name: 'My chat' })
+      expect(heading.previousElementSibling).toHaveClass('max-[420px]:hidden')
+    })
+  })
+
   // Phones: the picker moves into the overflow menu so the h1 keeps the row.
   describe('phone width', () => {
     it('shows the model select from md up only', () => {
