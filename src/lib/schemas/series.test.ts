@@ -9,7 +9,12 @@ import {
   canonicalSeriesTimeZone,
   wallClockSlotSchema,
 } from '@/lib/schemas/series'
-import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import {
+  MAX_COLOR_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_LOCATION_LENGTH,
+  MAX_TITLE_LENGTH,
+} from '@/lib/schemas/event'
 
 const base = {
   title: 'Standup',
@@ -778,5 +783,41 @@ describe('series title cap (#423)', () => {
   it('createDaySeriesSchema accepts the cap and rejects one past it', () => {
     expect(createDaySeriesSchema.safeParse({ ...day, title: at }).success).toBe(true)
     expect(createDaySeriesSchema.safeParse({ ...day, title: over }).success).toBe(false)
+  })
+})
+
+describe('series free-text caps (#869, as the event schema)', () => {
+  const fields = [
+    ['description', MAX_DESCRIPTION_LENGTH],
+    ['location', MAX_LOCATION_LENGTH],
+    ['color', MAX_COLOR_LENGTH],
+  ] as const
+
+  it.each(fields)(
+    'createSeriesSchema takes %s up to its cap and refuses one past it',
+    (key, max) => {
+      expect(
+        createSeriesSchema.safeParse({ ...base, freq: 'daily', [key]: 'a'.repeat(max) }).success,
+      ).toBe(true)
+      expect(
+        createSeriesSchema.safeParse({ ...base, freq: 'daily', [key]: 'a'.repeat(max + 1) })
+          .success,
+      ).toBe(false)
+    },
+  )
+
+  it.each(fields)(
+    'updateSeriesSchema takes %s up to its cap and refuses one past it',
+    (key, max) => {
+      const id = crypto.randomUUID()
+      expect(updateSeriesSchema.safeParse({ id, [key]: 'a'.repeat(max) }).success).toBe(true)
+      expect(updateSeriesSchema.safeParse({ id, [key]: 'a'.repeat(max + 1) }).success).toBe(false)
+    },
+  )
+
+  it.each(fields)('%s stays clearable with null', (key) => {
+    expect(updateSeriesSchema.safeParse({ id: crypto.randomUUID(), [key]: null }).success).toBe(
+      true,
+    )
   })
 })

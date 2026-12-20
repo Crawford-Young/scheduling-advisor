@@ -3829,6 +3829,36 @@ describe('#377 deselect moves the link', () => {
     expect((await collapseDuplicates(OWNER))!.groups).toEqual([])
   })
 
+  it('a reselect unreleases the links no calendar moved and leaves the one another already moved (#751)', async () => {
+    const conference = WITH_UIDS.find((item) => item.id === 'conference0001')!
+    await setUp([DENTIST, conference])
+    const dentist = (await linkOf('dentist0001'))!
+    const total = await counts()
+    await setImportCalendarSelected(OWNER, CAL, false, LATER)
+    expect(await linksIn(CAL)).toHaveLength(2)
+    lookups([DENTIST])
+    expect(await deltaRun(OTHER_CAL, MOVE_AT)).toMatchObject({ kind: 'synced' })
+    expect(await linkOf('dentist0001', OTHER_CAL)).toMatchObject({ id: dentist.id })
+
+    await setImportCalendarSelected(OWNER, CAL, true, AFTER)
+
+    // The unmoved link owns its meeting again; the moved one stays with the second calendar.
+    expect(await linksIn(CAL)).toEqual([
+      expect.objectContaining({
+        googleEventId: 'conference0001',
+        state: 'detached',
+        etag: DESELECTED_ETAG,
+        releasedAt: null,
+      }),
+    ])
+    expect(await linkOf('dentist0001', OTHER_CAL)).toMatchObject({
+      id: dentist.id,
+      state: 'active',
+      releasedAt: null,
+    })
+    expect(await counts()).toEqual(total)
+  })
+
   it('two calendars race for one link: one moves it, the other rolls back as lost-lease', async () => {
     await setUp([DENTIST])
     await addCalendar(THIRD_CAL)

@@ -658,6 +658,23 @@ describe('FullPageChatLayout', () => {
       }
     })
 
+    it('pauses the refreshes while the tab is hidden and resumes when it shows again', () => {
+      vi.useFakeTimers()
+      const visibility = vi.spyOn(document, 'visibilityState', 'get')
+      try {
+        renderPending(true)
+        visibility.mockReturnValue('hidden')
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS * 3))
+        expect(refreshMock).not.toHaveBeenCalled()
+        visibility.mockReturnValue('visible')
+        act(() => vi.advanceTimersByTime(REPLY_POLL_INTERVAL_MS))
+        expect(refreshMock).toHaveBeenCalledTimes(1)
+      } finally {
+        visibility.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+
     it('stops refreshing once the reply has landed', () => {
       vi.useFakeTimers()
       try {

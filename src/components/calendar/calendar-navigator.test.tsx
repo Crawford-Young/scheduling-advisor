@@ -1707,6 +1707,19 @@ describe('CalendarNavigator — date range picker', () => {
     expect(screen.getByRole('dialog', { name: 'Choose date' })).toBeInTheDocument()
   })
 
+  it('Escape on a hover-opened picker closes it and returns focus to the trigger', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.hover(trigger())
+    await screen.findByRole('dialog', { name: 'Choose date' })
+    expect(trigger()).not.toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument(),
+    )
+    expect(trigger()).toHaveFocus()
+  })
+
   it('leaves focus alone when a hover-opened picker closes by itself', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({ view: 'week', date: '2026-12-09' })

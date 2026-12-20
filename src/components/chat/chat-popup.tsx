@@ -34,6 +34,7 @@ import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 import type { SignupDeal } from '@/lib/signup-deal'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
+import { isTabHidden } from '@/lib/chat/tab-hidden'
 
 const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
@@ -180,6 +181,8 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       }
     }
     const poll = setInterval(() => {
+      // A hidden tab pauses the poll; a skipped tick does not count toward the limit.
+      if (isTabHidden()) return
       polls += 1
       const last = polls >= REPLY_POLL_LIMIT
       if (last) clearInterval(poll)

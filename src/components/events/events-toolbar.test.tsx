@@ -9,6 +9,7 @@ const replaceMock = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: replaceMock }) }))
 
 const DEBOUNCE_MS = 300
+const PENDING_TTL_MS = 30_000
 
 function view(patch: Partial<EventsView> = {}): EventsView {
   return { ...DEFAULT_EVENTS_VIEW, ...patch }
@@ -107,6 +108,20 @@ describe('EventsToolbar', () => {
     expect(search()).toHaveValue('')
     act(() => vi.advanceTimersByTime(DEBOUNCE_MS * 4))
     expect(replaceMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('forgets a search the URL never echoed, so the same text can be sent again', () => {
+    vi.useFakeTimers()
+    render(<EventsToolbar view={view()} />)
+    fireEvent.change(search(), { target: { value: 'swap' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    expect(replaceMock).toHaveBeenCalledTimes(1)
+    // The navigation failed: the URL still holds no search, and the box keeps its text.
+    act(() => vi.advanceTimersByTime(PENDING_TTL_MS))
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    expect(search()).toHaveValue('swap')
+    expect(replaceMock).toHaveBeenCalledTimes(2)
+    expect(replaceMock).toHaveBeenLastCalledWith('/events?q=swap', { scroll: false })
   })
 
   it('filters by type, keeping the search and an open Past', async () => {
