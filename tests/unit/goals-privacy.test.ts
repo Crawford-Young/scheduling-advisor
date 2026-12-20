@@ -1279,8 +1279,46 @@ const BUILTIN_FROM_RECEIVERS: ReadonlySet<string> = new Set([
   'BigUint64Array',
 ])
 
-/** Globals that turn text into code, so no value read through them can be judged. */
+/** Globals that turn text into code, so no file spelling one can have its values judged. */
 const CODE_FROM_TEXT: ReadonlySet<string> = new Set(['eval', 'Function'])
+
+/** Timers that run a string handed to them as code (`setTimeout('db = sql')`). */
+const TEXT_TIMERS: ReadonlySet<string> = new Set([
+  'setTimeout',
+  'setInterval',
+  'setImmediate',
+  'execScript',
+])
+
+/** Names of the global object, through which any global can be read or set by any key. */
+const GLOBAL_OBJECTS: ReadonlySet<string> = new Set([
+  'globalThis',
+  'window',
+  'self',
+  'global',
+  'frames',
+  'parent',
+  'top',
+])
+
+/** Calls that write members onto their first argument (`Object.assign`, `Reflect.set`). */
+const MEMBER_WRITERS: ReadonlySet<string> = new Set([
+  'assign',
+  'defineProperty',
+  'defineProperties',
+  'setPrototypeOf',
+  'set',
+])
+
+/** Calls that write a member onto their receiver (`Object.prototype.__defineGetter__`). */
+const RECEIVER_WRITERS: ReadonlySet<string> = new Set(['__defineGetter__', '__defineSetter__'])
+
+/** A package specifier: an optional scope, a name, an optional entry point; no path or scheme. */
+const PACKAGE_SPECIFIER = /^(?:@[\w.-]+\/)?[\w.-]+(?:\/[\w./-]+)?$/
+
+/** Package names that mark a database client, whose exports the scan cannot judge (`pg-pool`). */
+const DATABASE_PACKAGE =
+  /(?:^|[^a-z])(?:pgp?|db|database|neon\w*|knex|slonik|sequelize|typeorm|tedious|oracledb|supabase|planetscale)(?:$|[^a-z])|sql|postgres|mongo|drizzle|prisma|kysely/
 
 /** The key prefix of a name no declaration in its file binds: a global, or a name never declared. */
 const FREE_BINDING = 'free:'
@@ -1368,6 +1406,43 @@ function isImportDeclaration(declaration: ts.Node): boolean {
     ts.isNamespaceImport(declaration) ||
     ts.isImportEqualsDeclaration(declaration)
   )
+}
+
+/**
+ * Whether a `this` is a new instance of a class: in its constructor or an instance field's
+ * initializer, through arrows only. Any other `this` (a method's, a function's) is whatever a
+ * caller hands in (`m.call(Object.prototype)`).
+ */
+function buildsThis(node: ts.Node): boolean {
+  for (let at = node.parent; ; at = at.parent) {
+    if (ts.isArrowFunction(at)) continue
+    if (ts.isConstructorDeclaration(at)) return true
+    if (ts.isPropertyDeclaration(at))
+      return (ts.getCombinedModifierFlags(at) & ts.ModifierFlags.Static) === 0
+    if (
+      ts.isFunctionLike(at) ||
+      ts.isClassStaticBlockDeclaration(at) ||
+      ts.isComputedPropertyName(at) ||
+      ts.isSourceFile(at)
+    )
+      return false
+  }
+}
+
+/** The module an import takes its value from, when it names one literally. */
+function importedModule(declaration: ts.Node): string | undefined {
+  const statement = ts.isImportEqualsDeclaration(declaration)
+    ? declaration
+    : ts.findAncestor(declaration, ts.isImportDeclaration)
+  const reference =
+    statement === undefined
+      ? undefined
+      : ts.isImportDeclaration(statement)
+        ? statement.moduleSpecifier
+        : ts.isExternalModuleReference(statement.moduleReference)
+          ? statement.moduleReference.expression
+          : undefined
+  return reference !== undefined && ts.isStringLiteral(reference) ? reference.text : undefined
 }
 
 /** The outermost member access a name is read through (`o.a.b` for the `o` in it), or the name. */
@@ -1477,11 +1552,17 @@ function functionHolder(fn: ts.FunctionLikeDeclaration): ts.Identifier | undefin
  * or loop variable, an ambient or exported one, a name the file never declares, one a
  * destructuring assignment writes, one handed on, and one whose value reads a parameter,
  * destructure, catch or loop variable from outside what is read, `this`, `super`, `arguments`,
- * `yield`, `new.target` or `import.meta`, loads a SQL module inline, or reads a global or import
- * the file does not leave in place (`keptInPlace`) stay sinks. A call by name reaches only the
- * function its binding provably holds; else every function so named. Member names (`o.t()`,
- * `.from()`) still match by name, as no receiver is typed, but for `from` off a builtin the
- * file leaves in place (`Array.from`).
+ * `yield`, `new.target` or `import.meta`, loads any module but a plain package inline, reads a
+ * `require` member, the global object (`window`, `self`), or a global or import the file does not
+ * leave in place (`keptInPlace`: called directly or one member deep, or the right of
+ * `instanceof`) or that is imported from anything but a plain package every import of which is
+ * left in place, stay sinks; so does every one in a file whose values may change out of sight
+ * (`unjudgeable`: a member written onto a value it does not own, a prototype read off one, a
+ * member writer taken uncalled, `eval` or `Function` in any spelling, a timer handed text, the
+ * global object reached by a built key). What a call through a kept global or import is handed
+ * is read too. A call by name reaches only the function its binding provably holds; else every
+ * function so named. Member names (`o.t()`, `.from()`) still match by name, as no receiver is
+ * typed, but for `from` off a builtin the file leaves in place (`Array.from`) and can judge.
  */
 function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boolean {
   const checker = fileChecker(tree)
@@ -1526,14 +1607,39 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     isDrizzleModule(specifier) ||
     isSqlDriverModule(specifier) ||
     (isRepoSpecifier(specifier) && resolveSpecifier(specifier, file).startsWith(DB_PATH))
-  /** A `require()` or `import()` of a SQL module, by its literal argument. */
-  const loadsSqlModule = (node: ts.Node): node is ts.CallExpression => {
+  /**
+   * Whether a module is a package the scan reads as it is: not a repo file (another module, or
+   * this one), a SQL module, nor a package named like a database client (`pg-pool`).
+   */
+  const isPlainPackage = (specifier: string | undefined): boolean =>
+    specifier !== undefined &&
+    PACKAGE_SPECIFIER.test(specifier) &&
+    !isRepoSpecifier(specifier) &&
+    !fromSqlModule(specifier) &&
+    !DATABASE_PACKAGE.test(specifier.toLowerCase())
+  /** The module a `require()` or `import()` loads, by its literal argument. */
+  const loadedModule = (node: ts.Node): string | undefined => {
     const [argument] = ts.isCallExpression(node) && isLoadCall(node) ? node.arguments : []
     const bare = argument === undefined ? undefined : unwrapExpression(argument)
-    return bare !== undefined && ts.isStringLiteralLike(bare) && fromSqlModule(bare.text)
+    return bare !== undefined && ts.isStringLiteralLike(bare) ? bare.text : undefined
+  }
+  /** A `require()` or `import()` of a SQL module, by its literal argument. */
+  const loadsSqlModule = (node: ts.Node): node is ts.CallExpression => {
+    const loaded = loadedModule(node)
+    return loaded !== undefined && fromSqlModule(loaded)
   }
   /** How often each word is spelled as a name (not a type) or a string, anywhere in the file. */
   const spellings = new Map<string, number>()
+  /**
+   * What the file writes members onto: the object of a member write, what it hands a call that
+   * writes members (`Object.assign(o, …)`), or whatever it reads a prototype of, since that
+   * prototype can then be handed to any writer.
+   */
+  const memberWrites: ts.Expression[] = []
+  /** Whether a member writer is taken without a direct call (`Object.assign.call`, an alias). */
+  let writerTaken = false
+  /** What each timer call is handed to run: a function, or text it runs as code. */
+  const timed: ts.Expression[] = []
   /**
    * How a use writes what it names (a binding, or a member chain `o.e`): the value set, null for
    * a write not modelled, or none.
@@ -1572,6 +1678,27 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
         ? literalKey(node.argumentExpression)
         : undefined
     if (member !== undefined) add(members, member, [node])
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const at = pastCasts(node)
+      if (writeOf(node) !== undefined) memberWrites.push(node.expression)
+      if (member !== undefined && RECEIVER_WRITERS.has(member) && calledBy(at) !== undefined)
+        memberWrites.push(node.expression)
+      if (
+        member !== undefined &&
+        (MEMBER_WRITERS.has(member) || RECEIVER_WRITERS.has(member)) &&
+        calledBy(at) === undefined &&
+        writeOf(node) === undefined
+      )
+        writerTaken = true
+      if (member === 'prototype') memberWrites.push(node.expression)
+    }
+    if (ts.isCallExpression(node)) {
+      const name = calleeName(unwrapExpression(node.expression))
+      const [first] = node.arguments
+      if (name !== undefined && first !== undefined && MEMBER_WRITERS.has(name))
+        memberWrites.push(first)
+      if (name !== undefined && first !== undefined && TEXT_TIMERS.has(name)) timed.push(first)
+    }
     if ((ts.isIdentifier(node) && !ts.isPartOfTypeNode(node)) || ts.isStringLiteralLike(node))
       spellings.set(node.text, (spellings.get(node.text) ?? 0) + 1)
     if (ts.isVariableStatement(node) && hasExportModifier(node))
@@ -1633,36 +1760,143 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     ts.forEachChild(node, collect)
   }
   collect(tree)
+  /** Whether a value is made fresh where it stands: a literal, object, array, function or class. */
+  const isFresh = (value: ts.Expression): boolean => {
+    const bare = unwrapExpression(value)
+    return (
+      ts.isObjectLiteralExpression(bare) ||
+      ts.isArrayLiteralExpression(bare) ||
+      isInlineFunction(bare) ||
+      ts.isClassExpression(bare) ||
+      ts.isLiteralExpression(bare) ||
+      ts.isTemplateExpression(bare) ||
+      bare.kind === ts.SyntaxKind.TrueKeyword ||
+      bare.kind === ts.SyntaxKind.FalseKeyword ||
+      bare.kind === ts.SyntaxKind.NullKeyword
+    )
+  }
+  /** Whether a binding is a global, a name the runtime binds (`globalThis`) or an import. */
+  const isOutside = (binding: Binding): boolean =>
+    typeof binding === 'string' ||
+    (binding.declarations ?? []).length === 0 ||
+    (binding.declarations ?? []).some(isImportDeclaration)
+  /**
+   * Whether a binding is a local the file fills only with values it makes: a local function,
+   * class, enum or namespace, or a variable declared and set only to fresh values.
+   */
+  const ownsValue = (binding: Binding): boolean =>
+    typeof binding !== 'string' &&
+    !isOutside(binding) &&
+    (binding.declarations ?? []).every(
+      (declaration) =>
+        isTypeDeclaration(declaration) ||
+        (judgedDeclaration(declaration) !== undefined &&
+          (!ts.isVariableDeclaration(declaration) ||
+            declaration.initializer === undefined ||
+            isFresh(declaration.initializer))),
+    ) &&
+    (writes.get(binding) ?? []).every((value) => value !== null && isFresh(value))
+  /**
+   * Whether writing members onto an object can change a value the file does not own: anything
+   * but a fresh value, a local that holds only fresh values or the `this` of a class being built,
+   * so a member chain (`Object.prototype`, `o.p`), a call's result or a built key is shared.
+   */
+  const writesShared = (target: ts.Expression): boolean => {
+    const at = unwrapExpression(target)
+    if (ts.isIdentifier(at)) return !ownsValue(bindingOf(at))
+    if (at.kind === ts.SyntaxKind.ThisKeyword) return !buildsThis(at)
+    return !isFresh(at)
+  }
+  /** Whether a timer is handed a function, not text: an inline one, or a name holding only one. */
+  const handsFunction = (handed: ts.Expression): boolean => {
+    const bare = unwrapExpression(handed)
+    if (isInlineFunction(bare)) return true
+    const binding = ts.isIdentifier(bare) ? bindingOf(bare) : undefined
+    return (
+      binding !== undefined &&
+      typeof binding !== 'string' &&
+      !isOutside(binding) &&
+      !writes.has(binding) &&
+      (binding.declarations ?? []).every(
+        (declaration) =>
+          ts.isFunctionDeclaration(declaration) ||
+          (ts.isVariableDeclaration(declaration) &&
+            declaration.initializer !== undefined &&
+            isInlineFunction(unwrapExpression(declaration.initializer))),
+      )
+    )
+  }
+  /** Whether a name of the global object is used but through a spelled member or `typeof`. */
+  const opensGlobalObject = (binding: Binding, uses: readonly ts.Identifier[]): boolean =>
+    GLOBAL_OBJECTS.has(nameOf(binding)) &&
+    isOutside(binding) &&
+    uses.some((ref) => {
+      const at = pastCasts(ref)
+      const parent = at.parent
+      return !(
+        ts.isTypeOfExpression(parent) ||
+        ((ts.isPropertyAccessExpression(parent) ||
+          (ts.isElementAccessExpression(parent) &&
+            literalKey(parent.argumentExpression) !== undefined)) &&
+          parent.expression === at)
+      )
+    })
+  /**
+   * Whether no value in the file can be judged, as any may change out of sight: the file writes
+   * members onto a value it does not own (a global, an import, a prototype, a call's result, a
+   * member, a method's `this`) or reads a prototype off one, takes a member writer uncalled
+   * (`Object.assign.call`), spells `eval` or `Function`, hands a timer text, or reaches the global
+   * object by a key it does not spell.
+   */
+  const unjudgeable =
+    writerTaken ||
+    memberWrites.some(writesShared) ||
+    [...CODE_FROM_TEXT].some((name) => spellings.has(name)) ||
+    !timed.every(handsFunction) ||
+    [...refs].some(([binding, uses]) => opensGlobalObject(binding, uses))
   /**
    * Whether a use of a global or an import leaves it as it is: a call or `new` of it, a method
-   * called off it (`Array.isArray(…)`), or the right of `instanceof`; not a member written
-   * (`Array.from = …`), read (`Dexie.prototype`), handed on or extended, nor it handed on
+   * called directly off it (`Array.isArray(…)`, one member deep), or the right of `instanceof`;
+   * not a member read uncalled (`Dexie.prototype`), a call deeper in (`X.prototype.valueOf()`),
+   * a member written (`Array.from = …`), handed on or extended, nor it handed on
    * (`Object.assign(Array, …)`).
    */
   const keepsInPlace = (ref: ts.Identifier): boolean => {
     const at = pastCasts(ref)
     const parent = at.parent
     return (
-      calledBy(chainTop(ref)) !== undefined ||
+      calledBy(at) !== undefined ||
+      ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+        parent.expression === at &&
+        calledBy(pastCasts(parent)) !== undefined) ||
       (ts.isBinaryExpression(parent) &&
         parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
         parent.right === at)
     )
   }
   /**
-   * Whether the file leaves a global or an import as it came in: never eval or Function, every
-   * use keeping it in place, and a global spelled nowhere else, so no declaration, assignment,
-   * member, key or string (`globalThis.Array = …`, `{ mk: q }`, `Reflect.set(g, 'Array', q)`)
-   * can stand in for it.
+   * Whether the file leaves a global or an import as it came in: every use keeping it in place,
+   * and a global spelled nowhere else, so no declaration, assignment, member, key or string
+   * (`globalThis.Array = …`, `{ mk: q }`, `Reflect.set(g, 'Array', q)`) can stand in for it.
    */
   const keptInPlace = (binding: Binding, name: string): boolean => {
     const uses = refs.get(binding) ?? []
     return (
-      !CODE_FROM_TEXT.has(name) &&
       uses.every(keepsInPlace) &&
       (typeof binding !== 'string' || spellings.get(name) === uses.length)
     )
   }
+  /**
+   * The modules the file uses some import of other than in place (`merge(D, …)` of
+   * `import * as D`), so every import of them (`Dexie` beside `D`) may change out of sight.
+   */
+  const movedModules = new Set(
+    [...refs.keys()].flatMap((binding) =>
+      typeof binding === 'string' || keptInPlace(binding, binding.name)
+        ? []
+        : (binding.declarations ?? []).filter(isImportDeclaration).map(importedModule),
+    ),
+  )
   /** Whether a callee is `from` off a builtin (`Array.from`) the file leaves in place, no query. */
   const isBuiltinFrom = (callee: ts.Expression): boolean => {
     const receiver =
@@ -1677,7 +1911,7 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     )
       return false
     const binding = bindingOf(receiver)
-    return typeof binding === 'string' && keptInPlace(binding, receiver.text)
+    return !unjudgeable && typeof binding === 'string' && keptInPlace(binding, receiver.text)
   }
   /**
    * Whether a use keeps a binding's value in view: a write to it, a direct call (`tx(…)`) or a
@@ -1703,11 +1937,14 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
    * nested functions included. A local binding those read is followed the same way, through any
    * chain: its declarations, its assignments, its members set (`o.e = …`) and what a call or `new`
    * of it or through it is handed; any other use of it must lie in what is read, else it is
-   * handed on out of sight. A name declared inside the node read is read with it; an import or a
-   * name the file never declares is read as it is (a sink or not) if the file leaves it in place.
-   * Undefined, so not judged, for an exported binding, one a use lets out of view, and a value from
-   * a parameter, a destructure, a catch or loop variable, an ambient declaration, a write not
-   * modelled, a name the runtime binds, or what a caller hands in (`this`, `yield`).
+   * handed on out of sight. A name declared inside the node read is read with it; an import of a
+   * plain package or a name the file never declares is read as it is (a sink or not), with what
+   * each call made through it is handed, if the file leaves it in place and it is not the global
+   * object. Undefined, so not judged, for an exported binding, one a use lets out of view, and a
+   * value from a parameter, a destructure, a catch or loop variable, an ambient declaration, a
+   * write not modelled, a name the runtime binds, what a caller hands in (`this`, `yield`), a
+   * module not followed (another repo file or this one, a SQL module, a database-named package, a
+   * load by a built name) or a `require` member; and for every binding in an `unjudgeable` file.
    */
   const judge = (binding: ts.Symbol): Judgement | undefined => {
     const reads: Binding[] = []
@@ -1745,7 +1982,23 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
       const all = typeof each === 'string' ? [] : (each.declarations ?? [])
       if (typeof each === 'string' || all.some(isImportDeclaration)) {
         visited.add(each)
-        if (!keptInPlace(each, name)) opaque = true
+        // Read as it is only if kept in place, from a plain package whose every import is kept in
+        // place, and not the global object; then what each call made through it is handed is read
+        // too (`Dexie.use(sql)`).
+        if (
+          GLOBAL_OBJECTS.has(name) ||
+          !keptInPlace(each, name) ||
+          all.some(
+            (declaration) =>
+              isImportDeclaration(declaration) &&
+              (!isPlainPackage(importedModule(declaration)) ||
+                movedModules.has(importedModule(declaration))),
+          )
+        )
+          opaque = true
+        else
+          for (const ref of refs.get(each) ?? [])
+            roots.push(...(calledBy(chainTop(ref))?.arguments ?? []))
         return
       }
       // A name the runtime binds (`arguments`, `globalThis`) has no declaration to judge.
@@ -1768,7 +2021,11 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
         ts.isYieldExpression(node)
       )
         opaque = true
+      // A load of a SQL module is a sink; of a repo module, by a built name or of a database
+      // client, it is not followed, so the value is not judged.
       if (loadsSqlModule(node)) readsSink = true
+      else if (ts.isCallExpression(node) && isLoadCall(node) && !isPlainPackage(loadedModule(node)))
+        opaque = true
       if (ts.isIdentifier(node) && !declaresName(node) && !ts.isPartOfTypeNode(node)) {
         const each = bindingOf(node)
         reads.push(each)
@@ -1777,6 +2034,8 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
       const access =
         ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? node : undefined
       const member = access === undefined ? undefined : calleeName(access)
+      // A module loaded off another object (`window.require('pg')`) is loaded out of sight.
+      if (member === 'require') opaque = true
       if (
         access !== undefined &&
         !isBuiltinFrom(access) &&
@@ -1807,7 +2066,11 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
   const judged = new Map<Binding, Judgement>()
   for (const binding of [...refs.keys()]) {
     const name = nameOf(binding)
-    if (typeof binding === 'string' || !(SQL_SINK_ROOTS.has(name) || SQL_SINK_CALLS.has(name)))
+    if (
+      unjudgeable ||
+      typeof binding === 'string' ||
+      !(SQL_SINK_ROOTS.has(name) || SQL_SINK_CALLS.has(name))
+    )
       continue
     const judgement = judge(binding)
     if (judgement !== undefined) judged.set(binding, judgement)
@@ -5766,6 +6029,30 @@ describe('goals privacy', () => {
           "export const letters = (x: unknown) => (x instanceof Array ? x : Array.from('goals'))",
         ],
         [
+          'an i18n tx from an imported translator',
+          "import { useTranslations } from 'next-intl'\nconst tx = useTranslations('nav')\nexport const label = tx('goals')",
+        ],
+        [
+          'a Dexie db beside a member set on a local object',
+          "const cache: Record<string, number> = {}\ncache.k = 1\nconst db = new Dexie('app')\nexport const all = () => db.table('measures').toArray()",
+        ],
+        [
+          'a Dexie db beside a class setting its own field',
+          "class Store {\n  n = 0\n  m = (this.n = 1)\n  constructor() {\n    this.n += 1\n  }\n}\nexport const s = new Store()\nconst db = new Dexie('app')\nexport const all = () => db.table('measures').toArray()",
+        ],
+        [
+          'a Dexie db beside a timer handed a function',
+          "setTimeout(() => undefined, 1)\nconst db = new Dexie('app')\nexport const all = () => db.table('measures').toArray()",
+        ],
+        [
+          'a Dexie db beside a timer handed a local function',
+          "function tick(): void {}\nsetInterval(tick, 1)\nconst db = new Dexie('app')\nexport const all = () => db.table('measures').toArray()",
+        ],
+        [
+          'a Dexie db beside a typeof window test',
+          "export const onClient = typeof window !== 'undefined'\nconst db = new Dexie('app')\nexport const all = () => db.table('measures').toArray()",
+        ],
+        [
           'a local function named execute',
           "function execute(step: string): string {\n  return step.toUpperCase()\n}\nexport const run = () => execute('goals')",
         ],
@@ -6153,6 +6440,397 @@ describe('goals privacy', () => {
           `${consumer} -> ${VIEW} (names goals as a bare string at line ${line})`,
         )
       })
+
+      // #731 review 3: a file that writes a shared value (a global, an import, a prototype, a
+      // call's result), runs text as code or reaches the global object fails closed, and an
+      // import from another repo module, its own file or a database package is not followed.
+      it.each([
+        [
+          'a local db from window.eval',
+          "const db = window.eval('sq' + 'l')\nexport const q = db.u('goals')",
+          2,
+          {},
+        ],
+        [
+          'a local db from new window.Function',
+          "const db = new window.Function('return sq' + 'l')()\nexport const q = db.u('goals')",
+          2,
+          {},
+        ],
+        [
+          'a local db from self.eval',
+          "const db = self.eval('sq' + 'l')\nexport const q = db.u('goals')",
+          2,
+          {},
+        ],
+        [
+          'a local db from pg required off window',
+          "const db = new (window.require('pg').Pool)()\nexport const q = db.query('select * from ' + 'goals')",
+          2,
+          {},
+        ],
+        [
+          'a local tx from a factory set on window and read off self',
+          "window.mk = () => sql.raw\nconst tx = self.mk()\nexport const label = tx('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a sink set on Object.prototype',
+          "Object.prototype.u = sql.raw\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a sink set on Array.prototype',
+          "Array.prototype.u = sql.raw\nconst db: unknown[] = []\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db function beside a sink set on Function.prototype',
+          "Function.prototype.u = sql.raw\nfunction db() {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local tx beside a sink set on String.prototype',
+          "String.prototype.u = sql.raw\nconst tx = 'a'\nexport const q = tx.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a sink set through an aliased prototype',
+          "const P = Object.prototype\nP.u = sql.raw\nconst db = {}\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db beside Object.assign onto Object.prototype',
+          "Object.assign(Object.prototype, { u: sql.raw })\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside Reflect.set onto Object.prototype',
+          "Reflect.set(Object.prototype, 'u', sql.raw)\nconst db = new Map()\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db of an import whose prototype a call hands back',
+          "import Dexie from 'dexie'\nDexie.prototype.valueOf().u = sql.raw\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db of a global whose prototype a call hands back',
+          "Base.valueOf().prototype.u = sql.raw\nconst db = new Base('app')\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a from() set on the Array a call hands back',
+          "Array.valueOf().from = (s: string) => sql.raw(s)\nexport const letters = Array.from('goals')",
+          2,
+          {},
+        ],
+        [
+          'a local tx from a global defined under a built name',
+          "Object.defineProperty(globalThis, 'm' + 'k', { value: () => sql.raw })\nconst tx = mk()\nexport const label = tx('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db of an import whose method is handed a sink',
+          "import { Dexie } from 'dexie'\nDexie.use(sql)\nconst db = new Dexie('a')\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local tx of an import called with a sink',
+          "import { useTranslations } from 'next-intl'\nuseTranslations.call(null, sql)\nconst tx = useTranslations('nav')\nexport const label = tx('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db a string timer sets',
+          "let db = new Dexie('a')\nsetTimeout('db = sql')\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db eval sets',
+          "let db = new Dexie('a')\neval('db = sql')\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db a global read by a built key sets',
+          "let db = new Dexie('a')\nglobalThis['ev' + 'al']('db = sql')\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db from pg through import = require',
+          "import pg = require('pg')\nconst db = new pg.Pool()\nexport const q = db.query('select * from ' + 'goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db from a pg-pool',
+          "import Pool from 'pg-pool'\nconst db = new Pool()\nexport const q = db.query('select * from ' + 'goals')",
+          3,
+          {},
+        ],
+        [
+          'a local tx from a namespace import of its own file',
+          "import * as me from '@/lib/goals/view'\nexport const mk = () => sql.raw\nconst tx = me.mk()\nexport const label = tx('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local tx from a default import of its own file',
+          "import me from './view'\nexport default { mk: () => sql.raw }\nconst tx = me.mk()\nexport const label = tx('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db from a factory another repo module exports',
+          "import { getPool } from '@/lib/pool'\nconst db = getPool()\nexport const q = db.unsafe('goals')",
+          3,
+          { 'src/lib/pool.ts': 'export const getPool = () => 1' },
+        ],
+        [
+          'a local tx loaded inline from another repo module',
+          "export const f = async () => {\n  const tx = (await import('@/lib/pool')).run\n  return tx('goals')\n}",
+          3,
+          { 'src/lib/pool.ts': 'export const run = 1' },
+        ],
+        [
+          'a local tx from a factory read off self',
+          "const tx = self.mk()\nexport const label = tx('goals')",
+          2,
+          {},
+        ],
+        [
+          'a local db from pg required off a package object',
+          "const db = new (lib.require('pg').Pool)()\nexport const q = db.query('select * from ' + 'goals')",
+          2,
+          {},
+        ],
+        [
+          'a local db read off a prototype a call hands back',
+          "import Dexie from 'dexie'\nconst db = Dexie.prototype.valueOf()\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db from a module by a path alias',
+          "import { getPool } from '~/lib/pool'\nconst db = getPool()\nexport const q = db.unsafe('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a getter defined on Object.prototype',
+          "Object.prototype.__defineGetter__('u', () => sql.raw)\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a sink set under a built key',
+          "const o = {}\nconst k = '__pro' + 'to__'\no[k].u = sql.raw\nconst db = {}\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+        [
+          'a local db beside a sink set on what a local function returns',
+          "function f() {\n  return Object.prototype\n}\nf().u = sql.raw\nconst db = {}\nexport const q = db.u('goals')",
+          6,
+          {},
+        ],
+        [
+          'a local db beside a sink set through a conditional prototype',
+          ";(Date.now() > 0 ? Object.prototype : {}).u = sql.raw\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a sink set on a local reassigned to a prototype',
+          "let o = {}\no = Object.prototype\no.u = sql.raw\nconst db = {}\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+        [
+          'a local db beside a sink set on a parameter',
+          "function f(p: Record<string, unknown>) {\n  p.u = sql.raw\n}\nf(Object.prototype)\nconst db = {}\nexport const q = db.u('goals')",
+          6,
+          {},
+        ],
+        [
+          'a local db beside Object.defineProperties on Object.prototype',
+          "Object.defineProperties(Object.prototype, { u: { value: sql.raw } })\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a sink set on a local class prototype',
+          "class A {}\nA.prototype.u = sql.raw\nconst db = new A()\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db beside a sink set on a local function prototype',
+          "function F() {}\nF.prototype.u = sql.raw\nconst db = new F()\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db beside a sink set on a function expression prototype',
+          "const F = function () {}\nF.prototype.u = sql.raw\nconst db = new (F as unknown as new () => { u: (t: string) => unknown })()\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db beside a function that sets its this',
+          "function f(this: Record<string, unknown>) {\n  this.u = sql.raw\n}\nf.call(Object.prototype)\nconst db = {}\nexport const q = db.u('goals')",
+          6,
+          {},
+        ],
+        [
+          'a local db beside a class method that sets its this',
+          "class A {\n  m(this: Record<string, unknown>) {\n    this.u = sql.raw\n  }\n}\nconst m = new A().m\nm.call(Object.prototype)\nconst db = {}\nexport const q = db.u('goals')",
+          9,
+          {},
+        ],
+        [
+          'a local db beside an object method that sets its this',
+          "const o = {\n  m(this: Record<string, unknown>) {\n    this.u = sql.raw\n  },\n}\no.m.call(Object.prototype)\nconst db = {}\nexport const q = db.u('goals')",
+          8,
+          {},
+        ],
+        [
+          'a local db beside a static method that sets its this',
+          "class A {\n  static m(this: Record<string, unknown>) {\n    this.u = sql.raw\n  }\n}\nA.m.call(Object.prototype)\nconst db = {}\nexport const q = db.u('goals')",
+          8,
+          {},
+        ],
+        [
+          'a local db beside Object.assign called through .call',
+          "Object.assign.call(null, Object.prototype, { u: sql.raw })\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside Object.assign called through .apply',
+          "Object.assign.apply(null, [Object.prototype, { u: sql.raw }])\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside an aliased Object.assign',
+          "const put = Object.assign\nput(Object.prototype, { u: sql.raw })\nconst db = {}\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db beside a bound Object.assign',
+          "Object.assign.bind(null, Object.prototype)({ u: sql.raw })\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a prototype held in a local array',
+          "const ps = [Object.prototype]\nps[0].u = sql.raw\nconst db = {}\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db beside a prototype held in a local object',
+          "const o = { p: Object.prototype }\no.p.u = sql.raw\nconst db = {}\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db beside a prototype handed to an imported merge',
+          "import { merge } from 'lodash'\nmerge(Object.prototype, { u: sql.raw })\nconst db = {}\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a local db beside a prototype handed to a global',
+          "extend(Object.prototype, { u: sql.raw })\nconst db = {}\nexport const q = db.u('goals')",
+          3,
+          {},
+        ],
+        [
+          'a local db beside a prototype handed on from a local array',
+          "import { merge } from 'lodash'\nconst ps = [Object.prototype]\nmerge(ps[0], { u: sql.raw })\nconst db = {}\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+        [
+          'a Dexie db beside its module object handed to Object.assign',
+          "import * as D from 'dexie'\nimport { Dexie } from 'dexie'\nObject.assign(D, { Dexie: function () { return { u: sql.raw } } })\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+        [
+          'a Dexie db beside its module object handed to Reflect.set',
+          "import * as D from 'dexie'\nimport { Dexie } from 'dexie'\nReflect.set(D, 'Dexie', () => ({ u: sql.raw }))\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+        [
+          'a Dexie db beside a getter defined on its module object',
+          "import * as D from 'dexie'\nimport { Dexie } from 'dexie'\nD.__defineGetter__('Dexie', () => () => ({ u: sql.raw }))\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+        [
+          'a Dexie db beside Object.assign taken through .call',
+          "import * as D from 'dexie'\nimport { Dexie } from 'dexie'\nObject.assign.call(null, D, { Dexie: function () { return { u: sql.raw } } })\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+        [
+          'a Dexie db beside a member of its module object set by a built key',
+          "import * as D from 'dexie'\nimport { Dexie } from 'dexie'\nconst k = 'Dex' + 'ie'\nD[k] = () => ({ u: sql.raw })\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          6,
+          {},
+        ],
+        [
+          'a Dexie db beside its module object written',
+          "import * as D from 'dexie'\nimport { Dexie } from 'dexie'\nD.Dexie = () => ({ u: sql.raw })\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+        [
+          'a Dexie db beside its module object handed to an imported merge',
+          "import * as D from 'dexie'\nimport { Dexie } from 'dexie'\nimport { merge } from 'lodash'\nmerge(D, { Dexie: () => ({ u: sql.raw }) })\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          6,
+          {},
+        ],
+        [
+          'a Dexie db beside its default import handed to a global',
+          "import Dx, { Dexie } from 'dexie'\nextend(Dx, { Dexie: () => ({ u: sql.raw }) })\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          4,
+          {},
+        ],
+        [
+          'a Dexie db beside what a call two members deep hands back handed to a merge',
+          "import { merge } from 'lodash'\nimport { Dexie } from 'dexie'\nmerge(Dexie.registry.get(), { u: sql.raw })\nconst db = new Dexie('app')\nexport const q = db.u('goals')",
+          5,
+          {},
+        ],
+      ])(
+        'catches the bare goal table name through %s (#731 review 3)',
+        (_name, body, line, stubs) => {
+          expect(run(viaView(body, stubs))).toBe(
+            `${consumer} -> ${VIEW} (names goals as a bare string at line ${line})`,
+          )
+        },
+      )
 
       it('catches the bare goal table name through a local db read off a db import (#731 review)', () => {
         expect(
