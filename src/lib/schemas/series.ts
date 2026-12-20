@@ -7,6 +7,7 @@ import {
   MAX_TITLE_LENGTH,
 } from '@/lib/schemas/event'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
+import { storableDateSchema } from '@/lib/schemas/instant'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
 import {
@@ -137,11 +138,11 @@ const seriesBaseShape = z.object({
   startMinutes: z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES),
   durationMin: z.number().int().positive(),
   timeZone: timeZoneSchema.nullable().optional(),
-  until: z.coerce.date().nullable().optional(),
+  until: storableDateSchema.nullable().optional(),
   // Not itself a column: createSeries stores it as `startsAt` (a rule edit never
   // regenerates before its local day, #202) and uses it to seed
   // `generatedThrough` so generation begins AT the anchor, not today.
-  anchorStartAt: z.coerce.date().optional(),
+  anchorStartAt: storableDateSchema.optional(),
 })
 
 type SeriesBase = z.infer<typeof seriesBaseShape>
@@ -261,8 +262,8 @@ export const createDaySeriesSchema = seriesBaseShape
       .nonempty()
       .refine((days) => new Set(days).size === days.length, 'Weekdays must not repeat'),
     timeZone: timeZoneSchema,
-    anchorStartAt: z.coerce.date(),
-    until: z.coerce.date(),
+    anchorStartAt: storableDateSchema,
+    until: storableDateSchema,
   })
   .refine(
     ({ anchorStartAt, until }) => {

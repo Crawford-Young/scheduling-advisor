@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { STORABLE_YEAR_MESSAGE, hasStorableYear, instantSchema } from '@/lib/schemas/instant'
 import { visibilitySchema } from '@/lib/schemas/visibility'
 import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, updateEventSchema } from '@/lib/schemas/event'
 import { wallClockSlotSchema } from '@/lib/schemas/series'
@@ -30,7 +31,9 @@ const allowFixed = z.boolean().optional()
 // Millisecond ISO times only (Date#toISOString): Postgres would keep a finer
 // time, which no Date the app reads back can represent.
 const MOVE_TIME_PRECISION = 3
-const moveTime = z.iso.datetime({ precision: MOVE_TIME_PRECISION })
+const moveTime = z.iso
+  .datetime({ precision: MOVE_TIME_PRECISION, abort: true })
+  .refine(hasStorableYear, { message: STORABLE_YEAR_MESSAGE })
 
 const moveSchema = z
   .object({ id: z.uuid(), startAt: moveTime, endAt: moveTime })
@@ -105,8 +108,8 @@ export type SeriesOccurrenceFields = z.infer<typeof seriesOccurrenceFieldsSchema
 export const updateSeriesOccurrencesSchema = z
   .object({
     eventId: z.uuid(),
-    startAt: z.iso.datetime().optional(),
-    endAt: z.iso.datetime().optional(),
+    startAt: instantSchema.optional(),
+    endAt: instantSchema.optional(),
     allDay: z.boolean().optional(),
     fields: seriesOccurrenceFieldsSchema.optional(),
     wallClockSlot: wallClockSlotSchema.optional(),
@@ -149,8 +152,8 @@ export const updateSeriesDaySchema = z
     eventId: z.uuid(),
     title: dayVariantSchema.shape.title,
     description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
-    startAt: z.iso.datetime().optional(),
-    endAt: z.iso.datetime().optional(),
+    startAt: instantSchema.optional(),
+    endAt: instantSchema.optional(),
     wallClockSlot: wallClockSlotSchema.optional(),
     allowFixed,
   })

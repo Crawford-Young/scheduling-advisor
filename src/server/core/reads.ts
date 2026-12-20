@@ -37,6 +37,7 @@ import {
   sanitizeUntrustedOrNull,
 } from '@/lib/mcp/untrusted-content'
 import { reportMessage } from '@/lib/report-error'
+import { instantSchema } from '@/lib/schemas/instant'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import { wallClockToUtc } from '@/lib/series-generation'
@@ -88,8 +89,6 @@ const SINGLE_ROW_LIMIT = 1
 /** One row past the page is asked for, so a cut is known without a count query. */
 const NEXT_PAGE_PROBE_ROWS = 1
 const YEAR_DIGITS = 4
-/** The first year a cursor's instant may hold: Postgres has no year 0. Four digits cap the last. */
-const MIN_INSTANT_YEAR = 1
 /** Postgres text cannot hold U+0000: a query carrying one would fail in the driver. */
 const NUL = String.fromCodePoint(0)
 /** Hour, minute, second and millisecond of the start of a day. */
@@ -277,9 +276,6 @@ function rangeDays({ from, to }: DateRange): number {
 // a request may ask for: a search hit (and so its cursor) may start in any
 // year an event can. Postgres has no year 0, which `z.iso.datetime()` takes:
 // such a cursor would fail the query instead of answering INVALID_CURSOR.
-const instantSchema = z.iso
-  .datetime()
-  .refine((instant) => Number(instant.slice(0, YEAR_DIGITS)) >= MIN_INSTANT_YEAR)
 const scheduleCursor = cursorSchema('schedule', { startAt: instantSchema, id: z.guid() })
 const searchCursor = cursorSchema('search', {
   anchor: instantSchema,
