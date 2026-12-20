@@ -187,10 +187,26 @@ const lockRelease = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock('@/server/chat-turn-lock', () => ({
   acquireChatTurnLock: vi.fn(async () => ({ status: 'held', release: lockRelease })),
 }))
-vi.mock('@/server/queries/tokens', () => ({
-  getTokenBalance: vi.fn().mockResolvedValue(100),
-  deductTokens: vi.fn().mockResolvedValue(undefined),
-}))
+// The charges storeChargedReply wrote: one per call whose write landed.
+const charges = vi.hoisted(() => vi.fn())
+// storeChargedReply writes the reply row and its charge as one batch (#871):
+// this fake stores the row in the in-memory db, then the charge, so a reply
+// insert that fails there rejects the whole write, row and charge together.
+vi.mock('@/server/queries/tokens', async () => {
+  const { db } = await import('@/db')
+  const { messages } = await import('@/db/schema')
+  return {
+    getTokenBalance: vi.fn().mockResolvedValue(100),
+    storeChargedReply: vi.fn(async (userId: string, total: number, reply: ChargedReply) => {
+      await db.insert(messages).values({
+        conversationId: reply.conversationId,
+        role: 'assistant',
+        content: reply.content,
+      })
+      charges(userId, total)
+    }),
+  }
+})
 vi.mock('@/lib/chat/context-builder', () => ({
   buildContextBlock: vi.fn().mockResolvedValue('test-context-block'),
 }))
@@ -223,7 +239,7 @@ vi.mock('@/lib/chat/message-content', async (importOriginal) => {
 
 import { streamText } from 'ai'
 import { auth } from '@/auth'
-import { deductTokens } from '@/server/queries/tokens'
+import type { ChargedReply } from '@/server/queries/tokens'
 import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { ratelimit } from '@/lib/redis'
 import { POST } from '@/app/api/chat/route'
@@ -382,8 +398,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     model.plan = [REFUSED, ANSWERED]
     await send('Plan my week', 'submit-message')
     await send('Plan my week', 'regenerate-message')
-    expect(deductTokens).toHaveBeenCalledTimes(1)
-    expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+    expect(charges).toHaveBeenCalledTimes(1)
+    expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
   })
 
   it('two Retries in a row still leave one user row', async () => {
@@ -451,7 +467,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     ])
     expect(model.calls).toBe(1)
     expect(streamText).not.toHaveBeenCalled()
-    expect(deductTokens).not.toHaveBeenCalled()
+    expect(charges).not.toHaveBeenCalled()
     expect(lockRelease).toHaveBeenCalledOnce()
   })
 
@@ -464,8 +480,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       { role: 'user', content: 'Show my balance' },
       { role: 'assistant', content: '' },
     ])
-    expect(deductTokens).toHaveBeenCalledOnce()
-    expect(deductTokens).toHaveBeenCalledWith('u1', TOOL_ONLY_CHARGE)
+    expect(charges).toHaveBeenCalledOnce()
+    expect(charges).toHaveBeenCalledWith('u1', TOOL_ONLY_CHARGE)
   })
 
   it('a regenerate after a tool-only turn is refused: nothing stored, run or charged', async () => {
@@ -481,7 +497,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     ])
     expect(model.calls).toBe(TOOL_ONLY.length)
     expect(streamText).not.toHaveBeenCalled()
-    expect(deductTokens).not.toHaveBeenCalled()
+    expect(charges).not.toHaveBeenCalled()
     expect(lockRelease).toHaveBeenCalledOnce()
   })
 
@@ -508,7 +524,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       { role: 'user', content: 'Show my balance' },
       { role: 'assistant', content: 'Here is your plan.' },
     ])
-    expect(deductTokens).toHaveBeenCalledOnce()
+    expect(charges).toHaveBeenCalledOnce()
   })
 
   // The send before it never reached the route (a 503 from the limiter, a
@@ -524,7 +540,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       { role: 'user', content: 'Plan my month' },
       { role: 'assistant', content: 'Here is your plan.' },
     ])
-    expect(deductTokens).toHaveBeenCalledTimes(2)
+    expect(charges).toHaveBeenCalledTimes(2)
   })
 
   // The rule reads the user row right before the reply, not any older one.
@@ -594,7 +610,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       ])
       expect(store.rows[2]!.clientMessageId).toBe(secondId)
       expect(model.calls).toBe(2)
-      expect(deductTokens).toHaveBeenCalledTimes(2)
+      expect(charges).toHaveBeenCalledTimes(2)
     })
 
     it('a resent identical question whose send never reached the route is answered', async () => {
@@ -605,7 +621,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       expect(retried.status).toBe(200)
       expect(stored().filter((row) => row.role === 'user')).toHaveLength(2)
       expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Here is your plan.' })
-      expect(deductTokens).toHaveBeenCalledTimes(2)
+      expect(charges).toHaveBeenCalledTimes(2)
     })
 
     it('a Retry of the answered question itself (its own id) is still refused', async () => {
@@ -617,7 +633,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
       expect(stored()).toHaveLength(2)
       expect(streamText).not.toHaveBeenCalled()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
     })
 
     // The first "yes" was stored and refused; the second hit a 429. Its Retry
@@ -638,7 +654,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         { role: 'assistant', content: 'Here is your plan.' },
       ])
       expect(model.calls).toBe(2)
-      expect(deductTokens).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledOnce()
     })
 
     // #878: under its client message id; the row keeps a server id of its own.
@@ -671,7 +687,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         ])
         expect(model.calls).toBe(1)
         expect(streamText).not.toHaveBeenCalled()
-        expect(deductTokens).not.toHaveBeenCalled()
+        expect(charges).not.toHaveBeenCalled()
         expect(lockRelease).toHaveBeenCalledOnce()
       },
     )
@@ -683,8 +699,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       await send('Plan my week', 'submit-message', id)
       await send('Plan my week', 'regenerate-message', id)
       expect(model.calls).toBe(1)
-      expect(deductTokens).toHaveBeenCalledOnce()
-      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
     })
 
     // The per-user lock is held here for both (#870 is out of scope): only
@@ -704,7 +720,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         { role: 'assistant', content: 'Here is your plan.' },
       ])
       expect(model.calls).toBe(1)
-      expect(deductTokens).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledOnce()
       expect(lockRelease).toHaveBeenCalledTimes(2)
     })
 
@@ -721,7 +737,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       expect(JSON.parse(retried.body)).toEqual(MESSAGE_STORED)
       expect(stored()).toHaveLength(4)
       expect(streamText).not.toHaveBeenCalled()
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
     })
 
     it('a resend of an unanswered turn by submit is refused too; only a Retry runs it', async () => {
@@ -739,12 +755,13 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         { role: 'user', content: 'Plan my week' },
         { role: 'assistant', content: 'Here is your plan.' },
       ])
-      expect(deductTokens).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledOnce()
     })
   })
 
   // #886: a charged turn whose reply row could not be stored as text still
   // leaves a row marking it answered, so its Retry is refused, not charged twice.
+  // #871: the text is written twice before the empty row stands in for it.
   describe('a charged turn whose reply could not be stored (#886)', () => {
     const retryAfter = async (fail: () => void): Promise<Answer> => {
       model.plan = [ANSWERED, ANSWERED]
@@ -757,7 +774,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
 
     it.each([
       ['its text could not be read', (): void => void (store.failExtract = true)],
-      ['its row failed to store', (): void => void (store.failReplyInserts = 1)],
+      ['its row failed to store twice', (): void => void (store.failReplyInserts = 2)],
     ])(
       '%s: an empty reply row marks it answered; the Retry is refused, charged once',
       async (_, fail) => {
@@ -769,21 +786,34 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         expect(retried.status).toBe(409)
         expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
         expect(model.calls).toBe(1)
-        expect(deductTokens).toHaveBeenCalledOnce()
-        expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+        expect(charges).toHaveBeenCalledOnce()
+        expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
       },
     )
 
+    it('its row failed to store once: the text lands on the second write, charged once', async () => {
+      const retried = await retryAfter(() => void (store.failReplyInserts = 1))
+      expect(stored()).toEqual([
+        { role: 'user', content: 'Plan my week' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(retried.status).toBe(409)
+      expect(JSON.parse(retried.body)).toEqual(REPLY_ANSWERED)
+      expect(model.calls).toBe(1)
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+    })
+
     it('no reply row at all could be stored: the turn is not charged, its Retry is, once', async () => {
-      const retried = await retryAfter(() => void (store.failReplyInserts = 2))
+      const retried = await retryAfter(() => void (store.failReplyInserts = 3))
       expect(retried.status).toBe(200)
       expect(stored()).toEqual([
         { role: 'user', content: 'Plan my week' },
         { role: 'assistant', content: 'Here is your plan.' },
       ])
       expect(model.calls).toBe(2)
-      expect(deductTokens).toHaveBeenCalledOnce()
-      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
     })
   })
 
@@ -810,7 +840,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       model.plan = [cut]
       await send('Plan my week', 'submit-message', randomUUID())
       expect(stored()).toEqual([{ role: 'user', content: 'Plan my week' }, MARKER])
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
     })
 
     it('its Retry runs the turn and is charged once; a second Retry is refused', async () => {
@@ -826,8 +856,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         { role: 'assistant', content: 'Here is your plan.' },
       ])
       expect(model.calls).toBe(2)
-      expect(deductTokens).toHaveBeenCalledOnce()
-      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
 
       // A second Retry, or the same Retry from another tab: already answered.
       const again = await send('Plan my week', 'regenerate-message', id)
@@ -835,7 +865,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       expect(JSON.parse(again.body)).toEqual(REPLY_ANSWERED)
       expect(stored()).toHaveLength(3)
       expect(model.calls).toBe(2)
-      expect(deductTokens).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledOnce()
     })
 
     it('the marker is never sent to the model', async () => {
@@ -853,7 +883,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       const id = randomUUID()
       await send('Plan my week', 'submit-message', id)
       await send('Plan my week', 'regenerate-message', id)
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       const retried = await send('Plan my week', 'regenerate-message', id)
       expect(retried.status).toBe(200)
       expect(stored()).toEqual([
@@ -862,8 +892,8 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
         MARKER,
         { role: 'assistant', content: 'Here is your plan.' },
       ])
-      expect(deductTokens).toHaveBeenCalledOnce()
-      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
     })
 
     it('a cut turn whose marker fails to store is still not charged; its Retry is, once', async () => {
@@ -872,15 +902,15 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       store.failCutOffInserts = 1
       await send('Plan my week', 'submit-message', id)
       expect(stored()).toEqual([{ role: 'user', content: 'Plan my week' }])
-      expect(deductTokens).not.toHaveBeenCalled()
+      expect(charges).not.toHaveBeenCalled()
       const retried = await send('Plan my week', 'regenerate-message', id)
       expect(retried.status).toBe(200)
       expect(stored()).toEqual([
         { role: 'user', content: 'Plan my week' },
         { role: 'assistant', content: 'Here is your plan.' },
       ])
-      expect(deductTokens).toHaveBeenCalledOnce()
-      expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
     })
 
     // A new question after a cut: the marker stays in the table but takes no

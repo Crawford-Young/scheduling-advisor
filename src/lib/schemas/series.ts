@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
-import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import {
+  MAX_COLOR_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_LOCATION_LENGTH,
+  MAX_TITLE_LENGTH,
+} from '@/lib/schemas/event'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
@@ -103,9 +108,9 @@ export type SeriesFreq = z.infer<typeof seriesFreqSchema>
 
 const seriesBaseShape = z.object({
   title: z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH),
-  description: z.string().nullable().optional(),
-  location: z.string().nullable().optional(),
-  color: z.string().nullable().optional(),
+  description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
+  location: z.string().max(MAX_LOCATION_LENGTH).nullable().optional(),
+  color: z.string().max(MAX_COLOR_LENGTH).nullable().optional(),
   visibility: visibilitySchema.optional(),
   // Fill fields like visibility (cybond-specs#8).
   ...detailVisibilityShape,

@@ -32,4 +32,21 @@ describe('lastMinuteOfDay', () => {
     expect(end.toISOString()).toBe('2026-03-29T00:59:00.000Z')
     expect(end.getDate()).toBe(28)
   })
+
+  // Santiago falls back at 24:00 on 2026-04-04 (UTC-3 to UTC-4): 23:00-23:59 happens twice.
+  it('takes the later 23:59 when a fall-back overlap ends the day', () => {
+    process.env['TZ'] = 'America/Santiago'
+    const end = lastMinuteOfDay(new Date(2026, 3, 4, 10))
+    expect(end.toISOString()).toBe('2026-04-05T03:59:00.000Z')
+    expect(end.getDate()).toBe(4)
+  })
+
+  // Havana falls back at 01:00 on 2026-11-01; the day before still ends at its one 23:59.
+  it('ignores a fall-back that happens after the day ends', () => {
+    process.env['TZ'] = 'America/Havana'
+    const end = lastMinuteOfDay(new Date(2026, 9, 31, 10))
+    expect(end.getHours()).toBe(23)
+    expect(end.getDate()).toBe(31)
+    expect(end.getTime()).toBe(new Date(2026, 9, 31, 23, 59).getTime())
+  })
 })

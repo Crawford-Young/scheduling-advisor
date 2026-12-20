@@ -44,6 +44,13 @@ export default defineConfig([
     },
   },
   {
+    // #871 (from #874): every route boundary file declares its return type.
+    files: ['src/app/**/error.tsx', 'src/app/**/loading.tsx', 'src/app/**/global-error.tsx'],
+    rules: {
+      '@typescript-eslint/explicit-module-boundary-types': 'error',
+    },
+  },
+  {
     rules: {
       'no-console': 'error',
     },

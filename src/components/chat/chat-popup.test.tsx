@@ -652,6 +652,26 @@ describe('ChatPopup', () => {
       expect(screen.getByTestId('cs-message-count')).toHaveTextContent('1')
     })
 
+    it('pauses the re-reads while the tab is hidden and resumes when it shows again', async () => {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get')
+      try {
+        pendingLatest()
+        await openPending()
+        visibility.mockReturnValue('hidden')
+        await pollTimes(3)
+        expect(getReplyPendingActionMock).not.toHaveBeenCalled()
+        visibility.mockReturnValue('visible')
+        await pollTimes(1)
+        expect(getReplyPendingActionMock).toHaveBeenCalledTimes(1)
+        // A hidden tick does not use up the poll limit.
+        visibility.mockReturnValue('hidden')
+        await pollTimes(REPLY_POLL_LIMIT)
+        expect(awaiting()).toBe('true')
+      } finally {
+        visibility.mockRestore()
+      }
+    })
+
     it('waits for nothing when no reply is pending, and never polls', async () => {
       getLatestConversationMock.mockResolvedValue({
         id: 'conv-1',

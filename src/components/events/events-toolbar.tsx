@@ -11,6 +11,8 @@ import {
 } from '@/lib/events-view'
 
 const SEARCH_DEBOUNCE_MS = 300
+// Past this a sent search the URL never echoed counts as failed, so the same text can go again.
+const PENDING_TTL_MS = 30_000
 const CONTROL_HEIGHT_CLASS = 'h-11'
 
 const TYPE_OPTIONS: readonly { readonly value: EventTypeFilter; readonly label: string }[] = [
@@ -82,6 +84,14 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
     }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [text, view.q, pending, navigate])
+
+  // A navigation that failed never echoes: forget what it sent, or the same text
+  // could not be sent again.
+  React.useEffect(() => {
+    if (pending.length === 0) return undefined
+    const timer = setTimeout(() => setPending([]), PENDING_TTL_MS)
+    return () => clearTimeout(timer)
+  }, [pending])
 
   return (
     <div className="flex flex-wrap items-center gap-2">
