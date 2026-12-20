@@ -29,6 +29,7 @@ import type { Viewport } from 'next'
 import React from 'react'
 import { navItemsFor, sidebarNavFor } from '@/lib/app-nav'
 import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
+import { SHELL_BOTTOM_PADDING_CLASS } from '@/lib/shell-padding'
 import { TOAST_MOBILE_BOTTOM } from '@/lib/tab-bar'
 import { FeedbackSlot } from '@/components/feedback/feedback-slot'
 
@@ -186,7 +187,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
               and a 16px gap; chat hides the fab and opts out (data-no-fab). */}
           <div
             data-app-content
-            className="flex-[1_0_auto] p-4 sm:p-6 md:pb-24 md:has-[[data-no-fab]]:pb-6"
+            className={`flex-[1_0_auto] p-4 sm:p-6 ${SHELL_BOTTOM_PADDING_CLASS} md:has-[[data-no-fab]]:pb-6`}
           >
             {children}
           </div>

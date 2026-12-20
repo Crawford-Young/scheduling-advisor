@@ -1746,6 +1746,20 @@ export async function goalRowCounts(userId: string): Promise<GoalRowCounts> {
   return { goals, measures, targets }
 }
 
+export interface ConstraintDeferral {
+  readonly deferrable: boolean
+  readonly deferred: boolean
+}
+
+/** `pg_constraint`'s `condeferrable` and `condeferred` for one named constraint, or null. */
+export async function constraintDeferral(name: string): Promise<ConstraintDeferral | null> {
+  const result = await db.execute<{ condeferrable: boolean; condeferred: boolean }>(
+    sql`SELECT condeferrable, condeferred FROM pg_constraint WHERE conname = ${name}`,
+  )
+  const row = result.rows[0]
+  return row ? { deferrable: row.condeferrable, deferred: row.condeferred } : null
+}
+
 export interface CheckInGoalSeed {
   /** The occurrence carries a one-item plan, so it is checked in on its session page. */
   readonly session: boolean

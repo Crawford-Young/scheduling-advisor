@@ -6,6 +6,8 @@
  * toasts and the Cy panel. Tailwind classes name it literally, e.g.
  * `max-md:bottom-(--tab-bar-clearance)`; never repeat the height.
  */
+/** The height in rem; `globals.css` declares the same value (pinned by `tab-bar.test.ts`). */
+export const TAB_BAR_HEIGHT_REM = 4
 export const TAB_BAR_HEIGHT_VAR = '--tab-bar-height'
 export const TAB_BAR_CLEARANCE_VAR = '--tab-bar-clearance'
 
