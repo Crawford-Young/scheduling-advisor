@@ -378,7 +378,10 @@ function latest(dates: readonly string[]): string {
   return dates.reduce((a, b) => (a > b ? a : b))
 }
 
-/** Checkpoints share the chart's y axis: same measure, and counted alike. */
+/**
+ * Checkpoints share the chart's y axis: same measure, window and aggregation, so a sum
+ * checkpoint is never drawn against a chart of single runs (#279).
+ */
 function timelineOf(
   target: OwnerTarget,
   goal: OwnerGoal,
@@ -393,7 +396,8 @@ function timelineOf(
       (t) =>
         t.kind === 'checkpoint' &&
         t.measureId === target.measureId &&
-        isCounting(t, m.dimension) === m.counting,
+        t.window === target.window &&
+        t.aggregation === target.aggregation,
     )
     .flatMap((t) =>
       t.dueOn === null

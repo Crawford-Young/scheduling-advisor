@@ -873,6 +873,16 @@ describe('chart timeline for a milestone (checkpoint markers and the target-date
     expect(weight?.timeline?.checkpoints.map((c) => c.value)).toEqual([80])
   })
 
+  it('marks only checkpoints with the chart’s own window and aggregation (#279)', () => {
+    const total = { ...checkpoint, id: 't8', label: '100 km in all', aggregation: 'sum' as const }
+    const last = { ...checkpoint, id: 't9', label: 'Last run 8 km', aggregation: 'latest' as const }
+    const mixed: OwnerGoal = { ...marathon, targets: [longRun, checkpoint, total, last] }
+    const [maxChart, , sumChart, latestChart] = charts(mixed)
+    expect(maxChart?.timeline?.checkpoints.map((c) => c.label)).toEqual(['A 10 km run'])
+    expect(sumChart?.timeline?.checkpoints.map((c) => c.label)).toEqual(['100 km in all'])
+    expect(latestChart?.timeline?.checkpoints.map((c) => c.label)).toEqual(['Last run 8 km'])
+  })
+
   it('stretches back to an entry a backdated target counts before the goal’s start', () => {
     const late = [measure({ entries: [entry('2027-01-01', 5), entry('2027-04-20', 30)] })]
     const early: OwnerGoal = {
