@@ -34,10 +34,12 @@ export const MIN_LEASE_SHARE = 0.5
 /**
  * How long before its function can be killed a round's leases end (#407
  * review): a round's deadline is its reader's request start plus that route's
- * `maxDuration`, less this, so a run that outlives its lease still has the time
- * to record `LeaseExpired` before the platform kills the function. A run cut
- * off writes nothing (its writes are one batch), and its calendar is free again
- * at the deadline, never held for `SYNC_LEASE_MS` (#411).
+ * `maxDuration`, less this, so a run whose batch reaches the database after its
+ * lease ended still has the time to record `LeaseExpired` before the platform
+ * kills the function. A run still in a Google call when the function is killed
+ * records nothing: its writes are one batch, its leftover lease only counts as
+ * an attempt, and its calendar is free again at the deadline, never held for
+ * `SYNC_LEASE_MS` (#411).
  */
 export const SYNC_DEADLINE_MARGIN_MS = 5_000
 
