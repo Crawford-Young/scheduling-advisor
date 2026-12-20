@@ -21,6 +21,16 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/do not call any creation tool/i)
   })
 
+  it('re-proposes a denied new event with proposeEvent, a denied update or delete with proposeAction', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toMatch(
+      /`\[DENY\] reason: \.\.\.` after a proposed new event[^.;]*`proposeEvent` again/,
+    )
+    expect(sys).toMatch(
+      /denied update or delete of an existing event is re-proposed with `proposeAction`/,
+    )
+  })
+
   it('no longer lists the direct event-create tools as advisor mutation tools', () => {
     const sys = buildSystemPrompt()
     // Calendar events are created via proposeEvent's approval card, so createEvent/
