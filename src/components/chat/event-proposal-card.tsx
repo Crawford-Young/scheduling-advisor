@@ -12,6 +12,7 @@ import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
+import { localEndOfDay } from '@/lib/local-end-of-day'
 import { wallClockSlotStart } from '@/components/forms/event-form-submit'
 import {
   ACCEPTED_BADGE_CLASS,
@@ -89,15 +90,6 @@ function buildRecurrenceSummary(
 // freq's rule shape).
 
 const MINUTES_PER_HOUR = 60
-// A local `YYYY-MM-DD` `until` date's END OF DAY, inclusive — the series stops
-// generating occurrences after this local instant.
-const UNTIL_END_HOUR = 23
-const UNTIL_END_MINUTE = 59
-const UNTIL_END_SECOND = 59
-const UNTIL_END_MS = 999
-// `until` from computeUntilFromCount is `'YYYY-MM-DD'` (1-based month); `Date`'s
-// month constructor arg is 0-based.
-const UNTIL_MONTH_OFFSET = 1
 // Noon on the typed date: no zone has a DST gap there (#628).
 const CLEAR_OF_ANY_GAP = '12:00'
 
@@ -112,21 +104,6 @@ function localDateTime(date: string, time: string): Date {
 function minutesSinceMidnight(time: string): number {
   const [h, min] = time.split(':').map(Number)
   return h! * MINUTES_PER_HOUR + min!
-}
-
-// Local end-of-day `Date` for a `'YYYY-MM-DD'` string (never `new
-// Date(dateStr)`, which parses UTC midnight — local-wall-clock invariant).
-function localEndOfDay(dateStr: string): Date {
-  const [year, month, day] = dateStr.split('-').map(Number)
-  return new Date(
-    year!,
-    month! - UNTIL_MONTH_OFFSET,
-    day!,
-    UNTIL_END_HOUR,
-    UNTIL_END_MINUTE,
-    UNTIL_END_SECOND,
-    UNTIL_END_MS,
-  )
 }
 
 interface SeriesRuleFields {

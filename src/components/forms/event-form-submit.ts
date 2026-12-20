@@ -10,6 +10,7 @@ import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import { shiftLocalDays } from '@/lib/calendar-shift'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
+import { localEndOfDay } from '@/lib/local-end-of-day'
 import { wallClockToUtc } from '@/lib/series-generation'
 
 const MINUTES_PER_HOUR = 60
@@ -22,9 +23,6 @@ export const UNTIL_END_HOUR = 23
 export const UNTIL_END_MINUTE = 59
 export const UNTIL_END_SECOND = 59
 export const UNTIL_END_MS = 999
-// `EventFormRecurrence.until` is `'YYYY-MM-DD'` (1-based month); `Date`'s
-// month constructor arg is 0-based.
-const UNTIL_MONTH_OFFSET = 1
 
 interface FullHourRange {
   readonly startAt: string
@@ -192,21 +190,6 @@ export interface SeriesSubmitInput {
 function localMinutesSinceMidnight(iso: string): number {
   const d = new Date(iso)
   return d.getHours() * MINUTES_PER_HOUR + d.getMinutes()
-}
-
-// Local end-of-day `Date` for a `'YYYY-MM-DD'` string (never `new
-// Date(dateStr)`, which parses UTC midnight — local-wall-clock invariant).
-function localEndOfDay(dateStr: string): Date {
-  const [year, month, day] = dateStr.split('-').map(Number)
-  return new Date(
-    year!,
-    month! - UNTIL_MONTH_OFFSET,
-    day!,
-    UNTIL_END_HOUR,
-    UNTIL_END_MINUTE,
-    UNTIL_END_SECOND,
-    UNTIL_END_MS,
-  )
 }
 
 /**
