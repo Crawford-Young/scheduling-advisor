@@ -510,6 +510,26 @@ describe('DayRatingEditor', () => {
         expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 5, note: 'home' })
       })
 
+      // The sheet reopened on the same day before its tap landed: it still shows
+      // the old rating, and a "Save note" sent with it would land last.
+      it('"Save note" on a reopened day waits for a tap still in flight, and keeps its rating', async () => {
+        const user = userEvent.setup()
+        let land: (value: unknown) => void = () => undefined
+        setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+        const first = renderEditor(3)
+        await user.click(radio(5))
+        first.unmount()
+        renderEditor(3)
+        await user.type(noteField(), 'Newer')
+        await user.click(saveNoteButton())
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        await act(async () => land({ data: { date: DATE, rating: 5 } }))
+        expect(setRatingMock.mock.calls).toEqual([
+          [{ date: DATE, rating: 5 }],
+          [{ date: DATE, rating: 5, note: 'Newer' }],
+        ])
+      })
+
       it('keeps what is being typed when its own saved note comes back from the server', async () => {
         const user = userEvent.setup()
         const { rerender, unmount } = renderEditor(3)
