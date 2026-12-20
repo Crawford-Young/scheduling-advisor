@@ -1,13 +1,15 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { TAB_BAR_HEIGHT_REM } from '@/lib/tab-bar'
 import { CHAT_FIXTURE_ID } from '../support/database'
 import { SEEDED_SESSION_EVENT_ID } from '../support/e2e-config'
 
 // Issue #91 / #87, reshaped by company-ops#31 track 1b: below md the sidebar is
-// gone and a 64px tab bar at the bottom carries the five primary destinations.
+// gone and a 4rem tab bar at the bottom carries the five primary destinations.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const MIN_MAIN_WIDTH_PX = 343
-const TAB_BAR_HEIGHT_PX = 64
+// Default root font size 16px: the bar is TAB_BAR_HEIGHT_REM rem tall.
+const TAB_BAR_HEIGHT_PX = TAB_BAR_HEIGHT_REM * 16
 const MIN_TAP_TARGET_PX = 44
 // Layout rounds to fractions of a pixel (a 44px box can measure 43.99998).
 const SUBPIXEL_PX = 0.5
@@ -58,7 +60,7 @@ for (const path of ['/calendar', '/events']) {
   })
 }
 
-test('the tab bar is 64px tall and sits at the bottom of the viewport', async ({ page }) => {
+test('the tab bar is 4rem tall and sits at the bottom of the viewport', async ({ page }) => {
   await page.goto('/calendar')
   const bar = page.locator(TAB_BAR)
   await expect(bar).toBeVisible()
