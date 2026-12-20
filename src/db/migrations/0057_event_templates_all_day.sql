@@ -1,0 +1,1 @@
+ALTER TABLE "event_templates" ADD COLUMN "all_day" boolean DEFAULT false NOT NULL;

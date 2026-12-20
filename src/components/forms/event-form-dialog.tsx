@@ -809,10 +809,14 @@ export function EventFormDialog({
   function applyTemplate(template: EventTemplate): void {
     setTitle(template.title)
     setColor((template.color as CalendarEventColor | null) ?? DEFAULT_COLOR)
-    // An all-day event keeps its whole day; a timed one takes the template's length,
-    // unless it is stored fixed and Fixed is still on: Save then sends no time, so
-    // the read-only fields keep showing the stored one.
-    if (!allDay && !(storedFixed && fixed)) {
+    // An all-day template makes the event all-day (#368), unless Fixed is on: Fixed
+    // locks All day, so the event keeps its time. An all-day event keeps its whole
+    // day; a timed one takes the template's length, unless it is stored fixed and
+    // Fixed is still on: Save then sends no time, so the read-only fields keep
+    // showing the stored one.
+    if (template.allDay) {
+      if (!fixed) setAllDay(true)
+    } else if (!allDay && !(storedFixed && fixed)) {
       setEndTime(templateEndTime(startTime, template.durationMinutes))
     }
   }

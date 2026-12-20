@@ -57,8 +57,8 @@ beforeEach(() => {
   proxy.calls.length = 0
   proxy.respond = ({ sql }) =>
     sql.startsWith('insert into')
-      ? [[TEMPLATE_ID, 'Morning run', 'Run', 45, null, []]]
-      : [['Run', START, END, null, []]]
+      ? [[TEMPLATE_ID, 'Morning run', 'Run', 45, false, null, []]]
+      : [['Run', START, END, false, null, []]]
   vi.mocked(auth).mockResolvedValue({ user: { id: USER } } as never)
   vi.mocked(checkRateLimit).mockResolvedValue('ok')
 })
@@ -83,4 +83,25 @@ it('selects one expression per column, in table order, each under its own name',
     .split(', ')
     .map((expression) => (expression === '"id"' ? 'user_id' : /as "(\w+)"$/.exec(expression)![1]))
   expect(aliases).toEqual(names)
+})
+
+it('sends an all-day event as an all-day template, a whole day long (#368)', async () => {
+  proxy.respond = ({ sql }) =>
+    sql.startsWith('insert into')
+      ? [[TEMPLATE_ID, 'Rest day', 'Rest', 1440, true, null, []]]
+      : [['Rest', '2026-12-10T00:00:00.000Z', '2026-12-10T23:59:00.000Z', true, null, []]]
+
+  const result = await saveEventAsTemplate({ eventId: EVENT_ID, name: 'Rest day' })
+
+  expect(result).toMatchObject({ data: { allDay: true, durationMinutes: 1440 } })
+  const [, selected] = /\) select (.*?) from "users"/.exec(theInsert().sql)!
+  const expressions = selected!.split(', ')
+  const allDayAt = expressions.findIndex((expression) => expression.endsWith('as "all_day"'))
+  const durationAt = expressions.findIndex((expression) =>
+    expression.endsWith('as "duration_minutes"'),
+  )
+  expect(expressions[allDayAt]).toMatch(/^\$(\d+)::boolean as "all_day"$/)
+  const param = (at: number) => Number(/^\$(\d+)/.exec(expressions[at]!)![1]) - 1
+  expect(theInsert().params[param(allDayAt)]).toBe(true)
+  expect(theInsert().params[param(durationAt)]).toBe(1440)
 })

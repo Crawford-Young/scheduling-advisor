@@ -251,6 +251,8 @@ function TemplateRow({
   onDelete,
 }: TemplateRowProps): React.JSX.Element {
   const color = knownColor(template.color)
+  // An all-day template (#368) fills the whole day, so it says so, not "24 h".
+  const length = template.allDay ? 'All day' : formatDuration(template.durationMinutes)
   return (
     <Row
       leading={
@@ -261,7 +263,7 @@ function TemplateRow({
         />
       }
       label={<span className="break-words">{template.name}</span>}
-      description={`${template.title} · ${formatDuration(template.durationMinutes)} · ${colorName(color)}`}
+      description={`${template.title} · ${length} · ${colorName(color)}`}
       stackTrailing
       trailing={
         <div className="flex flex-wrap gap-2">

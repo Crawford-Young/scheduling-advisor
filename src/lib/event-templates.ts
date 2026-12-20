@@ -15,6 +15,8 @@ export const MAX_TEMPLATE_TITLE_LENGTH = MAX_TITLE_LENGTH
 export const MAX_TEMPLATES = 50
 /** Longest kept duration: one day (the dialog's single date field holds no more). */
 export const MAX_TEMPLATE_DURATION_MINUTES = 24 * 60
+/** Duration an all-day template keeps: the whole day. */
+export const ALL_DAY_TEMPLATE_DURATION_MINUTES = MAX_TEMPLATE_DURATION_MINUTES
 /** Duration kept for an event with no usable start and end. */
 export const DEFAULT_TEMPLATE_DURATION_MINUTES = 60
 // A raw name or title this long is refused before it is counted.
@@ -40,6 +42,8 @@ export interface EventTemplate {
   readonly name: string
   readonly title: string
   readonly durationMinutes: number
+  /** Applying it makes an all-day event (#368). */
+  readonly allDay: boolean
   readonly color: string | null
   readonly details: readonly DetailBlock[]
 }
@@ -116,6 +120,8 @@ export const createTemplateSchema = z.strictObject({
   name: templateNameSchema,
   title: templateTitleSchema,
   durationMinutes: templateDurationSchema,
+  // Required, as details is, so a whole-row update never drops it.
+  allDay: z.boolean(),
   color: z.string().max(MAX_COLOR_LENGTH).nullable(),
   details: templateDetailsSchema,
 })
@@ -129,6 +135,29 @@ export function templateDurationMinutes(startAt: Date | null, endAt: Date | null
   const minutes = Math.round((endAt.getTime() - startAt.getTime()) / MS_PER_MINUTE)
   if (minutes <= 0) return DEFAULT_TEMPLATE_DURATION_MINUTES
   return Math.min(minutes, MAX_TEMPLATE_DURATION_MINUTES)
+}
+
+/** The event times a template keeps. */
+interface TemplateTimeSource {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+}
+
+/** A template's length and all-day flag. */
+interface TemplateTime {
+  readonly durationMinutes: number
+  readonly allDay: boolean
+}
+
+/**
+ * How long a template saved from an event is, and whether it is all-day: an
+ * all-day event stays all-day, the whole day long (#368); a timed one keeps its
+ * own length, even one that happens to run 00:00 to 23:59.
+ */
+export function templateTime(event: TemplateTimeSource): TemplateTime {
+  if (event.allDay) return { durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES, allDay: true }
+  return { durationMinutes: templateDurationMinutes(event.startAt, event.endAt), allDay: false }
 }
 
 /**
