@@ -164,8 +164,10 @@ export type SyncOutcome =
   | { readonly kind: 'failed'; readonly error: string }
   /**
    * The guard found the lease another run's or freed (a Restore, a disconnect),
-   * or the calendar deselected. A run that outlived its own lease is `failed`
-   * with `SYNC_LEASE_EXPIRED_ERROR` instead (#407 review).
+   * or the calendar deselected; or a later guard missed (2201E: a donor move's
+   * miss, a kind change's spared row); or the LeaseExpired record failed. A run
+   * that outlived its own lease is otherwise `failed` with
+   * `SYNC_LEASE_EXPIRED_ERROR` (#407 review).
    */
   | { readonly kind: 'lost-lease' }
 
