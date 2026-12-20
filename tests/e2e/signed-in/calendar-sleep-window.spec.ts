@@ -1,5 +1,6 @@
-import type { Locator, Page, Response } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { openAfterFirstLoad } from '../support/first-load'
 import { readCalendarPrefs, seedFixedEvents, type FixedEventSeed } from '../support/database'
 import { SEEDED_USER } from '../support/e2e-config'
 
@@ -21,8 +22,6 @@ const WEEK_START = '2027-11-12'
 const DAYS_PER_WEEK = 7
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const COLD_ROUTE_TIMEOUT_MS = 90_000
-// A first load on a cold route plus its refresh, inside COLD_ROUTE_TIMEOUT_MS.
-const FIRST_LOAD_TIMEOUT_MS = 60_000
 const MINUTES_PER_HOUR = 60
 const HOURS_PER_DAY = 24
 // The seeded user's prefs row keeps the columns' defaults, 09:00 and 17:00,
@@ -83,29 +82,10 @@ function hourLabels(first: number, last: number): string[] {
   return Array.from({ length: last - first + 1 }, (_, i) => hourLabel(first + i))
 }
 
-/**
- * The refresh that ends a browser's first load: the app shell stores the
- * browser's zone in the `tz` cookie, then re-reads the page once.
- */
-function isFirstLoadRefresh(response: Response): boolean {
-  const request = response.request()
-  return (
-    request.method() === 'GET' &&
-    request.resourceType() === 'fetch' &&
-    request.headers()['next-router-prefetch'] === undefined &&
-    new URL(response.url()).pathname === '/calendar' &&
-    response.ok()
-  )
-}
-
 async function openWeek(page: Page): Promise<Locator> {
   await seedFixedEvents(FIXTURES)
   await page.clock.setFixedTime(new Date(SATURDAY_10AM_NEW_YORK))
-  const [refresh] = await Promise.all([
-    page.waitForResponse(isFirstLoadRefresh, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-    page.goto(`/calendar?view=week&date=${WEEK_START}`, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-  ])
-  await refresh.finished()
+  await openAfterFirstLoad(page, `/calendar?view=week&date=${WEEK_START}`)
   const region = page.getByRole('region', { name: 'Week calendar', exact: true })
   await expect(region).toBeVisible()
   return region

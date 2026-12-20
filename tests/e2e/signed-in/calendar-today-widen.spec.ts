@@ -1,5 +1,6 @@
-import type { Locator, Page, Response } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { openAfterFirstLoad } from '../support/first-load'
 
 // #762 (owner ticket): in Week and 3 days, Today goes to the range holding
 // today AND widens today's column to about twice the others; Today again, an
@@ -15,8 +16,6 @@ const SATURDAY_10AM_NEW_YORK = '2026-12-12T15:00:00Z'
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const PHONE_VIEWPORT = { width: 390, height: 844 }
 const COLD_ROUTE_TIMEOUT_MS = 90_000
-// A first load on a cold route plus its refresh, inside COLD_ROUTE_TIMEOUT_MS.
-const FIRST_LOAD_TIMEOUT_MS = 60_000
 const TODAY_WEEK_START = '2026-12-11'
 const PREVIOUS_WEEK_START = '2026-12-04'
 const NEXT_WEEK_START = '2026-12-18'
@@ -38,28 +37,9 @@ const PHONE_WIDENING_PX = 20
 
 test.use({ timezoneId: TIME_ZONE })
 
-/**
- * The refresh that ends a browser's first load: the app shell stores the
- * browser's zone in the `tz` cookie, then re-reads the page once.
- */
-function isFirstLoadRefresh(response: Response): boolean {
-  const request = response.request()
-  return (
-    request.method() === 'GET' &&
-    request.resourceType() === 'fetch' &&
-    request.headers()['next-router-prefetch'] === undefined &&
-    new URL(response.url()).pathname === '/calendar' &&
-    response.ok()
-  )
-}
-
 async function openAtRest(page: Page, url: string): Promise<void> {
   await page.clock.setFixedTime(new Date(SATURDAY_10AM_NEW_YORK))
-  const [refresh] = await Promise.all([
-    page.waitForResponse(isFirstLoadRefresh, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-    page.goto(url, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-  ])
-  await refresh.finished()
+  await openAfterFirstLoad(page, url)
 }
 
 function region(page: Page, name: string): Locator {
