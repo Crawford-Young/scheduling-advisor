@@ -42,18 +42,25 @@ import { setDayRating } from '@/server/actions/day-ratings'
 // this tab that changes the day's rating (this field's, its host's, or another
 // surface's, told through `trackDayWrite`), those sent while they wait included,
 // and go out with the rating the newest one that took leaves the server holding;
-// when none took, with the rating held before them. A newer note write of the
-// day sent meanwhile replaces a waiting save made on going away. A write that has landed counts from the moment it
-// lands, whether or not the field has rendered since, and a clear that landed
-// is followed by nothing. A clear the host carried takes with it the text the
-// field held when it was sent: once it lands that text is emptied, and only
-// text changed since stays, unsaved, beside a rating picked since. A refused
-// clear changes nothing.
+// when none took, with the rating held before them. Such note writes of a day,
+// from any field, queue in the order made, and one made while others queue
+// waits too; once the rating writes land they all go out, in that order. None
+// is dropped for a newer one, so the newest text, sent last, lands last. A
+// write that has landed counts from the moment it lands, whether or not the
+// field has rendered since. A clear that landed is followed by nothing: "Save
+// note" says the day was cleared, and the field keeps that until the host's
+// `stored` moves. A clear the host carried takes with it the text the field
+// held when it was sent: once it lands that text is emptied, and only text
+// changed since stays, unsaved, beside a rating picked since. A refused clear
+// changes nothing. A "Save note" whose field has gone by the time its write
+// fails says so in a toast, as the save made on going away does.
 
 /** The line a host announces once a note save landed. */
 export const NOTE_SAVED = 'Note saved.'
 /** What "Save note" answers, through the host's alert, when the text is the saved note. */
 export const NOTE_UNCHANGED = 'Nothing new to save.'
+/** What "Save note" answers when a clear of the day landed: the note went with the rating. */
+export const NOTE_DAY_CLEARED = 'The day’s rating was cleared, so the note was not saved.'
 
 const NOTE_FAILED = 'Failed to save note'
 const NOTE_HINT = 'Only you can see it. Clearing the rating removes the note.'
@@ -90,12 +97,14 @@ interface LandedDayWrite {
   readonly took: boolean
 }
 
+/** A note write waiting for a day's rating writes; told how they landed. */
+type QueuedNoteWrite = (landed: readonly LandedDayWrite[]) => void
+
 // Every write in flight in this tab that changes a day's rating, per day, in the
 // order sent: server actions go out one at a time, so that is also the order
-// they land in. And how many note writes each day has sent, so a save waiting
-// on those writes knows whether a newer note went out meanwhile.
+// they land in. And the note writes waiting on them, per day, in the order made.
 const dayWrites = new Map<string, Set<DayWrite>>()
-const noteWrites = new Map<string, number>()
+const queuedNoteWrites = new Map<string, QueuedNoteWrite[]>()
 
 /**
  * Holds a write of `date`'s rating, `before` to `rating` (null clears the day),
@@ -121,14 +130,34 @@ function dayWritesInFlight(date: string): boolean {
   return (dayWrites.get(date)?.size ?? 0) > 0
 }
 
-/** Counts a note write of `date` going out; returns the count. */
-function noteWriteSent(date: string): number {
-  const count = (noteWrites.get(date) ?? 0) + 1
-  noteWrites.set(date, count)
-  return count
+/**
+ * Whether a note write of `date` must wait: its rating writes are in flight,
+ * or note writes made earlier wait on them.
+ */
+function noteWriteMustWait(date: string): boolean {
+  return dayWritesInFlight(date) || queuedNoteWrites.has(date)
 }
 
-/** Waits for every write of `date`'s rating in flight, and any sent meanwhile; in the order sent. */
+/**
+ * Sends `write` once every rating write of `date` in flight has landed, after
+ * the note writes queued before it: all of them go out together, in the order
+ * made, so the newest text lands last.
+ */
+function queueNoteWrite(date: string, write: QueuedNoteWrite): void {
+  const queue = queuedNoteWrites.get(date)
+  if (queue !== undefined) {
+    queue.push(write)
+    return
+  }
+  const fresh = [write]
+  queuedNoteWrites.set(date, fresh)
+  void landDayWrites(date).then((landed) => {
+    queuedNoteWrites.delete(date)
+    for (const send of fresh) send(landed)
+  })
+}
+
+/** Waits for every write of `date`'s rating in flight and any sent meanwhile, in the order sent. */
 async function landDayWrites(date: string): Promise<readonly LandedDayWrite[]> {
   const landed: LandedDayWrite[] = []
   // A landed write has left the set by the time its round is read.
@@ -315,8 +344,6 @@ export function DayNoteField({
       const flight = inFlight.current
       const known = flight !== null && flight.note !== null ? flight.note.note : last.saved
       if (parsed.data === known) return
-      // This save is a note write of the day: one waiting from an earlier field gives way.
-      const sent = noteWriteSent(last.date)
       const leave = (withRating: DayRating | null): void => {
         if (withRating === null) return
         // Nothing is left on screen to show a failure in, so a toast says it; a
@@ -330,18 +357,24 @@ export function DayNoteField({
       // A rating write of this field's that landed since the last render, else
       // the host's `stored`. A clear that landed took the note with it: nothing
       // follows it.
-      if (!dayWritesInFlight(last.date)) {
+      if (!noteWriteMustWait(last.date)) {
         return leave(lastLanded.current !== null ? lastLanded.current.rating : last.stored)
       }
       // Writes in flight, from any surface, are changing the day's rating: which
       // one the server holds is known once they land, and this write goes after
       // them (sent earlier, it would land first and they would take its rating
-      // back; sent with a rating they replace, it would put that rating back).
-      void landDayWrites(last.date).then((landed) => {
-        // A newer note write went out meanwhile, with newer text.
-        if (noteWrites.get(last.date) !== sent) return
-        leave(ratingAfter(landed, lastLanded.current))
-      })
+      // back; sent with a rating they replace, it would put that rating back),
+      // and after the note writes already waiting, whose text is older.
+      queueNoteWrite(last.date, (landed) => leave(ratingAfter(landed, lastLanded.current)))
+    }
+  }, [])
+  // Whether the field has gone: a "Save note" that fails after that has no
+  // field left to show it beside, so a toast says it.
+  const gone = React.useRef(false)
+  React.useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
     }
   }, [])
 
@@ -410,7 +443,6 @@ export function DayNoteField({
     // The typed text stays in the field whether or not the save lands. Text the
     // schema refuses still goes to the server, whose reason is then shown.
     const sent = typed.success ? { note: typed.data } : null
-    noteWriteSent(date)
     writing.current = true
     setSaving(true)
     // A thrown action (network) reads as a failed write, never a crash.
@@ -428,49 +460,60 @@ export function DayNoteField({
     return write
   }
 
-  /**
-   * "Save note": the text with the rating the server holds, which counts a
-   * rating write that landed before the host has shown it as `stored`.
-   */
+  /** The rating the server holds, a landed write the host has not shown as `stored` included. */
+  function heldRating(): DayRating | null {
+    return settled.current !== null ? settled.current.rating : stored
+  }
+
+  /** How a "Save note" write landed, told to the host, and in a toast once the field has gone. */
+  function answer(failure: string | null): void {
+    if (failure !== null && gone.current) toast.error(leaveFailedText(date))
+    onSaved(failure)
+  }
+
+  /** "Save note": the text with the rating the server holds. */
   function save(): void {
     if (busy || writing.current) return
     // The saved text again (outer spaces aside) is no write: the press is still answered.
     if (!dirty) return onSaved(NOTE_UNCHANGED)
-    if (!dayWritesInFlight(date)) {
-      const current = settled.current !== null ? settled.current.rating : stored
-      if (current === null) return
+    if (!noteWriteMustWait(date)) {
+      const current = heldRating()
+      // A clear landed and took the note with it: writing now would bring the day back.
+      if (current === null) return onSaved(NOTE_DAY_CLEARED)
       onSaving()
-      void send(current).then(onSaved)
+      void send(current).then(answer)
       return
     }
     // A write of the day's rating is in flight, maybe from a surface that has
     // gone (a sheet reopened before its tap landed): sent now, this note would
     // land after it with the rating it replaces. So it waits, as the save made
-    // on going away does, which it replaces (it is the newer note write).
-    noteWriteSent(date)
+    // on going away does, in the order made.
     onSaving()
     writing.current = true
     setSaving(true)
     // Its text counts as on its way, so going away meanwhile does not send it twice.
     flying.current = { note: typed.success ? { note: typed.data } : null }
-    void landDayWrites(date).then((landed) => {
+    queueNoteWrite(date, (landed) => {
       writing.current = false
       flying.current = null
       const current = ratingAfter(landed, settled.current)
-      // A clear landed and took the note with it: writing now would bring the day back.
-      if (current !== null) return void send(current).then(onSaved)
+      // What the server holds now, cleared included, until the host's `stored` moves:
+      // a later press or the save made on going away sends with it, or not at all.
+      settled.current = { rating: current }
+      if (current !== null) return void send(current).then(answer)
       setSaving(false)
-      onSaved(NOTE_FAILED)
+      onSaved(NOTE_DAY_CLEARED)
     })
   }
 
   // A reload, a closed tab or a phone putting the browser away unmounts nothing,
   // so the page going out of sight saves unsaved text as "Save note" does. It
-  // waits for nothing: with a write in flight it is skipped (the save made on
-  // going away still follows that write inside the app). The browser may end
-  // the page before a save sent here lands.
+  // waits for nothing: with a write in flight, or a note write waiting on one,
+  // it is skipped (the save made on going away still follows that write inside
+  // the app), and after a clear landed it writes and says nothing. The browser
+  // may end the page before a save sent here lands.
   const saveOnHide = React.useEffectEvent((): void => {
-    if (!dirty || !typed.success || dayWritesInFlight(date)) return
+    if (!dirty || !typed.success || noteWriteMustWait(date) || heldRating() === null) return
     save()
   })
   React.useEffect(() => {

@@ -516,14 +516,18 @@ describe('DayRatingEditor', () => {
         const user = userEvent.setup()
         let land: (value: unknown) => void = () => undefined
         setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
-        const first = renderEditor(3)
-        await user.click(radio(5))
-        first.unmount()
-        renderEditor(3)
-        await user.type(noteField(), 'Newer')
-        await user.click(saveNoteButton())
-        expect(setRatingMock).toHaveBeenCalledTimes(1)
-        await act(async () => land({ data: { date: DATE, rating: 5 } }))
+        try {
+          const first = renderEditor(3)
+          await user.click(radio(5))
+          first.unmount()
+          renderEditor(3)
+          await user.type(noteField(), 'Newer')
+          await user.click(saveNoteButton())
+          expect(setRatingMock).toHaveBeenCalledTimes(1)
+        } finally {
+          // Lands even when an assertion above failed, so no tap stays in flight for the next test.
+          await act(async () => land({ data: { date: DATE, rating: 5 } }))
+        }
         expect(setRatingMock.mock.calls).toEqual([
           [{ date: DATE, rating: 5 }],
           [{ date: DATE, rating: 5, note: 'Newer' }],
