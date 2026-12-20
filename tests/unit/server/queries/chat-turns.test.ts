@@ -13,8 +13,10 @@ const chain = vi.hoisted(() => {
   const orderBy = vi.fn(() => ({ limit }))
   const where = vi.fn(() => ({ orderBy }))
   const innerJoin = vi.fn(() => ({ where }))
-  const from = vi.fn(() => ({ innerJoin }))
+  const leftJoin = vi.fn()
+  const from = vi.fn(() => ({ innerJoin, leftJoin }))
   const select = vi.fn(() => ({ from }))
+  const as = vi.fn()
   const returning = vi.fn()
   const onConflictDoNothing = vi.fn(() => ({ returning }))
   const values = vi.fn(() => ({ onConflictDoNothing }))
@@ -23,6 +25,8 @@ const chain = vi.hoisted(() => {
     select,
     from,
     innerJoin,
+    leftJoin,
+    as,
     where,
     orderBy,
     limit,
@@ -35,7 +39,12 @@ const chain = vi.hoisted(() => {
 vi.mock('@/db', () => ({ db: { select: chain.select, insert: chain.insert } }))
 
 import { messages } from '@/db/schema'
-import { getNewestTurn, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
+import {
+  getNewestTurn,
+  getNewestTurnAndBalance,
+  readResentTurn,
+  storeUserTurn,
+} from '@/server/queries/chat-turns'
 
 const OWNER = '4a000000-0000-4000-8000-00000000004a'
 const CONVO = '4c000000-0000-4000-8000-00000000004c'
@@ -250,5 +259,79 @@ describe('storeUserTurn (#878)', () => {
   it('throws what the insert throws', async () => {
     chain.returning.mockRejectedValueOnce(new Error('db down'))
     await expect(storeUserTurn(CONVO, TEXT, CLIENT_ID)).rejects.toThrow('db down')
+  })
+})
+
+// #871: the chat page reads the newest turn and the balance together, in ONE
+// statement, so one snapshot: two reads could straddle a reply's commit and
+// show the reply beside the balance from before its charge. The read against
+// a real Postgres, and the race: tests/integration/reply-charge.pg.test.ts.
+describe('getNewestTurnAndBalance (#871)', () => {
+  const NEWEST = { role: 'newest.role', createdAt: 'newest.created_at' }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    chain.limit.mockReturnValue({ as: chain.as })
+    chain.as.mockReturnValue(NEWEST)
+    chain.leftJoin.mockResolvedValue([
+      { tokenBalance: '98', newestTurn: { role: 'assistant', createdAt: SENT } },
+    ])
+  })
+
+  it('answers the newest turn and the balance', async () => {
+    await expect(getNewestTurnAndBalance(OWNER, CONVO)).resolves.toEqual({
+      newestTurn: { role: 'assistant', createdAt: SENT },
+      tokenBalance: 98,
+    })
+  })
+
+  it('reads both in one statement: the balance beside the newest turn of the caller’s own chat', async () => {
+    await getNewestTurnAndBalance(OWNER, CONVO)
+    expect(chain.select).toHaveBeenCalledTimes(2)
+    // The newest turn, scoped as getNewestTurn's, as a subquery.
+    expect(chain.select).toHaveBeenNthCalledWith(1, {
+      role: messages.role,
+      createdAt: messages.createdAt,
+    })
+    const where = query((chain.where.mock.calls[0] as unknown[])[0])
+    expect(where.sql).toBe(
+      '("messages"."conversation_id" = $1 and "conversations"."user_id" = $2 and ' +
+        '"conversations"."deleted_at" is null)',
+    )
+    expect(where.params).toEqual([CONVO, OWNER])
+    expect(chain.limit).toHaveBeenCalledWith(1)
+    expect(chain.as).toHaveBeenCalledWith('newest')
+    // The one statement: the balance as a scalar subquery, and that turn left-joined.
+    const fields = (chain.select.mock.calls[1] as unknown[])[0] as {
+      readonly tokenBalance: unknown
+      readonly newestTurn: unknown
+    }
+    expect(fields.newestTurn).toEqual(NEWEST)
+    const balance = query(fields.tokenBalance)
+    expect(balance.sql).toBe(
+      '(select coalesce(sum("token_ledger"."amount"), 0) from "token_ledger" ' +
+        'where "token_ledger"."user_id" = $1)',
+    )
+    expect(balance.params).toEqual([OWNER])
+    expect(query((chain.from.mock.calls[1] as unknown[])[0]).sql).toBe('(select 1) as "one"')
+    const [joined, on] = chain.leftJoin.mock.calls[0] as unknown[]
+    expect(joined).toBe(NEWEST)
+    expect(query(on).sql).toBe('true')
+  })
+
+  it('a conversation with no rows (or not the caller’s) has no newest turn; 0 credits is 0', async () => {
+    chain.leftJoin.mockResolvedValueOnce([{ tokenBalance: '0', newestTurn: null }])
+    await expect(getNewestTurnAndBalance(OWNER, CONVO)).resolves.toEqual({
+      newestTurn: undefined,
+      tokenBalance: 0,
+    })
+  })
+
+  it('answers no turn and 0 credits when the read answers no row', async () => {
+    chain.leftJoin.mockResolvedValueOnce([])
+    await expect(getNewestTurnAndBalance(OWNER, CONVO)).resolves.toEqual({
+      newestTurn: undefined,
+      tokenBalance: 0,
+    })
   })
 })

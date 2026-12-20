@@ -91,7 +91,7 @@ vi.mock('@/server/queries/conversation-expiry', () => ({
 }))
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: vi.fn().mockResolvedValue(100),
-  deductTokens: vi.fn().mockResolvedValue(undefined),
+  storeChargedReply: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/lib/chat/context-builder', () => ({
   buildContextBlock: vi.fn().mockResolvedValue('test-context-block'),
@@ -292,7 +292,7 @@ describe('/api/chat wire request', () => {
     )
     expect(chunks.some((chunk) => chunk.type === 'error')).toBe(false)
     // #275, owner ruling: the refused turn is not charged.
-    const { deductTokens } = await import('@/server/queries/tokens')
-    expect(deductTokens).not.toHaveBeenCalled()
+    const { storeChargedReply } = await import('@/server/queries/tokens')
+    expect(storeChargedReply).not.toHaveBeenCalled()
   })
 })

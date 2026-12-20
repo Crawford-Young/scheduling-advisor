@@ -6,8 +6,7 @@ import { conversations } from '@/db/schema'
 import { eq, and, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { getConversationMessages } from '@/server/queries/conversations'
-import { getTokenBalance } from '@/server/queries/tokens'
-import { getNewestTurn } from '@/server/queries/chat-turns'
+import { getNewestTurnAndBalance } from '@/server/queries/chat-turns'
 import { getChatTurnInFlight } from '@/server/chat-turn-lock'
 import { isReplyPending } from '@/lib/chat/reply-pending'
 import { getActiveSignupDeal } from '@/server/promotions'
@@ -70,11 +69,12 @@ export default async function ChatPage({
   // a message read that ran before it landed and a lock read that ran after it
   // was freed. That miss would show a lone user turn with no reply coming.
   const inFlightConversation = await getChatTurnInFlight(session.user.id)
-  const [initialMessages, tokenBalance, signupDeal, newestTurn] = await Promise.all([
+  // The newest turn and the balance are one read, so one snapshot (#871): a
+  // reply that lands mid-load is shown with its charge, or neither is.
+  const [initialMessages, signupDeal, { newestTurn, tokenBalance }] = await Promise.all([
     getConversationMessages(conversationId),
-    getTokenBalance(session.user.id),
     getActiveSignupDeal(),
-    getNewestTurn(session.user.id, conversationId),
+    getNewestTurnAndBalance(session.user.id, conversationId),
   ])
   // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
   // layout shows Cy still replying and re-reads the page until the reply lands.

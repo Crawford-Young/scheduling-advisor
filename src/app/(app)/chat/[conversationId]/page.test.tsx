@@ -26,14 +26,18 @@ vi.mock('@/db', () => ({
 vi.mock('@/server/queries/conversations', () => ({
   getConversationMessages: (id: string) => messagesMock(id),
 }))
-vi.mock('@/server/queries/tokens', () => ({
-  getTokenBalance: (userId: string) => balanceMock(userId),
-}))
 vi.mock('@/server/queries/day-reflection', () => ({
   getDayReflection: () => reflectionMock(),
 }))
+// #871: the newest turn and the balance are one read (one snapshot).
+const newestTurnAndBalanceMock = vi.hoisted(() =>
+  vi.fn(async (userId: string, conversationId: string) => ({
+    newestTurn: await newestTurnMock(userId, conversationId),
+    tokenBalance: await balanceMock(userId),
+  })),
+)
 vi.mock('@/server/queries/chat-turns', () => ({
-  getNewestTurn: (userId: string, conversationId: string) => newestTurnMock(userId, conversationId),
+  getNewestTurnAndBalance: newestTurnAndBalanceMock,
 }))
 vi.mock('@/server/chat-turn-lock', () => ({
   getChatTurnInFlight: (userId: string) => inFlightMock(userId),
@@ -161,6 +165,14 @@ describe('ChatPage', () => {
     expect(balanceMock).toHaveBeenCalledWith('user-1')
     expect(prefill()).toBe('none')
     expect(reflectionMock).not.toHaveBeenCalled()
+  })
+
+  // #871: two reads could straddle a reply's commit and show the reply beside
+  // the balance from before its charge; one read is one snapshot.
+  it('reads the newest turn and the balance in one read', async () => {
+    await renderPage()
+    expect(newestTurnAndBalanceMock).toHaveBeenCalledTimes(1)
+    expect(newestTurnAndBalanceMock).toHaveBeenCalledWith('user-1', CONVO_ID)
   })
 
   // cybond-specs#29: the day reflection seeds an empty check-in chat; the
