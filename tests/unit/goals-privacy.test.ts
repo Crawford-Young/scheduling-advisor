@@ -1175,14 +1175,6 @@ const SQL_SINK_CALLS: ReadonlySet<string> = new Set([
 /** Receivers whose every call is a SQL sink: drizzle's `sql`, and a db or transaction by name. */
 const SQL_SINK_ROOTS: ReadonlySet<string> = new Set(['sql', 'db', 'tx'])
 
-/** The names a binding name declares (`t`, or each name in `[a, { b }]`). */
-function boundNames(name: ts.BindingName): string[] {
-  if (ts.isIdentifier(name)) return [name.text]
-  return name.elements.flatMap((element) =>
-    ts.isOmittedExpression(element) ? [] : boundNames(element.name),
-  )
-}
-
 /** The identifier a callee chain starts from (`sql` of `sql.raw`, `db` of `db.select().from`). */
 function calleeRoot(callee: ts.Expression): ts.Identifier | undefined {
   let root = unwrapExpression(callee)
@@ -1268,6 +1260,98 @@ function isText(expression: ts.Expression): boolean {
 }
 
 /**
+ * Globals whose own `from` builds an array or a buffer, never a query: `Array.from('goals')` is no
+ * `.from()` sink while the file neither declares nor assigns the name (#731).
+ */
+const BUILTIN_FROM_RECEIVERS: ReadonlySet<string> = new Set([
+  'Array',
+  'Buffer',
+  'Int8Array',
+  'Uint8Array',
+  'Uint8ClampedArray',
+  'Int16Array',
+  'Uint16Array',
+  'Int32Array',
+  'Uint32Array',
+  'Float32Array',
+  'Float64Array',
+  'BigInt64Array',
+  'BigUint64Array',
+])
+
+/** The key prefix of a name no declaration in its file binds: a global, or a name never declared. */
+const FREE_BINDING = 'free:'
+
+/** What a name resolves to: its declaration's symbol, or `free:<name>` when the file binds none. */
+type Binding = ts.Symbol | string
+
+/**
+ * A type checker over one parsed file alone (no lib, no import followed), used only to resolve
+ * each name to the declaration binding it by the language's own scoping: blocks, functions, `var`
+ * hoisting, parameters, catch clauses and imports (#731).
+ */
+function fileChecker(tree: ts.SourceFile): ts.TypeChecker {
+  const options: ts.CompilerOptions = { noLib: true, noResolve: true, allowJs: true, types: [] }
+  const host = ts.createCompilerHost(options)
+  host.getSourceFile = (name) => (name === tree.fileName ? tree : undefined)
+  return ts.createProgram([tree.fileName], options, host).getTypeChecker()
+}
+
+/** The identifiers a binding name declares (`t`, or each name in `[a, { b }]`). */
+function boundIdentifiers(name: ts.BindingName): ts.Identifier[] {
+  if (ts.isIdentifier(name)) return [name]
+  return name.elements.flatMap((element) =>
+    ts.isOmittedExpression(element) ? [] : boundIdentifiers(element.name),
+  )
+}
+
+/**
+ * The node a declaration's value comes from when the scan can judge it: a variable's whole
+ * declaration, or a local function, class, enum or namespace. A parameter, an import, a
+ * destructured name (`const { tx } = deps`), a catch clause or a for-in or for-of variable holds
+ * a value from elsewhere, so it has none.
+ */
+function judgedDeclaration(declaration: ts.Node): ts.Node | undefined {
+  if (ts.isVariableDeclaration(declaration)) {
+    const list = declaration.parent
+    const loop = list.parent
+    return ts.isCatchClause(list) ||
+      ((ts.isForOfStatement(loop) || ts.isForInStatement(loop)) && loop.initializer === list)
+      ? undefined
+      : declaration
+  }
+  return ts.isFunctionDeclaration(declaration) ||
+    ts.isFunctionExpression(declaration) ||
+    ts.isClassDeclaration(declaration) ||
+    ts.isClassExpression(declaration) ||
+    ts.isEnumDeclaration(declaration) ||
+    ts.isModuleDeclaration(declaration)
+    ? declaration
+    : undefined
+}
+
+/** Whether a declaration declares a type only, so no value a name holds comes from it. */
+function isTypeDeclaration(declaration: ts.Node): boolean {
+  return (
+    ts.isInterfaceDeclaration(declaration) ||
+    ts.isTypeAliasDeclaration(declaration) ||
+    ts.isTypeParameterDeclaration(declaration)
+  )
+}
+
+/**
+ * The identifier a function is bound to in its scope: a declaration's own name, or the variable
+ * an inline function initializes; else undefined (a method, a property, an argument).
+ */
+function functionHolder(fn: ts.FunctionLikeDeclaration): ts.Identifier | undefined {
+  if (ts.isFunctionDeclaration(fn)) return fn.name
+  const holder = isInlineFunction(fn) ? pastCasts(fn).parent : undefined
+  return holder !== undefined && ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name)
+    ? holder.name
+    : undefined
+}
+
+/**
  * Whether a string flows on into SQL, as a predicate over a file's literals. Past casts, `?:`
  * branches, `??`/`||`/`&&`, `+`, an untagged template and a method call on it (`t.trim()`, a
  * derived value from there), a value flows when it is: a `sql` template value; a `new` argument;
@@ -1276,26 +1360,62 @@ function isText(expression: ts.Expression): boolean {
  * or `@/db`, or a local alias or destructure of any of those, or a local function, method or
  * inline function one of whose parameters flows); an argument of a call handed such an inline
  * function or local function (a callback); an argument of any other call whose own result flows;
- * held by a binding, default or assignment target whose name (file-wide, scopes not told apart) is
- * used where a value flows; or returned (or an arrow body) from a function a call of which, in
- * the file, flows (by name, as a member call `o.t()` too, called in place, or handed to a call).
+ * held by a binding, default or assignment target that is used where a value flows; or returned
+ * (or an arrow body) from a function a call of which, in the file, flows (through its binding,
+ * as a member call `o.t()` by name, called in place, or handed to a call).
  * The string itself (a name holding it, or a function returning it, but not a call's other result
  * nor the string set in other text, as in `Your ${'goals'}` or `n + ' goals'`) also flows as an
  * export, a class field, an enum member or a member or element assignment (`ref.current = 'goals'`;
  * it fails closed, as no member name is followed). Array elements, object values, JSX, comparisons, case
  * labels, element keys and types are not flows.
+ *
+ * Names resolve through their declarations by the language's own scoping (#731), so a shadowed
+ * name, a parameter or a `var` is its own binding. A binding named like a sink (`sql`, `db`, `tx`
+ * as a receiver, a `SQL_SINK_CALLS` name called directly, `execute(…)`) is one unless the scan
+ * can judge it: a local, unexported variable, function, class, enum or namespace, used only as
+ * called, called off or written, whose declaration and every assignment read no sink, no member
+ * spelled like one and no computed member outside a nested function. A parameter, an import, a
+ * destructured name, a catch or loop variable, a name the file never declares, one a destructuring
+ * assignment writes and one handed on or exported stay sinks. A call by name reaches only the
+ * function its binding provably holds; else every function so named. Member names (`o.t()`,
+ * `.from()`) still match by name, as no receiver is typed, but for `from` off an undeclared,
+ * unassigned builtin (`Array.from`).
  */
 function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boolean {
-  const refs = new Map<string, ts.Node[]>()
+  const checker = fileChecker(tree)
+  /** Each binding's name as the file spells it, and the bindings by that name. */
+  const spelled = new Map<Binding, string>()
+  const byName = new Map<string, Binding[]>()
+  const bindingOf = (name: ts.Identifier): Binding => {
+    const parent = name.parent
+    const symbol = ts.isShorthandPropertyAssignment(parent)
+      ? checker.getShorthandAssignmentValueSymbol(parent)
+      : ts.isExportSpecifier(parent)
+        ? checker.getExportSpecifierLocalTargetSymbol(parent)
+        : checker.getSymbolAtLocation(name)
+    const binding =
+      symbol === undefined ? `${FREE_BINDING}${name.text}` : checker.getExportSymbolOfSymbol(symbol)
+    if (!spelled.has(binding)) {
+      spelled.set(binding, name.text)
+      add(byName, name.text, [binding])
+    }
+    return binding
+  }
+  const nameOf = (binding: Binding): string => spelled.get(binding) ?? ''
+  const refs = new Map<Binding, ts.Identifier[]>()
   /** Member reads by name (`o.t`, `o['t']`), for a method or getter used off a receiver. */
   const members = new Map<string, ts.Node[]>()
-  const exported = new Set<string>()
-  /** Each function name's parameters, merged over every function of that name. */
-  const functions = new Map<string, string[]>()
-  const sinkNames = new Set<string>()
-  /** Names bound to a member chain or destructure of another name (`const r = sql.raw`). */
-  const aliases: { readonly names: readonly string[]; readonly root: string }[] = []
-  const add = <T>(map: Map<string, T[]>, key: string, items: readonly T[]): void => {
+  /** Each binding's writes past its declaration: the value set, or null for one not modelled. */
+  const writes = new Map<Binding, (ts.Expression | null)[]>()
+  const exported = new Set<Binding>()
+  /** Functions by the binding holding them (`function t`, `const t = () =>`). */
+  const functionsByBinding = new Map<Binding, ts.FunctionLikeDeclaration[]>()
+  /** Functions by the name they are called by, as a member (`o.t()`) or through any binding. */
+  const functionsByName = new Map<string, ts.FunctionLikeDeclaration[]>()
+  const sinks = new Set<Binding>()
+  /** Bindings set to a member chain or destructure of another binding (`const r = sql.raw`). */
+  const aliases: { readonly targets: readonly Binding[]; readonly root: Binding }[] = []
+  function add<K, T>(map: Map<K, T[]>, key: K, items: readonly T[]): void {
     const list = map.get(key)
     if (list === undefined) map.set(key, [...items])
     else list.push(...items)
@@ -1303,11 +1423,35 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
   const fromSqlModule = (specifier: string): boolean =>
     isDrizzleModule(specifier) ||
     (isRepoSpecifier(specifier) && resolveSpecifier(specifier, file).startsWith(DB_PATH))
-  const parameterNames = (fn: ts.SignatureDeclaration): string[] =>
-    fn.parameters.flatMap((parameter) => boundNames(parameter.name))
+  /** How a name's use writes its binding: the value set, null for a write not modelled, or none. */
+  const writeOf = (name: ts.Identifier): ts.Expression | null | undefined => {
+    const at = pastCasts(name)
+    const parent = at.parent
+    if (ts.isShorthandPropertyAssignment(parent))
+      return isDestructuringTarget(parent.parent) ? null : undefined
+    if (
+      ts.isBinaryExpression(parent) &&
+      parent.left === at &&
+      parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    )
+      return ASSIGNMENT_OPERATORS.has(parent.operatorToken.kind) && !isDestructuringTarget(parent)
+        ? parent.right
+        : null
+    if (isDestructuringTarget(at)) return null
+    return (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
+      (parent.operator === ts.SyntaxKind.PlusPlusToken ||
+        parent.operator === ts.SyntaxKind.MinusMinusToken)
+      ? null
+      : undefined
+  }
   const collect = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && !declaresName(node) && !ts.isPartOfTypeNode(node))
-      add(refs, node.text, [node])
+    if (ts.isIdentifier(node) && !declaresName(node) && !ts.isPartOfTypeNode(node)) {
+      const binding = bindingOf(node)
+      add(refs, binding, [node])
+      const written = writeOf(node)
+      if (written !== undefined) add(writes, binding, [written])
+    }
     const member = ts.isPropertyAccessExpression(node)
       ? node.name.text
       : ts.isElementAccessExpression(node)
@@ -1319,16 +1463,18 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
       node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) === true
     )
       for (const each of node.declarationList.declarations)
-        for (const name of boundNames(each.name)) exported.add(name)
+        for (const name of boundIdentifiers(each.name)) exported.add(bindingOf(name))
     if (
       ts.isFunctionDeclaration(node) &&
       node.name !== undefined &&
       node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) === true
     )
-      exported.add(node.name.text)
+      exported.add(bindingOf(node.name))
     if (isRunnable(node)) {
       const named = functionName(node)
-      if (named !== undefined) add(functions, named, parameterNames(node))
+      if (named !== undefined) add(functionsByName, named, [node])
+      const holder = functionHolder(node)
+      if (holder !== undefined) add(functionsByBinding, bindingOf(holder), [node])
     }
     const target = ts.isVariableDeclaration(node)
       ? node.name
@@ -1348,7 +1494,7 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
         ts.isObjectBindingPattern(target) ||
         ts.isArrayBindingPattern(target))
     )
-      aliases.push({ names: boundNames(target), root: root.text })
+      aliases.push({ targets: boundIdentifiers(target).map(bindingOf), root: bindingOf(root) })
     const clause = ts.isImportDeclaration(node) ? node.importClause : undefined
     if (
       ts.isImportDeclaration(node) &&
@@ -1357,84 +1503,223 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
       clause !== undefined &&
       !clause.isTypeOnly
     ) {
-      if (clause.name !== undefined) sinkNames.add(clause.name.text)
+      if (clause.name !== undefined) sinks.add(bindingOf(clause.name))
       const bindings = clause.namedBindings
       if (bindings !== undefined && ts.isNamespaceImport(bindings))
-        sinkNames.add(bindings.name.text)
+        sinks.add(bindingOf(bindings.name))
       else if (bindings !== undefined)
-        for (const element of bindings.elements) sinkNames.add(element.name.text)
+        for (const element of bindings.elements) sinks.add(bindingOf(element.name))
     }
     const landing = loadsDrizzle(node) ? loadValue(node).wrapped : undefined
     if (landing !== undefined && ts.isVariableDeclaration(landing.parent))
-      for (const name of boundNames(landing.parent.name)) sinkNames.add(name)
+      for (const name of boundIdentifiers(landing.parent.name)) sinks.add(bindingOf(name))
     ts.forEachChild(node, collect)
   }
   collect(tree)
-  // A local alias of a sink root is one too, through any chain of aliases.
+  /** Whether a callee is `from` off an undeclared, unassigned builtin (`Array.from`), no query. */
+  const isBuiltinFrom = (callee: ts.Expression): boolean => {
+    const receiver =
+      ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)
+        ? unwrapExpression(callee.expression)
+        : undefined
+    if (
+      receiver === undefined ||
+      calleeName(callee) !== 'from' ||
+      !ts.isIdentifier(receiver) ||
+      !BUILTIN_FROM_RECEIVERS.has(receiver.text)
+    )
+      return false
+    const binding = bindingOf(receiver)
+    return typeof binding === 'string' && !writes.has(binding)
+  }
+  /**
+   * Whether a use keeps a binding's value in view: a write to it, a direct call (`tx(…)`) or a
+   * method called off it (`db.table(…)`). Any other use (handed on, aliased, exported, a member
+   * set on it) lets the value change out of sight.
+   */
+  const staysLocal = (ref: ts.Identifier): boolean => {
+    const at = pastCasts(ref)
+    const parent = at.parent
+    if (writeOf(ref) !== undefined || (ts.isCallExpression(parent) && parent.expression === at))
+      return true
+    if (
+      !(ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) ||
+      parent.expression !== at
+    )
+      return false
+    const access = pastCasts(parent)
+    return ts.isCallExpression(access.parent) && access.parent.expression === access
+  }
+  /**
+   * The sink-named bindings the scan can judge, each with the bindings its declaration and
+   * assignments read, and whether those read a member spelled like a sink (`o.execute`, `ctx.db`)
+   * or, outside a nested function, by a computed key (`ctx[k]`). The nodes a value comes from are
+   * read whole, nested functions included. An exported binding, or one a use lets out of view,
+   * is not judged.
+   */
+  const judged = new Map<Binding, { readonly reads: Binding[]; sinkMember: boolean }>()
+  for (const [binding, uses] of [...refs]) {
+    const name = nameOf(binding)
+    if (typeof binding === 'string' || !(SQL_SINK_ROOTS.has(name) || SQL_SINK_CALLS.has(name)))
+      continue
+    const sources: ts.Node[] = []
+    let judgeable = !exported.has(binding) && uses.every(staysLocal)
+    for (const declaration of binding.declarations ?? []) {
+      if (isTypeDeclaration(declaration)) continue
+      const source = judgedDeclaration(declaration)
+      if (source === undefined) judgeable = false
+      else sources.push(source)
+    }
+    for (const value of writes.get(binding) ?? []) {
+      if (value === null) judgeable = false
+      else sources.push(value)
+    }
+    if (!judgeable || sources.length === 0) continue
+    const found = { reads: [] as Binding[], sinkMember: false }
+    const read = (node: ts.Node, nested: boolean): void => {
+      if (ts.isIdentifier(node) && !declaresName(node) && !ts.isPartOfTypeNode(node))
+        found.reads.push(bindingOf(node))
+      const access =
+        ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? node : undefined
+      const member = access === undefined ? undefined : calleeName(access)
+      if (
+        access !== undefined &&
+        !isBuiltinFrom(access) &&
+        (member === undefined ? !nested : SQL_SINK_ROOTS.has(member) || SQL_SINK_CALLS.has(member))
+      )
+        found.sinkMember = true
+      ts.forEachChild(node, (child) => read(child, nested || isRunnable(node)))
+    }
+    for (const source of sources) read(source, false)
+    judged.set(binding, found)
+  }
+  /** The judged sink-named bindings whose value reads a sink, so they are sinks after all. */
+  const judgedSinks = new Set<Binding>()
+  /** Whether a binding is a sink receiver: a sink import, load or alias, or `sql`/`db`/`tx` unjudged. */
+  const isSinkBinding = (binding: Binding): boolean =>
+    sinks.has(binding) ||
+    (SQL_SINK_ROOTS.has(nameOf(binding)) && (!judged.has(binding) || judgedSinks.has(binding)))
+  /** Whether a name called directly is a sink by its own name (`execute(…)`), unless judged harmless. */
+  const isNamedSinkCallee = (binding: Binding): boolean =>
+    SQL_SINK_CALLS.has(nameOf(binding)) && (!judged.has(binding) || judgedSinks.has(binding))
+  // A local alias of a sink is one too, through any chain of aliases, and a judged sink-named local
+  // is one when its value reads a sink.
   for (let grown = true; grown;) {
     grown = false
-    for (const { names, root } of aliases)
+    for (const { targets, root } of aliases)
+      if (isSinkBinding(root) && targets.some((target) => !sinks.has(target))) {
+        for (const target of targets) sinks.add(target)
+        grown = true
+      }
+    for (const [binding, { reads, sinkMember }] of judged)
       if (
-        (SQL_SINK_ROOTS.has(root) || sinkNames.has(root)) &&
-        names.some((name) => !sinkNames.has(name))
+        !judgedSinks.has(binding) &&
+        (sinkMember || reads.some((each) => isSinkBinding(each) || isNamedSinkCallee(each)))
       ) {
-        for (const name of names) sinkNames.add(name)
+        judgedSinks.add(binding)
         grown = true
       }
   }
-  const settled = new Map<string, boolean>()
-  /** Memoised by key, and false while a cycle is still being judged. */
-  const memo = (key: string, judge: () => boolean): boolean => {
-    const known = settled.get(key)
+  const settled = new Map<string, Map<unknown, boolean>>()
+  /** Memoised by kind and key, and false while a cycle is still being judged. */
+  const memo = (kind: string, key: unknown, judge: () => boolean): boolean => {
+    let byKey = settled.get(kind)
+    if (byKey === undefined) settled.set(kind, (byKey = new Map()))
+    const known = byKey.get(key)
     if (known !== undefined) return known
-    settled.set(key, false)
+    byKey.set(key, false)
     const result = judge()
-    settled.set(key, result)
+    byKey.set(key, result)
     return result
   }
-  const isSinkFunction = (name: string): boolean =>
-    memo(`fn:${name}`, () =>
-      (functions.get(name) ?? []).some((parameter) => nameFlows(parameter, false)),
+  /**
+   * The functions a binding provably holds: every value declaration of it a function declaration
+   * or a variable initialized to an inline function, and never written; else undefined.
+   */
+  const heldFunctions = (binding: Binding): readonly ts.FunctionLikeDeclaration[] | undefined => {
+    const held = functionsByBinding.get(binding)
+    if (typeof binding === 'string' || held === undefined || writes.has(binding)) return undefined
+    const proven = (binding.declarations ?? []).every(
+      (declaration) =>
+        isTypeDeclaration(declaration) ||
+        ts.isFunctionDeclaration(declaration) ||
+        (ts.isVariableDeclaration(declaration) &&
+          declaration.initializer !== undefined &&
+          isInlineFunction(unwrapExpression(declaration.initializer))),
     )
+    return proven ? held : undefined
+  }
   const parametersFlow = (fn: ts.SignatureDeclaration): boolean =>
-    parameterNames(fn).some((parameter) => nameFlows(parameter, false))
+    fn.parameters.some((parameter) =>
+      boundIdentifiers(parameter.name).some((name) => bindingFlows(bindingOf(name), false)),
+    )
+  /** Whether any function called by this name as a member (`o.t()`) hands a parameter to a sink. */
+  const isSinkMethod = (name: string): boolean =>
+    memo('method', name, () => (functionsByName.get(name) ?? []).some(parametersFlow))
+  /** Whether a function a binding holds hands a parameter on to a sink; unproven, any so named. */
+  const isSinkFunction = (binding: Binding): boolean =>
+    memo('fn', binding, () => {
+      const held = heldFunctions(binding)
+      return held === undefined ? isSinkMethod(nameOf(binding)) : held.some(parametersFlow)
+    })
   const isSink = (callee: ts.Expression): boolean => {
     const bare = unwrapExpression(callee)
     if (isInlineFunction(bare)) return parametersFlow(bare)
-    const name = calleeName(callee)
-    const root = calleeRoot(callee)
+    if (ts.isIdentifier(bare)) {
+      const binding = bindingOf(bare)
+      return isSinkBinding(binding) || isNamedSinkCallee(binding) || isSinkFunction(binding)
+    }
+    const name = calleeName(bare)
+    const root = calleeRoot(bare)
+    const binding = root === undefined ? undefined : bindingOf(root)
     return (
-      (name !== undefined && (SQL_SINK_CALLS.has(name) || isSinkFunction(name))) ||
-      (root !== undefined &&
-        (SQL_SINK_ROOTS.has(root.text) || sinkNames.has(root.text) || isSinkFunction(root.text)))
+      (name !== undefined &&
+        ((SQL_SINK_CALLS.has(name) && !isBuiltinFrom(bare)) || isSinkMethod(name))) ||
+      (binding !== undefined && (isSinkBinding(binding) || isSinkFunction(binding)))
     )
   }
   /** Whether a call argument is a function whose parameters flow, so the call is a sink. */
   const isSinkCallback = (argument: ts.Expression): boolean => {
     const bare = unwrapExpression(argument)
     if (isInlineFunction(bare)) return parametersFlow(bare)
-    if (ts.isIdentifier(bare)) return isSinkFunction(bare.text) || sinkNames.has(bare.text)
+    if (ts.isIdentifier(bare)) {
+      const binding = bindingOf(bare)
+      return isSinkFunction(binding) || sinks.has(binding)
+    }
     // A sink handed on as the callback itself (`.then(sql.raw)`).
     return (
       (ts.isPropertyAccessExpression(bare) || ts.isElementAccessExpression(bare)) && isSink(bare)
     )
   }
-  /** Whether a name's value flows: `direct` when it holds the string itself, not a call's result. */
-  const nameFlows = (name: string, direct: boolean): boolean =>
+  /** Whether a binding's value flows: `direct` when it holds the string itself, not a call's result. */
+  const bindingFlows = (binding: Binding, direct: boolean): boolean =>
     memo(
-      `${direct}:${name}`,
+      `binding:${direct}`,
+      binding,
       () =>
-        (direct && exported.has(name)) || (refs.get(name) ?? []).some((ref) => flows(ref, direct)),
+        (direct && exported.has(binding)) ||
+        (refs.get(binding) ?? []).some((ref) => flows(ref, direct)),
     )
-  /** Whether a call of the function named `name` flows, by name or as a member (`o.t()`). */
-  const calledFlows = (name: string, direct: boolean): boolean =>
-    memo(`call:${direct}:${name}`, () =>
-      [...(refs.get(name) ?? []), ...(members.get(name) ?? [])].some((ref) => {
+  /** Whether any binding so named flows, for a method or property no binding holds. */
+  const nameFlows = (name: string, direct: boolean): boolean =>
+    (byName.get(name) ?? []).some((binding) => bindingFlows(binding, direct))
+  /**
+   * Whether a call of a function flows: through the binding holding it (any binding so named when
+   * none does), or as a member so named (`o.t()`).
+   */
+  const calledFlows = (binding: Binding | undefined, name: string, direct: boolean): boolean =>
+    memo(`call:${direct}`, binding ?? `.${name}`, () =>
+      [
+        ...(binding === undefined
+          ? (byName.get(name) ?? []).flatMap((each) => refs.get(each) ?? [])
+          : (refs.get(binding) ?? [])),
+        ...(members.get(name) ?? []),
+      ].some((ref) => {
         const at = pastCasts(ref)
         const parent = at.parent
         if (ts.isCallExpression(parent) && parent.expression === at) return flows(parent, direct)
         if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name))
-          return calledFlows(parent.name.text, direct)
+          return calledFlows(bindingOf(parent.name), parent.name.text, direct)
         // A getter read, or the function handed on: its value flows only into a sink.
         return flows(at, false)
       }),
@@ -1445,16 +1730,23 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
    */
   const constantFlows = (fn: ts.FunctionLikeDeclaration): boolean => {
     const name = functionName(fn)
+    const holder = functionHolder(fn)
     return (
       resultFlows(fn, true) ||
-      (name === undefined ? flows(pastCasts(fn), true) : nameFlows(name, true))
+      (holder !== undefined
+        ? bindingFlows(bindingOf(holder), true)
+        : name === undefined
+          ? flows(pastCasts(fn), true)
+          : nameFlows(name, true))
     )
   }
   /** Whether what a function returns flows: a call of it, by name, in place, or as a callback. */
   const resultFlows = (fn: ts.FunctionLikeDeclaration, direct: boolean): boolean =>
-    memo(`ret:${direct}:${fn.pos}`, () => {
+    memo(`ret:${direct}`, fn, () => {
       const name = functionName(fn)
-      if (name !== undefined) return calledFlows(name, direct)
+      const holder = functionHolder(fn)
+      if (name !== undefined)
+        return calledFlows(holder === undefined ? undefined : bindingOf(holder), name, direct)
       const at = pastCasts(fn)
       return ts.isCallExpression(at.parent) && at.parent.expression === at
         ? flows(at.parent, direct)
@@ -1519,9 +1811,9 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
       (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) &&
       parent.initializer === node
     )
-      return boundNames(parent.name).some((name) => nameFlows(name, whole))
+      return boundIdentifiers(parent.name).some((name) => bindingFlows(bindingOf(name), whole))
     if (ts.isShorthandPropertyAssignment(parent) && parent.objectAssignmentInitializer === node)
-      return nameFlows(parent.name.text, whole)
+      return bindingFlows(bindingOf(parent.name), whole)
     if (
       ts.isBinaryExpression(parent) &&
       parent.right === node &&
@@ -1529,7 +1821,8 @@ function bareFlows(tree: ts.SourceFile, file: string): (literal: ts.Node) => boo
     ) {
       const target = unwrapExpression(parent.left)
       return (
-        (ts.isIdentifier(target) ? nameFlows(target.text, whole) : whole) || flows(parent, whole)
+        (ts.isIdentifier(target) ? bindingFlows(bindingOf(target), whole) : whole) ||
+        flows(parent, whole)
       )
     }
     // The literal itself, past casts and `await` only, is a constant (`() => 'goals'`).
@@ -5222,6 +5515,158 @@ describe('goals privacy', () => {
         expect(run(viaView(body, {}))).toBe(
           `${consumer} -> ${VIEW} (names ${table} as a bare string at line ${line})`,
         )
+      })
+
+      // #731: sinks and parameters resolve through their declarations, so a harmless local that
+      // only shares a sink's name, or a flowing name's, is judged by what it holds.
+      it.each([
+        [
+          'an i18n tx bound to a translator',
+          "const tx = useTranslations('nav')\nexport const label = () => tx('goals')",
+        ],
+        [
+          'an i18n tx declared as a local function',
+          "const MESSAGES: Record<string, string> = { goals: 'Goals' }\nfunction tx(key: string): string {\n  return MESSAGES[key] ?? key\n}\nexport const label = tx('goals')",
+        ],
+        [
+          "IndexedDB's db.transaction",
+          "import { openDB } from 'idb'\nexport const all = async () => {\n  const db = await openDB('app', 1)\n  return db.transaction('goals').objectStore('goals').getAll()\n}",
+        ],
+        [
+          'a Dexie db',
+          "const db = new Dexie('app')\nexport const all = () => db.table('measures').toArray()",
+        ],
+        ['Array.from', "export const letters = Array.from('goals')"],
+        ['Buffer.from', "export const bytes = Buffer.from('measures')"],
+        [
+          'a local function named execute',
+          "function execute(step: string): string {\n  return step.toUpperCase()\n}\nexport const run = () => execute('goals')",
+        ],
+        [
+          "a parameter named like a sink wrapper's",
+          "const table = (n: string) => sql.raw(n)\nconst label = (n: string) => n.toUpperCase()\nexport const s = label('goals')\nexport const t = table('events')",
+        ],
+        [
+          'a shadowed name, the flowing one in another function',
+          "export const count = () => {\n  const t = 'goals'\n  return t.length\n}\nexport const raw = (t: string) => sql.raw(t)",
+        ],
+        [
+          'a local function named like a sink method',
+          "const sinks = {\n  t(n: string) {\n    return sql.raw(n)\n  },\n}\nfunction t(n: string): string {\n  return n.trim()\n}\nexport const label = t('goals')\nexport const s = sinks",
+        ],
+      ])('passes %s', (_name, body) => {
+        expect(run(viaView(body, {}))).toBeNull()
+      })
+
+      // #731: the binder opens no hole. A use resolves by the language's own scoping, so a
+      // declaration that does not cover it, or a sink-derived local, still fails.
+      it.each([
+        [
+          'an inner-block db that does not cover the use',
+          "export const q = () => {\n  {\n    const db = openDB('app')\n  }\n  return db.run('goals')\n}",
+          5,
+        ],
+        [
+          'a var hoisted over a harmless outer db',
+          "const db = new Dexie('app')\nexport const q = (ok: boolean) => {\n  if (ok) {\n    var db = sql\n  }\n  return db.run('goals')\n}",
+          6,
+        ],
+        [
+          'a hoisted var used before its declaration',
+          "const tx = useTranslations('nav')\nexport const q = () => {\n  const out = tx('goals')\n  var tx = sql.raw\n  return out\n}",
+          3,
+        ],
+        [
+          'a parameter that shadows a harmless tx inside its own function',
+          "const tx = useTranslations('nav')\nexport const save = (tx: Tx) => tx.insert('goals')",
+          2,
+        ],
+        [
+          'a parameter that shadows sql only inside its own function',
+          "const run = (sql: Labels) => sql.label('x')\nexport const q = sql.append('goals')",
+          2,
+        ],
+        [
+          'a renamed drizzle import shadowed only inside a parameter',
+          "import { sql as q } from 'drizzle-orm'\nconst label = (q: string) => q.trim()\nexport const t = q.append('goals')",
+          3,
+        ],
+        [
+          'a local db derived from a drizzle import',
+          "import { drizzle } from 'drizzle-orm/neon-http'\nconst db = drizzle(url)\nexport const q = db.run('goals')",
+          3,
+        ],
+        [
+          'a local db awaited from a transaction parameter',
+          "export const q = async (tx: Tx) => {\n  const db = await wrap(tx)\n  return db.run('goals')\n}",
+          3,
+        ],
+        [
+          'a local db rewritten by a destructuring assignment',
+          "let db = new Dexie('app')\n;({ db } = deps)\nexport const q = db.run('goals')",
+          3,
+        ],
+        [
+          'a local tx destructured off a parameter',
+          "export const save = (deps: Deps) => {\n  const { tx } = deps\n  return tx.run('goals')\n}",
+          3,
+        ],
+        ['a local db read off a context', "const db = ctx.db\nexport const q = db.run('goals')", 2],
+        [
+          'a local db read off a computed key',
+          "const db = conns[k]\nexport const q = db.run('goals')",
+          2,
+        ],
+        [
+          'a member set on a local db',
+          "const db = new Dexie('app')\ndb.run = sql.raw\nexport const q = db.run('goals')",
+          3,
+        ],
+        [
+          'a local db handed to a function',
+          "const db = new Dexie('app')\ninstall(db)\nexport const q = db.run('goals')",
+          3,
+        ],
+        [
+          'an exported local tx',
+          "export const tx = useTranslations('nav')\nexport const label = tx('goals')",
+          2,
+        ],
+        [
+          'a local db built from sql',
+          "const db = makeDb(sql)\nexport const q = db.run('goals')",
+          2,
+        ],
+        [
+          'a local execute read off another receiver',
+          "const execute = runner.execute\nexport const q = execute('goals')",
+          2,
+        ],
+        ['a parameter named execute', "export const q = (execute: Run) => execute('goals')", 1],
+        [
+          'a from() on a local named Array',
+          "const Array = query()\nexport const q = Array.from('goals')",
+          2,
+        ],
+        [
+          'a from() on a reassigned Array',
+          "Array = query()\nexport const q = Array.from('goals')",
+          2,
+        ],
+      ])('catches the bare goal table name through %s', (_name, body, line) => {
+        expect(run(viaView(body, {}))).toBe(
+          `${consumer} -> ${VIEW} (names goals as a bare string at line ${line})`,
+        )
+      })
+
+      it('still treats an import named like a sink as one, since it is not followed (#731)', () => {
+        expect(
+          run(
+            viaView("import { tx } from '@/lib/i18n'\nexport const label = tx('goals')", {
+              'src/lib/i18n.ts': 'export const tx = (key: string) => key',
+            }),
+          ),
+        ).toBe(`${consumer} -> ${VIEW} (names goals as a bare string at line 2)`)
       })
 
       it('passes a goal word in JSX text and attributes', () => {
