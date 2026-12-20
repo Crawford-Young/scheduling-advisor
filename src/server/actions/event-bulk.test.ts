@@ -31,7 +31,12 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 // The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/server/event-moves', () => ({ moveEventRows: mockMoveEventRows }))
+// The write guard (#247), its SQL tested in src/server/event-moves.test.ts: a
+// marker carrying what it was built from.
+vi.mock('@/server/event-moves', () => ({
+  moveEventRows: mockMoveEventRows,
+  everyRowWritable: (guard: unknown) => ({ op: 'everyRowWritable', guard }),
+}))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
@@ -63,6 +68,19 @@ function ownedBy(ids: readonly string[]): unknown {
     args: [
       { op: 'eq', col: 'events.userId', val: 'user-123' },
       { op: 'inArray', col: 'events.id', vals: ids },
+    ],
+  }
+}
+
+// The WHERE a delete or edit must carry: the session user AND the ids AND
+// the guard (#247) on the same ids and confirmation, in one and().
+function guardedBy(ids: readonly string[], allowFixed = false): unknown {
+  return {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'events.userId', val: 'user-123' },
+      { op: 'inArray', col: 'events.id', vals: ids },
+      { op: 'everyRowWritable', guard: { userId: 'user-123', ids, allowFixed } },
     ],
   }
 }
@@ -165,6 +183,7 @@ describe('moveEvents', () => {
       userId: 'user-123',
       moves: [MOVE_A, sameStart],
       now: expect.any(Date),
+      allowFixed: false,
     })
     // Never a per-row update: a failure part-way would leave some events moved.
     expect(mockUpdate).not.toHaveBeenCalled()
@@ -184,7 +203,10 @@ describe('moveEvents', () => {
     mockSelectWhere.mockResolvedValueOnce([stored(A, true)])
     const result = await moveEvents({ moves: [MOVE_A], allowFixed: true })
     expect(result).toEqual({ data: [{ id: A }] })
-    expect(mockMoveEventRows).toHaveBeenCalledTimes(1)
+    expect(mockMoveEventRows).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ allowFixed: true }),
+    )
   })
 
   it('reports a row that vanished between the read and the write as Not found', async () => {
@@ -212,7 +234,7 @@ describe('deleteEvents', () => {
   it("deletes the caller's rows in one statement", async () => {
     const result = await deleteEvents({ ids: [A, B] })
     expect(result).toEqual({ data: { count: 2 } })
-    expect(mockDeleteWhere).toHaveBeenCalledWith(ownedBy([A, B]))
+    expect(mockDeleteWhere).toHaveBeenCalledWith(guardedBy([A, B]))
     expect(mockDelete).toHaveBeenCalledTimes(1)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
@@ -222,6 +244,13 @@ describe('deleteEvents', () => {
     expect(await deleteEvents({ ids: [A, B], allowFixed: true })).toEqual({
       data: { count: 2 },
     })
+    expect(mockDeleteWhere).toHaveBeenCalledWith(guardedBy([A, B], true))
+  })
+
+  it('reports a guarded delete that removed nothing as Not found, unrevalidated (#247)', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+    expect(await deleteEvents({ ids: [A, B] })).toEqual({ error: 'Not found' })
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 
@@ -246,7 +275,7 @@ describe('editEvents', () => {
       fixed: true,
       updatedAt: expect.any(Date),
     })
-    expect(mockUpdateWhere).toHaveBeenCalledWith(ownedBy([A, B]))
+    expect(mockUpdateWhere).toHaveBeenCalledWith(guardedBy([A, B]))
     expect(mockUpdate).toHaveBeenCalledTimes(1)
   })
 
@@ -256,5 +285,14 @@ describe('editEvents', () => {
     expect(await editEvents({ ids: [A], patch: { fixed: false }, allowFixed: true })).toEqual({
       data: [{ id: A }],
     })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(guardedBy([A], true))
+  })
+
+  it('reports a guarded edit that changed nothing as Not found, unrevalidated (#247)', async () => {
+    mockUpdateReturning.mockResolvedValueOnce([])
+    expect(await editEvents({ ids: [A, B], patch: { color: 'blue' } })).toEqual({
+      error: 'Not found',
+    })
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })

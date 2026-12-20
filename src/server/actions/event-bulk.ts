@@ -1,7 +1,7 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
@@ -13,7 +13,7 @@ import {
   type SeriesDayResult,
   type SeriesEditResult,
 } from '@/server/core/series-edit'
-import { moveEventRows } from '@/server/event-moves'
+import { everyRowWritable, moveEventRows } from '@/server/event-moves'
 import { sessionUserId } from '@/server/session-user'
 
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
@@ -43,8 +43,10 @@ interface StoredRow {
 
 const NOT_FOUND = 'Not found'
 
-// Reads the rows by id AND user. Every id must be the caller's (all or
-// nothing), and a fixed row needs `allowFixed`: the person confirmed it.
+// Reads the rows by id AND user, for the refusal: every id must be the
+// caller's, and a fixed row needs `allowFixed` (the person confirmed it). The
+// write checks both again itself (`everyRowWritable`, #247): this read alone
+// would let a row deleted or fixed before the write leave the rest written.
 async function ownedRows(
   userId: string,
   ids: readonly string[],
@@ -64,13 +66,27 @@ function revalidateCalendar(): void {
   revalidatePath('/events')
 }
 
+// The session user's selected rows, as the guard on a delete or edit (#247):
+// all of them still the caller's, and unfixed unless the person confirmed.
+function writableRows(
+  userId: string,
+  ids: string[],
+  allowFixed: boolean | undefined,
+): SQL | undefined {
+  return and(
+    eq(events.userId, userId),
+    inArray(events.id, ids),
+    everyRowWritable({ userId, ids, allowFixed: allowFixed === true }),
+  )
+}
+
 /**
  * Moves or resizes events (a drag, a group drag, the toolbar's Move to…) in
  * ONE statement (`moveEventRows`, #176): neon-http has no transactions, and a
  * single statement is all or nothing, so a statement that fails moves no event.
- * A row deleted between the ownership read and the write is skipped while the
- * rest move (a TOCTOU partial write, tracked as debt). A moved start re-arms
- * the reminder, as updateEvent does.
+ * The statement checks ownership and `fixed` again (#247), so a row deleted or
+ * fixed since the read moves nothing, and the call answers Not found. A moved
+ * start re-arms the reminder, as updateEvent does.
  */
 export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   const userId = await sessionUserId()
@@ -86,8 +102,13 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   )
   if ('error' in rows) return rows
 
-  const updated = await moveEventRows(db, { userId, moves, now: new Date() })
-  // A row deleted between the read and the write matched nothing.
+  const updated = await moveEventRows(db, {
+    userId,
+    moves,
+    now: new Date(),
+    allowFixed: allowFixed === true,
+  })
+  // A row deleted or fixed since the read: the guarded statement moved none.
   if (updated.length !== moves.length) return { error: NOT_FOUND }
 
   revalidateCalendar()
@@ -95,7 +116,7 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   return { data: updated }
 }
 
-/** Deletes the selected events in one statement. */
+/** Deletes the selected events in one statement: all of them, or none (#247). */
 export async function deleteEvents(input: unknown): Promise<Result<{ readonly count: number }>> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
@@ -108,8 +129,9 @@ export async function deleteEvents(input: unknown): Promise<Result<{ readonly co
 
   const deleted = await db
     .delete(events)
-    .where(and(eq(events.userId, userId), inArray(events.id, ids)))
+    .where(writableRows(userId, ids, allowFixed))
     .returning({ id: events.id })
+  if (deleted.length !== ids.length) return { error: NOT_FOUND }
 
   revalidateCalendar()
   logger.info({ userId, count: deleted.length }, 'Events deleted')
@@ -130,7 +152,7 @@ export async function updateSeriesDay(input: unknown): Promise<SeriesDayResult> 
   return updateSeriesDayFor(userId, input)
 }
 
-/** Applies the same colour / visibility / fixed patch to every selected event. */
+/** Applies the same colour / visibility / fixed patch to every selected event, or none (#247). */
 export async function editEvents(input: unknown): Promise<Result<EventRow[]>> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
@@ -144,8 +166,9 @@ export async function editEvents(input: unknown): Promise<Result<EventRow[]>> {
   const updated = await db
     .update(events)
     .set({ ...patch, updatedAt: new Date() })
-    .where(and(eq(events.userId, userId), inArray(events.id, ids)))
+    .where(writableRows(userId, ids, allowFixed))
     .returning()
+  if (updated.length !== ids.length) return { error: NOT_FOUND }
 
   revalidateCalendar()
   logger.info({ userId, count: updated.length }, 'Events edited')

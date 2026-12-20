@@ -6,12 +6,14 @@ import type { EventMove } from '@/lib/schemas/event-bulk'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 
 // A plain module (never 'use server'): the calendar's bulk move as ONE
-// statement. neon-http has no transactions, and one statement is all or
-// nothing, so a failure part-way leaves no event moved (#176). It takes `db`
-// as a parameter and imports neither `@/db` nor env, so the e2e suite runs
-// this exact statement against real Postgres (tests/e2e/signed-in/
-// event-moves.spec.ts). Callers own validation, ownership and the fixed gate;
-// the WHERE still scopes every row to the session user.
+// statement, and the guard every bulk write carries. neon-http has no
+// transactions, and one statement is all or nothing, so a failure part-way
+// leaves no event moved (#176). It takes `db` as a parameter and imports
+// neither `@/db` nor env, so the e2e suite runs this exact statement against
+// real Postgres (tests/e2e/signed-in/event-moves.spec.ts). Callers own
+// validation and read ownership and `fixed` first for their refusal; the
+// write checks both again itself (`everyRowWritable`, #247), so a row gone or
+// fixed since that read leaves every row unwritten.
 
 export type EventMoveDb = NeonHttpDatabase<typeof schema>
 
@@ -21,6 +23,39 @@ export interface EventMovePlan {
   readonly userId: string
   readonly moves: readonly EventMove[]
   readonly now: Date
+  /** A person confirmed moving fixed events; without it a fixed row moves nothing. */
+  readonly allowFixed?: boolean
+}
+
+/** The rows one bulk write touches: every id must be `userId`'s. */
+export interface BulkWriteRows {
+  readonly userId: string
+  readonly ids: readonly string[]
+  /** A person confirmed writing fixed events; without it a fixed row refuses the write. */
+  readonly allowFixed?: boolean
+}
+
+function guardColumn(name: string): SQL {
+  return sql`${sql.identifier('guard')}.${sql.identifier(name)}`
+}
+
+/**
+ * The condition a bulk write ANDs into its WHERE so it writes all or nothing
+ * (#247): the count of `userId`'s rows among `ids`, fixed ones left out unless
+ * `allowFixed`, equals the id count (ids are unique, held by the schemas). The
+ * rows are counted `for update`, in id order, so a delete or fix still in flight
+ * is waited for and counted as it commits; a plain count reads the statement's
+ * snapshot, then the write skips a row deleted meanwhile and writes the rest.
+ */
+export function everyRowWritable(rows: BulkWriteRows): SQL {
+  const { userId, ids, allowFixed } = rows
+  const idList = sql.join(
+    ids.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  )
+  const unfixed = allowFixed === true ? sql`` : sql` and not ${guardColumn(events.fixed.name)}`
+  const id = guardColumn(events.id.name)
+  return sql`(select count(*) from (select 1 from ${events} as ${sql.identifier('guard')} where ${guardColumn(events.userId.name)} = ${userId} and ${id} in (${idList})${unfixed} order by ${id} for update) as ${sql.identifier('locked')}) = ${ids.length}`
 }
 
 // The moves as a VALUES list, aliased `moves`; its columns are named apart
@@ -43,11 +78,12 @@ function movesColumn(name: string): SQL {
 /**
  * Moves or resizes the session user's events in one `update … from (values
  * …)`. A row whose start changes gets its reminder re-armed (compared in the
- * database, against the stored start). Returns the updated rows; an id that
- * is not the user's (or no longer exists) simply matches nothing.
+ * database, against the stored start). Returns the updated rows: every move's,
+ * or none when any id is not the user's, no longer exists, or is fixed without
+ * `allowFixed` (`everyRowWritable`, #247).
  */
 export async function moveEventRows(db: EventMoveDb, plan: EventMovePlan): Promise<EventRow[]> {
-  const { userId, moves, now } = plan
+  const { userId, moves, now, allowFixed } = plan
   const moveStart = movesColumn('move_start')
   return db
     .update(events)
@@ -58,6 +94,12 @@ export async function moveEventRows(db: EventMoveDb, plan: EventMovePlan): Promi
       updatedAt: now,
     })
     .from(movesTable(moves))
-    .where(and(eq(events.userId, userId), sql`${events.id} = ${movesColumn('move_id')}`))
+    .where(
+      and(
+        eq(events.userId, userId),
+        sql`${events.id} = ${movesColumn('move_id')}`,
+        everyRowWritable({ userId, ids: moves.map((m) => m.id), allowFixed }),
+      ),
+    )
     .returning(getTableColumns(events))
 }

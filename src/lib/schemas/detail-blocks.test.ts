@@ -8,6 +8,7 @@ import {
   findExerciseBlock,
   MAX_DETAIL_BLOCKS,
   MAX_DETAILS_CHARS,
+  MAX_REPORTED_STORED_DETAILS,
   parseModelDetailBlocks,
   parseStoredDetails,
 } from './detail-blocks'
@@ -319,6 +320,79 @@ describe('parseStoredDetails', () => {
     expect(parseStoredDetails(stored, 'event')).toEqual([])
     expect(reportMessage).toHaveBeenCalledTimes(1)
     expect(reportMessage).toHaveBeenCalledWith('Invalid details on event; ignoring them')
+  })
+})
+
+// #116: a stored value is reported the first time this process reads it, and
+// not on every later read of the same row. The rule is keyed by the stored
+// content (and its source), so it needs no row id: the same row read again is
+// the same content, an edited row is new content, and a series' details stamped
+// onto its occurrences are one report. Each case uses its own content, because
+// the module remembers what it reported for the life of the process.
+describe('parseStoredDetails reports each stored value once per process (#116)', () => {
+  /** A stored list whose diagram repairs, unique to `marker`. */
+  function repairable(marker: string): unknown[] {
+    return [
+      { id: 'n1', kind: 'note', text: marker, shared: false },
+      { id: 'x1', kind: 'exercise', plan: planWithDiagram(BAD_DIAGRAM), shared: false },
+    ]
+  }
+  const DROPPED_AT =
+    'Dropped an invalid diagram from stored details on event at [1].plan.routes[0].items[0].diagram'
+
+  it('reports a repaired row on its first read only, repairing it every time', () => {
+    vi.mocked(reportMessage).mockClear()
+    const stored = repairable('once (#116)')
+    const first = parseStoredDetails(stored, 'event')
+    // The same row on a later read: an equal value, not the same object.
+    const again = parseStoredDetails(structuredClone(stored), 'event')
+    expect(again).toEqual(first)
+    expect(findExerciseBlock(again)?.plan.routes[0]!.items[0]).not.toHaveProperty('diagram')
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith(DROPPED_AT)
+  })
+
+  it('reports a different row, or the row once its content changed', () => {
+    vi.mocked(reportMessage).mockClear()
+    parseStoredDetails(repairable('row one (#116)'), 'event')
+    parseStoredDetails(repairable('row two (#116)'), 'event')
+    parseStoredDetails(repairable('row one, edited (#116)'), 'event')
+    expect(reportMessage).toHaveBeenCalledTimes(3)
+  })
+
+  it('reports the same content once per source', () => {
+    vi.mocked(reportMessage).mockClear()
+    const stored = repairable('per source (#116)')
+    parseStoredDetails(stored, 'event')
+    parseStoredDetails(stored, 'series')
+    parseStoredDetails(stored, 'series')
+    expect(reportMessage).toHaveBeenCalledTimes(2)
+    expect(reportMessage).toHaveBeenLastCalledWith(DROPPED_AT.replace('on event', 'on series'))
+  })
+
+  it('reports an invalid stored list once too', () => {
+    vi.mocked(reportMessage).mockClear()
+    const stored = [{ id: 'x', kind: 'video', text: 'invalid once (#116)' }]
+    expect(parseStoredDetails(stored, 'series')).toEqual([])
+    expect(parseStoredDetails(stored, 'series')).toEqual([])
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on series; ignoring them')
+  })
+
+  it('remembers a bounded number of values, forgetting the oldest first', () => {
+    vi.mocked(reportMessage).mockClear()
+    const oldest = repairable('oldest (#116)')
+    parseStoredDetails(oldest, 'event')
+    for (let i = 0; i < MAX_REPORTED_STORED_DETAILS - 1; i += 1) {
+      parseStoredDetails(repairable(`filler ${i} (#116)`), 'event')
+    }
+    // Still remembered: the memory is full but has not overflowed.
+    parseStoredDetails(oldest, 'event')
+    expect(reportMessage).toHaveBeenCalledTimes(MAX_REPORTED_STORED_DETAILS)
+    // One more value pushes the oldest out, so its next read reports again.
+    parseStoredDetails(repairable('newest (#116)'), 'event')
+    parseStoredDetails(oldest, 'event')
+    expect(reportMessage).toHaveBeenCalledTimes(MAX_REPORTED_STORED_DETAILS + 2)
   })
 })
 
