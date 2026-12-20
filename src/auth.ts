@@ -5,8 +5,10 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { accounts, sessions, users, verificationTokens } from '@/db/schema'
 import { env } from '@/env'
+import { createAuthLogger } from '@/lib/auth-logger'
 import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptAccountTokenFields, syncGoogleAccount } from '@/lib/google-account-sync'
+import { logger } from '@/lib/logger'
 import { grantCompIfListed, parseCompedEmails } from '@/server/comped-accounts'
 import { assignDefaultUsername } from '@/server/default-username'
 import { grantSignupPromotions, healPromotionGrants } from '@/server/promotions'
@@ -37,6 +39,9 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
     }),
   ],
   session: { strategy: 'database' },
+  // Never Auth.js's console logger: an AdapterError carries the failed query's
+  // bound values (src/lib/auth-logger.ts).
+  logger: createAuthLogger(logger),
   callbacks: {
     async session({ session, user }) {
       session.user.id = user.id
