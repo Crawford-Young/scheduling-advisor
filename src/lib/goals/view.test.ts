@@ -3,6 +3,7 @@ import type { OwnerEntry, OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/
 import { DEFAULT_UNIT_PREFS, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
 import {
   type ChartModel,
+  type TargetView,
   STATUS_LABEL,
   STATUS_TONE_CLASS,
   MAX_LISTED_ENTRIES,
@@ -574,6 +575,52 @@ describe('buildGoalView', () => {
     const under = view([10, 80])
     expect(under.targets[0]).toMatchObject({ status: 'behind', progressPercent: 100 })
     expect(under.progressPercent).toBe(100)
+  })
+
+  it('a running limit under its limit names the limit and the pace, not "100% there" (#238)', () => {
+    // Its progress reads 1 until it fails, so the card must not imply "done".
+    const limit = target({
+      kind: 'reach',
+      comparator: 'lte',
+      aggregation: 'sum',
+      value: 100,
+      dueOn: '2027-02-28',
+    })
+    const spent = measure({ entries: [entry('2027-01-04', 10), entry('2027-01-05', 80)] })
+    const view = (t: OwnerTarget, today: string): TargetView | undefined =>
+      buildGoalView(goal([t]), [spent], today, DEFAULT_UNIT_PREFS).targets[0]
+    // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 10 to 100 is at 24.46.
+    expect(view(limit, '2027-01-12')).toMatchObject({
+      status: 'behind',
+      progressPercent: 100,
+      progressLabel: 'Under the limit',
+      reading: 'Now 90 km, limit 100 km; pace allows 24.46 km by today',
+    })
+    expect(view({ ...limit, dueOn: null }, '2027-01-12')).toMatchObject({
+      status: 'on_track',
+      progressLabel: 'Under the limit',
+      reading: 'Now 90 km, limit 100 km',
+    })
+    const over = measure({ entries: [entry('2027-01-04', 120)] })
+    const gone = buildGoalView(goal([limit]), [over], '2027-01-12', DEFAULT_UNIT_PREFS)
+    expect(gone.targets[0]).toMatchObject({
+      status: 'missed',
+      progressLabel: '0% there',
+      reading: 'Now 120 km, limit 100 km',
+    })
+  })
+
+  it('every other target reads its percent', () => {
+    const reach = target({
+      kind: 'reach',
+      comparator: 'gte',
+      aggregation: 'sum',
+      value: 100,
+      baseline: 0,
+    })
+    const spent = measure({ entries: [entry('2027-01-04', 40)] })
+    const [view] = buildGoalView(goal([reach]), [spent], '2027-01-12', DEFAULT_UNIT_PREFS).targets
+    expect(view).toMatchObject({ progressPercent: 40, progressLabel: '40% there' })
   })
 
   it('a goal with no targets has no data', () => {

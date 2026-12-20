@@ -485,6 +485,16 @@ function achievementThreshold(target: StatusTarget): Threshold {
   return { t: target.value, cmp: target.comparator as Comparator }
 }
 
+/**
+ * A running limit: an achievement target on the entry window judged leniently
+ * (a running total "at most", a lowest "at least"). It can fail at any time but
+ * meets only once its span is over, and its progress reads 1 until it fails.
+ */
+export function isRunningLimit(target: StatusTarget): boolean {
+  if (target.window !== 'entry' || !ACHIEVEMENT_KINDS.has(target.kind)) return false
+  return leniencyOf(target.aggregation, achievementThreshold(target).cmp) === 'lenient'
+}
+
 function achievementPoints(input: StatusInput, span: Span, inSpan: readonly StatusEntry[]): Points {
   const { target, dimension, today } = input
   const { t, cmp } = achievementThreshold(target)

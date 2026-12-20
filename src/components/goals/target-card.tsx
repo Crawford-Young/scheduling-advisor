@@ -16,7 +16,11 @@ export function TargetCard({ target }: TargetCardProps): React.JSX.Element {
         <h2 id={headingId} className="text-base font-semibold">
           {target.label}
         </h2>
-        <GoalStatusLine status={target.status} percent={target.progressPercent} />
+        <GoalStatusLine
+          status={target.status}
+          percent={target.progressPercent}
+          detail={target.progressLabel}
+        />
       </div>
       <ProgressBar percent={target.progressPercent} label={`${target.label} progress`} />
       <div className="space-y-1 text-sm">

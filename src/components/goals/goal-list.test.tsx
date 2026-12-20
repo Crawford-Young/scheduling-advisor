@@ -12,6 +12,7 @@ const TARGET: TargetView = {
   measureName: 'Distance',
   status: 'on_track',
   progressPercent: 60,
+  progressLabel: '60% there',
   rule: 'Weekly total: at least 30 km',
   reading: '18 of 30 km this week',
   history: null,

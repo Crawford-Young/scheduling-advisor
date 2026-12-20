@@ -11,6 +11,7 @@ const WEEKLY: TargetView = {
   measureName: 'Distance',
   status: 'on_track',
   progressPercent: 60,
+  progressLabel: '60% there',
   rule: 'Weekly total: at least 30 km',
   reading: '18 of 30 km this week',
   history: 'Met 5 of the last 6 weeks',
@@ -41,6 +42,27 @@ describe('TargetCard', () => {
     expect(c.getByText('18 of 30 km this week')).toBeInTheDocument()
     expect(c.getByText('Met 5 of the last 6 weeks')).toBeInTheDocument()
     expect(c.getByRole('img', { name: /Weekly running chart/ })).toBeInTheDocument()
+  })
+
+  it('shows a running limit as under its limit, not as "100% there", beside its status (#238)', () => {
+    render(
+      <TargetCard
+        target={{
+          ...WEEKLY,
+          status: 'behind',
+          progressPercent: 100,
+          progressLabel: 'Under the limit',
+          reading: 'Now 90 km, limit 100 km; pace allows 24.46 km by today',
+        }}
+      />,
+    )
+    const card = within(screen.getByRole('article', { name: 'Weekly running' }))
+    expect(card.getByText('Behind')).toBeInTheDocument()
+    expect(card.getByText('Under the limit')).toBeInTheDocument()
+    expect(card.queryByText('100% there')).not.toBeInTheDocument()
+    expect(
+      card.getByText('Now 90 km, limit 100 km; pace allows 24.46 km by today'),
+    ).toBeInTheDocument()
   })
 
   it('leaves out the history line and the hint when there are none', () => {

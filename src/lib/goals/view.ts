@@ -1,6 +1,7 @@
 import {
   computeTargetStatus,
   daysBetween,
+  isRunningLimit,
   rollUpGoal,
   type Aggregation,
   type GoalRollUp,
@@ -107,9 +108,19 @@ export interface TargetView {
   readonly measureName: string
   readonly status: TargetStatus
   readonly progressPercent: number
+  /**
+   * Beside the status word: "60% there", or "Under the limit" for a running
+   * limit not yet settled, whose progress reads 100% until it fails, so a
+   * "Behind" one is never shown as all the way there (#238).
+   */
+  readonly progressLabel: string
   /** What the target asks: "Weekly total: at least 20 mi". */
   readonly rule: string
-  /** Where it stands: "11.18 of 20 mi this week". */
+  /**
+   * Where it stands: "11.18 of 20 mi this week"; a running limit names its
+   * limit and, with a due date, the pace: "Now 90 km, limit 100 km; pace
+   * allows 24.46 km by today".
+   */
   readonly reading: string
   /**
    * "Met 5 of the last 6 weeks", for bucketed maintain targets with judged
@@ -302,6 +313,11 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
     if (result.metOn !== null) {
       return `Met on ${formatLocalDate(result.metOn)} (now ${amount(m, current)})`
     }
+    if (isRunningLimit(target)) {
+      const limit = `Now ${amount(m, current)}, limit ${amount(m, aimOf(target))}`
+      const { expected } = result
+      return expected === null ? limit : `${limit}; pace allows ${amount(m, expected)} by today`
+    }
     return `Now ${amount(m, current)}, aiming for ${amount(m, aimOf(target))}`
   }
   if (target.window === 'entry') return `Latest ${amount(m, current)}`
@@ -311,6 +327,15 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
     return `${plain(m, current)} of ${amount(m, target.value)} ${now}`
   }
   return `So far ${amount(m, current)} ${now}`
+}
+
+const UNDER_LIMIT = 'Under the limit'
+
+/** A running limit's 100% means "not yet failed", not "done": it names the limit instead. */
+function progressLabelOf(target: OwnerTarget, result: TargetStatusResult): string {
+  const unsettled = result.status === 'on_track' || result.status === 'behind'
+  if (unsettled && isRunningLimit(target)) return UNDER_LIMIT
+  return `${Math.round(result.progress * PERCENT)}% there`
 }
 
 /** When a period went unjudged, it claims nothing about that period: it counts logged ones. */
@@ -487,6 +512,7 @@ export function buildGoalView(
       measureName: measure?.name ?? 'Unknown measure',
       status: result.status,
       progressPercent: Math.round(result.progress * PERCENT),
+      progressLabel: progressLabelOf(target, result),
       rule: ruleOf(target, m),
       reading: readingOf(target, result, m),
       history: historyOf(target.window, result),
