@@ -79,7 +79,7 @@ test.describe('bulk move statement (real Postgres)', () => {
     })
   })
 
-  test("never touches another user's row, even when its id is in the list", async () => {
+  test("moves nothing when one id is another user's or missing (#247)", async () => {
     const mine = await seedTimedEvent(userId, 'Run', BASE, later(BASE, HOUR_MS))
     const theirs = await seedTimedEvent(otherId, 'Swim', BASE, later(BASE, HOUR_MS))
     const target = later(BASE, DAY_MS)
@@ -93,7 +93,9 @@ test.describe('bulk move statement (real Postgres)', () => {
       moves: [move(mine), move(theirs), move(randomUUID())],
       now: new Date(),
     })
-    expect(ids).toEqual([mine])
+    // All or nothing: the guard counts the caller's rows among the ids (#247).
+    expect(ids).toEqual([])
+    expect((await readEventTimes(mine))?.startAt).toEqual(BASE)
     expect((await readEventTimes(theirs))?.startAt).toEqual(BASE)
   })
 
