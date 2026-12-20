@@ -4,8 +4,10 @@
  *
  * The signed-in project needs a real, disposable Postgres 16 database named
  * by `E2E_PG_URL`: it is wiped and re-migrated on every run, so the URL is
- * refused unless its host is local (or CI's `postgres` service) and the
- * database name contains "e2e" (support/disposable-database.mjs). With the
+ * refused unless its host is local (CI's `postgres` service only when CI=true),
+ * its port is 5432 (or E2E_PG_ALLOW_PORT; a URL with no port uses PGPORT) and
+ * the database name contains "e2e" and uses only letters, digits, _ and -
+ * (support/disposable-database.mjs). With the
  * variable unset, the signed-in specs skip and the unauthenticated suite runs
  * against the placeholder env as before.
  */
@@ -18,7 +20,8 @@ export const SIGNED_IN_ENABLED = Boolean(E2E_PG_URL) && !process.env.E2E_BASE_UR
 
 export const SIGNED_IN_SKIP_REASON =
   'Signed-in e2e skipped: set E2E_PG_URL to a local Postgres 16 database whose name contains ' +
-  '"e2e" (it is wiped on every run) and leave E2E_BASE_URL unset. See "Signed-in e2e" in AGENTS.md.'
+  '"e2e" (letters, digits, _ and - only; port 5432 or E2E_PG_ALLOW_PORT; it is wiped on every ' +
+  'run) and leave E2E_BASE_URL unset. See "Signed-in e2e" in AGENTS.md.'
 
 // The only defaults: playwright.config.ts passes the resolved ports to the
 // helper servers, which have none of their own.

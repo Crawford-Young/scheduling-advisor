@@ -504,3 +504,44 @@ describe('series reads (cybond-specs#46): own series only, merged sources under 
     expect((event as { seriesPattern: unknown }).seriesPattern).toBe(RUN_WORDS)
   })
 })
+
+describe('typed text with a line break comes back as one line (#365)', () => {
+  const BROKEN_WORD = 'linebreakfinch'
+  const TYPED = 'Line one\nLine two'
+  const FLATTENED = 'Line one Line two'
+
+  it('search_events flattens a hit’s title and location, as the core and the tool both answer', async () => {
+    const mine = await seedEvent(OWNER, {
+      title: `${BROKEN_WORD}\nsecond line`,
+      location: TYPED,
+      description: TYPED,
+    })
+
+    const core = dataOf(await searchEventsFor(OWNER, { query: BROKEN_WORD }))
+    const tool = await call('search_events', { query: BROKEN_WORD })
+
+    for (const found of [core.events, tool.structuredContent!.events]) {
+      expect(found).toEqual([
+        expect.objectContaining({
+          id: mine.id,
+          title: `${BROKEN_WORD} second line`,
+          location: FLATTENED,
+        }),
+      ])
+    }
+  })
+
+  it('get_habits flattens a habit’s title, as the core and the tool both answer', async () => {
+    const mine = await seedTrackedSeries(OWNER, TYPED)
+
+    const core = dataOf(await getHabitsFor(OWNER, { timeZone: 'UTC' }))
+    const tool = await call('get_habits', { timeZone: 'UTC' })
+
+    for (const habits of [core.habits, tool.structuredContent!.habits]) {
+      const habit = (habits as readonly { id: string; title: string }[]).find(
+        (item) => item.id === mine,
+      )
+      expect(habit?.title).toBe(FLATTENED)
+    }
+  })
+})
