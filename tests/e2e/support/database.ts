@@ -2020,6 +2020,7 @@ export interface StoredEventWithDetails {
   readonly title: string
   readonly startAt: Date | null
   readonly endAt: Date | null
+  readonly allDay: boolean
   readonly color: string | null
   readonly details: readonly DetailBlock[]
 }
@@ -2030,6 +2031,7 @@ export interface StoredEventTemplate {
   readonly name: string
   readonly title: string
   readonly durationMinutes: number
+  readonly allDay: boolean
   readonly color: string | null
   readonly details: readonly DetailBlock[]
 }
@@ -2056,12 +2058,24 @@ export async function eventsWithDetailsOf(userId: string): Promise<StoredEventWi
       title: schema.events.title,
       startAt: schema.events.startAt,
       endAt: schema.events.endAt,
+      allDay: schema.events.allDay,
       color: schema.events.color,
       details: schema.events.details,
     })
     .from(schema.events)
     .where(eq(schema.events.userId, userId))
     .orderBy(asc(schema.events.startAt))
+}
+
+/** Turns one stored event all-day over the span given (an all-day row ends at 23:59). */
+export async function setEventAllDay(
+  eventId: string,
+  span: { readonly startAt: Date; readonly endAt: Date },
+): Promise<void> {
+  await db
+    .update(schema.events)
+    .set({ ...span, allDay: true })
+    .where(eq(schema.events.id, eventId))
 }
 
 /** A user's templates, oldest first (the order the Templates page and the menu list them in). */
@@ -2072,6 +2086,7 @@ export async function templatesOf(userId: string): Promise<StoredEventTemplate[]
       name: schema.eventTemplates.name,
       title: schema.eventTemplates.title,
       durationMinutes: schema.eventTemplates.durationMinutes,
+      allDay: schema.eventTemplates.allDay,
       color: schema.eventTemplates.color,
       details: schema.eventTemplates.details,
     })

@@ -213,6 +213,33 @@ describe('picking a template while Fixed holds the time', () => {
     expect(endMinute()).toBe('00')
   })
 
+  it('keeps a new fixed event timed with an all-day template, filling the rest (#368)', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog({
+      use24h: true,
+      myTemplates: [{ ...REST_DAY, details: [NOTE] }],
+    })
+    await user.click(screen.getByRole('switch', { name: /fixed/i }))
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Rest day' }))
+
+    expect(screen.getByRole('switch', { name: 'All day' })).not.toBeChecked()
+    expect(endMinute()).toBe('00')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const values = submitted(onSubmit)
+    expect(values.fixed).toBe(true)
+    expect(values.allDay).toBe(false)
+    expect({ startAt: values.startAt, endAt: values.endAt }).toEqual({
+      startAt: TIMED.startAt,
+      endAt: TIMED.endAt,
+    })
+    expect(values.title).toBe('Rest')
+    expect(values.color).toBe('blue')
+    expect(values.details).toHaveLength(1)
+    expect(values.details![0]).toMatchObject({ kind: 'note', text: 'Warm up first' })
+    expect(values.details![0]!.id).not.toBe(NOTE.id)
+  })
+
   it('takes the template length once Fixed is switched off', async () => {
     const user = userEvent.setup()
     renderDialog(FIXED_EDIT)

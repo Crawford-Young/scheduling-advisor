@@ -499,8 +499,18 @@ describe('createTemplate', () => {
   })
 
   it('keeps the all-day flag it is given (#368)', async () => {
-    await createTemplate({ ...TEMPLATE_INPUT, allDay: true })
+    await createTemplate({
+      ...TEMPLATE_INPUT,
+      allDay: true,
+      durationMinutes: MAX_TEMPLATE_DURATION_MINUTES,
+    })
     expect(insertedSelect().fields.allDay?.values).toEqual([true])
+  })
+
+  it('refuses an all-day template shorter than the whole day, without a write (#368)', async () => {
+    const result = await createTemplate({ ...TEMPLATE_INPUT, allDay: true })
+    expect(result).toMatchObject({ code: 'invalid' })
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('keeps a null colour', async () => {
@@ -591,9 +601,20 @@ describe('updateTemplate', () => {
   })
 
   it('writes the all-day flag it is given (#368)', async () => {
-    await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, allDay: true })
+    await updateTemplate({
+      ...TEMPLATE_INPUT,
+      id: TEMPLATE_ID,
+      allDay: true,
+      durationMinutes: MAX_TEMPLATE_DURATION_MINUTES,
+    })
     const set = mockUpdateSet.mock.calls[0]?.[0] as Record<string, unknown>
     expect(set.allDay).toBe(true)
+  })
+
+  it('refuses an all-day template shorter than the whole day, without a write (#368)', async () => {
+    const result = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, allDay: true })
+    expect(result).toMatchObject({ code: 'invalid' })
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('says not found when no row of the caller matches', async () => {

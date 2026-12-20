@@ -1,4 +1,5 @@
 import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { ALL_DAY_TEMPLATE_DURATION_MINUTES } from '@/lib/event-templates'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { axeViolations } from '../support/axe'
@@ -10,6 +11,7 @@ import {
   seedGoalsUser,
   seedTemplates,
   seedTemplateSourceEvent,
+  setEventAllDay,
   setUse24h,
   templatesOf,
 } from '../support/database'
@@ -40,6 +42,8 @@ const DAYS_AHEAD = 2
 const SOURCE_START_HOUR_UTC = 10
 const SOURCE_LENGTH_MINUTES = 45
 const NEW_EVENT_START_HOUR = 9
+// An all-day event is stored as 00:00 to 23:59 of its day.
+const ALL_DAY_END_MINUTES = 23 * 60 + 59
 // A press this far in from a chip's left edge lands on its title, below the
 // quick-action cluster across the chip's top.
 const CHIP_GRIP_INSET_PX = 12
@@ -48,6 +52,7 @@ const SOURCE_TITLE = 'Leg day session'
 const UNSAVED_TITLE = 'Not saved yet'
 const TEMPLATE_NAME = 'Leg day'
 const RENAMED = 'Leg day, short'
+const ALL_DAY_TEMPLATE_NAME = 'Leg day, all day'
 const EMPTY_TEXT = 'No templates yet. Choose New template, or Save as template on an event.'
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
 // The template the Templates page test makes, then edits.
@@ -273,6 +278,7 @@ test.describe('at 1280px', () => {
           name: TEMPLATE_NAME,
           title: SOURCE_TITLE,
           durationMinutes: SOURCE_LENGTH_MINUTES,
+          allDay: false,
           color: 'green',
           details: SOURCE_DETAILS,
         },
@@ -309,7 +315,7 @@ test.describe('at 1280px', () => {
     await expect.poll(async () => (await eventsWithDetailsOf(me())).length).toBe(2)
     const made = (await eventsWithDetailsOf(me())).find((event) => event.id !== sourceId)
     if (made === undefined) throw new Error('The new event was not stored')
-    expect(made).toMatchObject({ title: SOURCE_TITLE, color: 'green' })
+    expect(made).toMatchObject({ title: SOURCE_TITLE, color: 'green', allDay: false })
     expect((made.endAt?.getTime() ?? 0) - (made.startAt?.getTime() ?? 0)).toBe(
       SOURCE_LENGTH_MINUTES * MINUTE_MS,
     )
@@ -351,6 +357,71 @@ test.describe('at 1280px', () => {
     await expect.poll(() => templatesOf(me())).toEqual([])
     // The events made from it stay as they are.
     expect(await eventsWithDetailsOf(me())).toHaveLength(2)
+  })
+
+  test('saves an all-day event as an all-day template, and a new event made from it is all-day (#368)', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+    const sourceId = await seedSourceEvent()
+    await openSourceDay(page)
+
+    // The grid draws an all-day event in its all-day row, whose chips open no
+    // dialog, so the edit dialog opens on the timed chip and the stored row then
+    // turns all-day: Save as template re-reads the event from that row by id.
+    const edit = await openEditDialog(page)
+    const day = sourceDay()
+    await setEventAllDay(sourceId, {
+      startAt: new Date(day),
+      endAt: new Date(day + ALL_DAY_END_MINUTES * MINUTE_MS),
+    })
+    await edit.getByRole('button', { name: 'Save as template' }).click()
+    const name = edit.getByRole('textbox', { name: 'Template name' })
+    await name.fill(ALL_DAY_TEMPLATE_NAME)
+    await name.press('Enter')
+    await expect(edit.getByTestId('save-template-status')).toHaveText(
+      `Saved "${ALL_DAY_TEMPLATE_NAME}" to My templates`,
+    )
+    // The template stays all-day: the flag, and the whole day as its length.
+    await expect
+      .poll(() => templatesOf(me()), { timeout: SETTLE_TIMEOUT_MS })
+      .toMatchObject([
+        {
+          name: ALL_DAY_TEMPLATE_NAME,
+          title: SOURCE_TITLE,
+          durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES,
+          allDay: true,
+          color: 'green',
+          details: SOURCE_DETAILS,
+        },
+      ])
+    await page.keyboard.press('Escape')
+    await expect(edit).toBeHidden()
+
+    // Applying it turns All day on in the new-event dialog, and Save stores an all-day event.
+    const dialog = await openNewEventDialog(page)
+    const allDay = dialog.getByRole('switch', { name: 'All day' })
+    await expect(allDay).not.toBeChecked()
+    const menu = await openTemplateMenu(page, dialog)
+    await menu.getByRole('menuitem', { name: ALL_DAY_TEMPLATE_NAME, exact: true }).click()
+    await expect(allDay).toBeChecked()
+    await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(SOURCE_TITLE)
+    await expect(dialog.getByRole('textbox', { name: 'Note 1 text' })).toHaveValue(NOTE_TEXT)
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+    await expect.poll(async () => (await eventsWithDetailsOf(me())).length).toBe(2)
+    const made = (await eventsWithDetailsOf(me())).find((event) => event.id !== sourceId)
+    if (made === undefined) throw new Error('The new event was not stored')
+    expect(made).toMatchObject({ title: SOURCE_TITLE, color: 'green', allDay: true })
+    expect(made.startAt?.getUTCHours()).toBe(0)
+    expect(made.startAt?.getUTCMinutes()).toBe(0)
+    expect((made.endAt?.getTime() ?? 0) - (made.startAt?.getTime() ?? 0)).toBe(
+      ALL_DAY_END_MINUTES * MINUTE_MS,
+    )
+
+    // The Templates page says so instead of a length.
+    const section = await openTemplatesPage(page)
+    await expect(section.getByText(`${SOURCE_TITLE} · All day`)).toBeVisible()
   })
 
   test('the sidebar opens Templates, where a new template is made, then edited, and its edits survive a reload', async ({
@@ -503,6 +574,7 @@ for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
             name: TEMPLATE_NAME,
             title: SOURCE_TITLE,
             durationMinutes: SOURCE_LENGTH_MINUTES,
+            allDay: false,
             color: 'green',
             details: SOURCE_DETAILS,
           },

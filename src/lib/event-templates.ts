@@ -35,6 +35,7 @@ export const TEMPLATE_TITLE_EMPTY_ERROR = 'Enter a title'
 export const TEMPLATE_TITLE_TOO_LONG_ERROR = `Keep the title to ${MAX_TEMPLATE_TITLE_LENGTH} characters or fewer`
 export const TEMPLATE_DURATION_ERROR = `Enter a length from 1 to ${MAX_TEMPLATE_DURATION_MINUTES} minutes`
 export const TEMPLATE_DETAILS_ERROR = "These details can't be kept in a template"
+export const TEMPLATE_ALL_DAY_DURATION_ERROR = 'An all-day template lasts the whole day'
 
 /** A saved template as the owner's own reads and the dialog see it. */
 export interface EventTemplate {
@@ -115,8 +116,7 @@ const templateDetailsSchema = z.unknown().transform((stored, ctx): DetailBlock[]
   return details
 })
 
-/** A template written whole from the Templates page. Colour: the event colour rule. */
-export const createTemplateSchema = z.strictObject({
+const templateFieldsSchema = z.strictObject({
   name: templateNameSchema,
   title: templateTitleSchema,
   durationMinutes: templateDurationSchema,
@@ -126,8 +126,30 @@ export const createTemplateSchema = z.strictObject({
   details: templateDetailsSchema,
 })
 
-/** Every field of one template, replaced whole. Strict, as `createTemplateSchema` is. */
-export const updateTemplateSchema = createTemplateSchema.extend({ id: z.guid() })
+/** An all-day template is the whole day long (#368), so the flag and the length never disagree. */
+function allDayIsWholeDay(
+  fields: { readonly allDay: boolean; readonly durationMinutes: number },
+  ctx: z.RefinementCtx,
+): void {
+  if (fields.allDay && fields.durationMinutes !== ALL_DAY_TEMPLATE_DURATION_MINUTES) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['durationMinutes'],
+      message: TEMPLATE_ALL_DAY_DURATION_ERROR,
+    })
+  }
+}
+
+/** A template written whole from the Templates page. Colour: the event colour rule. */
+export const createTemplateSchema = templateFieldsSchema.superRefine(allDayIsWholeDay)
+
+/**
+ * Every field of one template, replaced whole. Strict, as `createTemplateSchema` is;
+ * extended from the unrefined fields, since zod 4 refuses to extend a refined object.
+ */
+export const updateTemplateSchema = templateFieldsSchema
+  .extend({ id: z.guid() })
+  .superRefine(allDayIsWholeDay)
 
 /** Whole minutes from start to end, capped at a day; the default when either is missing or out of order. */
 export function templateDurationMinutes(startAt: Date | null, endAt: Date | null): number {
