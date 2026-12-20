@@ -1,4 +1,5 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { expandAnswers } from '../support/day-answers'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
@@ -329,6 +330,7 @@ test.describe('on /check-in and /reflections', () => {
   }) => {
     await openCheckIn(page)
     // #798: the Today card lists tracked events only.
+    await expandAnswers(page)
     await expect(
       checkIn(page).getByText(REFLECTION_EVENT_TITLES.walk, { exact: true }),
     ).toBeVisible()

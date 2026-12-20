@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from '@playwright/test'
+import { expandAnswers } from '../support/day-answers'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
@@ -115,19 +116,6 @@ async function answerDid(page: Page): Promise<void> {
   await expect(async () => {
     await did.click()
     await expect(did).toHaveAttribute('aria-checked', 'true', {
-      timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
-    })
-  }).toPass()
-}
-
-/** Opens the day check-in's collapsed Did / Didn't list (#800), retrying across hydration. */
-async function expandAnswers(page: Page): Promise<void> {
-  const toggle = page.getByRole('button', {
-    name: /^Did(?: \d+ · Didn't \d+| \/ Didn't · none answered yet)$/,
-  })
-  await expect(async () => {
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true', {
       timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
     })
   }).toPass()

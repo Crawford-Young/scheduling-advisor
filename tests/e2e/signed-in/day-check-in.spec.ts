@@ -2,6 +2,7 @@ import { test, expect, type BrowserContext, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { axeViolations } from '../support/axe'
+import { DAY_ANSWERS_STORAGE_KEY, answersToggle, expandAnswers } from '../support/day-answers'
 import {
   REFLECTION_EVENT_TITLES,
   REFLECTION_SESSION_RESULTS,
@@ -48,22 +49,6 @@ async function signIn(
     await context.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
   }
   return user
-}
-
-/** The Did / Didn't list's disclosure; its name is the counts (#800). */
-function answersToggle(page: Page) {
-  return page.getByRole('button', {
-    name: /^Did(?: \d+ · Didn't \d+| \/ Didn't · none answered yet)$/,
-  })
-}
-
-/** Opens the list when it is collapsed, retrying a click that landed before hydration. */
-async function expandAnswers(page: Page): Promise<void> {
-  const toggle = answersToggle(page)
-  await expect(async () => {
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true', { timeout: 1_000 })
-  }).toPass({ timeout: SETTLE_TIMEOUT_MS })
 }
 
 async function openToday(page: Page): Promise<void> {
@@ -178,7 +163,17 @@ test.describe('day check-in', () => {
       await expect(page.getByText(WALK, { exact: true })).toBeVisible()
 
       await answersToggle(page).click()
+      // The collapse reached storage, not just this page's state.
+      await expect
+        .poll(() =>
+          page.evaluate((key) => window.localStorage.getItem(key), DAY_ANSWERS_STORAGE_KEY),
+        )
+        .toBeNull()
       await page.reload()
+      await expect(page.getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
+      expect(
+        await page.evaluate((key) => window.localStorage.getItem(key), DAY_ANSWERS_STORAGE_KEY),
+      ).toBeNull()
       await expect(answersToggle(page)).toHaveAttribute('aria-expanded', 'false')
     } finally {
       await deleteUser(user.id)

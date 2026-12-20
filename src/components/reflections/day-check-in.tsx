@@ -498,7 +498,9 @@ export function DayCheckIn({
     )
     const row = rowWrite()
     if (entries.length === 0 && values.length === 0 && row === null) {
-      showError(nothingToSave(current.some(({ draft }) => draft.answer !== null)))
+      const text = nothingToSave(current.some(({ draft }) => draft.answer !== null))
+      // Nothing answered points at the rows, so they are shown for the moment.
+      showError(text, null, text === NOTHING_ANSWERED)
       return false
     }
     const snapshot: Drafts = Object.fromEntries(

@@ -893,6 +893,38 @@ describe('DayCheckIn — goal values', () => {
     expect(saveMock).not.toHaveBeenCalled()
   })
 
+  /** Collapses the list (the stored flag is set by the suite's beforeEach), rows still mounted. */
+  function collapse(): void {
+    const toggle = screen.getByRole('button', { name: /^Did/ })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  }
+
+  function expectRevealed(): void {
+    expect(screen.getByRole('button', { name: /^Did/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('radiogroup', { name: 'Did you do it? Walk' })).toBeVisible()
+    expect(window.localStorage.getItem(DAY_EVENTS_OPEN_STORAGE_KEY)).toBeNull()
+  }
+
+  it('expands a collapsed list for a goal value on an unanswered row, without remembering it', async () => {
+    renderGoals()
+    fireEvent.change(distance(), { target: { value: '8' } })
+    collapse()
+    await pressSave()
+    expect(alertText()).toBe("Choose Did or Didn't for “Walk” to log its goal values.")
+    expectRevealed()
+  })
+
+  it('expands a collapsed list for a refused goal value, without remembering it', async () => {
+    renderGoals()
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.change(distance(), { target: { value: '-2' } })
+    collapse()
+    await pressSave()
+    expect(alertText()).toBe('Enter zero or more for Run distance')
+    expectRevealed()
+  })
+
   it('sends only the values when an answered row changed nothing else', async () => {
     renderGoals([{ ...WALK, answer: 'did', checkedIn: true }])
     expect(status()).toHaveTextContent('Saved.')
@@ -1709,6 +1741,16 @@ describe('DayCheckIn collapsible answers list (#800)', () => {
 
     fireEvent.click(disclosure(/Did 1/))
     expect(screen.queryByRole('list')).toBeNull()
+  })
+
+  it('expands on "nothing answered" when events are listed, without remembering it', async () => {
+    renderDay([WALK])
+    expect(screen.queryByRole('list')).toBeNull()
+    await pressSave()
+    expect(alertText()).toBe("Rate today, or choose Did or Didn't for an event.")
+    expect(disclosure(/^Did/)).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('radiogroup', { name: 'Did you do it? Walk' })).toBeVisible()
+    expect(window.localStorage.getItem(DAY_EVENTS_OPEN_STORAGE_KEY)).toBeNull()
   })
 
   it('has no axe violations collapsed or expanded, in either theme', async () => {
