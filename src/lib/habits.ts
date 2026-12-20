@@ -43,7 +43,7 @@ export function nextSeriesStart(
  * deleted, is never a habit of its own. `timeZone` is the viewer's IANA zone
  * (`getViewerTimeZone`): "this week" is their Sunday–Saturday, not the host's.
  */
-export function listHabits<S extends HabitSeriesInput>(
+export function listTrackedSeries<S extends HabitSeriesInput>(
   series: readonly S[],
   events: readonly WeeklyFitEvent[],
   now: Date,

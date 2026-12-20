@@ -259,7 +259,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                   </CommandGroup>
                 ) : null}
                 {habitResults !== null && habitResults.length > 0 ? (
-                  <CommandGroup heading="Habits">
+                  <CommandGroup heading="Repeating events">
                     {habitResults.map((habit) => (
                       <CommandItem
                         key={habit.id}

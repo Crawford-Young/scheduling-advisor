@@ -13,7 +13,7 @@ import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { importedTargets } from '@/server/google-import/links'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
-import { NewHabitButton } from '@/components/habits/new-habit-button'
+import { NewSeriesButton } from '@/components/habits/new-series-button'
 import { EventsToolbar } from '@/components/events/events-toolbar'
 import { EventsList } from '@/components/events/events-list'
 import { EditSeriesDeepLink } from '@/components/events/edit-series-deep-link'
@@ -73,7 +73,7 @@ export default async function EventsPage({
           <section className="space-y-4">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <h1 className="flex-1 text-lg font-semibold">Events</h1>
-              <NewHabitButton
+              <NewSeriesButton
                 use24h={use24h}
                 defaultVisibility={prefs?.defaultVisibility ?? 'private'}
                 shareDetailsByDefault={shareDetailsByDefault}

@@ -210,11 +210,11 @@ describe('GlobalSearch', () => {
     expect(pushMock).toHaveBeenCalledWith('/calendar')
   })
 
-  it('renders a Habits group and deep-links the habit editor on select', async () => {
+  it('renders a Repeating events group and deep-links the habit editor on select', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
     await typeQuery('dinner')
-    expect(screen.getByText('Habits')).toBeInTheDocument()
+    expect(screen.getByText('Repeating events')).toBeInTheDocument()
     fireEvent.click(screen.getByText('Dinner prep'))
     expect(pushMock).toHaveBeenCalledWith('/events?edit=ser-1')
   })

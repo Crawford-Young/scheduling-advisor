@@ -72,6 +72,16 @@ describe('shiftSeriesRule — time of day and length', () => {
 })
 
 describe('shiftSeriesRule — weekly days', () => {
+  it('leaves a weekly rule with no weekdays without days when the shift crosses a day', () => {
+    expect(
+      shiftSeriesRule(
+        rule({ weekdays: null }),
+        { shiftSeconds: DAY_S, lengthSeconds: HOUR_S },
+        false,
+      ),
+    ).toEqual({ startMinutes: 600, durationMin: 60 })
+  })
+
   it('moves each weekday by the day the shift crosses', () => {
     expect(
       shiftSeriesRule(

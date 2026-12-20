@@ -62,8 +62,8 @@ vi.mock('@/server/queries/goals', () => ({
   getGoalLabelsBySeries: () => getGoalLabelsBySeriesMock(),
 }))
 
-vi.mock('@/components/habits/new-habit-button', () => ({
-  NewHabitButton: (props: Record<string, unknown>) => (
+vi.mock('@/components/habits/new-series-button', () => ({
+  NewSeriesButton: (props: Record<string, unknown>) => (
     <button data-props={JSON.stringify(props)}>New habit</button>
   ),
 }))
