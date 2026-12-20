@@ -610,6 +610,41 @@ describe('buildGoalView', () => {
     })
   })
 
+  it('a running floor names the floor and the pace it needs, not "Under the limit" (#238)', () => {
+    // "Lowest at least 50 kg" is lenient too: its progress reads 1 until it fails.
+    const floor = target({
+      kind: 'reach',
+      comparator: 'gte',
+      aggregation: 'min',
+      value: 50,
+      dueOn: '2027-02-28',
+    })
+    const lows = (values: readonly number[]): OwnerMeasure =>
+      measure({
+        dimension: 'mass',
+        entries: values.map((v, i) => entry(`2027-01-0${4 + i}`, v)),
+      })
+    const view = (t: OwnerTarget, values: readonly number[]): TargetView | undefined =>
+      buildGoalView(goal([t]), [lows(values)], '2027-01-12', DEFAULT_UNIT_PREFS).targets[0]
+    // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 60 to 50 is at 58.4 (mass reads to 0.1).
+    expect(view(floor, [60, 55])).toMatchObject({
+      status: 'behind',
+      progressPercent: 100,
+      progressLabel: 'Above the floor',
+      reading: 'Now 55.0 kg, floor 50.0 kg; pace needs at least 58.4 kg by today',
+    })
+    expect(view({ ...floor, dueOn: null }, [60, 55])).toMatchObject({
+      status: 'on_track',
+      progressLabel: 'Above the floor',
+      reading: 'Now 55.0 kg, floor 50.0 kg',
+    })
+    expect(view(floor, [60, 45])).toMatchObject({
+      status: 'missed',
+      progressLabel: '0% there',
+      reading: 'Now 45.0 kg, floor 50.0 kg',
+    })
+  })
+
   it('every other target reads its percent', () => {
     const reach = target({
       kind: 'reach',

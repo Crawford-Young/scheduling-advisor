@@ -1,10 +1,11 @@
 import { isCounting } from '@/lib/goals/builder'
 import {
   computeTargetStatus,
-  isRunningLimit,
   rollUpGoal,
+  runningLimitOf,
   type Aggregation,
   type GoalRollUp,
+  type RunningLimit,
   type StatusPeriod,
   type TargetStatus,
   type TargetStatusResult,
@@ -307,6 +308,21 @@ function conditionOf(target: OwnerTarget, m: Measured): string {
   }
 }
 
+/** How a running limit reads while it has not failed: its side, never a percent. */
+interface LimitWords {
+  /** What the reading calls the threshold. */
+  readonly name: string
+  /** What the pace line does to the value by today. */
+  readonly pace: string
+  /** The progress label while the limit holds. */
+  readonly holding: string
+}
+
+const LIMIT_WORDS: Readonly<Record<RunningLimit, LimitWords>> = {
+  ceiling: { name: 'limit', pace: 'pace allows', holding: 'Under the limit' },
+  floor: { name: 'floor', pace: 'pace needs at least', holding: 'Above the floor' },
+}
+
 function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured): string {
   const { current } = result
   if (current === null) return 'No entries yet'
@@ -314,10 +330,12 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
     if (result.metOn !== null) {
       return `Met on ${formatLocalDate(result.metOn)} (now ${amount(m, current)})`
     }
-    if (isRunningLimit(target)) {
-      const limit = `Now ${amount(m, current)}, limit ${amount(m, aimOf(target))}`
+    const side = runningLimitOf(target)
+    if (side !== null) {
+      const words = LIMIT_WORDS[side]
+      const limit = `Now ${amount(m, current)}, ${words.name} ${amount(m, aimOf(target))}`
       const { expected } = result
-      return expected === null ? limit : `${limit}; pace allows ${amount(m, expected)} by today`
+      return expected === null ? limit : `${limit}; ${words.pace} ${amount(m, expected)} by today`
     }
     return `Now ${amount(m, current)}, aiming for ${amount(m, aimOf(target))}`
   }
@@ -330,12 +348,11 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
   return `So far ${amount(m, current)} ${now}`
 }
 
-const UNDER_LIMIT = 'Under the limit'
-
-/** A running limit's 100% means "not yet failed", not "done": it names the limit instead. */
+/** A running limit's 100% means "not yet failed", not "done": it names its side instead. */
 function progressLabelOf(target: OwnerTarget, result: TargetStatusResult): string {
   const unsettled = result.status === 'on_track' || result.status === 'behind'
-  if (unsettled && isRunningLimit(target)) return UNDER_LIMIT
+  const side = runningLimitOf(target)
+  if (unsettled && side !== null) return LIMIT_WORDS[side].holding
   return `${Math.round(result.progress * PERCENT)}% there`
 }
 

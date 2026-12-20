@@ -80,20 +80,31 @@ export function DoneEvent({
     })
   }
 
-  function setEvent(eventId: string | null): void {
-    run(async () => {
+  /** Links `eventId` (null clears it); a refusal or a thrown call reads as the failure text. */
+  async function link(eventId: string | null): Promise<string | null> {
+    try {
       const result = await setGoalDoneEvent({ goalId, eventId })
       return 'error' in result ? actionErrorText(result.error, SAVE_FAILED) : null
+    } catch {
+      return SAVE_FAILED
+    }
+  }
+
+  function setEvent(eventId: string | null): void {
+    run(async () => {
+      const failure = await link(eventId)
+      // Another event is linked, or none: a later "Add" creates a fresh one.
+      if (failure === null) setUnlinked(null)
+      return failure
     })
   }
 
   function createEvent(): void {
     run(async () => {
       if (unlinked !== null) {
-        const result = await setGoalDoneEvent({ goalId, eventId: unlinked })
-        if ('error' in result) return actionErrorText(result.error, SAVE_FAILED)
-        setUnlinked(null)
-        return null
+        const failure = await link(unlinked)
+        if (failure === null) setUnlinked(null)
+        return failure
       }
       const outcome = await addDoneEvent(goalId, { title: eventTitle, date: targetDate })
       setUnlinked(outcome.unlinkedId)

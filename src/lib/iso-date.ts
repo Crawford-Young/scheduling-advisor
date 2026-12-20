@@ -3,6 +3,7 @@
 
 /** Milliseconds in one calendar day. */
 export const MS_PER_DAY = 86_400_000
+/** Days in one week, for moving a date by whole weeks. */
 export const DAYS_PER_WEEK = 7
 /** Characters in a `YYYY-MM-DD` date, the prefix of an ISO timestamp. */
 export const ISO_DATE_LENGTH = 10

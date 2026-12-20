@@ -6,6 +6,7 @@ import {
   meets,
   periodOf,
   rollUpGoal,
+  runningLimitOf,
   type StatusEntry,
   type StatusInput,
   type StatusTarget,
@@ -1155,6 +1156,25 @@ describe('an entry-window lenient target is met only once its span is over (#229
       '2027-01-10',
     )
     expect(result).toMatchObject({ status: 'met', metOn: '2027-01-08' })
+  })
+})
+
+describe('runningLimitOf names a lenient entry-window achievement target (#238)', () => {
+  it.each([
+    ['a running total at most', { aggregation: 'sum', comparator: 'lte' }, 'ceiling'],
+    ['a highest at most', { aggregation: 'max', comparator: 'lte' }, 'ceiling'],
+    ['a lowest at least', { aggregation: 'min', comparator: 'gte' }, 'floor'],
+    [
+      'a change up judged by its lowest',
+      { kind: 'change', aggregation: 'min', comparator: null, value: 5, baseline: 60 },
+      'floor',
+    ],
+    ['a running total at least (strict)', { aggregation: 'sum', comparator: 'gte' }, null],
+    ['a latest reading (no direction)', { aggregation: 'latest', comparator: 'lte' }, null],
+    ['a weekly total', { window: 'week', aggregation: 'sum', comparator: 'lte' }, null],
+    ['a maintain target', { kind: 'below', aggregation: 'sum', comparator: null }, null],
+  ] as const)('%s', (_name, fields, expected) => {
+    expect(runningLimitOf({ ...BASE_TARGET, ...fields })).toBe(expected)
   })
 })
 
