@@ -22,14 +22,14 @@ const mockGoalSubqueryWhere = vi.hoisted(() =>
 )
 
 const mockReturning = vi.hoisted(() => vi.fn())
-const mockOnConflict = vi.hoisted(() => vi.fn().mockReturnValue({ returning: mockReturning }))
-const mockValues = vi.hoisted(() => vi.fn().mockReturnValue({ onConflictDoUpdate: mockOnConflict }))
-const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockValues }))
+const mockOnConflict = vi.hoisted(() => vi.fn())
+const mockValues = vi.hoisted(() => vi.fn())
+const mockInsert = vi.hoisted(() => vi.fn())
 
 const mockUpdateWhere = vi.hoisted(() => vi.fn())
 const mockUpdateReturning = vi.hoisted(() => vi.fn())
-const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
-const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+const mockUpdateSet = vi.hoisted(() => vi.fn())
+const mockUpdate = vi.hoisted(() => vi.fn())
 
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
@@ -133,7 +133,12 @@ const NOT_GOAL_DONE_EVENT = {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  mockOnConflict.mockReturnValue({ returning: mockReturning })
+  mockValues.mockReturnValue({ onConflictDoUpdate: mockOnConflict })
+  mockInsert.mockReturnValue({ values: mockValues })
+  mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
+  mockUpdate.mockReturnValue({ set: mockUpdateSet })
   // A select of an id alone is the subquery of a NOT EXISTS; every other is a read.
   mockSelect.mockImplementation((fields: Record<string, unknown>) => {
     if (Object.keys(fields).join() !== 'id') return { from: mockFrom }

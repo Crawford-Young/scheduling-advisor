@@ -26,6 +26,7 @@ import {
   type SaveDayCheckInInput,
 } from '@/lib/day-check-in'
 import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
+import { NO_TIME } from '@/lib/refusals'
 
 // The day check-in core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: the function takes
@@ -45,7 +46,6 @@ export type SaveDayCheckInResult = DayCheckInSaved | Failure
 
 const SAVE_FAILED = 'Failed to save check-in'
 export const EVENT_NOT_FOUND = 'Event not found'
-export const EVENT_HAS_NO_TIME = 'This event has no time'
 /** What a caller held to the check-in window hears for an event outside it. Names no time. */
 export const CHECK_IN_WINDOW_ERROR =
   'This event cannot be checked in from here. Ask the person to check in in the Cybond app.'
@@ -452,7 +452,7 @@ export async function saveDayCheckInFor(
     const byId = new Map(rows.map((r) => [r.id, r]))
     if (ids.some((id) => !byId.has(id))) return { error: EVENT_NOT_FOUND }
     // occurred_at is NOT NULL and keys the weekly measure: an untimed event has no week.
-    if (rows.some((r) => r.startAt === null)) return { error: EVENT_HAS_NO_TIME }
+    if (rows.some((r) => r.startAt === null)) return { error: NO_TIME }
 
     const did = entries.filter((e) => e.answer === 'did').map((e) => e.eventId)
     const didnt = entries.filter((e) => e.answer === 'didnt').map((e) => e.eventId)

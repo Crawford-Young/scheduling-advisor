@@ -7,8 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // contract.
 
 const mockOnConflict = vi.hoisted(() => vi.fn())
-const mockValues = vi.hoisted(() => vi.fn().mockReturnValue({ onConflictDoUpdate: mockOnConflict }))
-const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockValues }))
+const mockValues = vi.hoisted(() => vi.fn())
+const mockInsert = vi.hoisted(() => vi.fn())
 
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
@@ -35,7 +35,9 @@ const USER_B = 'user-b'
 const TODAY = '2026-12-07'
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  mockValues.mockReturnValue({ onConflictDoUpdate: mockOnConflict })
+  mockInsert.mockReturnValue({ values: mockValues })
   mockOnConflict.mockResolvedValue(undefined)
 })
 

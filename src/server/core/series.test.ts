@@ -7,47 +7,39 @@ import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH } from '@
 // src/server/actions/series.test.ts; these cases pin the core's own contract.
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
-const mockInsertValues = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockInsertReturning }),
-)
-const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
+const mockInsertValues = vi.hoisted(() => vi.fn())
+const mockInsert = vi.hoisted(() => vi.fn())
 
 const mockSelectLimit = vi.hoisted(() => vi.fn())
 /** What a `select … for update` stands for in a batch: the row lock, as a value a case can find. */
-const SERIES_ROW_LOCK = vi.hoisted(() => ({ op: 'for update' }))
-const mockSelectFor = vi.hoisted(() => vi.fn().mockReturnValue(SERIES_ROW_LOCK))
+const SERIES_ROW_LOCK = vi.hoisted(() => [{ id: 'locked-series' }])
+const mockSelectFor = vi.hoisted(() => vi.fn())
 /** The rows a select awaited without `limit` answers (a rule edit's upcoming rows, cybond-specs#46). */
-const mockSelectRows = vi.hoisted(() => vi.fn().mockReturnValue([]))
+const mockSelectRows = vi.hoisted(() => vi.fn())
 /** A select's WHERE: limited, locked, or awaited as it stands. */
 const selectWhereResult = vi.hoisted(() => () => ({
   limit: mockSelectLimit,
   for: mockSelectFor,
   then: (resolve: (rows: unknown) => unknown) => resolve(mockSelectRows()),
 }))
-const mockSelectWhere = vi.hoisted(() => vi.fn().mockImplementation(selectWhereResult))
-const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
-const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
+const mockSelectWhere = vi.hoisted(() => vi.fn())
+const mockSelectFrom = vi.hoisted(() => vi.fn())
+const mockSelect = vi.hoisted(() => vi.fn())
 
 const mockUpdateReturning = vi.hoisted(() => vi.fn())
-const mockUpdateWhere = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockUpdateReturning }),
-)
-const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
-const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+const mockUpdateWhere = vi.hoisted(() => vi.fn())
+const mockUpdateSet = vi.hoisted(() => vi.fn())
+const mockUpdate = vi.hoisted(() => vi.fn())
 
 const mockDeleteReturning = vi.hoisted(() => vi.fn())
-const mockDeleteWhere = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ returning: mockDeleteReturning }),
-)
-const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteWhere }))
+const mockDeleteWhere = vi.hoisted(() => vi.fn())
+const mockDelete = vi.hoisted(() => vi.fn())
 
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
 /** The mark a rule edit's plan answers by default, with nothing to insert. */
 const PLANNED_MARK = vi.hoisted(() => new Date('2026-03-01T00:00:00.000Z'))
-const mockPlanSeriesGeneration = vi.hoisted(() =>
-  vi.fn().mockResolvedValue({ rows: [], generatedThrough: PLANNED_MARK }),
-)
+const mockPlanSeriesGeneration = vi.hoisted(() => vi.fn())
 // db.batch sends its statements as one transaction; here each one simply settles.
 const mockBatch = vi.hoisted(() => vi.fn((queries: unknown[]) => Promise.all(queries)))
 
@@ -61,8 +53,8 @@ vi.mock('@/server/generation', () => ({
 // The import's own reads (docs/agents/google-import.md): which slots Google
 // does not hold, the condition that leaves a linked event out of a DELETE, and
 // where the linked events that DELETE keeps stand.
-const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
-const mockLinkedStartsAfter = vi.hoisted(() => vi.fn().mockResolvedValue(new Set()))
+const mockImportedSkipSlots = vi.hoisted(() => vi.fn())
+const mockLinkedStartsAfter = vi.hoisted(() => vi.fn())
 const NOT_LINKED = vi.hoisted(() => ({ op: 'notLinked' }))
 const LINKED = vi.hoisted(() => ({ op: 'linked' }))
 vi.mock('@/server/google-import/skip-slots', () => ({
@@ -80,11 +72,11 @@ vi.mock('@/server/check-in-kept', () => ({
   hasCheckIn: () => HAS_CHECK_IN,
 }))
 vi.mock('@/server/sharing-defaults', () => ({
-  resolveSharingFor: vi.fn().mockResolvedValue({
+  resolveSharingFor: vi.fn(async () => ({
     visibility: 'private',
     locationVisible: false,
     descriptionVisible: false,
-  }),
+  })),
 }))
 
 vi.mock('@/db', () => ({
@@ -149,7 +141,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
-import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { localDayKeys } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
 import { SERIES_STAMP } from '@/server/series-stamp'
@@ -246,25 +238,24 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
-  // `clearAllMocks` keeps queued once-values, so a value one case queued and did not use would
-  // answer a later case. Reset every mock a case queues on, then put its default back.
-  for (const queued of [
-    mockInsertReturning,
-    mockSelectLimit,
-    mockUpdateReturning,
-    mockDeleteReturning,
-  ]) {
-    queued.mockReset()
-  }
-  mockSelectWhere.mockReset().mockImplementation(selectWhereResult)
-  mockSelectRows.mockReset().mockReturnValue([])
-  mockPlanSeriesGeneration
-    .mockReset()
-    .mockResolvedValue({ rows: [], generatedThrough: PLANNED_MARK })
-  mockImportedSkipSlots.mockReset().mockResolvedValue(new Map())
-  mockLinkedStartsAfter.mockReset().mockResolvedValue(new Set())
-  mockBatch.mockReset().mockImplementation((queries: unknown[]) => Promise.all(queries))
+  // Every mock, its queued once-values and any implementation a case set, back
+  // to how it was made; then the defaults the cases share (#281).
+  vi.resetAllMocks()
+  mockInsertValues.mockReturnValue({ returning: mockInsertReturning })
+  mockInsert.mockReturnValue({ values: mockInsertValues })
+  mockSelectFor.mockReturnValue(SERIES_ROW_LOCK)
+  mockSelectRows.mockReturnValue([])
+  mockSelectWhere.mockImplementation(selectWhereResult)
+  mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
+  mockSelect.mockReturnValue({ from: mockSelectFrom })
+  mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+  mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
+  mockUpdate.mockReturnValue({ set: mockUpdateSet })
+  mockDeleteWhere.mockReturnValue({ returning: mockDeleteReturning })
+  mockDelete.mockReturnValue({ where: mockDeleteWhere })
+  mockPlanSeriesGeneration.mockResolvedValue({ rows: [], generatedThrough: PLANNED_MARK })
+  mockImportedSkipSlots.mockResolvedValue(new Map())
+  mockLinkedStartsAfter.mockResolvedValue(new Set())
 })
 
 /** What a create's plan answers by default: one row to insert, and the mark it ends at. */
@@ -2779,9 +2770,20 @@ describe('updateSeriesFor when a rule change fails (#295)', () => {
   })
 })
 
+/**
+ * Queues a "delete future" batch's two DELETE answers, in the order it sends
+ * them: the upcoming occurrences' (none by default), then the series row's.
+ */
+function answerDeletes(
+  seriesRows: readonly { id: string }[],
+  upcoming: readonly { id: string }[] = [],
+): void {
+  mockDeleteReturning.mockResolvedValueOnce(upcoming).mockResolvedValueOnce(seriesRows)
+}
+
 describe('deleteSeriesFor', () => {
   it('deletes only the given user’s series and future pending occurrences', async () => {
-    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+    answerDeletes([{ id: SERIES_ID }])
 
     const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
 
@@ -2794,7 +2796,7 @@ describe('deleteSeriesFor', () => {
   // #447: two separate DELETEs let a sweep insert between them, and the series
   // row's delete then unlinked its rows into one-offs.
   it('sends "delete future" as ONE batch: the series row’s lock, then the two DELETEs', async () => {
-    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+    answerDeletes([{ id: SERIES_ID }])
 
     await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
 
@@ -2805,16 +2807,18 @@ describe('deleteSeriesFor', () => {
     expect(mockSelectFor).toHaveBeenCalledWith('update')
     // The lock is on the caller's own series row, whatever the options.
     expect(mockSelectWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
-    expect(queries[1]).toEqual({ returning: mockDeleteReturning })
+    // Then the occurrences' DELETE, answering the ids it took (#281).
+    expect(mockDeleteReturning).toHaveBeenNthCalledWith(1, { id: 'events.id' })
+    await expect(queries[1]).resolves.toEqual([])
     // Last, the series row's own DELETE, answering the id it took.
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
-    expect(mockDeleteReturning).toHaveBeenCalledTimes(1)
-    expect(mockDeleteReturning).toHaveBeenCalledWith({ id: 'eventSeries.id' })
+    expect(mockDeleteReturning).toHaveBeenCalledTimes(2)
+    expect(mockDeleteReturning).toHaveBeenNthCalledWith(2, { id: 'eventSeries.id' })
     await expect(queries[2]).resolves.toEqual([{ id: SERIES_ID }])
   })
 
   it('answers Not found when the batch’s series DELETE took no row', async () => {
-    mockDeleteReturning.mockResolvedValueOnce([])
+    answerDeletes([])
 
     const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
 
@@ -2835,7 +2839,7 @@ describe('deleteSeriesFor', () => {
   })
 
   it('keeps an occurrence fixed on its own when future events go too (#285)', async () => {
-    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+    answerDeletes([{ id: SERIES_ID }])
 
     await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
 
@@ -2860,7 +2864,7 @@ describe('deleteSeriesFor', () => {
   // #795, owner ruling: "Keep checked-in rows". Such a row stays, as one fixed
   // on its own does: the series row's delete leaves it a one-off.
   it('keeps an upcoming occurrence a check-in names when future events go (#795)', async () => {
-    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+    answerDeletes([{ id: SERIES_ID }])
 
     await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
 
@@ -2950,7 +2954,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
 
   it('makes both DELETEs conditional on no row of the series being fixed', async () => {
     tagSubqueries()
-    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+    answerDeletes([{ id: SERIES_ID }])
 
     const result = await deleteSeriesFor(
       USER_B,
@@ -2984,7 +2988,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
 
   it('reports the refusal when the series row is still there: something was fixed', async () => {
     tagSubqueries()
-    mockDeleteReturning.mockResolvedValueOnce([])
+    answerDeletes([])
     mockSelectLimit.mockResolvedValueOnce([{ id: SERIES_ID }])
 
     const result = await deleteSeriesFor(
@@ -2997,9 +3001,54 @@ describe('deleteSeriesFor with unlessFixed', () => {
     expect(mockSelectWhere).toHaveBeenLastCalledWith(SERIES_OWNED_BY_B)
   })
 
+  // #281: an occurrence fixed after the occurrences' DELETE ran and before the
+  // series row's stops only the second DELETE. The upcoming rows are gone, so
+  // the answer says that part of the delete happened, not the plain refusal.
+  it('says the upcoming events went when only the series row’s DELETE was refused', async () => {
+    tagSubqueries()
+    answerDeletes([], [{ id: 'upcoming-1' }, { id: 'upcoming-2' }])
+    mockSelectLimit.mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    const result = await deleteSeriesFor(
+      USER_B,
+      { id: SERIES_ID, mode: 'deleteFuture' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: SERIES_PARTLY_DELETED })
+    // The occurrences' DELETE answers the ids it took, as the series row's does.
+    expect(mockDeleteReturning).toHaveBeenNthCalledWith(1, { id: 'events.id' })
+    expect(mockDeleteReturning).toHaveBeenNthCalledWith(2, { id: 'eventSeries.id' })
+    // Rows changed, so the pages that show them are revalidated.
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, mode: 'deleteFuture' },
+      'Series partly deleted',
+    )
+  })
+
+  // The caller's own event linked to a series they do not own: the lock takes
+  // no row, so taking that event is not a partial delete of the caller's series.
+  it('answers Not found, not a partial delete, for a series the caller does not own', async () => {
+    tagSubqueries()
+    mockSelectFor.mockReturnValueOnce([])
+    answerDeletes([], [{ id: 'own-event-in-their-series' }])
+    mockSelectLimit.mockResolvedValueOnce([])
+
+    const result = await deleteSeriesFor(
+      USER_B,
+      { id: SERIES_ID, mode: 'deleteFuture' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: 'Not found' })
+    expect(logger.info).not.toHaveBeenCalledWith(expect.anything(), 'Series partly deleted')
+  })
+
   it('answers Not found when the user owns no such series', async () => {
     tagSubqueries()
-    mockDeleteReturning.mockResolvedValueOnce([])
+    answerDeletes([])
     mockSelectLimit.mockResolvedValueOnce([])
 
     const result = await deleteSeriesFor(
@@ -3029,7 +3078,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
   })
 
   it('without it, the series row’s DELETE is unconditional and no row is read: the app’s delete', async () => {
-    mockDeleteReturning.mockResolvedValueOnce([])
+    answerDeletes([])
 
     const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' }, {})
 

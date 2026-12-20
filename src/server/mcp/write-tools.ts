@@ -14,6 +14,7 @@ import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@
 import {
   SERIES_DAYS_ERROR,
   SERIES_FIXED_ERROR,
+  SERIES_PARTLY_DELETED,
   SERIES_UPDATE_ERROR,
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
@@ -23,7 +24,6 @@ import {
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
   COMPLETED_DIDNT_ERROR,
-  EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
   FIXED_DIDNT_ERROR,
   GOAL_DONE_CHECK_IN_ERROR,
@@ -161,12 +161,17 @@ const WRITE_REFUSALS: readonly string[] = Object.freeze([
   SERIES_VARIANT_DAYS_ERROR,
   SERIES_VARIANT_SLOT_ERROR,
   EVENT_NOT_FOUND,
-  EVENT_HAS_NO_TIME,
   SESSION_CHECK_IN_ERROR,
   CHECK_IN_WINDOW_ERROR,
   FIXED_DIDNT_ERROR,
   FUTURE_DATE_ERROR,
   STALE_DATE_ERROR,
+])
+
+/** The core sentences for a write that changed some rows and not others. Each goes out as it is. */
+const PARTIAL_WRITES: readonly string[] = Object.freeze([
+  SERIES_UPDATE_ERROR,
+  SERIES_PARTLY_DELETED,
 ])
 
 type CoreResult<Data> = { data: Data } | { error: unknown }
@@ -180,8 +185,9 @@ function write<Data>(result: CoreResult<Data>): ToolReply<Data> {
     // Only a grant without the write scope is held to the rule, so the answer names that scope.
     if (result.error === COMPLETED_DIDNT_ERROR) return REOPEN_REFUSAL
     if (result.error === GOAL_DONE_CHECK_IN_ERROR) return GOAL_CHECK_IN_REFUSAL
-    // The occurrences did change, so the caller must hear it; it is still our failure.
-    if (result.error === SERIES_UPDATE_ERROR) return { outcome: 'error', message: result.error }
+    // Rows did change (the occurrences, or the upcoming ones a delete took, #281), so the
+    // caller must hear it; it is still our failure.
+    if (PARTIAL_WRITES.includes(result.error)) return { outcome: 'error', message: result.error }
   }
   return coreReply(result, WRITE_REFUSALS, WRITE_FAILED)
 }

@@ -44,7 +44,7 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import { SERIES_PARTLY_DELETED, SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR } from '@/server/core/check-ins'
 import { deleteEventFor } from '@/server/core/events'
 import { checkedActor, type McpActor } from '@/server/mcp/actor'
@@ -241,9 +241,23 @@ describe('each series write carries the rule itself (a row fixed after the read)
 
     expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     expect(statements('delete')).toEqual([
-      `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_CHECK_IN} and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE})`,
+      `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_CHECK_IN} and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE}) returning "id"`,
       `delete from "event_series" where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
     ])
+  })
+
+  // #281: an occurrence fixed after the occurrences' DELETE ran and before the
+  // series row's. The upcoming rows are gone, so the answer must say so.
+  it('delete: when only the series row’s DELETE refuses, the answer says the upcoming events went', async () => {
+    proxy.respond = (call) => {
+      if (call.sql.startsWith('delete from "events"')) return [[NAMED]]
+      return fixedAfterTheRead(call)
+    }
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'series' })
+
+    expect(answer).toEqual({ outcome: 'error', message: SERIES_PARTLY_DELETED })
+    expect(statements('delete from "event_series"')).toHaveLength(1)
   })
 
   /** The series row still holds the rule `readsOfAFreeSeries` answered (#851). */

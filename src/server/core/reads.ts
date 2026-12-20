@@ -43,6 +43,7 @@ import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import { wallClockToUtc } from '@/lib/series-generation'
 import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { escapeLikePattern } from '@/lib/sql-like'
+import { NOT_FOUND } from '@/lib/refusals'
 import { minutesToTimeString } from '@/lib/time-of-day'
 import { resolveTimeZone, resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { zonedWeekBounds } from '@/lib/weekly-fit'
@@ -72,7 +73,7 @@ import { getSeriesForUser } from '@/server/queries/series'
 // on (null on the last page). A cursor only names a position: the owner bind
 // stays in every query.
 
-export const NOT_FOUND = 'Not found'
+export { NOT_FOUND }
 /** What every read answers when the database fails, whatever the cause. */
 export const READ_FAILED = 'Could not read that. Try again.'
 

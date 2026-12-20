@@ -216,6 +216,13 @@ export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save aga
 /** A series delete's write threw (a deadlock with an import sync, say): nothing was deleted. */
 export const SERIES_DELETE_FAILED = "Couldn't delete this series. Try again."
 
+/**
+ * A series delete took its upcoming events, but the series row's own DELETE
+ * was refused: an occurrence was made fixed between the two (#281).
+ */
+export const SERIES_PARTLY_DELETED =
+  "This series' upcoming events were deleted, but the series was kept because one of its events is fixed."
+
 /** "All in series" changed the occurrences, but the series row's write failed. */
 export const SERIES_UPDATE_ERROR =
   "Upcoming events changed, but the series couldn't be updated — events added later may not match"
