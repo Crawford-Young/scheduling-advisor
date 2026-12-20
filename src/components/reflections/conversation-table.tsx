@@ -138,7 +138,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
         testId="reflections-empty"
         icon={MessageSquare}
         title="No conversations yet"
-        description="Start one with New conversation, or from the chat button."
+        description="Start one with New conversation."
       />
     )
   }

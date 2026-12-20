@@ -24,6 +24,8 @@ const OVERFLOW_ROUTES = [
   '/calendar',
   '/events',
   '/friends',
+  '/reflections',
+  '/me',
   '/settings',
   '/tokens',
   `/sessions/${SEEDED_SESSION_EVENT_ID}`,
