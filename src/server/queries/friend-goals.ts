@@ -182,14 +182,14 @@ async function sharedGoals(ownerId: string, gate: SQL | undefined): Promise<Frie
       .filter((t) => t.goalId === goal.id)
       .map((target) => {
         const measure = byMeasure.get(target.measureId)
-        const result = computeTargetStatus({
+        const input = {
           target,
           dimension: measure?.dimension ?? 'count',
           goal,
           entries: measure?.entries ?? [],
           today,
-        })
-        return rollUpTarget({ target, goal, today }, result)
+        }
+        return rollUpTarget(input, computeTargetStatus(input))
       })
     const headline = goalHeadline(
       goal.kind,

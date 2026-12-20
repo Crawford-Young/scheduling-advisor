@@ -444,7 +444,8 @@ describe('buildGoalView', () => {
         '2027-01-18',
         DEFAULT_UNIT_PREFS,
       )
-      expect(view.targets[0]).toMatchObject({ status: 'met', hint: null })
+      // Met in its first week; while its span runs it reads this week's use (#238).
+      expect(view.targets[0]).toMatchObject({ status: 'on_track', hint: null })
     })
 
     it('history names logged weeks after a skipped week on max, min, avg and latest', () => {
@@ -644,11 +645,21 @@ describe('buildGoalView', () => {
       dueOn: '2027-02-28',
     })
     const weekly = target({ kind: 'below', window: 'week', aggregation: 'sum', value: 3 })
+    const bucketed = target({
+      kind: 'reach',
+      comparator: 'lte',
+      window: 'week',
+      aggregation: 'sum',
+      value: 3,
+    })
     const cases: readonly (readonly [OwnerTarget, readonly OwnerEntry[], string])[] = [
       [limit, [entry('2027-01-04', 10), entry('2027-01-05', 80)], 'On track'],
       [limit, [entry('2027-01-04', 120)], 'Missed'],
       [weekly, [entry('2027-01-11', 2)], 'On track'],
-      [weekly, [entry('2027-01-11', 4)], 'Breached'],
+      [weekly, [entry('2027-01-11', 4)], 'Missed'],
+      [bucketed, [entry('2027-01-05', 5), entry('2027-01-11', 1)], 'On track'],
+      [bucketed, [entry('2027-01-05', 5), entry('2027-01-11', 4)], 'Missed'],
+      [bucketed, [entry('2027-01-11', 2)], 'On track'],
     ]
     for (const [t, entries, word] of cases) {
       const view = buildGoalView(
@@ -692,17 +703,103 @@ describe('buildGoalView', () => {
       progressPercent: 67,
       progressLabel: '67% used',
       nearCap: false,
+      reading: '2 of 3 this week',
     })
-    // January's 5 of 6.
+    // January's 5 of 6: under its cap, so on track though no month has closed yet.
     expect(view.targets[1]).toMatchObject({
+      status: 'on_track',
       progressPercent: 83,
       progressLabel: '83% used',
       nearCap: true,
+      reading: '5 of 6 this month',
     })
     // Only the non-limit target counts toward the goal's percent.
     expect(view.progressPercent).toBe(view.targets[2]?.progressPercent)
     const alone = buildGoalView(goal([weekly]), [drinks], '2027-01-12', DEFAULT_UNIT_PREFS)
     expect(alone.progressPercent).toBeNull()
+  })
+
+  it('a weekly at-most total reads its status, bar and reading from this week alone (#238)', () => {
+    // Jan 12 is a Tuesday: its week runs Jan 10 to 16; the weekly cap is 3.
+    const capped = (dueOn: string | null): OwnerTarget =>
+      target({
+        kind: 'reach',
+        comparator: 'lte',
+        window: 'week',
+        aggregation: 'sum',
+        value: 3,
+        dueOn,
+      })
+    const read = (
+      t: OwnerTarget,
+      entries: readonly OwnerEntry[],
+      today = '2027-01-12',
+    ): readonly [string, TargetView | undefined] => {
+      const view = buildGoalView(
+        goal([t]),
+        [measure({ dimension: 'count', entries: [...entries] })],
+        today,
+        DEFAULT_UNIT_PREFS,
+      )
+      return [view.statusLabel, view.targets[0]]
+    }
+    for (const dueOn of [null, '2027-03-31']) {
+      const t = capped(dueOn)
+      // Last week over, this week under: the card no longer reads last week's 5.
+      expect(read(t, [entry('2027-01-05', 5), entry('2027-01-11', 1)])).toMatchObject([
+        'On track',
+        { status: 'on_track', progressLabel: '33% used', reading: '1 of 3 this week' },
+      ])
+      expect(read(t, [entry('2027-01-05', 5), entry('2027-01-11', 4)])).toMatchObject([
+        'Missed',
+        {
+          status: 'missed',
+          progressLabel: '100% used',
+          nearCap: true,
+          reading: '4 of 3 this week',
+        },
+      ])
+      expect(read(t, [entry('2027-01-11', 4)])).toMatchObject([
+        'Missed',
+        { status: 'missed', reading: '4 of 3 this week' },
+      ])
+      expect(read(t, [entry('2027-01-11', 2)])).toMatchObject([
+        'On track',
+        { status: 'on_track', progressLabel: '67% used', reading: '2 of 3 this week' },
+      ])
+      // Met last week is no shield while the span runs.
+      expect(read(t, [entry('2027-01-05', 2), entry('2027-01-11', 4)])).toMatchObject([
+        'Missed',
+        { status: 'missed', reading: '4 of 3 this week' },
+      ])
+      // Over in week 1, it starts week 2 afresh.
+      const weeks = [entry('2027-01-05', 4), entry('2027-01-11', 1)]
+      expect(read(t, weeks, '2027-01-06')[1]).toMatchObject({ status: 'missed' })
+      expect(read(t, weeks)).toMatchObject(['On track', { status: 'on_track' }])
+    }
+    // Once its span is over, it reads the period holding its due date, empty here.
+    expect(read(capped('2027-03-31'), [entry('2027-03-01', 3)], '2027-04-05')[1]).toMatchObject({
+      progressPercent: 0,
+      progressLabel: '0% used',
+    })
+  })
+
+  it('a weekly limit that has not started shows no share used (#238)', () => {
+    // Its span starts on a Tuesday: the part-week before its first whole one is never judged.
+    const weekly = target({
+      kind: 'below',
+      window: 'week',
+      aggregation: 'sum',
+      value: 3,
+      startsOn: '2027-01-12',
+    })
+    const drinks = measure({ dimension: 'count', entries: [entry('2027-01-12', 3)] })
+    const view = buildGoalView(goal([weekly]), [drinks], '2027-01-13', DEFAULT_UNIT_PREFS)
+    expect(view.targets[0]).toMatchObject({
+      status: 'upcoming',
+      progressPercent: 0,
+      nearCap: false,
+    })
   })
 
   it('a goal of limits only shows no percent (#238)', () => {

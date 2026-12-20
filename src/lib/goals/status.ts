@@ -514,47 +514,65 @@ function capComparator(target: StatusTarget): Comparator | null {
 export interface CapUse {
   /** The share used, at most 1: 2 of 3 is 2/3. */
   readonly share: number
+  /** The value used, canonical: the one the share, the status and the reading all read. */
+  readonly used: number
   /** The value used is within the cap. */
   readonly under: boolean
 }
 
-/** What `capUseOf` and `limitStatus` read: the target, its goal and today. */
-export type CapInput = Pick<StatusInput, 'target' | 'goal' | 'today'>
+/** What `capUseOf` and `limitStatus` read: the target, its goal, its entries and today. */
+export interface CapInput extends Pick<StatusInput, 'target' | 'goal' | 'entries' | 'today'> {}
 
 /**
  * The value a ceiling's use is read from: a running total's current value; a
- * windowed limit's value in the period holding today (0 with nothing logged
- * there), or in its last period once its span is over.
+ * windowed limit's value in the period holding the span's last day (today
+ * while it runs, else its due date), 0 when that period is empty.
  */
 function usedOf({ target, goal, today }: CapInput, result: TargetStatusResult): number {
   if (target.window === 'entry') return result.current ?? 0
-  const { periods } = result
-  const held =
-    today > spanOf(target, goal, today).last
-      ? periods.at(-1)
-      : periods.find((p) => p.start <= today && today <= p.end)
-  return held?.value ?? 0
+  const { last } = spanOf(target, goal, today)
+  return result.periods.find((p) => p.start <= last && last <= p.end)?.value ?? 0
 }
 
-/** The share of a ceiling's cap used; null for any target that is not a ceiling (#238). */
+/**
+ * The share of a ceiling's cap used; null for any target that is not a
+ * ceiling, and for one that has not started, which has used nothing (#238).
+ */
 export function capUseOf(input: CapInput, result: TargetStatusResult): CapUse | null {
-  if (limitOf(input.target) !== 'ceiling') return null
+  if (limitOf(input.target) !== 'ceiling' || result.status === 'upcoming') return null
   const used = usedOf(input, result)
   const cap =
     input.target.kind === 'below' ? input.target.value : achievementThreshold(input.target).t
   // A cap of 0 or less is used up by anything over it.
   const share = cap <= 0 ? Number(used > cap) : Math.min(1, used / cap)
-  return { share, under: meets(used, 'lte', cap) }
+  return { share, used, under: meets(used, 'lte', cap) }
+}
+
+/** Whether any entry fell in the period of `window` holding today, from the span start on. */
+function loggedThisPeriod({ target, goal, entries, today }: CapInput): boolean {
+  const period = periodOf(target.window as Exclude<TargetWindow, 'entry'>, today)
+  const from = maxDate(period.start, spanOf(target, goal, today).start)
+  return entries.some((e) => e.localDate >= from && e.localDate <= today)
 }
 
 /**
- * The status a target shows, on its card and in its goal (#238): a ceiling
- * within its cap is on track whatever its pace, and Behind only once over it.
- * Every other target shows the status as judged.
+ * The status a target shows, on its card and in its goal (#238). A ceiling
+ * within its cap is on track whatever its pace. A windowed one, while its span
+ * runs, is judged by the period holding today alone: over its cap it is missed
+ * for the rest of that period, under it on track (once anything is logged
+ * there), and the next period starts afresh. Every other target, and any
+ * ceiling over its cap otherwise, shows the status as judged.
  */
 export function limitStatus(input: CapInput, result: TargetStatusResult): TargetStatus {
   const use = capUseOf(input, result)
-  return use !== null && use.under && result.status === 'behind' ? 'on_track' : result.status
+  if (use === null) return result.status
+  const { target, goal, today } = input
+  const due = spanOf(target, goal, today).due
+  if (target.window !== 'entry' && (due === null || today <= due)) {
+    if (!use.under) return 'missed'
+    return result.status === 'no_data' && !loggedThisPeriod(input) ? 'no_data' : 'on_track'
+  }
+  return use.under && result.status === 'behind' ? 'on_track' : result.status
 }
 
 function achievementPoints(input: StatusInput, span: Span, inSpan: readonly StatusEntry[]): Points {

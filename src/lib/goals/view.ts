@@ -6,8 +6,8 @@ import {
   rollUpGoal,
   rollUpTarget,
   runningLimitOf,
-  type CapUse,
   type Aggregation,
+  type CapUse,
   type GoalRollUp,
   type RunningLimit,
   type StatusPeriod,
@@ -343,7 +343,16 @@ const LIMIT_WORDS: Readonly<Record<RunningLimit, LimitWords>> = {
 /** A running floor's progress label while it holds: its 100% means "not yet failed". */
 const FLOOR_HOLDING = 'Above the floor'
 
-function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured): string {
+function readingOf(
+  target: OwnerTarget,
+  result: TargetStatusResult,
+  use: CapUse | null,
+  m: Measured,
+): string {
+  // A windowed ceiling reads the very value its bar and status do (#238).
+  if (use !== null && target.window !== 'entry') {
+    return periodReading(target, target.window, use.used, aimOf(target), m)
+  }
   const { current } = result
   if (current === null) return 'No entries yet'
   if (ACHIEVEMENT_KINDS.has(target.kind)) {
@@ -360,12 +369,22 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
     return `Now ${amount(m, current)}, aiming for ${amount(m, aimOf(target))}`
   }
   if (target.window === 'entry') return `Latest ${amount(m, current)}`
-  const now = PERIOD_NOW[target.window]
+  return periodReading(target, target.window, current, target.value, m)
+}
+
+/** A period's value so far: "2 of 3 this week" for a total, "So far 5 km this week" otherwise. */
+function periodReading(
+  target: OwnerTarget,
+  window: Period,
+  value: number,
+  of: number,
+  m: Measured,
+): string {
+  const now = PERIOD_NOW[window]
   const accumulating = target.aggregation === 'sum' || target.aggregation === 'count'
-  if (accumulating && target.kind !== 'range') {
-    return `${plain(m, current)} of ${amount(m, target.value)} ${now}`
-  }
-  return `So far ${amount(m, current)} ${now}`
+  if (accumulating && target.kind !== 'range')
+    return `${plain(m, value)} of ${amount(m, of)} ${now}`
+  return `So far ${amount(m, value)} ${now}`
 }
 
 /** A target's bar: its fill, the label beside its status word and its tone. */
@@ -546,21 +565,16 @@ export function buildGoalView(
   const targets = goal.targets.map((target) => {
     const measure = measures.find((m) => m.id === target.measureId)
     const dimension = measure?.dimension ?? 'count'
-    const result = computeTargetStatus({
-      target,
-      dimension,
-      goal,
-      entries: measure?.entries ?? [],
-      today,
-    })
+    const judged = { target, goal, entries: measure?.entries ?? [], today }
+    const result = computeTargetStatus({ ...judged, dimension })
     const m: Measured = {
       dimension,
       prefs,
       freeUnit: measure?.freeUnit ?? null,
       counting: isCounting(target, dimension),
     }
-    const judged = { target, goal, today }
-    const bar = barOf(target, result, capUseOf(judged, result))
+    const use = capUseOf(judged, result)
+    const bar = barOf(target, result, use)
     const view: TargetView = {
       id: target.id,
       label: target.label,
@@ -571,7 +585,7 @@ export function buildGoalView(
       progressLabel: bar.label,
       nearCap: bar.nearCap,
       rule: ruleOf(target, m),
-      reading: readingOf(target, result, m),
+      reading: readingOf(target, result, use, m),
       history: historyOf(target.window, result),
       hint: hintOf(target.window, dimension, result),
       chart: chartOf(target, goal, result, m, today),

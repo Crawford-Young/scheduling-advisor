@@ -1232,8 +1232,8 @@ describe('a cap is judged by the share of it used (#238)', () => {
     readonly use: ReturnType<typeof capUseOf>
     readonly shown: TargetStatusResult['status']
   } => {
-    const input = { target: { ...BASE_TARGET, ...fields }, goal, today }
-    const result = computeTargetStatus({ ...input, dimension: 'count', entries })
+    const input = { target: { ...BASE_TARGET, ...fields }, goal, entries, today }
+    const result = computeTargetStatus({ ...input, dimension: 'count' })
     return { result, use: capUseOf(input, result), shown: limitStatus(input, result) }
   }
   const running = {
@@ -1255,39 +1255,67 @@ describe('a cap is judged by the share of it used (#238)', () => {
   it('a running limit under its cap is on track whatever its pace, until it goes over', () => {
     const under = judge(running, [entry('2027-01-04', 10), entry('2027-01-05', 80)])
     expect(under.result.status).toBe('behind')
-    expect(under.use).toEqual({ share: 0.9, under: true })
+    expect(under.use).toEqual({ share: 0.9, used: 90, under: true })
     expect(under.shown).toBe('on_track')
     const over = judge(running, [entry('2027-01-04', 120)])
-    expect(over.use).toEqual({ share: 1, under: false })
+    expect(over.use).toEqual({ share: 1, used: 120, under: false })
+    // A span-long total has no period to start afresh in: over the cap, it stays missed.
     expect(over.shown).toBe('missed')
+    expect(judge(running, [entry('2027-01-04', 120)], '2027-02-20').shown).toBe('missed')
     // Nothing logged yet uses none of the cap.
-    expect(judge(running, []).use).toEqual({ share: 0, under: true })
+    expect(judge(running, []).use).toEqual({ share: 0, used: 0, under: true })
   })
 
   it('a weekly limit reads the share used in the week holding today', () => {
     // Jan 12 is a Tuesday: its week runs Jan 10 to 16. "2 of 3 = 67%".
     const two = judge(weekly, [entry('2027-01-05', 3), entry('2027-01-11', 1), entry(TODAY, 1)])
     expect(two.use?.share).toBeCloseTo(2 / 3, 10)
-    expect(two).toMatchObject({ use: { under: true }, shown: 'on_track' })
+    expect(two).toMatchObject({ use: { used: 2, under: true }, shown: 'on_track' })
+    // Over the cap, it is missed for the rest of the week.
     const over = judge(weekly, [entry('2027-01-11', 4)])
-    expect(over).toMatchObject({ use: { share: 1, under: false }, shown: 'breached' })
+    expect(over).toMatchObject({ use: { share: 1, used: 4, under: false }, shown: 'missed' })
     // Last week's total is not this week's: nothing logged yet uses none.
-    expect(judge(weekly, [entry('2027-01-05', 3)]).use).toEqual({ share: 0, under: true })
+    const fresh = { share: 0, used: 0, under: true }
+    expect(judge(weekly, [entry('2027-01-05', 3)]).use).toEqual(fresh)
     // A highest has no value in an empty week, so this week shows no period at all.
     const highest = { ...weekly, aggregation: 'max' } as const
-    expect(judge(highest, [entry('2027-01-05', 3)]).use).toEqual({ share: 0, under: true })
+    expect(judge(highest, [entry('2027-01-05', 3)]).use).toEqual(fresh)
   })
 
   it('a monthly limit reads the month holding today', () => {
     const monthly = { ...weekly, window: 'month', aggregation: 'count', value: 4 } as const
-    const used = judge(monthly, [entry('2027-01-04', 1), entry('2027-01-11', 1)])
-    expect(used.use).toEqual({ share: 0.5, under: true })
+    // A span from Jan 1, so January is a whole month and judged.
+    const january = { startedOn: '2027-01-01', targetDate: null } as const
+    const used = judge(monthly, [entry('2027-01-04', 1), entry('2027-01-11', 1)], TODAY, january)
+    expect(used.shown).toBe('on_track')
+    expect(used.use).toEqual({ share: 0.5, used: 2, under: true })
   })
 
-  it('once its span is over, a windowed limit reads its last period', () => {
+  it("once its span is over, a windowed limit reads the period holding the span's last day", () => {
     const ended = { startedOn: '2027-01-03', targetDate: '2027-01-09' } as const
     const done = judge(weekly, [entry('2027-01-05', 2)], TODAY, ended)
     expect(done.use?.share).toBeCloseTo(2 / 3, 10)
+    // Its last week (Jan 17 to 23) went empty: it used none, whatever an earlier week did.
+    const later = { startedOn: '2027-01-03', targetDate: '2027-01-23' } as const
+    expect(judge(weekly, [entry('2027-01-05', 3)], '2027-02-10', later).use).toEqual({
+      share: 0,
+      used: 0,
+      under: true,
+    })
+    const reached = judge(reachedWeekly, [entry('2027-01-05', 3)], '2027-03-10')
+    expect(reached.use).toEqual({ share: 0, used: 0, under: true })
+  })
+
+  it('a limit that has not started has no cap use', () => {
+    // Its span starts on a Tuesday: the leading part-week is shown, never judged.
+    const midweek = { ...weekly, startsOn: TODAY }
+    const early = judge(midweek, [entry(TODAY, 3)], '2027-01-13')
+    expect(early.result.status).toBe('upcoming')
+    expect(early).toMatchObject({ use: null, shown: 'upcoming' })
+    expect(judge(running, [], TODAY, { startedOn: '2027-02-01', targetDate: null })).toMatchObject({
+      use: null,
+      shown: 'upcoming',
+    })
   })
 
   it('a weekly total to bring under its cap is on track while this week is under', () => {
@@ -1296,15 +1324,48 @@ describe('a cap is judged by the share of it used (#238)', () => {
     expect(under.result.status).toBe('behind')
     expect(under.use?.share).toBeCloseTo(1 / 3, 10)
     expect(under.shown).toBe('on_track')
-    // Over the cap this week too, it reads Behind.
+    // Over the cap this week too, it is missed for the rest of the week.
     const over = judge(reachedWeekly, [entry('2027-01-05', 5), entry('2027-01-11', 4)])
-    expect(over).toMatchObject({ use: { share: 1, under: false }, shown: 'behind' })
+    expect(over).toMatchObject({ use: { share: 1, under: false }, shown: 'missed' })
+  })
+
+  describe('a windowed cap is judged by the period holding today while its span runs', () => {
+    const undated = { ...reachedWeekly, dueOn: null }
+
+    it.each([
+      ['over the cap both weeks', [entry('2027-01-05', 5), entry('2027-01-11', 4)], 'missed'],
+      ['first week only, 4 of 3', [entry('2027-01-11', 4)], 'missed'],
+      ['first week only, 2 of 3', [entry('2027-01-11', 2)], 'on_track'],
+      ['met last week, 4 this week', [entry('2027-01-05', 2), entry('2027-01-11', 4)], 'missed'],
+      ['met last week, 1 this week', [entry('2027-01-05', 2), entry('2027-01-11', 1)], 'on_track'],
+      ['a logged 0 this week', [entry('2027-01-11', 0)], 'on_track'],
+      ['nothing logged at all', [], 'no_data'],
+    ] as const)('%s', (_, entries, shown) => {
+      expect(judge(undated, entries).shown).toBe(shown)
+      expect(judge(reachedWeekly, entries).shown).toBe(shown)
+    })
+
+    it('starts afresh at on track in the next period', () => {
+      const entries = [entry('2027-01-05', 4), entry('2027-01-11', 1)]
+      expect(judge(undated, entries, '2027-01-06').shown).toBe('missed')
+      expect(judge(undated, entries, TODAY).shown).toBe('on_track')
+      expect(judge(weekly, entries, '2027-01-06').shown).toBe('missed')
+      expect(judge(weekly, entries, TODAY).shown).toBe('on_track')
+    })
+
+    it('reads as judged once its span is over', () => {
+      // Met in its first week; its last day (Feb 28, a period of its own) went over.
+      const entries = [entry('2027-01-05', 2), entry('2027-02-28', 4)]
+      const over = judge(reachedWeekly, entries, '2027-03-10')
+      expect(over).toMatchObject({ shown: over.result.status, use: { under: false } })
+      expect(over.shown).toBe('met')
+    })
   })
 
   it('a cap of 0 is used up by anything over it', () => {
     const none = { ...weekly, value: 0 }
-    expect(judge(none, [entry('2027-01-11', 0)]).use).toEqual({ share: 0, under: true })
-    expect(judge(none, [entry('2027-01-11', 2)]).use).toEqual({ share: 1, under: false })
+    expect(judge(none, [entry('2027-01-11', 0)]).use).toEqual({ share: 0, used: 0, under: true })
+    expect(judge(none, [entry('2027-01-11', 2)]).use).toEqual({ share: 1, used: 2, under: false })
   })
 
   it('any other target has no cap and shows the status as judged, a floor included', () => {
@@ -1318,12 +1379,13 @@ describe('a cap is judged by the share of it used (#238)', () => {
   })
 
   it('rollUpTarget hands the goal the status the card shows, and the limit side', () => {
-    const input = { target: { ...BASE_TARGET, ...running }, goal: ONGOING, today: TODAY }
-    const result = computeTargetStatus({
-      ...input,
-      dimension: 'count',
+    const input = {
+      target: { ...BASE_TARGET, ...running },
+      goal: ONGOING,
       entries: [entry('2027-01-04', 90)],
-    })
+      today: TODAY,
+    }
+    const result = computeTargetStatus({ ...input, dimension: 'count' })
     expect(rollUpTarget(input, result)).toEqual({
       kind: 'reach',
       limit: 'ceiling',
@@ -1850,16 +1912,16 @@ describe('rollUpGoal', () => {
   })
 
   it('a ceiling counts by the status rollUpTarget judged; a floor holding counts as on track', () => {
-    // `limitStatus` already read an under-cap ceiling as on track: Behind here is over its cap.
+    // `limitStatus` already judged a ceiling by its cap: the goal takes its status as is.
     expect(
       rollUpGoal({
         ...base,
         targets: [
-          { kind: 'below', limit: 'ceiling', result: r('behind', 1) },
+          { kind: 'below', limit: 'ceiling', result: r('missed', 1) },
           { kind: 'above', limit: null, result: r('maintained', 1) },
         ],
       }).status,
-    ).toBe('behind')
+    ).toBe('missed')
     expect(
       rollUpGoal({
         ...base,

@@ -317,6 +317,20 @@ describe('getFriendGoalProgress', () => {
     ])
   })
 
+  it('reads a weekly at-most total by this week alone, as the owner page does (#238)', async () => {
+    // The goal's first week: no week has closed, so only this week's use can judge it.
+    const cap = { ...WEEKLY, kind: 'reach', comparator: 'lte' }
+    const read = async (km: number): Promise<string | undefined> => {
+      state.rows.set('goals', [[RUN]])
+      state.rows.set('goalTargets', [[cap]])
+      state.rows.set('measures', [[{ id: MEASURE_ID, dimension: 'distance' }]])
+      state.rows.set('measureEntries', [[entry('2027-01-18', km)]])
+      return (await getFriendGoalProgress(OWNER))[0]?.status
+    }
+    expect(await read(9)).toBe('On track')
+    expect(await read(35)).toBe('Missed')
+  })
+
   it('reads a target whose measure is gone as one with no entries, as the owner page does', async () => {
     state.rows.set('goals', [[RUN]])
     state.rows.set('goalTargets', [[WEEKLY]])
