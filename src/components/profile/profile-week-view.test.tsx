@@ -48,6 +48,22 @@ vi.mock('@/lib/ui', () => ({
         >
           trigger-week-change
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            (props.onWeekChange as ((week: string) => void) | undefined)?.('2026-07-19')
+          }
+        >
+          report-back-to-19
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            (props.onWeekChange as ((week: string) => void) | undefined)?.('2026-08-02')
+          }
+        >
+          report-02
+        </button>
         {/* Each chip's popover body, rendered from the LIBRARY event (which
           carries no details), as the library does. */}
         {((props.events ?? []) as { id: string }[]).map((e) => (
@@ -238,6 +254,38 @@ describe('ProfileWeekView', () => {
     rerender(<ProfileWeekView events={[]} weekStart="2026-07-12" timeZone="UTC" />)
     const view = screen.getByTestId('week-calendar-view')
     expect(view).toHaveAttribute('data-default-week-start', '2026-07-12')
+    expect(view.getAttribute('data-instance')).not.toBe(first)
+  })
+
+  it('keeps the calendar mounted through a fast double click whose props arrive one by one', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />,
+    )
+    const first = screen.getByTestId('week-calendar-view').getAttribute('data-instance')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-week-change' }))
+    await user.click(screen.getByRole('button', { name: 'report-02' }))
+    rerender(<ProfileWeekView events={[]} weekStart="2026-07-26" timeZone="UTC" />)
+    expect(screen.getByTestId('week-calendar-view').getAttribute('data-instance')).toBe(first)
+    rerender(<ProfileWeekView events={[]} weekStart="2026-08-02" timeZone="UTC" />)
+    expect(screen.getByTestId('week-calendar-view').getAttribute('data-instance')).toBe(first)
+  })
+
+  it('still remounts on an external change after a Next-then-Previous merged into no navigation', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />,
+    )
+    const first = screen.getByTestId('week-calendar-view').getAttribute('data-instance')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-week-change' }))
+    await user.click(screen.getByRole('button', { name: 'report-back-to-19' }))
+    // The prop never moved (the two navigations merged), then something external lands on 26.
+    rerender(<ProfileWeekView events={[]} weekStart="2026-07-26" timeZone="UTC" />)
+
+    const view = screen.getByTestId('week-calendar-view')
+    expect(view).toHaveAttribute('data-default-week-start', '2026-07-26')
     expect(view.getAttribute('data-instance')).not.toBe(first)
   })
 

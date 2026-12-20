@@ -154,7 +154,9 @@ export function ProfileWeekView({
               return blocks === undefined ? null : <SharedDetailsView blocks={blocks} />
             }}
             onWeekChange={(week) => {
-              setReportedWeeks((weeks) => [...weeks, week])
+              // Reporting the week the prop already shows means the navigations merged into
+              // none (no prop change will follow), so nothing is in flight.
+              setReportedWeeks((weeks) => (week === weekStart ? [] : [...weeks, week]))
               const params = new URLSearchParams(window.location.search)
               params.set('week', week)
               // Programmatic nav under experimental.viewTransition must run inside
