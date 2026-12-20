@@ -1032,6 +1032,30 @@ describe('an empty period can only fail (#229)', () => {
     expect(result).toMatchObject({ status: 'no_data', unlogged: { start, end: '2027-01-31' } })
   })
 
+  it('a weekly avg at least 30 never fails an empty week: it has no value, so it is skipped', () => {
+    // Only sum and count read 0 for an empty period (#238 ruling).
+    const avgAtLeast = {
+      kind: 'above' as const,
+      window: 'week' as const,
+      aggregation: 'avg' as const,
+    }
+    const entries = [entry('2027-01-04', 35), entry('2027-01-18', 32)]
+    const result = status({ ...avgAtLeast, value: 30 }, entries, '2027-01-25')
+    expect(result).toMatchObject({
+      status: 'maintained',
+      history: { passed: 2, judged: 2 },
+      unlogged: null,
+      skipped: true,
+    })
+    expect(result.periods.map((p) => [p.start, p.passed])).toEqual([
+      ['2027-01-03', true],
+      ['2027-01-17', true],
+    ])
+    // With nothing logged at all there is no data, never a breach.
+    const empty = status({ ...avgAtLeast, value: 30 }, [], '2027-01-12', endsJan9)
+    expect(empty).toMatchObject({ status: 'no_data', unlogged: null, periods: [] })
+  })
+
   it('a strict above-sum target still fails an empty week, and is not flagged', () => {
     const result = status({ ...atMostNone, kind: 'above', value: 30 }, [], '2027-01-12', endsJan9)
     expect(result).toMatchObject({ status: 'breached', unlogged: null })
