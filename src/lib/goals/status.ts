@@ -1,5 +1,6 @@
 import type { AGGREGATIONS, TARGET_KINDS, TARGET_WINDOWS } from '@/db/schema'
-import { addCalendarDays, localWeekday } from '@/lib/series-generation'
+import { DAYS_PER_WEEK, ISO_DATE_LENGTH, addDays, daysBetween } from '@/lib/iso-date'
+import { localWeekday } from '@/lib/series-generation'
 import type { MeasureDimension } from '@/lib/units'
 
 // Goal target status (cybond-specs#39, design §2). Pure and zone-free: the
@@ -80,6 +81,13 @@ export interface TargetStatusResult {
   readonly current: number | null
   /** The pace line's value today, when there is one. */
   readonly expected: number | null
+  /**
+   * The value the pace check compares against today: the pace line less its
+   * tolerance for "at least", plus it for "at most". Null with no pace, or for a
+   * running limit whose baseline already fails it, since a pace from there would
+   * point past the limit itself (#238).
+   */
+  readonly paceBound: number | null
   readonly metOn: string | null
   readonly periods: readonly StatusPeriod[]
   /** Judged complete periods (bucketed maintain targets only). */
@@ -115,10 +123,7 @@ export const PASS_RATE_ENTRIES = 10
 export const PASS_RATE_PERIODS = 4
 
 const RELATIVE_EPS = 1e-9
-const MS_PER_DAY = 24 * 60 * 60 * 1000
-const DAYS_PER_WEEK = 7
 const DONE_THRESHOLD = 0.5
-const ISO_DATE_LENGTH = 10
 const ACHIEVEMENT_KINDS: ReadonlySet<TargetKind> = new Set(['reach', 'change', 'checkpoint'])
 
 // ── Calendar dates ───────────────────────────────────────────────────────────
@@ -139,20 +144,6 @@ function parseDate(date: string): CalendarDate {
 
 function formatDate({ year, month, day }: CalendarDate): string {
   return new Date(Date.UTC(year, month, day)).toISOString().slice(0, ISO_DATE_LENGTH)
-}
-
-function addDays(date: string, n: number): string {
-  const { year, month, day } = parseDate(date)
-  return formatDate(addCalendarDays(year, month, day, n))
-}
-
-/** Calendar days from `from` to `to` (negative when `to` is earlier). */
-export function daysBetween(from: string, to: string): number {
-  const a = parseDate(from)
-  const b = parseDate(to)
-  return Math.round(
-    (Date.UTC(b.year, b.month, b.day) - Date.UTC(a.year, a.month, a.day)) / MS_PER_DAY,
-  )
 }
 
 function maxDate(a: string, b: string): string {
@@ -440,6 +431,7 @@ const UPCOMING: TargetStatusResult = {
   progress: 0,
   current: null,
   expected: null,
+  paceBound: null,
   metOn: null,
   periods: [],
   history: null,
@@ -483,6 +475,22 @@ function achievementThreshold(target: StatusTarget): Threshold {
     return { t: (target.baseline as number) + target.value, cmp: target.value < 0 ? 'lte' : 'gte' }
   }
   return { t: target.value, cmp: target.comparator as Comparator }
+}
+
+/** A running limit's side: a ceiling ("at most") or a floor ("at least"). */
+export type RunningLimit = 'ceiling' | 'floor'
+
+/**
+ * A running limit: an achievement target on the entry window judged leniently
+ * (a running total "at most" is a ceiling, a lowest "at least" a floor). It can
+ * fail at any time but meets only once its span is over, and its progress reads
+ * 1 until it fails. Null for every other target.
+ */
+export function runningLimitOf(target: StatusTarget): RunningLimit | null {
+  if (target.window !== 'entry' || !ACHIEVEMENT_KINDS.has(target.kind)) return null
+  const { cmp } = achievementThreshold(target)
+  if (leniencyOf(target.aggregation, cmp) !== 'lenient') return null
+  return cmp === 'lte' ? 'ceiling' : 'floor'
 }
 
 function achievementPoints(input: StatusInput, span: Span, inSpan: readonly StatusEntry[]): Points {
@@ -604,6 +612,7 @@ function achievementStatus(
       progress: 0,
       current: null,
       expected: null,
+      paceBound: null,
       metOn,
       periods,
       history: null,
@@ -620,7 +629,15 @@ function achievementStatus(
     : t === b
       ? 0
       : clamp01((c - b) / (t - b))
-  const base = { current: c, metOn, periods, history: null, unlogged, skipped: false }
+  const base = {
+    current: c,
+    paceBound: null,
+    metOn,
+    periods,
+    history: null,
+    unlogged,
+    skipped: false,
+  }
   if (metOn !== null) return { ...base, status: 'met', progress: 1, expected: null }
   const over = span.due !== null && today > span.due
   if (over || (failsForGood && !meets(c, cmp, t))) {
@@ -635,8 +652,11 @@ function achievementStatus(
   const length = daysBetween(span.start, span.due)
   const expected = length === 0 ? t : b + ((t - b) * daysBetween(span.start, today)) / length
   const tol = PACE_TOLERANCE * Math.abs(t - b)
-  const onPace = cmp === 'gte' ? c >= expected - tol : c <= expected + tol
-  return { ...base, status: onPace ? 'on_track' : 'behind', progress, expected }
+  const bound = cmp === 'gte' ? expected - tol : expected + tol
+  const onPace = cmp === 'gte' ? c >= bound : c <= bound
+  // A running limit whose baseline already fails would read a pace past its own limit.
+  const paceBound = failsForGood && !meets(b, cmp, t) ? null : bound
+  return { ...base, status: onPace ? 'on_track' : 'behind', progress, expected, paceBound }
 }
 
 // ── Maintain kinds: above, below, range ──────────────────────────────────────
@@ -665,6 +685,7 @@ function entryMaintainStatus(
     progress,
     current: latest?.value ?? null,
     expected: null,
+    paceBound: null,
     metOn: null,
     periods,
     history: null,
@@ -739,6 +760,7 @@ function bucketMaintainStatus(
     // An empty current period has no reading: an earlier period's value is not this one's.
     current: current === null ? (lastJudged?.bucket.value ?? null) : current.value,
     expected: null,
+    paceBound: null,
     metOn: null,
     periods,
     history,

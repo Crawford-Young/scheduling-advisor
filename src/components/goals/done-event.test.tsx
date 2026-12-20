@@ -141,6 +141,89 @@ describe('DoneEvent', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
+  it('links the event it already created on "Try again", rather than creating a second', async () => {
+    const user = userEvent.setup()
+    setDoneEventMock.mockResolvedValueOnce({ error: 'Something went wrong' })
+    render(<DoneEvent {...PROPS} options={[]} />)
+    const add = section().getByRole('button', { name: 'Add “Run a marathon” on Apr 11, 2027' })
+    await user.click(add)
+    expect(
+      await section().findByText(
+        'Could not add the event “Run a marathon” (created, but not linked to this goal). Try again.',
+      ),
+    ).toBeInTheDocument()
+    expect(refreshMock).not.toHaveBeenCalled()
+
+    await user.click(add)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
+    expect(createEventMock).toHaveBeenCalledOnce()
+    expect(setDoneEventMock).toHaveBeenCalledTimes(2)
+    expect(setDoneEventMock).toHaveBeenLastCalledWith({ goalId: GOAL_ID, eventId: NEW_ID })
+    expect(section().getByRole('alert')).toHaveTextContent('')
+  })
+
+  it('keeps the created event to link when the retry is refused too', async () => {
+    const user = userEvent.setup()
+    setDoneEventMock.mockResolvedValueOnce({ error: 'Something went wrong' })
+    setDoneEventMock.mockResolvedValueOnce({ error: 'Restore this goal to edit it' })
+    render(<DoneEvent {...PROPS} options={[]} />)
+    const add = section().getByRole('button', { name: 'Add “Run a marathon” on Apr 11, 2027' })
+    await user.click(add)
+    await section().findByText(/created, but not linked/)
+    await user.click(add)
+    expect(await section().findByText('Restore this goal to edit it')).toBeInTheDocument()
+    await user.click(add)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
+    expect(createEventMock).toHaveBeenCalledOnce()
+    expect(setDoneEventMock).toHaveBeenCalledTimes(3)
+    expect(setDoneEventMock).toHaveBeenLastCalledWith({ goalId: GOAL_ID, eventId: NEW_ID })
+  })
+
+  it('forgets the unlinked event once another is set or cleared, so Add makes a fresh one', async () => {
+    const user = userEvent.setup()
+    const FRESH_ID = '55555555-5555-4555-8555-555555555555'
+    const TRIAL = { ...RACE, id: TRIAL_ID, title: 'Time trial' }
+    createEventMock.mockResolvedValueOnce({ data: { id: NEW_ID } })
+    createEventMock.mockResolvedValueOnce({ data: { id: FRESH_ID } })
+    setDoneEventMock.mockResolvedValueOnce({ error: 'Something went wrong' })
+    const { rerender } = render(<DoneEvent {...PROPS} />)
+    const addName = 'Add “Run a marathon” on Apr 11, 2027'
+    await user.click(section().getByRole('button', { name: addName }))
+    await section().findByText(/created, but not linked/)
+
+    await user.selectOptions(section().getByLabelText('Event'), TRIAL_ID)
+    await user.click(section().getByRole('button', { name: 'Set as done event' }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    rerender(<DoneEvent {...PROPS} event={TRIAL} />)
+    await user.click(section().getByRole('button', { name: 'Clear done event' }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(2))
+    rerender(<DoneEvent {...PROPS} />)
+
+    await user.click(section().getByRole('button', { name: addName }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(3))
+    expect(createEventMock).toHaveBeenCalledTimes(2)
+    expect(setDoneEventMock).toHaveBeenLastCalledWith({ goalId: GOAL_ID, eventId: FRESH_ID })
+  })
+
+  it('treats a retry that throws as refused: it says so and keeps the event to link', async () => {
+    const user = userEvent.setup()
+    setDoneEventMock.mockResolvedValueOnce({ error: 'Something went wrong' })
+    setDoneEventMock.mockRejectedValueOnce(new Error('network down'))
+    render(<DoneEvent {...PROPS} options={[]} />)
+    const add = section().getByRole('button', { name: 'Add “Run a marathon” on Apr 11, 2027' })
+    await user.click(add)
+    await section().findByText(/created, but not linked/)
+    await user.click(add)
+    expect(
+      await section().findByText('Could not update the done event. Try again.'),
+    ).toBeInTheDocument()
+    expect(refreshMock).not.toHaveBeenCalled()
+    await user.click(add)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
+    expect(createEventMock).toHaveBeenCalledOnce()
+    expect(setDoneEventMock).toHaveBeenLastCalledWith({ goalId: GOAL_ID, eventId: NEW_ID })
+  })
+
   it('is read-only on an archived goal', () => {
     render(<DoneEvent {...PROPS} archived event={RACE} />)
     expect(section().getByRole('link', { name: 'Marathon' })).toBeInTheDocument()

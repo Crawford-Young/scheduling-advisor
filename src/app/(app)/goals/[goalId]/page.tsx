@@ -33,12 +33,13 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
   if (data === null) notFound()
   const goal = buildGoalView(data.goal, data.measures, data.today, data.prefs)
   const measures = buildMeasureViews(data.goal, data.measures, data.prefs)
-  // Only a milestone has a done event; its days are the viewer's own local days.
+  // Only a milestone has a done event; its days are the viewer's own local days. An
+  // archived goal shows it read-only, so there is nothing to pick from.
   const milestoneDate = goal.kind === 'milestone' ? goal.targetDate : null
   const [options, zone] =
     milestoneDate === null
       ? [[], '']
-      : await Promise.all([getDoneEventOptions(), getViewerTimeZone()])
+      : await Promise.all([goal.archived ? [] : getDoneEventOptions(), getViewerTimeZone()])
   const dayOf = (at: Date): string => localDateKey(at, zone)
   const { doneEvent } = goal
   const doneDay = doneEvent === null || doneEvent.startAt === null ? null : dayOf(doneEvent.startAt)

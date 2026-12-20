@@ -3,6 +3,7 @@ import type { OwnerEntry, OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/
 import { DEFAULT_UNIT_PREFS, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
 import {
   type ChartModel,
+  type TargetView,
   STATUS_LABEL,
   STATUS_TONE_CLASS,
   MAX_LISTED_ENTRIES,
@@ -576,6 +577,130 @@ describe('buildGoalView', () => {
     expect(under.progressPercent).toBe(100)
   })
 
+  it('a running limit under its limit names the limit and the pace, not "100% there" (#238)', () => {
+    // Its progress reads 1 until it fails, so the card must not imply "done".
+    const limit = target({
+      kind: 'reach',
+      comparator: 'lte',
+      aggregation: 'sum',
+      value: 100,
+      dueOn: '2027-02-28',
+    })
+    const spent = measure({ entries: [entry('2027-01-04', 10), entry('2027-01-05', 80)] })
+    const view = (t: OwnerTarget, today: string): TargetView | undefined =>
+      buildGoalView(goal([t]), [spent], today, DEFAULT_UNIT_PREFS).targets[0]
+    // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 10 to 100 is at 24.46,
+    // and the check allows 10% of the 90 km span past it: 33.46.
+    expect(view(limit, '2027-01-12')).toMatchObject({
+      status: 'behind',
+      progressPercent: 100,
+      progressLabel: 'Under the limit',
+      reading: 'Now 90 km, limit 100 km; pace allows 33.46 km by today',
+    })
+    expect(view({ ...limit, dueOn: null }, '2027-01-12')).toMatchObject({
+      status: 'on_track',
+      progressLabel: 'Under the limit',
+      reading: 'Now 90 km, limit 100 km',
+    })
+    const over = measure({ entries: [entry('2027-01-04', 120)] })
+    const gone = buildGoalView(goal([limit]), [over], '2027-01-12', DEFAULT_UNIT_PREFS)
+    expect(gone.targets[0]).toMatchObject({
+      status: 'missed',
+      progressLabel: '0% there',
+      reading: 'Now 120 km, limit 100 km',
+    })
+  })
+
+  it('a running floor names the floor and the pace it needs, not "Under the limit" (#238)', () => {
+    // "Lowest at least 50 kg" is lenient too: its progress reads 1 until it fails.
+    const floor = target({
+      kind: 'reach',
+      comparator: 'gte',
+      aggregation: 'min',
+      value: 50,
+      dueOn: '2027-02-28',
+    })
+    const lows = (values: readonly number[]): OwnerMeasure =>
+      measure({
+        dimension: 'mass',
+        entries: values.map((v, i) => entry(`2027-01-0${4 + i}`, v)),
+      })
+    const view = (t: OwnerTarget, values: readonly number[]): TargetView | undefined =>
+      buildGoalView(goal([t]), [lows(values)], '2027-01-12', DEFAULT_UNIT_PREFS).targets[0]
+    // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 60 to 50 is at 58.39,
+    // and the check allows 10% of the 10 kg span below it: 57.39 (mass reads to 0.1).
+    expect(view(floor, [60, 55])).toMatchObject({
+      status: 'behind',
+      progressPercent: 100,
+      progressLabel: 'Above the floor',
+      reading: 'Now 55.0 kg, floor 50.0 kg; pace needs at least 57.4 kg by today',
+    })
+    // On track never names a pace past the current value.
+    expect(view(floor, [60, 57.5])).toMatchObject({
+      status: 'on_track',
+      progressLabel: 'Above the floor',
+      reading: 'Now 57.5 kg, floor 50.0 kg; pace needs at least 57.4 kg by today',
+    })
+    expect(view({ ...floor, dueOn: null }, [60, 55])).toMatchObject({
+      status: 'on_track',
+      progressLabel: 'Above the floor',
+      reading: 'Now 55.0 kg, floor 50.0 kg',
+    })
+    expect(view(floor, [60, 45])).toMatchObject({
+      status: 'missed',
+      progressLabel: '0% there',
+      reading: 'Now 45.0 kg, floor 50.0 kg',
+    })
+  })
+
+  it.each([
+    [
+      'a change down 5 from 70 judged by its highest',
+      { kind: 'change', aggregation: 'max', value: -5, baseline: 70 },
+      64,
+      'Now 64.0 kg, limit 65.0 kg',
+    ],
+    [
+      'a change up 5 from 60 judged by its lowest',
+      { kind: 'change', aggregation: 'min', value: 5, baseline: 60 },
+      66,
+      'Now 66.0 kg, floor 65.0 kg',
+    ],
+    [
+      'a lowest at least 50 from a baseline of 45',
+      { kind: 'reach', comparator: 'gte', aggregation: 'min', value: 50, baseline: 45 },
+      52,
+      'Now 52.0 kg, floor 50.0 kg',
+    ],
+  ] as const)(
+    'names no pace when the baseline already fails the threshold: %s (#238)',
+    (_name, fields, value, reading) => {
+      const limit = target({ ...fields, dueOn: '2027-02-28' })
+      const weighed = measure({ dimension: 'mass', entries: [entry('2027-01-04', value)] })
+      const [view] = buildGoalView(
+        goal([limit]),
+        [weighed],
+        '2027-01-12',
+        DEFAULT_UNIT_PREFS,
+      ).targets
+      expect(view?.reading).toBe(reading)
+      expect(view?.status).toMatch(/^(on_track|behind)$/)
+    },
+  )
+
+  it('every other target reads its percent', () => {
+    const reach = target({
+      kind: 'reach',
+      comparator: 'gte',
+      aggregation: 'sum',
+      value: 100,
+      baseline: 0,
+    })
+    const spent = measure({ entries: [entry('2027-01-04', 40)] })
+    const [view] = buildGoalView(goal([reach]), [spent], '2027-01-12', DEFAULT_UNIT_PREFS).targets
+    expect(view).toMatchObject({ progressPercent: 40, progressLabel: '40% there' })
+  })
+
   it('a goal with no targets has no data', () => {
     expect(buildGoalView(goal([]), [], '2027-02-02', DEFAULT_UNIT_PREFS)).toMatchObject({
       status: 'no_data',
@@ -824,6 +949,16 @@ describe('chart timeline for a milestone (checkpoint markers and the target-date
     expect(counted?.timeline?.checkpoints.map((c) => c.label)).toEqual(['Ten runs'])
     expect(counted?.timeline?.checkpoints[0]).toMatchObject({ value: 10, amount: '10' })
     expect(weight?.timeline?.checkpoints.map((c) => c.value)).toEqual([80])
+  })
+
+  it('marks only checkpoints with the chart’s own window and aggregation (#279)', () => {
+    const total = { ...checkpoint, id: 't8', label: '100 km in all', aggregation: 'sum' as const }
+    const last = { ...checkpoint, id: 't9', label: 'Last run 8 km', aggregation: 'latest' as const }
+    const mixed: OwnerGoal = { ...marathon, targets: [longRun, checkpoint, total, last] }
+    const [maxChart, , sumChart, latestChart] = charts(mixed)
+    expect(maxChart?.timeline?.checkpoints.map((c) => c.label)).toEqual(['A 10 km run'])
+    expect(sumChart?.timeline?.checkpoints.map((c) => c.label)).toEqual(['100 km in all'])
+    expect(latestChart?.timeline?.checkpoints.map((c) => c.label)).toEqual(['Last run 8 km'])
   })
 
   it('stretches back to an entry a backdated target counts before the goal’s start', () => {

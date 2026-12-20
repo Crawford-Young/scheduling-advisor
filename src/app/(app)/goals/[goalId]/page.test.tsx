@@ -5,6 +5,16 @@ import type { OwnerGoalDetail } from '@/server/queries/goals'
 import GoalPage from './page'
 
 const getGoalMock = vi.hoisted(() => vi.fn())
+const getDoneEventOptionsMock = vi.hoisted(() =>
+  vi.fn(async () => [
+    {
+      id: '77777777-7777-4777-8777-777777777777',
+      title: 'Time trial',
+      // 03:00 UTC on Mar 7 is still Mar 6 in Denver.
+      startAt: new Date('2027-03-07T03:00:00Z'),
+    },
+  ]),
+)
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -21,14 +31,7 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('@/server/queries/goals', () => ({
   getGoal: (id: string) => getGoalMock(id),
-  getDoneEventOptions: async () => [
-    {
-      id: '77777777-7777-4777-8777-777777777777',
-      title: 'Time trial',
-      // 03:00 UTC on Mar 7 is still Mar 6 in Denver.
-      startAt: new Date('2027-03-07T03:00:00Z'),
-    },
-  ],
+  getDoneEventOptions: () => getDoneEventOptionsMock(),
   getLinkableSeries: async () => [
     { id: '44444444-4444-4444-8444-444444444444', title: 'Run' },
     { id: '55555555-5555-4555-8555-555555555555', title: 'Swim' },
@@ -149,6 +152,7 @@ async function renderPage(): Promise<ReturnType<typeof render>> {
 beforeEach(() => {
   getGoalMock.mockReset()
   getGoalMock.mockResolvedValue(detail())
+  getDoneEventOptionsMock.mockClear()
 })
 
 describe('GoalPage', () => {
@@ -252,6 +256,21 @@ describe('GoalPage', () => {
     })
     await renderPage()
     expect(screen.getByRole('link', { name: 'Marathon' })).toHaveAttribute('href', '/calendar')
+  })
+
+  it('does not read the events to pick from for an archived milestone (#279)', async () => {
+    const base = milestoneDetail(false)
+    getGoalMock.mockResolvedValue({
+      ...base,
+      goal: { ...base.goal, archivedAt: new Date('2027-03-01T12:00:00Z') },
+    })
+    await renderPage()
+    const done = within(screen.getByRole('region', { name: 'Done event' }))
+    expect(done.getByRole('link', { name: 'Marathon' })).toHaveAttribute(
+      'href',
+      '/calendar?view=day&date=2027-04-11',
+    )
+    expect(getDoneEventOptionsMock).not.toHaveBeenCalled()
   })
 
   it('has no done event section on an ongoing goal', async () => {

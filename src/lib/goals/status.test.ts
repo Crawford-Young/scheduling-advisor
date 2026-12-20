@@ -3,10 +3,10 @@ import { localDateKey } from '@/lib/check-in-prompt'
 import {
   PACE_TOLERANCE,
   computeTargetStatus,
-  daysBetween,
   meets,
   periodOf,
   rollUpGoal,
+  runningLimitOf,
   type StatusEntry,
   type StatusInput,
   type StatusTarget,
@@ -58,12 +58,6 @@ function status(
 }
 
 describe('date helpers', () => {
-  it('counts calendar days across both DST changes (US Mar 14, NZ Apr 4)', () => {
-    expect(daysBetween('2027-01-04', '2027-04-04')).toBe(90)
-    expect(daysBetween('2027-03-13', '2027-03-15')).toBe(2)
-    expect(daysBetween('2027-04-05', '2027-04-03')).toBe(-2)
-  })
-
   it.each([
     ['day', '2027-02-18', '2027-02-18', '2027-02-18'],
     ['week', '2027-02-18', '2027-02-14', '2027-02-20'],
@@ -353,6 +347,7 @@ describe('§2 edge cases', () => {
       progress: 0,
       current: null,
       expected: null,
+      paceBound: null,
       metOn: null,
       periods: [],
       history: null,
@@ -1032,6 +1027,30 @@ describe('an empty period can only fail (#229)', () => {
     expect(result).toMatchObject({ status: 'no_data', unlogged: { start, end: '2027-01-31' } })
   })
 
+  it('a weekly avg at least 30 never fails an empty week: it has no value, so it is skipped', () => {
+    // Only sum and count read 0 for an empty period (#238 ruling).
+    const avgAtLeast = {
+      kind: 'above' as const,
+      window: 'week' as const,
+      aggregation: 'avg' as const,
+    }
+    const entries = [entry('2027-01-04', 35), entry('2027-01-18', 32)]
+    const result = status({ ...avgAtLeast, value: 30 }, entries, '2027-01-25')
+    expect(result).toMatchObject({
+      status: 'maintained',
+      history: { passed: 2, judged: 2 },
+      unlogged: null,
+      skipped: true,
+    })
+    expect(result.periods.map((p) => [p.start, p.passed])).toEqual([
+      ['2027-01-03', true],
+      ['2027-01-17', true],
+    ])
+    // With nothing logged at all there is no data, never a breach.
+    const empty = status({ ...avgAtLeast, value: 30 }, [], '2027-01-12', endsJan9)
+    expect(empty).toMatchObject({ status: 'no_data', unlogged: null, periods: [] })
+  })
+
   it('a strict above-sum target still fails an empty week, and is not flagged', () => {
     const result = status({ ...atMostNone, kind: 'above', value: 30 }, [], '2027-01-12', endsJan9)
     expect(result).toMatchObject({ status: 'breached', unlogged: null })
@@ -1141,6 +1160,25 @@ describe('an entry-window lenient target is met only once its span is over (#229
   })
 })
 
+describe('runningLimitOf names a lenient entry-window achievement target (#238)', () => {
+  it.each([
+    ['a running total at most', { aggregation: 'sum', comparator: 'lte' }, 'ceiling'],
+    ['a highest at most', { aggregation: 'max', comparator: 'lte' }, 'ceiling'],
+    ['a lowest at least', { aggregation: 'min', comparator: 'gte' }, 'floor'],
+    [
+      'a change up judged by its lowest',
+      { kind: 'change', aggregation: 'min', comparator: null, value: 5, baseline: 60 },
+      'floor',
+    ],
+    ['a running total at least (strict)', { aggregation: 'sum', comparator: 'gte' }, null],
+    ['a latest reading (no direction)', { aggregation: 'latest', comparator: 'lte' }, null],
+    ['a weekly total', { window: 'week', aggregation: 'sum', comparator: 'lte' }, null],
+    ['a maintain target', { kind: 'below', aggregation: 'sum', comparator: null }, null],
+  ] as const)('%s', (_name, fields, expected) => {
+    expect(runningLimitOf({ ...BASE_TARGET, ...fields })).toBe(expected)
+  })
+})
+
 describe('an entry-window lenient target reads 100% until it fails, then 0%', () => {
   // As a 0 low end does: a limit not yet broken is not "nearly done" at 90 of
   // 100, and a broken one never lifts the goal's headline.
@@ -1181,6 +1219,53 @@ describe('an entry-window lenient target reads 100% until it fails, then 0%', ()
     expect(status(target, [entry('2027-01-04', 9)], '2027-01-06').progress).toBe(1)
     const fell = status(target, [entry('2027-01-04', 9), entry('2027-01-05', 3)], '2027-01-06')
     expect(fell).toMatchObject({ status: 'missed', progress: 0 })
+  })
+})
+
+describe('paceBound is the value the pace check compares against (#238)', () => {
+  // Spans Jan 3 to Feb 28 (56 days); Jan 12 is 9 days in. Tolerance is 10% of |t - b|.
+  const lowest = {
+    kind: 'reach' as const,
+    aggregation: 'min' as const,
+    comparator: 'gte' as const,
+    value: 50,
+    dueOn: '2027-02-28',
+  }
+  const lows = [entry('2027-01-04', 60), entry('2027-01-05', 57.5)]
+
+  it('is the pace line less the tolerance for "at least", so on track never reads past it', () => {
+    const result = status(lowest, lows, '2027-01-12')
+    expect(result.status).toBe('on_track')
+    expect(result.expected).toBeCloseTo(60 - (10 * 9) / 56, 10)
+    expect(result.paceBound).toBeCloseTo(60 - (10 * 9) / 56 - 1, 10)
+    expect(result.current as number).toBeGreaterThanOrEqual(result.paceBound as number)
+  })
+
+  it('is the pace line plus the tolerance for "at most"', () => {
+    const atMost = {
+      ...lowest,
+      aggregation: 'sum' as const,
+      comparator: 'lte' as const,
+      value: 100,
+    }
+    const spent = [entry('2027-01-04', 10), entry('2027-01-05', 80)]
+    const result = status(atMost, spent, '2027-01-12')
+    expect(result.status).toBe('behind')
+    expect(result.paceBound).toBeCloseTo(10 + (90 * 9) / 56 + 9, 10)
+  })
+
+  it('keeps the bound for a strict target, whose baseline fails by design', () => {
+    const climb = { ...lowest, aggregation: 'latest' as const, value: 100, baseline: 0 }
+    const result = status(climb, [entry('2027-01-04', 20)], '2027-01-12')
+    expect(result.status).toBe('on_track')
+    expect(result.paceBound).toBeCloseTo((100 * 9) / 56 - 10, 10)
+  })
+
+  it('is null when the baseline of a running limit already fails it, and with no due date', () => {
+    const below = status({ ...lowest, baseline: 45 }, [entry('2027-01-04', 52)], '2027-01-12')
+    expect(below.expected).not.toBeNull()
+    expect(below.paceBound).toBeNull()
+    expect(status({ ...lowest, dueOn: null }, lows, '2027-01-12').paceBound).toBeNull()
   })
 })
 
@@ -1504,6 +1589,7 @@ describe('rollUpGoal', () => {
     progress,
     current: null,
     expected: null,
+    paceBound: null,
     metOn: null,
     periods: [],
     history: null,

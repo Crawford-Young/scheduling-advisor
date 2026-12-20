@@ -1,9 +1,11 @@
+import { isCounting } from '@/lib/goals/builder'
 import {
   computeTargetStatus,
-  daysBetween,
   rollUpGoal,
+  runningLimitOf,
   type Aggregation,
   type GoalRollUp,
+  type RunningLimit,
   type StatusPeriod,
   type TargetStatus,
   type TargetStatusResult,
@@ -17,6 +19,7 @@ import {
   type MeasureDimension,
   type UnitPrefs,
 } from '@/lib/units'
+import { daysBetween } from '@/lib/iso-date'
 import type { EntryUnit, GoalKind } from '@/lib/schemas/goals'
 import type { OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
 
@@ -107,9 +110,21 @@ export interface TargetView {
   readonly measureName: string
   readonly status: TargetStatus
   readonly progressPercent: number
+  /**
+   * Beside the status word: "60% there", or "Under the limit" ("Above the
+   * floor" for a floor) for a running limit not yet settled, whose progress
+   * reads 100% until it fails, so a "Behind" one is never shown as all the way
+   * there (#238).
+   */
+  readonly progressLabel: string
   /** What the target asks: "Weekly total: at least 20 mi". */
   readonly rule: string
-  /** Where it stands: "11.18 of 20 mi this week". */
+  /**
+   * Where it stands: "11.18 of 20 mi this week"; a running limit names its
+   * limit and, with a due date, the bound its pace check uses: "Now 90 km,
+   * limit 100 km; pace allows 33.46 km by today", or for a floor "Now 55.0 kg,
+   * floor 50.0 kg; pace needs at least 57.4 kg by today".
+   */
   readonly reading: string
   /**
    * "Met 5 of the last 6 weeks", for bucketed maintain targets with judged
@@ -295,12 +310,34 @@ function conditionOf(target: OwnerTarget, m: Measured): string {
   }
 }
 
+/** How a running limit reads while it has not failed: its side, never a percent. */
+interface LimitWords {
+  /** What the reading calls the threshold. */
+  readonly name: string
+  /** What the pace line does to the value by today. */
+  readonly pace: string
+  /** The progress label while the limit holds. */
+  readonly holding: string
+}
+
+const LIMIT_WORDS: Readonly<Record<RunningLimit, LimitWords>> = {
+  ceiling: { name: 'limit', pace: 'pace allows', holding: 'Under the limit' },
+  floor: { name: 'floor', pace: 'pace needs at least', holding: 'Above the floor' },
+}
+
 function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured): string {
   const { current } = result
   if (current === null) return 'No entries yet'
   if (ACHIEVEMENT_KINDS.has(target.kind)) {
     if (result.metOn !== null) {
       return `Met on ${formatLocalDate(result.metOn)} (now ${amount(m, current)})`
+    }
+    const side = runningLimitOf(target)
+    if (side !== null) {
+      const words = LIMIT_WORDS[side]
+      const limit = `Now ${amount(m, current)}, ${words.name} ${amount(m, aimOf(target))}`
+      const { paceBound } = result
+      return paceBound === null ? limit : `${limit}; ${words.pace} ${amount(m, paceBound)} by today`
     }
     return `Now ${amount(m, current)}, aiming for ${amount(m, aimOf(target))}`
   }
@@ -311,6 +348,14 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
     return `${plain(m, current)} of ${amount(m, target.value)} ${now}`
   }
   return `So far ${amount(m, current)} ${now}`
+}
+
+/** A running limit's 100% means "not yet failed", not "done": it names its side instead. */
+function progressLabelOf(target: OwnerTarget, result: TargetStatusResult): string {
+  const unsettled = result.status === 'on_track' || result.status === 'behind'
+  const side = runningLimitOf(target)
+  if (unsettled && side !== null) return LIMIT_WORDS[side].holding
+  return `${Math.round(result.progress * PERCENT)}% there`
 }
 
 /** When a period went unjudged, it claims nothing about that period: it counts logged ones. */
@@ -345,15 +390,14 @@ function hintOf(
   return `${action} dated ${dated} to count ${counts}`
 }
 
-function isCounting(target: OwnerTarget, dimension: MeasureDimension): boolean {
-  return target.aggregation === 'count' || dimension === 'done'
-}
-
 function latest(dates: readonly string[]): string {
   return dates.reduce((a, b) => (a > b ? a : b))
 }
 
-/** Checkpoints share the chart's y axis: same measure, and counted alike. */
+/**
+ * Checkpoints share the chart's y axis: same measure, window and aggregation, so a sum
+ * checkpoint is never drawn against a chart of single runs (#279).
+ */
 function timelineOf(
   target: OwnerTarget,
   goal: OwnerGoal,
@@ -368,7 +412,8 @@ function timelineOf(
       (t) =>
         t.kind === 'checkpoint' &&
         t.measureId === target.measureId &&
-        isCounting(t, m.dimension) === m.counting,
+        t.window === target.window &&
+        t.aggregation === target.aggregation,
     )
     .flatMap((t) =>
       t.dueOn === null
@@ -487,6 +532,7 @@ export function buildGoalView(
       measureName: measure?.name ?? 'Unknown measure',
       status: result.status,
       progressPercent: Math.round(result.progress * PERCENT),
+      progressLabel: progressLabelOf(target, result),
       rule: ruleOf(target, m),
       reading: readingOf(target, result, m),
       history: historyOf(target.window, result),

@@ -29,6 +29,8 @@ export function ProgressBar({ percent, label }: ProgressBarProps): React.JSX.Ele
 interface GoalStatusLineProps {
   readonly status: TargetStatus
   readonly percent: number
+  /** What follows the status word in place of "60% there"; a target passes its own. */
+  readonly detail?: string
   /** The word shown for the status; a goal's headline passes its own ("Achieved"). */
   readonly label?: string
   readonly className?: string
@@ -38,6 +40,7 @@ interface GoalStatusLineProps {
 export function GoalStatusLine({
   status,
   percent,
+  detail = `${percent}% there`,
   label = STATUS_LABEL[status],
   className,
 }: GoalStatusLineProps): React.JSX.Element {
@@ -47,7 +50,7 @@ export function GoalStatusLine({
       <span aria-hidden="true" className="text-muted-foreground">
         ·
       </span>
-      <span className="text-muted-foreground">{`${percent}% there`}</span>
+      <span className="text-muted-foreground">{detail}</span>
     </p>
   )
 }

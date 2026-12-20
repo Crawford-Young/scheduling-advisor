@@ -8,6 +8,7 @@ import {
   type TargetSpec,
   type TemplateNumber,
 } from '@/lib/goals/templates'
+import { DAYS_PER_WEEK, addDays } from '@/lib/iso-date'
 import type { GoalKind, MeasureKey, TemplateKey } from '@/lib/schemas/goals'
 import type { CreateSeries } from '@/lib/schemas/series'
 import { fromCanonical, roundForDisplay, type MeasureDimension, type UnitPrefs } from '@/lib/units'
@@ -64,15 +65,7 @@ export interface ComposedGoal {
   readonly dropped: readonly DroppedTarget[]
 }
 
-const DAYS_PER_WEEK = 7
-const MS_PER_DAY = 86_400_000
-const ISO_DATE_LENGTH = 10
 const TARGET_DATE_LABEL = 'Target date'
-
-function weeksBefore(date: string, weeks: number): string {
-  const ms = Date.parse(`${date}T00:00:00Z`) - weeks * DAYS_PER_WEEK * MS_PER_DAY
-  return new Date(ms).toISOString().slice(0, ISO_DATE_LENGTH)
-}
 
 /** A canonical number as the string the form would hold, in the person's units. */
 export function typedAmount(
@@ -103,7 +96,7 @@ interface Outcome {
 function dueDate(due: RelativeDate | undefined, targetDate: string): string {
   return due === undefined || targetDate === ''
     ? ''
-    : weeksBefore(targetDate, due.weeksBeforeTarget)
+    : addDays(targetDate, -due.weeksBeforeTarget * DAYS_PER_WEEK)
 }
 
 function composeTarget(

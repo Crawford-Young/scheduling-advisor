@@ -73,7 +73,15 @@ async function succeeded(run: () => Promise<ActionResult>): Promise<boolean> {
   }
 }
 
-async function addDoneEvent(goalId: string, plan: DoneEventPlan): Promise<string | null> {
+export interface DoneEventOutcome {
+  /** What was not added, as a phrase for the person; null when the event is created and linked. */
+  readonly missed: string | null
+  /** An event created but not linked: a retry links this one rather than creating another. */
+  readonly unlinkedId: string | null
+}
+
+/** Creates the done event and links it to the goal. */
+export async function addDoneEvent(goalId: string, plan: DoneEventPlan): Promise<DoneEventOutcome> {
   const name = `the event “${plan.title}”`
   const eventId = await createdId(() =>
     createEvent({
@@ -84,9 +92,11 @@ async function addDoneEvent(goalId: string, plan: DoneEventPlan): Promise<string
       visibility: DONE_EVENT_VISIBILITY,
     }),
   )
-  if (eventId === null) return name
+  if (eventId === null) return { missed: name, unlinkedId: null }
   const linked = await succeeded(() => setGoalDoneEvent({ goalId, eventId }))
-  return linked ? null : `${name}${NOT_LINKED}`
+  return linked
+    ? { missed: null, unlinkedId: null }
+    : { missed: `${name}${NOT_LINKED}`, unlinkedId: eventId }
 }
 
 async function addHabit(goalId: string, plan: HabitPlan): Promise<string | null> {
@@ -111,7 +121,9 @@ async function addHabit(goalId: string, plan: HabitPlan): Promise<string | null>
  */
 export async function runFollowUps(plan: FollowUpPlan): Promise<string[]> {
   const missed: (string | null)[] = []
-  if (plan.doneEvent !== null) missed.push(await addDoneEvent(plan.goalId, plan.doneEvent))
+  if (plan.doneEvent !== null) {
+    missed.push((await addDoneEvent(plan.goalId, plan.doneEvent)).missed)
+  }
   for (const habit of plan.habits) missed.push(await addHabit(plan.goalId, habit))
   return missed.filter((phrase): phrase is string => phrase !== null)
 }
