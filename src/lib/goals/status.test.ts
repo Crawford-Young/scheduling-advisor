@@ -1260,6 +1260,8 @@ describe('a cap is judged by the share of it used (#238)', () => {
     const over = judge(running, [entry('2027-01-04', 120)])
     expect(over.use).toEqual({ share: 1, under: false })
     expect(over.shown).toBe('missed')
+    // Nothing logged yet uses none of the cap.
+    expect(judge(running, []).use).toEqual({ share: 0, under: true })
   })
 
   it('a weekly limit reads the share used in the week holding today', () => {
@@ -1271,6 +1273,9 @@ describe('a cap is judged by the share of it used (#238)', () => {
     expect(over).toMatchObject({ use: { share: 1, under: false }, shown: 'breached' })
     // Last week's total is not this week's: nothing logged yet uses none.
     expect(judge(weekly, [entry('2027-01-05', 3)]).use).toEqual({ share: 0, under: true })
+    // A highest has no value in an empty week, so this week shows no period at all.
+    const highest = { ...weekly, aggregation: 'max' } as const
+    expect(judge(highest, [entry('2027-01-05', 3)]).use).toEqual({ share: 0, under: true })
   })
 
   it('a monthly limit reads the month holding today', () => {
