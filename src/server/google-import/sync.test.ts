@@ -3242,9 +3242,14 @@ describe('#377 a deselected calendar’s link moves here', () => {
   const DONOR = '66666666-6666-4666-8666-ffffffffffff'
   const SERIES_DONOR = '77777777-7777-4777-8777-ffffffffffff'
   const COPY: GoogleEvent = { ...DENTIST, id: 'dentist-b', iCalUID: UID }
-  const DIVISION = Object.assign(new Error('division by zero'), {
+  /**
+   * A move guard's answer once it matches no row (#407 review): `ln(count(*))`
+   * of zero, a SQLSTATE of its own, so a missed move is never read as the lease
+   * guard's division by zero.
+   */
+  const MOVE_MISSED = Object.assign(new Error('cannot take logarithm of zero'), {
     name: 'NeonDbError',
-    code: '22012',
+    code: '2201E',
   })
   /** The donor link as the read answers it: id, calendar, created, then the link's columns. */
   const donorRow = (
@@ -3419,7 +3424,7 @@ describe('#377 a deselected calendar’s link moves here', () => {
           ' and "google_event_links"\\."state" = \\?',
           ' and "google_event_links"\\."etag" = \\?',
           ' and "google_event_links"\\."released_at" is not null\\) returning "id"\\)',
-          ' select 1 / count\\(\\*\\) from "moved"$',
+          ' select ln\\(count\\(\\*\\)\\) from "moved"$',
         ].join(''),
       ),
     )
@@ -3451,19 +3456,34 @@ describe('#377 a deselected calendar’s link moves here', () => {
 
   it('ends as a lost lease when a move misses: nothing applies, token and cursor stay', async () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
-    movePlayed({ fail: { on: MOVE, error: DIVISION } })
+    movePlayed({ fail: { on: MOVE, error: MOVE_MISSED } })
 
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(outcome).toEqual({ kind: 'lost-lease' })
     // The guard's token and cursor rolled back with the batch: the move was its last
-    // statement. The lease is still live, so the lease-expired write matches nothing.
+    // statement. A missed move is another writer's, never this run's lease running
+    // out, so no lease-expired write is sent: only the release follows.
     expect(batchCalls().map((call) => call.sql)).toEqual([
       expect.stringMatching(GUARD),
       expect.stringMatching(MOVE),
-      expect.stringMatching(EXPIRED_WRITE),
       expect.stringMatching(/^update "google_import_calendars" set "sync_locked_until"/),
     ])
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER },
+      'Google calendar sync lost its lease',
+    )
+  })
+
+  // #407 review: the lease guard passed, so the batch was sent within the lease;
+  // a lease that has run out by the time the move misses is still no LeaseExpired.
+  it('never records LeaseExpired for a missed move, even once its lease has run out', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([COPY]))
+    movePlayed({ fail: { on: MOVE, error: MOVE_MISSED }, leaseExpired: true })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'lost-lease' })
+    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
     expect(logger.error).not.toHaveBeenCalled()
   })
 

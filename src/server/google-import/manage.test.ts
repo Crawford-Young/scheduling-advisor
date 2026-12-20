@@ -436,9 +436,9 @@ describe('listImportCalendars', () => {
   })
 })
 
-// #407: a disconnect clears the tokens before it stops the import. When the
-// import step fails, a calendar is still selected though Google is not
-// connected: Settings reads this to offer finishing the disconnect.
+// #407: a calendar can stay selected though Google is not connected (a
+// disconnect whose import step failed, or a grant Google revoked): Settings
+// reads this to offer reconnecting or stopping the import.
 describe('hasSelectedImportCalendars', () => {
   it("asks only whether one of the owner's calendars is still selected", async () => {
     proxy.rows.push([[1]])

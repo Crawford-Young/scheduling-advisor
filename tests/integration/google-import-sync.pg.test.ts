@@ -29,7 +29,9 @@ import {
 import {
   DESELECTED_ETAG,
   FIRST_SYNC_PAST_DAYS,
+  SETTINGS_MAX_DURATION_S,
   SYNC_LEASE_EXPIRED_ERROR,
+  type SyncLifetime,
 } from '@/lib/google-import'
 import {
   disconnectImport,
@@ -65,6 +67,12 @@ const DENTIST_START = new Date('2027-01-07T20:30:00Z')
 const OVERRIDE_ID = 'gym0001_20270113T120000Z'
 const TEAM_INSTANCE_ID = 'teamsync0001_20270112T150000Z'
 const LEASE_HELD_MS = 60_000
+/** The MCP route's `maxDuration`, in seconds: the on-read rounds here are its reads. */
+const MCP_MAX_DURATION_S = 30
+/** A schedule read whose request started at `started` (the wall clock by default). */
+function readAt(started: Date = new Date()): SyncLifetime {
+  return { startedMs: started.getTime(), maxDurationS: MCP_MAX_DURATION_S }
+}
 const HOUR_MS = 60 * 60_000
 const REFUSED = 'link write refused by the test trigger'
 /** One millisecond: the least step SERIES_STAMP moves a stamp past the one the row held (#473). */
@@ -281,7 +289,7 @@ describe('the calendar colour backfill (#674)', () => {
     ])
     read.listGoogleEvents.mockResolvedValue(listed([], TOKEN_1))
 
-    expect(await syncIfStale(OWNER)).toMatchObject({
+    expect(await syncIfStale(OWNER, readAt())).toMatchObject({
       kind: 'ran',
       tally: { synced: 2, failed: 0, skipped: 0, lostLease: 0 },
     })
@@ -837,11 +845,15 @@ describe('tracking an imported series (#798)', () => {
 
     const info = vi.spyOn(logger, 'info')
     onTestFinished(() => info.mockRestore())
-    // Primary first, then by id: this calendar's delta is empty; the other lists its copy.
+    // Both last synced at NOW, so by id: this calendar's delta is empty; the other lists its copy.
     read.listGoogleEvents
       .mockResolvedValueOnce(listed([], TOKEN_2))
       .mockResolvedValueOnce(listed([copy], TOKEN_2))
-    expect(await syncUserCalendars(OWNER, () => LATER)).toMatchObject({ synced: 2, failed: 0 })
+    const sync = { startedMs: LATER.getTime(), maxDurationS: SETTINGS_MAX_DURATION_S }
+    expect(await syncUserCalendars(OWNER, sync, () => LATER)).toMatchObject({
+      synced: 2,
+      failed: 0,
+    })
 
     expect(await linkOf('gym-b', OTHER_CAL)).toMatchObject({ icalUid: copy.iCalUID })
     const planned = info.mock.calls.find(
@@ -1143,7 +1155,7 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
       syncLockedUntil: null,
     })
     // The recorded failure is the newest run: the on-read sync waits out its hour.
-    expect(await syncIfStale(OWNER, () => NOW)).toEqual({ kind: 'fresh' })
+    expect(await syncIfStale(OWNER, readAt(NOW), () => NOW)).toEqual({ kind: 'fresh' })
   })
 
   it('#407: a run whose lease ran out and another run took over stays silent', async () => {
@@ -1401,8 +1413,8 @@ describe('syncIfStale (the on-read sync)', () => {
       return listed(FIRST, TOKEN_1)
     })
     const outcomes = await Promise.all([
-      syncIfStale(OWNER, () => NOW),
-      syncIfStale(OWNER, () => NOW),
+      syncIfStale(OWNER, readAt(NOW), () => NOW),
+      syncIfStale(OWNER, readAt(NOW), () => NOW),
     ])
     expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
     const synced = outcomes.map((o) => (o.kind === 'ran' ? o.tally.synced : 0))
@@ -1415,7 +1427,7 @@ describe('syncIfStale (the on-read sync)', () => {
     expect(new Set(links.map((l) => l.googleEventId)).size).toBe(links.length)
     expect(await calendarState()).toMatchObject({ lastSyncedAt: NOW, syncLockedUntil: null })
 
-    expect(await syncIfStale(OWNER, () => LATER)).toEqual({ kind: 'fresh' })
+    expect(await syncIfStale(OWNER, readAt(LATER), () => LATER)).toEqual({ kind: 'fresh' })
     expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
   })
 })

@@ -12,7 +12,9 @@ import { methodNotAllowed } from '@/server/oauth/http'
 export const maxDuration = 30
 
 export function POST(req: Request): Promise<Response> {
-  return handleMcp(req, { onScheduleRead: syncAfterRead })
+  // Its schedule reads' syncs end their leases at this request's deadline (#407 review).
+  const lifetime = { startedMs: Date.now(), maxDurationS: maxDuration }
+  return handleMcp(req, { onScheduleRead: (userId) => syncAfterRead(userId, lifetime) })
 }
 
 export function OPTIONS(): Response {

@@ -131,8 +131,17 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
  * docs/agents/google-import.md.
  */
 const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
-/** Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with no row. */
+/**
+ * Postgres' SQLSTATE for division_by_zero: only the lease guard's `1 / count(*)`
+ * with no row, the batch's first statement, raises it.
+ */
 const DIVISION_BY_ZERO = '22012'
+/**
+ * Postgres' SQLSTATE for invalid_argument_for_logarithm: a donor move guard's
+ * `ln(count(*))` with no row (#407 review). Its own code, so a missed move is
+ * never read as the lease guard's: the lease was live when the batch ran.
+ */
+const MOVE_GUARD_MISSED = '2201E'
 /** The error name a run that outlived its own lease logs (`SYNC_LEASE_EXPIRED_ERROR`'s, #407). */
 const LEASE_EXPIRED_NAME = 'LeaseExpired'
 const HTTP_CLIENT_ERROR = 400
@@ -1217,8 +1226,9 @@ function batchOf(
   const writes: BatchItem<'pg'>[] = []
   // Each donor link moves here first (#377), one row at a time, and only while
   // it is still the deselect's release: a reselect, another calendar's move or
-  // a removal since the read makes its `1 / count(*)` divide by zero, so the
-  // whole batch rolls back as a lost lease and the next run reads again.
+  // a removal since the read makes its `ln(count(*))` take the log of zero
+  // (`MOVE_GUARD_MISSED`), so the whole batch rolls back as a lost lease and
+  // the next run reads again. ln(1) is 0, a value nothing reads.
   for (const move of plan.moves) {
     const moved = db.$with('moved').as(
       db
@@ -1246,7 +1256,7 @@ function batchOf(
     writes.push(
       db
         .with(moved)
-        .select({ matched: sql<number>`1 / count(*)` })
+        .select({ matched: sql<number>`ln(count(*))` })
         .from(moved),
     )
   }
@@ -1726,11 +1736,18 @@ export async function syncGoogleCalendar(
     // Every step of the run is staged; anything else (the success log) is the batch's.
     const { stage, original }: { readonly stage: Stage; readonly original: unknown } =
       err instanceof StageError ? err : { stage: 'write', original: err }
+    if (stage === 'write' && sqlState(original) === MOVE_GUARD_MISSED) {
+      // A donor link moved on since the read; nothing applied. The lease guard
+      // ran first and passed, so the lease was live: never a LeaseExpired.
+      logger.info({ userId }, 'Google calendar sync lost its lease')
+      return { kind: 'lost-lease' }
+    }
     if (stage === 'write' && sqlState(original) === DIVISION_BY_ZERO) {
-      // The guard matched no row, so nothing applied. When the lease is still
-      // this run's and has run out, the run outlived it: record that, so the
-      // person sees it and the on-demand sync backs off (#407 review). Otherwise
-      // another run holds the calendar now, or it was deselected: not ours to write.
+      // The lease guard matched no row, so nothing applied. When the lease is
+      // still this run's, still selected, and had run out when the batch ran,
+      // the run outlived it: record that, so the person sees it and the
+      // on-demand sync backs off (#407 review). Otherwise another run holds the
+      // calendar now, or it was deselected: not ours to write.
       const [expired] = await db
         .update(googleImportCalendars)
         .set({ lastError: SYNC_LEASE_EXPIRED_ERROR, lastErrorAt: now, updatedAt: now })

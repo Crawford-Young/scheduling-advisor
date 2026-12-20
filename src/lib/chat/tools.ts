@@ -133,7 +133,6 @@ const eventIdSchema = z.guid()
 
 const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
-const MS_PER_SECOND = 1000
 
 /**
  * The viewer-zone week holding `weekStart`: a bare `YYYY-MM-DD` is a day on
@@ -206,9 +205,15 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * and proposeMeasureEntry reads "today" in it. createEvent and createEvents go
  * through a 'use server' action that re-derives identity from auth() itself;
  * the propose tools write nothing. Event mutation tools return the built
- * `WeekScheduleEvent` shape, never the action's raw rows.
+ * `WeekScheduleEvent` shape, never the action's raw rows. `requestStartedMs`
+ * is when the chat request began: getWeekSchedule's Google sync ends its leases
+ * at that request's deadline.
  */
-export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
+export function buildChatTools(
+  userId: string,
+  timeZone: string,
+  requestStartedMs: number,
+): ChatToolSet {
   return {
     // ── Data tools ──────────────────────────────────────────────────────────
     getWeekSchedule: tool({
@@ -217,9 +222,13 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
         const week = weekOf(weekStart, timeZone)
         if (week === null) return BAD_WEEK_START
         // cybond-specs#44: a Google import over an hour old syncs after the
-        // response (`after()` holds in this streaming route), never awaited here,
-        // its leases held for the route's whole lifetime (#407).
-        syncAfterRead(userId, CHAT_ROUTE_MAX_DURATION_S * MS_PER_SECOND)
+        // response (`after()` holds in this streaming route), never awaited here.
+        // `after()` dies with the chat request, so its leases end at that
+        // request's deadline, however late in the reply the round starts (#407).
+        syncAfterRead(userId, {
+          startedMs: requestStartedMs,
+          maxDurationS: CHAT_ROUTE_MAX_DURATION_S,
+        })
         const { start, end } = week
         const weekEvents = await db
           .select()

@@ -38,6 +38,14 @@ import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
 const MINUTES_PER_HOUR = 60
 
+/**
+ * Seconds this page's function may run (#407 review), pinned rather than left
+ * to the platform's default: its render and the `after()` Google sync it
+ * schedules die this long after the request starts, so the sync's leases end at
+ * that deadline. A literal, since Next reads it statically.
+ */
+export const maxDuration = 60
+
 interface CalendarPageProps {
   readonly searchParams: Promise<{ view?: string; date?: string; week?: string }>
 }
@@ -45,6 +53,8 @@ interface CalendarPageProps {
 export default async function CalendarPage({
   searchParams,
 }: CalendarPageProps): Promise<React.JSX.Element> {
+  // The after() sync's deadline counts from here, as maxDuration does (#407 review).
+  const startedMs = new Date().getTime()
   const session = await auth()
   if (!session?.user?.id) redirectToLoginAt('/calendar')
   const userId = session.user.id
@@ -137,7 +147,7 @@ export default async function CalendarPage({
   // after the page's last request-scoped read (auth, cookies): once the request
   // closes, `after()` flips this render to the "after" phase and any later
   // headers()/cookies() read in it throws (#676).
-  syncAfterRead(userId)
+  syncAfterRead(userId, { startedMs, maxDurationS: maxDuration })
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
   // Each event's details are validated once here (an invalid list is reported

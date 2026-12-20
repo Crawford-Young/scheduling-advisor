@@ -282,9 +282,10 @@ export async function listImportCalendars(userId: string): Promise<ImportCalenda
 
 /**
  * Whether one of `userId`'s calendars is still selected. Read while Google is
- * not connected (#407): a disconnect clears the tokens before it stops the
- * import, so a failed import step leaves calendars selected, and Settings then
- * offers to finish the disconnect. One bounded owner-scoped read, no row out.
+ * not connected (#407): a disconnect whose import step failed (it clears the
+ * tokens first), or a grant Google revoked, leaves calendars selected, and
+ * Settings then offers to reconnect or to stop the import. One bounded
+ * owner-scoped read, no row out.
  */
 export async function hasSelectedImportCalendars(userId: string): Promise<boolean> {
   const rows = await db

@@ -17,6 +17,8 @@ vi.mock('@/lib/logger', () => ({ logger }))
 import { syncAfterRead } from '@/server/google-import/on-read'
 
 const USER = 'user-a'
+/** A reader's lifetime: its request's start, and its route's `maxDuration` in seconds. */
+const LIFETIME = { startedMs: Date.parse('2027-01-05T12:00:00Z'), maxDurationS: 30 }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -24,34 +26,27 @@ beforeEach(() => {
 
 describe('syncAfterRead', () => {
   it('hands the sync to after() and returns before it runs', () => {
-    expect(syncAfterRead(USER)).toBeUndefined()
+    expect(syncAfterRead(USER, LIFETIME)).toBeUndefined()
     expect(next.after).toHaveBeenCalledTimes(1)
     expect(runs.syncIfStale).not.toHaveBeenCalled()
   })
 
-  it("runs the person's stale sync when after() calls back, with the default hold", async () => {
+  // #407 review: the round's leases end at the reader's request deadline, so the
+  // reader's lifetime (its request start and maxDuration) goes on to the round.
+  it("runs the person's stale sync when after() calls back, within the reader's lifetime", async () => {
     runs.syncIfStale.mockResolvedValueOnce({ kind: 'fresh' })
-    syncAfterRead(USER)
+    syncAfterRead(USER, LIFETIME)
     const task = next.after.mock.calls[0]![0] as () => Promise<unknown>
     await expect(task()).resolves.toEqual({ kind: 'fresh' })
-    // The wall clock, and the round's own default hold (`SYNC_ON_READ_HOLD_MS`).
-    expect(runs.syncIfStale).toHaveBeenCalledExactlyOnceWith(USER, undefined, undefined)
-  })
-
-  // #407 review: a reader whose route lives longer passes its lifetime as the hold.
-  it("passes the reader's lifetime on as the round's hold", async () => {
-    const READER_LIFETIME_MS = 300_000
-    syncAfterRead(USER, READER_LIFETIME_MS)
-    const task = next.after.mock.calls[0]![0] as () => Promise<unknown>
-    await task()
-    expect(runs.syncIfStale).toHaveBeenCalledExactlyOnceWith(USER, undefined, READER_LIFETIME_MS)
+    // The wall clock: the round reads its own `now`.
+    expect(runs.syncIfStale).toHaveBeenCalledExactlyOnceWith(USER, LIFETIME)
   })
 
   it('never throws when after() is unavailable: logs the class name and the read goes on', () => {
     next.after.mockImplementationOnce(() => {
       throw new TypeError('`after` was called outside a request scope')
     })
-    expect(() => syncAfterRead(USER)).not.toThrow()
+    expect(() => syncAfterRead(USER, LIFETIME)).not.toThrow()
     expect(logger.warn).toHaveBeenCalledWith(
       { userId: USER, errorName: 'TypeError' },
       'Could not schedule the Google sync',
@@ -63,7 +58,7 @@ describe('syncAfterRead', () => {
     next.after.mockImplementationOnce(() => {
       throw new DrizzleQueryError('select 1', [], new RangeError('driver failure'))
     })
-    expect(() => syncAfterRead(USER)).not.toThrow()
+    expect(() => syncAfterRead(USER, LIFETIME)).not.toThrow()
     expect(logger.warn).toHaveBeenCalledWith(
       { userId: USER, errorName: 'RangeError' },
       'Could not schedule the Google sync',
@@ -79,7 +74,7 @@ describe('syncAfterRead', () => {
         response: { status: 403, data: { error: { errors: [{ reason: 'forbidden' }] } } },
       })
     })
-    expect(() => syncAfterRead(USER)).not.toThrow()
+    expect(() => syncAfterRead(USER, LIFETIME)).not.toThrow()
     expect(logger.warn).toHaveBeenCalledWith(
       { userId: USER, errorName: 'GaxiosError', httpStatus: 403, googleReason: 'forbidden' },
       'Could not schedule the Google sync',

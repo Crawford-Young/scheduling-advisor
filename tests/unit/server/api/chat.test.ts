@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const { mockInsertValues, mockInsert, mockSelect, mockFindFirst, mockConvWhere, mockLimit } =
@@ -346,7 +346,28 @@ describe('POST /api/chat', () => {
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
     expect(buildContextBlock).toHaveBeenCalledWith('Asia/Tokyo')
-    expect(buildChatTools).toHaveBeenCalledWith('u1', 'Asia/Tokyo')
+    expect(buildChatTools).toHaveBeenCalledWith('u1', 'Asia/Tokyo', expect.any(Number))
+  })
+
+  // #407 review: Cy's after() syncs end their leases at this request's deadline,
+  // so the tools get the time the request began, measured before sign-in is read.
+  it('hands the tools the time the request began', async () => {
+    const REQUEST_START = Date.parse('2026-06-03T12:00:00Z')
+    const AUTH_MS = 2_000
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    vi.setSystemTime(REQUEST_START)
+    mockAuthed()
+    vi.mocked(auth).mockImplementationOnce((async () => {
+      vi.setSystemTime(REQUEST_START + AUTH_MS)
+      return { user: { id: 'u1', plan: 'pro' } }
+    }) as never)
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+    )
+    expect(buildChatTools).toHaveBeenCalledWith('u1', 'Asia/Tokyo', REQUEST_START)
   })
 
   // #48: the turn outlives the request, so the function's limit is pinned

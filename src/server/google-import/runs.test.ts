@@ -37,12 +37,15 @@ vi.mock('@/db', async () => {
   }
 })
 
-import { SYNC_INTERVAL_MINUTES } from '@/lib/google-import'
+import {
+  SETTINGS_MAX_DURATION_S,
+  SYNC_INTERVAL_MINUTES,
+  type SyncLifetime,
+} from '@/lib/google-import'
 import {
   MAX_SYNC_NOW_CALENDARS,
   MIN_LEASE_SHARE,
-  SYNC_NOW_HOLD_MS,
-  SYNC_ON_READ_HOLD_MS,
+  SYNC_DEADLINE_MARGIN_MS,
   syncIfStale,
   syncPickedCalendars,
   syncUserCalendars,
@@ -78,19 +81,38 @@ const T2 = new Date('2027-01-05T12:00:01Z')
 const T3 = new Date('2027-01-05T12:00:02Z')
 const T4 = new Date('2027-01-05T12:00:03Z')
 
-/**
- * The shortest lease a round starts a calendar with (#407 review): with less of
- * its hold left, the calendar waits for a later round.
- */
-const SYNC_NOW_MIN_LEASE_MS = SYNC_NOW_HOLD_MS * MIN_LEASE_SHARE
-const ON_READ_MIN_LEASE_MS = SYNC_ON_READ_HOLD_MS * MIN_LEASE_SHARE
-/** The first instant after a round's start that leaves under the minimum lease. */
-const SYNC_NOW_TOO_LATE_MS = SYNC_NOW_HOLD_MS - SYNC_NOW_MIN_LEASE_MS + 1
-const ON_READ_TOO_LATE_MS = SYNC_ON_READ_HOLD_MS - ON_READ_MIN_LEASE_MS + 1
+const MS_PER_SECOND = 1_000
+/** The MCP route's and Cy's chat route's `maxDuration`s, in seconds. */
+const MCP_MAX_DURATION_S = 30
+const CHAT_MAX_DURATION_S = 300
 
-/** The lease a Sync now round gives a calendar it starts at `now`: until its hold ends (#407). */
-function syncNowLease(now: Date, start = T1): number {
-  return SYNC_NOW_HOLD_MS - (now.getTime() - start.getTime())
+/** A reader's lifetime: its request started at `T1` unless told otherwise. */
+function lifetime(maxDurationS: number, started: Date = T1): SyncLifetime {
+  return { startedMs: started.getTime(), maxDurationS }
+}
+/** A Settings action (Sync now, a pick) whose request started at `T1`. */
+const SETTINGS = lifetime(SETTINGS_MAX_DURATION_S)
+/** An MCP schedule read whose request started at `T1`. */
+const MCP = lifetime(MCP_MAX_DURATION_S)
+
+/**
+ * A round's nominal hold (#407 review): its reader's whole `maxDuration`, less
+ * the safety margin, so every lease ends before the function can be killed.
+ */
+function holdOf({ maxDurationS }: SyncLifetime): number {
+  return maxDurationS * MS_PER_SECOND - SYNC_DEADLINE_MARGIN_MS
+}
+/** The instant every lease of a reader's rounds ends by: its request start plus its hold. */
+function deadlineOf(reader: SyncLifetime): number {
+  return reader.startedMs + holdOf(reader)
+}
+/** The lease a Settings round gives a calendar it starts at `now`: the time left until its deadline. */
+function leaseAt(now: Date): number {
+  return deadlineOf(SETTINGS) - now.getTime()
+}
+/** The first instant that leaves a calendar under the minimum lease (half the hold). */
+function tooLate(reader: SyncLifetime): Date {
+  return new Date(deadlineOf(reader) - holdOf(reader) * MIN_LEASE_SHARE + 1)
 }
 
 /** A clock that reads one instant per call, so each calendar gets its own `now`. */
@@ -109,15 +131,18 @@ beforeEach(() => {
 })
 
 describe('syncUserCalendars', () => {
-  it("reads only the person's selected calendars, primary first, bounded", async () => {
-    await syncUserCalendars(USER, clockOf())
+  // #407 review: least recently attempted first (never attempted before all), the
+  // primary as the tiebreak, so one slow calendar never starves the others. An
+  // attempt is its newest sync, recorded failure, or lease (a killed run's stays).
+  it("reads only the person's selected calendars, least recently attempted first, bounded", async () => {
+    await syncUserCalendars(USER, SETTINGS, clockOf())
     const [read] = proxy.calls
     expect(read!.sql).toContain('from "google_import_calendars"')
     expect(read!.sql).toContain(
       'where ("google_import_calendars"."user_id" = $1 and "google_import_calendars"."selected" = $2)',
     )
     expect(read!.sql).toContain(
-      'order by "google_import_calendars"."is_primary" desc, "google_import_calendars"."calendar_id"',
+      'order by greatest("google_import_calendars"."last_synced_at", "google_import_calendars"."last_error_at", "google_import_calendars"."sync_locked_until") asc nulls first, "google_import_calendars"."is_primary" desc, "google_import_calendars"."calendar_id"',
     )
     expect(read!.params).toEqual([USER, true, MAX_SYNC_NOW_CALENDARS])
   })
@@ -130,10 +155,10 @@ describe('syncUserCalendars', () => {
     engine.syncGoogleCalendar
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
-    const tally = await syncUserCalendars(USER, clockOf(T1, T2))
+    const tally = await syncUserCalendars(USER, SETTINGS, clockOf(T1, T2))
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, T1, expect.any(Function), syncNowLease(T1)],
-      [USER, WORK, T2, expect.any(Function), syncNowLease(T2)],
+      [USER, CAL, T1, expect.any(Function), leaseAt(T1)],
+      [USER, WORK, T2, expect.any(Function), leaseAt(T2)],
     ])
     expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0, deferred: 0 })
   })
@@ -144,7 +169,7 @@ describe('syncUserCalendars', () => {
       [USER, WORK],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    await syncUserCalendars(USER, clockOf(T1, T2))
+    await syncUserCalendars(USER, SETTINGS, clockOf(T1, T2))
     expect(engine.calendarListOnce.mock.calls).toEqual([[USER]])
     const [reader] = engine.calendarListOnce.mock.results.map((result) => result.value)
     expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[3])).toEqual([reader, reader])
@@ -164,12 +189,12 @@ describe('syncUserCalendars', () => {
       .mockResolvedValueOnce({ kind: 'failed', error: 'list:Error' })
       .mockResolvedValueOnce({ kind: 'skipped' })
       .mockResolvedValueOnce({ kind: 'lost-lease' })
-    const tally = await syncUserCalendars(USER, clockOf(T1, T2, T3, T4))
+    const tally = await syncUserCalendars(USER, SETTINGS, clockOf(T1, T2, T3, T4))
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, T1, expect.any(Function), syncNowLease(T1)],
-      [USER, WORK, T2, expect.any(Function), syncNowLease(T2)],
-      [USER, DEN, T3, expect.any(Function), syncNowLease(T3)],
-      [USER, GYM, T4, expect.any(Function), syncNowLease(T4)],
+      [USER, CAL, T1, expect.any(Function), leaseAt(T1)],
+      [USER, WORK, T2, expect.any(Function), leaseAt(T2)],
+      [USER, DEN, T3, expect.any(Function), leaseAt(T3)],
+      [USER, GYM, T4, expect.any(Function), leaseAt(T4)],
     ])
     expect(tally).toEqual({ synced: 1, failed: 1, skipped: 1, lostLease: 1, deferred: 0 })
   })
@@ -188,7 +213,7 @@ describe('syncUserCalendars', () => {
       running -= 1
       return { kind: 'synced', summary: {} }
     })
-    await syncUserCalendars(USER, clockOf(T1, T2))
+    await syncUserCalendars(USER, SETTINGS, clockOf(T1, T2))
     expect(most).toBe(1)
   })
 
@@ -200,7 +225,7 @@ describe('syncUserCalendars', () => {
     engine.syncGoogleCalendar
       .mockRejectedValueOnce(Object.assign(new Error(`claim failed for ${CAL}`), { name: 'X' }))
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
-    const tally = await syncUserCalendars(USER, clockOf(T1, T2))
+    const tally = await syncUserCalendars(USER, SETTINGS, clockOf(T1, T2))
     expect(tally).toEqual({ synced: 1, failed: 1, skipped: 0, lostLease: 0, deferred: 0 })
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER, errorName: 'X' },
@@ -212,7 +237,7 @@ describe('syncUserCalendars', () => {
   it("logs a thrown Google refusal's status and reason, never its message or URL (#656)", async () => {
     proxy.rows = [[USER, CAL]]
     engine.syncGoogleCalendar.mockRejectedValueOnce(googleRefusal())
-    await syncUserCalendars(USER, clockOf(T1))
+    await syncUserCalendars(USER, SETTINGS, clockOf(T1))
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER, errorName: 'GaxiosError', httpStatus: 401, googleReason: 'authError' },
       'Google calendar sync threw',
@@ -223,7 +248,7 @@ describe('syncUserCalendars', () => {
   it("logs the driver error's class when a calendar's run throws a wrapped statement error (#661)", async () => {
     proxy.rows = [[USER, CAL]]
     engine.syncGoogleCalendar.mockRejectedValueOnce(wrappedQueryError())
-    await syncUserCalendars(USER, clockOf(T1))
+    await syncUserCalendars(USER, SETTINGS, clockOf(T1))
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER, errorName: 'RangeError' },
       'Google calendar sync threw',
@@ -234,14 +259,14 @@ describe('syncUserCalendars', () => {
     proxy.rows = [[USER, CAL]]
     engine.syncGoogleCalendar.mockResolvedValueOnce({ kind: 'skipped' })
     const before = Date.now()
-    await syncUserCalendars(USER)
+    await syncUserCalendars(USER, lifetime(SETTINGS_MAX_DURATION_S, new Date(before)))
     const now = engine.syncGoogleCalendar.mock.calls[0]![2] as Date
     expect(now.getTime()).toBeGreaterThanOrEqual(before)
     expect(now.getTime()).toBeLessThanOrEqual(Date.now())
   })
 
   it('returns an empty tally when nothing is selected', async () => {
-    expect(await syncUserCalendars(USER)).toEqual({
+    expect(await syncUserCalendars(USER, SETTINGS)).toEqual({
       synced: 0,
       failed: 0,
       skipped: 0,
@@ -250,22 +275,24 @@ describe('syncUserCalendars', () => {
     })
   })
 
-  // #407: up to 20 calendars in one server action. Each calendar's lease ends
-  // when the round's hold does, so a killed function leaves no calendar leased
-  // for the full SYNC_LEASE_MS, and none starts with under the minimum lease.
-  it("holds every calendar it starts only until the round's hold ends (#407, #411)", async () => {
+  // #407 review: a Settings action's function dies at its page's maxDuration,
+  // counted from the request's start, so every lease ends at that deadline less
+  // the margin: a run that outlives it records LeaseExpired before the kill.
+  it("leases every calendar until its request's deadline, less the margin (#407, #411)", async () => {
     proxy.rows = [
       [USER, CAL],
       [USER, WORK],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const late = new Date(T1.getTime() + SYNC_NOW_TOO_LATE_MS - 1)
-    await syncUserCalendars(USER, clockOf(T1, late))
+    const late = new Date(tooLate(SETTINGS).getTime() - 1)
+    await syncUserCalendars(USER, SETTINGS, clockOf(T2, late))
     const calls = engine.syncGoogleCalendar.mock.calls
     const ends = calls.map(([, , now, , leaseMs]) => (now as Date).getTime() + (leaseMs as number))
-    expect(ends).toEqual([T1.getTime() + SYNC_NOW_HOLD_MS, T1.getTime() + SYNC_NOW_HOLD_MS])
-    // The last calendar a round starts still has the minimum lease (#407 review).
-    expect(calls.map((call) => call[4])).toEqual([SYNC_NOW_HOLD_MS, SYNC_NOW_MIN_LEASE_MS])
+    // 60 s less 5 s from the request's start, never from the round's.
+    const DEADLINE = T1.getTime() + 55_000
+    expect(ends).toEqual([DEADLINE, DEADLINE])
+    // The last calendar a round starts still has the minimum lease: half the hold.
+    expect(calls.map((call) => call[4])).toEqual([55_000 - 1_000, 27_500])
   })
 
   it('starts no calendar with under the minimum lease left, and counts the rest as deferred (#407)', async () => {
@@ -275,38 +302,45 @@ describe('syncUserCalendars', () => {
       [USER, 'third'],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const spent = new Date(T1.getTime() + SYNC_NOW_TOO_LATE_MS)
-    const tally = await syncUserCalendars(USER, clockOf(T1, T2, spent))
+    const tally = await syncUserCalendars(USER, SETTINGS, clockOf(T1, T2, tooLate(SETTINGS)))
     expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0, deferred: 1 })
     expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[1])).toEqual([CAL, WORK])
   })
 
+  it('defers every calendar when its request started too long ago', async () => {
+    proxy.rows = [
+      [USER, CAL],
+      [USER, WORK],
+    ]
+    const tally = await syncUserCalendars(USER, SETTINGS, clockOf(tooLate(SETTINGS)))
+    expect(tally).toEqual({ synced: 0, failed: 0, skipped: 0, lostLease: 0, deferred: 2 })
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
   // #407 review: a clock that steps back never stretches a lease past the hold.
-  it('gives a calendar at most the whole hold when the clock steps back', async () => {
+  it('gives a calendar at most the whole hold when the clock reads before the request began', async () => {
     proxy.rows = [
       [USER, CAL],
       [USER, WORK],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const stepBack = new Date(T1.getTime() - SYNC_NOW_HOLD_MS)
-    await syncUserCalendars(USER, clockOf(T1, stepBack))
+    const stepBack = new Date(T1.getTime() - 60_000)
+    await syncUserCalendars(USER, SETTINGS, clockOf(T1, stepBack))
     expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[4])).toEqual([
-      SYNC_NOW_HOLD_MS,
-      SYNC_NOW_HOLD_MS,
+      holdOf(SETTINGS),
+      holdOf(SETTINGS),
     ])
   })
 })
 
-// #407 review: each round's hold is its reader's whole lifetime, and a calendar
-// starts only with at least half of it left.
-describe('the round holds', () => {
-  const SETTINGS_PAGE_MAX_DURATION_MS = 60_000
-  const MCP_ROUTE_MAX_DURATION_MS = 30_000
+// #407 review: a round's deadline is its reader's request start plus its
+// route's maxDuration, less a margin the run needs to record a lost lease.
+describe('the round deadlines', () => {
   const HALF = 0.5
+  const FIVE_SECONDS_MS = 5_000
 
-  it("match their readers' lifetimes: the Settings page's actions, and the MCP route", () => {
-    expect(SYNC_NOW_HOLD_MS).toBe(SETTINGS_PAGE_MAX_DURATION_MS)
-    expect(SYNC_ON_READ_HOLD_MS).toBe(MCP_ROUTE_MAX_DURATION_MS)
+  it('end five seconds before the function can be killed, and start a calendar with half the hold', () => {
+    expect(SYNC_DEADLINE_MARGIN_MS).toBe(FIVE_SECONDS_MS)
     expect(MIN_LEASE_SHARE).toBe(HALF)
   })
 })
@@ -315,12 +349,12 @@ describe('the round holds', () => {
 describe('syncPickedCalendars', () => {
   it('syncs each picked calendar in turn, sharing one calendarList reader', async () => {
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const tally = await syncPickedCalendars(USER, [CAL, WORK], clockOf(T1, T2))
+    const tally = await syncPickedCalendars(USER, [CAL, WORK], SETTINGS, clockOf(T1, T2))
     expect(engine.calendarListOnce.mock.calls).toEqual([[USER]])
     const [reader] = engine.calendarListOnce.mock.results.map((result) => result.value)
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, T1, reader, syncNowLease(T1)],
-      [USER, WORK, T2, reader, syncNowLease(T2)],
+      [USER, CAL, T1, reader, leaseAt(T1)],
+      [USER, WORK, T2, reader, leaseAt(T2)],
     ])
     expect(tally).toEqual({ synced: 2, failed: 0, skipped: 0, lostLease: 0, deferred: 0 })
     expect(proxy.calls).toEqual([])
@@ -328,8 +362,12 @@ describe('syncPickedCalendars', () => {
 
   it('starts no pick with under the minimum lease left and logs counts only', async () => {
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'failed', error: 'list:Error' })
-    const spent = new Date(T1.getTime() + SYNC_NOW_TOO_LATE_MS)
-    const tally = await syncPickedCalendars(USER, [CAL, WORK], clockOf(T1, spent))
+    const tally = await syncPickedCalendars(
+      USER,
+      [CAL, WORK],
+      SETTINGS,
+      clockOf(T1, tooLate(SETTINGS)),
+    )
     expect(tally).toEqual({ synced: 0, failed: 1, skipped: 0, lostLease: 0, deferred: 1 })
     expect(logger.info).toHaveBeenCalledWith(
       { userId: USER, tally: { synced: 0, failed: 1, skipped: 0, lostLease: 0 }, deferred: 1 },
@@ -342,13 +380,13 @@ describe('syncPickedCalendars', () => {
     engine.syncGoogleCalendar
       .mockRejectedValueOnce(Object.assign(new Error(`claim failed for ${CAL}`), { name: 'X' }))
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
-    const tally = await syncPickedCalendars(USER, [CAL, WORK], clockOf(T1, T2))
+    const tally = await syncPickedCalendars(USER, [CAL, WORK], SETTINGS, clockOf(T1, T2))
     expect(tally).toMatchObject({ synced: 1, failed: 1 })
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
   })
 
   it('does nothing for no picks', async () => {
-    expect(await syncPickedCalendars(USER, [])).toEqual({
+    expect(await syncPickedCalendars(USER, [], SETTINGS)).toEqual({
       synced: 0,
       failed: 0,
       skipped: 0,
@@ -361,20 +399,24 @@ describe('syncPickedCalendars', () => {
 
 describe('syncIfStale', () => {
   const STALE_AFTER_MS = SYNC_INTERVAL_MINUTES * 60_000
-  /** One answer of the staleness read: selected count, newest sync, a live lease. */
+  /** One answer of the staleness read: selected count, newest attempt, a live lease. */
   function state(selected: number, newest: Date | null, busy = false): unknown[][] {
     return [[selected, newest?.toISOString() ?? null, busy]]
   }
   const at = (ms: number): Date => new Date(T1.getTime() + ms)
   const ago = (ms: number): Date => new Date(T1.getTime() - ms)
 
-  it("reads the newest sync or failure and any live lease of the person's selected calendars", async () => {
+  // #407 review: the newest attempt counts a lease a killed run left behind, so
+  // a run cut off before it could record a failure still backs the next read off.
+  it("reads the newest attempt (sync, failure or lease) and any live lease of the person's selected calendars", async () => {
     proxy.queue = [state(0, null)]
-    await syncIfStale(USER, clockOf(T1))
+    await syncIfStale(USER, MCP, clockOf(T1))
     expect(proxy.calls).toHaveLength(1)
     const [read] = proxy.calls
     expect(read!.sql).toContain('count(*)')
-    expect(read!.sql).toContain('max(greatest("last_synced_at", "last_error_at"))')
+    expect(read!.sql).toContain(
+      'max(greatest("google_import_calendars"."last_synced_at", "google_import_calendars"."last_error_at", "google_import_calendars"."sync_locked_until"))',
+    )
     expect(read!.sql).toContain('coalesce(bool_or("sync_locked_until" > now()), false)')
     expect(read!.sql).toContain(
       'where ("google_import_calendars"."user_id" = $1 and "google_import_calendars"."selected" = $2)',
@@ -384,31 +426,31 @@ describe('syncIfStale', () => {
 
   it('does nothing when no calendar is selected', async () => {
     proxy.queue = [state(0, null)]
-    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'none-selected' })
+    expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'none-selected' })
     expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
   })
 
   it('does nothing when the read answers no row', async () => {
-    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'none-selected' })
+    expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'none-selected' })
     expect(proxy.calls).toHaveLength(1)
   })
 
   it('does nothing while the newest sync is under an hour old', async () => {
     proxy.queue = [state(2, ago(STALE_AFTER_MS - 1))]
-    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'fresh' })
+    expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'fresh' })
     expect(proxy.calls).toHaveLength(1)
     expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
   })
 
   it('does nothing at exactly an hour: only more than an hour is stale', async () => {
     proxy.queue = [state(1, ago(STALE_AFTER_MS))]
-    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'fresh' })
+    expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'fresh' })
     expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
   })
 
   it('skips, cheaply, while another run holds a lease', async () => {
     proxy.queue = [state(1, ago(2 * STALE_AFTER_MS), true)]
-    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'busy' })
+    expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'busy' })
     expect(proxy.calls).toHaveLength(1)
     expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
   })
@@ -424,17 +466,17 @@ describe('syncIfStale', () => {
     engine.syncGoogleCalendar
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
       .mockResolvedValueOnce({ kind: 'skipped' })
-    const outcome = await syncIfStale(USER, clockOf(T1, at(1), at(2)))
+    const outcome = await syncIfStale(USER, MCP, clockOf(T1, at(1), at(2)))
     expect(outcome).toEqual({
       kind: 'ran',
       tally: { synced: 1, failed: 0, skipped: 1, lostLease: 0 },
       deferred: 0,
     })
     expect(proxy.calls[1]!.params).toEqual([USER, true, MAX_SYNC_NOW_CALENDARS])
-    // Each lease ends with the round's hold, timed from the round's start (#411).
+    // Each lease ends at the MCP request's deadline: 30 s less 5 s from its start (#411).
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, at(1), expect.any(Function), SYNC_ON_READ_HOLD_MS - 1],
-      [USER, WORK, at(2), expect.any(Function), SYNC_ON_READ_HOLD_MS - 2],
+      [USER, CAL, at(1), expect.any(Function), 25_000 - 1],
+      [USER, WORK, at(2), expect.any(Function), 25_000 - 2],
     ])
     expect(logger.info).toHaveBeenCalledWith(
       { userId: USER, tally: outcome.kind === 'ran' ? outcome.tally : null, deferred: 0 },
@@ -452,7 +494,7 @@ describe('syncIfStale', () => {
       ],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    await syncIfStale(USER, clockOf(T1, at(1), at(2)))
+    await syncIfStale(USER, MCP, clockOf(T1, at(1), at(2)))
     expect(engine.calendarListOnce.mock.calls).toEqual([[USER]])
     const [reader] = engine.calendarListOnce.mock.results.map((result) => result.value)
     expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[3])).toEqual([reader, reader])
@@ -461,7 +503,7 @@ describe('syncIfStale', () => {
   it('runs when no selected calendar has ever synced', async () => {
     proxy.queue = [state(1, null), [[USER, CAL]]]
     engine.syncGoogleCalendar.mockResolvedValueOnce({ kind: 'synced', summary: {} })
-    expect(await syncIfStale(USER, clockOf(T1, at(1)))).toMatchObject({
+    expect(await syncIfStale(USER, MCP, clockOf(T1, at(1)))).toMatchObject({
       kind: 'ran',
       deferred: 0,
     })
@@ -478,22 +520,23 @@ describe('syncIfStale', () => {
       ],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const clock = clockOf(T1, at(ON_READ_TOO_LATE_MS - 1), at(ON_READ_TOO_LATE_MS))
-    expect(await syncIfStale(USER, clock)).toEqual({
+    const last = new Date(tooLate(MCP).getTime() - 1)
+    const clock = clockOf(T1, last, tooLate(MCP))
+    expect(await syncIfStale(USER, MCP, clock)).toEqual({
       kind: 'ran',
       tally: { synced: 1, failed: 0, skipped: 0, lostLease: 0 },
       deferred: 2,
     })
-    // The calendar started last still has the minimum lease.
+    // The calendar started last still has the minimum lease: half of 25 s.
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [USER, CAL, at(ON_READ_TOO_LATE_MS - 1), expect.any(Function), ON_READ_MIN_LEASE_MS],
+      [USER, CAL, last, expect.any(Function), 12_500],
     ])
   })
 
-  // #407 review: each reader's round holds for its route's own lifetime, so a
+  // #407 review: each reader's rounds end at its own request's deadline, so a
   // long-lived reader (Cy's chat route, 300 s) gives a slow calendar the time.
-  it("holds for the reader's lifetime when the read passes one", async () => {
-    const CHAT_HOLD_MS = 300_000
+  it("leases until the reader's own deadline when the read passes a longer lifetime", async () => {
+    const CHAT = lifetime(CHAT_MAX_DURATION_S)
     proxy.queue = [
       state(3, null),
       [
@@ -503,31 +546,57 @@ describe('syncIfStale', () => {
       ],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const tooLate = CHAT_HOLD_MS * (1 - MIN_LEASE_SHARE) + 1
-    const clock = clockOf(T1, at(1), at(tooLate - 1), at(tooLate))
-    expect(await syncIfStale(USER, clock, CHAT_HOLD_MS)).toEqual({
+    const last = new Date(tooLate(CHAT).getTime() - 1)
+    const clock = clockOf(T1, at(1), last, tooLate(CHAT))
+    expect(await syncIfStale(USER, CHAT, clock)).toEqual({
       kind: 'ran',
       tally: { synced: 2, failed: 0, skipped: 0, lostLease: 0 },
       deferred: 1,
     })
     expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[4])).toEqual([
-      CHAT_HOLD_MS - 1,
-      CHAT_HOLD_MS * MIN_LEASE_SHARE,
+      295_000 - 1,
+      147_500,
     ])
   })
 
-  it("never gives a calendar more than the hold when the clock reads before the round's start", async () => {
+  // #407 review MAJOR 2: Cy's getWeekSchedule round runs in after(), once the
+  // reply's stream ends, which may be minutes into the request. Its leases still
+  // end at the chat request's deadline, never 300 s after the round's start.
+  it("ends a late chat round's leases at the chat request's deadline", async () => {
+    const CHAT = lifetime(CHAT_MAX_DURATION_S)
+    const ROUND_START = at(100_000)
     proxy.queue = [state(1, null), [[USER, CAL]]]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    await syncIfStale(USER, clockOf(T1, ago(SYNC_ON_READ_HOLD_MS)))
-    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[4])).toEqual([
-      SYNC_ON_READ_HOLD_MS,
-    ])
+    await syncIfStale(USER, CHAT, clockOf(ROUND_START, ROUND_START))
+    const [[, , now, , leaseMs]] = engine.syncGoogleCalendar.mock.calls as [
+      [string, string, Date, unknown, number],
+    ]
+    expect(now.getTime() + leaseMs).toBe(T1.getTime() + 295_000)
+    expect(leaseMs).toBe(195_000)
+  })
+
+  it('defers a chat round that starts with under half its hold left before the deadline', async () => {
+    const CHAT = lifetime(CHAT_MAX_DURATION_S)
+    const ROUND_START = at(150_000)
+    proxy.queue = [state(1, null), [[USER, CAL]]]
+    expect(await syncIfStale(USER, CHAT, clockOf(ROUND_START, ROUND_START))).toEqual({
+      kind: 'ran',
+      tally: { synced: 0, failed: 0, skipped: 0, lostLease: 0 },
+      deferred: 1,
+    })
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  it("never gives a calendar more than the hold when the clock reads before the request's start", async () => {
+    proxy.queue = [state(1, null), [[USER, CAL]]]
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    await syncIfStale(USER, MCP, clockOf(T1, ago(30_000)))
+    expect(engine.syncGoogleCalendar.mock.calls.map((call) => call[4])).toEqual([holdOf(MCP)])
   })
 
   it('swallows a failed read: logs a class name, never the message, and never throws', async () => {
     proxy.fail = new Error(`connection lost for ${CAL}`)
-    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'error' })
+    expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'error' })
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER, errorName: expect.any(String) },
       'Stale Google sync failed',
@@ -537,7 +606,7 @@ describe('syncIfStale', () => {
 
   it("logs a Google refusal's status and reason, unwrapped from drizzle's error (#656)", async () => {
     proxy.fail = googleRefusal()
-    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'error' })
+    expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'error' })
     expect(logger.error).toHaveBeenCalledWith(
       {
         userId: USER,
@@ -552,7 +621,7 @@ describe('syncIfStale', () => {
 
   it("logs the driver error's class when the read fails inside drizzle's wrapper (#661)", async () => {
     proxy.fail = new RangeError(`connection lost for ${CAL}`)
-    expect(await syncIfStale(USER, clockOf(T1))).toEqual({ kind: 'error' })
+    expect(await syncIfStale(USER, MCP, clockOf(T1))).toEqual({ kind: 'error' })
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER, errorName: 'RangeError' },
       'Stale Google sync failed',
@@ -561,7 +630,9 @@ describe('syncIfStale', () => {
 
   it('defaults to the wall clock', async () => {
     proxy.queue = [state(1, new Date())]
-    expect(await syncIfStale(USER)).toEqual({ kind: 'fresh' })
+    expect(await syncIfStale(USER, lifetime(MCP_MAX_DURATION_S, new Date()))).toEqual({
+      kind: 'fresh',
+    })
   })
 })
 
@@ -576,7 +647,7 @@ describe('the duplicate collapse after a round (#377)', () => {
     engine.syncGoogleCalendar
       .mockResolvedValueOnce({ kind: 'synced', summary: {} })
       .mockResolvedValueOnce({ kind: 'failed', error: 'list:Error' })
-    await syncUserCalendars(USER, clockOf(T1, T2))
+    await syncUserCalendars(USER, SETTINGS, clockOf(T1, T2))
     expect(collapse.collapseDuplicates.mock.calls).toEqual([[USER]])
     const [collapsed] = collapse.collapseDuplicates.mock.invocationCallOrder
     for (const order of engine.syncGoogleCalendar.mock.invocationCallOrder) {
@@ -597,9 +668,9 @@ describe('the duplicate collapse after a round (#377)', () => {
     })
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
     proxy.rows = [[USER, CAL]]
-    const now = await syncUserCalendars(USER, clockOf(T1))
+    const now = await syncUserCalendars(USER, SETTINGS, clockOf(T1))
     proxy.queue = [[[1, null, false]]]
-    const stale = await syncIfStale(USER, clockOf(T1, T1))
+    const stale = await syncIfStale(USER, MCP, clockOf(T1, T1))
     expect(collapse.collapseDuplicates).toHaveBeenCalledTimes(2)
     const seen = JSON.stringify([now, stale, logger.info.mock.calls, logger.error.mock.calls])
     for (const secret of secrets) expect(seen).not.toContain(secret)
@@ -615,12 +686,12 @@ describe('the duplicate collapse after a round (#377)', () => {
       .mockResolvedValueOnce({ kind: 'failed', error: 'list:Error' })
       .mockResolvedValueOnce({ kind: 'skipped' })
       .mockResolvedValueOnce({ kind: 'lost-lease' })
-    await syncUserCalendars(USER, clockOf(T1, T2, T3))
+    await syncUserCalendars(USER, SETTINGS, clockOf(T1, T2, T3))
     expect(collapse.collapseDuplicates).not.toHaveBeenCalled()
   })
 
   it('plans nothing for an empty round', async () => {
-    await syncUserCalendars(USER, clockOf())
+    await syncUserCalendars(USER, SETTINGS, clockOf())
     expect(collapse.collapseDuplicates).not.toHaveBeenCalled()
   })
 
@@ -630,7 +701,7 @@ describe('the duplicate collapse after a round (#377)', () => {
       [[USER, CAL]],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    await syncIfStale(USER, clockOf(T1, T1))
+    await syncIfStale(USER, MCP, clockOf(T1, T1))
     expect(collapse.collapseDuplicates.mock.calls).toEqual([[USER]])
   })
 
@@ -643,8 +714,7 @@ describe('the duplicate collapse after a round (#377)', () => {
       ],
     ]
     engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
-    const later = new Date(T1.getTime() + ON_READ_TOO_LATE_MS)
-    await syncIfStale(USER, clockOf(T1, T1, later))
+    await syncIfStale(USER, MCP, clockOf(T1, T1, tooLate(MCP)))
     expect(engine.syncGoogleCalendar).toHaveBeenCalledTimes(1)
     expect(collapse.collapseDuplicates).not.toHaveBeenCalled()
   })

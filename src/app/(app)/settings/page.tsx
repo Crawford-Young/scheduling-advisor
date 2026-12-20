@@ -33,10 +33,12 @@ import {
 
 /**
  * Seconds this page's server actions may run (Next takes their `maxDuration`
- * from the page). "Sync now" and a pick's first sync hold their calendars for
- * `SYNC_NOW_HOLD_MS` (runs.ts, 60 s): pinned to the same, the function lives
- * as long as the round's leases, whatever the platform's default (#407).
- * A literal: Next reads it statically.
+ * from the page), pinned rather than left to the platform's default (#407
+ * review). The function dies this long after its request starts, so "Sync now"
+ * and a pick's first sync (in that action's `after()`) end every lease at the
+ * request's start plus `SETTINGS_MAX_DURATION_S`, less a margin: this must equal
+ * it, and the page's test holds the two together. A literal: Next reads it
+ * statically.
  */
 export const maxDuration = 60
 
@@ -62,9 +64,10 @@ export default async function SettingsPage({
         listImportCalendars(session.user.id),
       ])
     : [false, []]
-  // #407: not connected with a calendar still selected is a disconnect whose
-  // import step failed after the tokens were cleared; Integrations offers to finish it.
-  const unfinishedDisconnect = googleConnected
+  // #407: not connected, yet a calendar is still selected for import (a
+  // disconnect whose import step failed, or a grant Google revoked): Integrations
+  // offers to reconnect or to stop the import.
+  const importWithoutConnection = googleConnected
     ? false
     : await hasSelectedImportCalendars(session.user.id)
   const [connections, timeZone] = await Promise.all([
@@ -122,7 +125,7 @@ export default async function SettingsPage({
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
             hasImportedCalendars={importCalendars.length > 0}
-            unfinishedDisconnect={unfinishedDisconnect}
+            importWithoutConnection={importWithoutConnection}
           />
           {/* Each control saves on its own: nothing here joins the sticky Save. */}
           {googleConnected ? (

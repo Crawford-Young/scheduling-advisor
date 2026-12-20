@@ -67,9 +67,28 @@ export const FIRST_SYNC_PAST_DAYS = 30
 
 /**
  * Owner ruling, no scheduler: a read syncs the person's import on demand once
- * their newest run (a success or a recorded failure) is more than this old.
+ * their newest attempt (a success, a recorded failure or a killed run's leftover
+ * lease) is more than this old.
  */
 export const SYNC_INTERVAL_MINUTES = 60
+
+/**
+ * The Settings page's `maxDuration` (#407 review): its server actions, and the
+ * `after()` a pick schedules, die that long after their request starts, so
+ * their sync rounds take their deadline from it. Next reads `maxDuration` as a
+ * literal, so the page spells it out and its test pins the two together.
+ */
+export const SETTINGS_MAX_DURATION_S = 60
+
+/**
+ * The request a sync round runs within (#407 review): when it started (epoch
+ * ms, read first thing in the action or route handler) and its route's
+ * `maxDuration`. The round's leases end at that deadline, less a margin.
+ */
+export interface SyncLifetime {
+  readonly startedMs: number
+  readonly maxDurationS: number
+}
 
 /**
  * The `last_error` of a run that outlived its own lease (#407 review): its

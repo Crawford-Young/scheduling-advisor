@@ -6,7 +6,12 @@
 import { and, asc, count, desc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { googleImportCalendars } from '@/db/schema'
-import { SYNC_INTERVAL_MINUTES, type GoogleSyncTally, type SyncNowTally } from '@/lib/google-import'
+import {
+  SYNC_INTERVAL_MINUTES,
+  type GoogleSyncTally,
+  type SyncLifetime,
+  type SyncNowTally,
+} from '@/lib/google-import'
 import { googleErrorFields } from '@/lib/google-error'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
@@ -27,24 +32,16 @@ export const MAX_SYNC_NOW_CALENDARS = 20
  */
 export const MIN_LEASE_SHARE = 0.5
 /**
- * When an on-read round's leases end, from its start, unless its reader passes
- * its own lifetime. It runs in `after()`, which lives only as long as the
- * route's `maxDuration`: this is the MCP route's (30 s; #412 wired
- * `syncAfterRead` into `src/app/api/mcp/route.ts`), and the calendar page,
- * which pins none, uses it too. Cy's `getWeekSchedule` passes the chat route's
- * 300 s. A run cut off writes nothing (its writes are one batch), and its
- * calendar is free again by then, never held for `SYNC_LEASE_MS` (#411).
+ * How long before its function can be killed a round's leases end (#407
+ * review): a round's deadline is its reader's request start plus that route's
+ * `maxDuration`, less this, so a run that outlives its lease still has the time
+ * to record `LeaseExpired` before the platform kills the function. A run cut
+ * off writes nothing (its writes are one batch), and its calendar is free again
+ * at the deadline, never held for `SYNC_LEASE_MS` (#411).
  */
-export const SYNC_ON_READ_HOLD_MS = 30_000
-/**
- * When a "Sync now" or pick round's leases end, from its start (#407, #414):
- * the Settings page's `maxDuration` (60 s), which its server actions, and the
- * `after()` a pick schedules, live within. A calendar starts with at least 30
- * seconds, and one its function was killed under is free a minute after the
- * press, never `SYNC_LEASE_MS` later.
- */
-export const SYNC_NOW_HOLD_MS = 60_000
+export const SYNC_DEADLINE_MARGIN_MS = 5_000
 
+const MS_PER_SECOND = 1000
 const MS_PER_MINUTE = 60_000
 /** A person's calendars are stale once their newest sync is more than this old. */
 const STALE_AFTER_MS = SYNC_INTERVAL_MINUTES * MS_PER_MINUTE
@@ -66,10 +63,11 @@ interface Round {
 
 /**
  * Syncs each calendar in turn, never two at once, each at its own `now`. Each
- * run's lease ends when the round's hold does (`holdForMs` after `startedMs`,
- * by default the first calendar's `now`), so a killed function frees its
- * calendar then (#407, #411), and a calendar with under `MIN_LEASE_SHARE` of
- * the hold left is not started: it and the rest are `deferred`. A thrown
+ * run's lease ends at the round's deadline: its reader's request start plus
+ * that route's `maxDuration`, less `SYNC_DEADLINE_MARGIN_MS` (the hold), so a
+ * killed function frees its calendar then (#407, #411). A calendar with under
+ * `MIN_LEASE_SHARE` of the hold left is not started: it and the rest are
+ * `deferred`. A thrown
  * run (its claim or release failed) counts as failed and the round goes on.
  * Logs carry the internal user id, the error's class name and a Google
  * refusal's status and reason, never the calendar id (the primary calendar's is the person's address). The
@@ -81,20 +79,19 @@ async function syncEach(
   targets: readonly Target[],
   readCalendarList: CalendarListReader,
   clock: Clock,
-  holdForMs: number,
-  startedMs?: number,
+  { startedMs, maxDurationS }: SyncLifetime,
 ): Promise<Round> {
   let synced = 0
   let failed = 0
   let skipped = 0
   let lostLease = 0
-  let origin = startedMs
-  const minLeaseMs = holdForMs * MIN_LEASE_SHARE
+  const holdMs = maxDurationS * MS_PER_SECOND - SYNC_DEADLINE_MARGIN_MS
+  const deadlineMs = startedMs + holdMs
+  const minLeaseMs = holdMs * MIN_LEASE_SHARE
   for (const [index, { userId, calendarId }] of targets.entries()) {
     const now = clock()
-    origin ??= now.getTime()
     // A clock that steps back never stretches a lease past the hold.
-    const leaseMs = holdForMs - Math.max(0, now.getTime() - origin)
+    const leaseMs = Math.min(holdMs, deadlineMs - now.getTime())
     if (leaseMs < minLeaseMs) {
       return { tally: { synced, failed, skipped, lostLease }, deferred: targets.length - index }
     }
@@ -120,13 +117,31 @@ async function syncEach(
   return { tally: { synced, failed, skipped, lostLease }, deferred: 0 }
 }
 
-/** `userId`'s own selected calendars, primary first, at most `MAX_SYNC_NOW_CALENDARS`. */
+/**
+ * When a calendar's newest attempt was (no migration, #407 review): its last
+ * sync or recorded failure, or the lease a run claimed. A run's release clears
+ * its lease, so one left behind is a run killed before it finished, and it
+ * counts toward staleness and the order as an attempt that ended at the lease's
+ * end. `greatest` skips nulls, so a calendar never attempted reads null.
+ */
+const lastAttempt = sql`greatest(${googleImportCalendars.lastSyncedAt}, ${googleImportCalendars.lastErrorAt}, ${googleImportCalendars.syncLockedUntil})`
+
+/**
+ * `userId`'s own selected calendars, least recently attempted first (never
+ * attempted before all; the primary breaks a tie), at most
+ * `MAX_SYNC_NOW_CALENDARS`: a round cut short by its deadline starts the next
+ * one where it stopped, so no calendar waits behind the same ones every time.
+ */
 function ownSelectedCalendars(userId: string): Promise<Target[]> {
   return db
     .select({ userId: googleImportCalendars.userId, calendarId: googleImportCalendars.calendarId })
     .from(googleImportCalendars)
     .where(and(eq(googleImportCalendars.userId, userId), eq(googleImportCalendars.selected, true)))
-    .orderBy(desc(googleImportCalendars.isPrimary), asc(googleImportCalendars.calendarId))
+    .orderBy(
+      sql`${lastAttempt} asc nulls first`,
+      desc(googleImportCalendars.isPrimary),
+      asc(googleImportCalendars.calendarId),
+    )
     .limit(MAX_SYNC_NOW_CALENDARS)
 }
 
@@ -136,30 +151,33 @@ function asSyncNowTally({ tally, deferred }: Round): SyncNowTally {
 }
 
 /**
- * "Sync now": `userId`'s own selected calendars, primary first, at most
- * `MAX_SYNC_NOW_CALENDARS`, held for `SYNC_NOW_HOLD_MS` (the person waits on it).
+ * "Sync now": `userId`'s own selected calendars, least recently attempted
+ * first, at most `MAX_SYNC_NOW_CALENDARS`, leased until `lifetime`'s deadline
+ * (the Settings action's request: the person waits on it).
  */
 export async function syncUserCalendars(
   userId: string,
+  lifetime: SyncLifetime,
   clock: Clock = wallClock,
 ): Promise<SyncNowTally> {
   const targets = await ownSelectedCalendars(userId)
-  return asSyncNowTally(await syncEach(targets, calendarListOnce(userId), clock, SYNC_NOW_HOLD_MS))
+  return asSyncNowTally(await syncEach(targets, calendarListOnce(userId), clock, lifetime))
 }
 
 /**
  * A pick's first sync (#414): the calendars `userId` just selected, in order,
  * as Sync now's round, so the on-read sync's hour need not pass first. It runs
- * after the response; the sync skips a calendar no longer selected or not the
+ * after the response, leased until the picking request's deadline (`lifetime`); the sync skips a calendar no longer selected or not the
  * caller's. Logs counts only. Never throws: a run that throws counts as failed.
  */
 export async function syncPickedCalendars(
   userId: string,
   calendarIds: readonly string[],
+  lifetime: SyncLifetime,
   clock: Clock = wallClock,
 ): Promise<SyncNowTally> {
   const targets = calendarIds.map((calendarId) => ({ userId, calendarId }))
-  const round = await syncEach(targets, calendarListOnce(userId), clock, SYNC_NOW_HOLD_MS)
+  const round = await syncEach(targets, calendarListOnce(userId), clock, lifetime)
   logger.info({ userId, ...round }, 'Synced picked Google calendars')
   return asSyncNowTally(round)
 }
@@ -174,30 +192,28 @@ export type StaleSyncOutcome =
 
 /**
  * The on-read sync (owner ruling): one cheap read of `userId`'s selected
- * calendars, then "Sync now"'s round only when the newest finished run (a
- * success or a recorded failure) is more than `SYNC_INTERVAL_MINUTES` old or
- * none has run, and no run holds a lease. Its leases end `holdForMs` from its
- * start (its reader's lifetime; by default `SYNC_ON_READ_HOLD_MS`), and the
- * calendars it cannot start with half of that left wait for a later read. A
- * run that outlived its lease recorded a failure, so the next read waits out
- * the hour rather than repeating it at once. Two concurrent
- * calls that both pass the read still import each calendar once: the lease
- * makes the loser's claim a skip. Never throws, so it cannot fail a read.
+ * calendars, then "Sync now"'s round only when the newest attempt (a success, a
+ * recorded failure, or a killed run's leftover lease) is more than
+ * `SYNC_INTERVAL_MINUTES` old or none was made, and no run holds a lease. Its
+ * leases end at the reading request's deadline (`lifetime`: the round runs in
+ * that request's `after()`, however late), and the calendars it cannot start
+ * with `MIN_LEASE_SHARE` of the hold left wait for a later read. A run that
+ * outlived its lease recorded a failure, and a killed one left its lease, so
+ * the next read waits out the hour rather than repeating it at once. Two
+ * concurrent calls that both pass the read still import each calendar once:
+ * the lease makes the loser's claim a skip. Never throws, so it cannot fail a read.
  */
 export async function syncIfStale(
   userId: string,
+  lifetime: SyncLifetime,
   clock: Clock = wallClock,
-  holdForMs = SYNC_ON_READ_HOLD_MS,
 ): Promise<StaleSyncOutcome> {
   try {
     const started = clock().getTime()
     const [state] = await db
       .select({
         selected: count(),
-        newest:
-          sql<Date | null>`max(greatest(${googleImportCalendars.lastSyncedAt}, ${googleImportCalendars.lastErrorAt}))`.mapWith(
-            googleImportCalendars.lastSyncedAt,
-          ),
+        newest: sql<Date | null>`max(${lastAttempt})`.mapWith(googleImportCalendars.lastSyncedAt),
         busy: sql<boolean>`coalesce(bool_or(${googleImportCalendars.syncLockedUntil} > now()), false)`,
       })
       .from(googleImportCalendars)
@@ -213,8 +229,7 @@ export async function syncIfStale(
       await ownSelectedCalendars(userId),
       calendarListOnce(userId),
       clock,
-      holdForMs,
-      started,
+      lifetime,
     )
     logger.info({ userId, tally, deferred }, 'Synced stale Google calendars')
     return { kind: 'ran', tally, deferred }

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { axe } from 'jest-axe'
 import SettingsPage, { maxDuration } from './page'
 import SettingsLoading from './loading'
+import { SETTINGS_MAX_DURATION_S } from '@/lib/google-import'
 
 const authMock = vi.hoisted(() => vi.fn())
 const findUserMock = vi.hoisted(() => vi.fn())
@@ -106,9 +107,6 @@ function headingLevels(): number[] {
   return screen.getAllByRole('heading').map((heading) => Number(heading.tagName.slice(1)))
 }
 
-/** A Sync now round's hold, `SYNC_NOW_HOLD_MS` in `runs.ts`, in seconds (#407). */
-const SYNC_NOW_HOLD_S = 60
-
 describe('SettingsPage', () => {
   // cybond-specs#44: the import picker shows only while Google Calendar is connected.
   describe('Import from Google Calendar', () => {
@@ -202,10 +200,13 @@ describe('SettingsPage', () => {
   })
 
   // #407 review: Sync now and a pick's first sync are this page's server
-  // actions, which live as long as its maxDuration. Pinned to their round's
-  // whole hold (SYNC_NOW_HOLD_MS, 60 s), a run never outlives its function.
-  it("lives as long as a Sync now round's hold (maxDuration)", () => {
-    expect(maxDuration).toBe(SYNC_NOW_HOLD_S)
+  // actions, and the function dies at its maxDuration counted from the
+  // request's start. Their rounds end every lease before that deadline, so they
+  // take it from SETTINGS_MAX_DURATION_S, which this pins the page's export to.
+  it('pins its maxDuration to the one its import rounds take their deadline from', () => {
+    const SIXTY_SECONDS = 60
+    expect(maxDuration).toBe(SETTINGS_MAX_DURATION_S)
+    expect(SETTINGS_MAX_DURATION_S).toBe(SIXTY_SECONDS)
   })
 
   it('shows the Reminders switch off when there are no saved prefs', async () => {

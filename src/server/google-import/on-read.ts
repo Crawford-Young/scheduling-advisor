@@ -4,6 +4,7 @@
 // it already verified, never from input.
 import { after } from 'next/server'
 import { googleErrorFields } from '@/lib/google-error'
+import type { SyncLifetime } from '@/lib/google-import'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -14,14 +15,15 @@ import { logger } from '@/lib/logger'
  * `after()` cannot run (no request scope) the read goes on without a sync. The
  * sync is loaded only when the task runs, so a reader (Cy's chat route) never
  * loads the Google client, or the env it checks, just to schedule it.
- * `holdForMs` is the reader's route lifetime (its `maxDuration`), which `after()`
- * lives within; with none, the round holds for `SYNC_ON_READ_HOLD_MS` (#407).
+ * `lifetime` is the reading request's start and its route's `maxDuration`:
+ * `after()` dies with that request, so the round's leases end at its deadline
+ * however late the task starts (#407 review).
  */
-export function syncAfterRead(userId: string, holdForMs?: number): void {
+export function syncAfterRead(userId: string, lifetime: SyncLifetime): void {
   try {
     after(async () => {
       const { syncIfStale } = await import('@/server/google-import/runs')
-      return syncIfStale(userId, undefined, holdForMs)
+      return syncIfStale(userId, lifetime)
     })
   } catch (err) {
     logger.warn(

@@ -38,10 +38,11 @@ interface IntegrationsSectionProps {
   /** The person has Google calendars in the import picker: Disconnect asks about their events. */
   readonly hasImportedCalendars?: boolean
   /**
-   * Not connected, yet a calendar is still selected: a disconnect cleared the
-   * tokens but its import step failed (#407). Offers to finish it.
+   * Not connected, yet a calendar is still selected for import (#407): a
+   * disconnect whose import step failed, or a grant Google revoked. Offers to
+   * reconnect, or to stop the import.
    */
-  readonly unfinishedDisconnect?: boolean
+  readonly importWithoutConnection?: boolean
 }
 
 export function IntegrationsSection({
@@ -49,12 +50,12 @@ export function IntegrationsSection({
   remindersEnabled,
   vapidPublicKey,
   hasImportedCalendars = false,
-  unfinishedDisconnect = false,
+  importWithoutConnection = false,
 }: IntegrationsSectionProps): React.JSX.Element {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const connected = status === 'connected'
-  const unfinished = !connected && unfinishedDisconnect
+  const selectedWithoutConnection = !connected && importWithoutConnection
 
   function handleConnect(): void {
     startTransition(async () => {
@@ -88,7 +89,7 @@ export function IntegrationsSection({
         <Row
           label="Google Calendar"
           description={
-            unfinished
+            selectedWithoutConnection
               ? 'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.'
               : `${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`
           }
@@ -105,7 +106,7 @@ export function IntegrationsSection({
                   Disconnect
                 </Button>
               )
-            ) : unfinished ? (
+            ) : selectedWithoutConnection ? (
               <div className="flex flex-wrap justify-end gap-2">
                 <Button onClick={handleConnect} disabled={isPending}>
                   Reconnect

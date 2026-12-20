@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { SETTINGS_MAX_DURATION_S } from '@/lib/google-import'
 
 // The Google import's 'use server' actions (cybond-specs#44): "Sync now" and
 // Restore. Identity comes only from auth(); no export takes a userId; the input
@@ -83,6 +84,30 @@ function wrappedQueryError(): DrizzleQueryError {
   return new DrizzleQueryError('select 1 where x = $1', [CAL], new RangeError('driver failure'))
 }
 
+/**
+ * #407 review: a Settings action's function dies at the page's maxDuration,
+ * counted from the request's start, so each round's deadline runs from the
+ * instant the action began, measured before auth (here auth takes two seconds).
+ */
+const REQUEST_START = new Date('2027-01-05T12:00:00Z')
+const AUTH_MS = 2_000
+const SETTINGS_LIFETIME = {
+  startedMs: REQUEST_START.getTime(),
+  maxDurationS: SETTINGS_MAX_DURATION_S,
+}
+
+/** Freezes the clock at the request's start; auth moves it on before answering. */
+function startRequest(): void {
+  vi.useFakeTimers({ now: REQUEST_START, toFake: ['Date'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  mockAuth.mockImplementationOnce(async () => {
+    vi.setSystemTime(REQUEST_START.getTime() + AUTH_MS)
+    return { user: { id: 'u1' } }
+  })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   afterTasks.length = 0
@@ -97,9 +122,10 @@ beforeEach(() => {
 })
 
 describe('syncGoogleImportNow', () => {
-  it("syncs the session user's calendars and returns the tally", async () => {
+  it("syncs the session user's calendars within the request's lifetime and returns the tally", async () => {
+    startRequest()
     expect(await syncGoogleImportNow()).toEqual({ data: TALLY })
-    expect(runs.syncUserCalendars).toHaveBeenCalledWith('u1')
+    expect(runs.syncUserCalendars).toHaveBeenCalledExactlyOnceWith('u1', SETTINGS_LIFETIME)
     expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
   })
 
@@ -225,6 +251,7 @@ describe('refreshGoogleImportCalendars', () => {
       calendars: 3,
       newlySelected: [CAL, team],
     })
+    startRequest()
 
     expect(await refreshGoogleImportCalendars()).toEqual({ data: { calendars: 3 } })
     expect(runs.syncPickedCalendars).not.toHaveBeenCalled()
@@ -233,7 +260,11 @@ describe('refreshGoogleImportCalendars', () => {
     // One bounded round, the same as Sync now's (#414, #411): one at a time,
     // a thrown run does not stop the next (runs.test.ts).
     await afterTasks[0]!()
-    expect(runs.syncPickedCalendars).toHaveBeenCalledExactlyOnceWith('u1', [CAL, team])
+    expect(runs.syncPickedCalendars).toHaveBeenCalledExactlyOnceWith(
+      'u1',
+      [CAL, team],
+      SETTINGS_LIFETIME,
+    )
   })
 
   it('refuses a signed-out caller and one over the rate limit', async () => {
@@ -379,12 +410,13 @@ describe('setGoogleImportCalendarSelected', () => {
   })
 
   it("starts the selected calendar's first sync after the response, not an hour later", async () => {
+    startRequest()
     await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
     expect(runs.syncPickedCalendars).not.toHaveBeenCalled()
     expect(afterTasks).toHaveLength(1)
 
     await afterTasks[0]!()
-    expect(runs.syncPickedCalendars).toHaveBeenCalledExactlyOnceWith('u1', [CAL])
+    expect(runs.syncPickedCalendars).toHaveBeenCalledExactlyOnceWith('u1', [CAL], SETTINGS_LIFETIME)
   })
 
   it('schedules no sync for a deselect', async () => {

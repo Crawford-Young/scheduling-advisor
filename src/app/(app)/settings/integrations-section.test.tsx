@@ -184,12 +184,12 @@ describe('IntegrationsSection', () => {
     const STOP = 'Stop the import'
     const STOP_DIALOG = 'Stop the Google Calendar import?'
 
-    function renderUnfinished(): void {
-      render(<IntegrationsSection {...PROPS} status="not_connected" unfinishedDisconnect />)
+    function renderSelectedWithoutConnection(): void {
+      render(<IntegrationsSection {...PROPS} status="not_connected" importWithoutConnection />)
     }
 
     it('says Google Calendar is no longer connected, offering Reconnect before stopping the import', () => {
-      renderUnfinished()
+      renderSelectedWithoutConnection()
       expect(
         screen.getByText(
           'Google Calendar is no longer connected. Reconnect to keep importing, or stop the import.',
@@ -204,14 +204,14 @@ describe('IntegrationsSection', () => {
 
     it('reconnects through the calendar connect flow', async () => {
       mockConnect.mockResolvedValue(undefined)
-      renderUnfinished()
+      renderSelectedWithoutConnection()
       await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
       expect(mockConnect).toHaveBeenCalledExactlyOnceWith('/settings')
     })
 
     it('stops the import with the chosen answer, then refreshes', async () => {
       mockDisconnect.mockResolvedValue(undefined)
-      renderUnfinished()
+      renderSelectedWithoutConnection()
       await userEvent.click(screen.getByRole('button', { name: STOP }))
       const dialog = screen.getByRole('alertdialog', { name: STOP_DIALOG })
       expect(
@@ -230,7 +230,7 @@ describe('IntegrationsSection', () => {
     })
 
     it('axe clean, in dark and light themes, with the stop dialog closed and open', async () => {
-      renderUnfinished()
+      renderSelectedWithoutConnection()
       const { axe } = await import('jest-axe')
       for (const theme of ['dark', 'light']) {
         document.documentElement.className = theme

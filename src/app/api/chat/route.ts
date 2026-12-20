@@ -286,7 +286,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       turns: toModelTurns(history.reverse()),
       // Stable cached prefix, then the volatile context block.
       instructions: buildChatInstructions(mode.buildSystem(), await mode.buildContext(timeZone)),
-      tools: pickTools(buildChatTools(userId, timeZone), mode.toolNames),
+      tools: pickTools(buildChatTools(userId, timeZone, requestStartedAt), mode.toolNames),
     }
   }
   const inputs = await orEndTurn(readTurnInputs)
