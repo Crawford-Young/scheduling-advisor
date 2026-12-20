@@ -7,6 +7,7 @@ import type { UIMessage } from 'ai'
 import { ChatMessagesPanel } from '@/components/chat/chat-messages-panel'
 import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
+import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { CUT_OFF_METADATA, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
@@ -21,7 +22,6 @@ import { setConversationTitle } from '@/server/actions/conversations'
 const CHAT_API_ROUTE = '/api/chat'
 const MIN_TITLE_MESSAGE_COUNT = 2
 const TITLE_MAX_LENGTH = 60
-const MIN_TOKEN_BALANCE = 1
 // The AI SDK reports an Anthropic `refusal` stop reason as this finish reason.
 const REFUSED_FINISH_REASON = 'content-filter'
 // A refused reply is no useChat error, so it gets one: the panel shows its

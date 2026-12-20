@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import Link from 'next/link'
 import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
@@ -42,7 +43,6 @@ function drawsSomething(part: UIMessage['parts'][number]): boolean {
   return toolResult !== null && rendersToolResult(toolResult.toolName, toolResult.result)
 }
 
-const COMPOSER_LABEL = 'Message Cy'
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 
 // Read in the effect only (never during render), so SSR and hydration agree.
