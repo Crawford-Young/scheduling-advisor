@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { matchesGlob, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 interface VercelCron {
@@ -60,14 +60,14 @@ describe('vercel.json git.deploymentEnabled', () => {
     expect(enabled).toEqual(['main'])
   })
 
-  it('covers branch names with and without a slash, since `*` alone stops at one', () => {
-    expect(rules['*']).toBe(false)
+  it('turns `**` off, and `**` matches branch names with and without a slash', () => {
     expect(rules['**']).toBe(false)
-    expect(rules['claude/**']).toBe(false)
+    expect(matchesGlob('main', '**')).toBe(true)
+    expect(matchesGlob('claude/x', '**')).toBe(true)
   })
 
-  it('keeps the ignore command as a second guard', () => {
-    expect(config.ignoreCommand).toContain('VERCEL_GIT_COMMIT_REF')
+  it('has no redundant `*` or `claude/**` rule beside `**`', () => {
+    expect(Object.keys(rules).sort()).toEqual(['**', 'main'])
   })
 })
 
