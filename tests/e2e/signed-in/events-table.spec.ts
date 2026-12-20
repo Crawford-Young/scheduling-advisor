@@ -346,14 +346,14 @@ test('closing the ?edit= dialog drops the param, and following the link again re
   }).toPass()
   await expect(page).not.toHaveURL(/[?&]edit=/)
 
-  // The way a user follows it again: global search's Repeating events group, which
+  // The way a user follows it again: global search's Habits group, which
   // lists tracked series only (mobility is tracked; standup is not).
   const search = page.getByRole('combobox', { name: 'Global search' })
   await search.fill(EVENTS_TABLE_TITLES.mobility)
   // The same title also lists its occurrences under Events (they go to the
-  // calendar), so pick the one in the Repeating events group.
+  // calendar), so pick the one in the Habits group.
   await page
-    .getByRole('group', { name: 'Repeating events' })
+    .getByRole('group', { name: 'Habits' })
     .getByRole('option', { name: EVENTS_TABLE_TITLES.mobility })
     .click()
   await expect(page).toHaveURL(editUrl)
