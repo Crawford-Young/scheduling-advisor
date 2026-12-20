@@ -1,6 +1,7 @@
 import { test, expect } from '../support/signed-in'
 import { PROFILE_FIXTURE_USER, seedProfileFixtures } from '../support/database'
 import { SIGNED_IN_ENABLED } from '../support/e2e-config'
+import { openAfterFirstLoad } from '../support/first-load'
 
 // #151: the read-only week view on /u/[username] against the real database. The
 // seeded profile has a public, a busy and a private event on the seeded day, so
@@ -26,7 +27,7 @@ test('shows what the viewer may see this week, and moves with the week arrows', 
   page,
 }) => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-  await page.goto(PROFILE)
+  await openAfterFirstLoad(page, PROFILE)
   await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible()
 
   // The public row shows in full, the busy one only as "Busy", the private one never.

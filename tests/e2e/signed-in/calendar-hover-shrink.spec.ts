@@ -13,6 +13,9 @@ const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
+// How long a tapped chip must hold its full width: a shrink that lands late still fails.
+const NO_SHRINK_HOLD_MS = 1_000
+const NO_SHRINK_SAMPLE_MS = 100
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
@@ -157,10 +160,11 @@ test.describe('at 375px with touch', () => {
 
     await expect(page.getByRole('dialog', { name: anchor })).toBeVisible()
     await expect(page.getByRole('dialog', { name: 'New event' })).toHaveCount(0)
-    // Poll, so a shrink that lands late still fails the test instead of slipping past a one-shot read.
-    await expect
-      .poll(async () => (await boxOf(target, anchor)).width, { timeout: SETTLE_TIMEOUT_MS })
-      .toBeCloseTo(full.width, 0)
+    // Hold, not poll: a poll passes on its first matching sample, so sample over a settle window.
+    for (let elapsed = 0; elapsed < NO_SHRINK_HOLD_MS; elapsed += NO_SHRINK_SAMPLE_MS) {
+      expect((await boxOf(target, anchor)).width).toBeCloseTo(full.width, 0)
+      await page.waitForTimeout(NO_SHRINK_SAMPLE_MS)
+    }
     const stored = await eventsTitled(anchor)
     expect(stored.map((e) => [startOf(e), endOf(e)])).toEqual([
       [anchorStart, anchorStart + ANCHOR_HOURS * HOUR_MS],

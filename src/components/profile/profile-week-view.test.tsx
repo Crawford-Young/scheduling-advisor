@@ -221,6 +221,26 @@ describe('ProfileWeekView', () => {
     expect(view.getAttribute('data-instance')).not.toBe(first)
   })
 
+  it('keeps the calendar mounted when weekStart follows the week the library just reported', async () => {
+    // In-view nav: onWeekChange -> router.replace -> the page re-renders with the new weekStart.
+    // The library already shows that week, so a remount would drop focus from its arrow buttons.
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />,
+    )
+    const first = screen.getByTestId('week-calendar-view').getAttribute('data-instance')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-week-change' }))
+    rerender(<ProfileWeekView events={[]} weekStart="2026-07-26" timeZone="UTC" />)
+
+    expect(screen.getByTestId('week-calendar-view').getAttribute('data-instance')).toBe(first)
+    // A later change the library did not report (back/forward, tz refresh) still remounts.
+    rerender(<ProfileWeekView events={[]} weekStart="2026-07-12" timeZone="UTC" />)
+    const view = screen.getByTestId('week-calendar-view')
+    expect(view).toHaveAttribute('data-default-week-start', '2026-07-12')
+    expect(view.getAttribute('data-instance')).not.toBe(first)
+  })
+
   it('keeps the calendar mounted while weekStart stays the same', () => {
     const { rerender } = render(
       <ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />,

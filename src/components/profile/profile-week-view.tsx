@@ -59,6 +59,23 @@ export function ProfileWeekView({
   timeZone,
 }: ProfileWeekViewProps): React.JSX.Element {
   const router = useRouter()
+  // Weeks the library reported through onWeekChange whose prop has not arrived yet. A weekStart
+  // prop that is one of them is the library's own nav coming back: it already shows that week,
+  // so no remount (a remount drops focus from the arrows and flashes an older week on a fast
+  // double click). Any other change (the tz-cookie refresh, back/forward) bumps the key.
+  const [reportedWeeks, setReportedWeeks] = React.useState<readonly string[]>([])
+  const [remountKey, setRemountKey] = React.useState(0)
+  const [seenWeekStart, setSeenWeekStart] = React.useState(weekStart)
+  if (weekStart !== seenWeekStart) {
+    setSeenWeekStart(weekStart)
+    const reportedAt = reportedWeeks.indexOf(weekStart)
+    if (reportedAt >= 0) {
+      setReportedWeeks(reportedWeeks.slice(reportedAt + 1))
+    } else {
+      setReportedWeeks([])
+      setRemountKey(remountKey + 1)
+    }
+  }
   // The rows the week uses (8am-6pm, widened to fit), not 24 empty-night-first
   // rows that put the first event below the fold. The skeleton (server and
   // hydration) uses the cookie zone; once mounted the calendar draws chips in
@@ -110,14 +127,14 @@ export function ProfileWeekView({
       <div className="isolate overflow-x-auto">
         <div className="min-w-[640px]">
           {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
-          calendar mounted once on the client — never remounted, so the
-          resyncToken below stays the only re-seed path. */}
+          calendar mounted once on the client — not remounted by its own week
+          navigation, so resyncToken below stays the re-seed path there. */}
           <ClientWeekCalendar
             // The library reads defaultWeekStart once. When ViewerTimeZoneSync sets the tz
-            // cookie and refreshes, the page's week can change under the mounted grid, which
-            // would keep week A's header with week B's events; a new key remounts it on the
-            // new week (the client flag is already set, so there is no skeleton flash).
-            key={weekStart}
+            // cookie and refreshes, or the browser goes back/forward, the page's week can change
+            // under the mounted grid (week A's header with week B's events); the key bumps then,
+            // never for a week the library itself reported (no skeleton flash: client flag is set).
+            key={remountKey}
             defaultWeekStart={weekStart}
             events={events.map(toLibraryEvent)}
             // The library never re-derives from props on its own — it seeds
@@ -137,6 +154,7 @@ export function ProfileWeekView({
               return blocks === undefined ? null : <SharedDetailsView blocks={blocks} />
             }}
             onWeekChange={(week) => {
+              setReportedWeeks((weeks) => [...weeks, week])
               const params = new URLSearchParams(window.location.search)
               params.set('week', week)
               // Programmatic nav under experimental.viewTransition must run inside
