@@ -16,6 +16,7 @@ import {
 } from '@/db/schema'
 import { localDateKey } from '@/lib/check-in-prompt'
 import type { StatusEntry, StatusGoal, StatusTarget } from '@/lib/goals/status'
+import { MS_PER_DAY } from '@/lib/iso-date'
 import { MAX_ENTRIES_READ, type GoalKind } from '@/lib/schemas/goals'
 import { DEFAULT_UNIT_PREFS, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -380,7 +381,6 @@ export interface DoneEventOption {
 
 /** The picker lists this many events at most, soonest first. */
 export const MAX_DONE_EVENT_OPTIONS = 50
-const MS_PER_DAY = 86_400_000
 
 /**
  * The caller's own one-off events (no series) from a day back onward, for a

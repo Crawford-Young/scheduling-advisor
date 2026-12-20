@@ -149,9 +149,15 @@ export function draftMeasure(
   }
 }
 
-/** Counts are whole entry counts in no unit, so they are never converted. */
-export function isCounting(draft: GoalTargetDraft, dimension: MeasureDimension): boolean {
-  return draft.aggregation === 'count' || dimension === 'done'
+/**
+ * Counts are whole entry counts in no unit, so they are never converted. Takes a draft
+ * or a stored target alike (the goal view's charts use it too).
+ */
+export function isCounting(
+  target: { readonly aggregation: string },
+  dimension: MeasureDimension,
+): boolean {
+  return target.aggregation === 'count' || dimension === 'done'
 }
 
 /** The unit a draft's numbers are typed in ('' for counts or an unknown measure). */

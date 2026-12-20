@@ -3,7 +3,6 @@ import { localDateKey } from '@/lib/check-in-prompt'
 import {
   PACE_TOLERANCE,
   computeTargetStatus,
-  daysBetween,
   meets,
   periodOf,
   rollUpGoal,
@@ -58,12 +57,6 @@ function status(
 }
 
 describe('date helpers', () => {
-  it('counts calendar days across both DST changes (US Mar 14, NZ Apr 4)', () => {
-    expect(daysBetween('2027-01-04', '2027-04-04')).toBe(90)
-    expect(daysBetween('2027-03-13', '2027-03-15')).toBe(2)
-    expect(daysBetween('2027-04-05', '2027-04-03')).toBe(-2)
-  })
-
   it.each([
     ['day', '2027-02-18', '2027-02-18', '2027-02-18'],
     ['week', '2027-02-18', '2027-02-14', '2027-02-20'],

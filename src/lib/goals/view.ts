@@ -1,6 +1,6 @@
+import { isCounting } from '@/lib/goals/builder'
 import {
   computeTargetStatus,
-  daysBetween,
   isRunningLimit,
   rollUpGoal,
   type Aggregation,
@@ -18,6 +18,7 @@ import {
   type MeasureDimension,
   type UnitPrefs,
 } from '@/lib/units'
+import { daysBetween } from '@/lib/iso-date'
 import type { EntryUnit, GoalKind } from '@/lib/schemas/goals'
 import type { OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
 
@@ -368,10 +369,6 @@ function hintOf(
       : `between ${formatLocalDate(days.start)} and ${formatLocalDate(days.end)}`
   const counts = window === 'entry' ? 'none' : `that ${window}`
   return `${action} dated ${dated} to count ${counts}`
-}
-
-function isCounting(target: OwnerTarget, dimension: MeasureDimension): boolean {
-  return target.aggregation === 'count' || dimension === 'done'
 }
 
 function latest(dates: readonly string[]): string {

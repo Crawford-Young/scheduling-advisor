@@ -1,7 +1,8 @@
 'use client'
 
 import * as React from 'react'
-import { daysBetween, type TargetStatus } from '@/lib/goals/status'
+import type { TargetStatus } from '@/lib/goals/status'
+import { daysBetween } from '@/lib/iso-date'
 import {
   STATUS_LABEL,
   type ChartModel,

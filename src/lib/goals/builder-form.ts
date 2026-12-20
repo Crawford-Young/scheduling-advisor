@@ -11,6 +11,7 @@ import {
 } from '@/lib/goals/builder'
 import { typedAmount, type ComposedGoal } from '@/lib/goals/compose'
 import { TEMPLATES_BY_KEY } from '@/lib/goals/templates'
+import { addDays, daysBetween } from '@/lib/iso-date'
 import {
   DUE_AFTER_START_ERROR,
   MAX_TARGETS_PER_GOAL,
@@ -28,8 +29,6 @@ import type { UnitPrefs } from '@/lib/units'
 // another template or moving the target date never throws their edits away.
 
 const TEMPLATE_KEY_SEPARATOR = '.'
-const MS_PER_DAY = 86_400_000
-const ISO_DATE_LENGTH = 10
 
 /** A draft `composeGoal` made (`<templateKey>.<index>`), as against a hand-built one. */
 export function isTemplateDraft(key: string): boolean {
@@ -89,14 +88,6 @@ export function stillNeeded(
 /** Whether adding this template would pass the per-goal target cap. */
 export function overflowsTargets(key: TemplateKey, draftCount: number): boolean {
   return draftCount + TEMPLATES_BY_KEY[key].targets.length > MAX_TARGETS_PER_GOAL
-}
-
-function utcMs(date: string): number {
-  return Date.parse(`${date}T00:00:00Z`)
-}
-
-function addDays(date: string, days: number): string {
-  return new Date(utcMs(date) + days * MS_PER_DAY).toISOString().slice(0, ISO_DATE_LENGTH)
 }
 
 /** The day after a `YYYY-MM-DD` date: the earliest target date a goal can have. */
@@ -317,7 +308,7 @@ export function buildGoalUpdate(
 /** How many days a milestone's date moved (negative when earlier); 0 with no date on a side. */
 export function daysMoved(from: string | null, to: string): number {
   if (from === null || to === '') return 0
-  return Math.round((utcMs(to) - utcMs(from)) / MS_PER_DAY)
+  return daysBetween(from, to)
 }
 
 /**

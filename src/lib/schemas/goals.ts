@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { daysBetween } from '@/lib/goals/status'
+import { daysBetween } from '@/lib/iso-date'
 import {
   DEFAULT_UNIT_PREFS,
   isDistanceUnit,

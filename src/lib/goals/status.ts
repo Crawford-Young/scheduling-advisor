@@ -1,5 +1,6 @@
 import type { AGGREGATIONS, TARGET_KINDS, TARGET_WINDOWS } from '@/db/schema'
-import { addCalendarDays, localWeekday } from '@/lib/series-generation'
+import { DAYS_PER_WEEK, ISO_DATE_LENGTH, addDays, daysBetween } from '@/lib/iso-date'
+import { localWeekday } from '@/lib/series-generation'
 import type { MeasureDimension } from '@/lib/units'
 
 // Goal target status (cybond-specs#39, design §2). Pure and zone-free: the
@@ -115,10 +116,7 @@ export const PASS_RATE_ENTRIES = 10
 export const PASS_RATE_PERIODS = 4
 
 const RELATIVE_EPS = 1e-9
-const MS_PER_DAY = 24 * 60 * 60 * 1000
-const DAYS_PER_WEEK = 7
 const DONE_THRESHOLD = 0.5
-const ISO_DATE_LENGTH = 10
 const ACHIEVEMENT_KINDS: ReadonlySet<TargetKind> = new Set(['reach', 'change', 'checkpoint'])
 
 // ── Calendar dates ───────────────────────────────────────────────────────────
@@ -139,20 +137,6 @@ function parseDate(date: string): CalendarDate {
 
 function formatDate({ year, month, day }: CalendarDate): string {
   return new Date(Date.UTC(year, month, day)).toISOString().slice(0, ISO_DATE_LENGTH)
-}
-
-function addDays(date: string, n: number): string {
-  const { year, month, day } = parseDate(date)
-  return formatDate(addCalendarDays(year, month, day, n))
-}
-
-/** Calendar days from `from` to `to` (negative when `to` is earlier). */
-export function daysBetween(from: string, to: string): number {
-  const a = parseDate(from)
-  const b = parseDate(to)
-  return Math.round(
-    (Date.UTC(b.year, b.month, b.day) - Date.UTC(a.year, a.month, a.day)) / MS_PER_DAY,
-  )
 }
 
 function maxDate(a: string, b: string): string {
