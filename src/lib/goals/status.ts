@@ -520,18 +520,31 @@ export interface CapUse {
   readonly under: boolean
 }
 
-/** What `capUseOf` and `limitStatus` read: the target, its goal, its entries and today. */
-export interface CapInput extends Pick<StatusInput, 'target' | 'goal' | 'entries' | 'today'> {}
+/** What `capUseOf` and `limitStatus` read: the whole status input. */
+export interface CapInput extends StatusInput {}
+
+/**
+ * A windowed limit's entries in the period holding the span's last day (today
+ * while it runs, else its due date), from the span start to that day. A period
+ * the due date cuts short counts up to the due date, though never judged whole.
+ */
+function lastPeriodEntries({ target, goal, entries, today }: CapInput): StatusEntry[] {
+  const span = spanOf(target, goal, today)
+  const period = periodOf(target.window as Exclude<TargetWindow, 'entry'>, span.last)
+  const from = maxDate(period.start, span.start)
+  return entries.filter((e) => e.localDate >= from && e.localDate <= span.last)
+}
 
 /**
  * The value a ceiling's use is read from: a running total's current value; a
- * windowed limit's value in the period holding the span's last day (today
- * while it runs, else its due date), 0 when that period is empty.
+ * windowed limit's value in the period holding the span's last day, 0 when
+ * nothing was logged there.
  */
-function usedOf({ target, goal, today }: CapInput, result: TargetStatusResult): number {
+function usedOf(input: CapInput, result: TargetStatusResult): number {
+  const { target, dimension } = input
   if (target.window === 'entry') return result.current ?? 0
-  const { last } = spanOf(target, goal, today)
-  return result.periods.find((p) => p.start <= last && last <= p.end)?.value ?? 0
+  // A ceiling's aggregation (sum, count or max) does not depend on entry order.
+  return aggregate(target.aggregation, dimension, lastPeriodEntries(input)) ?? 0
 }
 
 /**
@@ -546,13 +559,6 @@ export function capUseOf(input: CapInput, result: TargetStatusResult): CapUse | 
   // A cap of 0 or less is used up by anything over it.
   const share = cap <= 0 ? Number(used > cap) : Math.min(1, used / cap)
   return { share, used, under: meets(used, 'lte', cap) }
-}
-
-/** Whether any entry fell in the period of `window` holding today, from the span start on. */
-function loggedThisPeriod({ target, goal, entries, today }: CapInput): boolean {
-  const period = periodOf(target.window as Exclude<TargetWindow, 'entry'>, today)
-  const from = maxDate(period.start, spanOf(target, goal, today).start)
-  return entries.some((e) => e.localDate >= from && e.localDate <= today)
 }
 
 /**
@@ -570,7 +576,9 @@ export function limitStatus(input: CapInput, result: TargetStatusResult): Target
   const due = spanOf(target, goal, today).due
   if (target.window !== 'entry' && (due === null || today <= due)) {
     if (!use.under) return 'missed'
-    return result.status === 'no_data' && !loggedThisPeriod(input) ? 'no_data' : 'on_track'
+    // While the span runs, its last day is today.
+    const logged = lastPeriodEntries(input).length > 0
+    return result.status === 'no_data' && !logged ? 'no_data' : 'on_track'
   }
   return use.under && result.status === 'behind' ? 'on_track' : result.status
 }

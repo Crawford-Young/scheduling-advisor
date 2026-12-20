@@ -1232,8 +1232,14 @@ describe('a cap is judged by the share of it used (#238)', () => {
     readonly use: ReturnType<typeof capUseOf>
     readonly shown: TargetStatusResult['status']
   } => {
-    const input = { target: { ...BASE_TARGET, ...fields }, goal, entries, today }
-    const result = computeTargetStatus({ ...input, dimension: 'count' })
+    const input = {
+      target: { ...BASE_TARGET, ...fields },
+      dimension: 'count',
+      goal,
+      entries,
+      today,
+    } as const
+    const result = computeTargetStatus(input)
     return { result, use: capUseOf(input, result), shown: limitStatus(input, result) }
   }
   const running = {
@@ -1304,6 +1310,18 @@ describe('a cap is judged by the share of it used (#238)', () => {
     })
     const reached = judge(reachedWeekly, [entry('2027-01-05', 3)], '2027-03-10')
     expect(reached.use).toEqual({ share: 0, used: 0, under: true })
+  })
+
+  it('once its span is over, the week its due date cuts short counts up to the due date', () => {
+    // Due Wed Feb 3: the week of Jan 31 ends there for this limit, though it is never judged whole.
+    const cut = { ...weekly, dueOn: '2027-02-03' }
+    const over = judge(cut, [entry('2027-01-05', 1), entry('2027-02-01', 5)], '2027-02-10')
+    expect(over.use).toEqual({ share: 1, used: 5, under: false })
+    const under = judge(cut, [entry('2027-01-05', 1), entry('2027-02-01', 2)], '2027-02-10')
+    expect(under.use).toEqual({ share: 2 / 3, used: 2, under: true })
+    // Entries after the due date do not count.
+    const late = judge(cut, [entry('2027-02-01', 2), entry('2027-02-05', 4)], '2027-02-10')
+    expect(late.use?.used).toBe(2)
   })
 
   it('a limit that has not started has no cap use', () => {
@@ -1381,11 +1399,12 @@ describe('a cap is judged by the share of it used (#238)', () => {
   it('rollUpTarget hands the goal the status the card shows, and the limit side', () => {
     const input = {
       target: { ...BASE_TARGET, ...running },
+      dimension: 'count',
       goal: ONGOING,
       entries: [entry('2027-01-04', 90)],
       today: TODAY,
-    }
-    const result = computeTargetStatus({ ...input, dimension: 'count' })
+    } as const
+    const result = computeTargetStatus(input)
     expect(rollUpTarget(input, result)).toEqual({
       kind: 'reach',
       limit: 'ceiling',

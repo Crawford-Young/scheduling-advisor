@@ -565,8 +565,8 @@ export function buildGoalView(
   const targets = goal.targets.map((target) => {
     const measure = measures.find((m) => m.id === target.measureId)
     const dimension = measure?.dimension ?? 'count'
-    const judged = { target, goal, entries: measure?.entries ?? [], today }
-    const result = computeTargetStatus({ ...judged, dimension })
+    const judged = { target, dimension, goal, entries: measure?.entries ?? [], today }
+    const result = computeTargetStatus(judged)
     const m: Measured = {
       dimension,
       prefs,

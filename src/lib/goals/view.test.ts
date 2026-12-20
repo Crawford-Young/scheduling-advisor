@@ -430,7 +430,7 @@ describe('buildGoalView', () => {
       ])
     })
 
-    it('a met target shows no hint: logging 0 can no longer change it', () => {
+    it('a target met in an earlier week shows no hint, and reads on track while this week is under', () => {
       const reach = target({
         kind: 'reach',
         window: 'week',
@@ -781,6 +781,68 @@ describe('buildGoalView', () => {
     expect(read(capped('2027-03-31'), [entry('2027-03-01', 3)], '2027-04-05')[1]).toMatchObject({
       progressPercent: 0,
       progressLabel: '0% used',
+    })
+  })
+
+  it('a windowed limit over its cap is missed to the last day of its period, then starts afresh (#238)', () => {
+    const over = [entry('2027-01-05', 4)]
+    const weekly = target({
+      kind: 'reach',
+      comparator: 'lte',
+      window: 'week',
+      aggregation: 'sum',
+      value: 3,
+    })
+    const below = target({ kind: 'below', window: 'week', aggregation: 'sum', value: 3 })
+    const monthly = { ...weekly, window: 'month' } as const
+    const word = (t: OwnerTarget, today: string): readonly [string, string | undefined] => {
+      const view = buildGoalView(
+        goal([t]),
+        [measure({ dimension: 'count', entries: over })],
+        today,
+        DEFAULT_UNIT_PREFS,
+      )
+      return [view.statusLabel, view.targets[0]?.status]
+    }
+    // Sat Jan 9 closes the week of Jan 3; Sun Jan 10 opens the next.
+    for (const t of [weekly, below]) {
+      expect(word(t, '2027-01-09')).toEqual(['Missed', 'missed'])
+      expect(word(t, '2027-01-10')).toEqual(['On track', 'on_track'])
+    }
+    expect(word(monthly, '2027-01-31')).toEqual(['Missed', 'missed'])
+    expect(word(monthly, '2027-02-01')).toEqual(['On track', 'on_track'])
+  })
+
+  it('after its due date, a weekly limit reads the week its due date cut short (#238)', () => {
+    // Due Wed Feb 3: the week of Jan 31 is cut there and never judged whole.
+    const cut = target({
+      kind: 'below',
+      window: 'week',
+      aggregation: 'sum',
+      value: 3,
+      dueOn: '2027-02-03',
+    })
+    const card = (logged: number): TargetView | undefined =>
+      buildGoalView(
+        goal([cut]),
+        [
+          measure({
+            dimension: 'count',
+            entries: [entry('2027-01-05', 1), entry('2027-02-01', logged)],
+          }),
+        ],
+        '2027-02-10',
+        DEFAULT_UNIT_PREFS,
+      ).targets[0]
+    expect(card(5)).toMatchObject({
+      progressPercent: 100,
+      progressLabel: '100% used',
+      reading: '5 of 3 this week',
+    })
+    expect(card(2)).toMatchObject({
+      progressPercent: 67,
+      progressLabel: '67% used',
+      reading: '2 of 3 this week',
     })
   })
 
