@@ -16,7 +16,7 @@ import {
   renameTemplateSchema,
   saveEventAsTemplateSchema,
   templateDetails,
-  templateDurationMinutes,
+  templateTime,
   updateTemplateSchema,
   type EventTemplate,
   type SaveTemplateResult,
@@ -63,6 +63,7 @@ const TEMPLATE_FIELDS = {
   name: eventTemplates.name,
   title: eventTemplates.title,
   durationMinutes: eventTemplates.durationMinutes,
+  allDay: eventTemplates.allDay,
   color: eventTemplates.color,
   details: eventTemplates.details,
 }
@@ -118,6 +119,7 @@ async function insertUnderCap(
           name: sql<string>`${template.name}::text`.as('name'),
           title: sql<string>`${template.title}::text`.as('title'),
           durationMinutes: sql<number>`${template.durationMinutes}::integer`.as('duration_minutes'),
+          allDay: sql<boolean>`${template.allDay}::boolean`.as('all_day'),
           color: sql<string | null>`${template.color}::text`.as('color'),
           details: sql<EventTemplate['details']>`${JSON.stringify(template.details)}::jsonb`.as(
             'details',
@@ -137,7 +139,7 @@ async function insertUnderCap(
 
 /**
  * Saves one of the caller's events as a template. The event is re-read by id
- * AND owner, and only its title, duration, color and details are copied (no
+ * AND owner, and only its title, duration, all-day flag, color and details are copied (no
  * exercise block; links re-validated https-only), then inserted under the cap
  * by `insertUnderCap`.
  */
@@ -155,6 +157,7 @@ export async function saveEventAsTemplate(input: unknown): Promise<SaveTemplateR
         title: events.title,
         startAt: events.startAt,
         endAt: events.endAt,
+        allDay: events.allDay,
         color: events.color,
         details: events.details,
       })
@@ -164,12 +167,11 @@ export async function saveEventAsTemplate(input: unknown): Promise<SaveTemplateR
     const details = templateDetails(event.details)
     if (details === null) return INVALID_DETAILS
     const title = keptTitle(event.title, name)
-    const durationMinutes = templateDurationMinutes(event.startAt, event.endAt)
 
     return await insertUnderCap(userId, {
       name,
       title,
-      durationMinutes,
+      ...templateTime(event),
       color: event.color,
       details,
     })
@@ -243,12 +245,12 @@ export async function updateTemplate(input: unknown): Promise<SaveTemplateResult
   if ('error' in caller) return caller
   const parsed = updateTemplateSchema.safeParse(input)
   if (!parsed.success) return invalid(parsed.error)
-  const { id, name, title, durationMinutes, color, details } = parsed.data
+  const { id, name, title, durationMinutes, allDay, color, details } = parsed.data
 
   try {
     const [row] = await db
       .update(eventTemplates)
-      .set({ name, title, durationMinutes, color, details, updatedAt: sql`now()` })
+      .set({ name, title, durationMinutes, allDay, color, details, updatedAt: sql`now()` })
       .where(and(eq(eventTemplates.id, id), eq(eventTemplates.userId, caller.userId)))
       .returning(TEMPLATE_FIELDS)
     if (!row) return NOT_FOUND_TEMPLATE

@@ -41,6 +41,7 @@ vi.mock('@/db/schema', () => ({
     name: 'eventTemplates.name',
     title: 'eventTemplates.title',
     durationMinutes: 'eventTemplates.durationMinutes',
+    allDay: 'eventTemplates.allDay',
     color: 'eventTemplates.color',
     details: 'eventTemplates.details',
     updatedAt: 'eventTemplates.updatedAt',
@@ -51,6 +52,7 @@ vi.mock('@/db/schema', () => ({
     title: 'events.title',
     startAt: 'events.startAt',
     endAt: 'events.endAt',
+    allDay: 'events.allDay',
     color: 'events.color',
     details: 'events.details',
   },
@@ -78,6 +80,7 @@ import { revalidatePath } from 'next/cache'
 import { eventTemplates, events, users } from '@/db/schema'
 import {
   MAX_TEMPLATES,
+  MAX_TEMPLATE_DURATION_MINUTES,
   MAX_TEMPLATE_TITLE_LENGTH,
   TEMPLATE_CAP_ERROR,
   TEMPLATE_DETAILS_ERROR,
@@ -99,6 +102,7 @@ const STORED_EVENT = {
   title: 'Gym',
   startAt: new Date('2026-12-10T10:00:00Z'),
   endAt: new Date('2026-12-10T11:30:00Z'),
+  allDay: false,
   color: 'green',
   details: [NOTE, EXERCISE],
 }
@@ -114,6 +118,7 @@ const SAVED = {
   name: 'Leg day',
   title: 'Gym',
   durationMinutes: 90,
+  allDay: false,
   color: 'green',
   details: [NOTE],
 }
@@ -122,6 +127,7 @@ const TEMPLATE_INPUT = {
   name: ' Leg day ',
   title: ' Gym ',
   durationMinutes: 90,
+  allDay: false,
   color: 'green',
   details: [NOTE, EXERCISE],
 }
@@ -239,6 +245,7 @@ describe('saveEventAsTemplate', () => {
       title: events.title,
       startAt: events.startAt,
       endAt: events.endAt,
+      allDay: events.allDay,
       color: events.color,
       details: events.details,
     })
@@ -277,6 +284,7 @@ describe('saveEventAsTemplate', () => {
       'name',
       'title',
       'durationMinutes',
+      'allDay',
       'color',
       'details',
       'createdAt',
@@ -288,10 +296,26 @@ describe('saveEventAsTemplate', () => {
     expect(built.fields.name?.values).toEqual(['Leg day'])
     expect(built.fields.title?.values).toEqual(['Gym'])
     expect(built.fields.durationMinutes?.values).toEqual([90])
+    expect(built.fields.allDay).toMatchObject({ values: [false], alias: 'all_day' })
     expect(built.fields.color?.values).toEqual(['green'])
     // The exercise block is dropped; only the note is kept.
     expect(built.fields.details?.values).toEqual([JSON.stringify([NOTE])])
     expectTemplatesRevalidated()
+  })
+
+  it('saves an all-day event as an all-day template, a whole day long (#368)', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        ...STORED_EVENT,
+        startAt: new Date('2026-12-10T00:00:00Z'),
+        endAt: new Date('2026-12-10T23:59:00Z'),
+        allDay: true,
+      },
+    ])
+    await saveEventAsTemplate({ eventId: EVENT_ID, name: 'Leg day' })
+    const built = insertedSelect()
+    expect(built.fields.allDay?.values).toEqual([true])
+    expect(built.fields.durationMinutes?.values).toEqual([MAX_TEMPLATE_DURATION_MINUTES])
   })
 
   it('stores each block’s own Shared flag exactly as the event has it', async () => {
@@ -458,6 +482,7 @@ describe('createTemplate', () => {
       'name',
       'title',
       'durationMinutes',
+      'allDay',
       'color',
       'details',
       'createdAt',
@@ -467,9 +492,25 @@ describe('createTemplate', () => {
     expect(built.fields.name?.values).toEqual(['Leg day'])
     expect(built.fields.title?.values).toEqual(['Gym'])
     expect(built.fields.durationMinutes?.values).toEqual([90])
+    expect(built.fields.allDay).toMatchObject({ values: [false], alias: 'all_day' })
     expect(built.fields.color?.values).toEqual(['green'])
     expect(built.fields.details?.values).toEqual([JSON.stringify([NOTE])])
     expectTemplatesRevalidated()
+  })
+
+  it('keeps the all-day flag it is given (#368)', async () => {
+    await createTemplate({
+      ...TEMPLATE_INPUT,
+      allDay: true,
+      durationMinutes: MAX_TEMPLATE_DURATION_MINUTES,
+    })
+    expect(insertedSelect().fields.allDay?.values).toEqual([true])
+  })
+
+  it('refuses an all-day template shorter than the whole day, without a write (#368)', async () => {
+    const result = await createTemplate({ ...TEMPLATE_INPUT, allDay: true })
+    expect(result).toMatchObject({ code: 'invalid' })
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('keeps a null colour', async () => {
@@ -526,6 +567,7 @@ describe('updateTemplate', () => {
       'name',
       'title',
       'durationMinutes',
+      'allDay',
       'color',
       'details',
       'updatedAt',
@@ -534,6 +576,7 @@ describe('updateTemplate', () => {
       name: 'Leg day',
       title: 'Gym',
       durationMinutes: 90,
+      allDay: false,
       color: null,
       details: [NOTE],
     })
@@ -550,10 +593,28 @@ describe('updateTemplate', () => {
       name: eventTemplates.name,
       title: eventTemplates.title,
       durationMinutes: eventTemplates.durationMinutes,
+      allDay: eventTemplates.allDay,
       color: eventTemplates.color,
       details: eventTemplates.details,
     })
     expectTemplatesRevalidated()
+  })
+
+  it('writes the all-day flag it is given (#368)', async () => {
+    await updateTemplate({
+      ...TEMPLATE_INPUT,
+      id: TEMPLATE_ID,
+      allDay: true,
+      durationMinutes: MAX_TEMPLATE_DURATION_MINUTES,
+    })
+    const set = mockUpdateSet.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(set.allDay).toBe(true)
+  })
+
+  it('refuses an all-day template shorter than the whole day, without a write (#368)', async () => {
+    const result = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, allDay: true })
+    expect(result).toMatchObject({ code: 'invalid' })
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('says not found when no row of the caller matches', async () => {

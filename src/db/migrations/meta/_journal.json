@@ -400,6 +400,13 @@
       "when": 1797701791590,
       "tag": "0056_messages_client_message_id",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797785680476,
+      "tag": "0057_event_templates_all_day",
+      "breakpoints": true
     }
   ]
 }

@@ -16,6 +16,7 @@ const LEG_DAY: EventTemplate = {
   name: 'Leg day',
   title: 'Legs',
   durationMinutes: 90,
+  allDay: false,
   color: 'blue',
   details: [{ id: 'note-1', kind: 'note', text: 'Warm up first', shared: false }],
 }
@@ -50,6 +51,10 @@ function field(name: string): HTMLElement {
 
 function lengthField(): HTMLElement {
   return within(dialog()).getByRole('spinbutton', { name: 'Length in minutes' })
+}
+
+function allDaySwitch(): HTMLElement {
+  return within(dialog()).getByRole('switch', { name: 'All day' })
 }
 
 async function fillNew(user: ReturnType<typeof userEvent.setup>): Promise<void> {
@@ -120,10 +125,59 @@ describe('TemplateFormDialog (#828)', () => {
       name: 'Reading',
       title: 'Read a chapter',
       durationMinutes: 45,
+      allDay: false,
       color: null,
       details: [{ kind: 'checklist', label: 'Kit', items: [{ text: 'Book' }] }],
     })
     await waitFor(() => expect(savedMock).toHaveBeenCalledWith(created))
+  })
+
+  it('opens a new template timed, with All day off (#368)', () => {
+    renderDialog()
+    expect(allDaySwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(lengthField()).toBeInTheDocument()
+  })
+
+  it('All day hides the length and saves an all-day template (#368)', async () => {
+    saveMock.mockResolvedValue({ data: LEG_DAY })
+    const user = userEvent.setup()
+    renderDialog()
+
+    await fillNew(user)
+    await user.click(allDaySwitch())
+    expect(allDaySwitch()).toHaveAttribute('aria-checked', 'true')
+    expect(within(dialog()).queryByRole('spinbutton', { name: 'Length in minutes' })).toBeNull()
+    await save(user)
+
+    expect(saveMock.mock.calls[0]![0]).toMatchObject({
+      name: 'Reading',
+      allDay: true,
+      durationMinutes: 1440,
+    })
+  })
+
+  it('opens an all-day template with All day on and saves it all-day (#368)', async () => {
+    saveMock.mockResolvedValue({ data: LEG_DAY })
+    const user = userEvent.setup()
+    renderDialog({ ...LEG_DAY, durationMinutes: 1440, allDay: true })
+
+    expect(allDaySwitch()).toHaveAttribute('aria-checked', 'true')
+    expect(within(dialog()).queryByRole('spinbutton', { name: 'Length in minutes' })).toBeNull()
+    await save(user)
+
+    expect(saveMock.mock.calls[0]![0]).toMatchObject({ allDay: true, durationMinutes: 1440 })
+  })
+
+  it('turning All day off on an all-day template offers an hour, not the whole day (#368)', async () => {
+    saveMock.mockResolvedValue({ data: LEG_DAY })
+    const user = userEvent.setup()
+    renderDialog({ ...LEG_DAY, durationMinutes: 1440, allDay: true })
+
+    await user.click(allDaySwitch())
+    expect(lengthField()).toHaveValue(60)
+    await save(user)
+
+    expect(saveMock.mock.calls[0]![0]).toMatchObject({ allDay: false, durationMinutes: 60 })
   })
 
   it('sends a picked colour by its name', async () => {
@@ -246,6 +300,7 @@ describe('TemplateFormDialog (#828)', () => {
       name: 'Leg day',
       title: 'Legs',
       durationMinutes: 90,
+      allDay: false,
       color: null,
       details: 'x',
     })

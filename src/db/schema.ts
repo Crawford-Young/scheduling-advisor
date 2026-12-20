@@ -814,6 +814,9 @@ export const eventTemplates = pgTable(
     name: text('name').notNull(),
     title: text('title').notNull(),
     durationMinutes: integer('duration_minutes').notNull(),
+    // An all-day template (#368): applying it makes an all-day event; its
+    // duration_minutes is then the whole day.
+    allDay: boolean('all_day').notNull().default(false),
     color: text('color'),
     details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),

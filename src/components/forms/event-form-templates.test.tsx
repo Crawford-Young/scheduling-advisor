@@ -45,8 +45,27 @@ const MINE: EventTemplate = {
   name: 'Leg day',
   title: 'Gym',
   durationMinutes: 90,
+  allDay: false,
   color: 'green',
   details: [NOTE],
+}
+// Saved from an all-day event (#368): it stays all-day, a whole day long.
+const REST_DAY: EventTemplate = {
+  id: 'tpl-2',
+  name: 'Rest day',
+  title: 'Rest',
+  durationMinutes: 1440,
+  allDay: true,
+  color: 'blue',
+  details: [],
+}
+
+/** Local 00:00 and 23:59 of the seeded event's own day, as an all-day save sends them. */
+function seededDay(): { readonly startAt: string; readonly endAt: string } {
+  const day = new Date(TIMED.startAt)
+  const at = (hours: number, minutes: number): string =>
+    new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes).toISOString()
+  return { startAt: at(0, 0), endAt: at(23, 59) }
 }
 
 function renderDialog(props: Partial<EventFormDialogProps> = {}): {
@@ -122,6 +141,33 @@ describe('creating from one of my templates', () => {
     expect(submitted(onSubmit).allDay).toBe(true)
   })
 
+  it('makes an all-day event from an all-day template (#368)', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog({ myTemplates: [MINE, REST_DAY] })
+    expect(screen.getByRole('switch', { name: 'All day' })).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Rest day' }))
+
+    expect(screen.getByRole('switch', { name: 'All day' })).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const values = submitted(onSubmit)
+    expect(values.title).toBe('Rest')
+    expect(values.allDay).toBe(true)
+    expect({ startAt: values.startAt, endAt: values.endAt }).toEqual(seededDay())
+  })
+
+  it('keeps an all-day event all day with an all-day template', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog({
+      initialValues: { ...TIMED, allDay: true },
+      myTemplates: [REST_DAY],
+    })
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Rest day' }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(submitted(onSubmit).allDay).toBe(true)
+  })
+
   it('falls back to the default color for a template with none', async () => {
     const user = userEvent.setup()
     const { onSubmit } = renderDialog({
@@ -155,6 +201,43 @@ describe('picking a template while Fixed holds the time', () => {
     // Save sends no time for a stored-fixed event, so the shown end time stays the stored one.
     expect(screen.getByRole('textbox', { name: /title/i })).toHaveValue('Gym')
     expect(endMinute()).toBe('00')
+  })
+
+  it('leaves a fixed event timed when the template is all-day: Fixed locks All day', async () => {
+    const user = userEvent.setup()
+    renderDialog({ ...FIXED_EDIT, myTemplates: [REST_DAY] })
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Rest day' }))
+    expect(screen.getByRole('textbox', { name: /title/i })).toHaveValue('Rest')
+    expect(screen.getByRole('switch', { name: 'All day' })).not.toBeChecked()
+    expect(endMinute()).toBe('00')
+  })
+
+  it('keeps a new fixed event timed with an all-day template, filling the rest (#368)', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderDialog({
+      use24h: true,
+      myTemplates: [{ ...REST_DAY, details: [NOTE] }],
+    })
+    await user.click(screen.getByRole('switch', { name: /fixed/i }))
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Rest day' }))
+
+    expect(screen.getByRole('switch', { name: 'All day' })).not.toBeChecked()
+    expect(endMinute()).toBe('00')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const values = submitted(onSubmit)
+    expect(values.fixed).toBe(true)
+    expect(values.allDay).toBe(false)
+    expect({ startAt: values.startAt, endAt: values.endAt }).toEqual({
+      startAt: TIMED.startAt,
+      endAt: TIMED.endAt,
+    })
+    expect(values.title).toBe('Rest')
+    expect(values.color).toBe('blue')
+    expect(values.details).toHaveLength(1)
+    expect(values.details![0]).toMatchObject({ kind: 'note', text: 'Warm up first' })
+    expect(values.details![0]!.id).not.toBe(NOTE.id)
   })
 
   it('takes the template length once Fixed is switched off', async () => {

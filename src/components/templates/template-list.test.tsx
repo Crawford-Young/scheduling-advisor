@@ -16,8 +16,24 @@ const LEG_ID = '0b000000-0000-4000-8000-00000000000b'
 const READ_ID = '0c000000-0000-4000-8000-00000000000c'
 
 const TEMPLATES: readonly EventTemplate[] = [
-  { id: LEG_ID, name: 'Leg day', title: 'Legs', durationMinutes: 90, color: 'blue', details: [] },
-  { id: READ_ID, name: 'Reading', title: 'Read', durationMinutes: 30, color: null, details: [] },
+  {
+    id: LEG_ID,
+    name: 'Leg day',
+    title: 'Legs',
+    durationMinutes: 90,
+    allDay: false,
+    color: 'blue',
+    details: [],
+  },
+  {
+    id: READ_ID,
+    name: 'Reading',
+    title: 'Read',
+    durationMinutes: 30,
+    allDay: false,
+    color: null,
+    details: [],
+  },
 ]
 
 /** An outer form proves Enter in the rename field never submits one. */
@@ -90,6 +106,22 @@ describe('TemplateList', () => {
     expect(items[1]).toHaveTextContent('Read · 30 min · Default')
     expect(swatch(2)).toHaveClass('bg-emerald-700')
     expect(items[2]).toHaveTextContent('· Default')
+  })
+
+  it('says All day in place of the length for an all-day template (#368)', () => {
+    renderList([
+      {
+        ...TEMPLATES[0]!,
+        id: 'rest',
+        name: 'Rest day',
+        title: 'Rest',
+        durationMinutes: 1440,
+        allDay: true,
+      },
+    ])
+    const [item] = within(list()).getAllByRole('listitem')
+    expect(item).toHaveTextContent('Rest · All day · Blue')
+    expect(item).not.toHaveTextContent('24 h')
   })
 
   it('puts the row actions on their own full-width line on phones', () => {
@@ -314,6 +346,7 @@ describe('TemplateList', () => {
       name: 'Yoga',
       title: 'Yoga flow',
       durationMinutes: 60,
+      allDay: false,
       color: null,
       details: [],
     }
@@ -331,6 +364,7 @@ describe('TemplateList', () => {
       name: 'Yoga',
       title: 'Yoga flow',
       durationMinutes: 60,
+      allDay: false,
       color: null,
       details: [],
     })
@@ -373,6 +407,7 @@ describe('TemplateList', () => {
       name: 'Reading',
       title: 'Read a chapter',
       durationMinutes: 30,
+      allDay: false,
       color: null,
       details: [],
     })
