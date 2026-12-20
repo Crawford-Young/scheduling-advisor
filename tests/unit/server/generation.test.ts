@@ -1109,7 +1109,9 @@ describe('planSeriesGeneration — day variants', () => {
       details: note,
       dayVariants: [
         { weekday: 1, title: 'Morning A', details: [] },
-        { weekday: 2, details: [{ id: 'x', kind: 'mystery' }] as unknown as DetailBlock[] },
+        // Its own invalid list: parseStoredDetails reports a stored value once
+        // per process (#116), and an earlier case here reported `id: 'x'`.
+        { weekday: 2, details: [{ id: 'v2', kind: 'mystery' }] as unknown as DetailBlock[] },
       ],
     })
 
