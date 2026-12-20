@@ -1,5 +1,6 @@
-import type { Locator, Page, Response } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { openAfterFirstLoad } from '../support/first-load'
 import { axeViolations } from '../support/axe'
 import { seedCalendarWeekChips, seededEventStart } from '../support/database'
 import { E2E_TIMEZONE, SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
@@ -17,8 +18,6 @@ const MIN_TAP_TARGET_PX = 44
 // half; one header row puts it inside the first quarter.
 const PHONE_GRID_TOP_MAX_PX = PHONE_VIEWPORT.height / 4
 const COLD_ROUTE_TIMEOUT_MS = 90_000
-// A first load on a cold route plus its refresh, inside COLD_ROUTE_TIMEOUT_MS.
-const FIRST_LOAD_TIMEOUT_MS = 60_000
 const SETTLE_TIMEOUT_MS = 10_000
 const DAYS_PER_WEEK = 7
 const DAY_MS = 86_400_000
@@ -118,46 +117,13 @@ async function openView(page: Page, view: View, options: OpenOptions = {}): Prom
   const today = await seededDay()
   const date = options.date ?? today
   await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
-  await gotoAtRest(page, `/calendar?view=${view}&date=${date}`)
+  await openAfterFirstLoad(page, `/calendar?view=${view}&date=${date}`)
   if (theme !== undefined) {
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   }
   await expect(titleButton(page)).toBeVisible()
   await expect(viewRegion(page, view)).toBeVisible()
   return date
-}
-
-/**
- * The refresh that ends a browser's first load: the app shell stores the
- * browser's zone in the `tz` cookie, then re-reads the page once
- * (`ViewerTimeZoneSync`, an effect, so it runs only once hydrated). Before any
- * pick it is the page's only `fetch` GET of /calendar (the document is a
- * navigation, a server action a POST, a prefetch says so in its header).
- */
-function isFirstLoadRefresh(response: Response): boolean {
-  const request = response.request()
-  return (
-    request.method() === 'GET' &&
-    request.resourceType() === 'fetch' &&
-    request.headers()['next-router-prefetch'] === undefined &&
-    new URL(response.url()).pathname === '/calendar' &&
-    response.ok()
-  )
-}
-
-/**
- * Opens a calendar URL in a fresh context and resolves once that first load is
- * at rest: hydrated, and its one refresh read to the end. A pick made sooner
- * races the refresh, and its `?view=&date=` write once missed the 5 s URL
- * assertion under parallel load (#725). Only for a context's first load: a
- * later one finds the `tz` cookie set and never refreshes.
- */
-async function gotoAtRest(page: Page, url: string): Promise<void> {
-  const [refresh] = await Promise.all([
-    page.waitForResponse(isFirstLoadRefresh, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-    page.goto(url, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-  ])
-  await refresh.finished()
 }
 
 function viewRegion(page: Page, view: View): Locator {
@@ -629,7 +595,7 @@ test.describe('the phone default at 375px', () => {
     }
     const today = await seededDay()
     await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
-    await gotoAtRest(page, '/calendar')
+    await openAfterFirstLoad(page, '/calendar')
     if (theme !== undefined) {
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
     }
@@ -685,7 +651,7 @@ test.describe('the phone default at 375px', () => {
     const today = await seededDay()
     const date = addDays(today, DAYS_PER_WEEK)
     await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
-    await gotoAtRest(page, `/calendar?date=${date}`)
+    await openAfterFirstLoad(page, `/calendar?date=${date}`)
     await expect(viewRegion(page, '3day')).toBeVisible()
 
     await expect(dayHeaders(page, '3day')).toHaveText(
@@ -702,7 +668,7 @@ test.describe('the phone default at 375px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = '2026-11-01'
     await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
-    await gotoAtRest(page, '/calendar')
+    await openAfterFirstLoad(page, '/calendar')
     await expect(viewRegion(page, '3day')).toBeVisible()
     const backToDefault = async (): Promise<void> => {
       await chooseView(page, '3day')

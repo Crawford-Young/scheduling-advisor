@@ -1,5 +1,6 @@
-import type { Locator, Page, Response } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { openAfterFirstLoad } from '../support/first-load'
 import {
   eventsTitled,
   freshPrefix,
@@ -29,8 +30,6 @@ const EDITED_HOUR = 3
 const DESKTOP_VIEWPORT = { width: 1440, height: 900 }
 const PHONE_VIEWPORT = { width: 390, height: 844 }
 const COLD_ROUTE_TIMEOUT_MS = 90_000
-// A first load on a cold route plus its refresh, inside COLD_ROUTE_TIMEOUT_MS.
-const FIRST_LOAD_TIMEOUT_MS = 60_000
 const SETTLE_TIMEOUT_MS = 10_000
 const TITLE_SCOPE = 'E2E sleep edit'
 // A press this far into the chip from its left: clear of the hover-shrink strip on its right.
@@ -71,21 +70,6 @@ function testDay(index: number): TestDay {
   }
 }
 
-/**
- * The refresh that ends a browser's first load: the app shell stores the
- * browser's zone in the `tz` cookie, then re-reads the page once.
- */
-function isFirstLoadRefresh(response: Response): boolean {
-  const request = response.request()
-  return (
-    request.method() === 'GET' &&
-    request.resourceType() === 'fetch' &&
-    request.headers()['next-router-prefetch'] === undefined &&
-    new URL(response.url()).pathname === '/calendar' &&
-    response.ok()
-  )
-}
-
 /** Opens a column view on `date` (Day shows it, 3 days centre it, Week starts on it) at rest. */
 async function openAtRest(
   page: Page,
@@ -93,17 +77,9 @@ async function openAtRest(
   date: string,
   regionName: string,
 ): Promise<Locator> {
-  const [refresh] = await Promise.all([
-    page.waitForResponse(isFirstLoadRefresh, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-    page.goto(`/calendar?view=${view}&date=${date}`, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-  ])
-  await refresh.finished()
+  await openAfterFirstLoad(page, `/calendar?view=${view}&date=${date}`)
   const region = page.getByRole('region', { name: regionName, exact: true })
   await expect(region).toBeVisible()
-  // While a view transition runs the browser hit-tests every press to <html>.
-  await page.waitForFunction(
-    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
-  )
   return region
 }
 

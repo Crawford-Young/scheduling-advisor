@@ -1,4 +1,4 @@
-import type { Page, Request, Response, Route } from '@playwright/test'
+import type { Page, Request, Route } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import {
   CHAT_FIXTURE_ID,
@@ -7,6 +7,7 @@ import {
   seedChatFixtures,
 } from '../support/database'
 import { SIGNED_IN_ENABLED } from '../support/e2e-config'
+import { openAfterFirstLoad } from '../support/first-load'
 
 // #461: a session that ends while the chat is open. The next message is
 // answered 401 (by the proxy, or by the route's own auth()), the row offers
@@ -50,24 +51,6 @@ function appOrigin(baseURL: string | undefined): string {
  */
 function isSessionBound(url: URL, origin: string): boolean {
   return url.origin === origin && (url.pathname === CHAT_PATH || url.pathname.startsWith('/api/'))
-}
-
-/**
- * The refresh that ends a browser's first load: the app shell stores the
- * browser's zone in the `tz` cookie, then re-reads this page once
- * (`ViewerTimeZoneSync`). It is the page's only `fetch` GET of its own address
- * (the document is a navigation, a server action is a POST).
- */
-function isFirstLoadRefresh(response: Response, origin: string): boolean {
-  const request = response.request()
-  const url = new URL(response.url())
-  return (
-    request.method() === 'GET' &&
-    request.resourceType() === 'fetch' &&
-    url.origin === origin &&
-    url.pathname === CHAT_PATH &&
-    response.ok()
-  )
 }
 
 interface SessionGate {
@@ -142,12 +125,7 @@ test('an expired session sends the chat to /login and back to this chat', async 
   // The session ends only once the first load's refresh is answered. A refresh
   // the proxy sees signed out is itself sent to /login, which took the page
   // there before the row below could be read or pressed.
-  await Promise.all([
-    page.waitForResponse((response) => isFirstLoadRefresh(response, origin), {
-      timeout: FIRST_LOAD_TIMEOUT_MS,
-    }),
-    page.goto(CHAT_PATH, { timeout: FIRST_LOAD_TIMEOUT_MS }),
-  ])
+  await openAfterFirstLoad(page, CHAT_PATH, { origin, timeoutMs: FIRST_LOAD_TIMEOUT_MS })
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(CHAT_FIXTURE_TITLE)
 
   await gate.endSessionAtRest(sessionToken)
