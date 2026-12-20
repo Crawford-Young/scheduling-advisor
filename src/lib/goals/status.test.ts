@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { localDateKey } from '@/lib/check-in-prompt'
 import {
   PACE_TOLERANCE,
+  capUseOf,
   computeTargetStatus,
+  limitOf,
+  limitStatus,
   meets,
   periodOf,
   rollUpGoal,
+  rollUpTarget,
   runningLimitOf,
   type StatusEntry,
   type StatusInput,
@@ -1179,6 +1183,236 @@ describe('runningLimitOf names a lenient entry-window achievement target (#238)'
   })
 })
 
+describe('limitOf names every target with a cap or floor (#238)', () => {
+  it.each([
+    ['a running total at most', { aggregation: 'sum', comparator: 'lte' }, 'ceiling'],
+    ['a lowest at least', { aggregation: 'min', comparator: 'gte' }, 'floor'],
+    ['a weekly total at most', { kind: 'below', window: 'week', aggregation: 'sum' }, 'ceiling'],
+    [
+      'a monthly count at most',
+      { kind: 'below', window: 'month', aggregation: 'count' },
+      'ceiling',
+    ],
+    ['a daily highest at most', { kind: 'below', window: 'day', aggregation: 'max' }, 'ceiling'],
+    [
+      'a weekly total reached at most',
+      { window: 'week', aggregation: 'sum', comparator: 'lte' },
+      'ceiling',
+    ],
+    [
+      'a weekly total brought down',
+      { kind: 'change', window: 'week', aggregation: 'sum', value: -5, baseline: 20 },
+      'ceiling',
+    ],
+    // Not a cap used up: these can fall back, or ask for at least.
+    ['a weekly average at most', { kind: 'below', window: 'week', aggregation: 'avg' }, null],
+    ['a weekly lowest at most', { kind: 'below', window: 'week', aggregation: 'min' }, null],
+    ['each entry at most', { kind: 'below', window: 'entry', aggregation: 'latest' }, null],
+    ['a weekly total at least', { kind: 'above', window: 'week', aggregation: 'sum' }, null],
+    [
+      'a weekly total reached at least',
+      { window: 'week', aggregation: 'sum', comparator: 'gte' },
+      null,
+    ],
+    ['a weekly lowest at least', { window: 'week', aggregation: 'min', comparator: 'gte' }, null],
+  ] as const)('%s', (_name, fields, expected) => {
+    expect(limitOf({ ...BASE_TARGET, ...fields })).toBe(expected)
+  })
+})
+
+describe('a cap is judged by the share of it used (#238)', () => {
+  const TODAY = '2027-01-12'
+  const judge = (
+    fields: Partial<StatusTarget>,
+    entries: readonly StatusEntry[],
+    today = TODAY,
+    goal: StatusInput['goal'] = ONGOING,
+  ): {
+    readonly result: TargetStatusResult
+    readonly use: ReturnType<typeof capUseOf>
+    readonly shown: TargetStatusResult['status']
+  } => {
+    const input = {
+      target: { ...BASE_TARGET, ...fields },
+      dimension: 'count',
+      goal,
+      entries,
+      today,
+    } as const
+    const result = computeTargetStatus(input)
+    return { result, use: capUseOf(input, result), shown: limitStatus(input, result) }
+  }
+  const running = {
+    kind: 'reach',
+    aggregation: 'sum',
+    comparator: 'lte',
+    value: 100,
+    dueOn: '2027-02-28',
+  } as const
+  const weekly = { kind: 'below', window: 'week', aggregation: 'sum', value: 3 } as const
+  const reachedWeekly = {
+    window: 'week',
+    aggregation: 'sum',
+    comparator: 'lte',
+    value: 3,
+    dueOn: '2027-02-28',
+  } as const
+
+  it('a running limit under its cap is on track whatever its pace, until it goes over', () => {
+    const under = judge(running, [entry('2027-01-04', 10), entry('2027-01-05', 80)])
+    expect(under.result.status).toBe('behind')
+    expect(under.use).toEqual({ share: 0.9, used: 90, under: true })
+    expect(under.shown).toBe('on_track')
+    const over = judge(running, [entry('2027-01-04', 120)])
+    expect(over.use).toEqual({ share: 1, used: 120, under: false })
+    // A span-long total has no period to start afresh in: over the cap, it stays missed.
+    expect(over.shown).toBe('missed')
+    expect(judge(running, [entry('2027-01-04', 120)], '2027-02-20').shown).toBe('missed')
+    // Nothing logged yet uses none of the cap.
+    expect(judge(running, []).use).toEqual({ share: 0, used: 0, under: true })
+  })
+
+  it('a weekly limit reads the share used in the week holding today', () => {
+    // Jan 12 is a Tuesday: its week runs Jan 10 to 16. "2 of 3 = 67%".
+    const two = judge(weekly, [entry('2027-01-05', 3), entry('2027-01-11', 1), entry(TODAY, 1)])
+    expect(two.use?.share).toBeCloseTo(2 / 3, 10)
+    expect(two).toMatchObject({ use: { used: 2, under: true }, shown: 'on_track' })
+    // Over the cap, it is missed for the rest of the week.
+    const over = judge(weekly, [entry('2027-01-11', 4)])
+    expect(over).toMatchObject({ use: { share: 1, used: 4, under: false }, shown: 'missed' })
+    // Last week's total is not this week's: nothing logged yet uses none.
+    const fresh = { share: 0, used: 0, under: true }
+    expect(judge(weekly, [entry('2027-01-05', 3)]).use).toEqual(fresh)
+    // A highest has no value in an empty week, so this week shows no period at all.
+    const highest = { ...weekly, aggregation: 'max' } as const
+    expect(judge(highest, [entry('2027-01-05', 3)]).use).toEqual(fresh)
+  })
+
+  it('a monthly limit reads the month holding today', () => {
+    const monthly = { ...weekly, window: 'month', aggregation: 'count', value: 4 } as const
+    // A span from Jan 1, so January is a whole month and judged.
+    const january = { startedOn: '2027-01-01', targetDate: null } as const
+    const used = judge(monthly, [entry('2027-01-04', 1), entry('2027-01-11', 1)], TODAY, january)
+    expect(used.shown).toBe('on_track')
+    expect(used.use).toEqual({ share: 0.5, used: 2, under: true })
+  })
+
+  it("once its span is over, a windowed limit reads the period holding the span's last day", () => {
+    const ended = { startedOn: '2027-01-03', targetDate: '2027-01-09' } as const
+    const done = judge(weekly, [entry('2027-01-05', 2)], TODAY, ended)
+    expect(done.use?.share).toBeCloseTo(2 / 3, 10)
+    // Its last week (Jan 17 to 23) went empty: it used none, whatever an earlier week did.
+    const later = { startedOn: '2027-01-03', targetDate: '2027-01-23' } as const
+    expect(judge(weekly, [entry('2027-01-05', 3)], '2027-02-10', later).use).toEqual({
+      share: 0,
+      used: 0,
+      under: true,
+    })
+    const reached = judge(reachedWeekly, [entry('2027-01-05', 3)], '2027-03-10')
+    expect(reached.use).toEqual({ share: 0, used: 0, under: true })
+  })
+
+  it('once its span is over, the week its due date cuts short counts up to the due date', () => {
+    // Due Wed Feb 3: the week of Jan 31 ends there for this limit, though it is never judged whole.
+    const cut = { ...weekly, dueOn: '2027-02-03' }
+    const over = judge(cut, [entry('2027-01-05', 1), entry('2027-02-01', 5)], '2027-02-10')
+    expect(over.use).toEqual({ share: 1, used: 5, under: false })
+    const under = judge(cut, [entry('2027-01-05', 1), entry('2027-02-01', 2)], '2027-02-10')
+    expect(under.use).toEqual({ share: 2 / 3, used: 2, under: true })
+    // Entries after the due date do not count.
+    const late = judge(cut, [entry('2027-02-01', 2), entry('2027-02-05', 4)], '2027-02-10')
+    expect(late.use?.used).toBe(2)
+  })
+
+  it('a limit that has not started has no cap use', () => {
+    // Its span starts on a Tuesday: the leading part-week is shown, never judged.
+    const midweek = { ...weekly, startsOn: TODAY }
+    const early = judge(midweek, [entry(TODAY, 3)], '2027-01-13')
+    expect(early.result.status).toBe('upcoming')
+    expect(early).toMatchObject({ use: null, shown: 'upcoming' })
+    expect(judge(running, [], TODAY, { startedOn: '2027-02-01', targetDate: null })).toMatchObject({
+      use: null,
+      shown: 'upcoming',
+    })
+  })
+
+  it('a weekly total to bring under its cap is on track while this week is under', () => {
+    // Last week's 5 lags the pace down to 3; this week's 1 is under the cap.
+    const under = judge(reachedWeekly, [entry('2027-01-05', 5), entry('2027-01-11', 1)])
+    expect(under.result.status).toBe('behind')
+    expect(under.use?.share).toBeCloseTo(1 / 3, 10)
+    expect(under.shown).toBe('on_track')
+    // Over the cap this week too, it is missed for the rest of the week.
+    const over = judge(reachedWeekly, [entry('2027-01-05', 5), entry('2027-01-11', 4)])
+    expect(over).toMatchObject({ use: { share: 1, under: false }, shown: 'missed' })
+  })
+
+  describe('a windowed cap is judged by the period holding today while its span runs', () => {
+    const undated = { ...reachedWeekly, dueOn: null }
+
+    it.each([
+      ['over the cap both weeks', [entry('2027-01-05', 5), entry('2027-01-11', 4)], 'missed'],
+      ['first week only, 4 of 3', [entry('2027-01-11', 4)], 'missed'],
+      ['first week only, 2 of 3', [entry('2027-01-11', 2)], 'on_track'],
+      ['met last week, 4 this week', [entry('2027-01-05', 2), entry('2027-01-11', 4)], 'missed'],
+      ['met last week, 1 this week', [entry('2027-01-05', 2), entry('2027-01-11', 1)], 'on_track'],
+      ['a logged 0 this week', [entry('2027-01-11', 0)], 'on_track'],
+      ['nothing logged at all', [], 'no_data'],
+    ] as const)('%s', (_, entries, shown) => {
+      expect(judge(undated, entries).shown).toBe(shown)
+      expect(judge(reachedWeekly, entries).shown).toBe(shown)
+    })
+
+    it('starts afresh at on track in the next period', () => {
+      const entries = [entry('2027-01-05', 4), entry('2027-01-11', 1)]
+      expect(judge(undated, entries, '2027-01-06').shown).toBe('missed')
+      expect(judge(undated, entries, TODAY).shown).toBe('on_track')
+      expect(judge(weekly, entries, '2027-01-06').shown).toBe('missed')
+      expect(judge(weekly, entries, TODAY).shown).toBe('on_track')
+    })
+
+    it('reads as judged once its span is over', () => {
+      // Met in its first week; its last day (Feb 28, a period of its own) went over.
+      const entries = [entry('2027-01-05', 2), entry('2027-02-28', 4)]
+      const over = judge(reachedWeekly, entries, '2027-03-10')
+      expect(over).toMatchObject({ shown: over.result.status, use: { under: false } })
+      expect(over.shown).toBe('met')
+    })
+  })
+
+  it('a cap of 0 is used up by anything over it', () => {
+    const none = { ...weekly, value: 0 }
+    expect(judge(none, [entry('2027-01-11', 0)]).use).toEqual({ share: 0, used: 0, under: true })
+    expect(judge(none, [entry('2027-01-11', 2)]).use).toEqual({ share: 1, used: 2, under: false })
+  })
+
+  it('any other target has no cap and shows the status as judged, a floor included', () => {
+    const floor = { ...running, aggregation: 'min', comparator: 'gte', value: 5 } as const
+    const lagging = judge(
+      { kind: 'reach', aggregation: 'max', comparator: 'gte', value: 100, dueOn: '2027-02-28' },
+      [entry('2027-01-04', 1)],
+    )
+    expect(lagging).toMatchObject({ use: null, shown: 'behind' })
+    expect(judge(floor, [entry('2027-01-04', 9)]).use).toBeNull()
+  })
+
+  it('rollUpTarget hands the goal the status the card shows, and the limit side', () => {
+    const input = {
+      target: { ...BASE_TARGET, ...running },
+      dimension: 'count',
+      goal: ONGOING,
+      entries: [entry('2027-01-04', 90)],
+      today: TODAY,
+    } as const
+    const result = computeTargetStatus(input)
+    expect(rollUpTarget(input, result)).toEqual({
+      kind: 'reach',
+      limit: 'ceiling',
+      result: { ...result, status: 'on_track' },
+    })
+  })
+})
+
 describe('an entry-window lenient target reads 100% until it fails, then 0%', () => {
   // As a 0 low end does: a limit not yet broken is not "nearly done" at 90 of
   // 100, and a broken one never lifts the goal's headline.
@@ -1422,7 +1656,7 @@ describe('logged zeros, the unlogged flag and 0 low ends', () => {
       targetDate: null,
       today: '2027-01-05',
       doneEventCompleted: null,
-      targets: [{ kind: shape.kind, result }],
+      targets: [{ kind: shape.kind, limit: null, result }],
     })
     expect(rolled.progress).toBe(progress)
   })
@@ -1610,9 +1844,9 @@ describe('rollUpGoal', () => {
       targetDate: '2027-04-11',
       doneEventCompleted: false,
       targets: [
-        { kind: 'above', result: r('on_track', 0.4) },
-        { kind: 'reach', result: r('on_track', 0.69) },
-        { kind: 'checkpoint', result: r('met', 1) },
+        { kind: 'above', limit: null, result: r('on_track', 0.4) },
+        { kind: 'reach', limit: null, result: r('on_track', 0.69) },
+        { kind: 'checkpoint', limit: null, result: r('met', 1) },
       ],
     })
     expect(result.status).toBe('on_track')
@@ -1626,7 +1860,7 @@ describe('rollUpGoal', () => {
         kind: 'milestone',
         targetDate: '2027-04-11',
         doneEventCompleted: true,
-        targets: [{ kind: 'above', result: r('behind', 0.2) }],
+        targets: [{ kind: 'above', limit: null, result: r('behind', 0.2) }],
       }),
     ).toEqual({ status: 'met', progress: 1 })
   })
@@ -1637,13 +1871,14 @@ describe('rollUpGoal', () => {
       rollUpGoal({
         ...goal,
         targets: [
-          { kind: 'reach', result: r('met', 1) },
-          { kind: 'above', result: r('breached', 0) },
+          { kind: 'reach', limit: null, result: r('met', 1) },
+          { kind: 'above', limit: null, result: r('breached', 0) },
         ],
       }).status,
     ).toBe('met')
     expect(
-      rollUpGoal({ ...goal, targets: [{ kind: 'above', result: r('maintained', 1) }] }).status,
+      rollUpGoal({ ...goal, targets: [{ kind: 'above', limit: null, result: r('maintained', 1) }] })
+        .status,
     ).toBe('maintained')
   })
 
@@ -1654,7 +1889,7 @@ describe('rollUpGoal', () => {
         kind: 'milestone',
         targetDate: '2027-02-01',
         doneEventCompleted: false,
-        targets: [{ kind: 'reach', result: r('on_track', 0.5) }],
+        targets: [{ kind: 'reach', limit: null, result: r('on_track', 0.5) }],
       }),
     ).toEqual({ status: 'missed', progress: 0.5 })
   })
@@ -1664,9 +1899,9 @@ describe('rollUpGoal', () => {
       rollUpGoal({
         ...base,
         targets: [
-          { kind: 'above', result: r('maintained', 1) },
-          { kind: 'reach', result: r('behind', 0.2) },
-          { kind: 'below', result: r('breached', 0) },
+          { kind: 'above', limit: null, result: r('maintained', 1) },
+          { kind: 'reach', limit: null, result: r('behind', 0.2) },
+          { kind: 'below', limit: null, result: r('breached', 0) },
         ],
       }).status,
     ).toBe('breached')
@@ -1674,8 +1909,8 @@ describe('rollUpGoal', () => {
       rollUpGoal({
         ...base,
         targets: [
-          { kind: 'reach', result: r('met', 1) },
-          { kind: 'change', result: r('met', 1) },
+          { kind: 'reach', limit: null, result: r('met', 1) },
+          { kind: 'change', limit: null, result: r('met', 1) },
         ],
       }),
     ).toEqual({ status: 'maintained', progress: 1 })
@@ -1683,16 +1918,107 @@ describe('rollUpGoal', () => {
       rollUpGoal({
         ...base,
         targets: [
-          { kind: 'reach', result: r('no_data', 0) },
-          { kind: 'above', result: r('upcoming', 0) },
-          { kind: 'above', result: r('on_track', 0.5) },
+          { kind: 'reach', limit: null, result: r('no_data', 0) },
+          { kind: 'above', limit: null, result: r('upcoming', 0) },
+          { kind: 'above', limit: null, result: r('on_track', 0.5) },
         ],
       }).status,
     ).toBe('no_data')
   })
 
-  it('a goal with no targets has no data', () => {
-    expect(rollUpGoal({ ...base, targets: [] })).toEqual({ status: 'no_data', progress: 0 })
+  it('a goal with no targets has no data and no percent', () => {
+    expect(rollUpGoal({ ...base, targets: [] })).toEqual({ status: 'no_data', progress: null })
+  })
+
+  it('a ceiling counts by the status rollUpTarget judged; a floor holding counts as on track', () => {
+    // `limitStatus` already judged a ceiling by its cap: the goal takes its status as is.
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'below', limit: 'ceiling', result: r('missed', 1) },
+          { kind: 'above', limit: null, result: r('maintained', 1) },
+        ],
+      }).status,
+    ).toBe('missed')
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [{ kind: 'reach', limit: 'floor', result: r('behind', 1) }],
+      }).status,
+    ).toBe('on_track')
+    // A non-limit target behind its pace still reads Behind.
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('on_track', 1) },
+          { kind: 'reach', limit: null, result: r('behind', 0.2) },
+        ],
+      }).status,
+    ).toBe('behind')
+  })
+
+  it('a limit gone over its cap still counts against the goal', () => {
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('missed', 0) },
+          { kind: 'above', limit: null, result: r('maintained', 1) },
+        ],
+      }),
+    ).toEqual({ status: 'missed', progress: 1 })
+  })
+
+  it('progress is the mean of the non-limit targets, and null when every target is a limit', () => {
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('on_track', 1) },
+          { kind: 'reach', limit: null, result: r('on_track', 0.4) },
+          { kind: 'above', limit: null, result: r('on_track', 0.6) },
+        ],
+      }).progress,
+    ).toBeCloseTo(0.5, 10)
+    expect(
+      rollUpGoal({
+        ...base,
+        targets: [
+          { kind: 'reach', limit: 'ceiling', result: r('on_track', 1) },
+          { kind: 'reach', limit: 'floor', result: r('behind', 1) },
+        ],
+      }),
+    ).toEqual({ status: 'on_track', progress: null })
+    const milestone = {
+      ...base,
+      kind: 'milestone' as const,
+      targetDate: '2027-04-11',
+      doneEventCompleted: true,
+    }
+    expect(
+      rollUpGoal({
+        ...milestone,
+        targets: [{ kind: 'reach', limit: 'ceiling', result: r('on_track', 1) }],
+      }),
+    ).toEqual({ status: 'met', progress: null })
+    expect(
+      rollUpGoal({
+        ...milestone,
+        doneEventCompleted: null,
+        today: '2027-04-12',
+        targets: [{ kind: 'reach', limit: 'ceiling', result: r('met', 1) }],
+      }),
+    ).toEqual({ status: 'met', progress: null })
+    expect(
+      rollUpGoal({
+        ...milestone,
+        doneEventCompleted: null,
+        today: '2027-04-12',
+        targets: [{ kind: 'reach', limit: 'ceiling', result: r('on_track', 1) }],
+      }),
+    ).toEqual({ status: 'missed', progress: null })
   })
 })
 
@@ -1778,12 +2104,16 @@ describe('example D: marathon milestone (above week sum, reach entry max, checkp
   })
 
   it('goal: on track at 70% while the race is pending, met once it is completed', () => {
-    const targets = TARGETS.map(([, target]) => ({ kind: target.kind, result: compute(target) }))
+    const targets = TARGETS.map(([, target]) => ({
+      kind: target.kind,
+      limit: runningLimitOf({ ...BASE_TARGET, ...target }),
+      result: compute(target),
+    }))
     const goal = { kind: 'milestone', targetDate: MARATHON.targetDate, today: TODAY } as const
     const pending = rollUpGoal({ ...goal, doneEventCompleted: false, targets })
     expect(pending.status).toBe('on_track')
     expect(pending.progress).toBeCloseTo((0.4 + LONGEST_PROGRESS + 1) / 3, 10)
-    expect(Math.round(pending.progress * 100)).toBe(70)
+    expect(Math.round((pending.progress as number) * 100)).toBe(70)
     expect(rollUpGoal({ ...goal, doneEventCompleted: true, targets })).toEqual({
       status: 'met',
       progress: 1,

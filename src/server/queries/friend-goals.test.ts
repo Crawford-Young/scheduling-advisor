@@ -287,7 +287,7 @@ describe('getFriendGoalProgress', () => {
       {
         title: 'Finish the 10k',
         status: 'No data yet',
-        progressPercent: 0,
+        progressPercent: null,
         targetDate: '2027-03-01',
       },
     ])
@@ -297,6 +297,38 @@ describe('getFriendGoalProgress', () => {
       'goals',
       'goalTargets',
     ])
+  })
+
+  it('reads a limit under its cap as On track, past its pace, and a goal of limits with no percent (#238)', async () => {
+    // A running total of at most 30 km by Feb 28: 21 km by Jan 20 is over the pace, under the cap.
+    const cap = {
+      ...WEEKLY,
+      kind: 'reach',
+      window: 'entry',
+      comparator: 'lte',
+      dueOn: '2027-02-28',
+    }
+    state.rows.set('goals', [[RUN]])
+    state.rows.set('goalTargets', [[cap]])
+    state.rows.set('measures', [[{ id: MEASURE_ID, dimension: 'distance' }]])
+    state.rows.set('measureEntries', [[entry('2027-01-19', 12), entry('2027-01-18', 9)]])
+    expect(await getFriendGoalProgress(OWNER)).toEqual([
+      { title: 'Run 30 km a week', status: 'On track', progressPercent: null, targetDate: null },
+    ])
+  })
+
+  it('reads a weekly at-most total by this week alone, as the owner page does (#238)', async () => {
+    // The goal's first week: no week has closed, so only this week's use can judge it.
+    const cap = { ...WEEKLY, kind: 'reach', comparator: 'lte' }
+    const read = async (km: number): Promise<string | undefined> => {
+      state.rows.set('goals', [[RUN]])
+      state.rows.set('goalTargets', [[cap]])
+      state.rows.set('measures', [[{ id: MEASURE_ID, dimension: 'distance' }]])
+      state.rows.set('measureEntries', [[entry('2027-01-18', km)]])
+      return (await getFriendGoalProgress(OWNER))[0]?.status
+    }
+    expect(await read(9)).toBe('On track')
+    expect(await read(35)).toBe('Missed')
   })
 
   it('reads a target whose measure is gone as one with no entries, as the owner page does', async () => {

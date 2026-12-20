@@ -198,6 +198,28 @@ describe('GoalPage', () => {
     expect(head.parentElement).toHaveClass('flex', 'flex-wrap')
   })
 
+  it('heads a goal of limits only with its status word and no percent or bar (#238)', async () => {
+    const base = detail()
+    const [weekly] = base.goal.targets
+    // A running total of at most 30 mi: 18 used is on track, and a held limit is not progress.
+    const cap = {
+      ...weekly!,
+      kind: 'reach' as const,
+      window: 'entry' as const,
+      comparator: 'lte' as const,
+    }
+    getGoalMock.mockResolvedValue({ ...base, goal: { ...base.goal, targets: [cap] } })
+    await renderPage()
+    const head = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement
+    expect(within(head).getByText('On track')).toBeInTheDocument()
+    expect(head).not.toHaveTextContent('%')
+    expect(screen.queryByRole('progressbar', { name: 'Run more progress' })).not.toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Weekly running progress' })).toHaveAttribute(
+      'aria-valuenow',
+      '60',
+    )
+  })
+
   it('heads an ongoing goal with its status and no target date', async () => {
     await renderPage()
     const head = within(screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement)

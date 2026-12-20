@@ -101,6 +101,7 @@ describe('getCyGoals', () => {
               label: 'Lose 5 kg',
               status: 'On track',
               progressPercent: 52,
+              progressLabel: '52% there',
               rule: 'Latest: down 5.0 kg from 82.0 kg by Apr 4, 2027',
               reading: 'Now 79.4 kg, aiming for 77.0 kg',
               measureId: 'm1',
@@ -118,6 +119,32 @@ describe('getCyGoals', () => {
             { date: '2027-02-14', amount: '79.4 kg' },
             { date: '2027-02-01', amount: '80.6 kg' },
           ],
+        },
+      ],
+    })
+  })
+
+  it('names what a target percent means, and reads a limit under its cap as on track (#238)', async () => {
+    // A running total of at most 200, paced to Apr 4: 160 so far is over the pace, under the cap.
+    const cap = target({
+      label: 'Weigh-ins total',
+      kind: 'reach',
+      comparator: 'lte',
+      aggregation: 'sum',
+      value: 200,
+      baseline: null,
+    })
+    vi.mocked(getGoals).mockResolvedValueOnce(owned({ goals: [goal({ targets: [cap] })] }))
+    const result = await getCyGoals()
+    expect(result?.goals[0]).toMatchObject({
+      status: 'On track',
+      progressPercent: null,
+      targets: [
+        {
+          label: 'Weigh-ins total',
+          status: 'On track',
+          progressPercent: 80,
+          progressLabel: '80% used',
         },
       ],
     })
@@ -196,6 +223,7 @@ describe('getCyGoals', () => {
     expect(Object.keys(result?.goals[0]?.targets[0] ?? {}).sort()).toEqual([
       'label',
       'measureId',
+      'progressLabel',
       'progressPercent',
       'reading',
       'rule',

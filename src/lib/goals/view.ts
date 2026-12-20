@@ -1,9 +1,13 @@
 import { isCounting } from '@/lib/goals/builder'
 import {
+  capUseOf,
   computeTargetStatus,
+  limitStatus,
   rollUpGoal,
+  rollUpTarget,
   runningLimitOf,
   type Aggregation,
+  type CapUse,
   type GoalRollUp,
   type RunningLimit,
   type StatusPeriod,
@@ -109,14 +113,20 @@ export interface TargetView {
   readonly measureId: string
   readonly measureName: string
   readonly status: TargetStatus
+  /**
+   * The bar's fill: the target's progress, or for an "at most" limit (`limitOf`:
+   * running, or a daily, weekly or monthly one) the share of it used ("2 of 3"
+   * fills 67%), since a held limit is not progress (#238).
+   */
   readonly progressPercent: number
   /**
-   * Beside the status word: "60% there", or "Under the limit" ("Above the
-   * floor" for a floor) for a running limit not yet settled, whose progress
-   * reads 100% until it fails, so a "Behind" one is never shown as all the way
-   * there (#238).
+   * Beside the status word: "60% there"; "67% used" for an "at most" limit;
+   * "Above the floor" for a running floor not yet settled, whose progress
+   * reads 100% until it fails, so it is never shown as all the way there (#238).
    */
   readonly progressLabel: string
+  /** An "at most" limit with `NEAR_CAP_SHARE` or more used: its bar takes the warning tone. */
+  readonly nearCap: boolean
   /** What the target asks: "Weekly total: at least 20 mi". */
   readonly rule: string
   /**
@@ -180,7 +190,8 @@ export interface GoalView {
   readonly statusLabel: string
   /** "Target date: Apr 11, 2027 · 41 days left" for a milestone; null for an ongoing goal. */
   readonly targetDateLine: string | null
-  readonly progressPercent: number
+  /** The mean of its non-limit targets'; null (no % and no bar) when it has none (#238). */
+  readonly progressPercent: number | null
   readonly targets: readonly TargetView[]
   /** The linked habits' (series') titles, by title. */
   readonly habits: readonly string[]
@@ -189,6 +200,12 @@ export interface GoalView {
 type Period = Exclude<TargetWindow, 'entry'>
 
 const PERCENT = 100
+/**
+ * An "at most" limit this far used (80%: 4 of 5, 80 of 100 km) is near its cap:
+ * its bar takes the warning tone (#238). Judged on the share itself, not its
+ * rounded percent: 79.5% reads "80% used" but is not near.
+ */
+const NEAR_CAP_SHARE = 0.8
 const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change', 'checkpoint'])
 const WINDOW_ADJECTIVE: Readonly<Record<Period, string>> = {
   day: 'Daily',
@@ -310,22 +327,32 @@ function conditionOf(target: OwnerTarget, m: Measured): string {
   }
 }
 
-/** How a running limit reads while it has not failed: its side, never a percent. */
+/** How a running limit's reading names its side. */
 interface LimitWords {
   /** What the reading calls the threshold. */
   readonly name: string
   /** What the pace line does to the value by today. */
   readonly pace: string
-  /** The progress label while the limit holds. */
-  readonly holding: string
 }
 
 const LIMIT_WORDS: Readonly<Record<RunningLimit, LimitWords>> = {
-  ceiling: { name: 'limit', pace: 'pace allows', holding: 'Under the limit' },
-  floor: { name: 'floor', pace: 'pace needs at least', holding: 'Above the floor' },
+  ceiling: { name: 'limit', pace: 'pace allows' },
+  floor: { name: 'floor', pace: 'pace needs at least' },
 }
 
-function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured): string {
+/** A running floor's progress label while it holds: its 100% means "not yet failed". */
+const FLOOR_HOLDING = 'Above the floor'
+
+function readingOf(
+  target: OwnerTarget,
+  result: TargetStatusResult,
+  use: CapUse | null,
+  m: Measured,
+): string {
+  // A windowed ceiling reads the very value its bar and status do (#238).
+  if (use !== null && target.window !== 'entry') {
+    return periodReading(target, target.window, use.used, aimOf(target), m)
+  }
   const { current } = result
   if (current === null) return 'No entries yet'
   if (ACHIEVEMENT_KINDS.has(target.kind)) {
@@ -342,20 +369,45 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
     return `Now ${amount(m, current)}, aiming for ${amount(m, aimOf(target))}`
   }
   if (target.window === 'entry') return `Latest ${amount(m, current)}`
-  const now = PERIOD_NOW[target.window]
-  const accumulating = target.aggregation === 'sum' || target.aggregation === 'count'
-  if (accumulating && target.kind !== 'range') {
-    return `${plain(m, current)} of ${amount(m, target.value)} ${now}`
-  }
-  return `So far ${amount(m, current)} ${now}`
+  return periodReading(target, target.window, current, target.value, m)
 }
 
-/** A running limit's 100% means "not yet failed", not "done": it names its side instead. */
-function progressLabelOf(target: OwnerTarget, result: TargetStatusResult): string {
-  const unsettled = result.status === 'on_track' || result.status === 'behind'
-  const side = runningLimitOf(target)
-  if (unsettled && side !== null) return LIMIT_WORDS[side].holding
-  return `${Math.round(result.progress * PERCENT)}% there`
+/** A period's value so far: "2 of 3 this week" for a total, "So far 5 km this week" otherwise. */
+function periodReading(
+  target: OwnerTarget,
+  window: Period,
+  value: number,
+  of: number,
+  m: Measured,
+): string {
+  const now = PERIOD_NOW[window]
+  const accumulating = target.aggregation === 'sum' || target.aggregation === 'count'
+  if (accumulating && target.kind !== 'range')
+    return `${plain(m, value)} of ${amount(m, of)} ${now}`
+  return `So far ${amount(m, value)} ${now}`
+}
+
+/** A target's bar: its fill, the label beside its status word and its tone. */
+interface Bar {
+  readonly percent: number
+  readonly label: string
+  readonly nearCap: boolean
+}
+
+/**
+ * A limit's progress is no measure of being done (#238): an "at most" limit
+ * fills with the share of its cap used (`capUseOf`), and a running floor names
+ * its side while it holds, since its progress reads 1 until it fails.
+ */
+function barOf(target: OwnerTarget, result: TargetStatusResult, use: CapUse | null): Bar {
+  if (use !== null) {
+    const percent = Math.round(use.share * PERCENT)
+    return { percent, label: `${percent}% used`, nearCap: use.share >= NEAR_CAP_SHARE }
+  }
+  const percent = Math.round(result.progress * PERCENT)
+  const holding = result.status === 'on_track' || result.status === 'behind'
+  const label = runningLimitOf(target) === 'floor' && holding ? FLOOR_HOLDING : `${percent}% there`
+  return { percent, label, nearCap: false }
 }
 
 /** When a period went unjudged, it claims nothing about that period: it counts logged ones. */
@@ -479,7 +531,8 @@ const ACHIEVED_LABEL = 'Achieved'
 
 export interface GoalHeadline {
   readonly statusLabel: string
-  readonly progressPercent: number
+  /** Null for a goal of limits only, or no targets: it shows no percent (#238). */
+  readonly progressPercent: number | null
 }
 
 /** A goal's headline word and whole-percent progress from its roll-up. */
@@ -489,7 +542,7 @@ export function goalHeadline(kind: GoalKind, rollUp: GoalRollUp): GoalHeadline {
       kind === 'milestone' && rollUp.status === 'met'
         ? ACHIEVED_LABEL
         : STATUS_LABEL[rollUp.status],
-    progressPercent: Math.round(rollUp.progress * PERCENT),
+    progressPercent: rollUp.progress === null ? null : Math.round(rollUp.progress * PERCENT),
   }
 }
 
@@ -512,34 +565,32 @@ export function buildGoalView(
   const targets = goal.targets.map((target) => {
     const measure = measures.find((m) => m.id === target.measureId)
     const dimension = measure?.dimension ?? 'count'
-    const result = computeTargetStatus({
-      target,
-      dimension,
-      goal,
-      entries: measure?.entries ?? [],
-      today,
-    })
+    const judged = { target, dimension, goal, entries: measure?.entries ?? [], today }
+    const result = computeTargetStatus(judged)
     const m: Measured = {
       dimension,
       prefs,
       freeUnit: measure?.freeUnit ?? null,
       counting: isCounting(target, dimension),
     }
+    const use = capUseOf(judged, result)
+    const bar = barOf(target, result, use)
     const view: TargetView = {
       id: target.id,
       label: target.label,
       measureId: target.measureId,
       measureName: measure?.name ?? 'Unknown measure',
-      status: result.status,
-      progressPercent: Math.round(result.progress * PERCENT),
-      progressLabel: progressLabelOf(target, result),
+      status: limitStatus(judged, result),
+      progressPercent: bar.percent,
+      progressLabel: bar.label,
+      nearCap: bar.nearCap,
       rule: ruleOf(target, m),
-      reading: readingOf(target, result, m),
+      reading: readingOf(target, result, use, m),
       history: historyOf(target.window, result),
       hint: hintOf(target.window, dimension, result),
       chart: chartOf(target, goal, result, m, today),
     }
-    return { kind: target.kind, result, view }
+    return { ...rollUpTarget(judged, result), view }
   })
   const rollUp = rollUpGoal({
     kind: goal.kind,

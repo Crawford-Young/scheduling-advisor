@@ -71,7 +71,9 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             </div>
             <GoalActions goalId={goal.id} title={goal.title} archived={goal.archived} />
           </div>
-          <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+          {goal.progressPercent !== null && (
+            <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+          )}
         </section>
         {milestoneDate !== null && (
           <DoneEvent

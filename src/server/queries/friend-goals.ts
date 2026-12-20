@@ -6,6 +6,7 @@ import { localDateKey } from '@/lib/check-in-prompt'
 import {
   computeTargetStatus,
   rollUpGoal,
+  rollUpTarget,
   type StatusEntry,
   type StatusTarget,
 } from '@/lib/goals/status'
@@ -30,7 +31,8 @@ export interface FriendGoal {
   readonly title: string
   /** The headline word: "On track", "Behind", "Achieved"... */
   readonly status: string
-  readonly progressPercent: number
+  /** Null for a goal of limits only, or no targets: no percent (#238). */
+  readonly progressPercent: number | null
   /** A milestone's date (`YYYY-MM-DD`); null for an ongoing goal. */
   readonly targetDate: string | null
 }
@@ -180,14 +182,14 @@ async function sharedGoals(ownerId: string, gate: SQL | undefined): Promise<Frie
       .filter((t) => t.goalId === goal.id)
       .map((target) => {
         const measure = byMeasure.get(target.measureId)
-        const result = computeTargetStatus({
+        const input = {
           target,
           dimension: measure?.dimension ?? 'count',
           goal,
           entries: measure?.entries ?? [],
           today,
-        })
-        return { kind: target.kind, result }
+        }
+        return rollUpTarget(input, computeTargetStatus(input))
       })
     const headline = goalHeadline(
       goal.kind,

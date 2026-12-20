@@ -493,6 +493,96 @@ export function runningLimitOf(target: StatusTarget): RunningLimit | null {
   return cmp === 'lte' ? 'ceiling' : 'floor'
 }
 
+/**
+ * A limit's side (#238): a running limit (`runningLimitOf`), or a windowed "at
+ * most" (a daily, weekly or monthly `below`, or a bucketed achievement judged
+ * "at most") whose period value can only rise, so its cap is used up. Null for
+ * every other target, an "at most" average or lowest and a windowed floor included.
+ */
+export function limitOf(target: StatusTarget): RunningLimit | null {
+  if (target.window === 'entry') return runningLimitOf(target)
+  const cmp = capComparator(target)
+  return cmp === 'lte' && leniencyOf(target.aggregation, cmp) === 'lenient' ? 'ceiling' : null
+}
+
+function capComparator(target: StatusTarget): Comparator | null {
+  if (target.kind === 'below') return 'lte'
+  return ACHIEVEMENT_KINDS.has(target.kind) ? achievementThreshold(target).cmp : null
+}
+
+/** How much of a ceiling's cap is used (#238). */
+export interface CapUse {
+  /** The share used, at most 1: 2 of 3 is 2/3. */
+  readonly share: number
+  /** The value used, canonical: the one the share, the status and the reading all read. */
+  readonly used: number
+  /** The value used is within the cap. */
+  readonly under: boolean
+}
+
+/** What `capUseOf` and `limitStatus` read: the whole status input. */
+export interface CapInput extends StatusInput {}
+
+/**
+ * A windowed limit's entries in the period holding the span's last day (today
+ * while it runs, else its due date), from the span start to that day. A period
+ * the due date cuts short counts up to the due date, though never judged whole.
+ */
+function lastPeriodEntries({ target, goal, entries, today }: CapInput): StatusEntry[] {
+  const span = spanOf(target, goal, today)
+  const period = periodOf(target.window as Exclude<TargetWindow, 'entry'>, span.last)
+  const from = maxDate(period.start, span.start)
+  return entries.filter((e) => e.localDate >= from && e.localDate <= span.last)
+}
+
+/**
+ * The value a ceiling's use is read from: a running total's current value; a
+ * windowed limit's value in the period holding the span's last day, 0 when
+ * nothing was logged there.
+ */
+function usedOf(input: CapInput, result: TargetStatusResult): number {
+  const { target, dimension } = input
+  if (target.window === 'entry') return result.current ?? 0
+  // A ceiling's aggregation (sum, count or max) does not depend on entry order.
+  return aggregate(target.aggregation, dimension, lastPeriodEntries(input)) ?? 0
+}
+
+/**
+ * The share of a ceiling's cap used; null for any target that is not a
+ * ceiling, and for one that has not started, which has used nothing (#238).
+ */
+export function capUseOf(input: CapInput, result: TargetStatusResult): CapUse | null {
+  if (limitOf(input.target) !== 'ceiling' || result.status === 'upcoming') return null
+  const used = usedOf(input, result)
+  const cap =
+    input.target.kind === 'below' ? input.target.value : achievementThreshold(input.target).t
+  // A cap of 0 or less is used up by anything over it.
+  const share = cap <= 0 ? Number(used > cap) : Math.min(1, used / cap)
+  return { share, used, under: meets(used, 'lte', cap) }
+}
+
+/**
+ * The status a target shows, on its card and in its goal (#238). A ceiling
+ * within its cap is on track whatever its pace. A windowed one, while its span
+ * runs, is judged by the period holding today alone: over its cap it is missed
+ * for the rest of that period, under it on track (once anything is logged
+ * there), and the next period starts afresh. Every other target, and any
+ * ceiling over its cap otherwise, shows the status as judged.
+ */
+export function limitStatus(input: CapInput, result: TargetStatusResult): TargetStatus {
+  const use = capUseOf(input, result)
+  if (use === null) return result.status
+  const { target, goal, today } = input
+  const due = spanOf(target, goal, today).due
+  if (target.window !== 'entry' && (due === null || today <= due)) {
+    if (!use.under) return 'missed'
+    // While the span runs, its last day is today.
+    const logged = lastPeriodEntries(input).length > 0
+    return result.status === 'no_data' && !logged ? 'no_data' : 'on_track'
+  }
+  return use.under && result.status === 'behind' ? 'on_track' : result.status
+}
+
 function achievementPoints(input: StatusInput, span: Span, inSpan: readonly StatusEntry[]): Points {
   const { target, dimension, today } = input
   const { t, cmp } = achievementThreshold(target)
@@ -826,25 +916,58 @@ const SEVERITY: Readonly<Record<TargetStatus, number>> = {
   met: 6,
 }
 
+/** One target as its goal sees it: build it with `rollUpTarget`. */
+export interface RollUpTarget {
+  readonly kind: TargetKind
+  /** `limitOf(target)`: a limit's progress is no part of the goal's. */
+  readonly limit: RunningLimit | null
+  /** Its status as `limitStatus` reads it, the one its card shows. */
+  readonly result: TargetStatusResult
+}
+
 export interface RollUpInput {
   readonly kind: 'ongoing' | 'milestone'
   readonly targetDate: string | null
   readonly today: string
   /** The done event's completion; null when the goal has none. */
   readonly doneEventCompleted: boolean | null
-  readonly targets: readonly { readonly kind: TargetKind; readonly result: TargetStatusResult }[]
+  readonly targets: readonly RollUpTarget[]
 }
 
 export interface GoalRollUp {
   readonly status: TargetStatus
-  readonly progress: number
+  /** Null when the goal has no target but limits: a held limit is not progress (#238). */
+  readonly progress: number | null
 }
 
-/** A goal's headline status and progress (the mean of its targets', 1 when met). */
+/** A target as its goal rolls it up: its limit side and the status its card shows (#238). */
+export function rollUpTarget(input: CapInput, result: TargetStatusResult): RollUpTarget {
+  const status = limitStatus(input, result)
+  return { kind: input.target.kind, limit: limitOf(input.target), result: { ...result, status } }
+}
+
+/**
+ * The status a target lends its goal: the one its card shows, except that a
+ * running floor not yet broken counts as on track whatever its pace (#238).
+ */
+function rolledStatus(target: RollUpTarget): TargetStatus {
+  return target.limit === 'floor' && target.result.status === 'behind'
+    ? 'on_track'
+    : target.result.status
+}
+
+/**
+ * A goal's headline status (the worst its targets lend it) and progress: the
+ * mean of its non-limit targets' (1 when met), or null when it has none.
+ */
 export function rollUpGoal(input: RollUpInput): GoalRollUp {
   const { targets } = input
-  if (targets.length === 0) return { status: 'no_data', progress: 0 }
-  const progress = targets.reduce((total, t) => total + t.result.progress, 0) / targets.length
+  const counted = targets.filter((t) => t.limit === null)
+  const progress =
+    counted.length === 0
+      ? null
+      : counted.reduce((total, t) => total + t.result.progress, 0) / counted.length
+  if (targets.length === 0) return { status: 'no_data', progress }
   if (input.kind === 'milestone') {
     const achievements = targets.filter((t) => ACHIEVEMENT_KINDS.has(t.kind))
     const met =
@@ -852,14 +975,12 @@ export function rollUpGoal(input: RollUpInput): GoalRollUp {
       (input.doneEventCompleted === null &&
         achievements.length > 0 &&
         achievements.every((t) => t.result.status === 'met'))
-    if (met) return { status: 'met', progress: 1 }
+    if (met) return { status: 'met', progress: progress === null ? null : 1 }
     if (input.targetDate !== null && input.today > input.targetDate) {
       return { status: 'missed', progress }
     }
   }
-  const worst = targets
-    .map((t) => t.result.status)
-    .reduce((a, b) => (SEVERITY[b] < SEVERITY[a] ? b : a))
+  const worst = targets.map(rolledStatus).reduce((a, b) => (SEVERITY[b] < SEVERITY[a] ? b : a))
   // An ongoing goal is never met as a whole: its targets carry that.
   return { status: worst === 'met' ? 'maintained' : worst, progress }
 }

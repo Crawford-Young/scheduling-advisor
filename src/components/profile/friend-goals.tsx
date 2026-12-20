@@ -13,7 +13,8 @@ export interface FriendGoalItem {
   readonly title: string
   /** The headline word: "On track", "Behind", "Achieved"... */
   readonly status: string
-  readonly progressPercent: number
+  /** Null for a goal of limits only, or no targets: no percent and no bar (#238). */
+  readonly progressPercent: number | null
   /** A milestone's date (`YYYY-MM-DD`); null for an ongoing goal. */
   readonly targetDate: string | null
 }
@@ -42,12 +43,14 @@ export function FriendGoals({ goals }: FriendGoalsProps): React.JSX.Element | nu
             <p className="text-sm font-medium break-words">{goal.title}</p>
             <p className="text-muted-foreground flex flex-wrap gap-x-2 text-sm">
               <span className="text-foreground font-medium">{goal.status}</span>
-              <span>{`${goal.progressPercent}% there`}</span>
+              {goal.progressPercent !== null && <span>{`${goal.progressPercent}% there`}</span>}
               {goal.targetDate !== null && (
                 <span>{`Target date: ${formatLocalDate(goal.targetDate)}`}</span>
               )}
             </p>
-            <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+            {goal.progressPercent !== null && (
+              <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+            )}
           </li>
         ))}
       </ul>

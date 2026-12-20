@@ -21,7 +21,10 @@ export const MAX_CY_ENTRIES = 3
 export interface CyTarget {
   readonly label: string
   readonly status: string
+  /** The bar's fill: progress, or for an "at most" limit the share of it used (#238). */
   readonly progressPercent: number
+  /** What `progressPercent` means: "60% there", "90% used" or "Above the floor". */
+  readonly progressLabel: string
   /** What the target asks, in the owner's units: "Weekly total: at least 20 mi". */
   readonly rule: string
   /** Where it stands: "Now 79.4 kg, aiming for 77.0 kg". */
@@ -32,7 +35,8 @@ export interface CyTarget {
 export interface CyGoal {
   readonly title: string
   readonly status: string
-  readonly progressPercent: number
+  /** Null for a goal of limits only, or no targets, which shows no percent (#238). */
+  readonly progressPercent: number | null
   /** A milestone's date (`YYYY-MM-DD`); null for an ongoing goal. */
   readonly targetDate: string | null
   readonly targets: readonly CyTarget[]
@@ -65,6 +69,7 @@ function toCyGoal(view: GoalView): CyGoal {
       label: t.label,
       status: STATUS_LABEL[t.status],
       progressPercent: t.progressPercent,
+      progressLabel: t.progressLabel,
       rule: t.rule,
       reading: t.reading,
       measureId: t.measureId,

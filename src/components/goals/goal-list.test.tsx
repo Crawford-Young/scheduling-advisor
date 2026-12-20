@@ -13,6 +13,7 @@ const TARGET: TargetView = {
   status: 'on_track',
   progressPercent: 60,
   progressLabel: '60% there',
+  nearCap: false,
   rule: 'Weekly total: at least 30 km',
   reading: '18 of 30 km this week',
   history: null,
@@ -51,6 +52,15 @@ const GOALS: GoalView[] = [
   },
 ]
 
+const LIMITS_ONLY: GoalView = {
+  ...GOALS[0]!,
+  id: '33333333-3333-4333-8333-333333333333',
+  title: 'Spend less',
+  progressPercent: null,
+  targets: [],
+  habits: [],
+}
+
 describe('ProgressBar', () => {
   it('exposes its value to assistive tech and fills to it', () => {
     render(<ProgressBar percent={60} label="Run more progress" />)
@@ -65,6 +75,11 @@ describe('GoalStatusLine', () => {
     render(<GoalStatusLine status="behind" percent={40} />)
     expect(screen.getByText('Behind')).toHaveClass('text-warning-text')
     expect(screen.getByText('40% there')).toBeInTheDocument()
+  })
+
+  it('reads the status word alone when there is no percent (#238)', () => {
+    const { container } = render(<GoalStatusLine status="on_track" percent={null} />)
+    expect(container.querySelector('p')?.textContent).toBe('On track')
   })
 })
 
@@ -93,9 +108,17 @@ describe('GoalList', () => {
     expect(items[1]).not.toHaveTextContent('Habits:')
   })
 
+  it('shows no percent and no bar for a goal of limits only (#238)', () => {
+    render(<GoalList goals={[LIMITS_ONLY]} />)
+    const item = screen.getAllByRole('listitem')[0] as HTMLElement
+    expect(within(item).getByText('On track')).toBeInTheDocument()
+    expect(item).not.toHaveTextContent('%')
+    expect(within(item).queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {
     document.documentElement.className = theme
-    const { container } = render(<GoalList goals={GOALS} />)
+    const { container } = render(<GoalList goals={[...GOALS, LIMITS_ONLY]} />)
     expect(await axe(container)).toHaveNoViolations()
   })
 })
