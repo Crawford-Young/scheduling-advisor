@@ -13,7 +13,7 @@ export interface FriendGoalItem {
   readonly title: string
   /** The headline word: "On track", "Behind", "Achieved"... */
   readonly status: string
-  /** Null for a goal of limits only: no percent and no bar (#238). */
+  /** Null for a goal of limits only, or no targets: no percent and no bar (#238). */
   readonly progressPercent: number | null
   /** A milestone's date (`YYYY-MM-DD`); null for an ongoing goal. */
   readonly targetDate: string | null

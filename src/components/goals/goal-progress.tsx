@@ -8,6 +8,8 @@ const PERCENT_MAX = 100
 interface ProgressBarProps {
   readonly percent: number
   readonly label: string
+  /** What the value means when a bare percent would mislead: "90% used" (#238). */
+  readonly valueText?: string
   /** Fill in the warning tone: an "at most" limit near its cap (#238). */
   readonly warning?: boolean
 }
@@ -20,6 +22,7 @@ interface ProgressBarProps {
 export function ProgressBar({
   percent,
   label,
+  valueText,
   warning = false,
 }: ProgressBarProps): React.JSX.Element {
   return (
@@ -29,6 +32,7 @@ export function ProgressBar({
       aria-valuemin={0}
       aria-valuemax={PERCENT_MAX}
       aria-valuenow={percent}
+      aria-valuetext={valueText}
       className="bg-muted h-2 w-full overflow-hidden rounded-full"
     >
       <div
@@ -41,7 +45,7 @@ export function ProgressBar({
 
 interface GoalStatusLineProps {
   readonly status: TargetStatus
-  /** Null: no percent to show (a goal of limits only, #238), so the status word stands alone. */
+  /** Null: no percent to show (limits only, or no targets, #238): the status word stands alone. */
   readonly percent: number | null
   /** What follows the status word in place of "60% there"; a target passes its own. */
   readonly detail?: string

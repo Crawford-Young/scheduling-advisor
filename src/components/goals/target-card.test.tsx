@@ -35,10 +35,9 @@ describe('TargetCard', () => {
     expect(c.getByRole('heading', { level: 2, name: 'Weekly running' })).toBeInTheDocument()
     expect(c.getByText('On track')).toBeInTheDocument()
     expect(c.getByText('60% there')).toBeInTheDocument()
-    expect(c.getByRole('progressbar', { name: 'Weekly running progress' })).toHaveAttribute(
-      'aria-valuenow',
-      '60',
-    )
+    const bar = c.getByRole('progressbar', { name: 'Weekly running progress' })
+    expect(bar).toHaveAttribute('aria-valuenow', '60')
+    expect(bar).toHaveAttribute('aria-valuetext', '60% there')
     expect(c.getByText('Weekly total: at least 30 km')).toBeInTheDocument()
     expect(c.getByText('18 of 30 km this week')).toBeInTheDocument()
     expect(c.getByText('Met 5 of the last 6 weeks')).toBeInTheDocument()
@@ -47,7 +46,7 @@ describe('TargetCard', () => {
 
   const NEAR_CAP: TargetView = {
     ...WEEKLY,
-    status: 'behind',
+    status: 'on_track',
     progressPercent: 90,
     progressLabel: '90% used',
     nearCap: true,
@@ -57,13 +56,13 @@ describe('TargetCard', () => {
   it('shows a running limit by the share used, beside its status (#238)', () => {
     render(<TargetCard target={NEAR_CAP} />)
     const card = within(screen.getByRole('article', { name: 'Weekly running' }))
-    expect(card.getByText('Behind')).toBeInTheDocument()
+    expect(card.getByText('On track')).toBeInTheDocument()
     expect(card.getByText('90% used')).toBeInTheDocument()
     expect(card.queryByText(/% there/)).not.toBeInTheDocument()
-    expect(card.getByRole('progressbar', { name: 'Weekly running progress' })).toHaveAttribute(
-      'aria-valuenow',
-      '90',
-    )
+    const bar = card.getByRole('progressbar', { name: 'Weekly running progress' })
+    expect(bar).toHaveAttribute('aria-valuenow', '90')
+    // A screen reader hears the share used, not a bare "90%" read as progress.
+    expect(bar).toHaveAttribute('aria-valuetext', '90% used')
     expect(
       card.getByText('Now 90 km, limit 100 km; pace allows 24.46 km by today'),
     ).toBeInTheDocument()

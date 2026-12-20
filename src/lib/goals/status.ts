@@ -493,6 +493,70 @@ export function runningLimitOf(target: StatusTarget): RunningLimit | null {
   return cmp === 'lte' ? 'ceiling' : 'floor'
 }
 
+/**
+ * A limit's side (#238): a running limit (`runningLimitOf`), or a windowed "at
+ * most" (a daily, weekly or monthly `below`, or a bucketed achievement judged
+ * "at most") whose period value can only rise, so its cap is used up. Null for
+ * every other target, an "at most" average or lowest and a windowed floor included.
+ */
+export function limitOf(target: StatusTarget): RunningLimit | null {
+  if (target.window === 'entry') return runningLimitOf(target)
+  const cmp = capComparator(target)
+  return cmp === 'lte' && leniencyOf(target.aggregation, cmp) === 'lenient' ? 'ceiling' : null
+}
+
+function capComparator(target: StatusTarget): Comparator | null {
+  if (target.kind === 'below') return 'lte'
+  return ACHIEVEMENT_KINDS.has(target.kind) ? achievementThreshold(target).cmp : null
+}
+
+/** How much of a ceiling's cap is used (#238). */
+export interface CapUse {
+  /** The share used, at most 1: 2 of 3 is 2/3. */
+  readonly share: number
+  /** The value used is within the cap. */
+  readonly under: boolean
+}
+
+/** What `capUseOf` and `limitStatus` read: the target, its goal and today. */
+export type CapInput = Pick<StatusInput, 'target' | 'goal' | 'today'>
+
+/**
+ * The value a ceiling's use is read from: a running total's current value; a
+ * windowed limit's value in the period holding today (0 with nothing logged
+ * there), or in its last period once its span is over.
+ */
+function usedOf({ target, goal, today }: CapInput, result: TargetStatusResult): number {
+  if (target.window === 'entry') return result.current ?? 0
+  const { periods } = result
+  const held =
+    today > spanOf(target, goal, today).last
+      ? periods.at(-1)
+      : periods.find((p) => p.start <= today && today <= p.end)
+  return held?.value ?? 0
+}
+
+/** The share of a ceiling's cap used; null for any target that is not a ceiling (#238). */
+export function capUseOf(input: CapInput, result: TargetStatusResult): CapUse | null {
+  if (limitOf(input.target) !== 'ceiling') return null
+  const used = usedOf(input, result)
+  const cap =
+    input.target.kind === 'below' ? input.target.value : achievementThreshold(input.target).t
+  // A cap of 0 or less is used up by anything over it.
+  const share = cap <= 0 ? Number(used > cap) : Math.min(1, used / cap)
+  return { share, under: meets(used, 'lte', cap) }
+}
+
+/**
+ * The status a target shows, on its card and in its goal (#238): a ceiling
+ * within its cap is on track whatever its pace, and Behind only once over it.
+ * Every other target shows the status as judged.
+ */
+export function limitStatus(input: CapInput, result: TargetStatusResult): TargetStatus {
+  const use = capUseOf(input, result)
+  return use !== null && use.under && result.status === 'behind' ? 'on_track' : result.status
+}
+
 function achievementPoints(input: StatusInput, span: Span, inSpan: readonly StatusEntry[]): Points {
   const { target, dimension, today } = input
   const { t, cmp } = achievementThreshold(target)
@@ -826,10 +890,12 @@ const SEVERITY: Readonly<Record<TargetStatus, number>> = {
   met: 6,
 }
 
+/** One target as its goal sees it: build it with `rollUpTarget`. */
 export interface RollUpTarget {
   readonly kind: TargetKind
-  /** `runningLimitOf(target)`: a limit's progress is no part of the goal's. */
+  /** `limitOf(target)`: a limit's progress is no part of the goal's. */
   readonly limit: RunningLimit | null
+  /** Its status as `limitStatus` reads it, the one its card shows. */
   readonly result: TargetStatusResult
 }
 
@@ -848,12 +914,18 @@ export interface GoalRollUp {
   readonly progress: number | null
 }
 
+/** A target as its goal rolls it up: its limit side and the status its card shows (#238). */
+export function rollUpTarget(input: CapInput, result: TargetStatusResult): RollUpTarget {
+  const status = limitStatus(input, result)
+  return { kind: input.target.kind, limit: limitOf(input.target), result: { ...result, status } }
+}
+
 /**
- * The status a target lends its goal: a running limit not yet broken counts as
- * on track whatever its pace (#238), since under its cap it has not failed.
+ * The status a target lends its goal: the one its card shows, except that a
+ * running floor not yet broken counts as on track whatever its pace (#238).
  */
 function rolledStatus(target: RollUpTarget): TargetStatus {
-  return target.limit !== null && target.result.status === 'behind'
+  return target.limit === 'floor' && target.result.status === 'behind'
     ? 'on_track'
     : target.result.status
 }

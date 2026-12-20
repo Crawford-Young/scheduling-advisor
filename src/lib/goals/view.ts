@@ -1,8 +1,12 @@
 import { isCounting } from '@/lib/goals/builder'
 import {
+  capUseOf,
   computeTargetStatus,
+  limitStatus,
   rollUpGoal,
+  rollUpTarget,
   runningLimitOf,
+  type CapUse,
   type Aggregation,
   type GoalRollUp,
   type RunningLimit,
@@ -110,18 +114,18 @@ export interface TargetView {
   readonly measureName: string
   readonly status: TargetStatus
   /**
-   * The bar's fill: the target's progress, or for an "at most" running limit
-   * the share of it used ("2 of 3" fills 67%), since a held limit is not
-   * progress (#238).
+   * The bar's fill: the target's progress, or for an "at most" limit (`limitOf`:
+   * running, or a daily, weekly or monthly one) the share of it used ("2 of 3"
+   * fills 67%), since a held limit is not progress (#238).
    */
   readonly progressPercent: number
   /**
-   * Beside the status word: "60% there"; "67% used" for an "at most" running
-   * limit; "Above the floor" for a running floor not yet settled, whose progress
+   * Beside the status word: "60% there"; "67% used" for an "at most" limit;
+   * "Above the floor" for a running floor not yet settled, whose progress
    * reads 100% until it fails, so it is never shown as all the way there (#238).
    */
   readonly progressLabel: string
-  /** An "at most" running limit with `NEAR_CAP_SHARE` or more used: its bar takes the warning tone. */
+  /** An "at most" limit with `NEAR_CAP_SHARE` or more used: its bar takes the warning tone. */
   readonly nearCap: boolean
   /** What the target asks: "Weekly total: at least 20 mi". */
   readonly rule: string
@@ -197,10 +201,11 @@ type Period = Exclude<TargetWindow, 'entry'>
 
 const PERCENT = 100
 /**
- * An "at most" running limit this far used (80%: 4 of 5, 80 of 100 km) is near
- * its cap: its bar takes the warning tone (#238).
+ * An "at most" limit this far used (80%: 4 of 5, 80 of 100 km) is near its cap:
+ * its bar takes the warning tone (#238). Judged on the share itself, not its
+ * rounded percent: 79.5% reads "80% used" but is not near.
  */
-export const NEAR_CAP_SHARE = 0.8
+const NEAR_CAP_SHARE = 0.8
 const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change', 'checkpoint'])
 const WINDOW_ADJECTIVE: Readonly<Record<Period, string>> = {
   day: 'Daily',
@@ -371,30 +376,18 @@ interface Bar {
 }
 
 /**
- * The share of an "at most" limit used, at most 1: 2 of 3 is 2/3. Nothing
- * logged uses none; a cap of 0 or less is used up by anything over it.
+ * A limit's progress is no measure of being done (#238): an "at most" limit
+ * fills with the share of its cap used (`capUseOf`), and a running floor names
+ * its side while it holds, since its progress reads 1 until it fails.
  */
-function shareUsed(target: OwnerTarget, current: number | null): number {
-  if (current === null) return 0
-  const cap = aimOf(target)
-  if (cap <= 0) return current > cap ? 1 : 0
-  return Math.min(1, current / cap)
-}
-
-/**
- * A running limit's progress reads 1 until it fails, which is not "done" (#238):
- * an "at most" limit fills with the share used instead, and a floor names its
- * side while it holds.
- */
-function barOf(target: OwnerTarget, result: TargetStatusResult): Bar {
-  const side = runningLimitOf(target)
-  if (side === 'ceiling') {
-    const percent = Math.round(shareUsed(target, result.current) * PERCENT)
-    return { percent, label: `${percent}% used`, nearCap: percent >= NEAR_CAP_SHARE * PERCENT }
+function barOf(target: OwnerTarget, result: TargetStatusResult, use: CapUse | null): Bar {
+  if (use !== null) {
+    const percent = Math.round(use.share * PERCENT)
+    return { percent, label: `${percent}% used`, nearCap: use.share >= NEAR_CAP_SHARE }
   }
   const percent = Math.round(result.progress * PERCENT)
   const holding = result.status === 'on_track' || result.status === 'behind'
-  const label = side === 'floor' && holding ? FLOOR_HOLDING : `${percent}% there`
+  const label = runningLimitOf(target) === 'floor' && holding ? FLOOR_HOLDING : `${percent}% there`
   return { percent, label, nearCap: false }
 }
 
@@ -519,7 +512,7 @@ const ACHIEVED_LABEL = 'Achieved'
 
 export interface GoalHeadline {
   readonly statusLabel: string
-  /** Null when the goal has no target but limits: it shows no percent (#238). */
+  /** Null for a goal of limits only, or no targets: it shows no percent (#238). */
   readonly progressPercent: number | null
 }
 
@@ -566,13 +559,14 @@ export function buildGoalView(
       freeUnit: measure?.freeUnit ?? null,
       counting: isCounting(target, dimension),
     }
-    const bar = barOf(target, result)
+    const judged = { target, goal, today }
+    const bar = barOf(target, result, capUseOf(judged, result))
     const view: TargetView = {
       id: target.id,
       label: target.label,
       measureId: target.measureId,
       measureName: measure?.name ?? 'Unknown measure',
-      status: result.status,
+      status: limitStatus(judged, result),
       progressPercent: bar.percent,
       progressLabel: bar.label,
       nearCap: bar.nearCap,
@@ -582,7 +576,7 @@ export function buildGoalView(
       hint: hintOf(target.window, dimension, result),
       chart: chartOf(target, goal, result, m, today),
     }
-    return { kind: target.kind, limit: runningLimitOf(target), result, view }
+    return { ...rollUpTarget(judged, result), view }
   })
   const rollUp = rollUpGoal({
     kind: goal.kind,

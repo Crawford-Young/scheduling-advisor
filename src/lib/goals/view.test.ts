@@ -10,7 +10,6 @@ import {
   buildGoalView,
   buildMeasureViews,
   formatLocalDate,
-  NEAR_CAP_SHARE,
   goalHeadline,
   plainAmount,
 } from './view'
@@ -582,7 +581,7 @@ describe('buildGoalView', () => {
     // The goal's percent is the mean of its non-limit targets only.
     expect(over).toMatchObject({ status: 'missed', progressPercent: 100 })
     const under = view([10, 80])
-    expect(under.targets[0]).toMatchObject({ status: 'behind', progressPercent: 90 })
+    expect(under.targets[0]).toMatchObject({ status: 'on_track', progressPercent: 90 })
     // Under its cap the limit counts as on track for the goal, whatever its pace.
     expect(under).toMatchObject({
       status: 'on_track',
@@ -613,10 +612,15 @@ describe('buildGoalView', () => {
       progressLabel: '0% used',
       nearCap: false,
     })
-    // NEAR_CAP_SHARE of the cap used turns the bar to the warning tone.
-    expect(NEAR_CAP_SHARE).toBe(0.8)
+    // 80% of the cap used turns the bar to the warning tone, judged on the share
+    // itself: 79.5% shows as "80% used" yet is not near the cap.
     const total = target({ kind: 'reach', comparator: 'lte', aggregation: 'sum', value: 100 })
     expect(read(total, [79])).toMatchObject({ progressPercent: 79, nearCap: false })
+    expect(read(total, [79.5])).toMatchObject({
+      progressPercent: 80,
+      progressLabel: '80% used',
+      nearCap: false,
+    })
     expect(read(total, [80])).toMatchObject({ progressPercent: 80, nearCap: true })
     expect(read(total, [100])).toMatchObject({ status: 'on_track', nearCap: true })
     expect(read(total, [130])).toMatchObject({
@@ -629,6 +633,76 @@ describe('buildGoalView', () => {
     const none = target({ kind: 'reach', comparator: 'lte', aggregation: 'sum', value: 0 })
     expect(read(none, [0])).toMatchObject({ progressPercent: 0, nearCap: false })
     expect(read(none, [2])).toMatchObject({ status: 'missed', progressPercent: 100, nearCap: true })
+  })
+
+  it("a limit's card and its goal never disagree on whether it is under its cap (#238)", () => {
+    const limit = target({
+      kind: 'reach',
+      comparator: 'lte',
+      aggregation: 'sum',
+      value: 100,
+      dueOn: '2027-02-28',
+    })
+    const weekly = target({ kind: 'below', window: 'week', aggregation: 'sum', value: 3 })
+    const cases: readonly (readonly [OwnerTarget, readonly OwnerEntry[], string])[] = [
+      [limit, [entry('2027-01-04', 10), entry('2027-01-05', 80)], 'On track'],
+      [limit, [entry('2027-01-04', 120)], 'Missed'],
+      [weekly, [entry('2027-01-11', 2)], 'On track'],
+      [weekly, [entry('2027-01-11', 4)], 'Breached'],
+    ]
+    for (const [t, entries, word] of cases) {
+      const view = buildGoalView(
+        goal([t]),
+        [measure({ entries })],
+        '2027-01-12',
+        DEFAULT_UNIT_PREFS,
+      )
+      expect([STATUS_LABEL[view.targets[0]?.status ?? 'no_data'], view.statusLabel]).toEqual([
+        word,
+        word,
+      ])
+    }
+  })
+
+  it('a weekly or monthly at-most target is a limit: share used this period, no goal % (#238)', () => {
+    // Jan 12 is a Tuesday: its week runs Jan 10 to 16. Last week's 3 is not this week's.
+    const drinks = measure({
+      dimension: 'count',
+      entries: [entry('2027-01-05', 3), entry('2027-01-11', 1), entry('2027-01-12', 1)],
+    })
+    const weekly = target({ kind: 'below', window: 'week', aggregation: 'sum', value: 3 })
+    const monthly = target({
+      id: 't2',
+      kind: 'reach',
+      comparator: 'lte',
+      window: 'month',
+      aggregation: 'sum',
+      value: 6,
+      dueOn: '2027-03-31',
+    })
+    const steps = target({ id: 't3', kind: 'above', window: 'entry', value: 1 })
+    const view = buildGoalView(
+      goal([weekly, monthly, steps]),
+      [drinks],
+      '2027-01-12',
+      DEFAULT_UNIT_PREFS,
+    )
+    expect(view.targets[0]).toMatchObject({
+      status: 'on_track',
+      progressPercent: 67,
+      progressLabel: '67% used',
+      nearCap: false,
+    })
+    // January's 5 of 6.
+    expect(view.targets[1]).toMatchObject({
+      progressPercent: 83,
+      progressLabel: '83% used',
+      nearCap: true,
+    })
+    // Only the non-limit target counts toward the goal's percent.
+    expect(view.progressPercent).toBe(view.targets[2]?.progressPercent)
+    const alone = buildGoalView(goal([weekly]), [drinks], '2027-01-12', DEFAULT_UNIT_PREFS)
+    expect(alone.progressPercent).toBeNull()
   })
 
   it('a goal of limits only shows no percent (#238)', () => {
@@ -655,8 +729,9 @@ describe('buildGoalView', () => {
       buildGoalView(goal([t]), [spent], today, DEFAULT_UNIT_PREFS).targets[0]
     // Spans Jan 3 to Feb 28 (56 days); on Jan 12 the pace line from 10 to 100 is at 24.46,
     // and the check allows 10% of the 90 km span past it: 33.46.
+    // Under its cap it reads On track, pace or not: the pace shows in the reading.
     expect(view(limit, '2027-01-12')).toMatchObject({
-      status: 'behind',
+      status: 'on_track',
       progressPercent: 90,
       progressLabel: '90% used',
       nearCap: true,

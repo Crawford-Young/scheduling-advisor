@@ -25,6 +25,7 @@ export function TargetCard({ target }: TargetCardProps): React.JSX.Element {
       <ProgressBar
         percent={target.progressPercent}
         label={`${target.label} progress`}
+        valueText={target.progressLabel}
         warning={target.nearCap}
       />
       <div className="space-y-1 text-sm">
