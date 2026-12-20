@@ -51,7 +51,7 @@ import {
   smokeFailures,
   type SmokeSetResult,
 } from './oracle'
-import { buildEvalRequest, type ModelRequest } from './request'
+import { buildEvalRequest, requestPrefixFingerprint, type ModelRequest } from './request'
 import {
   meanInterval,
   newcombeDifference,
@@ -210,6 +210,8 @@ const measuredRequestSchema = measuredUsageSchema.extend({
 /** What `measure` saw, per model: the file a later sweep sizes its holds from. */
 const measurementSchema = z.object({
   version: z.literal(MEASUREMENT_VERSION),
+  /** Fingerprint of the request prefix (system prompt, tools) the run that wrote this file sent; absent in older files. */
+  requestFingerprint: z.string().optional(),
   models: z.record(
     z.string(),
     z.object({
@@ -801,9 +803,17 @@ async function measureReport(
 
   // This run's result for the models it checked; a failure recorded for another model stays.
   const checked = new Set([...armModels, graderModel])
+  // What an older file measured or verified carries over only when it was taken on this request
+  // shape: on another (or an unrecorded) one it sizes and verifies nothing for the next run.
+  const currentFingerprint = await requestPrefixFingerprint()
+  const sameShape = ctx.rawMeasurement?.requestFingerprint === currentFingerprint
+  const kept = sameShape ? ctx.rawMeasurement : null
   const probe = {
     failures: [...ctx.probeFailures.filter(({ model }) => !checked.has(model)), ...failures],
-    verified: [...ctx.probeVerified.filter((model) => !checked.has(model)), ...verifiedModels],
+    verified: [
+      ...(sameShape ? ctx.probeVerified.filter((model) => !checked.has(model)) : []),
+      ...verifiedModels,
+    ],
   }
   const requestsOf = (model: string): z.infer<typeof measuredRequestSchema>[] =>
     turnsOf(model).flatMap((record) => {
@@ -819,8 +829,9 @@ async function measureReport(
   const measuredNow = armModels.filter((model) => ownRequests.get(model)!.length > 0)
   const measurement: Measurement = {
     version: MEASUREMENT_VERSION,
+    requestFingerprint: currentFingerprint,
     models: {
-      ...ctx.rawMeasurement?.models,
+      ...kept?.models,
       ...Object.fromEntries(
         measuredNow.map((model) => [
           model,
@@ -835,7 +846,7 @@ async function measureReport(
       ),
     },
     graders: {
-      ...ctx.rawMeasurement?.graders,
+      ...kept?.graders,
       ...(graderUsage.success ? { [graderModel]: graderUsage.data } : {}),
     },
     probe,
@@ -1779,6 +1790,22 @@ async function run(
       `Worst case exceeds the cap (${usd(total)} worst case + ${usd(view.spentUsd)} spent is above ${usd(view.capUsd)}): the run stops at the cap, possibly before every request is sent. Each request is reserved in full before it is sent, so the cap holds; a re-run resumes what was left.`,
     )
   }
+  const paying = options.mode === 'smoke' || options.mode === 'sweep'
+  // Checked before any forecast verdict is drawn from the measurement: one taken on another
+  // request shape sizes and verifies nothing for this one.
+  if (paying && ctx.rawMeasurement !== null) {
+    const recorded = ctx.rawMeasurement.requestFingerprint
+    if (recorded === undefined) {
+      out(
+        'Warning: the measurement records no request fingerprint (written before they were recorded), so it cannot be checked against the request that would be sent; run measure again to record one.',
+      )
+    } else if (recorded !== (await requestPrefixFingerprint())) {
+      out(
+        'Refused: the measurement was taken on another request shape (the system prompt or the tools differ from the ones that would be sent now): nothing is sent. Run measure again.',
+      )
+      return EXIT_SMOKE_STOP
+    }
+  }
   // The one plan that is refused: the forecast for the shape asked for does not
   // fit, and which cases to leave out is not the harness's call.
   if (forecast?.measured && !forecast.fits) {
@@ -1788,7 +1815,6 @@ async function run(
     return EXIT_CAP_REACHED
   }
   const failedProbes = ctx.probeFailures
-  const paying = options.mode === 'smoke' || options.mode === 'sweep'
   if (paying && failedProbes.length > 0) {
     out(
       `Refused: the measurement names ${failedProbes.map(({ model, reason }) => `${model} (${reason})`).join(', ')} as failing the served-model check: nothing is sent. Stop and report; the owner decides. Run measure again once it is settled.`,

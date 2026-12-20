@@ -24,7 +24,7 @@ import {
 } from '../../../../evals/cy/cli'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import type { TokenUsage } from '../../../../evals/cy/ledger'
-import type { ModelRequest } from '../../../../evals/cy/request'
+import { requestPrefixFingerprint, type ModelRequest } from '../../../../evals/cy/request'
 import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
 
 const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
@@ -39,15 +39,17 @@ const AMBIENT_ENV = {
   ANTHROPIC_AUTH_TOKEN: 'ambient-test-token',
 }
 const SPENDING_MODES = ['measure', 'sweep', 'grade'] as const
-// Per million tokens, sized so one turn costs a readable amount.
+// Per million tokens. Output carries the whole price, so one turn costs a readable amount and a
+// worst case (the input estimate at the dearest input class, plus the output ceiling) is the
+// output ceiling plus a rounding crumb: it does not grow with the shipped prompt or tool set.
 const PRICE: ModelPrice = {
   verified: '2031-01',
-  inputPerMTok: 1000,
+  inputPerMTok: 0.001,
   outputPerMTok: 10_000,
-  cacheWritePerMTok: 200,
-  cacheReadPerMTok: 100,
+  cacheWritePerMTok: 0.001,
+  cacheReadPerMTok: 0.001,
 }
-/** Roomy enough for the worst case of the shipped request shape (every tool, the full prompt) at the test prices. */
+/** Roomy for the worst case of any request shape: that worst case is set by the output ceiling alone. */
 const CAP_USD = 400
 const CONFIG: EvalConfig = {
   ...EVAL_CONFIG,
@@ -88,14 +90,14 @@ const ROOMY_CAP_USD = 100_000
 const WORST_CASE_ABOVE_CAP = 'Worst case exceeds the cap'
 /** A cap no block is ever refused under: a case is held whole, at its worst case, before it is sent. */
 const ROOMY = { config: { ...CONFIG, capUsd: ROOMY_CAP_USD } }
-// 100 input + 600 cache read + 50 output at the prices above.
+// 100 input + 600 cache read + 50 output at the prices above: the 50 output tokens cost $0.50.
 const USAGE: TokenUsage = {
   inputTokens: 100,
   outputTokens: 50,
   cacheReadTokens: 600,
   cacheWriteTokens: 0,
 }
-const TURN_COST = 0.1 + 0.06 + 0.5
+const TURN_COST = 0.5
 /** A sound ledger file: 1 dollar spent and one 2 dollar reservation left open. */
 const LEDGER_BODY = {
   version: 2,
@@ -706,9 +708,9 @@ describe('cy-eval measure', () => {
     expect(h.output()).toContain(
       'Prefix cached on model-b (minimum cacheable prefix: not recorded): yes (a request after the first read from the cache)',
     )
-    // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 0.12 + 0.5)) / 4 = 0.675, from each model's own turns.
-    expect(h.output()).toContain('model-a: 4 turns x $0.6750 = $2.7000')
-    expect(h.output()).toContain('model-b: 4 turns x $0.6750 = $2.7000')
+    // Mean measured turn: 50 output tokens at $0.01 each, from each model's own turns.
+    expect(h.output()).toContain('model-a: 4 turns x $0.5000 = $2.0000')
+    expect(h.output()).toContain('model-b: 4 turns x $0.5000 = $2.0000')
     expect(lines).toHaveLength(MEASURE_REQUESTS)
     expect(h.ledger().entries).toHaveLength(MEASURE_REQUESTS)
     // Every model's own requests are in the measurement file.
@@ -726,9 +728,9 @@ describe('cy-eval measure', () => {
 
     expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
 
-    // 100 input + 600 cache read + 50 output = 0.66; with 10 output: 0.26.
-    expect(h.output()).toContain('model-a: 4 turns x $0.6600 = $2.6400')
-    expect(h.output()).toContain('model-b: 4 turns x $0.2600 = $1.0400')
+    // 50 output tokens cost 0.50; with 10 output: 0.10.
+    expect(h.output()).toContain('model-a: 4 turns x $0.5000 = $2.0000')
+    expect(h.output()).toContain('model-b: 4 turns x $0.1000 = $0.4000')
   })
 
   it('allows a second measure in the same results directory, keeping what was spent', async () => {
@@ -748,8 +750,8 @@ describe('cy-eval measure', () => {
 
     expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
 
-    // 8 turns at the measured $0.66.
-    expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
+    // 8 turns at the measured $0.50.
+    expect(h.output()).toContain('  measured (model turns, from the usage above): $4.0000')
     const grading = h
       .output()
       .match(
@@ -764,8 +766,8 @@ describe('cy-eval measure', () => {
         /^Expected spend: \$(\d+\.\d{4}) \(measured: the mean measured usage, every request sent once; /m,
       )
     expect(total).not.toBeNull()
-    expect(Number(total![1])).toBeCloseTo(5.28 + ceiling, 3)
-    expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
+    expect(Number(total![1])).toBeCloseTo(4 + ceiling, 3)
+    expect(h.output()).toContain('  measured (model turns, from the usage above): $4.0000')
     expect(h.output()).toMatch(
       /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} smoke grading \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$400\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
     )
@@ -808,8 +810,8 @@ describe('cy-eval measure', () => {
 
     expect(await h.run(['measure', '--confirm-spend', '--repeats', '500'])).toBe(EXIT_OK)
 
-    // 1000 turns per model at $0.66 is far past the cap on its own.
-    expect(h.output()).toContain('model-a: 1000 turns x $0.6600 = $660.0000')
+    // 1000 turns per model at $0.50 is far past the cap on its own (each turn's input side rounds up to a micro-dollar).
+    expect(h.output()).toContain('model-a: 1000 turns x $0.5000 = $500.0010')
     expect(h.output()).toMatch(
       /^Sweep fit: measured total \$\d+\.\d{4} .* against the cap of \$400\.0000: does NOT fit$/m,
     )
@@ -916,15 +918,15 @@ describe('cy-eval sweep', () => {
   it('says on a dry run that a worst case above the cap stops the run at the cap', async () => {
     const h = harness()
 
-    expect(await h.run(['sweep', '--cap-usd', '50'])).toBe(EXIT_OK)
+    expect(await h.run(['sweep', '--cap-usd', '5'])).toBe(EXIT_OK)
 
     expect(h.sent).toEqual([])
     expect(existsSync(h.results)).toBe(false)
     const worstCase = h.lines.find((line) => line.startsWith('Worst case: $'))
     expect(worstCase).toBeDefined()
-    expect(Number(/^Worst case: \$([\d.]+)/.exec(worstCase!)![1])).toBeGreaterThan(50)
+    expect(Number(/^Worst case: \$([\d.]+)/.exec(worstCase!)![1])).toBeGreaterThan(5)
     const warning = h.lines.find((line) => line.startsWith(WORST_CASE_ABOVE_CAP))
-    expect(warning).toContain('$50.0000')
+    expect(warning).toContain('$5.0000')
     expect(warning).toContain('the run stops at the cap, possibly before every request is sent')
     // The grading reserve and the total stand between the two.
     expect(h.lines.indexOf(warning!)).toBe(h.lines.indexOf(worstCase!) + 3)
@@ -1812,7 +1814,7 @@ describe('cy-eval: one budget per results directory', () => {
     expect(h.sent).toHaveLength(1)
     expect(h.jsonl('turns.jsonl')).toHaveLength(1)
     expect(h.output()).toMatch(
-      /Stopped: turn:model-a:\S+ was billed \$50\.1600, above its reservation of \$\d+\.\d{4}/,
+      /Stopped: turn:model-a:\S+ was billed \$50\.0000, above its reservation of \$\d+\.\d{4}/,
     )
     expect(h.output()).toContain(`${SWEEP_TURNS - 1} request(s) not sent`)
     expect(h.output()).not.toContain('Spend cap reached')
@@ -1844,7 +1846,7 @@ describe('cy-eval: one budget per results directory', () => {
     expect(readFileSync(file, 'utf8')).toBe(before)
     expect(readdirSync(h.results).sort()).toEqual(['ledger.json', 'turns.jsonl'])
     expect(h.lines.at(-1)).toMatch(
-      /^Refused: .* is blocked: turn:model-a:\S+ \(ledger entry r1\) was billed \$50\.1600, above its reservation of \$\d+\.\d{4}/,
+      /^Refused: .* is blocked: turn:model-a:\S+ \(ledger entry r1\) was billed \$50\.0000, above its reservation of \$\d+\.\d{4}/,
     )
     expect(h.lines.at(-1)).toContain(`remove the "blocked" key from ${file}`)
 
@@ -2257,6 +2259,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
         path.join(h.results, 'measurement.json'),
         JSON.stringify({
           ...CLEAN,
+          requestFingerprint: await requestPrefixFingerprint(),
           probe: {
             failures: [
               { model: 'model-b', reason: 'model mismatch (served x)' },
@@ -2288,9 +2291,13 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
       models: { 'model-a': entry(1111), 'model-b': entry(2222) },
       probe: { failures: [], verified: ['model-a', 'model-b', 'grader'] },
     }
-    function earlier(h: Harness, body: unknown = EARLIER): void {
+    /** An earlier file taken on the current request shape, so a re-measure merges with it. */
+    async function earlier(h: Harness, body: object = EARLIER): Promise<void> {
       mkdirSync(h.results, { recursive: true })
-      writeFileSync(path.join(h.results, 'measurement.json'), JSON.stringify(body))
+      writeFileSync(
+        path.join(h.results, 'measurement.json'),
+        JSON.stringify({ ...body, requestFingerprint: await requestPrefixFingerprint() }),
+      )
     }
     function modelsOf(
       h: Harness,
@@ -2304,7 +2311,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
 
     it('keeps the earlier entry of a model left out of this run', async () => {
       const h = harness(answeredBy({}))
-      earlier(h)
+      await earlier(h)
 
       expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
 
@@ -2319,7 +2326,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
           ? { ...served(turnReply(request), request.model), usage: undefined }
           : answeredBy({})(request),
       )
-      earlier(h)
+      await earlier(h)
 
       await h.run(['measure', '--confirm-spend'])
 
@@ -2347,7 +2354,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
 
     it('lifts a recorded failure of a sweep model that is not the measured one', async () => {
       const h = harness(answeredBy({}))
-      earlier(h, {
+      await earlier(h, {
         ...EARLIER,
         probe: { failures: [{ model: 'model-b', reason: 'old failure' }], verified: ['model-a'] },
       })
@@ -2362,7 +2369,7 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
 
     it('lifts a recorded failure of the grader once a clean full measure checked it', async () => {
       const h = harness(answeredBy({}))
-      earlier(h, {
+      await earlier(h, {
         ...EARLIER,
         probe: { failures: [{ model: 'grader', reason: 'old failure' }], verified: ['model-a'] },
       })
@@ -2514,6 +2521,145 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
 
       expect(h.output()).toMatch(/Refused: grader has not been verified/)
       expect(h.keysGiven).toEqual([])
+    })
+
+    describe('the request prefix fingerprint', () => {
+      function withFingerprint(h: Harness, requestFingerprint: string | undefined): void {
+        mkdirSync(h.results, { recursive: true })
+        writeFileSync(
+          path.join(h.results, 'measurement.json'),
+          JSON.stringify({
+            version: 1,
+            models: {},
+            ...(requestFingerprint === undefined ? {} : { requestFingerprint }),
+            probe: { failures: [], verified: ['model-a', 'model-b', 'grader'] },
+          }),
+        )
+      }
+
+      it('is recorded by measure', async () => {
+        const h = harness(answeredBy({}))
+
+        expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+        const written = JSON.parse(
+          readFileSync(path.join(h.results, 'measurement.json'), 'utf8'),
+        ) as { requestFingerprint?: string }
+        expect(written.requestFingerprint).toBe(await requestPrefixFingerprint())
+      })
+
+      it.each(['smoke', 'sweep'])(
+        'refuses a %s, dry or confirmed, on a measurement of another request shape',
+        async (mode) => {
+          const h = harness()
+          withFingerprint(h, 'f'.repeat(64))
+
+          expect(await h.run([mode], ROOMY)).toBe(EXIT_STOP)
+          expect(await h.run([mode, '--confirm-spend'], ROOMY)).toBe(EXIT_STOP)
+
+          expect(h.output()).toMatch(/Refused: the measurement was taken on another request shape/)
+          expect(h.output()).toContain('Run measure again')
+          expect(h.keysGiven).toEqual([])
+          expect(h.sent).toEqual([])
+        },
+      )
+
+      it('lets a matching fingerprint through without a word', async () => {
+        const h = harness()
+        withFingerprint(h, await requestPrefixFingerprint())
+
+        expect(await h.run(['sweep'], ROOMY)).toBe(EXIT_OK)
+
+        expect(h.output()).not.toMatch(/another request shape|no request fingerprint/)
+      })
+
+      describe('a partial re-measure', () => {
+        const REQUEST = { estimatedInputTokens: 4000, inputTokens: 400, outputTokens: 20 }
+
+        /** A file that sized and verified both models and the grader, on the given shape. */
+        function bothModels(h: Harness, requestFingerprint: string | undefined): void {
+          mkdirSync(h.results, { recursive: true })
+          writeFileSync(
+            path.join(h.results, 'measurement.json'),
+            JSON.stringify({
+              version: 1,
+              ...(requestFingerprint === undefined ? {} : { requestFingerprint }),
+              models: {
+                'model-a': { prefixCachedOnSecondRequest: false, requests: [REQUEST] },
+                'model-b': { prefixCachedOnSecondRequest: false, requests: [REQUEST] },
+              },
+              graders: { grader: { ...REQUEST, inputTokens: 40, outputTokens: 10 } },
+              probe: {
+                failures: [{ model: 'model-b', reason: 'model mismatch' }],
+                verified: ['model-b', 'other-grader'],
+              },
+            }),
+          )
+        }
+
+        function written(h: Harness): {
+          models: Record<string, unknown>
+          graders: Record<string, unknown>
+          probe: { failures: { model: string }[]; verified: string[] }
+        } {
+          return JSON.parse(readFileSync(path.join(h.results, 'measurement.json'), 'utf8'))
+        }
+
+        it.each([
+          ['another request shape', 'f'.repeat(64)],
+          ['no recorded request shape', undefined],
+        ])('drops what %s measured of the models it did not check', async (_name, recorded) => {
+          const h = harness(answeredBy({}))
+          bothModels(h, recorded)
+
+          expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+
+          const file = written(h)
+          expect(Object.keys(file.models)).toEqual(['model-a'])
+          expect(Object.keys(file.graders)).toEqual(['grader'])
+          expect(file.probe.verified).toEqual(['model-a', 'grader'])
+          expect(file.probe.failures.map(({ model }) => model)).toEqual(['model-b'])
+        })
+
+        it('leaves a following sweep over both models refusing the one it never checked', async () => {
+          const h = harness(answeredBy({}))
+          bothModels(h, 'f'.repeat(64))
+          // The failure is what a re-measure of model-b would clear; here it is not the point.
+          expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+          const body = written(h)
+          body.probe.failures = []
+          writeFileSync(path.join(h.results, 'measurement.json'), JSON.stringify(body))
+          const sentBefore = h.sent.length
+
+          expect(
+            await h.run(['sweep', '--confirm-spend', '--models', 'model-a,model-b'], ROOMY),
+          ).toBe(EXIT_STOP)
+
+          expect(h.output()).toMatch(/Refused: model-b has not been verified/)
+          expect(h.sent).toHaveLength(sentBefore)
+        })
+
+        it('keeps what a matching request shape measured of the others', async () => {
+          const h = harness(answeredBy({}))
+          bothModels(h, await requestPrefixFingerprint())
+
+          expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+
+          const file = written(h)
+          expect(Object.keys(file.models).sort()).toEqual(['model-a', 'model-b'])
+          expect(file.graders).toHaveProperty('grader')
+          expect(file.probe.verified).toEqual(['model-b', 'other-grader', 'model-a', 'grader'])
+        })
+      })
+
+      it('warns, and goes on, for a measurement file written before fingerprints', async () => {
+        const h = harness()
+        withFingerprint(h, undefined)
+
+        expect(await h.run(['sweep'], ROOMY)).toBe(EXIT_OK)
+
+        expect(h.output()).toMatch(/Warning: the measurement records no request fingerprint/)
+      })
     })
 
     it('keeps the graders of a models-free file and prints no sizing from it', async () => {

@@ -5,7 +5,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { loadCases } from '../../../../evals/cy/case-schema'
-import { EXIT_CAP_REACHED, EXIT_OK, main, type ProcessHooks } from '../../../../evals/cy/cli'
+import {
+  EXIT_CAP_REACHED,
+  EXIT_OK,
+  EXIT_SMOKE_STOP,
+  main,
+  type ProcessHooks,
+} from '../../../../evals/cy/cli'
 import { withVerifiedMeasurement } from './verified'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import { buildGraderRequest } from '../../../../evals/cy/grading'
@@ -551,6 +557,40 @@ describe('one fit figure', () => {
     expect(refused.lines.join('\n')).toContain('Measured forecast exceeds the cap')
     expect(swept.code).toBe(EXIT_OK)
     expect(swept.sent.length).toBeGreaterThan(0)
+  })
+
+  it('refuses a measurement of another request shape before it gives a forecast verdict', async () => {
+    const hand = measurementFile()
+    const stale = path.join(resultsDir(), 'stale.json')
+    writeFileSync(
+      stale,
+      JSON.stringify({
+        ...(JSON.parse(readFileSync(hand, 'utf8')) as object),
+        requestFingerprint: 'f'.repeat(64),
+      }),
+    )
+    const shape = ['--cases', casesDir(), '--concurrency', '2', '--results', resultsDir()]
+    const open = await run(['sweep', ...shape, '--measurement', hand])
+    const between = (
+      dollars(open.lines, 'Measured total:') +
+      dollars(open.lines, 'In-flight margin:') / 2
+    ).toFixed(4)
+
+    const fresh = await run(
+      ['sweep', ...shape, '--measurement', hand, '--cap-usd', between, '--confirm-spend'],
+      small(),
+    )
+    const refused = await run(
+      ['sweep', ...shape, '--measurement', stale, '--cap-usd', between, '--confirm-spend'],
+      small(),
+    )
+
+    // Without the check the same cap is a forecast refusal, so the figure does bite here.
+    expect(fresh.code).toBe(EXIT_CAP_REACHED)
+    expect(refused.code).toBe(EXIT_SMOKE_STOP)
+    expect(refused.lines.join('\n')).toContain('another request shape')
+    expect(refused.lines.join('\n')).not.toContain('Measured forecast exceeds the cap')
+    expect(refused.sent).toHaveLength(0)
   })
 
   describe('at a cap exactly on the figure, with requests in flight', () => {

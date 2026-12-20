@@ -4,8 +4,16 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { asSchema } from 'ai'
+import { z } from 'zod'
 import { evalCaseSchema, loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
-import { buildEvalRequest, estimateTokens, renderCaseContext } from '../../../../evals/cy/request'
+import {
+  buildEvalRequest,
+  buildRecordOnlyTools,
+  estimateTokens,
+  fingerprintPrefix,
+  renderCaseContext,
+  requestPrefixFingerprint,
+} from '../../../../evals/cy/request'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
 import { buildChatInstructions } from '@/lib/chat/request-parts'
@@ -191,5 +199,34 @@ describe('buildEvalRequest', () => {
     )
     expect(block).toContain('Morning swim — Tue, Thu 07:00 · target 2/wk · this week 1/2')
     expect(block).toContain('Team stand-up — Weekdays 09:30')
+  })
+})
+
+describe('the request prefix fingerprint', () => {
+  const TOOLS = { a: { description: 'first', inputSchema: z.object({ x: z.string() }) } }
+  const SHA256_HEX = /^[0-9a-f]{64}$/
+
+  it('is a stable sha-256 of the prefix, whatever the case', async () => {
+    const first = await fingerprintPrefix('prompt', buildRecordOnlyTools())
+    expect(first).toMatch(SHA256_HEX)
+    expect(await fingerprintPrefix('prompt', buildRecordOnlyTools())).toBe(first)
+    expect(await requestPrefixFingerprint()).toBe(
+      await fingerprintPrefix(buildSystemPrompt(), buildRecordOnlyTools()),
+    )
+  })
+
+  it('moves with the system prompt, a tool name, a description or an input schema', async () => {
+    const base = await fingerprintPrefix('prompt', TOOLS as never)
+    const variants = [
+      await fingerprintPrefix('prompt changed', TOOLS as never),
+      await fingerprintPrefix('prompt', { b: TOOLS.a } as never),
+      await fingerprintPrefix('prompt', { a: { ...TOOLS.a, description: 'other' } } as never),
+      await fingerprintPrefix('prompt', {
+        a: { ...TOOLS.a, inputSchema: z.object({ x: z.number() }) },
+      } as never),
+      await fingerprintPrefix('prompt', { ...TOOLS, c: TOOLS.a } as never),
+    ]
+    for (const variant of variants) expect(variant).not.toBe(base)
+    expect(new Set(variants).size).toBe(variants.length)
   })
 })
