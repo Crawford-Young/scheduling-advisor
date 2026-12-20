@@ -92,6 +92,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   // Escape; it moves no focus. The fab unmounts while the panel is open, so
   // focus goes into the panel once its content has loaded (the composer, or
   // the first header control when there is none) and back to the fab on close.
+  // A remounted surface (New chat) takes focus again, so surfaceKey is a dependency.
   const isPhoneRef = React.useRef(isPhone)
   React.useEffect(() => {
     isPhoneRef.current = isPhone
@@ -114,7 +115,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     openerRef.current = null
     if (isPhoneRef.current && opener?.isConnected) opener.focus()
     else fabWrapperRef.current?.querySelector('button')?.focus()
-  }, [isOpen, isLoading])
+  }, [isOpen, isLoading, surfaceKey])
 
   // Published so a layout modal (the sharing setup step) waits while chat is open.
   React.useEffect(() => {
@@ -135,7 +136,12 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         getTokenBalanceAction(),
       ])
       setTokenBalance(balance)
-      if (token !== loadTokenRef.current) return
+      if (token !== loadTokenRef.current) {
+        // A New chat already mounted its surface with the initial balance, which
+        // the surface seeds once: remount it so it sees the balance just read.
+        setSurfaceKey((key) => key + 1)
+        return
+      }
       if (latest) {
         const latestMessages = await getConversationMessagesAction(latest.id)
         if (token !== loadTokenRef.current) return

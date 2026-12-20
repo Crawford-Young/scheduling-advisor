@@ -66,6 +66,8 @@ vi.mock('@/components/chat/chat-surface', () => ({
     signupDeal,
     awaitingReply,
   }: MockChatSurfaceProps) => {
+    // Like the real surface, the balance is seeded from the first render only.
+    const [seededBalance] = React.useState(initialTokenBalance)
     React.useEffect(() => {
       chatSurfaceMountCount += 1
     }, [])
@@ -86,7 +88,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
         {/* Mirrors the real surface: the composer only exists with tokens left. */}
         {prefill === 'decoy' && <textarea aria-label="Not the composer" />}
-        {initialTokenBalance > 0 && <textarea aria-label="Message Cy" />}
+        {seededBalance > 0 && <textarea aria-label="Message Cy" />}
       </div>
     )
   },
@@ -866,6 +868,24 @@ describe('ChatPopup', () => {
       expect(screen.getByTestId('popup-model-value')).toHaveTextContent('sonnet')
       expect(screen.getByTestId('cs-awaiting-reply')).toHaveTextContent('false')
       expect(getConversationMessagesActionMock).not.toHaveBeenCalledWith('old')
+    })
+
+    it('still shows the composer, since the balance that arrives late is applied', async () => {
+      let deliverBalance: (balance: number) => void = () => {}
+      getTokenBalanceActionMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          deliverBalance = resolve
+        }),
+      )
+      render(<ChatPopup />)
+      openFab()
+      fireEvent.click(await screen.findByRole('button', { name: 'New chat' }))
+      await screen.findByTestId('chat-surface')
+      await act(async () => {
+        deliverBalance(50)
+      })
+      expect(screen.getByRole('textbox', { name: 'Message Cy' })).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus())
     })
   })
 

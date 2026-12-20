@@ -1,6 +1,6 @@
 'use client'
-import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import * as React from 'react'
+import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import Link from 'next/link'
 import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
