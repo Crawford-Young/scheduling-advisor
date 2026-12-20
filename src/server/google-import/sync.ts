@@ -126,7 +126,10 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
  * docs/agents/google-import.md.
  */
 const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
-/** Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with no row. */
+/**
+ * Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with
+ * no row, a move's with no row, or a kind change's spared-row check (#399).
+ */
 const DIVISION_BY_ZERO = '22012'
 const HTTP_CLIENT_ERROR = 400
 const HTTP_SERVER_ERROR = 500
@@ -1317,6 +1320,34 @@ function batchOf(
         ),
       ),
     )
+    // A kind change's retired row that delete spared (#399): an active link the
+    // plan writes onto another target, or none (a fallback), that still names a
+    // row the plan deleted names one that became fixed, completed, started,
+    // checked in or edited since the read. Moved off it, the link would leave
+    // the kept row unlinked beside the new target, so `1 / (count(*) = 0)`
+    // divides by zero, the whole batch rolls back as a lost lease, and the next
+    // run reads the row as kept and detaches the link on it (the plan's `retire`).
+    const retargeted = plan.links.flatMap((link) =>
+      link.state === 'active' &&
+      (link.eventId === null || !plan.eventDeletes.includes(link.eventId))
+        ? [link.googleEventId]
+        : [],
+    )
+    for (const ids of chunks(retargeted)) {
+      writes.push(
+        db
+          .select({ matched: sql<number>`1 / (count(*) = 0)::int` })
+          .from(googleEventLinks)
+          .where(
+            and(
+              ownLinks(userId, calendarId),
+              inArray(googleEventLinks.googleEventId, ids),
+              eq(googleEventLinks.state, 'active'),
+              inArray(googleEventLinks.eventId, plan.eventDeletes),
+            ),
+          ),
+      )
+    }
     // The links of rows that delete spared (#399): a row it removed took its
     // link's `event_id` with it (ON DELETE SET NULL), so an active link the plan
     // releases or drops that still names a row the plan deleted names one that
@@ -1349,7 +1380,28 @@ function batchOf(
       )
     }
   }
-  for (const rows of chunks(plan.eventInserts)) writes.push(db.insert(events).values(rows))
+  // A row of a series this batch did not insert names it only while it stands
+  // (#399): the person may delete the series after the run's read, and a row
+  // naming it would fail the batch on the foreign key. Read at write time, a gone
+  // series inserts the row with none, and the DELETE right after takes it out:
+  // nothing of a deleted series lands, and its links find no row (`standingRow`).
+  const inserted = new Set(plan.seriesInserts.map((series) => series.id))
+  const guarded: string[] = []
+  const insertRows = plan.eventInserts.map((row) => {
+    if (!row.seriesId || inserted.has(row.seriesId)) return row
+    // A generated occurrence carries no id of its own: it gets one here, for the DELETE.
+    const id = row.id ?? randomUUID()
+    guarded.push(id)
+    return { ...row, id, seriesId: standingSeries(row.seriesId, userId) }
+  })
+  for (const rows of chunks(insertRows)) writes.push(db.insert(events).values(rows))
+  for (const ids of chunks(guarded)) {
+    writes.push(
+      db
+        .delete(events)
+        .where(and(eq(events.userId, userId), inArray(events.id, ids), isNull(events.seriesId))),
+    )
+  }
   // Adopted rows join their new series (#756): after the series exist, while the
   // row is still linked here (the link deletes below drop its instance link), and
   // never another person's or another calendar's row. Not an edit, so the stamp stays.
@@ -1421,7 +1473,7 @@ function batchOf(
         .values(
           rows.map((link) => ({
             ...link,
-            ...standingRow(link, userId),
+            ...standingRow(link, userId, inserted),
             exdates: [...link.exdates],
             userId,
             calendarId,
@@ -1534,26 +1586,45 @@ function batchOf(
 }
 
 /**
- * A link's row, written only while it stands (#399): the person may delete it
- * after the run's read, and a link naming a row gone by the batch would fail it
- * on the foreign key. Read at write time, a gone row writes no `event_id` and
- * leaves its active link suppressed, as the person's delete between runs does.
+ * A series this batch did not insert, read at write time (#399): null once the
+ * person deleted it after the run's read.
+ */
+function standingSeries(seriesId: string, userId: string): SQL {
+  return sql`(select ${eventSeries.id} from ${eventSeries} where ${and(
+    eq(eventSeries.id, seriesId),
+    eq(eventSeries.userId, userId),
+  )})`
+}
+
+/**
+ * A link's target, written only while it stands (#399): the person may delete
+ * its row, or its series, after the run's read, and a link naming one gone by
+ * the batch would fail it on the foreign key. Read at write time, a gone target
+ * is written as none and leaves an active link suppressed, as the person's
+ * delete between runs does. A series this batch inserts stands.
  */
 function standingRow(
   link: SyncPlan['links'][number],
   userId: string,
-): { readonly eventId?: SQL; readonly state?: SQL } {
-  if (link.eventId === null) return {}
-  const row = sql`(select ${events.id} from ${events} where ${and(
-    eq(events.id, link.eventId),
-    eq(events.userId, userId),
-  )})`
-  return {
-    eventId: row,
-    ...(link.state === 'active'
-      ? { state: sql`case when ${row} is null then 'suppressed' else 'active' end` }
-      : {}),
+  inserted: ReadonlySet<string>,
+): { readonly eventId?: SQL; readonly seriesId?: SQL; readonly state?: SQL } {
+  if (link.eventId !== null) {
+    const row = sql`(select ${events.id} from ${events} where ${and(
+      eq(events.id, link.eventId),
+      eq(events.userId, userId),
+    )})`
+    return { eventId: row, ...standingState(link, row) }
   }
+  if (link.seriesId === null || inserted.has(link.seriesId)) return {}
+  const series = standingSeries(link.seriesId, userId)
+  return { seriesId: series, ...standingState(link, series) }
+}
+
+/** An active link's state on its target read at write time: suppressed once it is gone. */
+function standingState(link: SyncPlan['links'][number], target: SQL): { readonly state?: SQL } {
+  return link.state === 'active'
+    ? { state: sql`case when ${target} is null then 'suppressed' else 'active' end` }
+    : {}
 }
 
 /** The run after its claim: list, read, expand, plan, write. */
@@ -1808,8 +1879,10 @@ export async function syncGoogleCalendar(
     const { stage, original }: { readonly stage: Stage; readonly original: unknown } =
       err instanceof StageError ? err : { stage: 'write', original: err }
     if (stage === 'write' && sqlState(original) === DIVISION_BY_ZERO) {
-      // The guard matched no row: another run holds the calendar now, or it was
-      // deselected. Nothing applied, and its last_error is not this run's to write.
+      // The guard matched no row (another run holds the calendar now, or it was
+      // deselected), or a move or a kind change found the world changed since the
+      // read (#377, #399). Nothing applied, the next run reads again, and its
+      // last_error is not this run's to write.
       logger.info({ userId }, 'Google calendar sync lost its lease')
       return { kind: 'lost-lease' }
     }

@@ -3380,6 +3380,151 @@ describe('the batch', () => {
     expect(sqlText).toContain('"event_id" = excluded.event_id')
     expect(sqlText).toContain('"state" = excluded.state')
   })
+
+  /** A series the run read and did not insert: the person may delete it mid-run (#399). */
+  const STORED_SERIES = '66666666-6666-4666-8666-ffffffffffff'
+  /** The series a row or link names, read at write time (#399). */
+  const SERIES_ROW =
+    '(select "event_series"."id" from "event_series"' +
+    ' where ("event_series"."id" = ? and "event_series"."user_id" = ?))'
+  const OCCURRENCE = '77777777-7777-4777-8777-111111111111'
+
+  it('inserts a stored series’ rows only while it stands: a series deleted mid-run takes none (#399)', async () => {
+    const plan = everyWrite()
+    const row = (id: string, seriesId: string | null) => ({
+      ...plan.eventInserts[0]!,
+      id,
+      seriesId,
+    })
+    const newRow = '77777777-7777-4777-8777-222222222222'
+    const oneOff = '77777777-7777-4777-8777-333333333333'
+    // A generated occurrence, as generation plans it: no id of its own.
+    const generated = { ...plan.eventInserts[0]!, seriesId: STORED_SERIES }
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      eventInserts: [
+        row(OCCURRENCE, STORED_SERIES),
+        row(newRow, SERIES),
+        row(oneOff, null),
+        generated,
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    const insert = statements.findIndex((sql) => sql.startsWith('insert into "events"'))
+    // A stored series' row names it as it stands at write time; a series this
+    // batch inserted stands, and a one-off names none.
+    expect(statements[insert]!.split(SERIES_ROW)).toHaveLength(3)
+    expect(batchCalls()[insert]!.params.filter((param) => param === STORED_SERIES)).toHaveLength(2)
+    expect(batchCalls()[insert]!.params.filter((param) => param === SERIES)).toHaveLength(1)
+    // Right after the inserts, a row whose stored series was gone is removed:
+    // the batch leaves nothing of a series the person deleted, and its links find no row.
+    expect(statements[insert + 1]).toBe(
+      'delete from "events" where ("events"."user_id" = ? and "events"."id" in (?, ?)' +
+        ' and "events"."series_id" is null)',
+    )
+    const [, first, given] = batchCalls()[insert + 1]!.params
+    expect(first).toBe(OCCURRENCE)
+    // The generated row is inserted under the id the DELETE names.
+    expect(batchCalls()[insert]!.params).toContain(given)
+    expect(given).toMatch(/^[0-9a-f-]{36}$/)
+    expect(statements.findIndex((sql) => sql.startsWith('insert into "google_event_links"'))).toBe(
+      insert + 2,
+    )
+  })
+
+  it('removes no inserted row when none is of a stored series (#399)', async () => {
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(/"series_id" is null\)$/)).toEqual([])
+    expect(batchCalls().filter((call) => call.sql.includes('from "event_series"'))).toEqual([])
+  })
+
+  it('writes a link’s stored series only while it stands: one deleted mid-run leaves it suppressed (#399)', async () => {
+    const plan = everyWrite()
+    const [dentist] = plan.links
+    const master = { ...dentist!, kind: 'series' as const, eventId: null }
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      links: [
+        { ...master, googleEventId: 'gym', seriesId: STORED_SERIES },
+        {
+          ...master,
+          googleEventId: 'gym_20260113T140000Z',
+          kind: 'cancelled',
+          seriesId: STORED_SERIES,
+        },
+        { ...master, googleEventId: 'run', seriesId: SERIES },
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const upsert = batchCalls().find((call) =>
+      call.sql.startsWith('insert into "google_event_links"'),
+    )!
+    const sqlText = shape(upsert.sql)
+    const count = (part: string): number => sqlText.split(part).length - 1
+    // Each active link naming a stored series: its id, and its state judged on that series.
+    expect(count(`case when ${SERIES_ROW} is null then 'suppressed' else 'active' end`)).toBe(2)
+    expect(count(SERIES_ROW)).toBe(4)
+    // A series this batch inserted goes as written.
+    expect(upsert.params.filter((param) => param === SERIES)).toHaveLength(1)
+    expect(sqlText).toContain('"series_id" = excluded.series_id')
+  })
+
+  /** The check right after the event delete: a kind change's retired row it spared (#399). */
+  const SPARED_RETARGET =
+    'select 1 / (count(*) = 0)::int from "google_event_links"' +
+    ' where (("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)' +
+    ' and "google_event_links"."google_event_id" in (?)' +
+    ' and "google_event_links"."state" = ? and "google_event_links"."event_id" in (?))'
+
+  it('rolls the batch back when a kind change’s retired row was spared mid-run (#399)', async () => {
+    const plan = everyWrite()
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      // A kind change: the plan deletes the one-off's row and writes its link onto a series.
+      links: [{ ...plan.links[0]!, kind: 'series', eventId: null, seriesId: SERIES }],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const statements = batchCalls().map((call) => shape(call.sql))
+    const deleted = statements.findIndex((sql) =>
+      sql.startsWith('delete from "events" where ("events"."user_id" = ? and "events"."id" in'),
+    )
+    // Still naming the row after the delete, the link's row was spared (fixed,
+    // started, completed, checked in or edited since the read): the batch divides
+    // by zero, rolls back as a lost lease, and the next run plans from the row as it is.
+    expect(statements[deleted + 1]).toBe(SPARED_RETARGET)
+    expect(batchCalls()[deleted + 1]!.params).toEqual([USER, CAL, 'dentist', 'active', EVENT])
+  })
+
+  it.each<[string, (plan: SyncPlan) => Partial<SyncPlan>]>([
+    ['the plan deletes no row', (plan) => ({ eventDeletes: [], links: retargeted(plan) })],
+    ['the active link names the deleted row', () => ({})],
+    [
+      'the link is written target-less',
+      (plan) => ({ links: [{ ...plan.links[0]!, state: 'suppressed', eventId: null }] }),
+    ],
+  ])('sends no retired-row check when %s', async (_, change) => {
+    const plan = everyWrite()
+    vi.mocked(planSync).mockReturnValueOnce({ ...plan, ...change(plan) })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(/^select 1 \/ \(count/)).toEqual([])
+  })
+
+  /** The plan's one link, rewritten onto a new series. */
+  function retargeted(plan: SyncPlan): SyncPlan['links'] {
+    return [{ ...plan.links[0]!, kind: 'series', eventId: null, seriesId: SERIES }]
+  }
 })
 
 /** A literal for a RegExp. */

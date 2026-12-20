@@ -905,6 +905,97 @@ describe('#399: a linked row changed or deleted while the run is in flight', () 
       ).toEqual([])
     })
   }
+
+  it('a series deleted mid-run: none of its rows lands, and its links are suppressed', async () => {
+    await firstSync()
+    const master = (await linkOf('gym0001'))!
+    const before = new Set((await eventsOf()).map((e) => e.id))
+    const GYM = INCREMENTAL.filter((i) => i.id?.startsWith('gym0001'))
+    const SKIPPED: GoogleEvent = {
+      id: 'gym0001_20270118T120000Z',
+      etag: '"3410000000000014"',
+      status: 'cancelled',
+      recurringEventId: 'gym0001',
+      originalStartTime: { dateTime: '2027-01-18T07:00:00-05:00', timeZone: 'America/New_York' },
+    }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([...GYM, SKIPPED], TOKEN_2))
+    const deleted = justBefore('with "guard"', () =>
+      db.delete(eventSeries).where(eq(eventSeries.id, master.seriesId!)),
+    )
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    expect(deleted()).toBe(true)
+    expect(await eventSeriesById(master.seriesId!)).toBeUndefined()
+    // Nothing of the deleted series comes back: no new row, no row naming it.
+    expect((await eventsOf()).filter((e) => !before.has(e.id))).toEqual([])
+    // As the person's delete between runs leaves them: suppressed, naming nothing.
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'suppressed', seriesId: null })
+    expect(await linkOf('gym0001_20270115T120000Z')).toMatchObject({
+      state: 'suppressed',
+      eventId: null,
+    })
+    expect(await linkOf('gym0001_20270118T120000Z')).toMatchObject({
+      state: 'suppressed',
+      seriesId: null,
+    })
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, lastError: null })
+
+    const after = (await eventsOf()).length
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed(
+        GYM.map((i) => ({ ...i, etag: `"${i.id}-again"` })),
+        'token-3',
+      ),
+    )
+    await syncGoogleCalendar(OWNER, CAL, new Date(LATER.getTime() + HOUR_MS))
+    expect((await eventsOf()).length).toBe(after)
+    expect((await counts()).series).toBe(0)
+  })
+
+  for (const [why, change] of [
+    ['fixed', { fixed: true }],
+    ['completed', { status: 'completed' }],
+  ] as const) {
+    it(`a one-off turned recurring, its row ${why} mid-run: the batch rolls back, the next run detaches`, async () => {
+      await firstSync()
+      const link = (await linkOf('dentist0001'))!
+      const before = await eventById(link.eventId)
+      const seriesBefore = (await counts()).series
+      const RECURRING = { ...EDIT, recurrence: ['RRULE:FREQ=WEEKLY;COUNT=4'] }
+      read.listGoogleEvents.mockResolvedValueOnce(listed([RECURRING], TOKEN_2))
+      const changed = justBefore('with "guard"', () =>
+        db.update(events).set(change).where(eq(events.id, link.eventId!)),
+      )
+
+      // The retired row was spared: no new series beside it, and the link not moved off it.
+      expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toEqual({ kind: 'lost-lease' })
+
+      expect(changed()).toBe(true)
+      expect(await eventById(link.eventId)).toEqual({ ...before, ...change })
+      expect(await linkOf('dentist0001')).toEqual(link)
+      expect((await counts()).series).toBe(seriesBefore)
+      expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, lastError: null })
+
+      // The next run reads the row as kept: the link stays on it, detached, and
+      // the kind change makes no series beside it.
+      read.listGoogleEvents.mockResolvedValueOnce(listed([RECURRING], 'token-3'))
+      expect(
+        await syncGoogleCalendar(OWNER, CAL, new Date(LATER.getTime() + HOUR_MS)),
+      ).toMatchObject({ kind: 'synced' })
+      expect(await linkOf('dentist0001')).toMatchObject({
+        kind: 'event',
+        state: 'detached',
+        eventId: link.eventId,
+        seriesId: null,
+      })
+      expect(await eventById(link.eventId)).toEqual({ ...before, ...change })
+      expect((await counts()).series).toBe(seriesBefore)
+      expect(
+        (await eventsOf()).filter((e) => e.id !== link.eventId && e.title === EDIT.summary),
+      ).toEqual([])
+    })
+  }
 })
 
 // #401 m5: a sweep (or a rule edit) that read a series before a sync changed it
