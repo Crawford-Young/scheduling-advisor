@@ -130,24 +130,64 @@ export function findExerciseBlock(blocks: readonly DetailBlock[]): ExerciseBlock
   return blocks.find((b): b is ExerciseBlock => b.kind === 'exercise') ?? null
 }
 
+/** How many stored values `parseStoredDetails` remembers having reported (#116). */
+export const MAX_REPORTED_STORED_DETAILS = 1000
+const FNV_OFFSET_BASIS = 0x811c9dc5
+const FNV_PRIME = 0x01000193
+
+// The stored values this process has reported, oldest first (a Set keeps
+// insertion order), keyed by source and content.
+const reportedStoredDetails = new Set<string>()
+
+/** FNV-1a over the string's UTF-16 code units: a cheap, client-safe content hash. */
+function contentHash(text: string): number {
+  let hash = FNV_OFFSET_BASIS
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), FNV_PRIME)
+  }
+  return hash >>> 0
+}
+
+/**
+ * True the first time this process meets this stored value from this source,
+ * then false while it stays among the last `MAX_REPORTED_STORED_DETAILS`
+ * remembered. A row read again is the same content, so it is reported once; a
+ * changed row is new content. A hash collision costs only a skipped report.
+ */
+function firstReport(value: unknown, source: 'event' | 'series'): boolean {
+  const text = JSON.stringify(value)
+  const key = `${source}:${text.length}:${contentHash(text)}`
+  if (reportedStoredDetails.has(key)) return false
+  if (reportedStoredDetails.size >= MAX_REPORTED_STORED_DETAILS) {
+    const [oldest] = reportedStoredDetails
+    reportedStoredDetails.delete(oldest!)
+  }
+  reportedStoredDetails.add(key)
+  return true
+}
+
 /**
  * A stored `details` value, re-validated. Null/undefined (a row read before
  * the column exists) is no blocks; an invalid list is reported, naming its
  * source, and also reads as no blocks, never thrown. Like a model-written
  * list, each exercise plan first loses any diagram that fails today's
  * diagram schema (each dropped path reported), so a plan stored under looser
- * or older diagram caps still shows and can still be checked in.
+ * or older diagram caps still shows and can still be checked in. The repair
+ * runs on every read, but a value is reported only on its first read in this
+ * process (`firstReport`, #116), not on every page load.
  */
 export function parseStoredDetails(value: unknown, source: 'event' | 'series'): DetailBlock[] {
   if (value === null || value === undefined) return []
   const dropped: string[] = []
   const result = parseModelDetailBlocks(value, (path) => dropped.push(path))
   if (!result.success) {
-    reportMessage(`Invalid details on ${source}; ignoring them`)
+    if (firstReport(value, source)) reportMessage(`Invalid details on ${source}; ignoring them`)
     return []
   }
-  for (const path of dropped) {
-    reportMessage(`Dropped an invalid diagram from stored details on ${source} at ${path}`)
+  if (dropped.length > 0 && firstReport(value, source)) {
+    for (const path of dropped) {
+      reportMessage(`Dropped an invalid diagram from stored details on ${source} at ${path}`)
+    }
   }
   return result.data
 }
