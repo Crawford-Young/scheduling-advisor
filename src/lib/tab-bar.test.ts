@@ -1,7 +1,12 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { TAB_BAR_CLEARANCE_VAR, TAB_BAR_HEIGHT_VAR, TOAST_MOBILE_BOTTOM } from './tab-bar'
+import {
+  TAB_BAR_CLEARANCE_VAR,
+  TAB_BAR_HEIGHT_REM,
+  TAB_BAR_HEIGHT_VAR,
+  TOAST_MOBILE_BOTTOM,
+} from './tab-bar'
 
 const ROOT = path.resolve(__dirname, '../..')
 const GLOBALS_CSS = readFileSync(path.join(ROOT, 'src/app/globals.css'), 'utf8')
@@ -30,6 +35,10 @@ describe('the phone tab bar height', () => {
     expect(values[0]).toMatch(/^\d+(\.\d+)?rem$/)
   })
 
+  it('exports the same rem value for specs that measure the bar', () => {
+    expect(declarations(TAB_BAR_HEIGHT_VAR)).toEqual([`${TAB_BAR_HEIGHT_REM}rem`])
+  })
+
   it('derives the clearance from that height plus the home-indicator inset', () => {
     expect(declarations(TAB_BAR_CLEARANCE_VAR)).toEqual([
       `calc(var(${TAB_BAR_HEIGHT_VAR}) + env(safe-area-inset-bottom))`,
@@ -46,6 +55,18 @@ describe('the phone tab bar height', () => {
         readFileSync(file, 'utf8'),
       ),
     )
+    expect(copies.map((file) => path.relative(ROOT, file))).toEqual([])
+  })
+
+  it('has no second copy in either order, and no stale pixel constant in the e2e specs', () => {
+    const files = [...sourceFiles('src'), ...sourceFiles('tests')]
+    const copies = files.filter((file) => {
+      const text = readFileSync(file, 'utf8')
+      return (
+        /env\(safe-area-inset-bottom\)\s*\+\s*\d(?:\.\d+)?(?:rem|px)/.test(text) ||
+        /TAB_BAR_HEIGHT_PX\s*=\s*\d/.test(text)
+      )
+    })
     expect(copies.map((file) => path.relative(ROOT, file))).toEqual([])
   })
 })

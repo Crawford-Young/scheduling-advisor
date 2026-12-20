@@ -27,6 +27,7 @@ const NOT_TRACKED = 'Not tracked'
 const SINGLE_WEEK = 1
 
 const SERIES_TYPE_LABEL = 'Repeating'
+const HABIT_TYPE_LABEL = 'Habit'
 export const ONE_OFF_TYPE_LABEL = 'One-off'
 
 // A 44px icon target on every row action: the library's icon Button is
@@ -191,7 +192,7 @@ interface SeriesPatternLineProps {
 }
 
 /**
- * "Repeating · Every weekday · 9:00 AM · 30m". The words open the series in place, as the
+ * "Habit · Every weekday · 9:00 AM · 30m" ("Repeating" while not tracked). The words open the series in place, as the
  * row's Edit does (a link to `/events?edit=` would drop the list's search, filters and
  * scroll). The name adds the title, so two rows that repeat alike name different buttons.
  */
@@ -202,7 +203,7 @@ export function SeriesPatternLine({
 }: SeriesPatternLineProps): React.JSX.Element {
   return (
     <p className={className}>
-      {`${SERIES_TYPE_LABEL} · `}
+      {`${entry.tracked ? HABIT_TYPE_LABEL : SERIES_TYPE_LABEL} · `}
       {/* The name starts with the visible words (label in name). */}
       <button
         type="button"

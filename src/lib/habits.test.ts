@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { listHabits, nextSeriesStart } from '@/lib/habits'
+import { listTrackedSeries, nextSeriesStart } from '@/lib/habits'
 
 const ORIGINAL_TZ = process.env.TZ
 
@@ -13,7 +13,7 @@ afterAll(() => {
 })
 
 // Wednesday Jan 7 2026 (local) — the local week runs Jan 4 .. Jan 11. The
-// viewer zone passed to listHabits is the pinned host zone, so the local
+// viewer zone passed to listTrackedSeries is the pinned host zone, so the local
 // Date constructors below read as that viewer's wall clock.
 const NOW = new Date(2026, 0, 7, 12, 0)
 const ZONE = 'America/New_York'
@@ -50,9 +50,9 @@ function event(overrides: Record<string, unknown> = {}) {
   }
 }
 
-describe('listHabits', () => {
+describe('listTrackedSeries', () => {
   it('lists tracked series only — never untracked series, occurrences or standalone events', () => {
-    const habits = listHabits(
+    const habits = listTrackedSeries(
       [series(), series({ id: 'ser-sync', title: 'Team sync', tracked: false })],
       [
         event(),
@@ -75,11 +75,11 @@ describe('listHabits', () => {
       event({ id: 'k2', title: 'Run', tracked: true, weeklyTarget: 3, seriesId: null }),
     ]
 
-    expect(listHabits([], kept, NOW, ZONE)).toEqual([])
+    expect(listTrackedSeries([], kept, NOW, ZONE)).toEqual([])
   })
 
   it('sorts habits by title, case-insensitively', () => {
-    const habits = listHabits(
+    const habits = listTrackedSeries(
       [
         series({ id: 'b', title: 'yoga' }),
         series({ id: 'a', title: 'Reading' }),
@@ -94,7 +94,7 @@ describe('listHabits', () => {
   })
 
   it("computes a series habit's this-week fit and next occurrence from its occurrences", () => {
-    const [habit] = listHabits(
+    const [habit] = listTrackedSeries(
       [series()],
       [
         event({
@@ -127,13 +127,13 @@ describe('listHabits', () => {
       startAt: new Date('2026-01-11T03:00:00.000Z'),
     })
 
-    expect(listHabits([series()], [done], NOW, ZONE)[0]!.fit.completed).toBe(1)
-    expect(listHabits([series()], [done], NOW, 'Asia/Tokyo')[0]!.fit.completed).toBe(0)
+    expect(listTrackedSeries([series()], [done], NOW, ZONE)[0]!.fit.completed).toBe(1)
+    expect(listTrackedSeries([series()], [done], NOW, 'Asia/Tokyo')[0]!.fit.completed).toBe(0)
   })
 
   it('keeps the source row on the summary for callers to render', () => {
     const row = series()
-    const [habit] = listHabits([row], [], NOW, ZONE)
+    const [habit] = listTrackedSeries([row], [], NOW, ZONE)
 
     expect(habit).toEqual({
       id: 'ser-run',

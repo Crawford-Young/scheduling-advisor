@@ -14,7 +14,7 @@ import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 
-export interface NewHabitButtonProps {
+export interface NewSeriesButtonProps {
   /** Display times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h?: boolean
   /** Account default (`calendarPrefs.defaultVisibility`) for the Visibility select. */
@@ -29,11 +29,11 @@ export interface NewHabitButtonProps {
  * habit); switching Repeat off creates a one-off event, tracked unless the
  * switch is turned off too (#798).
  */
-export function NewHabitButton({
+export function NewSeriesButton({
   use24h,
   defaultVisibility,
   shareDetailsByDefault,
-}: NewHabitButtonProps): React.JSX.Element {
+}: NewSeriesButtonProps): React.JSX.Element {
   const router = useRouter()
   // null = closed; a fresh seed per open (conditional mount — no stale draft).
   const [seed, setSeed] = useState<Partial<EventFormValues> | null>(null)

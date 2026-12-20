@@ -2,7 +2,7 @@ import { auth } from '@/auth'
 import { getUserEvents } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
-import { listHabits } from '@/lib/habits'
+import { listTrackedSeries } from '@/lib/habits'
 import { formatSeriesLabel } from '@/lib/pattern-label'
 import {
   MAX_DETAIL_LINES,
@@ -64,7 +64,7 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
   const clock = contextClock(now, timezone)
   const { weekStart, weekEnd } = clock
 
-  const habitLines = listHabits(seriesList, events, now, timezone)
+  const habitLines = listTrackedSeries(seriesList, events, now, timezone)
     .slice(0, MAX_HABIT_LINES)
     .map((habit) =>
       formatContextHabitLine({

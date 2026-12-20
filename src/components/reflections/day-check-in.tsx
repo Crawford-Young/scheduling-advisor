@@ -3,6 +3,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { ChevronDown } from 'lucide-react'
 import {
   Button,
   Collapsible,
@@ -37,6 +38,7 @@ import {
   type MeasureDrafts,
 } from '@/lib/goals/check-in-measures'
 import type { CheckInMeasureEntryInput } from '@/lib/schemas/goals'
+import { useDayEventsOpen } from '@/hooks/use-day-events-open'
 import { saveDayCheckIn, startReflectionChat } from '@/server/actions/day-reflection'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
 import { logCheckInMeasures } from '@/server/actions/check-in-measures'
@@ -267,6 +269,49 @@ interface SaveStatusProps {
   readonly saved: boolean
 }
 
+interface AnswerCounts {
+  readonly did: number
+  readonly didnt: number
+}
+
+/** The header text of the collapsed list: how many rows are answered Did and Didn't. */
+function countsLabel({ did, didnt }: AnswerCounts): string {
+  if (did === 0 && didnt === 0) return "Did / Didn't · none answered yet"
+  return `Did ${did} · Didn't ${didnt}`
+}
+
+interface AnswersDisclosureProps {
+  readonly counts: AnswerCounts
+  readonly open: boolean
+  readonly onToggle: () => void
+  readonly controls: string
+}
+
+/** The button that shows or hides the Did / Didn't list, its counts always visible. */
+function AnswersDisclosure({
+  counts,
+  open,
+  onToggle,
+  controls,
+}: AnswersDisclosureProps): React.JSX.Element {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      className="-ml-3 min-h-11 gap-2 px-3"
+      aria-expanded={open}
+      aria-controls={controls}
+      onClick={onToggle}
+    >
+      {countsLabel(counts)}
+      <ChevronDown
+        aria-hidden="true"
+        className={`size-4 transition-transform ${open ? 'rotate-180' : ''}`}
+      />
+    </Button>
+  )
+}
+
 function SaveStatus({ pending, saved }: SaveStatusProps): React.JSX.Element {
   if (pending) return <span className="text-muted-foreground">Saving…</span>
   if (!saved) return <span className="text-muted-foreground">Not saved yet.</span>
@@ -290,6 +335,7 @@ export function DayCheckIn({
   measureFields = NO_MEASURE_FIELDS,
 }: DayCheckInProps): React.JSX.Element {
   const router = useRouter()
+  const listId = React.useId()
   const headingId = React.useId()
   const errorId = React.useId()
   const editable = answerableEvents(reflection)
@@ -308,6 +354,11 @@ export function DayCheckIn({
   const [measureDrafts, setMeasureDrafts] = React.useState<MeasureDraftsByEvent>({})
   const [savedMeasures, setSavedMeasures] = React.useState<MeasureDraftsByEvent>({})
   const [error, setError] = React.useState<ShownError | null>(null)
+  // The list is remembered per browser (collapsed until storage is read after
+  // mount); a problem that names a row opens it for now without remembering that.
+  const [storedOpen, setStoredOpen] = useDayEventsOpen()
+  const [revealed, setRevealed] = React.useState(false)
+  const listOpen = storedOpen || revealed
   const [pending, startTransition] = React.useTransition()
   // A save and a chat start share one in-flight guard; the ref closes the gap
   // before `pending` re-renders.
@@ -345,7 +396,8 @@ export function DayCheckIn({
   const anySaved =
     savedHere || storedRating !== null || editable.some((e) => draftFor(saved, e).answer !== null)
 
-  function showError(text: string, measureId: string | null = null): void {
+  function showError(text: string, measureId: string | null = null, reveal = false): void {
+    if (reveal) setRevealed(true)
     setError((prev) => ({ id: (prev?.id ?? 0) + 1, text, measureId }))
   }
 
@@ -369,7 +421,7 @@ export function DayCheckIn({
         savedMeasures[event.id] ?? NO_DRAFTS,
       )
       if ('error' in changed) {
-        showError(changed.error, changed.measureId)
+        showError(changed.error, changed.measureId, true)
         return null
       }
       const [first] = changed.entries
@@ -379,6 +431,7 @@ export function DayCheckIn({
         showError(
           `Choose Did or Didn't for “${event.title}” to log its goal values.`,
           first.measureId,
+          true,
         )
         return null
       }
@@ -435,7 +488,7 @@ export function DayCheckIn({
     const orphan = current.find(({ draft }) => draft.answer === null && draft.note.trim() !== '')
     const changed = current.filter(({ event, draft }) => !sameDraft(draft, draftFor(saved, event)))
     if (orphan !== undefined) {
-      showError(`Choose Did or Didn't for “${orphan.event.title}” to keep its note.`)
+      showError(`Choose Did or Didn't for “${orphan.event.title}” to keep its note.`, null, true)
       return false
     }
     const values = measureWrites(current)
@@ -445,7 +498,9 @@ export function DayCheckIn({
     )
     const row = rowWrite()
     if (entries.length === 0 && values.length === 0 && row === null) {
-      showError(nothingToSave(current.some(({ draft }) => draft.answer !== null)))
+      const text = nothingToSave(current.some(({ draft }) => draft.answer !== null))
+      // Nothing answered points at the rows, so they are shown for the moment.
+      showError(text, null, text === NOTHING_ANSWERED)
       return false
     }
     const snapshot: Drafts = Object.fromEntries(
@@ -539,6 +594,17 @@ export function DayCheckIn({
     setError(null)
   }
 
+  const answerCounts = reflection.events.reduce<AnswerCounts>(
+    (counts, event) => {
+      const answer = event.sessionCheckIn ? event.answer : draftFor(drafts, event).answer
+      return {
+        did: counts.did + (answer === 'did' ? 1 : 0),
+        didnt: counts.didnt + (answer === 'didnt' ? 1 : 0),
+      }
+    },
+    { did: 0, didnt: 0 },
+  )
+
   const waiting = pending || noteSaving
 
   return (
@@ -549,45 +615,56 @@ export function DayCheckIn({
       {reflection.events.length === 0 ? (
         <p className="text-muted-foreground text-sm">Nothing on your calendar today.</p>
       ) : (
-        <ul className="divide-border divide-y border-y">
-          {reflection.events.map((event) => {
-            if (event.sessionCheckIn) return <SessionRow key={event.id} event={event} />
-            const draft = draftFor(drafts, event)
-            const fields = fieldsOf(event)
-            return (
-              <li key={event.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
-                <EventTitle event={event} />
-                <AnswerChoice
-                  title={event.title}
-                  answer={draft.answer}
-                  onChange={(answer) => update(event, { answer })}
-                />
-                <NoteField
-                  eventId={event.id}
-                  title={event.title}
-                  note={draft.note}
-                  startOpen={event.note !== ''}
-                  onChange={(note) => update(event, { note })}
-                />
-                {fields.length > 0 && (
-                  <div className="w-full">
-                    <CheckInMeasureFields
-                      fields={fields}
-                      drafts={measureDrafts[event.id] ?? NO_DRAFTS}
-                      idPrefix={`day-goal-${event.id}`}
-                      context={event.title}
-                      invalidId={error?.measureId ?? null}
-                      describedBy={errorId}
-                      onChange={(measureId, measureDraft) =>
-                        changeMeasure(event, measureId, measureDraft)
-                      }
-                    />
-                  </div>
-                )}
-              </li>
-            )
-          })}
-        </ul>
+        <div className="space-y-2">
+          <AnswersDisclosure
+            counts={answerCounts}
+            open={listOpen}
+            controls={listId}
+            onToggle={() => {
+              setStoredOpen(!listOpen)
+              setRevealed(false)
+            }}
+          />
+          <ul id={listId} hidden={!listOpen} className="divide-border divide-y border-y">
+            {reflection.events.map((event) => {
+              if (event.sessionCheckIn) return <SessionRow key={event.id} event={event} />
+              const draft = draftFor(drafts, event)
+              const fields = fieldsOf(event)
+              return (
+                <li key={event.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+                  <EventTitle event={event} />
+                  <AnswerChoice
+                    title={event.title}
+                    answer={draft.answer}
+                    onChange={(answer) => update(event, { answer })}
+                  />
+                  <NoteField
+                    eventId={event.id}
+                    title={event.title}
+                    note={draft.note}
+                    startOpen={event.note !== ''}
+                    onChange={(note) => update(event, { note })}
+                  />
+                  {fields.length > 0 && (
+                    <div className="w-full">
+                      <CheckInMeasureFields
+                        fields={fields}
+                        drafts={measureDrafts[event.id] ?? NO_DRAFTS}
+                        idPrefix={`day-goal-${event.id}`}
+                        context={event.title}
+                        invalidId={error?.measureId ?? null}
+                        describedBy={errorId}
+                        onChange={(measureId, measureDraft) =>
+                          changeMeasure(event, measureId, measureDraft)
+                        }
+                      />
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
       )}
       <div className="space-y-2">
         <p className="text-sm font-medium">{RATING_LABEL}</p>

@@ -9,6 +9,7 @@ import { setCalendarWindow } from '@/server/actions/calendar-prefs'
 import { setUsername, updateProfile } from '@/server/actions/profile'
 import { setBirthYear } from '@/server/actions/day-ratings'
 import { setTimeZone } from '@/server/actions/time-zone'
+import { STICKY_BAR_FAB_CLEARANCE_CLASS } from '@/lib/shell-padding'
 import { parseBirthYearInput } from '@/lib/day-rating'
 import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
 import type { DistanceUnit, MassUnit } from '@/lib/units'
@@ -268,7 +269,10 @@ export function SettingsForm({
       {dirty && (
         // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it,
         // so from md the fab clearance moves above the bar (md:mt-24).
-        <StickyActionBar label="Unsaved changes" className="mt-6 md:mt-24">
+        <StickyActionBar
+          label="Unsaved changes"
+          className={`mt-6 ${STICKY_BAR_FAB_CLEARANCE_CLASS}`}
+        >
           {errorLines.map((line) => (
             <p
               key={`${line.id}-${attempt}`}
