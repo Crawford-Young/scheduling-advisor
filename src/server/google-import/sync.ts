@@ -137,11 +137,13 @@ const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
  */
 const DIVISION_BY_ZERO = '22012'
 /**
- * Postgres' SQLSTATE for invalid_argument_for_logarithm: a donor move guard's
- * `ln(count(*))` with no row (#407 review). Its own code, so a missed move is
- * never read as the lease guard's: the lease was live when the batch ran.
+ * Postgres' SQLSTATE for invalid_argument_for_logarithm: a later guard's `ln` of
+ * zero, a donor move's `ln(count(*))` with no row (#377) or a kind change's
+ * spared-row check (#399) (#407 review). Its own code, so a world changed since
+ * the read is never read as the lease guard's: that ran first and passed, so
+ * the lease was live when the batch ran.
  */
-const MOVE_GUARD_MISSED = '2201E'
+const LATER_GUARD_MISSED = '2201E'
 /** The error name a run that outlived its own lease logs (`SYNC_LEASE_EXPIRED_ERROR`'s, #407). */
 const LEASE_EXPIRED_NAME = 'LeaseExpired'
 const HTTP_CLIENT_ERROR = 400
@@ -569,6 +571,29 @@ function adoptStart(claimed: AdoptStartFields): AdoptCursor {
       }
     : // The batch writes the two columns together.
       { releasedAt: claimed.adoptCursorReleasedAt, linkId: claimed.adoptCursorLinkId! }
+}
+
+/** The later of two places in `(released_at, id)` order, `b` on a tie. */
+function laterCursor(a: AdoptCursor, b: AdoptCursor): AdoptCursor {
+  const apart = a.releasedAt.getTime() - b.releasedAt.getTime()
+  // Postgres orders uuids as their hex text, as these lowercase strings compare.
+  return apart > 0 || (apart === 0 && a.linkId > b.linkId) ? a : b
+}
+
+/**
+ * Where a full list leaves the cursor (#745): it holds every copy this calendar
+ * has, and every release stamped by `now - ADOPT_SETTLE_MS` had landed before
+ * its run read, so it passes them all, and the page its run read too; never
+ * behind `start`, where the run read from. Null: the cursor stays.
+ */
+function fullListCursor(
+  start: AdoptCursor,
+  page: AdoptCursor | null,
+  now: Date,
+): AdoptCursor | null {
+  const settled = { releasedAt: new Date(now.getTime() - ADOPT_SETTLE_MS), linkId: NIL_UUID }
+  const raised = laterCursor(laterCursor(page ?? settled, settled), start)
+  return raised === start ? null : raised
 }
 
 /**
@@ -1178,6 +1203,9 @@ function batchOf(
   const own = ownCalendar(userId, calendarId)
   // Upcoming at the batch's own instant, never at the run's `now` (#421).
   const upcoming = gt(events.startAt, batchInstant(now, lease, leaseMs))
+  // The plan's `changeable` rule again, at that instant: one predicate for an
+  // event update and its link's detach, so the two never judge a row apart (#419).
+  const changeable = [eq(events.fixed, false), eq(events.status, 'pending'), upcoming] as const
   const guard = db.$with('guard').as(
     db
       .update(googleImportCalendars)
@@ -1227,7 +1255,7 @@ function batchOf(
   // Each donor link moves here first (#377), one row at a time, and only while
   // it is still the deselect's release: a reselect, another calendar's move or
   // a removal since the read makes its `ln(count(*))` take the log of zero
-  // (`MOVE_GUARD_MISSED`), so the whole batch rolls back as a lost lease and
+  // (`LATER_GUARD_MISSED`), so the whole batch rolls back as a lost lease and
   // the next run reads again. ln(1) is 0, a value nothing reads.
   for (const move of plan.moves) {
     const moved = db.$with('moved').as(
@@ -1313,27 +1341,87 @@ function batchOf(
         ),
       ),
     )
+    // A kind change's retired row that delete spared (#399): an active link the
+    // plan writes onto another target, or none (a fallback), that still names a
+    // row the plan deleted names one that became fixed, completed, started,
+    // checked in or edited since the read. Moved off it, the link would leave
+    // the kept row unlinked beside the new target, so `ln((count(*) = 0)::int)`
+    // takes the log of zero (`LATER_GUARD_MISSED`, never the lease guard's
+    // division by zero), the whole batch rolls back as a lost lease, and the next
+    // run reads the row as kept and detaches the link on it (the plan's `retire`).
+    const retargeted = plan.links.flatMap((link) =>
+      link.state === 'active' &&
+      (link.eventId === null || !plan.eventDeletes.includes(link.eventId))
+        ? [link.googleEventId]
+        : [],
+    )
+    for (const ids of chunks(retargeted)) {
+      writes.push(
+        db
+          .select({ matched: sql<number>`ln((count(*) = 0)::int)` })
+          .from(googleEventLinks)
+          .where(
+            and(
+              ownLinks(userId, calendarId),
+              inArray(googleEventLinks.googleEventId, ids),
+              eq(googleEventLinks.state, 'active'),
+              inArray(googleEventLinks.eventId, plan.eventDeletes),
+            ),
+          ),
+      )
+    }
+    // The links of rows that delete spared (#399): a row it removed took its
+    // link's `event_id` with it (ON DELETE SET NULL), so an active link the plan
+    // releases or drops that still names a row the plan deleted names one that
+    // became fixed, completed, started, checked in or edited since the read. It
+    // is left detached, owning its row, never released for another calendar to
+    // adopt; the upsert and the drops below write only active links.
+    const releasing = [
+      ...new Set([
+        ...plan.links.flatMap((link) =>
+          link.state !== 'active' && link.eventId === null && link.seriesId === null
+            ? [link.googleEventId]
+            : [],
+        ),
+        ...plan.linkDeletes,
+      ]),
+    ]
+    for (const ids of chunks(releasing)) {
+      writes.push(
+        db
+          .update(googleEventLinks)
+          .set({ state: 'detached', updatedAt: now })
+          .where(
+            and(
+              ownLinks(userId, calendarId),
+              inArray(googleEventLinks.googleEventId, ids),
+              eq(googleEventLinks.state, 'active'),
+              inArray(googleEventLinks.eventId, plan.eventDeletes),
+            ),
+          ),
+      )
+    }
   }
-  for (const rows of chunks(plan.eventInserts)) writes.push(db.insert(events).values(rows))
-  for (const { id, fields } of plan.eventUpdates) {
+  // A row of a series this batch did not insert names it only while it stands
+  // (#399): the person may delete the series after the run's read, and a row
+  // naming it would fail the batch on the foreign key. Read at write time, a gone
+  // series inserts the row with none, and the DELETE right after takes it out:
+  // nothing of a deleted series lands, and its links find no row (`standingRow`).
+  const inserted = new Set(plan.seriesInserts.map((series) => series.id))
+  const guarded: string[] = []
+  const insertRows = plan.eventInserts.map((row) => {
+    if (!row.seriesId || inserted.has(row.seriesId)) return row
+    // A generated occurrence carries no id of its own: it gets one here, for the DELETE.
+    const id = row.id ?? randomUUID()
+    guarded.push(id)
+    return { ...row, id, seriesId: standingSeries(row.seriesId, userId) }
+  })
+  for (const rows of chunks(insertRows)) writes.push(db.insert(events).values(rows))
+  for (const ids of chunks(guarded)) {
     writes.push(
       db
-        .update(events)
-        .set({ ...fields, updatedAt: now })
-        // The plan's `changeable` rule again, so a row that became fixed or
-        // completed after the state read, or started by the batch's own instant
-        // (#421), is never rewritten, and the delete's stamp guard: a row the
-        // person edits while the run is in flight stays (#777).
-        .where(
-          and(
-            eq(events.id, id),
-            eq(events.userId, userId),
-            eq(events.fixed, false),
-            eq(events.status, 'pending'),
-            upcoming,
-            lte(events.updatedAt, now),
-          ),
-        ),
+        .delete(events)
+        .where(and(eq(events.userId, userId), inArray(events.id, ids), isNull(events.seriesId))),
     )
   }
   // Adopted rows join their new series (#756): after the series exist, while the
@@ -1407,6 +1495,7 @@ function batchOf(
         .values(
           rows.map((link) => ({
             ...link,
+            ...standingRow(link, userId, inserted),
             exdates: [...link.exdates],
             userId,
             calendarId,
@@ -1441,6 +1530,52 @@ function batchOf(
         }),
     )
   }
+  // After the link upserts, inserted or upserted alike (an RDATE link a Google
+  // exception takes over is a fresh insert), and before the updates, by their
+  // own `changeable` predicate: the link of a row the batch would rewrite from
+  // its own Google item that became fixed or completed after the state read,
+  // or started by the batch's own instant (#421), is left detached, as the plan
+  // detaches one it reads that way (#419). An adoption's update is the series'
+  // text, and its link stays as the plan wrote it (#756).
+  const rewritten = [...new Set(plan.eventUpdates.flatMap((u) => (u.adoption ? [] : [u.id])))]
+  for (const ids of chunks(rewritten)) {
+    const live = db
+      .select({ id: events.id })
+      .from(events)
+      .where(and(eq(events.id, googleEventLinks.eventId), eq(events.userId, userId), ...changeable))
+    writes.push(
+      db
+        .update(googleEventLinks)
+        .set({ state: 'detached', updatedAt: now })
+        .where(
+          and(
+            ownLinks(userId, calendarId),
+            inArray(googleEventLinks.eventId, ids),
+            eq(googleEventLinks.state, 'active'),
+            notExists(live),
+          ),
+        ),
+    )
+  }
+  // The update's own guards: the same `changeable` rule, so a row whose link the
+  // detach above left alone is rewritten. The delete's stamp guard too: a row
+  // the person edits while the run is in flight stays (#777), and its link takes
+  // Google's etag, as a row edited after a sync does.
+  for (const { id, fields } of plan.eventUpdates) {
+    writes.push(
+      db
+        .update(events)
+        .set({ ...fields, updatedAt: now })
+        .where(
+          and(
+            eq(events.id, id),
+            eq(events.userId, userId),
+            ...changeable,
+            lte(events.updatedAt, now),
+          ),
+        ),
+    )
+  }
   // The iCalUID backfill (#377): a stored link's null uid, of any state, so a
   // detached one the upsert above leaves alone still owns its meeting by uid.
   for (const fills of chunks(plan.uidFills)) {
@@ -1470,6 +1605,48 @@ function batchOf(
       .from(guard),
     ...writes,
   ]
+}
+
+/**
+ * A series this batch did not insert, read at write time (#399): null once the
+ * person deleted it after the run's read.
+ */
+function standingSeries(seriesId: string, userId: string): SQL {
+  return sql`(select ${eventSeries.id} from ${eventSeries} where ${and(
+    eq(eventSeries.id, seriesId),
+    eq(eventSeries.userId, userId),
+  )})`
+}
+
+/**
+ * A link's target, written only while it stands (#399): the person may delete
+ * its row, or its series, after the run's read, and a link naming one gone by
+ * the batch would fail it on the foreign key. Read at write time, a gone target
+ * is written as none and leaves an active link suppressed, as the person's
+ * delete between runs does. A series this batch inserts stands.
+ */
+function standingRow(
+  link: SyncPlan['links'][number],
+  userId: string,
+  inserted: ReadonlySet<string>,
+): { readonly eventId?: SQL; readonly seriesId?: SQL; readonly state?: SQL } {
+  if (link.eventId !== null) {
+    const row = sql`(select ${events.id} from ${events} where ${and(
+      eq(events.id, link.eventId),
+      eq(events.userId, userId),
+    )})`
+    return { eventId: row, ...standingState(link, row) }
+  }
+  if (link.seriesId === null || inserted.has(link.seriesId)) return {}
+  const series = standingSeries(link.seriesId, userId)
+  return { seriesId: series, ...standingState(link, series) }
+}
+
+/** An active link's state on its target read at write time: suppressed once it is gone. */
+function standingState(link: SyncPlan['links'][number], target: SQL): { readonly state?: SQL } {
+  return link.state === 'active'
+    ? { state: sql`case when ${target} is null then 'suppressed' else 'active' end` }
+    : {}
 }
 
 /** The run after its claim: list, read, expand, plan, write. */
@@ -1536,14 +1713,11 @@ async function run(
     ))
   const listedChanges = adoptionRelist ? await listChanges(userId, calendarId, null, now) : delta
   const { nextSyncToken, fullList } = listedChanges
-  // A full list holds every copy already. The page's list passes its settled rows;
-  // a 410's leaves the cursor where it was.
+  // A full list holds every copy already, so it looks nothing up, and raises the
+  // cursor past every settled release (`fullListCursor`); a delta passes its page's.
+  // (A page that reached the cap listed in full.)
   const adoptable: Adoptable =
-    page === null || (fullList && !adoptionList)
-      ? { uids: [], ids: [], cursor: null }
-      : adoptionList
-        ? { uids: [], ids: [], cursor: page.cursor }
-        : page
+    page === null || fullList ? { uids: [], ids: [], cursor: null } : page
   const lookedUp = await at('list', () => lookUpAdoptable(userId, calendarId, adoptable))
   const listedItems = withAdopted(listedChanges.items, lookedUp.items)
   // Each meeting Google answered for is listed whole: an unlisted child of it is
@@ -1640,7 +1814,13 @@ async function run(
         plan,
         backgroundColor,
         {
-          adoptCursor: adoptable.cursor,
+          adoptCursor: fullList
+            ? fullListCursor(
+                adoptStart({ ...claimed, firstSyncedAt: firstSyncedAt ?? now }),
+                page?.cursor ?? null,
+                now,
+              )
+            : adoptable.cursor,
           uidBackfilled: uidBackfill || uidBackfilled === true,
         },
         leaseMs,
@@ -1736,9 +1916,11 @@ export async function syncGoogleCalendar(
     // Every step of the run is staged; anything else (the success log) is the batch's.
     const { stage, original }: { readonly stage: Stage; readonly original: unknown } =
       err instanceof StageError ? err : { stage: 'write', original: err }
-    if (stage === 'write' && sqlState(original) === MOVE_GUARD_MISSED) {
-      // A donor link moved on since the read; nothing applied. The lease guard
-      // ran first and passed, so the lease was live: never a LeaseExpired.
+    if (stage === 'write' && sqlState(original) === LATER_GUARD_MISSED) {
+      // A donor link moved on, or a kind change's retired row was spared, since
+      // the read (#377, #399); nothing applied, and the next run reads again.
+      // The lease guard ran first and passed, so the lease was live: never a
+      // LeaseExpired, and no last_error of this run's.
       logger.info({ userId }, 'Google calendar sync lost its lease')
       return { kind: 'lost-lease' }
     }
@@ -1748,18 +1930,7 @@ export async function syncGoogleCalendar(
       // the run outlived it: record that, so the person sees it and the
       // on-demand sync backs off (#407 review). Otherwise another run holds the
       // calendar now, or it was deselected: not ours to write.
-      const [expired] = await db
-        .update(googleImportCalendars)
-        .set({ lastError: SYNC_LEASE_EXPIRED_ERROR, lastErrorAt: now, updatedAt: now })
-        .where(
-          and(
-            held,
-            eq(googleImportCalendars.selected, true),
-            lte(googleImportCalendars.syncLockedUntil, sql`now()`),
-          ),
-        )
-        .returning({ userId: googleImportCalendars.userId })
-      if (expired) {
+      if (await recordLeaseExpired(held, now, userId)) {
         logger.error(
           { userId, stage: 'write', errorName: LEASE_EXPIRED_NAME },
           'Google calendar sync failed',
@@ -1775,12 +1946,71 @@ export async function syncGoogleCalendar(
       { userId, stage, errorName: name, ...googleErrorFields(original) },
       'Google calendar sync failed',
     )
-    await db
-      .update(googleImportCalendars)
-      .set({ lastError: error, lastErrorAt: now, updatedAt: now })
-      .where(and(held, eq(googleImportCalendars.selected, true)))
+    // The failure is the outcome: a failed write of its record only logs (#401 m9).
+    await bestEffort(
+      db
+        .update(googleImportCalendars)
+        .set({ lastError: error, lastErrorAt: now, updatedAt: now })
+        .where(and(held, eq(googleImportCalendars.selected, true))),
+      userId,
+      'Google calendar sync could not store its failure',
+    )
     return { kind: 'failed', error }
   } finally {
-    await db.update(googleImportCalendars).set({ syncLockedUntil: null }).where(held)
+    // A failed release never masks the outcome; the lease lapses on its own (#401 m9).
+    await bestEffort(
+      db.update(googleImportCalendars).set({ syncLockedUntil: null }).where(held),
+      userId,
+      'Google calendar sync lease release failed',
+    )
+  }
+}
+
+/**
+ * Records `SYNC_LEASE_EXPIRED_ERROR` on the calendar while `held` (still this
+ * run's lease value) is selected and its lease has run out; whether it did.
+ * Best-effort, as every failure record is (#401 m9): a failed write logs the
+ * class name only and reads as not recorded, so the run ends as a lost lease.
+ */
+async function recordLeaseExpired(
+  held: SQL | undefined,
+  now: Date,
+  userId: string,
+): Promise<boolean> {
+  try {
+    const [expired] = await db
+      .update(googleImportCalendars)
+      .set({ lastError: SYNC_LEASE_EXPIRED_ERROR, lastErrorAt: now, updatedAt: now })
+      .where(
+        and(
+          held,
+          eq(googleImportCalendars.selected, true),
+          lte(googleImportCalendars.syncLockedUntil, sql`now()`),
+        ),
+      )
+      .returning({ userId: googleImportCalendars.userId })
+    return expired !== undefined
+  } catch (err) {
+    logger.error(
+      { userId, errorName: failureName(err) },
+      'Google calendar sync could not store its failure',
+    )
+    return false
+  }
+}
+
+/**
+ * Runs a bookkeeping write whose failure must not replace the run's outcome:
+ * it logs the class name only, never the calendar id or the error's text.
+ */
+async function bestEffort(
+  write: PromiseLike<unknown>,
+  userId: string,
+  message: string,
+): Promise<void> {
+  try {
+    await write
+  } catch (err) {
+    logger.error({ userId, errorName: failureName(err) }, message)
   }
 }
