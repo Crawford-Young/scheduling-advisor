@@ -7,6 +7,7 @@ import {
   seedUserEvents,
   type StoredUserEvent,
 } from '../support/database'
+import { chip } from '../support/calendar'
 
 // #759 (owner ticket): with "Show sleeping hours" on, the shaded sleeping
 // hours take a create like any other hour. A drag (desktop) or a held touch
@@ -150,15 +151,6 @@ async function showSleepOnDesktop(page: Page): Promise<void> {
   const toggle = page.getByRole('switch', { name: 'Show sleeping hours' })
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** A column view's chip for `title` (its name is the title, a space, then the start time). */
-function chip(region: Locator, title: string): Locator {
-  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)} \\d`) })
 }
 
 /** True when a sleep band in day column `column` is drawn over `point`. */

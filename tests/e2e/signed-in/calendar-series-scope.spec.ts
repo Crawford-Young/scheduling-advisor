@@ -4,16 +4,15 @@ import { openAfterFirstLoad } from '../support/first-load'
 import { axeViolations } from '../support/axe'
 import {
   eventsTitled,
-  seededEventStart,
   seedSeries,
   seedUserEvents,
   seriesDayVariants,
   seriesRow,
-  type StoredUserEvent,
   freshPrefix,
 } from '../support/database'
-import { E2E_TIMEZONE, SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
+import { E2E_TIMEZONE } from '../support/e2e-config'
 import { recordServerActions } from '../support/server-actions'
+import { chip, endOf, isoDay, startOf, sundayOf, thisSunday, WEEK_MS } from '../support/calendar'
 
 // "This event / All in series" (cybond-specs#26 part 2). Happy-dom has no
 // pointer layout and the unit suites mock the database, so the real drag, the
@@ -29,8 +28,6 @@ const HOUR_MS = 3_600_000
 const MINUTES_PER_HOUR = 60
 // Every title this spec seeds starts with it.
 const TITLE_SCOPE = 'E2E scope'
-const DAYS_PER_WEEK = 7
-const WEEK_MS = DAYS_PER_WEEK * DAY_MS
 const DRAG_STEPS = 10
 // A press this far in from a chip's left edge lands on its title, below the
 // quick-action cluster across the chip's top.
@@ -59,32 +56,6 @@ const WEEKS = {
   popoverAxe: 7,
   everyDay: 9,
 } as const
-
-/** The Sunday (00:00 UTC) of the current week. */
-async function thisSunday(): Promise<number> {
-  const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
-  const day = Date.UTC(seeded.getUTCFullYear(), seeded.getUTCMonth(), seeded.getUTCDate())
-  return day - seeded.getUTCDay() * DAY_MS
-}
-
-/** The Sunday (00:00 UTC) of the test's own week. */
-async function sundayOf(week: number): Promise<number> {
-  return (await thisSunday()) + (FIRST_FREE_WEEK + week) * WEEK_MS
-}
-
-function isoDay(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10)
-}
-
-function startOf(event: StoredUserEvent): number {
-  if (event.startAt === null) throw new Error(`${event.title} has no start`)
-  return event.startAt.getTime()
-}
-
-function endOf(event: StoredUserEvent): number {
-  if (event.endAt === null) throw new Error(`${event.title} has no end`)
-  return event.endAt.getTime()
-}
 
 interface SeededSeries {
   readonly seriesId: string
@@ -166,15 +137,6 @@ async function openWeek(page: Page, sunday: number, theme?: Theme): Promise<Loca
   await expect(region).toBeVisible()
   await page.waitForLoadState('networkidle')
   return region
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** A column view's chip for `title` (its name is the title, a space, then the start time). */
-function chip(region: Locator, title: string): Locator {
-  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)} \\d`) })
 }
 
 function question(page: Page): Locator {
@@ -271,7 +233,7 @@ test.describe('at 1280px', () => {
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'all')
-    const sunday = await sundayOf(WEEKS.all)
+    const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.all)
     const seeded = await seedTuesdaySeries(prefix, sunday)
     const before = await timesById(prefix)
     const region = await openWeek(page, sunday)
@@ -300,7 +262,7 @@ test.describe('at 1280px', () => {
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'cancel')
-    const sunday = await sundayOf(WEEKS.cancel)
+    const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.cancel)
     await seedTuesdaySeries(prefix, sunday)
     const before = await timesById(prefix)
     const region = await openWeek(page, sunday)
@@ -321,7 +283,7 @@ test.describe('at 1280px', () => {
   test('"This event" moves only the dragged occurrence', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'one')
-    const sunday = await sundayOf(WEEKS.one)
+    const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.one)
     const seeded = await seedTuesdaySeries(prefix, sunday)
     const before = await timesById(prefix)
     const region = await openWeek(page, sunday)
@@ -340,7 +302,7 @@ test.describe('at 1280px', () => {
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'edit')
-    const sunday = await sundayOf(WEEKS.edit)
+    const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.edit)
     const seeded = await seedTuesdaySeries(prefix, sunday)
     const before = await timesById(prefix)
     const region = await openWeek(page, sunday)
@@ -382,7 +344,7 @@ test.describe('at 1280px', () => {
   test('dragging a one-off event asks nothing', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'one-off')
-    const sunday = await sundayOf(WEEKS.oneOff)
+    const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.oneOff)
     const start = sunday + TUESDAY * DAY_MS + MORNING_HOUR_UTC * HOUR_MS
     await seedUserEvents([
       { title: prefix, startAt: new Date(start), endAt: new Date(start + HOUR_MS) },
@@ -406,7 +368,7 @@ test.describe('at 1280px', () => {
     test('"Every Monday" on a drag moves the upcoming Mondays only', async ({ page }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
       const prefix = await freshPrefix(TITLE_SCOPE, 'every day')
-      const sunday = await sundayOf(WEEKS.everyDay)
+      const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.everyDay)
       const on = (weekStart: number, day: number): { startAt: Date; endAt: Date } => {
         const start = weekStart + day * DAY_MS + MORNING_HOUR_UTC * HOUR_MS
         return { startAt: new Date(start), endAt: new Date(start + HOUR_MS) }
@@ -461,7 +423,7 @@ test.describe('at 1280px', () => {
     }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
       const prefix = await freshPrefix(TITLE_SCOPE, `popover axe ${theme}`)
-      const sunday = await sundayOf(WEEKS.popoverAxe + themeIndex)
+      const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.popoverAxe + themeIndex)
       await seedTuesdaySeries(prefix, sunday)
       const region = await openWeek(page, sunday, theme)
 
@@ -477,7 +439,7 @@ test.describe('at 1280px', () => {
     test(`the question has no axe violations in the ${theme} theme`, async ({ page }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
       const prefix = await freshPrefix(TITLE_SCOPE, `axe ${theme}`)
-      const sunday = await sundayOf(WEEKS.axe + themeIndex)
+      const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.axe + themeIndex)
       await seedTuesdaySeries(prefix, sunday)
       const before = await timesById(prefix)
       const region = await openWeek(page, sunday, theme)

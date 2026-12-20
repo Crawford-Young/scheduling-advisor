@@ -1,14 +1,8 @@
-import type { Locator, Page } from '@playwright/test'
+import type { Locator } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
-import {
-  eventsTitled,
-  seededEventStart,
-  seedUserEvents,
-  type StoredUserEvent,
-  freshPrefix,
-} from '../support/database'
-import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
+import { eventsTitled, seedUserEvents, freshPrefix } from '../support/database'
 import { recordServerActions } from '../support/server-actions'
+import { chip, endOf, openCalendar, startOf, sundayOf } from '../support/calendar'
 
 // Hover-shrink create (cybond-specs#32, `hoverShrinkCreate` in @crawfordyoung/ui ≥0.46.0, strip
 // geometry verified against 0.48.0): a mouse on an event's right edge shrinks the chip, so the
@@ -19,12 +13,14 @@ const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
+// How long a tapped chip must hold its full width: a shrink that lands late still fails.
+const NO_SHRINK_HOLD_MS = 1_000
+const NO_SHRINK_SAMPLE_MS = 100
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
 // Every title this spec seeds starts with it.
 const TITLE_SCOPE = 'E2E hover shrink'
-const DAYS_PER_WEEK = 7
 const DRAG_STEPS = 10
 // Weeks after the seeded one: past calendar-select (6-24) and calendar-series-scope (30-39).
 const FIRST_FREE_WEEK = 40
@@ -35,6 +31,9 @@ const ANCHOR_HOURS = 2
 const EDGE_INSET_PX = 3
 // The library shrinks a hovered chip to 70% of its slot; the freed 30% starts past this share.
 const SHRUNK_SHARE = 0.7
+// A hovered chip may sit this much of its slot wider than SHRUNK_SHARE (sub-pixel layout and
+// the library's transition) and still count as shrunk.
+const SHRUNK_SHARE_TOLERANCE = 0.05
 // A press this far across the chip's unshrunk box lands in the freed strip.
 const FREE_SHARE = 0.85
 // The drag runs from 10:37 (its 10:30 slot) to 11:22 (its 11:15 slot): a 10:30-11:30 event.
@@ -42,14 +41,6 @@ const DRAG_FROM_HOURS = 37 / 60
 const DRAG_TO_HOURS = 1 + 22 / 60
 const CREATED_START_MINUTES = 30
 const CREATED_LENGTH_MINUTES = 60
-
-type ColumnView = 'day' | '3day' | 'week'
-
-const REGION_NAMES: Readonly<Record<ColumnView, string>> = {
-  day: 'Day calendar',
-  '3day': '3-day calendar',
-  week: 'Week calendar',
-}
 
 /** Each test's week, as an offset from FIRST_FREE_WEEK, so no two tests share one. */
 const WEEKS = { day: 0, '3day': 1, week: 2, touch: 3 } as const
@@ -59,17 +50,6 @@ interface Point {
   readonly y: number
 }
 
-/** The Sunday (00:00 UTC) of the test's own week. */
-async function sundayOf(week: number): Promise<number> {
-  const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
-  const day = Date.UTC(seeded.getUTCFullYear(), seeded.getUTCMonth(), seeded.getUTCDate())
-  return day - seeded.getUTCDay() * DAY_MS + (FIRST_FREE_WEEK + week) * DAYS_PER_WEEK * DAY_MS
-}
-
-function isoDay(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10)
-}
-
 /** Seeds the anchor event on the test week's Monday and returns its start. */
 async function seedAnchor(title: string, sunday: number): Promise<number> {
   const start = sunday + DAY_MS + ANCHOR_HOUR_UTC * HOUR_MS
@@ -77,33 +57,6 @@ async function seedAnchor(title: string, sunday: number): Promise<number> {
     { title, startAt: new Date(start), endAt: new Date(start + ANCHOR_HOURS * HOUR_MS) },
   ])
   return start
-}
-
-/**
- * Opens `view` on `date`: the shown day of Day, the middle of 3 days and the
- * first day of Week's rolling window (#754).
- */
-async function openCalendar(page: Page, view: ColumnView, date: number): Promise<Locator> {
-  await page.clock.setFixedTime(new Date(date + 12 * HOUR_MS + 20 * MINUTE_MS))
-  await page.goto(`/calendar?view=${view}&date=${isoDay(date)}`)
-  const region = page.getByRole('region', { name: REGION_NAMES[view], exact: true })
-  await expect(region).toBeVisible()
-  // The route's loading → page reveal is a view transition; while it runs the
-  // browser hit-tests every press to <html>, so a hover or drag lands nowhere.
-  await page.waitForFunction(
-    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
-  )
-  await page.waitForLoadState('networkidle')
-  return region
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** A column view's chip for `title` (its name is the title, a space, then the start time). */
-function chip(region: Locator, title: string): Locator {
-  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)} \\d`) })
 }
 
 async function boxOf(
@@ -124,16 +77,6 @@ async function hourHeight(region: Locator): Promise<number> {
   return (await boxOf(cell.first(), 'hour row')).height
 }
 
-function startOf(event: StoredUserEvent): number {
-  if (event.startAt === null) throw new Error(`${event.title} has no start`)
-  return event.startAt.getTime()
-}
-
-function endOf(event: StoredUserEvent): number {
-  if (event.endAt === null) throw new Error(`${event.title} has no end`)
-  return event.endAt.getTime()
-}
-
 test.describe('at 1280px with a mouse', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
 
@@ -145,10 +88,12 @@ test.describe('at 1280px with a mouse', () => {
       const prefix = await freshPrefix(TITLE_SCOPE, view)
       const anchor = `${prefix} anchor`
       const created = `${prefix} beside`
-      const sunday = await sundayOf(WEEKS[view])
+      const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS[view])
       const anchorStart = await seedAnchor(anchor, sunday)
       // Day and 3 days open on the Monday; Week on its Sunday.
-      const region = await openCalendar(page, view, view === 'week' ? sunday : sunday + DAY_MS)
+      const region = await openCalendar(page, view, view === 'week' ? sunday : sunday + DAY_MS, {
+        settleNetwork: true,
+      })
       const target = chip(region, anchor)
       const full = await boxOf(target, anchor)
       const hour = await hourHeight(region)
@@ -160,7 +105,7 @@ test.describe('at 1280px with a mouse', () => {
       })
       await expect
         .poll(async () => (await boxOf(target, anchor)).width, { timeout: SETTLE_TIMEOUT_MS })
-        .toBeLessThan(full.width * (SHRUNK_SHARE + 0.05))
+        .toBeLessThan(full.width * (SHRUNK_SHARE + SHRUNK_SHARE_TOLERANCE))
 
       // Drag down through the freed strip beside it: 10:37 → 11:22.
       const from: Point = {
@@ -205,9 +150,9 @@ test.describe('at 375px with touch', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const prefix = await freshPrefix(TITLE_SCOPE, 'touch')
     const anchor = `${prefix} anchor`
-    const sunday = await sundayOf(WEEKS.touch)
+    const sunday = await sundayOf(FIRST_FREE_WEEK + WEEKS.touch)
     const anchorStart = await seedAnchor(anchor, sunday)
-    const region = await openCalendar(page, '3day', sunday + DAY_MS)
+    const region = await openCalendar(page, '3day', sunday + DAY_MS, { settleNetwork: true })
     const target = chip(region, anchor)
     const full = await boxOf(target, anchor)
 
@@ -215,7 +160,11 @@ test.describe('at 375px with touch', () => {
 
     await expect(page.getByRole('dialog', { name: anchor })).toBeVisible()
     await expect(page.getByRole('dialog', { name: 'New event' })).toHaveCount(0)
-    expect((await boxOf(target, anchor)).width).toBeCloseTo(full.width, 0)
+    // Hold, not poll: a poll passes on its first matching sample, so sample over a settle window.
+    for (let elapsed = 0; elapsed < NO_SHRINK_HOLD_MS; elapsed += NO_SHRINK_SAMPLE_MS) {
+      expect((await boxOf(target, anchor)).width).toBeCloseTo(full.width, 0)
+      await page.waitForTimeout(NO_SHRINK_SAMPLE_MS)
+    }
     const stored = await eventsTitled(anchor)
     expect(stored.map((e) => [startOf(e), endOf(e)])).toEqual([
       [anchorStart, anchorStart + ANCHOR_HOURS * HOUR_MS],
