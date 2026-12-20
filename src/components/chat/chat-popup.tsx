@@ -13,6 +13,7 @@ import {
   TooltipTrigger,
 } from '@/lib/ui'
 import { ChatSurface } from '@/components/chat/chat-surface'
+import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import { useFabPosition } from '@/components/chat/use-fab-position'
@@ -41,10 +42,8 @@ const UNTITLED_CONVERSATION_TITLE = 'Untitled'
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
 const PANEL_ID = 'cy-chat-panel'
 // A 32px header icon button with a 40px tap area from md up, so the title
-// keeps the room; a full 44px box below md.
-const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11', HIT_AREA_CLASS)
-// New chat only shows from md, where a touch screen (a tablet) still gets a 44px box.
-const NEW_CHAT_BUTTON_CLASS = cn('h-8 w-8 pointer-coarse:size-11', HIT_AREA_CLASS)
+// keeps the room; a full 44px box below md and on a touch screen (a tablet).
+const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11 pointer-coarse:size-11', HIT_AREA_CLASS)
 const NEW_CHAT_LABEL = 'New chat'
 
 interface PopupConversation {
@@ -102,7 +101,9 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       wasOpenRef.current = true
       if (isLoading) return
       const panel = document.getElementById(PANEL_ID)
-      const target = panel?.querySelector('textarea') ?? panel?.querySelector('button')
+      const target =
+        panel?.querySelector<HTMLElement>(`textarea[aria-label="${COMPOSER_LABEL}"]`) ??
+        panel?.querySelector<HTMLElement>('button')
       target?.focus()
       return
     }
@@ -121,7 +122,12 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   }, [isOpen])
   React.useEffect(() => () => setChatOpen(false), [])
 
+  // #179: each load takes a token; a New chat (or a newer load) bumps it, so a
+  // late response never overwrites what the person started meanwhile.
+  const loadTokenRef = React.useRef(0)
   const loadLatest = React.useCallback(async () => {
+    loadTokenRef.current += 1
+    const token = loadTokenRef.current
     setIsLoading(true)
     try {
       const [latest, balance] = await Promise.all([
@@ -129,8 +135,10 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         getTokenBalanceAction(),
       ])
       setTokenBalance(balance)
+      if (token !== loadTokenRef.current) return
       if (latest) {
         const latestMessages = await getConversationMessagesAction(latest.id)
+        if (token !== loadTokenRef.current) return
         setConversation(latest)
         setMessages(latestMessages)
         setModel(normalizeTier(latest.model))
@@ -142,7 +150,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         setAwaitingReply(false)
       }
     } finally {
-      setIsLoading(false)
+      if (token === loadTokenRef.current) setIsLoading(false)
     }
   }, [])
 
@@ -229,6 +237,9 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
   }, [])
 
   function handleNewChat(): void {
+    // Cancel a latest-conversation load still in flight (#179).
+    loadTokenRef.current += 1
+    setIsLoading(false)
     setConversation(null)
     setMessages([])
     setAwaitingReply(false)
@@ -340,7 +351,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
               aria-label={NEW_CHAT_LABEL}
               title={NEW_CHAT_LABEL}
               onClick={handleNewChat}
-              className={NEW_CHAT_BUTTON_CLASS}
+              className={HEADER_ICON_BUTTON_CLASS}
             >
               <SquarePen className="h-4 w-4" aria-hidden="true" />
             </Button>

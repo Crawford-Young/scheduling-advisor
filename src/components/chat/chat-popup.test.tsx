@@ -85,6 +85,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <button onClick={() => onEventResolved?.('call-a', 'confirmed')}>resolve-a</button>
         <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
         {/* Mirrors the real surface: the composer only exists with tokens left. */}
+        {prefill === 'decoy' && <textarea aria-label="Not the composer" />}
         {initialTokenBalance > 0 && <textarea aria-label="Message Cy" />}
       </div>
     )
@@ -394,6 +395,15 @@ describe('ChatPopup', () => {
         'w-8',
         'max-md:size-11',
         ...HIT_AREA_CLASS.split(' '),
+      )
+    })
+
+    it('gives Expand the 44px touch-screen box that New chat has (#180)', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByRole('button', { name: 'Expand to full chat' })).toHaveClass(
+        'pointer-coarse:size-11',
       )
     })
 
@@ -836,6 +846,55 @@ describe('ChatPopup', () => {
     })
   })
 
+  describe('a New chat started while the latest conversation loads (#179)', () => {
+    it('is not overwritten by the late response', async () => {
+      let deliverLatest: (latest: unknown) => void = () => {}
+      getLatestConversationMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          deliverLatest = resolve
+        }),
+      )
+      render(<ChatPopup />)
+      openFab()
+      fireEvent.click(await screen.findByRole('button', { name: 'New chat' }))
+      await act(async () => {
+        deliverLatest({ id: 'old', title: 'Old chat', model: 'opus', replyPending: true })
+      })
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Untitled')
+      expect(screen.getByTestId('popup-model-value')).toHaveTextContent('sonnet')
+      expect(screen.getByTestId('cs-awaiting-reply')).toHaveTextContent('false')
+      expect(getConversationMessagesActionMock).not.toHaveBeenCalledWith('old')
+    })
+  })
+
+  describe('a New chat started while the latest messages load (#179)', () => {
+    it('keeps the late messages out of it', async () => {
+      getLatestConversationMock.mockResolvedValue({
+        id: 'old',
+        title: 'Old chat',
+        model: 'opus',
+        replyPending: false,
+      })
+      let deliverMessages: (messages: readonly unknown[]) => void = () => {}
+      getConversationMessagesActionMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          deliverMessages = resolve
+        }),
+      )
+      render(<ChatPopup />)
+      openFab()
+      await waitFor(() => expect(getConversationMessagesActionMock).toHaveBeenCalledWith('old'))
+      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+      await act(async () => {
+        deliverMessages([{ id: 'm1' }])
+      })
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('0')
+    })
+  })
+
   describe('expand', () => {
     it('pushes to the existing conversation route and closes the panel', async () => {
       getLatestConversationMock.mockResolvedValue({ id: 'conv-1', title: 'Trip planning' })
@@ -982,6 +1041,16 @@ describe('ChatPopup', () => {
         window.dispatchEvent(new CustomEvent('open-chat'))
       })
       await screen.findByTestId('chat-surface')
+      await waitFor(() => expect(composer()).toHaveFocus())
+    })
+
+    it('focuses the composer by its label, not the first textarea in the panel (#141)', async () => {
+      render(<ChatPopup />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat', { detail: { prefill: 'decoy' } }))
+      })
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByRole('textbox', { name: 'Not the composer' })).toBeInTheDocument()
       await waitFor(() => expect(composer()).toHaveFocus())
     })
 
