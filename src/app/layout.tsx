@@ -19,6 +19,10 @@ const geistMono = Geist_Mono({
   subsets: ['latin'],
 })
 
+// Speed Insights loads its debug script from va.vercel-scripts.com under `next dev`,
+// which the CSP script-src blocks; production loads it same-origin, so render it there only.
+const isProduction = (): boolean => process.env.NODE_ENV === 'production'
+
 export const metadata: Metadata = {
   // Pinned to the constant, not env.NEXT_PUBLIC_APP_URL: a canonical origin is
   // a published fact about the host, not a per-env knob. The carsickyak host
@@ -54,7 +58,7 @@ export default async function RootLayout({
           {children}
         </ThemeProvider>
         <Analytics />
-        <SpeedInsights />
+        {isProduction() && <SpeedInsights />}
       </body>
     </html>
   )
