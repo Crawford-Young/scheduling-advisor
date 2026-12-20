@@ -3201,6 +3201,77 @@ describe('planSync: a deselected calendar’s link moves here (#377 donors)', ()
     expect(linkOf(free, 'gym0001')).toMatchObject({ state: 'active', seriesId: 's1' })
   })
 
+  describe('an all-day override whose donor calendar sits in another zone (#751)', () => {
+    // Google gives an all-day `originalStartTime` as a bare date: each calendar
+    // stores that day's midnight in its own zone, so the instants differ.
+    const DONOR_ZONE = 'Asia/Tokyo'
+    const ALL_DAY: GoogleEvent = {
+      id: 'gym0001_20270113',
+      etag: '"ad"',
+      status: 'confirmed',
+      summary: 'Gym (all day)',
+      recurringEventId: 'gym0001',
+      originalStartTime: { date: '2027-01-13' },
+      start: { date: '2027-01-13' },
+      end: { date: '2027-01-14' },
+      iCalUID: GYM.iCalUID,
+    }
+    /** The donor's stored original start: 2027-01-13 00:00 in Tokyo. */
+    const IN_DONOR_ZONE = new Date('2027-01-12T15:00:00Z')
+    const IN_THIS_ZONE = new Date('2027-01-13T05:00:00Z')
+    const merge = (donorFields: Partial<DonorLink>) =>
+      withDonors(
+        [ALL_DAY],
+        [],
+        map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+        [overrideDonor({ originalStartAt: IN_DONOR_ZONE, ...donorFields })],
+        TZ,
+        listedWhole({ fullList: true }),
+      )
+
+    it('matches the donor by the donor calendar’s zone, not this calendar’s', () => {
+      expect(IN_THIS_ZONE.getTime()).not.toBe(IN_DONOR_ZONE.getTime())
+      const merged = merge({ calendarTimeZone: DONOR_ZONE })
+      expect(merged.donated.get('gym0001_20270113')).toMatchObject({ id: 'l-ov' })
+      expect(merged.links.get('gym0001_20270113')).toMatchObject({
+        state: 'active',
+        eventId: 'e-ov',
+        recurringEventId: 'gym0001',
+      })
+    })
+
+    it('plans the move of such an override under this calendar’s Google id', () => {
+      const p = planSync(
+        later({
+          items: [GYM, ALL_DAY],
+          donors: [
+            gymDonor(),
+            overrideDonor({ originalStartAt: IN_DONOR_ZONE, calendarTimeZone: DONOR_ZONE }),
+          ],
+          series: map([['s1', seriesRow('s1')]]),
+          events: map([['e-ov', event('e-ov', { startAt: soon })]]),
+        }),
+      )
+      expect(p.moves.map((m) => m.linkId).sort()).toEqual(['l-gym', 'l-ov'])
+      expect(linkOf(p, 'gym0001_20270113')).toMatchObject({
+        kind: 'override',
+        state: 'active',
+        eventId: 'e-ov',
+      })
+    })
+
+    it('still matches a donor stored in this calendar’s own zone', () => {
+      const merged = merge({ calendarTimeZone: TZ, originalStartAt: IN_THIS_ZONE })
+      expect(merged.donated.get('gym0001_20270113')).toMatchObject({ id: 'l-ov' })
+    })
+
+    it('misses the donor when its calendar’s zone is unknown: the documented limit', () => {
+      const merged = merge({})
+      expect(merged.donated.size).toBe(0)
+      expect(merged.links.has('gym0001_20270113')).toBe(false)
+    })
+  })
+
   describe('a donor series Google still holds as the deselected calendar imported it (#909)', () => {
     // The series and its link as a first sync of GYM stored them.
     const first = planSync(state({ items: [GYM] }))
