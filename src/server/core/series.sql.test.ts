@@ -30,8 +30,8 @@ vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/server/google-import/skip-slots', async () => {
   const { sql } = await import('drizzle-orm')
   return {
-    importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
-    linkedStartsAfter: vi.fn().mockResolvedValue(new Set()),
+    importedSkipSlots: vi.fn(async () => new Map()),
+    linkedStartsAfter: vi.fn(async () => new Set()),
     notLinked: () => sql.raw('not linked'),
     linked: () => sql.raw('linked'),
   }
@@ -137,6 +137,7 @@ function ruleChangeOf(stored: Record<string, unknown>) {
 const PLANNED_MARK = new Date('2026-03-02T00:00:00.000Z')
 
 beforeEach(() => {
+  vi.resetAllMocks()
   vi.useFakeTimers({ now: NOW })
   proxy.calls.length = 0
   proxy.respond = () => []
@@ -582,7 +583,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
     expect(result).toEqual({ data: { success: true } })
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and ("events"."fixed" = ? or exists (${FIXED_SERIES_ROW})) and ${NO_CHECK_IN})`,
+        sql: `delete from "events" where (${UPCOMING_PENDING} and ("events"."fixed" = ? or exists (${FIXED_SERIES_ROW})) and ${NO_CHECK_IN}) returning "id"`,
         params: [...UPCOMING_PENDING_PARAMS, false, SERIES, USER, true],
       },
       {
@@ -599,7 +600,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
 
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_CHECK_IN} and not exists (${FIXED_SERIES_ROW}) and ${NO_FIXED_OCCURRENCE})`,
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NO_CHECK_IN} and not exists (${FIXED_SERIES_ROW}) and ${NO_FIXED_OCCURRENCE}) returning "id"`,
         params: [...UPCOMING_PENDING_PARAMS, false, SERIES, USER, true, SERIES, USER, true],
       },
       {

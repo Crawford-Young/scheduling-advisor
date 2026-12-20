@@ -903,9 +903,16 @@ function accessKey(node: ts.Node): string | null {
   return ts.isStringLiteralLike(key) ? key.text : WILDCARD
 }
 
-/** True for the parts a destructuring target is written through: `[a.b]`, `{ k: a.b }`, `(a.b)`. */
+/**
+ * True for the parts a destructuring target is written through: `[a.b]`,
+ * `{ k: a.b }`, `(a.b)`, and a cast around it (`a.b as T`, `<T>a.b`,
+ * `a.b satisfies T`, `a.b!`), which is still the target (#281).
+ */
 function isPatternPart(node: ts.Node): boolean {
   return (
+    ts.isAsExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
     ts.isArrayLiteralExpression(node) ||
     ts.isObjectLiteralExpression(node) ||
     ts.isPropertyAssignment(node) ||
@@ -1308,6 +1315,25 @@ describe('the fixed rule in src/server/mcp', () => {
       'a flag assigned through a key joined from two strings',
       "const event = { title }\nevent['fix' + 'ed'] = true\ncreateEventFor(actor.userId, event)",
     ],
+    // #281: a cast around the target is still the target of the write. Each
+    // line ends in a semicolon, or the parenthesised target reads as a call.
+    [
+      'a flag assigned through a key that is not literal text, under an as cast',
+      'const event = { title };\n(event[name] as boolean) = true\ncreateEventFor(actor.userId, event)',
+    ],
+    [
+      'a flag assigned through a key that is not literal text, under an angle-bracket cast',
+      'const event = { title };\n(<boolean>event[name]) = true\ncreateEventFor(actor.userId, event)',
+    ],
+    [
+      'a flag assigned through a key that is not literal text, under satisfies',
+      'const event = { title };\n(event[name] satisfies boolean) = true\ncreateEventFor(actor.userId, event)',
+    ],
+    [
+      'a flag assigned by a quoted name under a cast',
+      "const OPTIONS = { unlessFixed: true };\n(OPTIONS['unlessFixed'] as boolean) = false",
+    ],
+    ['a flag assigned by an array pattern under a cast', '[OPTIONS[key] as boolean] = [false]'],
     ['a flag deleted', 'const OPTIONS = { unlessFixed: true }\ndelete OPTIONS.unlessFixed'],
     ['a flag deleted by a quoted name', "delete RULES['unattended']"],
     ['a flag counted down', 'OPTIONS.unlessFixed--'],

@@ -21,12 +21,12 @@ import { db } from '@/db'
 import { calendarPrefs, checkIns, dayRatings, events, eventSeries, goals, users } from '@/db/schema'
 import { SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { FUTURE_DATE_ERROR, RATING_EDIT_DAYS_BACK, STALE_DATE_ERROR } from '@/lib/day-rating'
+import { NO_TIME } from '@/lib/refusals'
 import { canonicalSeriesTimeZone } from '@/lib/schemas/series'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import {
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
-  EVENT_HAS_NO_TIME,
   FIXED_DIDNT_ERROR,
 } from '@/server/core/check-ins'
 import {
@@ -786,7 +786,7 @@ describe('an event with no time', () => {
     expect(renamed).toMatchObject({ title: 'One day', startAt: null, endAt: null })
 
     for (const answer of ANSWERS) {
-      expectRefused(await call('log_check_in', { eventId: id, answer }), EVENT_HAS_NO_TIME)
+      expectRefused(await call('log_check_in', { eventId: id, answer }), NO_TIME)
     }
     expect(await eventRow(id)).toEqual(renamed)
     expect(await answersOf(id)).toEqual([])

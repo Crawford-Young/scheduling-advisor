@@ -65,7 +65,7 @@ const SERIES_ROW = {
 const RUN_WORDS = 'Mon, Wed, Fri'
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   answers.length = 0
   wheres.length = 0
 })

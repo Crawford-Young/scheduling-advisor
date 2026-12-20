@@ -8,20 +8,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // statement back. Postgres proof: tests/integration/series-variant-shift.pg.test.ts.
 
 const mockSelectLimit = vi.hoisted(() => vi.fn())
-const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockSelectLimit }))
-const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
-const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
+const mockSelectWhere = vi.hoisted(() => vi.fn())
+const mockSelectFrom = vi.hoisted(() => vi.fn())
+const mockSelect = vi.hoisted(() => vi.fn())
 
 const mockUpdateReturning = vi.hoisted(() => vi.fn())
-const mockUpdateWhere = vi.hoisted(() =>
-  vi
-    .fn()
-    .mockImplementation(() =>
-      Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
-    ),
-)
-const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
-const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+const mockUpdateWhere = vi.hoisted(() => vi.fn())
+const mockUpdateSet = vi.hoisted(() => vi.fn())
+const mockUpdate = vi.hoisted(() => vi.fn())
 const mockBatch = vi.hoisted(() =>
   vi.fn((queries: readonly PromiseLike<unknown>[]) => Promise.all(queries)),
 )
@@ -97,9 +91,15 @@ function render(value: unknown): string {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
-  // A refused case leaves its later reads queued: drop them.
-  mockSelectLimit.mockReset()
+  vi.resetAllMocks()
+  mockSelectWhere.mockReturnValue({ limit: mockSelectLimit })
+  mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
+  mockSelect.mockReturnValue({ from: mockSelectFrom })
+  mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
+  mockUpdate.mockReturnValue({ set: mockUpdateSet })
+  mockUpdateWhere.mockImplementation(() =>
+    Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
+  )
 })
 
 /** Weekly Monday and Wednesday 09:00 UTC for 30 minutes, with `dayVariants`. */

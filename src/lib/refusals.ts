@@ -1,0 +1,9 @@
+// The refusals the userId-parameter core answers and the MCP tools pass on as
+// they are (#281). A plain module with no imports, so the core and the tools
+// share one string (the core re-exports it) and nothing has to import server
+// code to compare against it. The fixed refusals live in `fixed-refusals.ts`.
+
+/** The caller has no such row (or it is someone else's). */
+export const NOT_FOUND = 'Not found'
+/** The event is all-day, or has no start, so a time-based write cannot place it. */
+export const NO_TIME = 'This event has no time'

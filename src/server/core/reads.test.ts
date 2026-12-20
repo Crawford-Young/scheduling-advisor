@@ -519,7 +519,7 @@ const READS = [
 ] as const
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   fake.queries.length = 0
   delete fake.failure.error
   seed()
