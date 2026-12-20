@@ -7,6 +7,7 @@ import {
   seedUserEvents,
   type StoredUserEvent,
 } from '../support/database'
+import { chip } from '../support/calendar'
 
 // #805 (owner ticket): with "Show sleeping hours" on, an event already inside
 // the sleeping hours opens, edits (title and time) and deletes like any other,
@@ -100,15 +101,6 @@ async function showSleepingHours(page: Page, phone: boolean, input: Input): Prom
   if (input === 'keyboard') await toggle.press('Enter')
   else await toggle.click()
   await expect(toggle).toBeHidden()
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** A column view's chip for `title` (its name is the title, a space, then the start time). */
-function chip(region: Locator, title: string): Locator {
-  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)} \\d`) })
 }
 
 /** True when a sleep band is drawn over `point`. */

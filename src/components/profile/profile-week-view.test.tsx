@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
@@ -5,6 +6,8 @@ import { ProfileWeekView } from './profile-week-view'
 import type { ProfileWeekEvent } from '@/server/queries/profile'
 
 const replaceMock = vi.fn()
+// Counts library mounts: the week view's key must remount it when weekStart changes.
+const mountCount = vi.hoisted(() => ({ value: 0 }))
 const browserZoneMock = vi.hoisted(() => vi.fn(() => 'UTC'))
 
 vi.mock('@/lib/profile-hour-window', async (importOriginal) => ({
@@ -17,38 +20,44 @@ vi.mock('next/navigation', () => ({
 }))
 
 vi.mock('@/lib/ui', () => ({
-  WeekCalendarView: (props: Record<string, unknown>) => (
-    <div
-      data-testid="week-calendar-view"
-      data-default-week-start={String(props.defaultWeekStart ?? '')}
-      data-resync-token={String(props.resyncToken ?? '')}
-      data-hour-start={String(props.hourStart ?? '')}
-      data-hour-count={String(props.hourCount ?? '')}
-      data-use24h={String('use24h' in props)}
-      data-has-event-edit={String('onEventEdit' in props)}
-      data-has-event-delete={String('onEventDelete' in props)}
-      data-has-event-toggle-complete={String('onEventToggleComplete' in props)}
-      data-has-event-toggle-lock={String('onEventToggleLock' in props)}
-      data-has-event-create={String('onEventCreate' in props)}
-      data-has-event-move={String('onEventMove' in props)}
-      data-has-event-resize={String('onEventResize' in props)}
-      data-events={JSON.stringify(props.events ?? [])}
-    >
-      <button
-        type="button"
-        onClick={() => (props.onWeekChange as ((week: string) => void) | undefined)?.('2026-07-26')}
+  WeekCalendarView: function WeekCalendarViewMock(props: Record<string, unknown>) {
+    const [instance] = useState(() => ++mountCount.value)
+    return (
+      <div
+        data-testid="week-calendar-view"
+        data-instance={String(instance)}
+        data-default-week-start={String(props.defaultWeekStart ?? '')}
+        data-resync-token={String(props.resyncToken ?? '')}
+        data-hour-start={String(props.hourStart ?? '')}
+        data-hour-count={String(props.hourCount ?? '')}
+        data-use24h={String('use24h' in props)}
+        data-has-event-edit={String('onEventEdit' in props)}
+        data-has-event-delete={String('onEventDelete' in props)}
+        data-has-event-toggle-complete={String('onEventToggleComplete' in props)}
+        data-has-event-toggle-lock={String('onEventToggleLock' in props)}
+        data-has-event-create={String('onEventCreate' in props)}
+        data-has-event-move={String('onEventMove' in props)}
+        data-has-event-resize={String('onEventResize' in props)}
+        data-events={JSON.stringify(props.events ?? [])}
       >
-        trigger-week-change
-      </button>
-      {/* Each chip's popover body, rendered from the LIBRARY event (which
+        <button
+          type="button"
+          onClick={() =>
+            (props.onWeekChange as ((week: string) => void) | undefined)?.('2026-07-26')
+          }
+        >
+          trigger-week-change
+        </button>
+        {/* Each chip's popover body, rendered from the LIBRARY event (which
           carries no details), as the library does. */}
-      {((props.events ?? []) as { id: string }[]).map((e) => (
-        <div key={e.id} data-testid={`popover-${e.id}`}>
-          {(props.renderEventPopover as ((ev: unknown) => React.ReactNode) | undefined)?.(e)}
-        </div>
-      ))}
-    </div>
-  ),
+        {((props.events ?? []) as { id: string }[]).map((e) => (
+          <div key={e.id} data-testid={`popover-${e.id}`}>
+            {(props.renderEventPopover as ((ev: unknown) => React.ReactNode) | undefined)?.(e)}
+          </div>
+        ))}
+      </div>
+    )
+  },
 }))
 
 const PUBLIC_EVENT: ProfileWeekEvent = {
@@ -195,6 +204,32 @@ describe('ProfileWeekView', () => {
       'data-resync-token',
       '2026-07-19',
     )
+  })
+
+  it('remounts the calendar when weekStart changes, so its seeded default week follows the prop', () => {
+    // The tz cookie refresh brings a new week with the same mounted view; the library reads
+    // defaultWeekStart once, so only a remount shows the new week.
+    const { rerender } = render(
+      <ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />,
+    )
+    const first = screen.getByTestId('week-calendar-view').getAttribute('data-instance')
+
+    rerender(<ProfileWeekView events={[]} weekStart="2026-07-26" timeZone="UTC" />)
+
+    const view = screen.getByTestId('week-calendar-view')
+    expect(view).toHaveAttribute('data-default-week-start', '2026-07-26')
+    expect(view.getAttribute('data-instance')).not.toBe(first)
+  })
+
+  it('keeps the calendar mounted while weekStart stays the same', () => {
+    const { rerender } = render(
+      <ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />,
+    )
+    const first = screen.getByTestId('week-calendar-view').getAttribute('data-instance')
+
+    rerender(<ProfileWeekView events={[PUBLIC_EVENT]} weekStart="2026-07-19" timeZone="UTC" />)
+
+    expect(screen.getByTestId('week-calendar-view').getAttribute('data-instance')).toBe(first)
   })
 
   it('wraps the week view in an overflow-x-auto scroller with a min-w guard', () => {

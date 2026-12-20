@@ -29,6 +29,7 @@ import {
 } from '@/lib/chat/tool-definitions'
 
 export { CHAT_TOOL_NAMES, type ChatToolName }
+import { reportMessage } from '@/lib/report-error'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
 export type ChatToolSet = Record<ChatToolName, Tool>
@@ -176,9 +177,14 @@ async function appendDetails(
   if (row.fixed) return { error: CHAT_FIXED_REFUSAL }
   // The same diagram repair stored reads apply (#96), so a plan whose only fault is a
   // now-invalid diagram still accepts an append, and the write stores the repaired list.
-  const stored = parseModelDetailBlocks(row.details ?? [], () => undefined)
+  const dropped: string[] = []
+  const stored = parseModelDetailBlocks(row.details ?? [], (path) => dropped.push(path))
   if (!stored.success) {
     return { error: "This event's stored details are invalid, so nothing can be added to them" }
+  }
+  // Reported like a stored read's drop (parseStoredDetails), so a repair leaves a trace.
+  for (const path of dropped) {
+    reportMessage(`Dropped an invalid diagram from stored details on event at ${path}`)
   }
   const merged = detailBlocksSchema.safeParse([...stored.data, ...added])
   if (!merged.success) return { error: `Invalid details: ${z.prettifyError(merged.error)}` }

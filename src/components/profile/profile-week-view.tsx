@@ -113,6 +113,11 @@ export function ProfileWeekView({
           calendar mounted once on the client — never remounted, so the
           resyncToken below stays the only re-seed path. */}
           <ClientWeekCalendar
+            // The library reads defaultWeekStart once. When ViewerTimeZoneSync sets the tz
+            // cookie and refreshes, the page's week can change under the mounted grid, which
+            // would keep week A's header with week B's events; a new key remounts it on the
+            // new week (the client flag is already set, so there is no skeleton flash).
+            key={weekStart}
             defaultWeekStart={weekStart}
             events={events.map(toLibraryEvent)}
             // The library never re-derives from props on its own — it seeds

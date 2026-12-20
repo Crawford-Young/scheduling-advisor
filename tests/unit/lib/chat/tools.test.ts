@@ -1111,6 +1111,31 @@ describe('buildChatTools (habits model)', () => {
       expect(JSON.stringify(sent.details)).not.toContain('blob')
     })
 
+    it('reports the stored diagram it drops while repairing, as a stored read does', async () => {
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      storedDetails([
+        {
+          ...EXERCISE,
+          plan: {
+            routes: [
+              {
+                ...PLAN.routes[0]!,
+                items: [{ ...PLAN.routes[0]!.items[0]!, diagram: { shapes: [{ kind: 'blob' }] } }],
+              },
+            ],
+          },
+        },
+      ])
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [NOTE],
+      })
+      expect(reportMessage).toHaveBeenCalledTimes(1)
+      expect(reportMessage).toHaveBeenCalledWith(
+        'Dropped an invalid diagram from stored details on event at [0].plan.routes[0].items[0].diagram',
+      )
+    })
+
     it('still refuses a stored list that is invalid beyond its diagrams, with no write', async () => {
       storedDetails([{ ...EXERCISE, plan: { routes: 'nope' } }])
       const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
