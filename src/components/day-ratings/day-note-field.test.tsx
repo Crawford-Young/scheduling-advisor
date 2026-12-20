@@ -712,6 +712,36 @@ describe('DayNoteField', () => {
         expect(toastErrorMock).not.toHaveBeenCalled()
       })
 
+      // A host bug must surface without leaving every later note write of the day waiting.
+      it('still sends a later save of the day when the host’s answer to a waited press throws', async () => {
+        const user = userEvent.setup()
+        const unhandled = vi.fn()
+        process.on('unhandledRejection', unhandled)
+        try {
+          const [write, land] = held()
+          const unmount = reopened(write, null)
+          onSaved.mockImplementationOnce(() => {
+            throw new Error('host bug')
+          })
+          await user.type(textbox(), 'Newer')
+          await user.click(saveButton())
+          land(null)
+          await settle()
+          expect(unhandled).toHaveBeenCalledTimes(1)
+          expect(unhandled.mock.calls[0]![0]).toEqual(new Error('host bug'))
+          unmount()
+          render(field({ rating: STORED }))
+          await user.type(textbox(), 'Later')
+          await user.click(saveButton())
+          await settle()
+          expect(setRatingMock).toHaveBeenCalledTimes(1)
+          expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Later' })
+          expect(saveButton()).toHaveAttribute('aria-busy', 'false')
+        } finally {
+          process.off('unhandledRejection', unhandled)
+        }
+      })
+
       // P5: the press sends 'Newer', going away sends what was typed after it;
       // both wait, and they go out in the order made, so the newest text lands last.
       it('sends a press and the save made on going away after it in that order', async () => {
@@ -833,6 +863,21 @@ describe('DayNoteField', () => {
             [{ date: DATE, rating: SAVED, note: 'Newer' }],
           ])
           await expect(flushed).resolves.toBeNull()
+        })
+
+        it('still sends text the schema refuses once it has waited', async () => {
+          const handle = flushing()
+          fireEvent.change(textbox(), { target: { value: 'Bad\u0000' } })
+          act(() => {
+            void handle.current!.flush(SAVED)
+          })
+          expect(setRatingMock).not.toHaveBeenCalled()
+          for (const land of landers) land(null)
+          await settle()
+          expect(setRatingMock.mock.calls).toEqual([
+            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: SAVED, note: 'Bad\u0000' }],
+          ])
         })
 
         // P12b: neither the older text nor the tap's rating lands after the save.

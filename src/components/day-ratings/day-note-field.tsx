@@ -161,15 +161,28 @@ function queueNoteWrite(date: string, write: QueuedNoteWrite): void {
 /**
  * Sends `queue` in order as the rating writes of `date` land. A queued write
  * that changes the rating (a host's flush) is waited for in turn, so the ones
- * after it go out once it lands, told of every write landed so far.
+ * after it go out once it lands, told of every write landed so far. One that
+ * throws (a host's `onSaved`) neither stops the ones after it nor leaves the
+ * day's queue open; the first such error is thrown once the queue is done.
  */
 async function sendQueued(date: string, queue: QueuedNoteWrite[]): Promise<void> {
   const landed: LandedDayWrite[] = []
-  while (queue.length > 0) {
-    landed.push(...(await landDayWrites(date)))
-    while (queue.length > 0 && !dayWritesInFlight(date)) queue.shift()!(landed)
+  const thrown: unknown[] = []
+  try {
+    while (queue.length > 0) {
+      landed.push(...(await landDayWrites(date)))
+      while (queue.length > 0 && !dayWritesInFlight(date)) {
+        try {
+          queue.shift()!(landed)
+        } catch (error) {
+          thrown.push(error)
+        }
+      }
+    }
+  } finally {
+    queuedNoteWrites.delete(date)
   }
-  queuedNoteWrites.delete(date)
+  if (thrown.length > 0) throw thrown[0]
 }
 
 /** Waits for every write of `date`'s rating in flight and any sent meanwhile, in the order sent. */
