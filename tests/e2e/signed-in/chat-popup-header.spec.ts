@@ -104,7 +104,7 @@ for (const viewport of VIEWPORTS) {
     const button = panel.getByRole('button', { name: NEW_CHAT, exact: true })
     const options = panel.getByRole('button', { name: 'Chat options', exact: true })
     const item = page.getByRole('menuitem', { name: NEW_CHAT })
-    // Loaded first, or the latest conversation lands after the click.
+    // Loaded first, so the header buttons are the settled ones.
     await expect(
       panel
         .getByRole('textbox', { name: 'Message Cy' })
