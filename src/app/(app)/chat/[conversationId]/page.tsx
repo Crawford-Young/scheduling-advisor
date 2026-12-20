@@ -5,7 +5,7 @@ import { db } from '@/db'
 import { conversations } from '@/db/schema'
 import { eq, and, isNull } from 'drizzle-orm'
 import { z } from 'zod'
-import { getConversationMessages } from '@/server/queries/conversations'
+import { getConversationMessages, listConversationTitles } from '@/server/queries/conversations'
 import { getNewestTurnAndBalance } from '@/server/queries/chat-turns'
 import { getChatTurnInFlight } from '@/server/chat-turn-lock'
 import { isReplyPending } from '@/lib/chat/reply-pending'
@@ -71,10 +71,12 @@ export default async function ChatPage({
   const inFlightConversation = await getChatTurnInFlight(session.user.id)
   // The newest turn and the balance are one read, so one snapshot (#871): a
   // reply that lands mid-load is shown with its charge, or neither is.
-  const [initialMessages, signupDeal, { newestTurn, tokenBalance }] = await Promise.all([
+  const [initialMessages, signupDeal, { newestTurn, tokenBalance }, listed] = await Promise.all([
     getConversationMessages(conversationId),
     getActiveSignupDeal(),
     getNewestTurnAndBalance(session.user.id, conversationId),
+    // The conversation list beside the chat (#801): the caller's own rows only.
+    listConversationTitles(session.user.id),
   ])
   // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
   // layout shows Cy still replying and re-reads the page until the reply lands.
@@ -105,6 +107,7 @@ export default async function ChatPage({
       signupDeal={signupDeal}
       prefill={prefill}
       replyPending={replyPending}
+      conversations={listed}
     />
   )
 }

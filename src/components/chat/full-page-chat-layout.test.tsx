@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
@@ -24,16 +24,42 @@ vi.mock('@/components/chat/chat-header', () => ({
     onBack,
     model,
     onModelChange,
+    onOpenConversations,
   }: {
     title: string | null
     onBack: () => void
     model: string
     onModelChange: (tier: string) => void
+    onOpenConversations?: () => void
   }) => (
     <div data-testid="chat-header" data-model={model}>
       <button onClick={onBack}>back</button>
       <button onClick={() => onModelChange('opus')}>change-model</button>
+      {onOpenConversations && <button onClick={onOpenConversations}>open-conversations</button>}
       {title}
+    </div>
+  ),
+}))
+
+vi.mock('@/components/chat/conversation-list', () => ({
+  ConversationList: ({
+    conversations,
+    activeId,
+    activeTitle,
+    onNavigate,
+  }: {
+    conversations: readonly { id: string; title: string | null }[]
+    activeId: string
+    activeTitle: string
+    onNavigate?: () => void
+  }) => (
+    <div
+      data-testid="conversation-list"
+      data-ids={conversations.map((c) => c.id).join(',')}
+      data-active-id={activeId}
+      data-active-title={activeTitle}
+    >
+      {onNavigate && <button onClick={onNavigate}>navigate</button>}
     </div>
   ),
 }))
@@ -363,6 +389,79 @@ describe('FullPageChatLayout', () => {
       />,
     )
     expect(screen.getByTestId('chat-header')).toHaveTextContent('Test chat')
+  })
+
+  // #801: the conversation list, inline from xl and a left sheet below it.
+  describe('conversation list', () => {
+    const LISTED = [
+      { id: 'conv-2', title: 'Newer chat' },
+      { id: 'conv-1', title: 'Test chat' },
+    ]
+
+    function renderWithList(
+      props: Partial<React.ComponentProps<typeof FullPageChatLayout>> = {},
+    ): void {
+      render(
+        <FullPageChatLayout
+          conversation={conversation}
+          initialMessages={initialMessages}
+          tokenBalance={42}
+          conversations={LISTED}
+          {...props}
+        />,
+      )
+    }
+
+    it('shows the list inline from xl, before the chat, with this chat current', () => {
+      renderWithList()
+      const list = screen.getByTestId('conversation-list')
+      expect(list.parentElement).toHaveClass('hidden', 'xl:flex')
+      expect(
+        list.compareDocumentPosition(screen.getByTestId('chat-header')) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+      expect(list).toHaveAttribute('data-ids', 'conv-2,conv-1')
+      expect(list).toHaveAttribute('data-active-id', 'conv-1')
+      expect(list).toHaveAttribute('data-active-title', 'Test chat')
+    })
+
+    it('lists nothing but this chat when the page passes no list', () => {
+      render(
+        <FullPageChatLayout
+          conversation={conversation}
+          initialMessages={initialMessages}
+          tokenBalance={42}
+        />,
+      )
+      expect(screen.getByTestId('conversation-list')).toHaveAttribute('data-ids', '')
+    })
+
+    it('opens the list in a sheet from the header, and closes it on a navigation', () => {
+      renderWithList()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'open-conversations' }))
+      const sheet = screen.getByRole('dialog', { name: 'Conversations' })
+      const sheetList = within(sheet).getByTestId('conversation-list')
+      expect(sheetList).toHaveAttribute('data-active-id', 'conv-1')
+      fireEvent.click(within(sheet).getByRole('button', { name: 'navigate' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('names this chat in the list as the header does', () => {
+      renderWithList({ conversation: { ...conversation, title: null }, initialMessages: [] })
+      const list = screen.getByTestId('conversation-list')
+      expect(list).toHaveAttribute('data-active-title', 'New chat')
+      act(() => capturedOnTitleGenerated?.('Plan my week'))
+      expect(list).toHaveAttribute('data-active-title', 'Plan my week')
+    })
+
+    it('names an untitled chat with messages "Untitled", as the header does', () => {
+      renderWithList({ conversation: { ...conversation, title: null } })
+      expect(screen.getByTestId('conversation-list')).toHaveAttribute(
+        'data-active-title',
+        'Untitled',
+      )
+    })
   })
 
   describe('composition', () => {

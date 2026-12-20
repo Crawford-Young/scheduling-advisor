@@ -332,7 +332,7 @@ export function ChatMessagesPanel({
           if (message.role !== 'user' && !text && !message.parts.some(drawsSomething)) return null
           return message.role === 'user' ? (
             <div key={message.id} className="flex justify-end">
-              <div className="bg-accent max-w-[85%] rounded-lg px-3 py-2">
+              <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
                 <p className="text-accent-foreground text-sm whitespace-pre-wrap">{text}</p>
               </div>
             </div>
@@ -341,7 +341,7 @@ export function ChatMessagesPanel({
               <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
               <div className="max-w-[85%] min-w-0 space-y-2">
                 {text && (
-                  <div className="bg-surface-raised rounded-lg px-3 py-2">
+                  <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
                     <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
                   </div>
                 )}

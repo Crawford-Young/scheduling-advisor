@@ -30,7 +30,7 @@ vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-1' } }),
 }))
 
-import { listConversations } from '@/server/queries/conversations'
+import { listConversations, listConversationTitles } from '@/server/queries/conversations'
 
 const makeConv = (overrides: Record<string, unknown> = {}) => ({
   id: 'conv-1',
@@ -147,5 +147,46 @@ describe('listConversations', () => {
     mockMsgLimit.mockResolvedValueOnce([{ content: null, role: 'assistant' }])
     const result = await listConversations()
     expect(result[0]!.lastMessagePreview).toBe('')
+  })
+})
+
+// #801: the /chat conversation list. Titles only: no preview, so one query.
+describe('listConversationTitles', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    selectCallIndex.value = 0
+    mockConvLimit.mockResolvedValue([
+      { id: 'conv-2', title: null },
+      { id: 'conv-1', title: 'Planning session' },
+    ])
+  })
+
+  it('returns the id and title of each listed conversation, in one query', async () => {
+    const result = await listConversationTitles('user-7')
+    expect(result).toEqual([
+      { id: 'conv-2', title: null },
+      { id: 'conv-1', title: 'Planning session' },
+    ])
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockConvLimit).toHaveBeenCalledWith(50)
+  })
+
+  it('reads the same rows as the Reflections list, for the given user', async () => {
+    await listConversationTitles('user-7')
+    const [condition] = mockConvWhere.mock.calls[0] as unknown as [SQL]
+    const { sql, params } = new PgDialect().sqlToQuery(condition)
+    expect(sql).toBe(
+      '("conversations"."user_id" = $1 and "conversations"."deleted_at" is null' +
+        ' and "conversations"."expires_at" > $2' +
+        ' and exists (select 1 from "messages"' +
+        ' where "messages"."conversation_id" = "conversations"."id"))',
+    )
+    expect(params[0]).toBe('user-7')
+  })
+
+  it('orders the newest first', async () => {
+    await listConversationTitles('user-7')
+    const [order] = mockConvOrderBy.mock.calls[0] as unknown as [SQL]
+    expect(new PgDialect().sqlToQuery(order).sql).toBe('"conversations"."updated_at" desc')
   })
 })
