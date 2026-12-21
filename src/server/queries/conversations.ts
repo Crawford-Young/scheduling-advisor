@@ -3,6 +3,7 @@ import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
 import { eq, and, isNull, gt, desc, asc, ne, sql, type SQL } from 'drizzle-orm'
 import { CUT_OFF_ROLE, shownCutOffs } from '@/lib/chat/cut-off'
+import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
 export interface ConversationMessage {
@@ -35,12 +36,16 @@ export async function getConversationMessages(
   // A cut-off marker shows only while its turn is unanswered (#894). A user
   // turn replays under the client's own id for it (#878), so a Retry after a
   // reload resends the id it is stored under; reply and cut-off rows, which
-  // have none, replay under their own.
-  return shownCutOffs(rows).map((m) => ({
-    id: m.clientMessageId ?? m.id,
-    role: m.role as ConversationMessage['role'],
-    content: extractTextContent(m.content),
-  }))
+  // have none, replay under their own. A user turn doubled by a Retry stored
+  // before its dedupe fix shows once, under the newest row's id, so a Retry
+  // resends the id the Retry check compares (#396).
+  return dropAdjacentDuplicateUserTurns(
+    shownCutOffs(rows).map((m) => ({
+      id: m.clientMessageId ?? m.id,
+      role: m.role as ConversationMessage['role'],
+      content: extractTextContent(m.content),
+    })),
+  )
 }
 
 export interface ConversationRow {

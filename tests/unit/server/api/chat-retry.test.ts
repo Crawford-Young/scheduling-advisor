@@ -175,6 +175,12 @@ vi.mock('next/server', async () => {
   return { ...actual, after: vi.fn((task: unknown) => afterTasks.push(task)) }
 })
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+// The Retry check is the real one, over the in-memory db; spied so a case can
+// pin its call or make it throw.
+vi.mock('@/server/queries/chat-turns', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/server/queries/chat-turns')>()
+  return { ...actual, readResentTurn: vi.fn(actual.readResentTurn) }
+})
 vi.mock('@/server/queries/conversation-expiry', () => ({
   bumpConversationExpiryForUser: vi.fn().mockResolvedValue(undefined),
 }))
@@ -242,6 +248,7 @@ import { auth } from '@/auth'
 import type { ChargedReply } from '@/server/queries/tokens'
 import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { ratelimit } from '@/lib/redis'
+import { readResentTurn } from '@/server/queries/chat-turns'
 import { POST } from '@/app/api/chat/route'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 
@@ -392,6 +399,32 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     // Replay joins adjacent same-role rows, so a stored duplicate would reach
     // the model as 'Plan my week\nPlan my week'.
     expect(lastModelTurns()).toEqual([{ role: 'user', content: 'Plan my week' }])
+  })
+
+  // #396 review minors (#395): the route hands the check its own user, its
+  // conversation, and the turn's text and id; only a Retry runs the check.
+  it('a Retry asks the stored-turn check about its own user, conversation, text and id', async () => {
+    const id = randomUUID()
+    model.plan = [REFUSED, ANSWERED]
+    await send('Plan my week', 'submit-message', id)
+    expect(readResentTurn).not.toHaveBeenCalled()
+    await send('Plan my week', 'regenerate-message', id)
+    expect(readResentTurn).toHaveBeenCalledOnce()
+    expect(readResentTurn).toHaveBeenCalledWith('u1', CONVO_ID, 'Plan my week', id)
+  })
+
+  // Fails closed: a check that cannot be read refuses the turn, which stores,
+  // runs and charges nothing, and frees the lock.
+  it('a stored-turn check that throws runs no model call, stores no row and charges nothing', async () => {
+    vi.mocked(readResentTurn).mockRejectedValueOnce(new Error('db unreachable'))
+    model.plan = [ANSWERED]
+    await expect(send('Plan my week', 'regenerate-message', randomUUID())).rejects.toThrow(
+      'db unreachable',
+    )
+    expect(streamText).not.toHaveBeenCalled()
+    expect(stored()).toEqual([])
+    expect(charges).not.toHaveBeenCalled()
+    expect(lockRelease).toHaveBeenCalledTimes(1)
   })
 
   it('a Retry is charged as any answered turn', async () => {
