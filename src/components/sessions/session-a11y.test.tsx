@@ -120,7 +120,7 @@ function SessionSurface({
 
 // The details column joins at lg; happy-dom's innerWidth (1024) would match it,
 // so each test pins the width: phone by default, wide where it says so.
-const WIDE_QUERY = '(min-width: 1024px)'
+const WIDE_QUERY = '(min-width: 64rem)'
 const originalMatchMedia = window.matchMedia
 let wide = false
 
