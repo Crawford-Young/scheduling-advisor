@@ -104,7 +104,7 @@ export const SMOKE_NULL_MAX_PASS_RATE = 0
 export const SMOKE_NULL_MAX_SCORE = 2
 
 /** The month the price table and the cache minimums below were read off the published page. */
-const PRICES_VERIFIED = '2026-11'
+const PRICES_VERIFIED = '2026-12'
 
 function price(
   inputPerMTok: number,
@@ -134,16 +134,25 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
   graderModel: 'claude-opus-5',
   // The first two are the pinned eval baselines; they need not match the live tier ids in
   // src/lib/ai.ts. A test holds the first two to these values and every src/lib/ai.ts id to be swept.
-  sweepModels: ['claude-sonnet-4-6', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-opus-5-5'],
-  // Each candidate against the pinned baseline of its tier (a test holds both pairs and that each
+  sweepModels: [
+    'claude-sonnet-4-6',
+    'claude-opus-4-8',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
+  ],
+  // Each candidate against the pinned baseline of its tier (a test holds every pair and that each
   // side is in sweepModels).
   baselines: {
     'claude-sonnet-5-5': 'claude-sonnet-4-6',
     'claude-opus-5-5': 'claude-opus-4-8',
+    'claude-sonnet-5-6': 'claude-sonnet-4-6',
+    'claude-opus-5-6': 'claude-opus-4-8',
   },
-  // verified: 2026-11. Source: Anthropic published model pricing, US dollars per
+  // verified: 2026-12. Source: Anthropic published model pricing, US dollars per
   // million tokens; 5-minute cache write = 1.25x input; cache read = 0.1x input,
-  // 0.05x on the two 5.5 models. Re-read the published page and move the month
+  // 0.05x on the 5.5 and 5.6 models (Opus 5.6, Opus 5.5, Sonnet 5.6, Sonnet 5.5). Re-read the published page and move the month
   // before a run in a later month; never fill a price from memory. A run refuses
   // to start for any model whose entry is `null`.
   prices: {
@@ -151,9 +160,11 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
     'claude-opus-4-8': price(5, 25, 6.25, 0.5),
     'claude-sonnet-5-5': price(2, 10, 2.5, 0.1),
     'claude-opus-5-5': price(4, 20, 5, 0.2),
+    'claude-sonnet-5-6': price(2, 10, 2.5, 0.1),
+    'claude-opus-5-6': price(4, 20, 5, 0.2),
     'claude-opus-5': price(5, 25, 6.25, 0.5),
   },
-  // verified: 2026-11, same source. A prefix shorter than this is sent and billed
+  // verified: 2026-11 (5.6 entries 2026-12), same source. A prefix shorter than this is sent and billed
   // as plain input and never cached, so `measure` reports per model whether the
   // prefix cached. claude-opus-5 (the grader) was added at verified: 2026-12, from the
   // platform docs' prompt-caching minimums for Opus 5.
@@ -162,6 +173,8 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
     'claude-opus-4-8': 1024,
     'claude-sonnet-5-5': 512,
     'claude-opus-5-5': 512,
+    'claude-sonnet-5-6': 512, // verified: 2026-12
+    'claude-opus-5-6': 512, // verified: 2026-12
     'claude-opus-5': 512, // verified: 2026-12
   },
 })

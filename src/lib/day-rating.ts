@@ -97,12 +97,19 @@ export const dayNoteSchema = z
   .nullable()
   .transform((note) => (note === null || ONLY_ZERO_WIDTH.test(note) ? null : note))
 
+const dayRatingSchema = z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING)
+
 // `note` has three readings: absent leaves a saved note untouched (a rating tap
-// sends none), null or blank clears it, text replaces it.
+// sends none), null or blank clears it, text replaces it. `expectedRating` is
+// the rating the sender last saw on the day: with it the write applies only
+// while the day still holds that rating and never creates the day, so a note
+// saved from a stale tab cannot put back a rating changed elsewhere or bring
+// back a cleared day (#268).
 export const setDayRatingSchema = z.strictObject({
   date: localDateSchema,
-  rating: z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING),
+  rating: dayRatingSchema,
   note: dayNoteSchema.optional(),
+  expectedRating: dayRatingSchema.optional(),
 })
 
 export const clearDayRatingSchema = z.strictObject({ date: localDateSchema })

@@ -72,7 +72,12 @@ describe('DayRatingSheet', () => {
     expect(field).toHaveValue('slept well')
     await user.type(field, '!')
     await user.click(within(dialog()).getByRole('button', { name: 'Save note' }))
-    expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 2, note: 'slept well!' })
+    expect(setRatingMock).toHaveBeenCalledWith({
+      date: DATE,
+      rating: 2,
+      note: 'slept well!',
+      expectedRating: 2,
+    })
     expect(await within(dialog()).findByText('Note saved.')).toBeInTheDocument()
   })
 
@@ -87,7 +92,12 @@ describe('DayRatingSheet', () => {
       'first note',
     )
     await user.click(within(dialog()).getByRole('button', { name: 'Save note' }))
-    expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 3, note: 'first note' })
+    expect(setRatingMock).toHaveBeenLastCalledWith({
+      date: DATE,
+      rating: 3,
+      note: 'first note',
+      expectedRating: 3,
+    })
   })
 
   it.each([
@@ -114,6 +124,7 @@ describe('DayRatingSheet', () => {
         date: DATE,
         rating: 2,
         note: 'slept well and walked',
+        expectedRating: 2,
       })
     },
   )

@@ -21,10 +21,12 @@ const WEEKDAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', ''] as const
 
 // Today is left out: its own card asks, so there is one writer of today's rating.
 // The squares are 12 px, 24 px apart (WCAG 2.2 target size, by its spacing
-// exception), and the hint points at the full-size rows (EarlierDays).
+// exception); the hint points at the full-size rows (EarlierDays) and at the
+// 44 px field that reads any square (DayLookup, #239).
 const EDIT_HINT =
   `Tap yesterday or any day up to ${RATING_EDIT_DAYS_BACK} days back to rate it, ` +
-  'or an older rated day to read it. The lists below hold the same days as full-size rows.'
+  'or an older rated day to read it. The lists below hold the same days as full-size rows, ' +
+  'and "Look up a day" reads any square.'
 // What marks a cell that opens the day's sheet, for RatingGrid and for AT.
 const OPENS_SHEET = { 'data-activate': '', 'aria-haspopup': 'dialog' } as const
 

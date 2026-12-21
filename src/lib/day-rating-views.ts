@@ -230,6 +230,18 @@ export function olderRatedDays(heatmap: YearHeatmap): readonly HeatmapDay[] {
     .sort((a, b) => (a.date < b.date ? 1 : -1))
 }
 
+/** The drawn day on `date`, a view-only one included; null for a day the heatmap does not draw. */
+export function heatmapDayOn(heatmap: YearHeatmap, date: string): HeatmapDay | null {
+  return heatmap.rows.flat().find((day) => day?.date === date) ?? null
+}
+
+/** The earliest drawn day: the first column's Monday, or sign-up when later. */
+export function firstShownDate(heatmap: YearHeatmap): string {
+  return heatmap.rows
+    .flat()
+    .reduce((first, day) => (day !== null && day.date < first ? day.date : first), heatmap.today)
+}
+
 // ------------------------------------------------------------- life in weeks
 
 export type LifeWeekState = 'rated' | 'unrated' | 'future'
