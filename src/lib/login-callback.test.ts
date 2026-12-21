@@ -181,8 +181,8 @@ describe('HTTP_UNAUTHORIZED', () => {
 })
 
 // #485: Next's client throws the proxy's plain-text 401 to a server action as
-// `new Error(<body>)`; an action whose own auth() finds no session throws the
-// same word. Either way the person is signed out.
+// `new Error(<body>)`. An action whose own auth() finds no session throws the
+// same word, though only a dev build passes it on. Either way, signed out.
 describe('isSignedOutActionError', () => {
   it('knows the error a signed-out server action is thrown as', () => {
     expect(isSignedOutActionError(new Error(SIGNED_OUT_ACTION_MESSAGE))).toBe(true)

@@ -30,8 +30,9 @@ export const PATHNAME_HEADER = 'x-pathname'
  * The body the proxy answers a signed-out server action with, as `text/plain`
  * (#485). Next's client turns a non-RSC answer of 400 or more that is exactly
  * `text/plain` into an `Error` carrying the body, so this is the message the
- * action's promise rejects with. A server action that calls `auth()` itself
- * throws the same message when nobody is signed in.
+ * action's promise rejects with. An action's own `auth()` guard throws the
+ * same word, but only a dev build passes that message on: a production build
+ * replaces it with a generic one, so there the proxy's 401 is what reaches us.
  */
 export const SIGNED_OUT_ACTION_MESSAGE = 'Unauthorized'
 
