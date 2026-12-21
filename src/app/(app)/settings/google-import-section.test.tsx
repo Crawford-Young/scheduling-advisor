@@ -258,6 +258,26 @@ describe('GoogleImportSection', () => {
       )
     })
 
+    it('shows no second time when the last change was the last check', () => {
+      renderSection([
+        {
+          ...PRIMARY,
+          lastSyncedAt: new Date('2026-12-20T10:00:00Z'),
+          lastSummary: {
+            created: 3,
+            updated: 0,
+            removed: 0,
+            fallbackEvents: 0,
+            fallbackMasters: 0,
+            changedAt: '2026-12-20T10:00:00.000Z',
+          },
+        },
+      ])
+      expect(screen.getByRole('checkbox', { name: 'Ada Lovelace' })).toHaveAccessibleDescription(
+        'Primary · Checked Dec 20, 2026, 10:00 AM · 3 added',
+      )
+    })
+
     it('says "No changes" for a run that changed nothing', () => {
       renderSection([
         {

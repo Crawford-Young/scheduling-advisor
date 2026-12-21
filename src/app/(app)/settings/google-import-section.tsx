@@ -82,11 +82,13 @@ function calendarNote(calendar: ImportCalendarView, clock: Clock): string {
     const summary = calendar.lastSummary
     if (summary) {
       // The stored counts are the last change, not the last run (#413). A row stored
-      // before `changedAt` existed shows its counts with no time.
+      // before `changedAt` existed, or one whose change was the last check, shows its
+      // counts with no time.
       const text = importSummaryText(summary)
       const changedAt =
         hasImportChanges(summary) && summary.changedAt ? new Date(summary.changedAt) : null
-      parts.push(changedAt ? `Last change ${formatSyncedAt(changedAt, clock)}: ${text}` : text)
+      const earlier = changedAt !== null && changedAt.getTime() !== calendar.lastSyncedAt.getTime()
+      parts.push(earlier ? `Last change ${formatSyncedAt(changedAt, clock)}: ${text}` : text)
     }
   } else {
     parts.push(calendar.selected ? 'Not synced yet' : 'Not imported')
