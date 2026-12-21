@@ -208,6 +208,37 @@ describe('EntryList', () => {
     expect(remove).toHaveFocus()
   })
 
+  it('returns focus to the row Delete button after a confirmed delete fails', async () => {
+    const user = userEvent.setup()
+    let settle: (result: unknown) => void = () => undefined
+    deleteMock.mockReturnValue(new Promise((resolve) => (settle = resolve)))
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const remove = screen.getByRole('button', { name: 'Delete 11.18 mi on Feb 14, 2027' })
+    await user.click(remove)
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(remove).toHaveFocus()
+    settle({ error: 'Entry not found' })
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+    expect(remove).toHaveFocus()
+  })
+
+  it('sends one delete when a second is confirmed while the first is pending', async () => {
+    const user = userEvent.setup()
+    let settle: (result: unknown) => void = () => undefined
+    deleteMock.mockReturnValue(new Promise((resolve) => (settle = resolve)))
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    for (const name of ['Delete 11.18 mi on Feb 14, 2027', 'Delete 6.21 mi on Feb 16, 2027']) {
+      await user.click(screen.getByRole('button', { name }))
+      await user.click(await screen.findByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    }
+    expect(deleteMock).toHaveBeenCalledTimes(1)
+    expect(deleteMock).toHaveBeenCalledWith({ id: 'e1' })
+    settle({ data: { id: 'e1' } })
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+  })
+
   it('holds the edit dialog open while a save is pending, so a late refusal is shown', async () => {
     const user = userEvent.setup()
     let settle: (result: unknown) => void = () => undefined

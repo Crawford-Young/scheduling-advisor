@@ -7,7 +7,7 @@ import { actionErrorText } from '@/lib/goals/builder'
 import type { EntryView, MeasureView } from '@/lib/goals/view'
 import { shiftDate } from '@/lib/day-rating'
 import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE, type EntryUnit } from '@/lib/schemas/goals'
-import { DEFAULT_UNIT_PREFS } from '@/lib/units'
+import { CANONICAL_UNITS } from '@/lib/units'
 import { Button, Input } from '@/lib/ui'
 import { FormField, SELECT_CLASS, type FieldAria } from './form-field'
 
@@ -139,7 +139,7 @@ export function MeasureLogForm({
 
   /**
    * The value to send. An edit that left the value fields as they opened sends
-   * the stored value (in the canonical unit, `DEFAULT_UNIT_PREFS`), so display rounding
+   * the stored value (in its canonical unit, `CANONICAL_UNITS`), so display rounding
    * never moves it.
    */
   function sent(result: ParsedValue): SentValue {
@@ -151,7 +151,7 @@ export function MeasureLogForm({
     if (entry !== undefined && untouched) {
       if (measure.inputUnit === null) return { value: entry.value }
       const stored =
-        measure.dimension === 'mass' ? DEFAULT_UNIT_PREFS.massUnit : DEFAULT_UNIT_PREFS.distanceUnit
+        measure.dimension === 'mass' ? CANONICAL_UNITS.massUnit : CANONICAL_UNITS.distanceUnit
       return { value: entry.value, unit: stored }
     }
     return measure.inputUnit === null

@@ -75,6 +75,9 @@ export function EntryList({
   }
 
   function handleConfirm(): void {
+    // The trash buttons stay enabled while a delete runs, so focus can return to
+    // them; a second confirm in that window is dropped here instead.
+    if (deleting) return
     const entry = pendingDelete as EntryView
     startTransition(async () => {
       try {
@@ -123,7 +126,6 @@ export function EntryList({
               variant="ghost"
               size="icon"
               aria-label={`Delete ${describeEntry(entry)}`}
-              disabled={deleting}
               onClick={() => openDelete(entry)}
             >
               <Trash2 aria-hidden="true" />

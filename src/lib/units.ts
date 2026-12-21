@@ -18,6 +18,8 @@ export const KG_PER_LB = 0.45359237
 export const KM_PER_MILE = 1.609344
 
 export const DEFAULT_UNIT_PREFS: UnitPrefs = { massUnit: 'kg', distanceUnit: 'km' }
+/** The units values are stored in. Not a preference: never changes with DEFAULT_UNIT_PREFS. */
+export const CANONICAL_UNITS: UnitPrefs = { massUnit: 'kg', distanceUnit: 'km' }
 
 const MINUTES_PER_HOUR = 60
 const MASS_DECIMALS = 1
