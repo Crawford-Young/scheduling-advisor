@@ -62,7 +62,9 @@ describe('day ratings privacy', () => {
   describe('the day note', () => {
     // Both bind the session user from auth() and take no user id. What the
     // client does supply is the date (`readDayNote`) and, on the write, the
-    // date, the rating and the note text (`setDayRating`).
+    // date, the rating, the note text and an optional `expectedRating` (the
+    // rating the sending tab last saw, so a stale tab's write is refused)
+    // (`setDayRating`).
     const NOTE_READERS = ['src/server/actions/day-ratings.ts', 'src/server/queries/day-ratings.ts']
     // The Cy surfaces beyond the paths above: the chat pages and components,
     // plus the one day-ratings read a chat page makes (the check-in prefill).
@@ -125,7 +127,9 @@ describe('day ratings privacy', () => {
     ]
 
     // Import lists name the table and `sql` bare; an aliased import is still caught above.
-    const IMPORT = /^import\s[^;]*?\sfrom\s*['"][^'"]+['"];?$/gm
+    // No quote before `from`: a match ends at its own statement's specifier, so a
+    // side-effect import (`import 'server-only'`) is never stripped and never runs on.
+    const IMPORT = /^import\s[^;'"]*?\sfrom\s*['"][^'"]+['"];?$/gm
 
     function unsafeUses(source: string): string[] {
       const code = source.replace(IMPORT, (statement) =>
@@ -285,6 +289,26 @@ describe('day ratings privacy', () => {
             'const order = { target: [dayRatings.userId, dayRatings.date] }',
         ),
       ).toEqual([])
+    })
+
+    // #268: a side-effect import names no `from`, so stripping it must stop at its
+    // own specifier and never run on to the next import's `from` line, hiding the code between.
+    it('the import strip never hides the code after a side-effect import', () => {
+      const multiLine = "import {\n  checkIns,\n  dayRatings,\n  users,\n} from '@/db/schema'\n"
+      const source =
+        "import 'server-only'\n" +
+        'const rows = await db.select().from(dayRatings)\n' +
+        'const columns = getTableColumns(dayRatings)\n' +
+        'const raw = sql`select note from day_ratings`\n' +
+        multiLine +
+        "export { helper } from './helper'\n"
+      expect(unsafeUses(source)).toEqual(
+        expect.arrayContaining(['a whole-row select', 'every column at once', 'raw SQL']),
+      )
+      // A plain multi-line import is still stripped: it names the table bare.
+      expect(unsafeUses(`import 'server-only'\n${multiLine}const day = dayRatings.date\n`)).toEqual(
+        [],
+      )
     })
 
     it('no read of day_ratings selects whole rows', () => {
