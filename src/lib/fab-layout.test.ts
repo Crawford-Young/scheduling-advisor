@@ -90,6 +90,18 @@ describe('the page-fill flex chain', () => {
     for (const selector of chain) expect(selector).toContain(':has([data-page-fill])')
   })
 
+  it('grows every ancestor below the content wrapper and the marked root to fill main', () => {
+    const growing = [...GLOBALS_CSS.matchAll(/([^{}]+)\{[^}]*flex:\s*1 0 auto[^}]*\}/g)].flatMap(
+      (match) =>
+        (match[1] ?? '')
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .split(',')
+          .map((s) => s.trim()),
+    )
+    expect(growing).toContain('[data-app-content] :has([data-page-fill])')
+    expect(growing).toContain('[data-page-fill]')
+  })
+
   it('does not hard-code one wrapper level', () => {
     expect(selectors.join(' ')).not.toContain('> :has(')
   })

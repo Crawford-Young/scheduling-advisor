@@ -1,9 +1,9 @@
 /**
  * The Cy fab's and the top bar's sizes, in rem, defined once. `globals.css`
  * declares the same rem values as custom properties (`--topbar-height`,
- * `--fab-size`, `--fab-inset`, `--fab-gap`) and builds `--fab-clearance` (the fab, its inset,
- * a gap and the home-indicator inset) from them; `fab-layout.test.ts` pins that they agree, and that the classes which
- * mirror them (the (app) header's `h-12`, the shell's `md:pb-24`) do too.
+ * `--fab-size`, `--fab-inset`, `--fab-gap`) and builds `--fab-clearance` (the fab, its
+ * inset, a gap and the home-indicator inset) from them; `fab-layout.test.ts` pins that they
+ * agree, and that the classes which mirror them (the (app) header's `h-12`, the shell's `md:pb-24`) do too.
  * The fab hook works in pixels, so it converts these with `remToPx`.
  */
 export const TOPBAR_HEIGHT_REM = 3

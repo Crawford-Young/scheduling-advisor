@@ -1891,6 +1891,24 @@ describe('SessionPlanView — action bar', () => {
     expect(bar().previousElementSibling).toHaveClass('pb-6', 'md:pb-(--fab-clearance)')
   })
 
+  it('leaves the fab clearance to the shell when there is no bar', () => {
+    const { container } = render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
+    )
+    expect(screen.queryByRole('group', { name: 'Session actions' })).not.toBeInTheDocument()
+    const plan = container.querySelector('[data-page-fill]')?.firstElementChild
+    expect(plan).toHaveClass('pb-6')
+    expect(plan).not.toHaveClass('md:pb-(--fab-clearance)')
+  })
+
   it('fills main, so the bar can rest on its bottom edge', () => {
     renderPlan()
     expect(bar().parentElement).toHaveAttribute('data-page-fill')

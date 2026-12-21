@@ -418,7 +418,14 @@ export function SessionPlanView({
     // ancestor up to the content wrapper flexes, whatever the reveal wrapper adds),
     // so the bar's `mt-auto` rests it on main's bottom edge however short the plan is.
     <div data-page-fill className="relative">
-      <div className="mx-auto w-full max-w-2xl space-y-6 pb-6 md:pb-(--fab-clearance) lg:max-w-5xl">
+      <div
+        className={cn(
+          'mx-auto w-full max-w-2xl space-y-6 pb-6 lg:max-w-5xl',
+          // The fab lifts above the bar, so only a page with a bar pads for it;
+          // without one the shell's own md:pb-24 already clears the fab.
+          showBar && 'md:pb-(--fab-clearance)',
+        )}
+      >
         {(durationMin !== null || route !== null) && (
           <p
             data-testid="session-stats"
