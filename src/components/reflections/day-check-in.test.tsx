@@ -1320,7 +1320,12 @@ describe('DayCheckIn — goal values', () => {
       fireEvent.change(noteBox(), { target: { value: NOTE } })
       unmount()
       expect(setRatingMock).toHaveBeenCalledTimes(1)
-      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 3, note: NOTE })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: '2026-12-07',
+        rating: 3,
+        note: NOTE,
+        expectedRating: 3,
+      })
     })
 
     // Stored 3, pick 5, a note, "Save check-in", one more character while that
@@ -1343,6 +1348,7 @@ describe('DayCheckIn — goal values', () => {
         date: '2026-12-07',
         rating: 5,
         note: `${NOTE}!`,
+        expectedRating: 5,
       })
     })
 
@@ -1359,7 +1365,12 @@ describe('DayCheckIn — goal values', () => {
       land({ data: { date: '2026-12-07', rating: 5 } })
       await settle()
       expect(setRatingMock).toHaveBeenCalledTimes(2)
-      expect(setRatingMock).toHaveBeenLastCalledWith({ date: '2026-12-07', rating: 5, note: NOTE })
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: '2026-12-07',
+        rating: 5,
+        note: NOTE,
+        expectedRating: 5,
+      })
     })
 
     // The save lands and the page changes before the card has rendered again:
@@ -1380,6 +1391,7 @@ describe('DayCheckIn — goal values', () => {
         date: '2026-12-07',
         rating: 5,
         note: `${NOTE}!`,
+        expectedRating: 5,
       })
     })
 
@@ -1394,7 +1406,12 @@ describe('DayCheckIn — goal values', () => {
       unmount()
       await settle()
       expect(setRatingMock).toHaveBeenCalledTimes(2)
-      expect(setRatingMock).toHaveBeenLastCalledWith({ date: '2026-12-07', rating: 5, note: NOTE })
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: '2026-12-07',
+        rating: 5,
+        note: NOTE,
+        expectedRating: 5,
+      })
     })
 
     it('saves the note with the saved rating, not an unsaved pick, and says so politely', async () => {
@@ -1403,7 +1420,12 @@ describe('DayCheckIn — goal values', () => {
       fireEvent.change(noteBox(), { target: { value: NOTE } })
       await pressSaveNote()
       expect(setRatingMock).toHaveBeenCalledTimes(1)
-      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4, note: NOTE })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: '2026-12-07',
+        rating: 4,
+        note: NOTE,
+        expectedRating: 4,
+      })
       const said = screen.getByText('Note saved.')
       expect(said.closest('[aria-live]')).toHaveAttribute('aria-live', 'polite')
       expect(alertText()).toBe('')
@@ -1498,7 +1520,12 @@ describe('DayCheckIn — goal values', () => {
       const { unmount } = render(day(4, null))
       fireEvent.change(noteBox(), { target: { value: NOTE } })
       unmount()
-      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4, note: NOTE })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: '2026-12-07',
+        rating: 4,
+        note: NOTE,
+        expectedRating: 4,
+      })
     })
 
     // "Save check-in" is the card's primary save: text typed beside a saved
@@ -1512,7 +1539,12 @@ describe('DayCheckIn — goal values', () => {
         await pressSave()
         expect(alertText()).toBe('')
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 3, note: NOTE })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: '2026-12-07',
+          rating: 3,
+          note: NOTE,
+          expectedRating: 3,
+        })
         expect(status()).toHaveTextContent('Saved.')
         expect(noteBox()).toHaveValue(NOTE)
         // Nothing is left for a second press, or for the save made on going away.
@@ -1537,6 +1569,7 @@ describe('DayCheckIn — goal values', () => {
           date: '2026-12-07',
           rating: 5,
           note: `${NOTE}!`,
+          expectedRating: 5,
         })
       })
 
@@ -1560,7 +1593,12 @@ describe('DayCheckIn — goal values', () => {
         await act(async () => {
           fireEvent.click(screen.getByRole('button', { name: 'Talk it through with Cy' }))
         })
-        expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 3, note: NOTE })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: '2026-12-07',
+          rating: 3,
+          note: NOTE,
+          expectedRating: 3,
+        })
         expect(startMock).toHaveBeenCalledWith()
       })
     })
@@ -1622,7 +1660,12 @@ describe('DayCheckIn — goal values', () => {
         land({ error: 'Too many requests' })
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4, note: 'abcd' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: '2026-12-07',
+          rating: 4,
+          note: 'abcd',
+          expectedRating: 4,
+        })
       })
 
       it('writes nothing more when a first save is in flight, the rating is cleared and the card goes away', async () => {

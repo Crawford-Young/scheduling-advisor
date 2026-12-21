@@ -1,7 +1,7 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const setRatingMock = vi.hoisted(() => vi.fn())
 const readNoteMock = vi.hoisted(() => vi.fn())
@@ -249,6 +249,57 @@ describe('YourDays', () => {
     render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
     await user.click(screen.getByRole('gridcell', { name: /^Friday, November 6, 2026/ }))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('reads a view-only missed square through "Look up a day" (#239)', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    const lookup = within(section()).getByRole('region', { name: 'Look up a day' })
+    const field = within(lookup).getByLabelText('Day to look up')
+    expect(field).toHaveAttribute('max', TODAY)
+    await user.type(field, '2026-11-06')
+    expect(within(lookup).getByRole('status')).toHaveTextContent('Friday, November 6, 2026: missed')
+  })
+
+  // #268: the page counts the local midnights it sees pass.
+  describe('left open past midnight', () => {
+    const MINUTE_MS = 60_000
+    const LAST_EDITABLE = { date: '2026-11-07', rating: 3 } as const
+
+    beforeEach(() => {
+      // One minute before the browser's local midnight after TODAY.
+      vi.useFakeTimers({ now: new Date(2026, 11, 7, 23, 59), shouldAdvanceTime: true })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('turns an open sheet for the day that left the edit window read-only', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      render(<YourDays today={TODAY} birthYear={null} ratings={[LAST_EDITABLE]} />)
+      await user.click(screen.getByRole('gridcell', { name: /^Saturday, November 7, 2026/ }))
+      const name = 'Saturday, November 7, 2026'
+      expect(
+        within(screen.getByRole('dialog', { name })).getByRole('radiogroup'),
+      ).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(MINUTE_MS))
+      const sheet = screen.getByRole('dialog', { name })
+      expect(sheet).toHaveAccessibleDescription('This day can no longer be edited.')
+      expect(within(sheet).queryByRole('radio')).toBeNull()
+    })
+
+    it('lists that day with the older days, to read, no longer to change', () => {
+      render(<YourDays today={TODAY} birthYear={null} ratings={[LAST_EDITABLE]} />)
+      const row = { name: 'Saturday, November 7, 2026: 3 of 5, Okay' }
+      const earlier = (): HTMLElement =>
+        screen.getByRole('region', { name: 'Rate or change an earlier day' })
+      expect(within(earlier()).getByRole('button', row)).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(MINUTE_MS))
+      expect(within(earlier()).queryByRole('button', row)).toBeNull()
+      const older = screen.getByRole('region', { name: 'Read an older day' })
+      expect(within(older).getByRole('button', row)).toBeInTheDocument()
+    })
   })
 
   it('with a birth year: Year first, Life in weeks a tab away', async () => {

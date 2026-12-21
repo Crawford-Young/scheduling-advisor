@@ -9,6 +9,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockOnConflict = vi.hoisted(() => vi.fn())
 const mockValues = vi.hoisted(() => vi.fn())
 const mockInsert = vi.hoisted(() => vi.fn())
+const mockReturning = vi.hoisted(() => vi.fn())
+const mockUpdateWhere = vi.hoisted(() => vi.fn())
+const mockUpdateSet = vi.hoisted(() => vi.fn())
+const mockUpdate = vi.hoisted(() => vi.fn())
 
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
@@ -19,9 +23,13 @@ vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit })
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: mockViewerTimeZone }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/db', () => ({ db: { insert: mockInsert } }))
+vi.mock('@/db', () => ({ db: { insert: mockInsert, update: mockUpdate } }))
 vi.mock('@/db/schema', () => ({
-  dayRatings: { userId: 'dayRatings.userId', date: 'dayRatings.date' },
+  dayRatings: { userId: 'dayRatings.userId', date: 'dayRatings.date', rating: 'dayRatings.rating' },
+}))
+vi.mock('drizzle-orm', () => ({
+  and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
 }))
 
 import { DrizzleQueryError } from 'drizzle-orm/errors'
@@ -34,7 +42,7 @@ import {
   NOTE_SURROGATE_ERROR,
   STALE_DATE_ERROR,
 } from '@/lib/day-rating'
-import { INVALID_TODAY_ERROR, setDayRatingFor } from '@/server/core/day-ratings'
+import { DAY_CHANGED_ERROR, INVALID_TODAY_ERROR, setDayRatingFor } from '@/server/core/day-ratings'
 
 const USER_B = 'user-b'
 const TODAY = '2026-12-07'
@@ -44,6 +52,10 @@ beforeEach(() => {
   mockValues.mockReturnValue({ onConflictDoUpdate: mockOnConflict })
   mockInsert.mockReturnValue({ values: mockValues })
   mockOnConflict.mockResolvedValue(undefined)
+  mockUpdate.mockReturnValue({ set: mockUpdateSet })
+  mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
+  mockUpdateWhere.mockReturnValue({ returning: mockReturning })
+  mockReturning.mockResolvedValue([{ date: TODAY }])
 })
 
 describe('setDayRatingFor', () => {
@@ -225,5 +237,85 @@ describe('setDayRatingFor', () => {
     )
     expect(result).toMatchObject({ error: { fieldErrors: { note: [expect.any(String)] } } })
     expect(mockInsert).not.toHaveBeenCalled()
+  })
+})
+
+// #268: a note save names the rating its tab last saw (`expectedRating`), so a
+// stale tab cannot put back a rating changed elsewhere or re-create a cleared day.
+describe('setDayRatingFor with an expected rating', () => {
+  it('updates the given user’s day only while it still holds that rating, never inserting', async () => {
+    const result = await setDayRatingFor(
+      USER_B,
+      { date: TODAY, rating: 3, note: ' a walk ', expectedRating: 3 },
+      TODAY,
+    )
+    expect(result).toEqual({ data: { date: TODAY, rating: 3 } })
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).toHaveBeenCalledWith(dayRatings)
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ rating: 3, note: 'a walk', updatedAt: expect.any(Date) }),
+    )
+    expect(mockUpdateWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: dayRatings.userId, val: USER_B },
+        { op: 'eq', col: dayRatings.date, val: TODAY },
+        { op: 'eq', col: 'dayRatings.rating', val: 3 },
+      ],
+    })
+    // Only the date comes back: never the note.
+    expect(mockReturning).toHaveBeenCalledWith({ date: dayRatings.date })
+    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+  })
+
+  it('leaves the note out of the update when the input has none', async () => {
+    await setDayRatingFor(USER_B, { date: TODAY, rating: 4, expectedRating: 2 }, TODAY)
+    const set = mockUpdateSet.mock.calls[0]![0]
+    expect(set).toMatchObject({ rating: 4 })
+    expect('note' in set).toBe(false)
+  })
+
+  it('refuses when the day no longer holds that rating or has none, and refreshes the views', async () => {
+    mockReturning.mockResolvedValue([])
+    expect(
+      await setDayRatingFor(
+        USER_B,
+        { date: TODAY, rating: 3, note: 'a walk', expectedRating: 3 },
+        TODAY,
+      ),
+    ).toEqual({ error: DAY_CHANGED_ERROR })
+    expect(mockInsert).not.toHaveBeenCalled()
+    // The tab that sent it gets the rating the server holds now.
+    expect(revalidatePath).toHaveBeenCalledWith('/check-in')
+    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+  })
+
+  it('logs only the class name of a failed conditional write and names the note', async () => {
+    mockReturning.mockRejectedValue(
+      Object.assign(new Error('Failed query: update ... params: long walk'), {
+        name: 'DrizzleQueryError',
+      }),
+    )
+    expect(
+      await setDayRatingFor(
+        USER_B,
+        { date: TODAY, rating: 3, note: 'long walk', expectedRating: 3 },
+        TODAY,
+      ),
+    ).toEqual({ error: 'Failed to save note' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'DrizzleQueryError' },
+      'setDayRating failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('long walk')
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('still applies the window rule first', async () => {
+    expect(
+      await setDayRatingFor(USER_B, { date: '2026-11-06', rating: 3, expectedRating: 3 }, TODAY),
+    ).toEqual({ error: STALE_DATE_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })

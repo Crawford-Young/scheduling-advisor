@@ -215,7 +215,12 @@ describe('DayRatingEditor', () => {
       await user.type(noteField(), 'long walk')
       expect(setRatingMock).not.toHaveBeenCalled()
       await user.click(saveNoteButton())
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 3, note: 'long walk' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 3,
+        note: 'long walk',
+        expectedRating: 3,
+      })
       const status = await screen.findByText('Note saved.')
       expect(status).toHaveAttribute('aria-live', 'polite')
       expect(radio(3)).toHaveAttribute('aria-checked', 'true')
@@ -252,7 +257,12 @@ describe('DayRatingEditor', () => {
       await screen.findByText('Rating saved.')
       await user.type(noteField(), 'x')
       await user.click(saveNoteButton())
-      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 4, note: 'x' })
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: DATE,
+        rating: 4,
+        note: 'x',
+        expectedRating: 4,
+      })
     })
 
     it('"Save note" writes nothing for the saved text, and says so in the alert', async () => {
@@ -269,7 +279,12 @@ describe('DayRatingEditor', () => {
       renderEditor(3, 'slept well')
       await user.clear(noteField())
       await user.click(saveNoteButton())
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 3, note: '' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 3,
+        note: '',
+        expectedRating: 3,
+      })
       expect(await screen.findByText('Note saved.')).toBeInTheDocument()
     })
 
@@ -401,6 +416,7 @@ describe('DayRatingEditor', () => {
           date: DATE,
           rating: 3,
           note: 'slept well and walked',
+          expectedRating: 3,
         })
       })
 
@@ -409,7 +425,12 @@ describe('DayRatingEditor', () => {
         const { unmount } = renderEditor(3, 'slept well')
         await user.clear(noteField())
         unmount()
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 3, note: '' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: 3,
+          note: '',
+          expectedRating: 3,
+        })
       })
 
       it('writes nothing when the text is the saved note, give or take outer spaces', async () => {
@@ -457,6 +478,7 @@ describe('DayRatingEditor', () => {
           date: DATE,
           rating: 3,
           note: 'long walk home',
+          expectedRating: 3,
         })
       })
 
@@ -499,7 +521,12 @@ describe('DayRatingEditor', () => {
         expect(setRatingMock).toHaveBeenCalledTimes(1)
         await act(async () => land({ error: 'Too many requests' }))
         expect(setRatingMock).toHaveBeenCalledTimes(2)
-        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 3, note: 'long walk' })
+        expect(setRatingMock).toHaveBeenLastCalledWith({
+          date: DATE,
+          rating: 3,
+          note: 'long walk',
+          expectedRating: 3,
+        })
         setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
         const took = renderEditor(3)
         await user.click(radio(5))
@@ -507,7 +534,12 @@ describe('DayRatingEditor', () => {
         took.unmount()
         expect(setRatingMock).toHaveBeenCalledTimes(3)
         await act(async () => land({ data: { date: DATE, rating: 5 } }))
-        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 5, note: 'home' })
+        expect(setRatingMock).toHaveBeenLastCalledWith({
+          date: DATE,
+          rating: 5,
+          note: 'home',
+          expectedRating: 5,
+        })
       })
 
       // The sheet reopened on the same day before its tap landed: it still shows
@@ -530,7 +562,7 @@ describe('DayRatingEditor', () => {
         }
         expect(setRatingMock.mock.calls).toEqual([
           [{ date: DATE, rating: 5 }],
-          [{ date: DATE, rating: 5, note: 'Newer' }],
+          [{ date: DATE, rating: 5, note: 'Newer', expectedRating: 5 }],
         ])
       })
 
@@ -548,6 +580,7 @@ describe('DayRatingEditor', () => {
           date: DATE,
           rating: 3,
           note: 'long walk home',
+          expectedRating: 3,
         })
       })
     })

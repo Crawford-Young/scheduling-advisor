@@ -6,6 +6,8 @@ import {
   buildLifeInWeeks,
   buildYearHeatmap,
   earlierDaysToRate,
+  firstShownDate,
+  heatmapDayOn,
   olderRatedDays,
   isoWeekday,
   lifeSummaryText,
@@ -399,5 +401,33 @@ describe('olderRatedDays', () => {
 
   it('is empty while every rated day is still editable', () => {
     expect(olderRatedDays(buildYearHeatmap(MONDAY, [rated('2026-12-05', 3)]))).toEqual([])
+  })
+})
+
+// #239: "Look up a day" reads any drawn day, a 12 px view-only square included.
+describe('heatmapDayOn and firstShownDate', () => {
+  it('finds a drawn day by its date, view-only and missed included', () => {
+    const map = buildYearHeatmap(MONDAY, [rated('2026-03-02', 5)])
+    const missed = heatmapDayOn(map, '2026-11-06')!
+    expect(missed.editable).toBe(false)
+    expect(missed.label).toBe('Friday, November 6, 2026: missed')
+    expect(heatmapDayOn(map, '2026-03-02')!.label).toBe('Monday, March 2, 2026: 5 of 5, Great')
+    expect(heatmapDayOn(map, MONDAY)!.label).toBe('Monday, December 7, 2026: not rated yet')
+  })
+
+  it('finds nothing for a day not drawn: ahead, before the first column, before sign-up', () => {
+    const map = buildYearHeatmap(MONDAY, [], '2026-06-01')
+    expect(heatmapDayOn(map, '2026-12-08')).toBeNull()
+    expect(heatmapDayOn(map, '2026-05-31')).toBeNull()
+    expect(heatmapDayOn(buildYearHeatmap(MONDAY, []), shiftDate(MONDAY, -HEATMAP_DAYS))).toBeNull()
+    expect(heatmapDayOn(map, 'not a date')).toBeNull()
+  })
+
+  it('names the first drawn day: the first column’s Monday, or sign-up', () => {
+    const full = buildYearHeatmap(MONDAY, [])
+    expect(firstShownDate(full)).toBe(full.from)
+    expect(firstShownDate(buildYearHeatmap(MONDAY, [], '2026-06-01'))).toBe('2026-06-01')
+    // Someone who signed up today has only today.
+    expect(firstShownDate(buildYearHeatmap(MONDAY, [], MONDAY))).toBe(MONDAY)
   })
 })

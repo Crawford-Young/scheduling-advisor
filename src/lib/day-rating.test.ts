@@ -147,6 +147,24 @@ describe('setDayRatingSchema note', () => {
   })
 })
 
+// #268: a note save from a tab that may be stale names the rating it saw, and
+// the write then applies only while the day still holds that rating.
+describe('setDayRatingSchema expectedRating', () => {
+  const base = { date: '2026-12-07', rating: 4 }
+
+  it('is left out when the input has none', () => {
+    expect('expectedRating' in setDayRatingSchema.parse(base)).toBe(false)
+  })
+
+  it('takes a whole rating 1-5', () => {
+    expect(setDayRatingSchema.parse({ ...base, expectedRating: 3 }).expectedRating).toBe(3)
+  })
+
+  it.each([[0], [6], [2.5], ['3'], [null]])('refuses %j', (expectedRating) => {
+    expect(setDayRatingSchema.safeParse({ ...base, expectedRating }).success).toBe(false)
+  })
+})
+
 describe('clearDayRatingSchema', () => {
   it('takes only a date', () => {
     expect(clearDayRatingSchema.parse({ date: '2026-12-01' })).toEqual({ date: '2026-12-01' })
