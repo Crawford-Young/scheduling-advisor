@@ -78,6 +78,7 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   inArray: vi.fn((col: unknown, vals: unknown) => ({ op: 'inArray', col, vals })),
   sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
@@ -909,14 +910,94 @@ describe('updateSeriesOccurrences — fixed', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('moves fixed rows when allowFixed says a person confirmed', async () => {
-    reads(edited(), 'UTC', [{ id: 'fixed-one' }])
-    expect(await updateSeriesOccurrences({ ...MOVE, allowFixed: true })).toEqual({
-      data: { count: 2 },
+  // #208 (owner ruling): one confirm covers the row the person edited, never
+  // the series' other fixed rows. They stay exactly as stored; the rest move.
+  describe('with allowFixed (a person confirmed the edited row)', () => {
+    /** A fixed target other than the edited row. */
+    const OTHER_FIXED = {
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.fixed', val: true },
+        { op: 'ne', col: 'events.id', val: EVENT },
+      ],
+    }
+
+    /** `stored` on the series' other fixed rows, `value` on every other target. */
+    function heldOnOtherFixed(stored: unknown, value: unknown): unknown {
+      return {
+        op: 'sql',
+        text: 'CASE WHEN ? THEN ? ELSE ? END',
+        values: [OTHER_FIXED, stored, value],
+      }
+    }
+
+    it('moves the edited row and the unfixed rows, never probing for fixed ones', async () => {
+      reads(edited({ fixed: true }), 'UTC', [{ id: 'fixed-one' }])
+      expect(await updateSeriesOccurrences({ ...MOVE, allowFixed: true })).toEqual({
+        data: { count: 2 },
+      })
+      // No fixed probe: the two reads, then the batch's commit point.
+      expect(mockSelect).toHaveBeenCalledTimes(3)
+      expect(mockSelect).toHaveBeenLastCalledWith(COMMIT_POINT)
+      expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     })
-    // No fixed probe: the two reads, then the batch's commit point.
-    expect(mockSelect).toHaveBeenCalledTimes(3)
-    expect(mockSelect).toHaveBeenLastCalledWith(COMMIT_POINT)
+
+    it("keeps every other fixed row's start, end and reminder as stored", async () => {
+      reads(edited({ fixed: true }), 'UTC')
+      await updateSeriesOccurrences({ ...MOVE, allowFixed: true })
+      const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(set.startAt).toEqual(heldOnOtherFixed('events.startAt', movedStart('UTC', HOUR_S)))
+      expect(set.endAt).toEqual(
+        heldOnOtherFixed('events.endAt', movedEnd('UTC', HOUR_S, HOUR_S * 1.5)),
+      )
+      expect(set.reminderSentAt).toEqual(heldOnOtherFixed('events.reminderSentAt', null))
+      expect(set).not.toHaveProperty('allDay')
+      // The rule still moves, so occurrences generated later are at the new time.
+      expect(mockUpdateSet.mock.calls[1]![0]).toMatchObject({ startMinutes: 300 })
+    })
+
+    it('keeps their all-day flag too', async () => {
+      reads(edited({ fixed: true }), 'UTC')
+      await updateSeriesOccurrences({ ...MOVE, allDay: true, allowFixed: true })
+      const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(set.allDay).toEqual(heldOnOtherFixed('events.allDay', true))
+    })
+
+    it('re-arms their reminder only where a new lead time changes theirs', async () => {
+      reads(edited({ fixed: true }), 'UTC')
+      const LEAD_MIN = 10
+      await updateSeriesOccurrences({
+        ...MOVE,
+        fields: { remindMinutesBefore: LEAD_MIN },
+        allowFixed: true,
+      })
+      const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(set.reminderSentAt).toEqual(heldOnOtherFixed(rearmedIfChanged(LEAD_MIN), null))
+      expect(set.remindMinutesBefore).toBe(LEAD_MIN)
+    })
+
+    it('keeps their end on a resize that leaves every start alone', async () => {
+      reads(edited({ fixed: true }), 'UTC')
+      await updateSeriesOccurrences({ ...MOVE, startAt: STORED_START, allowFixed: true })
+      const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(set).not.toHaveProperty('startAt')
+      expect(set.endAt).toEqual(heldOnOtherFixed('events.endAt', resizedEnd('UTC', HOUR_S * 2.5)))
+    })
+
+    it('moves them all when the same call un-fixes them', async () => {
+      reads(edited({ fixed: true }), 'UTC')
+      await updateSeriesOccurrences({ ...MOVE, fields: { fixed: false }, allowFixed: true })
+      const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(set.startAt).toEqual(movedStart('UTC', HOUR_S))
+      expect(set.reminderSentAt).toBeNull()
+    })
+  })
+
+  it('holds no row back without allowFixed: the probe already refused a fixed one', async () => {
+    reads(edited(), 'UTC')
+    await updateSeriesOccurrences(MOVE)
+    const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(set.startAt).toEqual(movedStart('UTC', HOUR_S))
   })
 
   it('moves fixed rows when the same call un-fixes them', async () => {

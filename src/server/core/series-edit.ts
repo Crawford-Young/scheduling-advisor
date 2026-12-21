@@ -1,6 +1,6 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, gt, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
+import { and, eq, gt, ne, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
@@ -294,6 +294,37 @@ function onEditedRow(eventId: string, then: SQL | null, otherwise: Column | SQL)
   return sql`CASE WHEN ${eq(events.id, eventId)} THEN ${then} ELSE ${otherwise} END`
 }
 
+type TimeValues = PgUpdateSetSource<typeof events>
+
+/**
+ * `time` with every value kept as stored on the series' fixed rows other than
+ * the edited one (#208, owner ruling): a person's `allowFixed` confirms the row
+ * they edited, never the rest. The reminder re-arms there only where a new
+ * lead time `lead` changes the row's own, as a save with no move does (#509).
+ */
+function heldOnOtherFixed(
+  time: TimeValues,
+  eventId: string,
+  lead: number | null | undefined,
+): TimeValues {
+  const held = and(eq(events.fixed, true), ne(events.id, eventId))
+  const stored: Readonly<Record<string, Column | SQL>> = {
+    startAt: events.startAt,
+    endAt: events.endAt,
+    allDay: events.allDay,
+    reminderSentAt:
+      lead === undefined
+        ? events.reminderSentAt
+        : rearmedReminderSentAt(events.remindMinutesBefore, lead),
+  }
+  return Object.fromEntries(
+    Object.entries(time).map(([key, value]) => [
+      key,
+      sql`CASE WHEN ${held} THEN ${stored[key]} ELSE ${value} END`,
+    ]),
+  ) as TimeValues
+}
+
 // `instant` as a bound timestamptz.
 function instantSql(instant: Date): SQL {
   return sql`${instant.toISOString()}::timestamptz`
@@ -348,7 +379,9 @@ function revalidateCalendar(): void {
  * throws changed nothing: logged by the error's class name, `SERIES_EDIT_FAILED`.
  * Moving a fixed row needs `allowFixed` (a person confirmed it) or
  * `fields.fixed: false`, like `updateEvent`; a fixed occurrence other than the
- * edited one gets its own message. Cy never reaches this path.
+ * edited one gets its own message. `allowFixed` confirms the edited row alone
+ * (#208): the series' other fixed rows keep their times (`heldOnOtherFixed`)
+ * while the rest move. Cy never reaches this path.
  * That guard is a read before the write and only covers a move. With
  * `unlessFixed` each UPDATE is itself conditional on no row of the series
  * being fixed, whatever the change: the series row, or any occurrence,
@@ -534,6 +567,11 @@ export async function updateSeriesOccurrencesFor(
         }
       }
       if (allDay !== undefined) time = { ...time, allDay }
+      // A confirmed fixed edit moves that row alone (#208): the series' other
+      // fixed rows keep their times, unless this call un-fixes them all.
+      if (allowFixed === true && fields.fixed !== false) {
+        time = heldOnOtherFixed(time, eventId, fields.remindMinutesBefore)
+      }
       rule = {
         ...rulePatch,
         // The series' first start and its high-water mark move with the
