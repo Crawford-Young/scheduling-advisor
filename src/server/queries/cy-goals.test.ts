@@ -40,7 +40,9 @@ function goal(overrides: Partial<OwnerGoal>): OwnerGoal {
     shareLevel: 'private',
     doneEvent: null,
     targets: [target({})],
-    links: [{ seriesId: 's1', title: 'Morning run', promptMeasureId: null }],
+    links: [
+      { seriesId: 's1', title: 'Morning run', promptMeasureId: null, promptMeasureName: null },
+    ],
     ...overrides,
   }
 }

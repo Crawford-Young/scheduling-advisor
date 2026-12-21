@@ -4,7 +4,8 @@ import { db } from '@/db'
 import { conversations } from '@/db/schema'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
-import { NO_TOKENS_ERROR, dailyCheckInTitle } from '@/lib/day-check-in'
+import { NO_TOKENS_ERROR, dailyCheckInTitle, saveDayCheckInSchema } from '@/lib/day-check-in'
+import { restampCheckInEntries } from '@/server/check-in-entry-days'
 import { saveDayCheckInFor, type SaveDayCheckInResult } from '@/server/core/check-ins'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { sessionUserId } from '@/server/session-user'
@@ -39,7 +40,13 @@ type StartReflectionChatResult = ChatStarted | Refused
 export async function saveDayCheckIn(input: unknown): Promise<SaveDayCheckInResult> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
-  return saveDayCheckInFor(userId, input)
+  const result = await saveDayCheckInFor(userId, input)
+  if ('data' in result) {
+    // Saved, so the input parsed. The rows took their events' starts: goal values follow.
+    const eventIds = saveDayCheckInSchema.parse(input).entries.map((entry) => entry.eventId)
+    await restampCheckInEntries(userId, eventIds, await getViewerTimeZone())
+  }
+  return result
 }
 
 /**

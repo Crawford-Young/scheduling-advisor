@@ -7,6 +7,8 @@ import { db } from '@/db'
 import { checkIns, events } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
+import { restampCheckInEntries } from '@/server/check-in-entry-days'
+import { getViewerTimeZone } from '@/server/viewer-zone'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import {
   checkInResultsSchema,
@@ -181,6 +183,8 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
     return { error: SAVE_FAILED }
   }
 
+  // The check-in took the event's start: its goal values follow a moved session.
+  await restampCheckInEntries(userId, [eventId], await getViewerTimeZone())
   revalidatePath(`/sessions/${eventId}`)
   revalidatePath('/events')
   revalidatePath('/calendar')

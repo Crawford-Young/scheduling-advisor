@@ -27,7 +27,9 @@ function props(overrides: Partial<LinkedHabitsProps> = {}): LinkedHabitsProps {
   return {
     goalId: GOAL_ID,
     archived: false,
-    links: [{ seriesId: RUN, title: 'Run', promptMeasureId: DISTANCE }],
+    links: [
+      { seriesId: RUN, title: 'Run', promptMeasureId: DISTANCE, promptMeasureName: 'Distance' },
+    ],
     measures: [
       { id: DISTANCE, name: 'Distance' },
       { id: WEIGHT, name: 'Weight' },
@@ -60,18 +62,55 @@ describe('LinkedHabits — the list', () => {
     expect(items[0]).toHaveTextContent('asks for: Distance')
   })
 
-  it('says nothing about a prompt when the link has none, or names a measure off this goal', () => {
+  it('says nothing about a prompt when the link has none', () => {
     render(
       <LinkedHabits
         {...props({
-          links: [
-            { seriesId: RUN, title: 'Run', promptMeasureId: null },
-            { seriesId: SWIM, title: 'Swim', promptMeasureId: OTHER_MEASURE },
-          ],
+          links: [{ seriesId: RUN, title: 'Run', promptMeasureId: null, promptMeasureName: null }],
         })}
       />,
     )
     expect(section()).not.toHaveTextContent('asks for')
+    expect(screen.getByRole('combobox', { name: 'Check-in measure for Run' })).toHaveValue('')
+  })
+
+  describe('a prompt measure no longer among the goal’s targets (#249)', () => {
+    const STALE = {
+      seriesId: SWIM,
+      title: 'Swim',
+      promptMeasureId: OTHER_MEASURE,
+      promptMeasureName: 'Laps',
+    }
+
+    it('still names it, says it is off this goal, and selects it in the row', () => {
+      render(<LinkedHabits {...props({ links: [STALE] })} />)
+      const [item] = within(section()).getAllByRole('listitem')
+      expect(item).toHaveTextContent('asks for: Laps (not a target of this goal)')
+      const select = screen.getByRole('combobox', { name: 'Check-in measure for Swim' })
+      expect(select).toHaveValue(OTHER_MEASURE)
+      expect(
+        within(select)
+          .getAllByRole('option')
+          .map((o) => o.textContent),
+      ).toEqual(['None', 'Distance', 'Weight', 'Laps (not a target)'])
+    })
+
+    it('is cleared with "None", sending no prompt measure', async () => {
+      const user = userEvent.setup()
+      render(<LinkedHabits {...props({ links: [STALE] })} />)
+      await user.selectOptions(
+        screen.getByRole('combobox', { name: 'Check-in measure for Swim' }),
+        'None',
+      )
+      expect(linkMock).toHaveBeenCalledWith({ goalId: GOAL_ID, seriesId: SWIM })
+      await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    })
+
+    it('is not offered in the link form', () => {
+      render(<LinkedHabits {...props({ links: [STALE] })} />)
+      const measure = screen.getByRole('combobox', { name: 'Check-in measure (optional)' })
+      expect(within(measure).queryByRole('option', { name: /Laps/ })).toBeNull()
+    })
   })
 
   it('says so when no habit is linked yet', () => {
@@ -88,6 +127,35 @@ describe('LinkedHabits — the list', () => {
     await user.click(button)
     expect(unlinkMock).toHaveBeenCalledWith({ goalId: GOAL_ID, seriesId: RUN })
     await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+  })
+
+  it('hands focus to the section heading once a habit is unlinked', async () => {
+    const user = userEvent.setup()
+    render(<LinkedHabits {...props()} />)
+    await user.click(screen.getByRole('button', { name: 'Unlink Run' }))
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Linked habits' })).toHaveFocus(),
+    )
+  })
+
+  it('shows a thrown unlink or re-link as a failure, not a crash', async () => {
+    unlinkMock.mockRejectedValueOnce(new Error('offline'))
+    const user = userEvent.setup()
+    render(<LinkedHabits {...props()} />)
+    await user.click(screen.getByRole('button', { name: 'Unlink Run' }))
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not unlink the habit. Try again.'),
+    )
+    linkMock.mockRejectedValueOnce(new Error('offline'))
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Check-in measure for Run' }),
+      WEIGHT,
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not link the habit. Try again.'),
+    )
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('heading', { name: 'Linked habits' })).not.toHaveFocus()
   })
 
   it('shows a refused unlink in the alert and does not refresh', async () => {
@@ -171,6 +239,29 @@ describe('LinkedHabits — linking', () => {
     expect(linkMock).toHaveBeenCalledWith({ goalId: GOAL_ID, seriesId: YOGA })
   })
 
+  it('gives every link form control a 44px target', () => {
+    render(<LinkedHabits {...props()} />)
+    for (const name of ['Habit', 'Check-in measure (optional)', 'Check-in measure for Run']) {
+      const select = screen.getByRole('combobox', { name })
+      expect(select).toHaveClass('h-11')
+      expect(select).not.toHaveClass('h-10')
+    }
+    expect(screen.getByRole('button', { name: 'Link habit' })).toHaveClass('min-h-11')
+  })
+
+  it('shows a thrown link as a failure and keeps the choice', async () => {
+    linkMock.mockRejectedValueOnce(new Error('offline'))
+    const user = userEvent.setup()
+    render(<LinkedHabits {...props()} />)
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Habit' }), SWIM)
+    await user.click(screen.getByRole('button', { name: 'Link habit' }))
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not link the habit. Try again.'),
+    )
+    expect(screen.getByRole('combobox', { name: 'Habit' })).toHaveValue(SWIM)
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
   it('asks for a habit before linking, without calling the server', async () => {
     const user = userEvent.setup()
     render(<LinkedHabits {...props()} />)
@@ -202,6 +293,7 @@ describe('LinkedHabits — linking', () => {
       seriesId: `${i}`,
       title: `Habit ${i}`,
       promptMeasureId: null,
+      promptMeasureName: null,
     }))
     render(<LinkedHabits {...props({ links })} />)
     expect(screen.queryByRole('form', { name: 'Link a habit' })).toBeNull()

@@ -348,8 +348,8 @@ describe('buildGoalView', () => {
     const linked: OwnerGoal = {
       ...goal([]),
       links: [
-        { seriesId: 's1', title: 'Long run', promptMeasureId: 'm1' },
-        { seriesId: 's2', title: 'Run', promptMeasureId: null },
+        { seriesId: 's1', title: 'Long run', promptMeasureId: 'm1', promptMeasureName: 'Distance' },
+        { seriesId: 's2', title: 'Run', promptMeasureId: null, promptMeasureName: null },
       ],
     }
     expect(buildGoalView(linked, [], '2027-02-02', DEFAULT_UNIT_PREFS).habits).toEqual([

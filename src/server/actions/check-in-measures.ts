@@ -28,6 +28,8 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 
 interface Failure {
   readonly error: unknown
+  /** The measure at fault, when the refusal is one value's. */
+  readonly measureId?: string
 }
 interface Logged {
   readonly data: { readonly saved: number }
@@ -42,6 +44,10 @@ interface MeasureValue {
 }
 interface CanonicalValues {
   readonly values: readonly MeasureValue[]
+}
+interface AskedMeasure {
+  readonly name: string
+  readonly dimension: MeasureDimension
 }
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
@@ -63,10 +69,10 @@ async function signedInUser(): Promise<SignedIn | Failure> {
 async function askedMeasures(
   userId: string,
   seriesId: string | null,
-): Promise<Map<string, MeasureDimension>> {
+): Promise<Map<string, AskedMeasure>> {
   if (seriesId === null) return new Map()
   const rows = await db
-    .select({ id: measures.id, dimension: measures.dimension })
+    .select({ id: measures.id, name: measures.name, dimension: measures.dimension })
     .from(goalSeriesLinks)
     .innerJoin(
       goals,
@@ -77,20 +83,20 @@ async function askedMeasures(
       and(eq(measures.id, goalSeriesLinks.promptMeasureId), eq(measures.userId, userId)),
     )
     .where(and(eq(goalSeriesLinks.userId, userId), eq(goalSeriesLinks.seriesId, seriesId)))
-  return new Map(rows.map((row) => [row.id, row.dimension]))
+  return new Map(rows.map(({ id, name, dimension }) => [id, { name, dimension }]))
 }
 
-/** Each entry's canonical value, or the first refusal. */
+/** Each entry's canonical value, or the first refusal (naming its measure, so the field is marked). */
 function canonicalValues(
   entries: readonly CheckInMeasureEntryInput[],
-  asked: ReadonlyMap<string, MeasureDimension>,
+  asked: ReadonlyMap<string, AskedMeasure>,
 ): CanonicalValues | Failure {
   const values: MeasureValue[] = []
   for (const { measureId, value, unit } of entries) {
-    const dimension = asked.get(measureId)
-    if (dimension === undefined) return NOT_ASKED
-    const canonical = canonicalEntryValue(dimension, value, unit)
-    if ('error' in canonical) return { error: canonical.error }
+    const measure = asked.get(measureId)
+    if (measure === undefined) return NOT_ASKED
+    const canonical = canonicalEntryValue(measure.dimension, value, unit)
+    if ('error' in canonical) return { error: `${canonical.error} for ${measure.name}`, measureId }
     values.push({ measureId, value: canonical.value })
   }
   return { values }

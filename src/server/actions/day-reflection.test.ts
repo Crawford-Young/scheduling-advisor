@@ -25,6 +25,7 @@ vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.f
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
+vi.mock('@/server/check-in-entry-days', () => ({ restampCheckInEntries: vi.fn() }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
 }))
@@ -60,6 +61,7 @@ import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { restampCheckInEntries } from '@/server/check-in-entry-days'
 import { checkIns, conversations, events } from '@/db/schema'
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
 import { UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
@@ -228,11 +230,21 @@ describe('saveDayCheckIn', () => {
     expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
   })
 
+  it('moves the saved events’ goal values to their day, in the viewer’s zone (#249)', async () => {
+    expect(await saveDayCheckIn(INPUT)).toHaveProperty('data')
+    expect(restampCheckInEntries).toHaveBeenCalledWith(
+      USER_ID,
+      [EVENT_A, EVENT_B],
+      'America/New_York',
+    )
+  })
+
   it('fails when the upsert skipped a row (a session check-in landed meanwhile)', async () => {
     mockReturning.mockResolvedValue([{ id: 'c1' }])
     expect(await saveDayCheckIn(INPUT)).toEqual({ error: 'Failed to save check-in' })
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
+    expect(restampCheckInEntries).not.toHaveBeenCalled()
   })
 
   it('logs a DB failure and returns an error, never a throw', async () => {

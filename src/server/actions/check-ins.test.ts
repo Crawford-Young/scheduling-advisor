@@ -24,6 +24,8 @@ vi.mock('@/lib/redis', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
+vi.mock('@/server/check-in-entry-days', () => ({ restampCheckInEntries: vi.fn() }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
 }))
@@ -55,6 +57,8 @@ import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { checkIns, events } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
+import { getViewerTimeZone } from '@/server/viewer-zone'
+import { restampCheckInEntries } from '@/server/check-in-entry-days'
 import { saveCheckIn } from './check-ins'
 
 const USER_ID = 'user-1'
@@ -179,6 +183,7 @@ beforeEach(() => {
   mockLimit.mockResolvedValue([eventRow()])
   mockReturning.mockResolvedValue([{ id: 'ci-1' }])
   mockUpdateWhere.mockResolvedValue(undefined)
+  vi.mocked(getViewerTimeZone).mockResolvedValue('America/Los_Angeles')
 })
 
 describe('module export shape', () => {
@@ -626,6 +631,11 @@ describe('saveCheckIn — the write', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
+  it('moves the goal values to the session’s day once saved, in the viewer’s zone (#249)', async () => {
+    await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
+    expect(restampCheckInEntries).toHaveBeenCalledWith(USER_ID, [EVENT_ID], 'America/Los_Angeles')
+  })
+
   it('imports nothing that can reach a model (no AI call on this path)', () => {
     const source = readFileSync(join(__dirname, 'check-ins.ts'), 'utf8')
     const imports = [...source.matchAll(/^import[^'"]*['"]([^'"]+)['"]/gm)].map((m) => m[1])
@@ -644,6 +654,7 @@ describe('saveCheckIn — the write', () => {
     })
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
+    expect(restampCheckInEntries).not.toHaveBeenCalled()
   })
 
   it('returns an error instead of throwing when a write fails', async () => {

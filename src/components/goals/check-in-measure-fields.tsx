@@ -6,6 +6,7 @@ import {
   measureFieldLabel,
   type CheckInMeasureField,
   type MeasureDraft,
+  type MeasureDraftPart,
   type MeasureDrafts,
 } from '@/lib/goals/check-in-measures'
 
@@ -13,8 +14,10 @@ import {
 // measure of the active goals its habit is linked to (cybond-specs#39). The
 // drafts and the save live with the check-in that shows them (the session page
 // and /check-in); this renders the fields. Inputs are h-11: 44 px on phones.
+// A long measure name wraps anywhere, so it stays inside its fixed-width field.
 
 const FIELD_CLASS = 'h-11 font-mono tabular-nums'
+const NAME_CLASS = 'wrap-anywhere'
 const LEGEND = 'For your goals'
 
 const DONE_OPTIONS = [
@@ -57,13 +60,29 @@ function errorAria(invalid: boolean, describedBy: string | undefined): ErrorAria
   return invalid ? { 'aria-invalid': true, 'aria-describedby': describedBy } : {}
 }
 
+/**
+ * `draft` with one box's text, and whether the browser could read it. The mark
+ * is written only once a box was unreadable, so a plain edit hands up the bare draft.
+ */
+function withText(
+  draft: MeasureDraft,
+  part: MeasureDraftPart,
+  text: string,
+  unreadable: boolean,
+): MeasureDraft {
+  const edited = { ...draft, [part]: text }
+  if (!unreadable && draft.unreadable?.[part] !== true) return edited
+  return { ...edited, unreadable: { ...draft.unreadable, [part]: unreadable } }
+}
+
 /** A labelled number input; the accessible name repeats the visible label first. */
 function NumberField({
   id,
   label,
   name,
   integer,
-  value,
+  draft,
+  part,
   aria,
   onChange,
 }: {
@@ -71,13 +90,16 @@ function NumberField({
   readonly label: string
   readonly name: string
   readonly integer: boolean
-  readonly value: string
+  readonly draft: MeasureDraft
+  readonly part: MeasureDraftPart
   readonly aria: ReturnType<typeof errorAria>
-  readonly onChange: (value: string) => void
+  readonly onChange: (draft: MeasureDraft) => void
 }): React.JSX.Element {
+  const value = draft[part]
+  const marked = draft.unreadable?.[part] === true
   return (
     <div className="w-28 space-y-1">
-      <Label htmlFor={id} className="text-sm">
+      <Label htmlFor={id} className={`text-sm ${NAME_CLASS}`}>
         {label}
       </Label>
       <Input
@@ -90,7 +112,17 @@ function NumberField({
         inputMode={integer ? 'numeric' : 'decimal'}
         className={FIELD_CLASS}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) =>
+          onChange(withText(draft, part, e.target.value, e.target.validity.badInput))
+        }
+        // A number box reports '' for text it cannot read ("abc"), so typing it
+        // into an empty box changes no value and fires no onChange: only the
+        // input event tells the draft, so it is reported, not skipped as blank.
+        onInput={(e) => {
+          const box = e.currentTarget
+          if (box.value !== value || box.validity.badInput === marked) return
+          onChange(withText(draft, part, value, box.validity.badInput))
+        }}
       />
     </div>
   )
@@ -109,7 +141,7 @@ function MeasureField({
   if (field.dimension === 'done') {
     return (
       <div className="space-y-1">
-        <p className="text-sm font-medium" aria-hidden="true">
+        <p className={`text-sm font-medium ${NAME_CLASS}`} aria-hidden="true">
           {field.name}
         </p>
         <ToggleGroup
@@ -136,7 +168,7 @@ function MeasureField({
   if (field.dimension === 'duration') {
     return (
       <fieldset aria-label={`${field.name}${suffix}`} className="min-w-0 space-y-1">
-        <legend className="text-sm font-medium" aria-hidden="true">
+        <legend className={`text-sm font-medium ${NAME_CLASS}`} aria-hidden="true">
           {field.name}
         </legend>
         <div className="flex gap-3">
@@ -145,18 +177,20 @@ function MeasureField({
             label="Hours"
             name={`Hours, ${field.name}${suffix}`}
             integer
-            value={draft.hours}
+            draft={draft}
+            part="hours"
             aria={aria}
-            onChange={(hours) => onChange({ ...draft, hours })}
+            onChange={onChange}
           />
           <NumberField
             id={`${id}-minutes`}
             label="Minutes"
             name={`Minutes, ${field.name}${suffix}`}
             integer
-            value={draft.minutes}
+            draft={draft}
+            part="minutes"
             aria={aria}
-            onChange={(minutes) => onChange({ ...draft, minutes })}
+            onChange={onChange}
           />
         </div>
       </fieldset>
@@ -169,9 +203,10 @@ function MeasureField({
       label={label}
       name={`${label}${suffix}`}
       integer={field.dimension === 'count'}
-      value={draft.amount}
+      draft={draft}
+      part="amount"
       aria={aria}
-      onChange={(amount) => onChange({ ...draft, amount })}
+      onChange={onChange}
     />
   )
 }
