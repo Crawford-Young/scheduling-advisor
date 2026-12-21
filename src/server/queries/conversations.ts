@@ -37,7 +37,8 @@ export async function getConversationMessages(
   // turn replays under the client's own id for it (#878), so a Retry after a
   // reload resends the id it is stored under; reply and cut-off rows, which
   // have none, replay under their own. A user turn doubled by a Retry stored
-  // before its dedupe fix shows once, as the model replay reads it (#396).
+  // before its dedupe fix shows once, under the newest row's id, so a Retry
+  // resends the id the Retry check compares (#396).
   return dropAdjacentDuplicateUserTurns(
     shownCutOffs(rows).map((m) => ({
       id: m.clientMessageId ?? m.id,

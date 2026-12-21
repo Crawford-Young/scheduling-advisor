@@ -1,8 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
 
-const user = (content: string) => ({ role: 'user', content })
-const assistant = (content: string) => ({ role: 'assistant', content })
+interface Row {
+  readonly role: string
+  readonly content: string
+}
+
+const user = (content: string): Row => ({ role: 'user', content })
+const assistant = (content: string): Row => ({ role: 'assistant', content })
 
 describe('dropAdjacentDuplicateUserTurns (#396)', () => {
   it('collapses two identical adjacent user turns to one', () => {
@@ -25,10 +30,11 @@ describe('dropAdjacentDuplicateUserTurns (#396)', () => {
     expect(dropAdjacentDuplicateUserTurns([user('a'), user('a'), user('a')])).toEqual([user('a')])
   })
 
-  it('keeps the first row, with its other fields', () => {
+  // The newest row's id is the one the Retry check compares (#396 review).
+  it('keeps the last row of a run, with its other fields', () => {
     const first = { id: 'one', role: 'user', content: 'a' }
     const second = { id: 'two', role: 'user', content: 'a' }
-    expect(dropAdjacentDuplicateUserTurns([first, second])).toEqual([first])
+    expect(dropAdjacentDuplicateUserTurns([first, second])).toEqual([second])
   })
 
   it('never collapses identical adjacent assistant turns', () => {

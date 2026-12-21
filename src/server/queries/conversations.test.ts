@@ -112,7 +112,7 @@ describe('getConversationMessages', () => {
   })
 
   // #396: rows stored before the Retry dedupe fix hold the same user turn twice
-  // in a row; the chat shows it once, as the model replay reads it.
+  // in a row; the chat shows it once, under the newest row's id.
   it('shows identical adjacent user rows once, and the same text after a reply twice', async () => {
     mockOrderBy.mockResolvedValueOnce([
       { id: 'row-1', clientMessageId: null, role: 'user', content: 'Plan my week' },
@@ -123,10 +123,22 @@ describe('getConversationMessages', () => {
     const { getConversationMessages } = await import('./conversations')
     const result = await getConversationMessages('conv-1')
     expect(result.map(({ id, role }) => [id, role])).toEqual([
-      ['row-1', 'user'],
+      ['row-2', 'user'],
       ['row-3', 'assistant'],
       ['row-4', 'user'],
     ])
+  })
+
+  // The Retry check compares the newest stored row's id with the resent one,
+  // so a doubled unanswered tail must show under that newest row's id.
+  it('shows a doubled unanswered tail under the newest row id', async () => {
+    mockOrderBy.mockResolvedValueOnce([
+      { id: 'row-1', clientMessageId: 'client-old', role: 'user', content: 'Plan my week' },
+      { id: 'row-2', clientMessageId: 'client-new', role: 'user', content: 'Plan my week' },
+    ])
+    const { getConversationMessages } = await import('./conversations')
+    const result = await getConversationMessages('conv-1')
+    expect(result.map(({ id }) => id)).toEqual(['client-new'])
   })
 
   // #894 ruling: a turn cut by its deadline stores a cut-off marker row; a
