@@ -41,7 +41,7 @@ import {
   HTTP_UNAUTHORIZED,
   googleErrorFields,
 } from '@/lib/google-error'
-import { MAPPER_VERSION } from '@/lib/google-rrule'
+import { MAPPER_VERSION, mapGoogleRecurrence } from '@/lib/google-rrule'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
@@ -58,6 +58,7 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  seriesMatchKey,
   uidKey,
   uidKeyOf,
   withDonors,
@@ -301,15 +302,28 @@ async function listChanges(
   return { items: full.events, nextSyncToken: full.nextSyncToken, fullList: true }
 }
 
-/** The first sync's candidates: the person's unlinked events at a listed one-off's start. */
+/**
+ * The first sync's candidates: the person's unlinked events at a listed
+ * one-off's start, or at a fallback master's instance's (#415): one the run
+ * expanded, or a listed exception of an expanded master.
+ */
 async function readMatches(
   userId: string,
   items: readonly GoogleEvent[],
+  expansions: readonly FetchedExpansion[],
   timeZone: string,
 ): Promise<Map<string, string>> {
+  const expanded = new Set(expansions.map((expansion) => expansion.masterId))
+  const candidates = [
+    ...items.filter((item) =>
+      item.recurringEventId
+        ? expanded.has(item.recurringEventId)
+        : (item.recurrence?.length ?? 0) === 0,
+    ),
+    ...expansions.flatMap((expansion) => expansion.instances),
+  ]
   const starts = new Set<number>()
-  for (const item of items) {
-    if (item.recurringEventId || (item.recurrence?.length ?? 0) > 0) continue
+  for (const item of candidates) {
     const fields = eventFields(item, timeZone)
     if (fields?.startAt) starts.add(fields.startAt.getTime())
   }
@@ -332,6 +346,62 @@ async function readMatches(
       ),
     )
   return new Map(rows.map((row) => [matchKey(row.title, row.startAt!), row.id]))
+}
+
+/**
+ * The first sync's series candidates (#415): the person's series no link of
+ * any calendar names, first starting where a listed master the mapper repeats
+ * does, by `seriesMatchKey` (the plan compares title and rule).
+ */
+async function readSeriesMatches(
+  userId: string,
+  items: readonly GoogleEvent[],
+  timeZone: string,
+): Promise<Map<string, string>> {
+  const starts = new Set<number>()
+  for (const item of items) {
+    if (item.recurringEventId || (item.recurrence?.length ?? 0) === 0) continue
+    const mapping = mapGoogleRecurrence(item, timeZone)
+    if (mapping.kind === 'series') starts.add(mapping.series.startsAt.getTime())
+  }
+  if (starts.size === 0) return new Map()
+  const rows = await db
+    .select({
+      id: eventSeries.id,
+      title: eventSeries.title,
+      startsAt: eventSeries.startsAt,
+      freq: eventSeries.freq,
+      weekdays: eventSeries.weekdays,
+      dayOfMonth: eventSeries.dayOfMonth,
+      nthOrdinal: eventSeries.nthOrdinal,
+      nthWeekday: eventSeries.nthWeekday,
+      month: eventSeries.month,
+      timeZone: eventSeries.timeZone,
+      until: eventSeries.until,
+    })
+    .from(eventSeries)
+    .where(
+      and(
+        eq(eventSeries.userId, userId),
+        inArray(
+          eventSeries.startsAt,
+          [...starts].map((ms) => new Date(ms)),
+        ),
+        // A series a link names is an import's, never the person's own.
+        notExists(
+          db
+            .select({ id: googleEventLinks.id })
+            .from(googleEventLinks)
+            .where(
+              and(
+                eq(googleEventLinks.userId, eventSeries.userId),
+                eq(googleEventLinks.seriesId, eventSeries.id),
+              ),
+            ),
+        ),
+      ),
+    )
+  return new Map(rows.map(({ id, ...row }) => [seriesMatchKey(row), id]))
 }
 
 /**
@@ -1817,7 +1887,9 @@ async function run(
         ...donated.events.map((row) => [row.id, row] as const),
       ]),
       items: kept,
-      matches: firstSync ? await readMatches(userId, kept, timeZone) : new Map<string, string>(),
+      seriesMatches: firstSync
+        ? await readSeriesMatches(userId, kept, timeZone)
+        : new Map<string, string>(),
     }
   })
   const expansions: FetchedExpansion[] = await at('expand', async () => {
@@ -1833,6 +1905,10 @@ async function run(
     }
     return out
   })
+  // After the expansions: a fallback master's instances are candidates too (#415).
+  const matches = firstSync
+    ? await at('read', () => readMatches(userId, items, expansions, timeZone))
+    : new Map<string, string>()
   const planned = await at('plan', async () =>
     planSync({
       userId,
@@ -1844,6 +1920,7 @@ async function run(
       items,
       wholeUids,
       ...state,
+      matches,
       expansions,
       newId: randomUUID,
     }),
