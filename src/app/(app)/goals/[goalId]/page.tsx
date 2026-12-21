@@ -39,7 +39,10 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
   const [options, zone] =
     milestoneDate === null
       ? [[], '']
-      : await Promise.all([goal.archived ? [] : getDoneEventOptions(), getViewerTimeZone()])
+      : await Promise.all([
+          goal.archived ? [] : getDoneEventOptions(milestoneDate),
+          getViewerTimeZone(),
+        ])
   const dayOf = (at: Date): string => localDateKey(at, zone)
   const { doneEvent } = goal
   const doneDay = doneEvent === null || doneEvent.startAt === null ? null : dayOf(doneEvent.startAt)

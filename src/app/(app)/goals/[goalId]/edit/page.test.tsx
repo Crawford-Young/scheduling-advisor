@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerGoalDetail, OwnerMeasureSummary, OwnerTarget } from '@/server/queries/goals'
@@ -189,6 +189,20 @@ describe('EditGoalPage', () => {
     const baseline = targetGroup(3).getByLabelText('Starting value (lb)')
     expect(baseline).toHaveValue(180.8)
     expect(baseline).toHaveAttribute('readonly')
+  })
+
+  it('tells a moved milestone what happens to its linked done event (#279)', async () => {
+    const base = milestoneDetail()
+    getGoalMock.mockResolvedValue({
+      ...base,
+      goal: {
+        ...base.goal,
+        doneEvent: { id: 'ev-1', title: 'City marathon', startAt: null, completed: false },
+      },
+    })
+    await renderPage()
+    fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
+    expect(screen.getByText(/“City marathon” stays this goal’s done event/)).toBeInTheDocument()
   })
 
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {

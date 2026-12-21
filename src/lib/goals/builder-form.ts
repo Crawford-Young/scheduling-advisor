@@ -11,9 +11,9 @@ import {
 } from '@/lib/goals/builder'
 import { typedAmount, type ComposedGoal } from '@/lib/goals/compose'
 import { TEMPLATES_BY_KEY } from '@/lib/goals/templates'
+import { formatLocalDate } from '@/lib/goals/view'
 import { addDays, daysBetween } from '@/lib/iso-date'
 import {
-  DUE_AFTER_START_ERROR,
   MAX_TARGETS_PER_GOAL,
   editedTargetDateError,
   type GoalKind,
@@ -122,6 +122,8 @@ export interface StoredGoal {
   readonly startedOn: string
   readonly targetDate: string | null
   readonly targets: readonly StoredTarget[]
+  /** A milestone's linked done event, by title: the edit form says a date move leaves it. */
+  readonly doneEventTitle?: string | null
 }
 
 type AmountField = 'value' | 'valueHi' | 'baseline'
@@ -219,6 +221,11 @@ function keepStored(
 export const STARTS_TODAY_DUE_ERROR =
   'This target starts today, so its due date must be after today'
 
+/** A kept target's due date on or before its stored start, which the form never shows. */
+function keptStartDueError(start: string): string {
+  return `This target counts from ${formatLocalDate(start)}, so its due date must be after that day`
+}
+
 /**
  * The day an edited draft's target counts from, as `updateGoal` writes it: a
  * target the goal does not hold yet (added here, or moved to another measure)
@@ -256,7 +263,7 @@ function dueStartError(
   if (!takesDueDate(draft.kind) || draft.dueOn === '') return null
   const start = startOf(goal, draft, today)
   if (start === null || draft.dueOn > start) return null
-  return editedTarget(goal, draft) === null ? STARTS_TODAY_DUE_ERROR : DUE_AFTER_START_ERROR
+  return editedTarget(goal, draft) === null ? STARTS_TODAY_DUE_ERROR : keptStartDueError(start)
 }
 
 /** What an edit sets beside the title and targets, and the viewer's local day it is saved on. */

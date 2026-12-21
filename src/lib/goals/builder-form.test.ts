@@ -426,7 +426,11 @@ describe('buildGoalUpdate', () => {
 
     it('judges a kept target against its stored start, and not at all when it has none', () => {
       expect(build([{ ...started, dueOn: '2027-02-10' }, unstarted])).toEqual({
-        errors: { [`${targetId(1)}.dueOn`]: 'The due date must be after the start date' },
+        // Named by its day: the form never shows a target's start (#279).
+        errors: {
+          [`${targetId(1)}.dueOn`]:
+            'This target counts from Feb 10, 2027, so its due date must be after that day',
+        },
       })
       // The day after its start is enough, and a target with no start of its own may be due today.
       expect(

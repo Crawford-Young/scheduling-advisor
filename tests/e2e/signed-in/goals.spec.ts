@@ -54,6 +54,8 @@ const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 // Each hydration probe waits this long before retrying.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
+// Create goal saves, then the goal's own page compiles cold on a dev server.
+const SAVE_TIMEOUT_MS = 30_000
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
 const SUNDAY = 0
 // The chart's entry dots: DOT_WIDTH in src/components/goals/target-chart.tsx.
@@ -268,7 +270,7 @@ test.describe('goals at 1280px', () => {
     await page.getByLabel('Value (km)', { exact: true }).fill('30')
     await page.getByRole('button', { name: 'Create goal' }).click()
 
-    await expect(page).toHaveURL(/\/goals\/[0-9a-f-]{36}$/)
+    await expect(page).toHaveURL(/\/goals\/[0-9a-f-]{36}$/, { timeout: SAVE_TIMEOUT_MS })
     await expect(page.getByRole('heading', { level: 1, name: GOAL_TITLE })).toBeVisible()
     expect(await goalRowCounts(owner.id)).toEqual({ goals: 1, measures: 1, targets: 1 })
     await expect(logForm(page, MEASURE).getByLabel('Date', { exact: true })).toHaveValue(today())

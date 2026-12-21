@@ -186,6 +186,23 @@ export function MoveCheckpoints({
   )
 }
 
+interface DoneEventStaysProps {
+  /** The linked done event's title. */
+  readonly title: string
+}
+
+/**
+ * The edit form's word on a milestone's linked done event when the target date
+ * moves: the link stays and the event keeps its own date (#279).
+ */
+export function DoneEventStays({ title }: DoneEventStaysProps): React.JSX.Element {
+  return (
+    <p className="bg-muted rounded-lg px-4 py-2 text-sm">
+      {`“${title}” stays this goal’s done event and keeps its own date: moving the target date does not move it. If the day changed too, move the event on the calendar.`}
+    </p>
+  )
+}
+
 interface ChoiceProps {
   readonly id: string
   readonly label: string

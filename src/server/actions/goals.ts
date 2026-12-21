@@ -31,6 +31,7 @@ import {
   type UpdateTargetInput,
 } from '@/lib/schemas/goals'
 import {
+  KeyedMeasureNameTaken,
   replaceGoal,
   resolveKeyedMeasures,
   writeNewGoal,
@@ -308,7 +309,20 @@ async function viewerToday(): Promise<string> {
   return localDateKey(new Date(), await getViewerTimeZone())
 }
 
+/**
+ * A template measure whose name the caller uses in another dimension: the
+ * builder lets a target name a new measure of its own, so that is the way on.
+ */
+function takenInAnotherDimension(measureName: string): Failure {
+  return {
+    error:
+      `You already have a measure called “${measureName}” that measures something else. ` +
+      'On that target, choose “New measure” and give it another name.',
+  }
+}
+
 function writeFailure(error: unknown, label: string): Failure {
+  if (error instanceof KeyedMeasureNameTaken) return takenInAnotherDimension(error.measureName)
   if (isNameClash(error)) return NAME_TAKEN
   logger.error({ error }, `${label} failed`)
   return SAVE_FAILED
@@ -403,13 +417,22 @@ export async function updateGoal(input: unknown): Promise<GoalResult> {
       ...goalFields(parsed.data),
       ...rows,
     })
-    // Archived (or deleted) since the read above: the batch wrote nothing.
-    if (!replaced) return GOAL_ARCHIVED
+    // Archived or deleted since the read above: the batch wrote nothing.
+    if (!replaced) return await goneOrArchived(userId, id)
   } catch (error) {
     return writeFailure(error, 'updateGoal')
   }
   revalidateGoals()
   return { data: { id } }
+}
+
+/**
+ * Why `replaceGoal` matched no goal after the read found it active: a goal
+ * deleted since is gone, one archived since is restored before it is edited.
+ */
+async function goneOrArchived(userId: string, id: string): Promise<Failure> {
+  const [still] = await db.select({ id: goals.id }).from(goals).where(ownGoal(userId, id)).limit(1)
+  return still ? GOAL_ARCHIVED : NOT_FOUND
 }
 
 /** Archives a goal (off every list), or restores it under the active cap. */
@@ -495,7 +518,8 @@ export async function setGoalShareLevel(input: unknown): Promise<ShareLevelResul
  * the `done_event_id` FK alone is not user-scoped; someone else's goal or
  * event reads as not found and nothing is written. An archived goal is refused,
  * set or clear, as `updateGoal` refuses it, and the write itself matches only a
- * goal that is not archived, so one archived after the read is left alone.
+ * goal that is not archived and still a milestone, so one archived or made
+ * ongoing after the read is left alone.
  */
 export async function setGoalDoneEvent(input: unknown): Promise<DoneEventResult> {
   const caller = await signedInUser()
@@ -523,10 +547,12 @@ export async function setGoalDoneEvent(input: unknown): Promise<DoneEventResult>
       if (!event) return EVENT_NOT_FOUND
       if (event.seriesId !== null) return NOT_ONE_OFF
     }
+    // Still active AND still a milestone: an edit to ongoing since the read
+    // cleared the done event, and this write must not put one back (#279).
     const rows = await db
       .update(goals)
       .set({ doneEventId: eventId, updatedAt: new Date() })
-      .where(ownActiveGoal(userId, goalId))
+      .where(and(ownActiveGoal(userId, goalId), eq(goals.kind, 'milestone')))
       .returning({ id: goals.id })
     if (rows.length === 0) return NOT_FOUND
   } catch (error) {

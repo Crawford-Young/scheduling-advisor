@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
     where: unknown
     joins: unknown[]
     limit?: number
+    orderBy?: unknown[]
   }[],
 }))
 
@@ -37,7 +38,7 @@ vi.mock('@/db', () => ({
             builder
           ),
           where: (where: unknown) => ((chain.where = where), builder),
-          orderBy: () => builder,
+          orderBy: (...order: unknown[]) => ((chain.orderBy = order), builder),
           limit: (n: number) => ((chain.limit = n), builder),
           then: (resolve: (rows: unknown[]) => unknown) => resolve(queue.shift() ?? []),
         }
@@ -89,6 +90,7 @@ vi.mock('drizzle-orm', () => ({
   gte: (col: unknown, val: unknown) => ({ gte: [col, val] }),
   asc: (col: unknown) => col,
   desc: (col: unknown) => col,
+  sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({ sql: [...strings], values }),
 }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
@@ -401,8 +403,34 @@ describe('getLinkableSeries', () => {
 describe('getDoneEventOptions', () => {
   it('returns [] when signed out, before any read', async () => {
     vi.mocked(auth).mockResolvedValueOnce(null as never)
-    expect(await getDoneEventOptions()).toEqual([])
+    expect(await getDoneEventOptions('2027-04-11')).toEqual([])
     expect(state.chains).toEqual([])
+  })
+
+  it('reads the events nearest the target date first, so a late race is never cut off', async () => {
+    const race = { id: 'ev-1', title: 'Marathon', startAt: new Date('2027-04-11T06:00:00Z') }
+    queue('events', [race])
+    await getDoneEventOptions('2027-04-11')
+    // Nearest the target day's midday (UTC) first, then soonest; the cap keeps those.
+    expect(state.chains[0]?.orderBy).toEqual([
+      {
+        sql: ['abs(extract(epoch from (', ' - ', '::timestamptz)))'],
+        values: ['events.startAt', '2027-04-11T12:00:00.000Z'],
+      },
+      'events.startAt',
+    ])
+  })
+
+  it('shows the events it read soonest first', async () => {
+    const at = (iso: string, id: string): object => ({ id, title: id, startAt: new Date(iso) })
+    // The read's own order: nearest the target first.
+    queue('events', [
+      at('2027-04-11T06:00:00Z', 'race'),
+      at('2027-04-12T06:00:00Z', 'after'),
+      at('2027-04-09T06:00:00Z', 'before'),
+    ])
+    const options = await getDoneEventOptions('2027-04-11')
+    expect(options.map((o) => o.id)).toEqual(['before', 'race', 'after'])
   })
 
   it('lists only the caller’s own upcoming one-off events, capped', async () => {
@@ -410,7 +438,7 @@ describe('getDoneEventOptions', () => {
     vi.setSystemTime(new Date('2027-03-01T15:30:00Z'))
     const race = { id: 'ev-1', title: 'Marathon', startAt: new Date('2027-04-11T06:00:00Z') }
     queue('events', [race])
-    expect(await getDoneEventOptions()).toEqual([race])
+    expect(await getDoneEventOptions('2027-04-11')).toEqual([race])
     expect(state.chains[0]).toMatchObject({
       table: 'events',
       limit: 50,

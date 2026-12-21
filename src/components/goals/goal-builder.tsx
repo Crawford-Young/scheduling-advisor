@@ -51,7 +51,13 @@ import {
 import type { MeasureDimension, UnitPrefs } from '@/lib/units'
 import { Button, Input, toast } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
-import { AlsoAdd, BuilderNotes, MoveCheckpoints, TemplatePicker } from './goal-builder-extras'
+import {
+  AlsoAdd,
+  BuilderNotes,
+  DoneEventStays,
+  MoveCheckpoints,
+  TemplatePicker,
+} from './goal-builder-extras'
 import { missedText, runFollowUps } from './goal-follow-ups'
 
 const KIND_LABEL: Readonly<Record<GoalDraftKind, string>> = {
@@ -154,6 +160,17 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
     edit !== undefined && kind === 'milestone' && hasCheckpointToMove(edit, drafts)
       ? daysMoved(edit.targetDate, targetDate)
       : 0
+  // A ticked move the person can no longer see is forgotten, so the choice never
+  // comes back ticked when the date moves again.
+  if (movedDays === 0 && moveCheckpoints) setMoveCheckpoints(false)
+  // A moved milestone date leaves its linked done event where it is: say so.
+  const doneEventStays =
+    edit?.doneEventTitle != null &&
+    kind === 'milestone' &&
+    targetDate !== '' &&
+    targetDate !== edit.targetDate
+      ? edit.doneEventTitle
+      : null
 
   const newId = (): string => crypto.randomUUID()
 
@@ -360,6 +377,7 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
       {movedDays !== 0 && (
         <MoveCheckpoints days={movedDays} checked={moveCheckpoints} onChange={setMoveCheckpoints} />
       )}
+      {doneEventStays !== null && <DoneEventStays title={doneEventStays} />}
       <BuilderNotes needed={stillNeeded(composed, targetDate, drafts)} dropped={composed.dropped} />
       {drafts.map((draft, index) => (
         <TargetFields

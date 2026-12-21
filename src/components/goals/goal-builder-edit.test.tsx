@@ -102,6 +102,14 @@ function moveNote(moved: string): string {
   )
 }
 
+/** What a moved target date says of the goal's linked done event (#279). */
+function doneEventNote(title: string): string {
+  return (
+    `“${title}” stays this goal’s done event and keeps its own date: moving the target ` +
+    'date does not move it. If the day changed too, move the event on the calendar.'
+  )
+}
+
 function target(n: number): ReturnType<typeof within> {
   return within(screen.getByRole('group', { name: `Target ${n}` }))
 }
@@ -254,6 +262,39 @@ describe('GoalBuilder editing a goal', () => {
     expect(screen.getByRole('checkbox', { name: MOVE_NAME })).toBeInTheDocument()
   })
 
+  it('forgets a ticked move once the choice hides, so it never comes back ticked (#279)', async () => {
+    const user = userEvent.setup()
+    renderEdit()
+    const date = screen.getByLabelText('Target date')
+    fireEvent.change(date, { target: { value: '2027-10-24' } })
+    await user.click(screen.getByRole('checkbox', { name: MOVE_NAME }))
+    // Back on the saved date the choice hides; moved again, it asks afresh.
+    fireEvent.change(date, { target: { value: '2027-10-10' } })
+    expect(screen.queryByRole('checkbox', { name: MOVE_NAME })).not.toBeInTheDocument()
+    fireEvent.change(date, { target: { value: '2027-10-17' } })
+    expect(screen.getByRole('checkbox', { name: MOVE_NAME })).not.toBeChecked()
+    const sent = await save()
+    expect(sent.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-01' })
+  })
+
+  it('says a moved target date leaves the linked done event on its own date (#279)', () => {
+    renderEdit({ ...MARATHON, doneEventTitle: 'City marathon' })
+    const note = doneEventNote('City marathon')
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+    const date = screen.getByLabelText('Target date')
+    fireEvent.change(date, { target: { value: '2027-10-24' } })
+    expect(screen.getByText(note)).toBeInTheDocument()
+    // Back on its saved date there is nothing to say.
+    fireEvent.change(date, { target: { value: '2027-10-10' } })
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+  })
+
+  it('says nothing of a done event when the milestone has none', () => {
+    renderEdit({ ...MARATHON, doneEventTitle: null })
+    fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
+    expect(screen.queryByText(/done event/)).not.toBeInTheDocument()
+  })
+
   it('does not offer the move for a checkpoint added in this edit', async () => {
     const user = userEvent.setup()
     renderEdit({ ...MARATHON, targets: [MARATHON.targets[0] as StoredTarget] })
@@ -356,9 +397,10 @@ describe('GoalBuilder editing a goal', () => {
     expect(updateGoalMock).not.toHaveBeenCalled()
   })
 
-  it('has no accessibility violations, with the move choice showing', async () => {
+  it('has no accessibility violations, with the move choice and done event note showing', async () => {
+    const edit = { ...MARATHON, doneEventTitle: 'City marathon' }
     const { container } = render(
-      <GoalBuilder measures={MEASURES} prefs={IMPERIAL} today={TODAY} edit={MARATHON} />,
+      <GoalBuilder measures={MEASURES} prefs={IMPERIAL} today={TODAY} edit={edit} />,
     )
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
     expect(await axe(container)).toHaveNoViolations()

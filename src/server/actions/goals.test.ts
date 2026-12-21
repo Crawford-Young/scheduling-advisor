@@ -22,6 +22,11 @@ vi.mock('@/server/goal-writes', () => ({
   writeNewGoal: vi.fn(),
   replaceGoal: vi.fn(),
   resolveKeyedMeasures: vi.fn(),
+  KeyedMeasureNameTaken: class extends Error {
+    constructor(readonly measureName: string) {
+      super('taken')
+    }
+  },
 }))
 vi.mock('@/db', () => ({
   db: {
@@ -91,7 +96,12 @@ import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { getViewerTimeZone } from '@/server/viewer-zone'
-import { replaceGoal, resolveKeyedMeasures, writeNewGoal } from '@/server/goal-writes'
+import {
+  KeyedMeasureNameTaken,
+  replaceGoal,
+  resolveKeyedMeasures,
+  writeNewGoal,
+} from '@/server/goal-writes'
 import { MAX_ACTIVE_GOALS, MAX_BACKFILL_DAYS, MAX_MEASURES } from '@/lib/schemas/goals'
 import {
   archiveGoal,
@@ -110,6 +120,10 @@ const EXISTING_ID = '22222222-2222-4222-8222-222222222222'
 const GOAL_ID = '33333333-3333-4333-8333-333333333333'
 const EVENT_ID = '44444444-4444-4444-8444-444444444444'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+const TAKEN_IN_ANOTHER_DIMENSION =
+  'You already have a measure called “Run Distance” that measures something else. ' +
+  'On that target, choose “New measure” and give it another name.'
 
 const WEEKLY = {
   measureId: MEASURE_ID,
@@ -333,6 +347,13 @@ describe('createGoal', () => {
     expect(writeNewGoal).not.toHaveBeenCalled()
   })
 
+  it('names a template measure’s taken name and the way forward, and writes nothing', async () => {
+    vi.mocked(resolveKeyedMeasures).mockRejectedValueOnce(new KeyedMeasureNameTaken('Run Distance'))
+    expect(await createGoal(MILESTONE)).toEqual({ error: TAKEN_IN_ANOTHER_DIMENSION })
+    expect(writeNewGoal).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
   it('maps the measure-name unique violation, and any other failure, by constraint', async () => {
     const nameClash = { code: '23505', constraint: 'measures_user_name_idx' }
     vi.mocked(writeNewGoal).mockRejectedValueOnce(Object.assign(new Error('x'), nameClash))
@@ -457,10 +478,31 @@ describe('updateGoal', () => {
   })
 
   it('refuses a goal archived after the read: the batch itself matched no active goal', async () => {
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
+    // The re-read after the refusal still finds the caller's goal: it was archived.
+    m.selectRows = [[OWNED], [{ id: EXISTING_ID }], [{ id: GOAL_ID }]]
     vi.mocked(replaceGoal).mockResolvedValueOnce(false)
     expect(await updateGoal(update)).toEqual({ error: 'Restore this goal to edit it' })
+    expect(m.selectWhere).toHaveBeenLastCalledWith({
+      and: [{ eq: ['goals.id', GOAL_ID] }, { eq: ['goals.userId', USER] }],
+    })
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('answers that a goal deleted mid-edit is gone, not that it needs restoring', async () => {
+    m.selectRows = [[OWNED], [{ id: EXISTING_ID }], []]
+    vi.mocked(replaceGoal).mockResolvedValueOnce(false)
+    expect(await updateGoal(update)).toEqual({ error: 'Goal not found' })
+    expect(m.selectWhere).toHaveBeenLastCalledWith({
+      and: [{ eq: ['goals.id', GOAL_ID] }, { eq: ['goals.userId', USER] }],
+    })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('names a template measure’s taken name on an edit too, and writes nothing', async () => {
+    m.selectRows = [[OWNED]]
+    vi.mocked(resolveKeyedMeasures).mockRejectedValueOnce(new KeyedMeasureNameTaken('Run Distance'))
+    expect(await updateGoal(update)).toEqual({ error: TAKEN_IN_ANOTHER_DIMENSION })
+    expect(replaceGoal).not.toHaveBeenCalled()
   })
 
   it('refuses a goal that is not the caller’s', async () => {
@@ -753,8 +795,14 @@ describe('setGoalDoneEvent', () => {
   const MILESTONE_GOAL = { id: GOAL_ID, kind: 'milestone', archivedAt: null }
   const ONE_OFF = { id: EVENT_ID, seriesId: null }
   const ownGoalWhere = { and: [{ eq: ['goals.id', GOAL_ID] }, { eq: ['goals.userId', USER] }] }
-  // The write itself refuses an archived goal, so a concurrent archive cannot slip through.
-  const activeGoalWhere = { and: [ownGoalWhere, { isNull: 'goals.archivedAt' }] }
+  // The write itself refuses an archived goal, so a concurrent archive cannot slip through,
+  // and an ongoing one, so a concurrent edit to ongoing never keeps a done event (#279).
+  const activeGoalWhere = {
+    and: [
+      { and: [ownGoalWhere, { isNull: 'goals.archivedAt' }] },
+      { eq: ['goals.kind', 'milestone'] },
+    ],
+  }
   const ARCHIVED_GOAL = { ...MILESTONE_GOAL, archivedAt: new Date('2026-12-01T12:00:00Z') }
   const ownEventWhere = { and: [{ eq: ['events.id', EVENT_ID] }, { eq: ['events.userId', USER] }] }
 
