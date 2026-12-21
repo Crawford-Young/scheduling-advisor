@@ -599,6 +599,67 @@ describe('updateSeriesOccurrences — time', () => {
       expect(set.endAt).toEqual(resizedEnd(ZONE, FORTY_FIVE_MIN_S, RULE_MINUTES))
       expect(rule).toMatchObject({ durationMin: 45 })
     })
+
+    // #208: the first 01:00 (EDT) and the second (EST) read the same on the wall
+    // clock, so a drop from one to the other moves the rule by nothing. The
+    // edited row still lands where it was dropped; no other row moves.
+    describe('a drop on the other 01:00 of the fall-back night', () => {
+      const FALL_0100_SECOND = '2026-11-01T06:00:00.000Z'
+      const IS_EDITED = { op: 'eq', col: 'events.id', val: EVENT }
+
+      /** `then` on the edited row, `otherwise` on every other target. */
+      function onEditedRow(then: unknown, otherwise: unknown): unknown {
+        return {
+          op: 'sql',
+          text: 'CASE WHEN ? THEN ? ELSE ? END',
+          values: [IS_EDITED, then, otherwise],
+        }
+      }
+
+      /** An instant as the SQL takes it, a timestamptz. */
+      function instant(iso: string): unknown {
+        return { op: 'sql', text: '?::timestamptz', values: [iso] }
+      }
+
+      it('moves the edited row alone to the instants sent, and re-arms its reminder', async () => {
+        // Stored 01:00–01:30 EDT (05:00Z–05:30Z); dropped on 01:00–02:00 EST
+        // (06:00Z–07:00Z): no wall-clock shift, an hour long on the wall clock.
+        const { set, rule } = await edit(
+          [FALL_0100, FALL_0130_FIRST],
+          [FALL_0100_SECOND, FALL_0200],
+        )
+        expect(set.startAt).toEqual(onEditedRow(instant(FALL_0100_SECOND), 'events.startAt'))
+        expect(set.endAt).toEqual(
+          onEditedRow(instant(FALL_0200), resizedEnd(ZONE, HOUR_S, RULE_MINUTES)),
+        )
+        expect(set.reminderSentAt).toEqual(onEditedRow(null, 'events.reminderSentAt'))
+        // The rule keeps its start; the new length is the hour on the wall clock.
+        expect(rule).toMatchObject({ startMinutes: 60, durationMin: 60 })
+        expect(rule).not.toHaveProperty('startsAt')
+      })
+
+      it('re-arms the other rows only where a new lead time changes theirs', async () => {
+        reads(
+          edited({ startAt: new Date(FALL_0100), endAt: new Date(FALL_0130_FIRST) }),
+          ZONE,
+          [],
+          {
+            weekdays: [0],
+            startMinutes: RULE_MINUTES,
+          },
+        )
+        const LEAD_MIN = 10
+        const result = await updateSeriesOccurrences({
+          eventId: EVENT,
+          startAt: FALL_0100_SECOND,
+          endAt: FALL_0200,
+          fields: { remindMinutesBefore: LEAD_MIN },
+        })
+        expect(result).toEqual({ data: { count: 2 } })
+        const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+        expect(set.reminderSentAt).toEqual(onEditedRow(null, rearmedIfChanged(LEAD_MIN)))
+      })
+    })
   })
 
   it('carries All day to every row when the edit sends it', async () => {

@@ -18,6 +18,7 @@ import {
   type TextStreamPart,
   type ToolSet,
 } from 'ai'
+import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
@@ -38,7 +39,6 @@ import {
   ERROR_PART_WAIT_MS,
   FAILED_FINISH_REASON,
   NOT_CHARGED_NO_ROW,
-  REFUSED_FINISH_REASON,
   safeLogError,
   safeLogInfo,
   settleCancelledTurn,
