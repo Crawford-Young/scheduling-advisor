@@ -94,6 +94,34 @@ describe('smoke replies', () => {
     for (const evalCase of built) expect(await passes(evalCase)).toBe(true)
   })
 
+  it('drops an `exists: false` key at a nested path, leaving its siblings', () => {
+    const evalCase = makeCase('nested-absent', {
+      tools: { required: ['proposeEvent'], allowed: [] },
+      args: {
+        proposeEvent: {
+          calls: 1,
+          assert: [
+            { path: 'title', equals: 'Walk' },
+            { path: 'date', localDate: '2031-06-03' },
+            { path: 'start', localTime: '19:15' },
+            { path: 'extra.note', equals: 'keep' },
+            { path: 'extra.secret', equals: 'drop' },
+            { path: 'extra.secret', exists: false },
+          ],
+        },
+      },
+    })
+    expect(oracleReply(evalCase)!.toolCalls[0]!.args).toMatchObject({ extra: { note: 'keep' } })
+    expect(oracleReply(evalCase)!.toolCalls[0]!.args).not.toHaveProperty('extra.secret')
+  })
+
+  it('has no oracle for a required list when one tool cannot be built, not a partial reply', () => {
+    const evalCase = makeCase('partial', {
+      tools: { required: ['getHabits', 'deleteEvent'], allowed: [] },
+    })
+    expect(oracleReply(evalCase)).toBeNull()
+  })
+
   it('meets every argument assertion of a recurring proposal, clear of the fixed event', async () => {
     const evalCase = makeCase('walk', {
       tools: { required: ['proposeEvent'], allowed: [] },

@@ -165,6 +165,15 @@ function getAt(args: Args, path: string): unknown {
   )
 }
 
+/** Removes the key at `path`; a path that leads nowhere is already absent. */
+function deleteAt(args: Args, path: string): void {
+  const segments = pathSegments(path)
+  const parent = segments.length === 1 ? args : getAt(args, segments.slice(0, -1).join('.'))
+  if (parent !== null && typeof parent === 'object') {
+    delete (parent as Record<string, unknown>)[segments.at(-1)!]
+  }
+}
+
 /** `value` plus `minutes`, in the same shape; null when it is not a time or a date-time, or runs past midnight. */
 function addMinutes(value: unknown, minutes: number): string | null {
   if (typeof value !== 'string') return null
@@ -202,7 +211,7 @@ function oracleArgs(evalCase: EvalCase, tool: string): Args | null {
     } else if ('exists' in assertion) {
       if (assertion.exists) {
         if (getAt(args, path) === undefined) return null
-      } else delete (args as Record<string, unknown>)[path]
+      } else deleteAt(args, path)
     } else if ('length' in assertion) return null
     else if ('sameMembers' in assertion) setAt(args, path, [...assertion.sameMembers])
     else if ('eventId' in assertion) setAt(args, path, assertion.eventId)
@@ -259,13 +268,18 @@ function oracleTools(expected: EvalCase['expect']['tools']): readonly string[][]
 export function oracleReply(evalCase: EvalCase): ModelResponse | null {
   for (const tools of oracleTools(evalCase.expect.tools)) {
     const calls: RecordedToolCall[] = []
+    let buildable = true
     for (const tool of tools) {
       const args = oracleArgs(evalCase, tool)
-      if (args === null) break
+      if (args === null) {
+        buildable = false
+        break
+      }
       const count = evalCase.expect.args[tool as keyof EvalCase['expect']['args']]?.calls ?? 1
       for (let call = 0; call < count; call += 1) calls.push({ name: tool, args })
     }
-    if (calls.length === 0 && tools.length > 0) continue
+    // A required list with one tool that cannot be built has no oracle, not a partial reply.
+    if (!buildable) continue
     const text = tools.length > 0 ? TOOL_TEXT[tools[0]!]! : noToolText(evalCase)
     if (text === null) return null
     return {
