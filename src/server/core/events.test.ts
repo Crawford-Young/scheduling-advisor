@@ -87,7 +87,7 @@ const OWNED_BY_B_AND_NOT_FIXED = {
   args: [OWNED_BY_B, { op: 'eq', col: 'events.fixed', val: false }],
 }
 
-/** "No goal of this user's names the row as its done event": the TTL sweep's rule, bound to the owner. */
+/** "No goal of this user's names the row as its done event": the TTL sweep's rule, bound to the owner, archived goals included. */
 const NOT_A_GOALS_DONE_EVENT = {
   op: 'sql',
   text: 'NOT EXISTS (SELECT 1 FROM ? WHERE ? = ? AND ? = ?)',

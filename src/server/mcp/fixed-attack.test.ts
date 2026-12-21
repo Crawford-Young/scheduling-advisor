@@ -318,7 +318,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
 
 // A milestone goal's done event (`goals.done_event_id`). Deleting it would
 // empty that column (ON DELETE SET NULL) with nobody looking at the goal, so
-// `delete_event` leaves it, as the TTL sweep does. A done event is a one-off:
+// `delete_event` leaves it, as the TTL sweep does while the goal is active. A done event is a one-off:
 // `setGoalDoneEvent` refuses an event that has a series, and nothing gives an
 // existing event one, so scope `series` deletes none and only scope `this` is
 // played here.
