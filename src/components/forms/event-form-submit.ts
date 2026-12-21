@@ -33,7 +33,8 @@ interface FullHourRange {
  * Today's next full hour (local wall-clock) as real UTC instants — the default
  * slot for the header create buttons. The end is the start's local hour plus
  * one, never the start plus 60 real minutes: the form reads both ends as local
- * times of one date, and on a DST fall-back 60 minutes after the first 01:00
+ * times on the start's date (an end before the start is the next day, #139),
+ * and on a DST fall-back 60 minutes after the first 01:00
  * is the second 01:00, which reads as an end equal to its start (#191). So the
  * slot is not always an hour long: when a spring-forward skips the end hour,
  * the end lands where the gap ends (New York 01:00–03:00), and an end past
@@ -45,8 +46,8 @@ export function nextFullHourRange(): FullHourRange {
   start.setHours(start.getHours() + 1)
   const end = new Date(start.getTime())
   end.setHours(start.getHours() + DEFAULT_SLOT_HOURS)
-  // The form keeps one date for both ends, so a slot that would end after
-  // midnight (23:00 start) is cut to the last minute of its own day.
+  // The default slot stays on its own day, so a slot that would end after
+  // midnight (23:00 start) is cut to the last minute of that day.
   if (end.getDate() !== start.getDate()) {
     end.setTime(lastMinuteOfDay(start).getTime())
   }

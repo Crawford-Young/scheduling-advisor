@@ -204,6 +204,14 @@ const SERIES_SUBMIT_REPEATED_HOUR: MockEventValues = {
   recurrence: { freq: 'daily' },
 }
 
+// #139: an overnight edit, 22:00 EDT to 02:00 EDT the next day: 240 minutes.
+const SERIES_SUBMIT_OVERNIGHT: MockEventValues = {
+  title: 'Night shift',
+  startAt: '2026-07-07T02:00:00.000Z',
+  endAt: '2026-07-07T06:00:00.000Z',
+  recurrence: { freq: 'daily' },
+}
+
 // #393: an EDITED time on the New York spring-forward night, 01:00 EST to
 // 04:00 EDT: 120 real minutes, 180 on the wall clock.
 const SERIES_SUBMIT_SPRING_EDIT: MockEventValues = {
@@ -497,6 +505,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_REPEATED_HOUR)}>
           series-save-repeated-hour
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_OVERNIGHT)}>
+          series-save-overnight
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_SPRING_EDIT)}>
           series-save-spring-edit
@@ -1961,6 +1972,19 @@ describe('useSeriesActions across a DST change (#393)', () => {
     expect(sixty.end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
     expect(seventyFive.end.toISOString()).toBe('2026-03-08T08:15:00.000Z')
     expect(seventyFive.end.getTime()).toBeGreaterThan(sixty.end.getTime())
+  })
+
+  it('stores an overnight edit as its start and a positive length past midnight (#139)', async () => {
+    vi.setSystemTime(new Date('2026-07-06T15:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-overnight' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+      startMinutes: 1320,
+      durationMin: 240,
+    })
   })
 
   it('stores the real length when the repeated hour makes the wall clock run backwards', async () => {
