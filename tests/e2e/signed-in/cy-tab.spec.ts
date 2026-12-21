@@ -225,6 +225,29 @@ test.describe('phone', () => {
     await expect(page.getByText(CY_REPLY)).toBeVisible()
   })
 
+  test('Back and Forward keep the chat just started: same address, its messages on screen', async ({
+    page,
+  }) => {
+    const started = await startChat(page)
+    await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
+    await expectListedAfter(page, started.title)
+
+    const expectChatOnScreen = async (): Promise<void> => {
+      await expect(page).toHaveURL(CHAT_PAGE)
+      expect(conversationIdOf(page)).toBe(started.id)
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText(started.title)
+      await expect(page.getByRole('main').getByText(started.title).last()).toBeVisible()
+      await expect(page.getByText(CY_REPLY)).toBeVisible()
+    }
+
+    await page.goBack()
+    await expectChatOnScreen()
+    await page.goForward()
+    await expectReflections(page)
+    await page.goBack()
+    await expectChatOnScreen()
+  })
+
   test('New conversation after a send opens a different, empty chat', async ({ page }) => {
     const started = await startChat(page)
     const next = await openNewChat(page)
