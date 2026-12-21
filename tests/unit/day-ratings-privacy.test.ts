@@ -127,9 +127,10 @@ describe('day ratings privacy', () => {
     ]
 
     // Import lists name the table and `sql` bare; an aliased import is still caught above.
-    // No quote before `from`: a match ends at its own statement's specifier, so a
-    // side-effect import (`import 'server-only'`) is never stripped and never runs on.
-    const IMPORT = /^import\s[^;'"]*?\sfrom\s*['"][^'"]+['"];?$/gm
+    // Only names, braces, commas and `*` may come before `from`: a match ends at its own
+    // statement's specifier, so a side-effect import (`import 'server-only'`) is never
+    // stripped and never runs on, and no `import x = …` line or code line can be swallowed.
+    const IMPORT = /^import\s[\w$\s{},*]*?\sfrom\s*['"][^'"]+['"];?$/gm
 
     function unsafeUses(source: string): string[] {
       const code = source.replace(IMPORT, (statement) =>
@@ -305,6 +306,10 @@ describe('day ratings privacy', () => {
       expect(unsafeUses(source)).toEqual(
         expect.arrayContaining(['a whole-row select', 'every column at once', 'raw SQL']),
       )
+      // An import-equals alias is code, never an import list, so it is never stripped.
+      const aliased =
+        'import t = schema.dayRatings\nconst rows = await db.select().from(t)\n' + multiLine
+      expect(unsafeUses(aliased)).toContain('a whole-row select')
       // A plain multi-line import is still stripped: it names the table bare.
       expect(unsafeUses(`import 'server-only'\n${multiLine}const day = dayRatings.date\n`)).toEqual(
         [],

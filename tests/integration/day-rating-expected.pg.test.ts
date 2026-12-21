@@ -20,6 +20,7 @@ const OTHER = '26900000-0000-4000-8000-000000000269'
 /** A fixed "today": the window rule is pure date arithmetic on it. */
 const TODAY = '2026-06-15'
 const DAY = '2026-06-14'
+const EARLIER_DAY = '2026-06-13'
 const RATED = 2
 const CHANGED = 4
 const NEW_RATING = 5
@@ -29,16 +30,21 @@ interface StoredDay {
   readonly note: string | null
 }
 
-async function storedDay(userId: string): Promise<StoredDay | undefined> {
+async function storedDay(userId: string, date = DAY): Promise<StoredDay | undefined> {
   const [row] = await db
     .select({ rating: dayRatings.rating, note: dayRatings.note })
     .from(dayRatings)
-    .where(and(eq(dayRatings.userId, userId), eq(dayRatings.date, DAY)))
+    .where(and(eq(dayRatings.userId, userId), eq(dayRatings.date, date)))
   return row
 }
 
-async function seedDay(userId: string, rating: number, note: string | null): Promise<void> {
-  await db.insert(dayRatings).values({ userId, date: DAY, rating, note })
+async function seedDay(
+  userId: string,
+  rating: number,
+  note: string | null,
+  date = DAY,
+): Promise<void> {
+  await db.insert(dayRatings).values({ userId, date, rating, note })
 }
 
 describe('setDayRatingFor with expectedRating on Postgres', () => {
@@ -118,5 +124,20 @@ describe('setDayRatingFor with expectedRating on Postgres', () => {
     expect(result).toEqual({ error: DAY_CHANGED_ERROR })
     expect(await storedDay(OTHER)).toEqual({ rating: RATED, note: 'theirs' })
     expect(await storedDay(OWNER)).toBeUndefined()
+  })
+
+  it('updates only the named day, never the caller’s other day with the same rating', async () => {
+    await seedDay(OWNER, RATED, 'today', DAY)
+    await seedDay(OWNER, RATED, 'earlier', EARLIER_DAY)
+
+    const result = await setDayRatingFor(
+      OWNER,
+      { date: DAY, rating: NEW_RATING, note: 'changed', expectedRating: RATED },
+      TODAY,
+    )
+
+    expect(result).not.toHaveProperty('error')
+    expect(await storedDay(OWNER)).toEqual({ rating: NEW_RATING, note: 'changed' })
+    expect(await storedDay(OWNER, EARLIER_DAY)).toEqual({ rating: RATED, note: 'earlier' })
   })
 })
