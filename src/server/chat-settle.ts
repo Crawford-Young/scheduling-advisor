@@ -20,11 +20,13 @@ export const FAILED_FINISH_REASON = 'error'
 // weighed as output at about this many characters per token, rounded down
 // (for the log only: a cancelled turn is never charged, #894).
 const CHARS_PER_ESTIMATED_TOKEN = 4
-// A refused or failed step is a reply the user never got: never charged.
+// A refused or failed step is a reply the user never got: never charged, and not
+// weighed in the logged cost of a cancelled turn (which is never charged).
 const unpaidFinish = (finishReason: string): boolean =>
   finishReason === REFUSED_FINISH_REASON || finishReason === FAILED_FINISH_REASON
 
-// What a cancelled turn's logged cost reads off each completed step.
+// What a completed step carries: weighStep reads it to charge a finished turn and to
+// weigh a cancelled turn's logged cost (settleCancelledTurn never charges).
 export interface CompletedStep {
   readonly usage: LanguageModelUsage
   readonly finishReason: string
