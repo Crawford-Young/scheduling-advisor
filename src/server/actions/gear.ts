@@ -1,6 +1,7 @@
 'use server'
 import { revalidatePath } from 'next/cache'
-import { and, count, eq, exists, sql } from 'drizzle-orm'
+import { and, count, eq, exists, sql, type SQL } from 'drizzle-orm'
+import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
@@ -13,7 +14,6 @@ import {
   MAX_GEAR_ITEMS,
   addGearSchema,
   removeGearSchema,
-  type GearGroup,
   type SavedGearItem,
 } from '@/lib/gear'
 
@@ -58,6 +58,12 @@ interface GearRemoved {
 interface SignedIn {
   readonly userId: string
 }
+/** A row the insert hands back, under Postgres' own column names. */
+interface InsertedRow {
+  readonly id: string
+  readonly name: string
+  readonly series_id: string | null
+}
 type AddGearResult = GearAdded | GearDuplicate | GearFailure
 type RemoveGearResult = GearRemoved | GearFailure
 
@@ -65,9 +71,24 @@ const UNAUTHORIZED: GearFailure = { error: 'Unauthorized', code: 'unauthorized' 
 const RATE_LIMITED: GearFailure = { error: 'Too many requests', code: 'rate_limited' }
 const ME_PATH = '/me'
 const DUPLICATE_ERROR = 'Already in your gear'
-// What every new row stores in the old group column until the contract migration drops it:
-// where an item is shown is its series now (docs/agents/gear.md).
-const STORED_GROUP: GearGroup = 'other'
+
+/** Columns named bare, as an insert's column list and its conflict target name them. */
+function columnList(...columns: readonly PgColumn[]): SQL {
+  return sql.join(
+    columns.map((column) => sql.identifier(column.name)),
+    sql`, `,
+  )
+}
+// What addGear's insert names, the conflict target and what it returns. Never the old group
+// column (#786): the database fills it, as it fills `id` and `created_at`, with its default.
+const INSERTED_COLUMNS = columnList(
+  userGear.userId,
+  userGear.name,
+  userGear.nameKey,
+  userGear.seriesId,
+)
+const CONFLICT_TARGET = columnList(userGear.userId, userGear.nameKey)
+const RETURNED_COLUMNS = columnList(userGear.id, userGear.name, userGear.seriesId)
 
 /** The session user's id when signed in and under the limit, else the refusal. */
 async function signedInUser(): Promise<SignedIn | GearFailure> {
@@ -161,28 +182,19 @@ export async function addGear(input: unknown): Promise<AddGearResult> {
   ]
 
   try {
-    const [row] = await db
-      .insert(userGear)
-      .select((qb) =>
-        qb
-          .select({
-            id: sql<string>`gen_random_uuid()`.as('id'),
-            userId: users.id,
-            name: sql<string>`${name}::text`.as('name'),
-            nameKey: sql<string>`${nameKey}::text`.as('name_key'),
-            activityGroup: sql<GearGroup>`${STORED_GROUP}::text`.as('activity_group'),
-            // Every column in table order, or drizzle refuses the insert-select.
-            seriesId: sql<string | null>`${seriesId}::uuid`.as('series_id'),
-            createdAt: sql<Date>`now()`.as('created_at'),
-          })
-          .from(users)
-          .where(and(...guards)),
-      )
-      .onConflictDoNothing({ target: [userGear.userId, userGear.nameKey] })
-      .returning({ id: userGear.id, name: userGear.name, seriesId: userGear.seriesId })
+    // Plain `sql`, not drizzle's insert builder: the builder names every declared column, the old
+    // group column included, and the contract migration can only drop it once nothing names it.
+    const result = await db.execute(sql`
+      insert into ${userGear} (${INSERTED_COLUMNS})
+      select ${users.id}, ${name}::text, ${nameKey}::text, ${seriesId}::uuid
+      from ${users}
+      where ${and(...guards)}
+      on conflict (${CONFLICT_TARGET}) do nothing
+      returning ${RETURNED_COLUMNS}`)
+    const [row] = result.rows as unknown as InsertedRow[]
     if (row) {
       revalidatePath(ME_PATH)
-      return { data: row }
+      return { data: { id: row.id, name: row.name, seriesId: row.series_id } }
     }
     return await refusal(userId, nameKey, seriesId)
   } catch (error) {

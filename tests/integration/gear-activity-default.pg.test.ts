@@ -143,6 +143,17 @@ it('addGear stores its items as other, under Other and under a marked series', a
   ])
 })
 
+it("addGear's conflict target still meets the unique key: a name listed twice is refused", async () => {
+  await addGear({ name: 'Rope', seriesId: SERIES })
+
+  expect(await addGear({ name: 'rope' })).toEqual({
+    error: 'Already in your gear',
+    code: 'duplicate',
+    series: { id: SERIES, title: 'Climbing' },
+  })
+  expect(await storedGroups()).toEqual([{ name: 'Rope', activity_group: 'other' }])
+})
+
 it('the CHECK still refuses a group outside the list, and the column still refuses null', async () => {
   const outside = await db
     .execute(
