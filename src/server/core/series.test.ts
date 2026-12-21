@@ -2112,7 +2112,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     expect(options.skipLocalDays).not.toEqual(localDayKeys('Asia/Tokyo', slots))
   })
 
-  it('plans the rebuild in the edited zone while keying the skipped slots in the stored one (#518)', async () => {
+  it('plans the rebuild in the edited zone (#518)', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
 
