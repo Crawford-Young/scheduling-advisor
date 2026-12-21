@@ -211,8 +211,8 @@ export async function POST(req: NextRequest): Promise<Response> {
   // per conversation and the store is insert-first (#878): a POST of a
   // message already stored there (a resend after its reply landed, a stale
   // tab's Retry, two POSTs at once) stores, runs and charges nothing, by the
-  // index alone, and is told so: its turn may or may not have been answered. A user turn that fails to store leaves no turn: only the
-  // lock is freed.
+  // index alone, and is told so: its turn may or may not have been answered.
+  // A user turn that fails to store leaves no turn: only the lock is freed.
   try {
     // The balance is read once, under the lock (#877): a read before it could
     // miss a turn that ended in between and spent the last credit. It still

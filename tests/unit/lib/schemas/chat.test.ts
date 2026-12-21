@@ -57,6 +57,16 @@ describe('chatRequestSchema', () => {
     })
     expect(parsed.success && parsed.data.messages[0]!.id).toBe(id)
   })
+  // #898 b1: Postgres hands a uuid column back lowercase, and the resend check
+  // compares it as text, so an uppercase resend is lowercased at the boundary.
+  it('lowercases a turn uuid sent in uppercase', () => {
+    const id = crypto.randomUUID()
+    const parsed = chatRequestSchema.safeParse({
+      messages: [{ role: 'user', content: 'hi', id: id.toUpperCase() }],
+      conversationId: crypto.randomUUID(),
+    })
+    expect(parsed.success && parsed.data.messages[0]!.id).toBe(id)
+  })
   it.each(['m1', '', 'not-a-uuid-at-all'])('rejects a turn id that is no uuid (%j)', (id) => {
     expect(
       chatRequestSchema.safeParse({
