@@ -558,6 +558,19 @@ describe('seriesMatchKey', () => {
       )
     })
 
+    it('finds a yearly rule’s last occurrence up to a year before its end', () => {
+      const yearly = { freq: 'yearly', weekdays: null, month: 11, dayOfMonth: 2 } as const
+      // Every 2 November at 07:00 New York; the next after 2030 is 2031-11-02T12:00Z.
+      expect(key(new Date('2031-11-02T11:59:59.999Z'), yearly)).toBe(
+        key(new Date('2030-11-02T12:00:00.000Z'), yearly),
+      )
+    })
+
+    it('keeps an end at the last instants a Date holds as the instant', () => {
+      const last = new Date(8.64e15)
+      expect(key(last)).not.toBe(key(new Date(8.64e15 - 1)))
+    })
+
     it('reads an end a century out by its last occurrence too, walking only its last year', () => {
       // 2199-12-31 is a Tuesday: the last slot is Mon 2199-12-30 at 07:00 New York.
       const endOfDay = new Date('2200-01-01T04:59:59.999Z')

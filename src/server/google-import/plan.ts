@@ -377,16 +377,19 @@ export type SeriesMatchFields = Pick<
  */
 const MATCH_END_WALK_MS = 367 * MS_PER_DAY
 
+/** The last end the walk reads by its days: past it, the day after would overflow a Date. */
+const MAX_WALKED_END_MS = 8.64e15 - 2 * MS_PER_DAY
+
 /**
  * The start of the last occurrence a series' `until` allows (the instant
- * itself when there is none to find), so two
- * rules with the same occurrences have one end: Google's UNTIL has whole
- * seconds or sits at the last slot's start, Cybond's is the end of a day.
+ * itself when there is none to find), so two rules with the same occurrences
+ * have one end: Google's UNTIL has whole seconds or sits at the last slot's
+ * start, Cybond's is the end of a day.
  */
 function lastOccurrenceMs(series: SeriesMatchFields): number | null {
   const { until, startsAt } = series
   if (until === null) return null
-  if (startsAt === null) return until.getTime()
+  if (startsAt === null || until.getTime() > MAX_WALKED_END_MS) return until.getTime()
   const timeZone = series.timeZone
   const first = zonedWallClock(timeZone ?? 'UTC', startsAt)
   const seeds = generateSeriesSeeds({
