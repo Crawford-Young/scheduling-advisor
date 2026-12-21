@@ -7,6 +7,7 @@ import { LifeInWeeksView } from './life-in-weeks'
 const TODAY = '2026-12-07'
 const AXE_TIMEOUT_MS = 90_000
 const BIRTH_YEAR = 1990
+const AXE_ROWS_PER_COPY = 10
 
 function renderLife(): ReturnType<typeof render> {
   return render(
@@ -89,9 +90,29 @@ describe('LifeInWeeksView', () => {
     expect(grid().parentElement).toHaveClass('relative', 'overflow-x-auto')
   })
 
-  // ~3,800 cells: axe in happy-dom needs well over the default 5 s.
+  // ~3,800 cells. axe's cost in happy-dom grows with the square of the cell count (74 rows took
+  // ~25 s, 20 rows ~2 s; #810), so every rule runs on copies of the grid holding a few rows each:
+  // the rows together cover every cell, and each copy keeps the grid element around its rows.
   it('has no axe violations', { timeout: AXE_TIMEOUT_MS }, async () => {
-    const { container } = renderLife()
-    expect(await axe(container)).toHaveNoViolations()
+    const { container, unmount } = renderLife()
+    const allRows = container.querySelectorAll('[role="row"]')
+    const copies: HTMLElement[] = []
+    for (let first = 0; first < allRows.length; first += AXE_ROWS_PER_COPY) {
+      const copy = container.cloneNode(true) as HTMLElement
+      const rows = Array.from(copy.querySelectorAll('[role="row"]'))
+      rows.forEach((row, index) => {
+        if (index < first || index >= first + AXE_ROWS_PER_COPY) row.remove()
+      })
+      copies.push(copy)
+    }
+    unmount()
+    for (const copy of copies) {
+      document.body.append(copy)
+      try {
+        expect(await axe(copy)).toHaveNoViolations()
+      } finally {
+        copy.remove()
+      }
+    }
   })
 })

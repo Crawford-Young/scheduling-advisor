@@ -15,6 +15,7 @@ import { YourDays } from './your-days'
 
 const TODAY = '2026-12-07'
 const AXE_TIMEOUT_MS = 90_000
+const AXE_ROWS_PER_COPY = 10
 const RATINGS = [{ date: '2026-12-01', rating: 4 }] as const
 
 function section(): HTMLElement {
@@ -273,12 +274,38 @@ describe('YourDays', () => {
     for (const tab of screen.getAllByRole('tab')) expect(tab).toHaveClass('min-h-11')
   })
 
-  // ~3,800 cells in the life view: axe in happy-dom needs well over 5 s.
+  // ~3,800 cells in the life view. axe's cost in happy-dom grows with the square of the cell
+  // count (#810), so the life view is checked as copies of the section that each keep a few of
+  // the life grid's rows; together the copies cover every row, with the tabs around them.
   it('has no axe violations in either view', { timeout: AXE_TIMEOUT_MS }, async () => {
     const user = userEvent.setup()
-    const { container } = render(<YourDays today={TODAY} birthYear={1990} ratings={RATINGS} />)
+    const { container, unmount } = render(
+      <YourDays today={TODAY} birthYear={1990} ratings={RATINGS} />,
+    )
     expect(await axe(container)).toHaveNoViolations()
     await user.click(screen.getByRole('tab', { name: 'Life in weeks' }))
-    expect(await axe(container)).toHaveNoViolations()
+    const lifeRows = (root: HTMLElement): HTMLElement[] =>
+      Array.from(
+        root
+          .querySelector('[aria-label="Your life in weeks"]')!
+          .querySelectorAll<HTMLElement>('[role="row"]'),
+      )
+    const copies: HTMLElement[] = []
+    for (let first = 0; first < lifeRows(container).length; first += AXE_ROWS_PER_COPY) {
+      const copy = container.cloneNode(true) as HTMLElement
+      lifeRows(copy).forEach((row, index) => {
+        if (index < first || index >= first + AXE_ROWS_PER_COPY) row.remove()
+      })
+      copies.push(copy)
+    }
+    unmount()
+    for (const copy of copies) {
+      document.body.append(copy)
+      try {
+        expect(await axe(copy)).toHaveNoViolations()
+      } finally {
+        copy.remove()
+      }
+    }
   })
 })
