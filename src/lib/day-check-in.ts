@@ -17,6 +17,10 @@ export const MAX_DAY_EVENTS = 50
 /** The single result id of a whole-event (day) check-in. */
 export const WHOLE_EVENT_ITEM_ID = '__event__'
 
+/** The read-only wording for a day check-in's two answers. */
+export const DAY_DID_LABEL = 'Did it'
+export const DAY_DIDNT_LABEL = "Didn't"
+
 /** `startReflectionChat`'s refusal without a token; the chat route's own code for it. */
 export const NO_TOKENS_ERROR = 'insufficient_tokens'
 

@@ -48,11 +48,36 @@ export const googleDisconnectRatelimit = new Ratelimit({
 // prefix, so its windows stay apart from every other limiter's. The fail-open
 // or fail-closed posture of each lives with its caller (src/server/oauth/limits.ts).
 
-/** Token endpoint, per IP and per client: credential minting stays slow. */
+/** Code exchanges (and every other non-refresh grant) a minute from one IP. */
+const OAUTH_CODE_EXCHANGES_PER_MINUTE = 30
+
+/**
+ * Token endpoint, code exchange, per IP: credential minting stays slow. Every
+ * grant but an exact `refresh_token` spends it (fails closed in its seam).
+ */
 export const oauthTokenRatelimit = new Ratelimit({
   redis,
-  limiter: Ratelimit.slidingWindow(30, '1 m'),
+  limiter: Ratelimit.slidingWindow(OAUTH_CODE_EXCHANGES_PER_MINUTE, '1 m'),
   prefix: 'ratelimit:oauth-token',
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
+})
+
+/**
+ * Refreshes a minute from one IP. A hosted client refreshes every user's
+ * 30-minute access token from one egress IP: this allows about 9,000 active
+ * users behind it, where the code-exchange cap allowed about 900.
+ */
+const OAUTH_REFRESHES_PER_MINUTE = 300
+
+/**
+ * Token endpoint, refresh, per IP: its own, larger allowance, apart from code
+ * exchange (fails closed in its seam).
+ */
+export const oauthRefreshRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(OAUTH_REFRESHES_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:oauth-refresh',
   // Off: the identifier carries a client IP, kept out of Upstash analytics.
   analytics: false,
 })
@@ -135,14 +160,6 @@ export const mcpBearerRatelimit = new Ratelimit({
   prefix: 'ratelimit:mcp-bearer',
   // Off: the identifier is a per-token hash, kept out of Upstash analytics.
   analytics: false,
-})
-
-/** `/api/mcp`, every user of one client together. */
-export const mcpClientRatelimit = new Ratelimit({
-  redis,
-  limiter: Ratelimit.slidingWindow(600, '1 m'),
-  prefix: 'ratelimit:mcp-client',
-  analytics: true,
 })
 
 /** `/api/mcp`, every request of one user (fails open in its seam). */

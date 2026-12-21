@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Dose, SessionPlan } from '@/lib/schemas/session-plan'
 import type { SavedCheckIn } from '@/lib/check-in-draft'
+import { WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { GET_READY_SEGMENT } from '@/lib/session-timer'
 import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { TIMER_MUTE_STORAGE_KEY } from '@/hooks/use-timer-mute'
@@ -2145,5 +2146,52 @@ describe('SessionPlanView — goal values', () => {
     expect(await screen.findByText('Enter zero or more for Run distance')).toBeInTheDocument()
     expect(distance).toHaveAttribute('aria-invalid', 'true')
     expect(saveCheckIn).not.toHaveBeenCalled()
+  })
+})
+
+describe('SessionPlanView — day check-in answer', () => {
+  function renderWith(checkIn: SavedCheckIn | null, plan: SessionPlan | null = ONE_ROUTE): void {
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={checkIn}
+        plan={plan}
+        durationMin={53}
+      />,
+    )
+  }
+
+  it('reads "Did it" for a done whole-event check-in, with its note', () => {
+    renderWith({
+      routeId: null,
+      results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'done', note: 'felt <b>strong</b>' }],
+    })
+    const line = screen.getByTestId('day-check-in-answer')
+    expect(line).toHaveTextContent('Day check-in: Did it')
+    expect(line.textContent).toBe('Day check-in: Did it · felt <b>strong</b>')
+    expect(line.querySelector('b')).toBeNull()
+  })
+
+  it('reads "Didn\'t" for a skipped whole-event check-in without a note', () => {
+    renderWith({ routeId: null, results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'skipped' }] })
+    expect(screen.getByTestId('day-check-in-answer').textContent).toBe("Day check-in: Didn't")
+  })
+
+  it('shows it with no plan too', () => {
+    renderWith({ routeId: null, results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'done' }] }, null)
+    expect(screen.getByTestId('day-check-in-answer')).toHaveTextContent('Day check-in: Did it')
+  })
+
+  it('is absent for a route check-in', () => {
+    renderWith({ routeId: 'main', results: [{ itemId: 'pushup', status: 'done' }] })
+    expect(screen.queryByTestId('day-check-in-answer')).not.toBeInTheDocument()
+  })
+
+  it('is absent without a check-in', () => {
+    renderWith(null)
+    expect(screen.queryByTestId('day-check-in-answer')).not.toBeInTheDocument()
   })
 })
