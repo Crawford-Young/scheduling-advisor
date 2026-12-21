@@ -10,6 +10,7 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { CUT_OFF_METADATA, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reasons'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
@@ -24,8 +25,6 @@ import { setConversationTitle } from '@/server/actions/conversations'
 
 const CHAT_API_ROUTE = '/api/chat'
 const MIN_TITLE_MESSAGE_COUNT = 2
-// The AI SDK reports an Anthropic `refusal` stop reason as this finish reason.
-const REFUSED_FINISH_REASON = 'content-filter'
 // A refused reply is no useChat error, so it gets one: the panel shows its
 // usual "couldn't respond" row with Retry (it never shows this message text).
 // It carries the text of an error the route streams, the one non-HTTP error

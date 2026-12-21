@@ -103,7 +103,8 @@ const AUTH_ACTIONS = ['session', 'csrf', 'providers', 'signin/google', 'callback
 /**
  * A dynamic segment can take an exempt name, so its samples include every
  * exemption's spelling: a future `/api/[x]` is then reached as `/api/mcp` or
- * `/api/client-errors` and reported, rather than only as a harmless sample.
+ * `/api/client-errors` (or a future `/api/oauth/[x]` as `/api/oauth/token`) and
+ * reported, rather than only as a harmless sample.
  */
 const SEGMENT_SAMPLES = [
   'sample',
@@ -112,8 +113,19 @@ const SEGMENT_SAMPLES = [
   'client-errors',
   'health',
   'auth-x',
+  'token',
+  'revoke',
+  'register',
 ]
-const CATCH_ALL_SAMPLES = [...SEGMENT_SAMPLES, 'sample/deeper', 'oauth/x', 'cron/x', 'auth/x']
+const CATCH_ALL_SAMPLES = [
+  ...SEGMENT_SAMPLES,
+  'sample/deeper',
+  'oauth/token',
+  'oauth/revoke',
+  'oauth/register',
+  'cron/x',
+  'auth/x',
+]
 
 /** Real request paths for a route: each dynamic segment gets sample values. */
 function samplePaths(route: string): string[] {
@@ -215,22 +227,22 @@ describe('API auth gate', () => {
   // The check that guards tomorrow's route: one that slips past the gate
   // (under an exempt prefix) and is not on the list is reported, so the
   // per-route case above fails for it.
-  it.each([
-    '/api/cron/new-job',
-    '/api/oauth/new-endpoint',
-    '/api/[slug]',
-    '/api/[...rest]',
-    '/api/[[...rest]]',
-  ])('reports the unlisted route %s, which a signed-out request would reach', async (route) => {
-    expect(EXEMPT[route]).toBeUndefined()
-    const problems = await gateProblems(route)
-    expect(problems.length).toBeGreaterThan(0)
-    expect(problems.every((problem) => problem.includes('expected refused'))).toBe(true)
-  })
+  it.each(['/api/cron/new-job', '/api/[slug]', '/api/[...rest]', '/api/[[...rest]]'])(
+    'reports the unlisted route %s, which a signed-out request would reach',
+    async (route) => {
+      expect(EXEMPT[route]).toBeUndefined()
+      const problems = await gateProblems(route)
+      expect(problems.length).toBeGreaterThan(0)
+      expect(problems.every((problem) => problem.includes('expected refused'))).toBe(true)
+    },
+  )
 
   // A lookalike of a pass-through (`/api/auth-extras` beside `/api/auth`) is
-  // its own route, so the proxy refuses it (#466).
+  // its own route, so the proxy refuses it (#466). So is a new route under
+  // /api/oauth/: only the token, revoke and register endpoints escape (#347).
   it.each([
+    '/api/oauth/new-endpoint',
+    '/api/oauth/token/[id]',
     '/api/new-thing',
     '/api/new-thing/[id]',
     '/api/stripe/new',
