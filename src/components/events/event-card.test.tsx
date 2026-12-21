@@ -191,6 +191,14 @@ describe('EventCard — a series', () => {
     expect(target).toHaveTextContent(/^Track Morning runTrack$/)
   })
 
+  it('keeps the switch in its own auto column beside a shrinking title, so a phone never clips it', () => {
+    renderCard(seriesTableRow())
+    expect(card()).toHaveClass('grid-cols-[minmax(0,1fr)_auto]')
+    const part = card().querySelector('[data-part="switch"]')!
+    expect(part).toHaveClass('col-start-2', 'row-start-1')
+    expect(card().querySelector('[data-part="title"]')).toHaveClass('min-w-0')
+  })
+
   it('tracks a series through updateSeries, flipping the switch and the progress at once', async () => {
     let resolve: (value: unknown) => void = () => undefined
     vi.mocked(updateSeries).mockReturnValue(new Promise((r) => (resolve = r)) as never)
