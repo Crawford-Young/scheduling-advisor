@@ -364,7 +364,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect.objectContaining({ failed: true, refused: false }),
         'chat token usage',
       )
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('sends the browser a plain error, never the provider text', async () => {
@@ -502,7 +502,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         })
         failWith(error)
         const body = await runTurn()
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
         expect(body).toContain(JSON.stringify(CHAT_STREAM_ERROR_MESSAGE))
         expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
         // The inner guard keeps the name: the provider's own error is still logged.
@@ -609,7 +613,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           })
           failWith(error)
           const body = await runTurn()
-          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+            'u1',
+            CONVO_ID,
+            expect.any(String),
+          )
           expect(body).toContain(JSON.stringify(CHAT_STREAM_ERROR_MESSAGE))
           expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
           for (const message of STREAM_ERROR_LOGS) {
@@ -722,7 +730,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           })
           failWith(error)
           const body = await runTurn()
-          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+            'u1',
+            CONVO_ID,
+            expect.any(String),
+          )
           expect(body).toContain(JSON.stringify(CHAT_STREAM_ERROR_MESSAGE))
           expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
           for (const message of STREAM_ERROR_LOGS) {
@@ -744,7 +756,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           vi.mocked(logger.error).mockReset()
         }
         expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
         expect(charges).not.toHaveBeenCalled()
         expect(assistantInserts()).toEqual([])
         expect(logger.info).toHaveBeenCalledWith(
@@ -773,7 +789,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
     await runTurn()
     expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
-    expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+    expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     expect(charges).not.toHaveBeenCalled()
   })
 
@@ -978,7 +994,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         'Failed to persist assistant message',
       )
       expect(charges).toHaveBeenCalledWith('u1', 1200)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('an expiry bump that throws is logged after the charge', async () => {
@@ -1137,7 +1153,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       await runTurn()
       expectMarkedNotCharged()
       expect(usageLog()).toMatchObject({ aborted: true, estimated: true, weighted: 0 })
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('a tool step done, the next cut mid-text: exact step 1 plus estimated step 2 output, ceiled once', async () => {
@@ -1235,7 +1251,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(after).toHaveBeenCalledTimes(2)
       expect(vi.mocked(after).mock.calls[1]![0]).toBeInstanceOf(Promise)
       expectMarkedNotCharged()
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('registers with after() before onAbort yields, and does not await it', async () => {
@@ -1264,7 +1280,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       }
       expect(errorLogs(MARKER_FAILED)).toEqual([{ errorName: 'Error', conversationId: CONVO_ID }])
       expect(charges).not.toHaveBeenCalled()
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
       expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
     })
 
@@ -1282,7 +1298,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         ])
         expect(usageLog()).toMatchObject({ weighted: 1200 })
         expectMarkedNotCharged()
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
       })
 
       it('an after() that throws is logged by name, and the marker and bump still run', async () => {
@@ -1297,7 +1317,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           } as never),
         ).not.toThrow()
         await vi.waitFor(() =>
-          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID),
+          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+            'u1',
+            CONVO_ID,
+            expect.any(String),
+          ),
         )
         expect(errorLogs('Failed to register cancelled-turn settle with after()')).toEqual([
           { errorName: 'RangeError' },
@@ -1320,7 +1344,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
         expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'RangeError' }])
         expectMarkedNotCharged()
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
       })
 
       // #460: a bump whose failure log throws no longer rejects the work at
@@ -1344,7 +1372,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
             steps: [{ usage: STEP_USAGE, finishReason: 'tool-calls' }],
           } as never)
           await vi.waitFor(() =>
-            expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID),
+            expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+              'u1',
+              CONVO_ID,
+              expect.any(String),
+            ),
           )
           expectMarkedNotCharged()
           // Unhandled rejections are reported on a later macrotask.
@@ -1385,7 +1417,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           mockInsertValues.mockResolvedValue([])
         }
         expect(charges).not.toHaveBeenCalled()
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
       })
 
       it('a failed bump whose log throws: the work after() holds still resolves', async () => {
@@ -1422,7 +1458,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'TypeError' }])
           expectMarkedNotCharged()
           expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
-          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+          expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+            'u1',
+            CONVO_ID,
+            expect.any(String),
+          )
           expect(errorLogs('Cancelled-turn settle failed')).toEqual([])
         },
       )
@@ -1454,7 +1494,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
             } as never),
           ).not.toThrow()
           await vi.waitFor(() =>
-            expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID),
+            expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+              'u1',
+              CONVO_ID,
+              expect.any(String),
+            ),
           )
           expectMarkedNotCharged()
           // Unhandled rejections are reported on a later macrotask.

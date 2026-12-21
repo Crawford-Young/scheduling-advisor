@@ -158,6 +158,7 @@ import { streamText } from 'ai'
 import { logger } from '@/lib/logger'
 import { POST, maxDuration } from '@/app/api/chat/route'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 
 const VALID_UUID = '123e4567-e89b-12d3-a456-426614174000'
 const CONVO_ID = VALID_UUID
@@ -347,7 +348,7 @@ describe('POST /api/chat', () => {
         expect.objectContaining({ weighted: 1280, failed: false, refused: false }),
         'chat token usage',
       )
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
       expect(releaseTurnLock).toHaveBeenCalledTimes(1)
     })
   })
@@ -418,7 +419,11 @@ describe('POST /api/chat', () => {
         await expect(send()).rejects.toThrow()
         expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ role: 'user' }))
         expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
         expect(charges).not.toHaveBeenCalled()
         expect(streamText).not.toHaveBeenCalled()
         expect(releaseTurnLock).toHaveBeenCalledTimes(1)
@@ -794,7 +799,7 @@ describe('POST /api/chat', () => {
       ])
       expect(charges).toHaveBeenCalledTimes(1)
       expect(charges).toHaveBeenCalledWith('u1', 1200)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     // A ruling recorded on #433: the step-sum charge stays, and the usage log
@@ -858,7 +863,7 @@ describe('POST /api/chat', () => {
       expect(errorLogs('Failed to weigh a cancelled step — step not charged')).toEqual([])
       expect(charges).toHaveBeenCalledTimes(1)
       expect(charges).toHaveBeenCalledWith('u1', 1200)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     // The guards log what they caught; a logger that throws there too must
@@ -888,7 +893,11 @@ describe('POST /api/chat', () => {
         }
         expect(charges).toHaveBeenCalledTimes(1)
         expect(charges).toHaveBeenCalledWith('u1', 1200)
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
       })
 
       it('a usage log that throws: the turn is still charged once and the expiry bumped', async () => {
@@ -910,7 +919,11 @@ describe('POST /api/chat', () => {
         }
         expect(charges).toHaveBeenCalledTimes(1)
         expect(charges).toHaveBeenCalledWith('u1', 1200)
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
       })
     })
 
@@ -924,7 +937,7 @@ describe('POST /api/chat', () => {
         finishReason: 'content-filter',
       } as never)
       expect(charges).not.toHaveBeenCalled()
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('a usage log that throws is logged by name, and the turn is still charged', async () => {
@@ -940,7 +953,7 @@ describe('POST /api/chat', () => {
       } as never)
       expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'RangeError' }])
       expect(charges).toHaveBeenCalledWith('u1', 1200)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
   })
 
@@ -1016,7 +1029,7 @@ describe('POST /api/chat', () => {
       }
       expect(charges).toHaveBeenCalledTimes(1)
       expect(charges).toHaveBeenCalledWith('u1', 1200)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('a failed expiry bump whose log throws: the turn still settles without a throw', async () => {
@@ -1053,7 +1066,7 @@ describe('POST /api/chat', () => {
       }
       expect(charges).toHaveBeenCalledTimes(1)
       expect(charges).toHaveBeenCalledWith('u1', 1200)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     // #886: a reply row that fails twice (#871: once more with its text) is
@@ -1103,7 +1116,7 @@ describe('POST /api/chat', () => {
         'chat token usage',
       )
       expect(charges).not.toHaveBeenCalled()
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('a failed assistant row is logged by name and the conversation id only', async () => {
@@ -1139,7 +1152,7 @@ describe('POST /api/chat', () => {
       ])
       expect(charges).toHaveBeenCalledTimes(1)
       expect(charges).toHaveBeenCalledWith('u1', 1200)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('a reply that cannot be read, and an error log that throws: charged once, bumped', async () => {
@@ -1159,7 +1172,7 @@ describe('POST /api/chat', () => {
       }
       expect(charges).toHaveBeenCalledTimes(1)
       expect(charges).toHaveBeenCalledWith('u1', 1200)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it.each(['content-filter', 'error'])(
@@ -1170,7 +1183,11 @@ describe('POST /api/chat', () => {
         const args = await startedTurn()
         await args.onEnd!({ responseMessages: [null], usage: STEP_USAGE, finishReason } as never)
         expect(charges).not.toHaveBeenCalled()
-        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+        expect(bumpConversationExpiryForUser).toHaveBeenCalledWith(
+          'u1',
+          CONVO_ID,
+          expect.any(String),
+        )
       },
     )
 
@@ -1194,7 +1211,7 @@ describe('POST /api/chat', () => {
       }
       expect(charges).not.toHaveBeenCalled()
       expect(assistantRows()).toEqual([])
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     it('a refused turn whose every log throws: uncharged, the expiry still bumped', async () => {
@@ -1216,7 +1233,7 @@ describe('POST /api/chat', () => {
         restoreLogs()
       }
       expect(charges).not.toHaveBeenCalled()
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
   })
 
@@ -1304,7 +1321,7 @@ describe('POST /api/chat', () => {
         'chat turn not charged: no reply row stored',
       )
       expect(logger.info).not.toHaveBeenCalledWith(expect.anything(), STORED_EMPTY)
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
       expect(releaseTurnLock).toHaveBeenCalledTimes(1)
     })
 
@@ -1454,7 +1471,7 @@ describe('POST /api/chat', () => {
     it('still bumps the conversation expiry', async () => {
       const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
       await endFailed()
-      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
     })
 
     // A later step's call failing before output: the error part fires
@@ -1574,7 +1591,7 @@ describe('POST /api/chat', () => {
       'chat token usage',
     )
     expect(charges).not.toHaveBeenCalled()
-    expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID)
+    expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
   })
 
   it('onFinish persists NO assistant row for an all-tool-block response that was not charged', async () => {
@@ -1710,5 +1727,51 @@ describe('POST /api/chat', () => {
       (m) => m.role !== 'system',
     )
     expect(turns).toEqual([])
+  })
+})
+
+// #237: the client titles a new chat only once its first reply is done, so a
+// chat left while that reply streams (a tab closed, a page left) was never
+// titled. The turn runs on at the server (#48), and every end of it titles an
+// untitled conversation from the turn's question, by the client's own rule,
+// in the expiry bump's one statement. Nothing here reads the response.
+describe('POST /api/chat titles an untitled conversation at the end of its turn (#237)', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const QUESTION = 'Can you help me plan a calmer week with more sleep and fewer late meetings?'
+
+  async function startedTurn(): Promise<Parameters<typeof streamText>[0]> {
+    mockAuthed()
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: QUESTION }], conversationId: CONVO_ID }),
+    )
+    return vi.mocked(streamText).mock.calls.at(-1)![0]
+  }
+
+  it.each([
+    [
+      'an answered turn',
+      (args: Parameters<typeof streamText>[0]) =>
+        args.onEnd!({
+          finishReason: 'stop',
+          responseMessages: [{ role: 'assistant', content: [{ type: 'text', text: 'Sure.' }] }],
+          usage: { inputTokens: 10, outputTokens: 5 },
+        } as never),
+    ],
+    [
+      'a turn its deadline cut short',
+      (args: Parameters<typeof streamText>[0]) => args.onAbort!({ steps: [] } as never),
+    ],
+  ])('%s titles it from the opening of its question', async (_label, end) => {
+    const args = await startedTurn()
+    expect(bumpConversationExpiryForUser).not.toHaveBeenCalled()
+    await end(args)
+    await vi.waitFor(() =>
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledExactlyOnceWith(
+        'u1',
+        CONVO_ID,
+        conversationTitleFrom(QUESTION),
+      ),
+    )
   })
 })

@@ -45,31 +45,44 @@ vi.mock('@/server/chat-turn-lock', () => ({
   getChatTurnInFlight: (userId: string) => inFlightMock(userId),
 }))
 vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: async () => null }))
-vi.mock('@/components/chat/full-page-chat-layout', () => ({
-  FullPageChatLayout: ({
-    conversation,
-    tokenBalance,
-    prefill,
-    replyPending,
-    conversations,
-  }: {
-    readonly conversation: { readonly id: string; readonly type: string }
-    readonly tokenBalance: number
-    readonly prefill?: string
-    readonly replyPending?: boolean
-    readonly conversations?: readonly { readonly id: string }[]
-  }) => (
-    <div
-      data-testid="layout"
-      data-id={conversation.id}
-      data-type={conversation.type}
-      data-balance={tokenBalance}
-      data-prefill={prefill ?? 'none'}
-      data-reply-pending={String(replyPending)}
-      data-conversations={conversations?.map((c) => c.id).join(',') ?? 'none'}
-    />
-  ),
-}))
+// Counts the layout's mounts: a server re-render must reach a mounted chat as new props.
+const layoutMounts = vi.hoisted(() => ({ count: 0 }))
+vi.mock('@/components/chat/full-page-chat-layout', async () => {
+  const { useEffect } = await import('react')
+  function MountCounter(): null {
+    useEffect(() => {
+      layoutMounts.count += 1
+    }, [])
+    return null
+  }
+  return {
+    FullPageChatLayout: ({
+      conversation,
+      tokenBalance,
+      prefill,
+      replyPending,
+      conversations,
+    }: {
+      readonly conversation: { readonly id: string; readonly type: string }
+      readonly tokenBalance: number
+      readonly prefill?: string
+      readonly replyPending?: boolean
+      readonly conversations?: readonly { readonly id: string }[]
+    }) => (
+      <div
+        data-testid="layout"
+        data-id={conversation.id}
+        data-type={conversation.type}
+        data-balance={tokenBalance}
+        data-prefill={prefill ?? 'none'}
+        data-reply-pending={String(replyPending)}
+        data-conversations={conversations?.map((c) => c.id).join(',') ?? 'none'}
+      >
+        <MountCounter />
+      </div>
+    ),
+  }
+})
 
 const CONVO_ID = '6f1c2a9e-3b7d-4e21-9c5a-1d2e3f4a5b6c'
 const NOW = new Date('2026-12-07T20:00:00Z')
@@ -131,6 +144,7 @@ describe('ChatPage', () => {
     newestTurnMock.mockReset().mockResolvedValue(undefined)
     inFlightMock.mockReset().mockResolvedValue(null)
     titlesMock.mockReset().mockResolvedValue([])
+    layoutMounts.count = 0
   })
 
   it('redirects to /login when signed out', async () => {
@@ -319,6 +333,25 @@ describe('ChatPage', () => {
     it('keys the layout by the conversation id', async () => {
       const ui = await pageElement()
       expect(ui.key).toBe(CONVO_ID)
+    })
+
+    // #237: a revalidating action or router.refresh re-renders the page mid-chat.
+    // The same conversation must reach the mounted layout as new props, never
+    // remount it, or the live reply and its proposal cards are gone.
+    it('keeps the layout mounted through a re-render of the same conversation', async () => {
+      const { rerender } = render(await pageElement())
+      balanceMock.mockResolvedValue(0)
+      rerender(await pageElement())
+      expect(layoutMounts.count).toBe(1)
+      expect(screen.getByTestId('layout')).toHaveAttribute('data-balance', '0')
+    })
+
+    it('remounts the layout for another conversation', async () => {
+      const OTHER_ID = '7a2d3b0f-4c8e-4f32-8d6b-2e3f4a5b6c7d'
+      const { rerender } = render(await pageElement())
+      whereMock.mockResolvedValue([{ ...row('general'), id: OTHER_ID }])
+      rerender(await pageElement(undefined, OTHER_ID))
+      expect(layoutMounts.count).toBe(2)
     })
 
     it('is not pending in an empty conversation', async () => {

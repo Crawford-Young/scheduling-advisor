@@ -278,12 +278,14 @@ describe('setConversationTitle', () => {
     )
   })
 
-  it('revalidates nothing when it writes nothing', async () => {
+  // #237: the chat route titles a conversation at the end of its turn, so the
+  // client's call usually finds the title set and must still refresh the list.
+  it('revalidates the Reflections list when the route titled it first', async () => {
     mockSelectWhere.mockResolvedValueOnce([
       { id: 'conv-1', userId: 'user-1', title: 'Existing title' },
     ])
     await setConversationTitle('conv-1', 'New title')
-    expect(revalidatePathMock).not.toHaveBeenCalled()
+    expect(revalidatePathMock).toHaveBeenCalledExactlyOnceWith('/reflections')
   })
 
   it('is a no-op if title already set', async () => {
@@ -304,12 +306,14 @@ describe('setConversationTitle', () => {
   it('throws Forbidden if user does not own conversation', async () => {
     mockSelectWhere.mockResolvedValueOnce([{ id: 'conv-1', userId: 'other-user', title: null }])
     await expect(setConversationTitle('conv-1', 'Title')).rejects.toThrow('Forbidden')
+    expect(revalidatePathMock).not.toHaveBeenCalled()
   })
 
   it('is a no-op if conversation does not exist', async () => {
     mockSelectWhere.mockResolvedValueOnce([])
     await setConversationTitle('missing-id', 'Title')
     expect(mockUpdate).not.toHaveBeenCalled()
+    expect(revalidatePathMock).not.toHaveBeenCalled()
   })
 })
 
