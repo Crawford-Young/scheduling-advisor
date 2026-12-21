@@ -107,8 +107,8 @@ function notGoalDoneEvent(userId: string): SQL {
 
 /**
  * The row a single-event delete may remove: the caller's, and with
- * `unlessFixed` only while it is not fixed and no goal of theirs names it as
- * its done event.
+ * `unlessFixed` only while it is not fixed and no active goal of theirs names it
+ * as its done event.
  */
 function deletableEvent(userId: string, id: string, options: WriteOptions): SQL | undefined {
   const writable = writableEvent(userId, id, options)

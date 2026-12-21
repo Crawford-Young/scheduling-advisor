@@ -224,9 +224,9 @@ function noSessionCheckIn(userId: string): SQL {
 
 /**
  * "No goal of the caller's names this event as its done event", as a
- * condition inside the status UPDATE: the done-event guard of a delete
- * (`notGoalDoneEvent` in src/server/core/events.ts), bound to the owner as
- * every statement here is.
+ * condition inside the status UPDATE, bound to the owner as every statement
+ * here is. Unlike the delete guard (`notGoalDoneEvent` in
+ * src/server/core/events.ts), an archived goal still counts here (#279).
  */
 function notGoalDoneEvent(userId: string): SQL {
   return notExists(
