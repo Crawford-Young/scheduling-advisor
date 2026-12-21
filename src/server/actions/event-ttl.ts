@@ -20,9 +20,10 @@ type DeleteExpiredEventsResult = ExpiredDeleted | Failure
  * Deletes the current user's still-pending, UNTRACKED events (`tracked =
  * false`) whose endAt is more than calendarPrefs.ttlDays days in the past.
  * Completed events and every habit occurrence (`tracked = true`) are never
- * touched, and neither is a fixed event (`fixed = true`) or an event a goal
- * names as its done event. An
- * untracked series' occurrences are eligible like any other untracked event.
+ * touched, and neither is a fixed event (`fixed = true`) or an event an
+ * active (unarchived) goal names as its done event. An archived goal's done
+ * event is swept like any other. An untracked series' occurrences are
+ * eligible like any other untracked event.
  */
 export async function deleteExpiredEvents(): Promise<DeleteExpiredEventsResult> {
   const session = await auth()
@@ -49,9 +50,11 @@ export async function deleteExpiredEvents(): Promise<DeleteExpiredEventsResult> 
         ne(events.status, 'completed'),
         isNotNull(events.endAt),
         lt(events.endAt, cutoff),
-        // A milestone goal's done event (cybond-specs#39) is never swept: the
-        // delete would null `goals.done_event_id` and unlink an undone race.
-        sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id})`,
+        // An active milestone goal's done event (cybond-specs#39) is never
+        // swept: the delete would null `goals.done_event_id` and unlink an
+        // undone race, even once the target date has passed. An archived
+        // goal's done event loses the exemption (#279, owner ruling).
+        sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.archivedAt} IS NULL)`,
       ),
     )
     .returning({ id: events.id })

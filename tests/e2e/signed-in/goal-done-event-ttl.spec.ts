@@ -19,7 +19,7 @@ import {
 
 // The expired-event sweep (`deleteExpiredEvents`, run as /calendar renders)
 // against the real database (#279): it deletes the person's old pending
-// one-offs, but never the event a milestone goal names as its done event,
+// one-offs, but never the event an active milestone goal names as its done event,
 // which would null `goals.done_event_id` and unlink the race. The test signs
 // in as its OWN fresh user (seedGoalsUser), so no shared row changes.
 const test = base.extend<{ readonly owner: { readonly id: string } }>({

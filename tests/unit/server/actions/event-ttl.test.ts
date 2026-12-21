@@ -29,7 +29,7 @@ vi.mock('@/db/schema', () => ({
     userId: 'calendarPrefs.userId',
     ttlDays: 'calendarPrefs.ttlDays',
   },
-  goals: { doneEventId: 'goals.doneEventId', __table: 'goals' },
+  goals: { doneEventId: 'goals.doneEventId', archivedAt: 'goals.archivedAt', __table: 'goals' },
 }))
 
 vi.mock('drizzle-orm', () => ({
@@ -103,7 +103,8 @@ describe('deleteExpiredEvents', () => {
 
   // cybond-specs#39 slice 3: a milestone goal's done event (the race) is never
   // swept, or `done_event_id` (ON DELETE SET NULL) would silently unlink it.
-  it("exempts a goal's done event: NOT EXISTS over goals.done_event_id in the delete's WHERE", async () => {
+  // #279: only an active goal's done event is exempt; an archived goal's is swept.
+  it("exempts an active goal's done event: NOT EXISTS over goals.done_event_id in the delete's WHERE", async () => {
     mockSelectWhere.mockResolvedValueOnce([{ ttlDays: 14 }])
     mockDeleteReturning.mockResolvedValueOnce([])
 
@@ -111,11 +112,12 @@ describe('deleteExpiredEvents', () => {
 
     const exemption = {
       op: 'sql',
-      text: 'NOT EXISTS (SELECT 1 FROM ? WHERE ? = ?)',
+      text: 'NOT EXISTS (SELECT 1 FROM ? WHERE ? = ? AND ? IS NULL)',
       values: [
-        { doneEventId: 'goals.doneEventId', __table: 'goals' },
+        { doneEventId: 'goals.doneEventId', archivedAt: 'goals.archivedAt', __table: 'goals' },
         'goals.doneEventId',
         'events.id',
+        'goals.archivedAt',
       ],
     }
     const where = mockDeleteWhere.mock.calls[0]![0] as { op: string; args: unknown[] }

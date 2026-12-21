@@ -96,7 +96,8 @@ function writableEvent(userId: string, id: string, options: WriteOptions): SQL |
 /**
  * "No goal of the caller's names this row as its done event", inside a DELETE
  * on `events`: the TTL sweep's condition (src/server/actions/event-ttl.ts),
- * bound to the owner as every statement here is. Deleting such an event would
+ * bound to the owner as every statement here is, but over archived goals too
+ * (the sweep spares only an active goal's, #279). Deleting such an event would
  * empty `goals.done_event_id` (ON DELETE SET NULL).
  */
 function notGoalDoneEvent(userId: string): SQL {
