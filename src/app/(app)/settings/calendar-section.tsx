@@ -188,7 +188,7 @@ export function CalendarSection({
         <Row
           label="Auto-delete events"
           htmlFor="ttl-enabled"
-          description="A pending event with an end time is deleted this many days after it ends, unless it is tracked, fixed or a goal's done event."
+          description="A pending event with an end time is deleted this many days after it ends, unless it is tracked, fixed or an active goal's done event."
           trailing={
             <Switch
               id="ttl-enabled"

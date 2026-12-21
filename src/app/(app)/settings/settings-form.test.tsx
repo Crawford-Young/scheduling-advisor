@@ -640,7 +640,7 @@ describe('Calendar fields', () => {
       const calendar = screen.getByRole('region', { name: 'Calendar' })
       expect(
         within(calendar).getByText(
-          "A pending event with an end time is deleted this many days after it ends, unless it is tracked, fixed or a goal's done event.",
+          "A pending event with an end time is deleted this many days after it ends, unless it is tracked, fixed or an active goal's done event.",
         ),
       ).toBeVisible()
       // An untracked series' occurrences are swept too.
