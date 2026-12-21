@@ -6,6 +6,7 @@ import { Button, Checkbox } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import {
   canImportCalendar,
+  hasImportChanges,
   importSummaryText,
   SYNC_LEASE_EXPIRED_ERROR,
   syncTallyText,
@@ -77,8 +78,18 @@ function calendarNote(calendar: ImportCalendarView, clock: Clock): string {
   if (calendar.lastError) {
     parts.push(calendar.lastError === SYNC_LEASE_EXPIRED_ERROR ? TIMED_OUT_NOTE : FAILED_NOTE)
   } else if (calendar.lastSyncedAt) {
-    parts.push(`Synced ${formatSyncedAt(calendar.lastSyncedAt, clock)}`)
-    if (calendar.lastSummary) parts.push(importSummaryText(calendar.lastSummary))
+    parts.push(`Checked ${formatSyncedAt(calendar.lastSyncedAt, clock)}`)
+    const summary = calendar.lastSummary
+    if (summary) {
+      // The stored counts are the last change, not the last run (#413). A row stored
+      // before `changedAt` existed, or one whose change was the last check, shows its
+      // counts with no time.
+      const text = importSummaryText(summary)
+      const changedAt =
+        hasImportChanges(summary) && summary.changedAt ? new Date(summary.changedAt) : null
+      const earlier = changedAt !== null && changedAt.getTime() !== calendar.lastSyncedAt.getTime()
+      parts.push(earlier ? `Last change ${formatSyncedAt(changedAt, clock)}: ${text}` : text)
+    }
   } else {
     parts.push(calendar.selected ? 'Not synced yet' : 'Not imported')
   }

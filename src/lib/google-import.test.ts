@@ -8,9 +8,11 @@ import {
   importNoteApplies,
   googleCalendarColor,
   hasCybondEventRow,
+  hasImportChanges,
   importedEventColor,
   importSummaryText,
   isCybondInserted,
+  nextStoredSummary,
   selectImportCalendarSchema,
   syncTallyText,
 } from '@/lib/google-import'
@@ -367,5 +369,60 @@ describe('importNoteApplies', () => {
     expect(importNoteApplies(false, START)).toBe(false)
     expect(importNoteApplies(true, null)).toBe(false)
     expect(importNoteApplies(undefined, START)).toBe(false)
+  })
+})
+
+describe('hasImportChanges (#413)', () => {
+  const none = { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 }
+
+  it('is true for any created, updated or removed count', () => {
+    expect(hasImportChanges({ ...none, created: 1 })).toBe(true)
+    expect(hasImportChanges({ ...none, updated: 1 })).toBe(true)
+    expect(hasImportChanges({ ...none, removed: 1 })).toBe(true)
+  })
+
+  it('is false for a run that changed nothing, whatever its fallback counts say', () => {
+    expect(hasImportChanges(none)).toBe(false)
+    expect(hasImportChanges({ ...none, fallbackEvents: 3, fallbackMasters: 1 })).toBe(false)
+  })
+})
+
+describe('nextStoredSummary (#413)', () => {
+  const none = { created: 0, updated: 0, removed: 0, fallbackEvents: 0, fallbackMasters: 0 }
+  const NOW = new Date('2026-12-20T10:00:00.000Z')
+  const FIRST = {
+    ...none,
+    created: 12,
+    mapperVersion: 1,
+    changedAt: '2026-12-01T09:00:00.000Z',
+  }
+
+  it('keeps the last change over a run with none, moving only the mapper version', () => {
+    expect(nextStoredSummary(FIRST, none, NOW, 2)).toEqual({ ...FIRST, mapperVersion: 2 })
+  })
+
+  it('keeps a carried flag the previous summary held', () => {
+    expect(nextStoredSummary({ ...FIRST, uidBackfilled: true }, none, NOW, 2)).toEqual({
+      ...FIRST,
+      mapperVersion: 2,
+      uidBackfilled: true,
+    })
+  })
+
+  it('stores the run and its instant when it changed something', () => {
+    const run = { ...none, updated: 2 }
+    expect(nextStoredSummary(FIRST, run, NOW, 2)).toEqual({
+      ...run,
+      mapperVersion: 2,
+      changedAt: NOW.toISOString(),
+    })
+  })
+
+  it('stores a first run with nothing as it is, stamped', () => {
+    expect(nextStoredSummary(null, none, NOW, 2)).toEqual({
+      ...none,
+      mapperVersion: 2,
+      changedAt: NOW.toISOString(),
+    })
   })
 })
