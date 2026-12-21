@@ -25,6 +25,7 @@ import {
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
   HORIZON_WEEKS,
+  MINUTES_PER_HOUR,
   generateSeriesSeeds,
   ruleEditWindow,
   slotEnd,
@@ -204,8 +205,10 @@ export interface SyncState {
   readonly events: ReadonlyMap<string, TargetEvent>
   /** The series linked masters point at, by id. */
   readonly series: ReadonlyMap<string, SeriesRow>
-  /** Unlinked Cybond events by `matchKey` (first sync only). */
+  /** Unlinked Cybond events by `matchKey` (first sync only): one-offs' and fallback instances'. */
   readonly matches: ReadonlyMap<string, string>
+  /** Unlinked Cybond series by `seriesMatchKey` (first sync only, #415). */
+  readonly seriesMatches?: ReadonlyMap<string, string>
   readonly expansions: readonly FetchedExpansion[]
   readonly newId: () => string
 }
@@ -350,6 +353,95 @@ export interface SyncPlan {
 /** The first-sync match key: an exact title and start instant. */
 export function matchKey(title: string, startAt: Date): string {
   return `${title}\u0000${startAt.toISOString()}`
+}
+
+/** What the first sync's series match reads of a series (#415): its title, first start and rule. */
+export type SeriesMatchFields = Pick<
+  SeriesRow,
+  | 'title'
+  | 'startsAt'
+  | 'freq'
+  | 'weekdays'
+  | 'dayOfMonth'
+  | 'nthOrdinal'
+  | 'nthWeekday'
+  | 'month'
+  | 'timeZone'
+  | 'until'
+>
+
+/**
+ * How far before `until` the end's walk starts: every rule `event_series`
+ * holds repeats at least once in any 366 days, so the last occurrence lies in
+ * this span and a long series costs no more than a short one.
+ */
+const MATCH_END_WALK_MS = 367 * MS_PER_DAY
+
+/** The last end the walk reads by its days: past it, the day after would overflow a Date. */
+const MAX_WALKED_END_MS = 8.64e15 - 2 * MS_PER_DAY
+
+/**
+ * The start of the last occurrence a series' `until` allows (the instant
+ * itself when there is none to find), so two rules with the same occurrences
+ * have one end: Google's UNTIL has whole seconds or sits at the last slot's
+ * start, Cybond's is the end of a day.
+ */
+function lastOccurrenceMs(series: SeriesMatchFields): number | null {
+  const { until, startsAt } = series
+  if (until === null) return null
+  if (startsAt === null || until.getTime() > MAX_WALKED_END_MS) return until.getTime()
+  const timeZone = series.timeZone
+  const first = zonedWallClock(timeZone ?? 'UTC', startsAt)
+  const seeds = generateSeriesSeeds({
+    series: {
+      ...series,
+      description: null,
+      location: null,
+      color: null,
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      tracked: false,
+      weeklyTarget: null,
+      fixed: false,
+      remindMinutesBefore: null,
+      details: [],
+      startMinutes: first.hour * MINUTES_PER_HOUR + first.minute,
+      durationMin: 0,
+      generatedThrough: null,
+      dayVariants: [],
+    },
+    window: {
+      from: new Date(Math.max(startsAt.getTime(), until.getTime() - MATCH_END_WALK_MS)),
+      to: new Date(until.getTime() + 1),
+    },
+  })
+  return seeds.at(-1)?.startAt.getTime() ?? until.getTime()
+}
+
+/**
+ * The first sync's series match key (#415): the title trimmed and in lower
+ * case, the first occurrence's start (`startsAt`), and the rule in
+ * `event_series` terms, the form `mapGoogleRecurrence` maps a master's RRULE
+ * to: the frequency, its day fields (weekdays sorted and deduplicated) and the
+ * end (`until`, COUNT included) as the start of the last occurrence it allows,
+ * not the instant, so Google's `...59Z` and Cybond's `...59.999Z` end of the
+ * same day match. Text and length are not compared; the zone only places the
+ * end's days.
+ */
+export function seriesMatchKey(series: SeriesMatchFields): string {
+  const weekdays = series.weekdays ? [...new Set(series.weekdays)].sort((a, b) => a - b) : null
+  return JSON.stringify([
+    series.title.trim().toLowerCase(),
+    series.startsAt?.getTime() ?? null,
+    series.freq,
+    weekdays,
+    series.dayOfMonth,
+    series.nthOrdinal,
+    series.nthWeekday,
+    series.month,
+    lastOccurrenceMs(series),
+  ])
 }
 
 /**
@@ -1609,9 +1701,23 @@ export function planSync(input: SyncState): SyncPlan {
       write(linkWrite(link, { state: 'detached' }, item.etag))
       return
     }
-    if (mapping.kind === 'series') createSeries(item, mapping.series)
-    else applyFallback(item, undefined, mapping.reason)
+    if (mapping.kind === 'series') {
+      // The person's own series stands for it (#415): its children, finding
+      // no active master, are never imported either.
+      if (!link && matchesSeries(item, mapping.series)) {
+        write(fresh(item.id, 'series', item.etag, MATCH))
+        return
+      }
+      createSeries(item, mapping.series)
+    } else applyFallback(item, undefined, mapping.reason)
   }
+
+  /** A new master matches an unlinked series of the person's on the first sync (#415). */
+  const matchesSeries = (item: Item, mapped: MappedGoogleSeries): boolean =>
+    state.firstSync &&
+    state.seriesMatches !== undefined &&
+    state.seriesMatches.size > 0 &&
+    state.seriesMatches.has(seriesMatchKey(seriesFields(item, mapped)))
 
   const applyFallback = (
     item: Item,
@@ -1780,10 +1886,13 @@ export function planSync(input: SyncState): SyncPlan {
       updateEvent(link, item.etag, fields)
       return
     }
-    createEvent(item, fields, 'instance', {
-      recurringEventId: masterId,
-      originalStartAt: original,
-    })
+    const base = { recurringEventId: masterId, originalStartAt: original }
+    // Matched as a one-off is (#415): the person's own event stands for it.
+    if (state.firstSync && state.matches.has(matchKey(fields.title, fields.startAt!))) {
+      write(fresh(item.id, 'instance', item.etag, { ...base, ...MATCH }))
+      return
+    }
+    createEvent(item, fields, 'instance', base)
   }
 
   /** Routes one listed item: skip, suppress, or apply by its shape. */
