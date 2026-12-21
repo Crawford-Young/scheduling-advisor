@@ -492,9 +492,18 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
     return buildGraderRequest(CASE, reply, 'Score the reply.', model, MAX_OUTPUT, 'high')
   }
 
-  // Both 5.5 models reject a disabled-thinking parameter and a forced tool choice,
+  // The 5.5 and 5.6 models reject a disabled-thinking parameter and a forced tool choice,
   // and a refusal or an error must stay with the model that produced it.
-  it.each(['claude-sonnet-4-6', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-opus-5-5'])(
+  // The 5.6 models (adaptive thinking always on) also return 400 for `disabled`,
+  // `between_tools` and `budget_tokens` thinking and for a forced `any`/`tool` choice.
+  it.each([
+    'claude-sonnet-4-6',
+    'claude-opus-4-8',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
+  ])(
     'sends %s a turn with no fallback model, no thinking parameter and no forced tool choice',
     async (model) => {
       const { body, headers } = await wireOf(await buildEvalRequest(CASE, model, MAX_OUTPUT))

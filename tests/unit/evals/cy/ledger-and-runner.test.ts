@@ -465,9 +465,9 @@ describe('ledger', () => {
 })
 
 describe('config', () => {
-  it('ships the published per-million-token prices, read in 2026-11', () => {
+  it('ships the published per-million-token prices, read in 2026-12', () => {
     const row = (input: number, output: number, cacheWrite: number, cacheRead: number) => ({
-      verified: '2026-11',
+      verified: '2026-12',
       inputPerMTok: input,
       outputPerMTok: output,
       cacheWritePerMTok: cacheWrite,
@@ -478,6 +478,8 @@ describe('config', () => {
       'claude-opus-4-8': row(5, 25, 6.25, 0.5),
       'claude-sonnet-5-5': row(2, 10, 2.5, 0.1),
       'claude-opus-5-5': row(4, 20, 5, 0.2),
+      'claude-sonnet-5-6': row(2, 10, 2.5, 0.1),
+      'claude-opus-5-6': row(4, 20, 5, 0.2),
       'claude-opus-5': row(5, 25, 6.25, 0.5),
     })
     // The grader is one of the priced rows, and every model a run needs has a price.
@@ -519,9 +521,9 @@ describe('config', () => {
     expect(EVAL_CONFIG.graderMaxOutputTokens).toBe(1000)
   })
 
-  it('holds each price to the published ratios: cache write 1.25x input, cache read 0.1x or 0.05x', () => {
+  it('holds each price to the published ratios: cache write 1.25x input, cache read 0.1x, or 0.05x on the 5.5 and 5.6 models', () => {
     for (const [model, price] of Object.entries(EVAL_CONFIG.prices)) {
-      const readRatio = model.endsWith('-5-5') ? 0.05 : 0.1
+      const readRatio = /-5-[56]$/.test(model) ? 0.05 : 0.1
       expect(price!.cacheWritePerMTok).toBeCloseTo(price!.inputPerMTok * 1.25)
       expect(price!.cacheReadPerMTok).toBeCloseTo(price!.inputPerMTok * readRatio)
     }
@@ -533,6 +535,8 @@ describe('config', () => {
       'claude-opus-4-8': 1024,
       'claude-sonnet-5-5': 512,
       'claude-opus-5-5': 512,
+      'claude-sonnet-5-6': 512,
+      'claude-opus-5-6': 512,
       'claude-opus-5': 512,
     })
   })
@@ -552,14 +556,19 @@ describe('config', () => {
     expect(requirePrices(config, ['model-a', 'model-a'])).toEqual({ 'model-a': PRICE })
   })
 
-  it('sweeps every model the app runs today plus the two baselines and two candidates, under a 110 dollar cap', () => {
+  it('sweeps every model the app runs today plus the two baselines and four candidates, under a 110 dollar cap', () => {
     const appModels = readFileSync(path.resolve(__dirname, '../../../../src/lib/ai.ts'), 'utf8')
     const appModelIds = [...appModels.matchAll(/anthropic\('([^']+)'\)/g)].map((match) => match[1])
     expect(appModelIds).toHaveLength(2)
     for (const id of appModelIds) expect(EVAL_CONFIG.sweepModels).toContain(id)
     const [sonnet, opus, ...candidates] = EVAL_CONFIG.sweepModels
     expect([sonnet, opus]).toEqual(['claude-sonnet-4-6', 'claude-opus-4-8'])
-    expect(candidates).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5'])
+    expect(candidates).toEqual([
+      'claude-sonnet-5-5',
+      'claude-opus-5-5',
+      'claude-sonnet-5-6',
+      'claude-opus-5-6',
+    ])
     expect(EVAL_CONFIG.capUsd).toBe(110)
     expect(EVAL_CONFIG.repeats).toBe(3)
   })
@@ -568,6 +577,8 @@ describe('config', () => {
     expect(EVAL_CONFIG.baselines).toEqual({
       'claude-sonnet-5-5': 'claude-sonnet-4-6',
       'claude-opus-5-5': 'claude-opus-4-8',
+      'claude-sonnet-5-6': 'claude-sonnet-4-6',
+      'claude-opus-5-6': 'claude-opus-4-8',
     })
     for (const [candidate, baseline] of Object.entries(EVAL_CONFIG.baselines)) {
       expect(EVAL_CONFIG.sweepModels).toContain(candidate)
