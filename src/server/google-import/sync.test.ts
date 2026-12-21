@@ -1049,7 +1049,19 @@ describe('the first sync’s title-and-start match', () => {
       claimed: FIRST_RUN,
       // The person's series: the master's rule, start and title, in another case.
       seriesMatches: [
-        [MINE, ' gym ', '2026-01-06 14:00:00+00', 'daily', null, null, null, null, null, null],
+        [
+          MINE,
+          ' gym ',
+          '2026-01-06 14:00:00+00',
+          'daily',
+          null,
+          null,
+          null,
+          null,
+          null,
+          'America/New_York',
+          null,
+        ],
       ],
     })
 
@@ -1058,7 +1070,7 @@ describe('the first sync’s title-and-start match', () => {
     const [match] = callsMatching(SERIES_MATCH_READ)
     expect(shape(match!.sql)).toBe(
       'select "id", "title", "starts_at", "freq", "weekdays", "day_of_month", "nth_ordinal",' +
-        ' "nth_weekday", "month", "until" from "event_series" where ("event_series"."user_id" = ?' +
+        ' "nth_weekday", "month", "time_zone", "until" from "event_series" where ("event_series"."user_id" = ?' +
         ' and "event_series"."starts_at" in (?)' +
         ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "event_series"."user_id" and "google_event_links"."series_id" = "event_series"."id")))',
     )
@@ -1079,7 +1091,19 @@ describe('the first sync’s title-and-start match', () => {
     play({
       claimed: FIRST_RUN,
       seriesMatches: [
-        [MINE, 'Gym', '2026-01-06 14:00:00+00', 'weekly', '[2]', null, null, null, null, null],
+        [
+          MINE,
+          'Gym',
+          '2026-01-06 14:00:00+00',
+          'weekly',
+          '[2]',
+          null,
+          null,
+          null,
+          null,
+          'America/New_York',
+          null,
+        ],
       ],
     })
 

@@ -496,6 +496,52 @@ describe('seriesMatchKey', () => {
       ),
     )
   })
+
+  describe('the end is the last occurrence it allows', () => {
+    // Mon/Wed/Fri at 07:00 New York; 2027-01-29 is a Friday.
+    const key = (until: Date | null, fields: Partial<SeriesRow> = {}) =>
+      seriesMatchKey(seriesRow('u', { until, ...fields }))
+
+    it('reads Google’s whole-second UNTIL and Cybond’s end of day as one end', () => {
+      const cybond = new Date('2027-01-30T04:59:59.999Z')
+      const google = new Date('2027-01-30T04:59:59.000Z')
+      expect(key(google)).toBe(key(cybond))
+    })
+
+    it('reads an UNTIL at the last slot’s start and the end of that day as one end', () => {
+      const atSlot = new Date('2027-01-29T12:00:00.000Z')
+      const endOfDay = new Date('2027-01-30T04:59:59.999Z')
+      expect(key(atSlot)).toBe(key(endOfDay))
+      // The days after the last slot (Sat, Sun) allow no more occurrences either.
+      expect(key(new Date('2027-01-31T04:59:59.999Z'))).toBe(key(endOfDay))
+    })
+
+    it('tells ends that allow different occurrences apart, and an end from no end', () => {
+      const friday = new Date('2027-01-30T04:59:59.999Z')
+      const wednesday = new Date('2027-01-28T04:59:59.999Z')
+      expect(key(wednesday)).not.toBe(key(friday))
+      expect(key(friday)).not.toBe(key(null))
+    })
+
+    it('falls back to the instant when no occurrence is allowed, the series has no first start or none in a zone', () => {
+      const early = new Date('2026-11-01T04:59:59.999Z')
+      expect(key(early)).not.toBe(key(new Date('2026-11-01T04:59:59.000Z')))
+      const noStart = { startsAt: null }
+      expect(key(early, noStart)).not.toBe(key(new Date('2026-11-01T04:59:59.000Z'), noStart))
+    })
+
+    it('reads a series with no zone in UTC', () => {
+      const utc = { timeZone: null, startsAt: new Date('2026-11-02T07:00:00Z'), startMinutes: 420 }
+      expect(key(new Date('2027-01-29T07:00:00.000Z'), utc)).toBe(
+        key(new Date('2027-01-29T23:59:59.999Z'), utc),
+      )
+    })
+
+    it('keeps an end a century out as the instant, without walking its days', () => {
+      const far = new Date('2200-01-01T00:00:00.000Z')
+      expect(key(far)).not.toBe(key(new Date('2200-01-01T00:00:00.001Z')))
+    })
+  })
 })
 
 describe('planSync: what is never written', () => {

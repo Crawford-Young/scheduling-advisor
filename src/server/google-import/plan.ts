@@ -25,6 +25,7 @@ import {
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
   HORIZON_WEEKS,
+  MINUTES_PER_HOUR,
   generateSeriesSeeds,
   ruleEditWindow,
   slotEnd,
@@ -365,15 +366,60 @@ export type SeriesMatchFields = Pick<
   | 'nthOrdinal'
   | 'nthWeekday'
   | 'month'
+  | 'timeZone'
   | 'until'
 >
+
+/** Past this span from the first start the end is compared as the instant, not by walking its days. */
+const MATCH_END_MAX_SPAN_MS = 100 * 366 * MS_PER_DAY
+
+/**
+ * The start of the last occurrence a series' `until` allows (the instant
+ * itself when there is none to find, or the end is a century out), so two
+ * rules with the same occurrences have one end: Google's UNTIL has whole
+ * seconds or sits at the last slot's start, Cybond's is the end of a day.
+ */
+function lastOccurrenceMs(series: SeriesMatchFields): number | null {
+  const { until, startsAt } = series
+  if (until === null) return null
+  if (startsAt === null || until.getTime() - startsAt.getTime() > MATCH_END_MAX_SPAN_MS) {
+    return until.getTime()
+  }
+  const timeZone = series.timeZone
+  const first = zonedWallClock(timeZone ?? 'UTC', startsAt)
+  const seeds = generateSeriesSeeds({
+    series: {
+      ...series,
+      description: null,
+      location: null,
+      color: null,
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: false,
+      tracked: false,
+      weeklyTarget: null,
+      fixed: false,
+      remindMinutesBefore: null,
+      details: [],
+      startMinutes: first.hour * MINUTES_PER_HOUR + first.minute,
+      durationMin: 0,
+      generatedThrough: null,
+      dayVariants: [],
+    },
+    window: { from: startsAt, to: new Date(until.getTime() + 1) },
+  })
+  return seeds.at(-1)?.startAt.getTime() ?? until.getTime()
+}
 
 /**
  * The first sync's series match key (#415): the title trimmed and in lower
  * case, the first occurrence's start (`startsAt`), and the rule in
  * `event_series` terms, the form `mapGoogleRecurrence` maps a master's RRULE
  * to: the frequency, its day fields (weekdays sorted and deduplicated) and the
- * end (`until`, COUNT included). Text, zone and length are not compared.
+ * end (`until`, COUNT included) as the start of the last occurrence it allows,
+ * not the instant, so Google's `...59Z` and Cybond's `...59.999Z` end of the
+ * same day match. Text and length are not compared; the zone only places the
+ * end's days.
  */
 export function seriesMatchKey(series: SeriesMatchFields): string {
   const weekdays = series.weekdays ? [...new Set(series.weekdays)].sort((a, b) => a - b) : null
@@ -386,7 +432,7 @@ export function seriesMatchKey(series: SeriesMatchFields): string {
     series.nthOrdinal,
     series.nthWeekday,
     series.month,
-    series.until?.getTime() ?? null,
+    lastOccurrenceMs(series),
   ])
 }
 

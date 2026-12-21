@@ -376,6 +376,7 @@ async function readSeriesMatches(
       nthOrdinal: eventSeries.nthOrdinal,
       nthWeekday: eventSeries.nthWeekday,
       month: eventSeries.month,
+      timeZone: eventSeries.timeZone,
       until: eventSeries.until,
     })
     .from(eventSeries)
