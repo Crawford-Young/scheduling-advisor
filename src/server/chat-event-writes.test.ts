@@ -35,7 +35,12 @@ vi.mock('@/db', () => ({
 }))
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
-  goals: { table: 'goals', doneEventId: 'goals.doneEventId', userId: 'goals.userId' },
+  goals: {
+    table: 'goals',
+    doneEventId: 'goals.doneEventId',
+    userId: 'goals.userId',
+    archivedAt: 'goals.archivedAt',
+  },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -71,15 +76,22 @@ const OWNED_AND_NOT_FIXED = {
   op: 'and',
   args: [OWNED, { op: 'eq', col: 'events.fixed', val: false }],
 }
+// No active goal of the caller's names the row as its done event (#279).
 const NOT_A_GOALS_DONE_EVENT = {
   op: 'sql',
-  text: 'NOT EXISTS (SELECT 1 FROM ? WHERE ? = ? AND ? = ?)',
+  text: 'NOT EXISTS (SELECT 1 FROM ? WHERE ? = ? AND ? = ? AND ? IS NULL)',
   values: [
-    { table: 'goals', doneEventId: 'goals.doneEventId', userId: 'goals.userId' },
+    {
+      table: 'goals',
+      doneEventId: 'goals.doneEventId',
+      userId: 'goals.userId',
+      archivedAt: 'goals.archivedAt',
+    },
     'goals.doneEventId',
     'events.id',
     'goals.userId',
     USER,
+    'goals.archivedAt',
   ],
 }
 
@@ -270,7 +282,7 @@ describe('deleteChatEvent', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('leaves a goal’s done event alone and says where the person can delete it', async () => {
+  it('leaves an active goal’s done event alone and says where the person can delete it', async () => {
     mockDeleteReturning.mockResolvedValueOnce([])
     mockSelectLimit.mockResolvedValueOnce([{ fixed: false }])
 

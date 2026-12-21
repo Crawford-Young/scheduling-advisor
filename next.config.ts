@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import path from 'path'
 import type { NextConfig } from 'next'
+import { shouldUpgradeInsecureRequests } from './src/lib/csp-upgrade'
 
 const securityHeaders = [
   { key: 'X-DNS-Prefetch-Control', value: 'on' },
@@ -32,7 +33,9 @@ const securityHeaders = [
       "base-uri 'self'",
       "form-action 'self'",
       "frame-ancestors 'none'",
-      'upgrade-insecure-requests',
+      ...(shouldUpgradeInsecureRequests(process.env.NEXT_PUBLIC_APP_URL)
+        ? ['upgrade-insecure-requests']
+        : []),
     ].join('; '),
   },
 ]

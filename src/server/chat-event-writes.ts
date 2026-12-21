@@ -17,12 +17,12 @@ import {
 // `{ unlessFixed: true }`, so the fixed check is in the statement's own WHERE
 // and an event fixed in the app after any earlier read is still not touched
 // (neon-http has no transactions). Under the same option the core's delete
-// keeps a goal's done event. tests/unit/server-core-boundary.test.ts holds this
-// file to the MCP fixed rule.
+// keeps an active goal's done event (an archived goal's is deleted, #279).
+// tests/unit/server-core-boundary.test.ts holds this file to the MCP fixed rule.
 
 /** Cy's words for a fixed event it may not change or delete. */
 export const CHAT_FIXED_REFUSAL = 'That event is fixed; you can change it yourself.'
-/** Cy's words for a goal's done event it may not delete. */
+/** Cy's words for an active goal's done event it may not delete. */
 export const CHAT_GOAL_DONE_REFUSAL =
   'That event marks one of your goals as done; you can delete it in the app.'
 
@@ -102,7 +102,7 @@ export async function updateChatEvent(
   return inCysWords(await updateEventFor(userId, coreUpdateInput(update), UNLESS_FIXED))
 }
 
-/** Deletes one of `userId`'s events unless it is fixed or a goal's done event. */
+/** Deletes one of `userId`'s events unless it is fixed or an active goal's done event. */
 export async function deleteChatEvent(userId: string, id: string): Promise<DeleteEventResult> {
   if ((await checkRateLimit(userId)) === 'limited') return { error: TOO_MANY_REQUESTS }
   return inCysWords(await deleteEventFor(userId, { id }, UNLESS_FIXED))

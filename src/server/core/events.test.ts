@@ -44,7 +44,12 @@ vi.mock('@/db', () => ({
 
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
-  goals: { table: 'goals', doneEventId: 'goals.doneEventId', userId: 'goals.userId' },
+  goals: {
+    table: 'goals',
+    doneEventId: 'goals.doneEventId',
+    userId: 'goals.userId',
+    archivedAt: 'goals.archivedAt',
+  },
 }))
 
 vi.mock('drizzle-orm', () => ({
@@ -87,16 +92,22 @@ const OWNED_BY_B_AND_NOT_FIXED = {
   args: [OWNED_BY_B, { op: 'eq', col: 'events.fixed', val: false }],
 }
 
-/** "No goal of this user's names the row as its done event": the TTL sweep's rule, bound to the owner, archived goals included. */
+/** "No active goal of this user's names the row as its done event": the TTL sweep's rule, bound to the owner (#279). */
 const NOT_A_GOALS_DONE_EVENT = {
   op: 'sql',
-  text: 'NOT EXISTS (SELECT 1 FROM ? WHERE ? = ? AND ? = ?)',
+  text: 'NOT EXISTS (SELECT 1 FROM ? WHERE ? = ? AND ? = ? AND ? IS NULL)',
   values: [
-    { table: 'goals', doneEventId: 'goals.doneEventId', userId: 'goals.userId' },
+    {
+      table: 'goals',
+      doneEventId: 'goals.doneEventId',
+      userId: 'goals.userId',
+      archivedAt: 'goals.archivedAt',
+    },
     'goals.doneEventId',
     'events.id',
     'goals.userId',
     USER_B,
+    'goals.archivedAt',
   ],
 }
 
