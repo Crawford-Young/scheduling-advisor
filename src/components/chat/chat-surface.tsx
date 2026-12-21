@@ -17,6 +17,7 @@ import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-e
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
 import { chatTurnIdSchema } from '@/lib/schemas/chat'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
+import { reportError } from '@/lib/report-error'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
 
@@ -31,6 +32,9 @@ const REFUSED_FINISH_REASON = 'content-filter'
 const REFUSED_REPLY_ERROR = new Error(CHAT_STREAM_ERROR_MESSAGE)
 // Beside the loading dots while a reply started before a reload is still coming.
 const STILL_REPLYING_NOTE = 'Cy is still replying…'
+// At the composer when the popup's lazy create fails: nothing was sent (#266).
+// It claims no restore: text typed during the create stays in place of it.
+const START_FAILED_NOTE = "Couldn't start the chat, so your message wasn't sent. Try again."
 
 export interface ChatSurfaceProps {
   readonly conversation: { readonly id: string; readonly title: string | null } | null
@@ -91,6 +95,8 @@ export function ChatSurface({
   // A send in flight, from the submit until useChat is done with it.
   const sendingRef = React.useRef(false)
   const [isSending, setIsSending] = React.useState(false)
+  // The popup's lazy create failed, so the newest submit sent nothing (#266).
+  const [startFailed, setStartFailed] = React.useState(false)
 
   // DefaultChatTransport sends UIMessage-shaped messages (with `parts`) by
   // default, but the /api/chat route validates a `{ role, content }[]` body.
@@ -296,6 +302,7 @@ export function ChatSurface({
     // submit there would create a second conversation and a second paid run.
     sendingRef.current = true
     setIsSending(true)
+    setStartFailed(false)
     setInput('')
     try {
       let id = conversationId
@@ -303,9 +310,12 @@ export function ChatSurface({
         try {
           id = (await onEnsureConversation!()).id
         } catch (error) {
-          // Nothing was sent: hand the text back, unless something newer was typed.
+          // Nothing was sent: hand the text back, unless something newer was
+          // typed, and say so. Handled here, as the panel drops this promise.
+          reportError(error)
           setInput((current) => (current === '' ? input : current))
-          throw error
+          setStartFailed(true)
+          return
         }
         setConversationId(id)
       }
@@ -346,6 +356,7 @@ export function ChatSurface({
       handleSubmit={submit}
       isLoading={isLoading || isSending}
       loadingNote={awaitingReply ? STILL_REPLYING_NOTE : undefined}
+      composerError={startFailed ? START_FAILED_NOTE : undefined}
       append={append}
       onScheduleUpdate={onScheduleUpdate}
       onItemConfirmed={onItemConfirmed}

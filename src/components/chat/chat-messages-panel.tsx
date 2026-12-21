@@ -219,6 +219,8 @@ export interface ChatMessagesPanelProps {
   readonly isLoading: boolean
   // Said beside the loading dots, e.g. a reply still coming after a reload (#48).
   readonly loadingNote?: string
+  // Said at the composer when a send never left, e.g. a failed lazy create (#266).
+  readonly composerError?: string
   readonly append: (message: ChatAppendMessage) => void
   readonly onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
   readonly onItemConfirmed?: (
@@ -254,6 +256,7 @@ export function ChatMessagesPanel({
   handleSubmit,
   isLoading,
   loadingNote,
+  composerError,
   append,
   onScheduleUpdate,
   onItemConfirmed,
@@ -471,6 +474,11 @@ export function ChatMessagesPanel({
               <span className="sr-only">Send</span>
             </Button>
           </div>
+          {composerError !== undefined && (
+            <p role="alert" className="text-destructive-text mt-1 text-sm">
+              {composerError}
+            </p>
+          )}
           {showCounter && (
             <p
               id={counterId}

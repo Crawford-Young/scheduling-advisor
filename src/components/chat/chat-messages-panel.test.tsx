@@ -985,6 +985,26 @@ describe('ChatMessagesPanel', () => {
     })
   })
 
+  // #266: a send that never left (the popup's lazy create failed) says so at
+  // the composer, which holds the text again; there is no reply to retry.
+  describe('composerError', () => {
+    it('says why the send did not go, at the composer, with no Retry', async () => {
+      const { container } = render(
+        <ChatMessagesPanel messages={[]} {...noopFns} composerError="Not sent." />,
+      )
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent('Not sent.')
+      expect(alert.closest('form')).not.toBeNull()
+      expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('shows nothing without one', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} />)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
+
   // The composer is one 44px row (the library Textarea's own floor is 80px)
   // and grows with what is typed, up to max-h-32, where it starts to scroll.
   describe('composer size', () => {

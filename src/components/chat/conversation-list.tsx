@@ -11,7 +11,7 @@ export interface ConversationListProps {
   readonly activeId: string
   /** The open conversation's title as its header shows it, so the two always agree. */
   readonly activeTitle: string
-  /** Called when a row or "New conversation" is pressed, so a sheet can close. */
+  /** Called when a row is pressed or "New conversation" opens a chat, so a sheet can close. */
   readonly onNavigate?: () => void
 }
 
@@ -47,10 +47,10 @@ export function ConversationList({
 }: ConversationListProps): React.JSX.Element {
   return (
     <nav aria-label="Conversations" className="flex min-h-0 flex-1 flex-col gap-3">
-      {/* A delegated listener: the button inside does the work; this only lets
-          a sheet close. The column stretches the button to the list's width. */}
-      <div className="flex flex-col" onClick={onNavigate}>
-        <NewConversationButton />
+      {/* The column stretches the button to the list's width. The sheet closes
+          only once the chat has opened, so a failed open's alert stays in view. */}
+      <div className="flex flex-col">
+        <NewConversationButton onOpened={onNavigate} />
       </div>
       <ul className="-mx-1 min-h-0 flex-1 space-y-1 overflow-y-auto px-1">
         {rowsOf(conversations, activeId, activeTitle).map((row) => (
