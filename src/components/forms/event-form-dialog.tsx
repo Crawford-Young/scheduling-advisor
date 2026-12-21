@@ -170,6 +170,12 @@ export interface EventFormValues {
    * `updateSeries` keeps the stored list (less any day the rule no longer runs).
    */
   readonly dayVariants?: readonly DayVariant[]
+  /**
+   * The new series' id (#646). Emitted only by a create with a repeat: one id
+   * per open dialog, the same on every Save, so a retry after a reply that was
+   * lost when the create had already committed names the series it stored.
+   */
+  readonly seriesId?: string
 }
 
 export interface EventFormDialogProps {
@@ -717,6 +723,8 @@ export function EventFormDialog({
 
   // Captured once: callers conditional-mount the dialog per open.
   const [seeded] = React.useState(() => seedTime(initialValues))
+  // One per open dialog: the create dialogs mount per open (#646).
+  const [newSeriesId] = React.useState(() => crypto.randomUUID())
   const [taskDate, setTaskDate] = React.useState<Date | undefined>(seeded.taskDate)
   const [startTime, setStartTime] = React.useState<string>(seeded.startTime)
   const [endTime, setEndTime] = React.useState<string>(seeded.endTime)
@@ -1093,6 +1101,7 @@ export function EventFormDialog({
       locationVisible,
       descriptionVisible,
       ...(recurrence !== undefined ? { recurrence } : {}),
+      ...(recurrence !== undefined && !isEdit ? { seriesId: newSeriesId } : {}),
       ...(repeatOnShown && repeatOn.length > 0 ? { repeatOn } : {}),
       ...tracking,
       ...(usesGearShown && usesGear !== seededUsesGear ? { usesGear } : {}),
