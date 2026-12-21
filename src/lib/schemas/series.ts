@@ -224,7 +224,12 @@ function refineFreqFields(data: SeriesBase, ctx: z.RefinementCtx): void {
   }
 }
 
-export const createSeriesSchema = seriesBaseShape.superRefine(refineFreqFields)
+// `id` (#646): the client names the new series once per open dialog and sends
+// the same id on a retry, so a create whose reply was lost after it committed
+// meets its own row instead of storing a second series. Absent, the core mints one.
+export const createSeriesSchema = seriesBaseShape
+  .extend({ id: z.uuid().optional() })
+  .superRefine(refineFreqFields)
 export type CreateSeries = z.infer<typeof createSeriesSchema>
 
 // Partial base + id — the action merges onto the fetched row and revalidates

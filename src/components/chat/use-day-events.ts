@@ -2,6 +2,7 @@
 import * as React from 'react'
 import { getEventsForDay } from '@/server/actions/day-events'
 import { localDayRange, type DayRange } from '@/lib/chat/day-range'
+import { noticeSignedOut } from '@/lib/signed-out-notice'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 
 /** The state of one day lookup: pending, failed, or the day's events. */
@@ -50,7 +51,8 @@ export function useDayEvents(date: string): DayEvents {
       .then((events) => {
         if (active) setSettled({ range, lookup: { status: 'ready', events } })
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        noticeSignedOut(error)
         if (active) setSettled({ range, lookup: { status: 'failed' } })
       })
     return () => {

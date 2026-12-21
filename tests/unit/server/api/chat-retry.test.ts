@@ -175,6 +175,12 @@ vi.mock('next/server', async () => {
   return { ...actual, after: vi.fn((task: unknown) => afterTasks.push(task)) }
 })
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+// The Retry check is the real one, over the in-memory db; spied so a case can
+// pin its call or make it throw.
+vi.mock('@/server/queries/chat-turns', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/server/queries/chat-turns')>()
+  return { ...actual, readResentTurn: vi.fn(actual.readResentTurn) }
+})
 vi.mock('@/server/queries/conversation-expiry', () => ({
   bumpConversationExpiryForUser: vi.fn().mockResolvedValue(undefined),
 }))
@@ -239,9 +245,10 @@ vi.mock('@/lib/chat/message-content', async (importOriginal) => {
 
 import { streamText } from 'ai'
 import { auth } from '@/auth'
-import type { ChargedReply } from '@/server/queries/tokens'
+import { storeChargedReply, type ChargedReply } from '@/server/queries/tokens'
 import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { ratelimit } from '@/lib/redis'
+import { readResentTurn } from '@/server/queries/chat-turns'
 import { POST } from '@/app/api/chat/route'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 
@@ -392,6 +399,32 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     // Replay joins adjacent same-role rows, so a stored duplicate would reach
     // the model as 'Plan my week\nPlan my week'.
     expect(lastModelTurns()).toEqual([{ role: 'user', content: 'Plan my week' }])
+  })
+
+  // #396 review minors (#395): the route hands the check its own user, its
+  // conversation, and the turn's text and id; only a Retry runs the check.
+  it('a Retry asks the stored-turn check about its own user, conversation, text and id', async () => {
+    const id = randomUUID()
+    model.plan = [REFUSED, ANSWERED]
+    await send('Plan my week', 'submit-message', id)
+    expect(readResentTurn).not.toHaveBeenCalled()
+    await send('Plan my week', 'regenerate-message', id)
+    expect(readResentTurn).toHaveBeenCalledOnce()
+    expect(readResentTurn).toHaveBeenCalledWith('u1', CONVO_ID, 'Plan my week', id)
+  })
+
+  // Fails closed: a check that cannot be read refuses the turn, which stores,
+  // runs and charges nothing, and frees the lock.
+  it('a stored-turn check that throws runs no model call, stores no row and charges nothing', async () => {
+    vi.mocked(readResentTurn).mockRejectedValueOnce(new Error('db unreachable'))
+    model.plan = [ANSWERED]
+    await expect(send('Plan my week', 'regenerate-message', randomUUID())).rejects.toThrow(
+      'db unreachable',
+    )
+    expect(streamText).not.toHaveBeenCalled()
+    expect(stored()).toEqual([])
+    expect(charges).not.toHaveBeenCalled()
+    expect(lockRelease).toHaveBeenCalledTimes(1)
   })
 
   it('a Retry is charged as any answered turn', async () => {
@@ -928,6 +961,89 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       expect(lastModelTurns()).toEqual([
         { role: 'user', content: 'Plan my week\nJust Monday then' },
       ])
+    })
+  })
+
+  // #360: once the response has ended, a serverless function may be frozen,
+  // and only the work after() holds keeps it running. A finished turn's
+  // settle (its reply row, its charge, the expiry bump and the lock release)
+  // must be in that work until it lands, whoever ends the stream first: a
+  // client that leaves, or the turn's deadline passing while the settle writes.
+  describe('a finished turn whose settle is still writing (#360)', () => {
+    const HELD_FOR_MS = 20
+    // Holds the reply's charged write open until `release` is called;
+    // `started` resolves once the settle has reached that write.
+    const holdChargedWrite = (): { started: Promise<void>; release: () => void } => {
+      const write = vi.mocked(storeChargedReply).getMockImplementation()!
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let markStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve
+      })
+      vi.mocked(storeChargedReply).mockImplementationOnce(async (...args) => {
+        markStarted()
+        await gate
+        return write(...args)
+      })
+      return { started, release }
+    }
+    // True when some work handed to after() has not ended within HELD_FOR_MS.
+    const afterStillHolds = async (): Promise<boolean> => {
+      const timedOut = Symbol('timed out')
+      const ended = await Promise.race([
+        Promise.allSettled(afterTasks),
+        new Promise((resolve) => setTimeout(() => resolve(timedOut), HELD_FOR_MS)),
+      ])
+      return ended === timedOut
+    }
+    // A request whose client leaves at once, without reading the reply.
+    const sendAndLeave = async (): Promise<void> => {
+      vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+      model.deadline = new AbortController()
+      afterTasks.length = 0
+      const response = await POST(chatRequest('Plan my week', 'submit-message', randomUUID()))
+      await response.body!.cancel()
+    }
+    const expectStoredAndChargedOnce = (): void => {
+      expect(stored()).toEqual([
+        { role: 'user', content: 'Plan my week' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+      expect(lockRelease).toHaveBeenCalledOnce()
+    }
+
+    it('a client that leaves: after() holds the turn until its reply is stored and charged', async () => {
+      model.plan = [ANSWERED]
+      const write = holdChargedWrite()
+      await sendAndLeave()
+      await write.started
+      expect(await afterStillHolds()).toBe(true)
+      expect(charges).not.toHaveBeenCalled()
+      write.release()
+      await Promise.all(afterTasks)
+      expectStoredAndChargedOnce()
+    })
+
+    // The deadline passes while onEnd writes the charge. The turn has settled,
+    // so whatever the SDK does with the abort (ai 7.1.5 waits for onEnd and
+    // runs no onAbort), nothing marks it cut or ends it a second time, and the
+    // write stays held by after().
+    it('a deadline that passes mid-settle: after() holds it; charged once, no cut-off marker', async () => {
+      model.plan = [ANSWERED]
+      const write = holdChargedWrite()
+      await sendAndLeave()
+      await write.started
+      model.deadline.abort()
+      expect(await afterStillHolds()).toBe(true)
+      expect(charges).not.toHaveBeenCalled()
+      write.release()
+      await Promise.all(afterTasks)
+      expectStoredAndChargedOnce()
     })
   })
 })

@@ -12,6 +12,7 @@ import {
 } from '@/components/chat/decision-styles'
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { formatLocalDate } from '@/lib/goals/view'
+import { noticeSignedOut } from '@/lib/signed-out-notice'
 
 // Cy's measure-entry proposal (cybond-specs#39 slice 4). Showing the card
 // writes nothing. The ONE write is `logMeasureEntry`, called here when the
@@ -55,7 +56,9 @@ export function MeasureProposalCard({
         date,
         source: 'cy',
       })
-    } catch {
+    } catch (error) {
+      // Signed out: the proposal stays open to confirm after signing in again.
+      if (noticeSignedOut(error)) return
       result = { error: GENERIC_ERROR }
     } finally {
       setSubmitting(false)

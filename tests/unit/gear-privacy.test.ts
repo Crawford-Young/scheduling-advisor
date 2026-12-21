@@ -74,7 +74,7 @@ const MUST_BE_SCANNED_WHOLE = [
   'src/server/mcp',
 ]
 
-const GEAR_TABLE_NAMES = /\b(?:userGear|user_gear)\b/
+const GEAR_TABLE_NAMES = /\b(?:userGear|user_gear)\b/i
 const TEST_SUFFIX = /\.test(?=\.tsx?$)/
 
 interface GearUse {
@@ -212,6 +212,43 @@ function signatureViolations(file: string, source: string): string[] {
   return parse(file, source).statements.flatMap(exportViolations)
 }
 
+/** An identifier that names the gear table's export, in any case. */
+const TABLE_IDENTIFIER = /^user_?gear$/i
+
+/**
+ * Every use of the table's name in the schema other than its own declaration:
+ * an alias, a relation, an export under another name. Names inside string
+ * literals (the table and its constraints) are not identifiers and pass.
+ */
+function schemaTableReferences(file: string, source: string): string[] {
+  return descendants(parse(file, source))
+    .filter(ts.isIdentifier)
+    .filter((identifier) => TABLE_IDENTIFIER.test(identifier.text))
+    .filter(
+      (identifier) =>
+        !(ts.isVariableDeclaration(identifier.parent) && identifier.parent.name === identifier),
+    )
+    .map((identifier) => identifier.parent.getText())
+}
+
+/** The names a gear server module exports as functions: declarations, arrows and function expressions. */
+function exportedFunctionNames(file: string, source: string): string[] {
+  return parse(file, source)
+    .statements.filter((statement) => hasModifier(statement, ts.SyntaxKind.ExportKeyword))
+    .flatMap((statement) => {
+      if (ts.isFunctionDeclaration(statement)) return [statement.name?.text ?? 'default']
+      if (!ts.isVariableStatement(statement)) return []
+      return statement.declarationList.declarations
+        .filter(
+          (declaration) =>
+            declaration.initializer !== undefined &&
+            (ts.isArrowFunction(declaration.initializer) ||
+              ts.isFunctionExpression(declaration.initializer)),
+        )
+        .map((declaration) => declaration.name.getText())
+    })
+}
+
 const read = (file: string): string => readFileSync(path.join(ROOT, file), 'utf8')
 
 /** Every TypeScript source under src, tests included, relative to the repo root. */
@@ -289,6 +326,8 @@ describe('gear privacy: an importer that is not listed is refused', () => {
     ['the table', 'src/server/queries/profile.ts', 'const rows = db.select().from(userGear)'],
     ['the table through the schema', CHAT_FIXTURE, 'const table = schema.userGear'],
     ['the table in raw SQL', MCP_FIXTURE, 'const q = sql`select name from user_gear`'],
+    ['the table in upper case', MCP_FIXTURE, 'const q = sql`select name from USER_GEAR`'],
+    ['the table under another case', CHAT_FIXTURE, 'const table = schema.USERGEAR'],
     ['a test of an unlisted file', 'src/lib/chat/tools.test.ts', "import '@/server/queries/gear'"],
     // The /me skeleton draws My gear without reading it (#758): it is not listed.
     ['the /me skeleton', 'src/app/(app)/me/loading.tsx', "import '@/lib/gear'"],
@@ -334,16 +373,58 @@ describe('gear privacy: an importer that is not listed is refused', () => {
   })
 })
 
+describe('gear privacy: the schema names the table only where it declares it', () => {
+  it('holds for src/db/schema.ts', () => {
+    expect(schemaTableReferences('src/db/schema.ts', read('src/db/schema.ts'))).toEqual([])
+  })
+
+  it.each([
+    ['an alias', 'export const userGear = pgTable("user_gear", {})\nconst mine = userGear'],
+    [
+      'a relation',
+      'export const userGear = pgTable("user_gear", {})\nrelations(userGear, () => ({}))',
+    ],
+    [
+      'an export under another name',
+      'const userGear = pgTable("t", {})\nexport { userGear as mine }',
+    ],
+    ['a reference in another case', 'const a = pgTable("t", {})\nexport const b = USERGEAR.id'],
+    ['a property access', 'export const userGear = pgTable("t", {})\nconst x = schema.userGear'],
+  ])('refuses %s', (_name, source) => {
+    expect(schemaTableReferences('src/db/schema.ts', source)).not.toEqual([])
+  })
+
+  it('allows the declaration alone, and a constraint named after the table', () => {
+    expect(
+      schemaTableReferences(
+        'src/db/schema.ts',
+        "export const userGear = pgTable('user_gear', {}, () => [index('user_gear_series_id_idx')])",
+      ),
+    ).toEqual([])
+  })
+})
+
 describe('gear privacy: no gear server module takes a user id', () => {
   it('each exports exactly its known functions, every one of them `()` or `(input: unknown)`', () => {
-    const exported = GEAR_SERVER_MODULES.map((file) =>
-      parse(file, read(file))
-        .statements.filter((statement) => hasModifier(statement, ts.SyntaxKind.ExportKeyword))
-        .filter(ts.isFunctionDeclaration)
-        .map((statement) => statement.name?.text),
-    )
+    const exported = GEAR_SERVER_MODULES.map((file) => exportedFunctionNames(file, read(file)))
     expect(exported).toEqual([['addGear', 'removeGear'], ['getMyGear']])
     expect(GEAR_SERVER_MODULES.flatMap((file) => signatureViolations(file, read(file)))).toEqual([])
+  })
+
+  it('names every exported function, arrow and function expression included', () => {
+    expect(
+      exportedFunctionNames(
+        'src/server/queries/gear.ts',
+        [
+          'export async function a() {}',
+          'export const b = async (input: unknown) => {}',
+          'export const c = async function (input: unknown) {}',
+          'export const d = 1',
+          'async function e() {}',
+          'export interface F {}',
+        ].join('\n'),
+      ),
+    ).toEqual(['a', 'b', 'c'])
   })
 
   it.each([

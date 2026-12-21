@@ -60,7 +60,7 @@ describe('LifeInWeeksView', () => {
     ])
   })
 
-  it('labels every tenth year for the eye only, and never scrolls sideways', () => {
+  it('labels every tenth year for the eye only', () => {
     renderLife()
     const labels = Array.from(grid().querySelectorAll('[data-age]'))
     expect(labels.every((label) => label.getAttribute('aria-hidden') === 'true')).toBe(true)
@@ -74,7 +74,19 @@ describe('LifeInWeeksView', () => {
       '60',
       '70',
     ])
-    expect(grid().parentElement).not.toHaveClass('overflow-x-auto')
+  })
+
+  // WCAG 2.2 target size (2.5.8): 12px squares pass by the spacing exception
+  // only when each is 24px from its neighbours, so size-3 + gap-3; the 52
+  // columns then scroll sideways, from the first week of the year.
+  it('puts the 12px squares 24px apart and scrolls sideways from the start', () => {
+    renderLife()
+    expect(grid()).toHaveClass('gap-3')
+    for (const row of within(grid()).getAllByRole('row')) expect(row).toHaveClass('gap-3')
+    expect(screen.getByRole('gridcell', { name: /^Week of December 3, 2026/ })).toHaveClass(
+      'size-3',
+    )
+    expect(grid().parentElement).toHaveClass('relative', 'overflow-x-auto')
   })
 
   // ~3,800 cells: axe in happy-dom needs well over the default 5 s.
