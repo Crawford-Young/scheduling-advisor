@@ -291,8 +291,9 @@ const DEFAULT_END_TIME = '10:00'
 const ALL_DAY_START_TIME = '00:00'
 const ALL_DAY_END_TIME = '23:59'
 const DEFAULT_COLOR: CalendarEventColor = 'default'
-// The shortest length "Per day" shows as the series' own while the times are out of order.
+// The shortest length "Per day" shows as the series' own while the end equals the start.
 const MIN_DAY_LENGTH_MIN = 1
+const MINUTES_PER_DAY = 24 * 60
 const DEFAULT_VISIBILITY: Visibility = 'private'
 // Per-detail sharing applies only where a viewer can see the event in full.
 const SHARING_VISIBILITIES: ReadonlySet<Visibility> = new Set(['public', 'friends'])
@@ -363,7 +364,9 @@ function parseLocalDateString(value: string): Date {
 
 // ─── Save-blocking reasons ──────────────────────────────────────────────────
 
-const TIME_ORDER_ERROR = 'End time must be after the start time.'
+// An end before the start ends the next day (#139); only an equal end is refused.
+const TIME_ORDER_ERROR = "End time can't be the same as the start time."
+const NEXT_DAY_HINT = 'Ends the next day'
 /** A one-off time a spring-forward skips (#615); the calendar toasts it for "This event" (#616). */
 export const TIME_GAP_ERROR = "This time doesn't exist on this day."
 /** A ticked "Repeat on…" day whose copy's time a spring-forward skips (#624). */
@@ -506,12 +509,39 @@ function sameTime(a: SeededTime, b: SeededTime): boolean {
 }
 
 /**
- * The typed slot when a typed time does not exist on the picked day (#609), else
- * null: `buildIso` resolves a time in a spring-forward gap past the gap, so the
+ * Whether the typed end falls on the day after the picked one (#139): the form
+ * has one date, so an end before the start ends the next day. Times are
+ * zero-padded 24h `HH:MM` slots, so string order is time order.
+ */
+function endsNextDay(startTime: string, endTime: string, allDay: boolean): boolean {
+  return !allDay && endTime < startTime
+}
+
+/**
+ * Whether a stored timed row ends on the local day after its start (#139). The
+ * untouched fields of a row over a day long, or of a fall-back night whose end
+ * reads before its start, would say "next day" by clock order alone; the
+ * stored instants say where it really ends, and an untouched save keeps them.
+ */
+function storedEndsNextDay(startAt: string, endAt: string, allDay: boolean): boolean {
+  const start = new Date(startAt)
+  const dayAfter = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
+  const end = new Date(endAt)
+  return !allDay && sameDate(new Date(end.getFullYear(), end.getMonth(), end.getDate()), dayAfter)
+}
+
+/** The typed wall-clock length in minutes: zero for an end equal to the start. */
+function typedLengthMinutes(startTime: string, endTime: string): number {
+  const length = timeStringToMinutes(endTime) - timeStringToMinutes(startTime)
+  return length < 0 ? length + MINUTES_PER_DAY : length
+}
+
+/**
+ * The typed slot when a typed time does not exist on its day (#609), else null:
+ * `buildIso` resolves a time in a spring-forward gap past the gap, so the
  * instant reads back as a different time than the one typed. Null too for an
- * all-day value (its edge times are not typed) and when the typed end is at or
- * before the typed start (a stored-fixed overnight series), so the length is
- * always positive.
+ * all-day value (its edge times are not typed) and when the typed end equals
+ * the typed start, so the length is always positive (an overnight end adds a day).
  */
 function gapSlot(
   startAt: string,
@@ -522,9 +552,8 @@ function gapSlot(
 ): WallClockSlot | null {
   if (allDay) return null
   if (toTimeSlot(startAt) === startTime && toTimeSlot(endAt) === endTime) return null
-  const startMinutes = timeStringToMinutes(startTime)
-  const durationMin = timeStringToMinutes(endTime) - startMinutes
-  return durationMin > 0 ? { startMinutes, durationMin } : null
+  const durationMin = typedLengthMinutes(startTime, endTime)
+  return durationMin > 0 ? { startMinutes: timeStringToMinutes(startTime), durationMin } : null
 }
 
 /** The instants Save sends for the picked day, and the typed slot when it is in a gap. */
@@ -538,7 +567,10 @@ function buildTime(date: Date, startTime: string, endTime: string, allDay: boole
   const shownStart = allDay ? ALL_DAY_START_TIME : startTime
   const shownEnd = allDay ? ALL_DAY_END_TIME : endTime
   const startAt = buildIso(date, shownStart)
-  const endAt = allDay ? lastMinuteOfDay(date).toISOString() : buildIso(date, shownEnd)
+  const endDate = endsNextDay(startTime, endTime, allDay)
+    ? new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
+    : date
+  const endAt = allDay ? lastMinuteOfDay(date).toISOString() : buildIso(endDate, shownEnd)
   return { startAt, endAt, slot: gapSlot(startAt, endAt, shownStart, shownEnd, allDay) }
 }
 
@@ -638,8 +670,8 @@ interface FixedTimeFieldsProps {
   readonly onEndTimeChange: (time: string) => void
   readonly allDay: boolean
   readonly use24h: boolean
-  /** The id of the inline time error, when one shows: the times are described by it. */
-  readonly errorId?: string | undefined
+  /** The ids of the inline time error and the next-day hint, when shown: they describe the times. */
+  readonly describedBy?: string | undefined
 }
 
 /**
@@ -657,7 +689,7 @@ function FixedTimeFields({
   onEndTimeChange,
   allDay,
   use24h,
-  errorId,
+  describedBy,
 }: FixedTimeFieldsProps): React.JSX.Element {
   const dateId = React.useId()
   return (
@@ -680,7 +712,7 @@ function FixedTimeFields({
               use24h={use24h}
               size="md"
               disabled
-              aria-describedby={errorId}
+              aria-describedby={describedBy}
             />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -692,7 +724,7 @@ function FixedTimeFields({
               use24h={use24h}
               size="md"
               disabled
-              aria-describedby={errorId}
+              aria-describedby={describedBy}
             />
           </div>
         </>
@@ -934,13 +966,25 @@ export function EventFormDialog({
   const blockedReasonId = React.useId()
   const keptFixedLineId = React.useId()
   const timeErrorId = React.useId()
+  const nextDayHintId = React.useId()
 
-  // Times are zero-padded 24h `HH:MM` slots, so string order is time order. The
-  // form has one date, so an end at or before the start can never be valid. Not
-  // for a row stored fixed that stays fixed: its save sends no time (a fixed
-  // overnight row reads end before start), so there is nothing to fix. A new or
-  // non-fixed row with Fixed switched on sends the time it shows, so it is checked.
-  const timeOrderInvalid = !(storedFixed && fixed) && !allDay && endTime <= startTime
+  // An end before the start ends the next day (#139); an end equal to the start
+  // can never be valid. Not for a row stored fixed that stays fixed: its save
+  // sends no time (a stored multi-day row can read so), so there is nothing to
+  // fix. A new or non-fixed row with Fixed switched on sends the time it shows,
+  // so it is checked.
+  const timeOrderInvalid = !(storedFixed && fixed) && !allDay && endTime === startTime
+  // Untouched edit fields describe the stored instants, which the save keeps.
+  const timeUntouched =
+    isEdit &&
+    sameDate(taskDate, seeded.taskDate) &&
+    startTime === seeded.startTime &&
+    endTime === seeded.endTime &&
+    allDay === seeded.allDay
+  const nextDay =
+    timeUntouched && initialValues?.startAt && initialValues.endAt
+      ? storedEndsNextDay(initialValues.startAt, initialValues.endAt, allDay)
+      : endsNextDay(startTime, endTime, allDay)
   const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a
   // one-off event is just its instants, which would land up to an hour later
@@ -959,6 +1003,16 @@ export function EventFormDialog({
       ? repeatOnGapError(repeatOnGapDay)
       : null
   const timeError = timeOrderInvalid ? TIME_ORDER_ERROR : timeInGap ? TIME_GAP_ERROR : repeatOnError
+  // What describes the time fields, in the order they show: the next-day hint, then the error.
+  const timeDescribedBy =
+    [nextDay ? nextDayHintId : null, timeError !== null ? timeErrorId : null]
+      .filter((id) => id !== null)
+      .join(' ') || undefined
+  const nextDayHint = nextDay && (
+    <p id={nextDayHintId} className="text-muted-foreground text-sm">
+      {NEXT_DAY_HINT}
+    </p>
+  )
   // "Per day" (cybond-specs#46): a series edit lists the days of its rule that
   // have their own title, start or length, and offers the rest to add (#888).
   // What a day leaves empty is the series'.
@@ -1296,8 +1350,9 @@ export function EventFormDialog({
               onEndTimeChange={setEndTime}
               allDay={allDay}
               use24h={use24h}
-              errorId={timeError !== null ? timeErrorId : undefined}
+              describedBy={timeDescribedBy}
             />
+            {nextDayHint}
             {timeError !== null && (
               <p id={timeErrorId} className="text-destructive-text text-sm">
                 {timeError}
@@ -1325,8 +1380,9 @@ export function EventFormDialog({
               showDate
               use24h={use24h}
               aria-invalid={timeError !== null || undefined}
-              aria-describedby={timeError !== null ? timeErrorId : undefined}
+              aria-describedby={timeDescribedBy}
             />
+            {nextDayHint}
             {timeError !== null && (
               <p id={timeErrorId} className="text-destructive-text text-sm">
                 {timeError}
@@ -1477,10 +1533,7 @@ export function EventFormDialog({
             onChange={handleDayVariantsChange}
             baseTitle={title}
             baseStartMinutes={timeStringToMinutes(startTime)}
-            baseDurationMin={Math.max(
-              MIN_DAY_LENGTH_MIN,
-              timeStringToMinutes(endTime) - timeStringToMinutes(startTime),
-            )}
+            baseDurationMin={Math.max(MIN_DAY_LENGTH_MIN, typedLengthMinutes(startTime, endTime))}
             showTime={!allDay}
             timeDisabled={fixed}
             timeDescribedBy={fixed ? fixedHintId : undefined}

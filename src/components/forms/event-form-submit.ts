@@ -33,7 +33,8 @@ interface FullHourRange {
  * Today's next full hour (local wall-clock) as real UTC instants — the default
  * slot for the header create buttons. The end is the start's local hour plus
  * one, never the start plus 60 real minutes: the form reads both ends as local
- * times of one date, and on a DST fall-back 60 minutes after the first 01:00
+ * times on the start's date (an end before the start is the next day, #139),
+ * and on a DST fall-back 60 minutes after the first 01:00
  * is the second 01:00, which reads as an end equal to its start (#191). So the
  * slot is not always an hour long: when a spring-forward skips the end hour,
  * the end lands where the gap ends (New York 01:00–03:00), and an end past
@@ -45,8 +46,8 @@ export function nextFullHourRange(): FullHourRange {
   start.setHours(start.getHours() + 1)
   const end = new Date(start.getTime())
   end.setHours(start.getHours() + DEFAULT_SLOT_HOURS)
-  // The form keeps one date for both ends, so a slot that would end after
-  // midnight (23:00 start) is cut to the last minute of its own day.
+  // The default slot stays on its own day, so a slot that would end after
+  // midnight (23:00 start) is cut to the last minute of that day.
   if (end.getDate() !== start.getDate()) {
     end.setTime(lastMinuteOfDay(start).getTime())
   }
@@ -74,6 +75,45 @@ export interface EditTimeFields {
   readonly allDay?: boolean
 }
 
+/** The stored row's time an edit save compares against; null instants are an untimed row. */
+export interface StoredTime {
+  readonly start: string | null
+  readonly end: string | null
+  readonly allDay?: boolean
+}
+
+function localDayKey(date: Date): string {
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+}
+
+function localMinuteOfDay(date: Date): number {
+  return date.getHours() * MINUTES_PER_HOUR + date.getMinutes()
+}
+
+/**
+ * Whether the saved time reads in the dialog exactly as the stored row does
+ * (#139): the same All day, the same local start date and, for a timed row, the
+ * same local start and end clock minutes. The end's date is not compared: the
+ * dialog has one date, so a stored row over a day long, or one whose end reads
+ * before its start across a fall-back hour, re-builds to a different end
+ * instant even though nothing was touched. A typed gap slot always counts as
+ * a change, as do missing instants on either side.
+ */
+function readsAsStored(values: EventFormValues, stored: StoredTime | undefined): boolean {
+  if (values.wallClockSlot || !stored?.start || !stored.end) return false
+  if (!values.startAt || !values.endAt) return false
+  const allDay = values.allDay ?? false
+  if (allDay !== (stored.allDay ?? false)) return false
+  const start = new Date(values.startAt)
+  const storedStart = new Date(stored.start)
+  if (localDayKey(start) !== localDayKey(storedStart)) return false
+  if (allDay) return true
+  return (
+    localMinuteOfDay(start) === localMinuteOfDay(storedStart) &&
+    localMinuteOfDay(new Date(values.endAt)) === localMinuteOfDay(new Date(stored.end))
+  )
+}
+
 /**
  * The time part of an edit save (cybond-specs#9). While a stored fixed event
  * STAYS fixed its time fields are read-only, so there is nothing to send — and
@@ -84,9 +124,19 @@ export interface EditTimeFields {
  * while Fixed was off can never be shown read-only and then dropped. Turning
  * Fixed off (or an event stored not fixed) sends the time, so a move and the
  * `fixed` change go out in ONE call.
+ *
+ * A time that reads as `stored` (the persisted row, not the dialog's seed, which
+ * an inline popover edit may already have moved) sends nothing either (#139):
+ * the one date field cannot show a stored row over a day long, so re-sending
+ * its re-built instants would shorten it, or add a day to a fall-back night.
  */
-export function editTimeFields(values: EventFormValues, storedFixed: boolean): EditTimeFields {
+export function editTimeFields(
+  values: EventFormValues,
+  storedFixed: boolean,
+  stored: StoredTime | undefined,
+): EditTimeFields {
   if (storedFixed && values.fixed === true) return {}
+  if (readsAsStored(values, stored)) return {}
   return {
     startAt: values.startAt ?? null,
     endAt: values.endAt ?? null,

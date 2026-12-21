@@ -527,9 +527,12 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         expect(screen.getByRole('button', { name: /save/i })).toBeEnabled()
       })
 
-      it('shows only the time-order error when the end is before the start', async () => {
-        await typeHours('02', '01', ONE_OFF)
-        expect(screen.getByText('End time must be after the start time.')).toBeInTheDocument()
+      it('shows only the time-order error when the end equals the start', async () => {
+        // Seeded 01:30–01:30, so both hours typed as 02 land on 02:30, inside the gap.
+        await typeHours('02', '02', { startAt: ONE_OFF.startAt, endAt: ONE_OFF.startAt })
+        expect(
+          screen.getByText("End time can't be the same as the start time."),
+        ).toBeInTheDocument()
         expect(screen.queryByText(GAP_ERROR)).not.toBeInTheDocument()
       })
 
@@ -1995,20 +1998,20 @@ describe('labels + validation feedback', () => {
   it('ties the time-order error to the end time it explains', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
       />,
     )
     for (const part of ['hour', 'minute']) {
       const field = screen.getByRole('spinbutton', { name: `End time ${part}` })
       expect(field).toHaveAttribute('aria-invalid', 'true')
-      expect(field).toHaveAccessibleDescription('End time must be after the start time.')
+      expect(field).toHaveAccessibleDescription("End time can't be the same as the start time.")
     }
   })
 
   it('has no axe violations with the time-order error showing', async () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
       />,
     )
     // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
@@ -2029,14 +2032,14 @@ describe('labels + validation feedback', () => {
     }
   })
 
-  it('flags an end time before the start time and disables Save with the reason', () => {
+  it('flags an end time equal to the start time and disables Save with the reason', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
       />,
     )
     // The destructive TEXT tone: the base tone measures 3.7:1 on the dark dialog.
-    expect(screen.getByText('End time must be after the start time.')).toHaveClass(
+    expect(screen.getByText("End time can't be the same as the start time.")).toHaveClass(
       'text-destructive-text',
     )
     const save = screen.getByRole('button', { name: /save/i })
@@ -2047,10 +2050,10 @@ describe('labels + validation feedback', () => {
   it('keeps the time error right under the time fields it explains', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
       />,
     )
-    const error = screen.getByText('End time must be after the start time.')
+    const error = screen.getByText("End time can't be the same as the start time.")
     const group = error.parentElement!
     expect(group).toContainElement(screen.getByRole('spinbutton', { name: 'End time hour' }))
     expect(group).toHaveClass('gap-1.5')
@@ -2059,7 +2062,7 @@ describe('labels + validation feedback', () => {
   it('stacks Save over Cancel with a gap on phones, the reason beside them from sm up', () => {
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
       />,
     )
     const save = screen.getByRole('button', { name: /save/i })
@@ -2093,7 +2096,7 @@ describe('labels + validation feedback', () => {
         {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
       />,
     )
-    expect(screen.getByText('End time must be after the start time.')).toBeInTheDocument()
+    expect(screen.getByText("End time can't be the same as the start time.")).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
   })
 
@@ -2101,11 +2104,13 @@ describe('labels + validation feedback', () => {
     const user = userEvent.setup()
     render(
       <EventFormDialog
-        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
       />,
     )
     await user.click(screen.getByRole('switch', { name: 'All day' }))
-    expect(screen.queryByText('End time must be after the start time.')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText("End time can't be the same as the start time."),
+    ).not.toBeInTheDocument()
     const save = screen.getByRole('button', { name: /save/i })
     expect(save).not.toBeDisabled()
     expect(save).not.toHaveAttribute('aria-describedby')
@@ -2778,7 +2783,7 @@ describe('fixed switch', () => {
       })
       // The caller sends no time for a stored-fixed event that stays fixed —
       // which is exactly what the read-only fields show.
-      expect(editTimeFields(payload, true)).toEqual({})
+      expect(editTimeFields(payload, true, undefined)).toEqual({})
     })
 
     it('event: restores All day too', async () => {
@@ -2957,7 +2962,7 @@ describe('fixed switch', () => {
       expect(payload.fixed).toBe(true)
       expect(payload.startAt).toBe('2025-06-18T10:00:00.000Z')
       // Stored not fixed: the caller sends the time with fixed:true.
-      expect(editTimeFields(payload, false)).toEqual({
+      expect(editTimeFields(payload, false, undefined)).toEqual({
         startAt: '2025-06-18T10:00:00.000Z',
         endAt: END_AT,
         allDay: false,
@@ -3053,8 +3058,7 @@ describe('fixed switch', () => {
     await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
     const hour = screen.getByRole('spinbutton', { name: 'Start time hour' })
     await user.clear(hour)
-    // 1 PM keeps the start before the seeded 3 PM end (an end at or before the
-    // start blocks Save).
+    // 1 PM keeps the start before the seeded 3 PM end on the same day.
     await user.type(hour, '1')
     const payload = await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledTimes(1)
@@ -3064,15 +3068,16 @@ describe('fixed switch', () => {
 
   it('does not block Save on the time order while Fixed holds the time read-only', async () => {
     const onSubmit = vi.fn()
-    // A stored-fixed overnight row: its minute fields read end (02:00) before start (22:00).
+    // A stored-fixed row exactly a day long: its minute fields read the end
+    // (09:00) equal to the start (09:00), which would block any other row.
     render(
       <EventFormDialog
         {...editProps({
           onSubmit,
           initialValues: {
             title: 'Night shift',
-            startAt: '2025-06-18T22:00:00.000Z',
-            endAt: '2025-06-19T02:00:00.000Z',
+            startAt: '2025-06-18T09:00:00.000Z',
+            endAt: '2025-06-19T09:00:00.000Z',
             fixed: true,
           },
         })}
@@ -3081,13 +3086,13 @@ describe('fixed switch', () => {
     const saveButton = screen.getByRole('button', { name: /save/i })
     expect(saveButton).not.toBeDisabled()
     expect(saveButton).not.toHaveAttribute('aria-describedby')
-    expect(screen.queryByText('End time must be after the start time.')).toBeNull()
+    expect(screen.queryByText("End time can't be the same as the start time.")).toBeNull()
     const payload = await save(onSubmit)
     expect(payload.fixed).toBe(true)
   })
 
   // Only a row stored fixed that stays fixed sends no time; anything else with
-  // Fixed on sends the time it shows, so an end at or before the start still blocks.
+  // Fixed on sends the time it shows, so an end equal to the start still blocks.
   it('still blocks Save on the time order for a new event with Fixed switched on', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn()
@@ -3096,7 +3101,7 @@ describe('fixed switch', () => {
         {...makeProps({
           mode: 'create',
           onSubmit,
-          initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT },
+          initialValues: { title: 'Shift', startAt: START_AT, endAt: START_AT },
         })}
       />,
     )
@@ -3111,7 +3116,7 @@ describe('fixed switch', () => {
     const user = userEvent.setup()
     render(
       <EventFormDialog
-        {...editProps({ initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT } })}
+        {...editProps({ initialValues: { title: 'Shift', startAt: START_AT, endAt: START_AT } })}
       />,
     )
     await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
@@ -3122,7 +3127,7 @@ describe('fixed switch', () => {
 
   describe('the inline time error with Fixed on (#625)', () => {
     const ORIGINAL_TZ = process.env['TZ']
-    const ORDER_ERROR = 'End time must be after the start time.'
+    const ORDER_ERROR = "End time can't be the same as the start time."
     const GAP_ERROR = "This time doesn't exist on this day."
     // 01:30 EST to 03:00 EDT on the New York spring-forward day.
     const GAP_DAY = { startAt: '2026-03-08T06:30:00.000Z', endAt: '2026-03-08T07:00:00.000Z' }
@@ -3148,24 +3153,24 @@ describe('fixed switch', () => {
       )
     }
 
-    it('shows end at or before start for a non-fixed row switched to Fixed', async () => {
+    it('shows an end equal to the start for a non-fixed row switched to Fixed', async () => {
       const user = userEvent.setup()
       render(
         <EventFormDialog
-          {...editProps({ initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT } })}
+          {...editProps({ initialValues: { title: 'Shift', startAt: START_AT, endAt: START_AT } })}
         />,
       )
       await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
       expectDescribedBy(screen.getByText(ORDER_ERROR))
     })
 
-    it('shows end at or before start for a new event with Fixed on', async () => {
+    it('shows an end equal to the start for a new event with Fixed on', async () => {
       const user = userEvent.setup()
       render(
         <EventFormDialog
           {...makeProps({
             mode: 'create',
-            initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT },
+            initialValues: { title: 'Shift', startAt: START_AT, endAt: START_AT },
           })}
         />,
       )
@@ -3228,19 +3233,20 @@ describe('fixed switch', () => {
   })
 
   it('shows no inline time error for a stored-fixed row that stays fixed (#625)', () => {
+    // Exactly a day long: the fields read the end equal to the start.
     render(
       <EventFormDialog
         {...editProps({
           initialValues: {
             title: 'Night shift',
-            startAt: '2025-06-18T22:00:00.000Z',
-            endAt: '2025-06-19T02:00:00.000Z',
+            startAt: '2025-06-18T09:00:00.000Z',
+            endAt: '2025-06-19T09:00:00.000Z',
             fixed: true,
           },
         })}
       />,
     )
-    expect(screen.queryByText('End time must be after the start time.')).toBeNull()
+    expect(screen.queryByText("End time can't be the same as the start time.")).toBeNull()
   })
 })
 

@@ -9,7 +9,6 @@ import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 
-const MS_PER_MINUTE = 60 * 1000
 const MINUTES_PER_HOUR = 60
 
 /** The persisted occurrence as the calendar holds it (its `AppCalendarEvent`). */
@@ -49,24 +48,6 @@ export interface SeriesScopeEdit {
   /** The typed slot of a time in a spring-forward gap (#616), with its instants. */
   readonly wallClockSlot?: WallClockSlot
   readonly fields: SeriesScopeFields
-}
-
-function minute(iso: string): number {
-  return Math.floor(new Date(iso).getTime() / MS_PER_MINUTE)
-}
-
-function localDay(iso: string): string {
-  const d = new Date(iso)
-  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
-}
-
-// The dialog re-builds the time from minute fields (seconds dropped; all-day
-// as local 00:00–23:59), so an untouched time need not equal the stored
-// instants: timed compares to the minute, all-day compares the local days.
-function timeChanged(start: string, end: string, allDay: boolean, row: SeriesScopeRow): boolean {
-  if (allDay !== (row.allDay ?? false)) return true
-  if (allDay) return localDay(start) !== localDay(row.start) || localDay(end) !== localDay(row.end)
-  return minute(start) !== minute(row.start) || minute(end) !== minute(row.end)
 }
 
 // A slot typed in a spring-forward gap (#616) where generation puts it in the
@@ -135,8 +116,10 @@ function changedFields(
 
 /**
  * The save's changes against the persisted row: only the changed fields, plus
- * the time only when it changed (and only when `editTimeFields` would send it:
- * an event the dialog opened fixed that stays fixed sends none). `seededFixed`
+ * the time only when `editTimeFields` sends it: not when it reads as the row
+ * (the dialog re-builds it from minute fields on one date, so an untouched time
+ * need not equal the stored instants, #139), and not when the event the dialog
+ * opened fixed stays fixed. `seededFixed`
  * is the Fixed the dialog opened with, never the live row's, so `fixed` goes
  * only when the person changed it and a stale `fixed: false` never lifts the
  * server's fixed guard on a row fixed since then (#945). A time typed in a
@@ -150,12 +133,12 @@ export function seriesScopeEdit(
   seededFixed: boolean,
 ): SeriesScopeEdit | null {
   const fields = changedFields(values, row, seededFixed)
-  const { startAt, endAt, allDay = false } = editTimeFields(values, seededFixed)
+  const { startAt, endAt, allDay = false } = editTimeFields(values, seededFixed, row)
   const slot = values.wallClockSlot
   let time: Omit<SeriesScopeEdit, 'fields'> | null = null
   if (typeof startAt === 'string' && typeof endAt === 'string') {
     if (slot !== undefined) time = { ...slotTimes(startAt, slot), allDay, wallClockSlot: slot }
-    else if (timeChanged(startAt, endAt, allDay, row)) time = { startAt, endAt, allDay }
+    else time = { startAt, endAt, allDay }
   }
   if (time === null && Object.keys(fields).length === 0) return null
   return { ...time, fields }

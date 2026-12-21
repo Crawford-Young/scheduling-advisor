@@ -2054,18 +2054,42 @@ describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
     expect(payload).not.toHaveProperty('allDay')
   })
 
-  it('an untouched save of an event that is not fixed still sends its time', async () => {
-    renderWithFixed({
-      start: '2026-01-06T20:00:00.000Z',
-      end: '2026-01-06T21:00:00.000Z',
-      fixed: false,
-    })
+  // #139: the dialog has one date, so it cannot show a stored row over a day
+  // long; re-sending its re-built time would cut the row short.
+  const LONG_ROW = { start: '2026-01-06T20:00:00.000Z', end: '2026-01-08T14:00:00.000Z' }
+
+  it('an untouched save of a row over a day long that is not fixed sends no time (#139)', async () => {
+    renderWithFixed({ ...LONG_ROW, fixed: false })
     const payload = await saveUntouched()
-    expect(payload).toMatchObject({
-      startAt: '2026-01-06T20:00:00.000Z',
-      endAt: '2026-01-06T21:00:00.000Z',
+    expect(payload).toMatchObject({ id: 'evt-locked', title: 'Work' })
+    for (const key of ['startAt', 'endAt', 'allDay']) {
+      expect(payload).not.toHaveProperty(key)
+    }
+  })
+
+  it('a retimed save of a row over a day long sends the new time (#139)', async () => {
+    const user = userEvent.setup()
+    renderWithFixed({ ...LONG_ROW, fixed: false })
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed-mapped' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-retimed' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({
+      id: 'evt-locked',
+      startAt: '2026-01-06T09:30:00.000Z',
+      endAt: '2026-01-06T10:30:00.000Z',
       allDay: false,
     })
+  })
+
+  it('compares an untouched time with the stored row, not a seed the popover moved (#139)', async () => {
+    const user = userEvent.setup()
+    renderWithFixed({ ...LONG_ROW, fixed: false })
+    // The library hands over its own copy: an all-day 6 Jan, not the stored row.
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({ id: 'evt-locked', allDay: true })
+    expect(updateEventMock.mock.calls[0]![0]).toHaveProperty('startAt')
   })
 })
 
