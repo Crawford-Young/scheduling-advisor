@@ -117,7 +117,10 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             <h2 id={`measure-${measure.id}`} className="text-base font-semibold">
               {measure.name}
             </h2>
-            <MeasureLogForm measure={measure} today={data.today} />
+            {/* Capped so the Date column ends well left of the Cy fab's corner (#277). */}
+            <div className="max-w-xl">
+              <MeasureLogForm measure={measure} today={data.today} />
+            </div>
             <EntryList
               measure={{
                 id: measure.id,
