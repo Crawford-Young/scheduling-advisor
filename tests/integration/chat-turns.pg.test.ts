@@ -16,6 +16,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { toModelTurns } from '@/lib/chat/request-parts'
 import { readReplayHistory, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { resetDatabase } from '../e2e/support/database'
@@ -243,8 +244,33 @@ describe('readReplayHistory on Postgres (#898)', () => {
     expect(await replayed(conversationId)).toEqual([
       { role: 'assistant', content: 'First answer' },
       { role: 'user', content: 'Second question' },
+      { role: 'assistant', content: '' },
       { role: 'user', content: TEXT },
     ])
+  })
+
+  // The empty reply is still read inside the window: it is the reply between
+  // two same-text user turns, so both replay (#396 drops a doubled turn only
+  // when nothing came between).
+  it('keeps an empty reply between two same-text user turns, so both replay', async () => {
+    await storeRows(conversationId, [
+      ['user', 'First question'],
+      ['assistant', 'First answer'],
+      ['user', TEXT],
+      ['assistant', ''],
+      ['user', TEXT],
+    ])
+    expect(toModelTurns(await readReplayHistory(conversationId, LIMIT))).toEqual([
+      { role: 'user', content: `${TEXT}\n${TEXT}` },
+    ])
+  })
+
+  it('reads nothing when the conversation holds no turn with text', async () => {
+    await storeRows(conversationId, [
+      ['user', ''],
+      [CUT_OFF_ROLE, ''],
+    ])
+    expect(await replayed(conversationId)).toEqual([])
   })
 
   it('leaves cut-off markers out', async () => {

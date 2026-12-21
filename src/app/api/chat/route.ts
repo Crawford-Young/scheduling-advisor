@@ -117,6 +117,8 @@ const SETTLE_AFTER_FAILED = 'Failed to register the chat turn settle with after(
 const SETTLE_FAILED = 'Failed to settle a finished chat turn'
 // The info log of an error part sent before its turn had ended (#898).
 const ERROR_SENT_BEFORE_TURN_ENDED = 'chat error part sent before its turn ended'
+// What an error part's wait answers when ERROR_PART_WAIT_MS ran out first (#898).
+const WAIT_OVER = Symbol('error part wait over')
 
 // What the model call is built from, read after the user turn is stored.
 interface TurnInputs {
@@ -289,8 +291,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
   const readTurnInputs = async (): Promise<TurnInputs> => {
-    // Neither a cut-off marker (#894) nor an empty reply row (#898) takes a
-    // slot of the history limit: both are left out in SQL.
+    // Cut-off markers (#894) are left out in SQL. Empty reply rows are read
+    // inside the window but take no slot of the history limit (#898).
     const history = await readReplayHistory(conversationId, mode.historyLimit)
     // The viewer's zone (tz cookie, UTC fallback) dates the context block and
     // sets the week getHabits/getWeekSchedule count in (#85).
@@ -614,11 +616,11 @@ export async function POST(req: NextRequest): Promise<Response> {
   // whichever comes first (#898). The timer is cleared once either does.
   const turnEndedOrWaitOver = async (): Promise<void> => {
     let timer: ReturnType<typeof setTimeout> | undefined
-    const waitOver = new Promise<'wait over'>((resolve) => {
-      timer = setTimeout(() => resolve('wait over'), ERROR_PART_WAIT_MS)
+    const waitOver = new Promise<typeof WAIT_OVER>((resolve) => {
+      timer = setTimeout(() => resolve(WAIT_OVER), ERROR_PART_WAIT_MS)
     })
     try {
-      if ((await Promise.race([turnEnded, waitOver])) === 'wait over') {
+      if ((await Promise.race([turnEnded, waitOver])) === WAIT_OVER) {
         safeLogInfo(ERROR_SENT_BEFORE_TURN_ENDED, () => ({ conversationId }))
       }
     } finally {

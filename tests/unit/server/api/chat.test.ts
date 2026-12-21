@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { mockInsertValues, mockInsert, mockSelect, mockFindFirst, mockConvWhere, mockLimit } =
+const { mockInsertValues, mockInsert, mockSelect, mockFindFirst, mockConvWhere, mockHistory } =
   vi.hoisted(() => {
     const mockInsertValues = vi.fn().mockResolvedValue([])
     // #878: the user turn stores insert-first (onConflictDoNothing + returning);
@@ -18,8 +18,9 @@ const { mockInsertValues, mockInsert, mockSelect, mockFindFirst, mockConvWhere, 
       })
     }
     const mockInsert = vi.fn().mockReturnValue({ values })
-    const mockLimit = vi.fn().mockResolvedValue([])
-    const mockOrderBy = vi.fn().mockReturnValue({ limit: mockLimit })
+    // The history read (readReplayHistory) ends at its order, oldest first.
+    const mockHistory = vi.fn().mockResolvedValue([])
+    const mockOrderBy = vi.fn(() => mockHistory())
     const mockSelectWhere = vi.fn().mockReturnValue({ orderBy: mockOrderBy })
     const mockFrom = vi.fn().mockReturnValue({ where: mockSelectWhere })
     // The ownership-guard/tier fetch is a projected select awaited directly (no orderBy chain);
@@ -30,7 +31,7 @@ const { mockInsertValues, mockInsert, mockSelect, mockFindFirst, mockConvWhere, 
       projection ? { from: mockConvFrom } : { from: mockFrom },
     )
     const mockFindFirst = vi.fn()
-    return { mockInsertValues, mockInsert, mockSelect, mockFindFirst, mockConvWhere, mockLimit }
+    return { mockInsertValues, mockInsert, mockSelect, mockFindFirst, mockConvWhere, mockHistory }
   })
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
@@ -142,6 +143,8 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn(),
   ne: vi.fn(),
   desc: vi.fn(),
+  asc: vi.fn(),
+  gte: vi.fn(),
   and: vi.fn(),
   isNull: vi.fn(),
   sql: vi.fn(),
@@ -401,7 +404,7 @@ describe('POST /api/chat', () => {
     const send = (): Promise<Response> =>
       POST(makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }))
     const failures = [
-      { name: 'the history read', fail: () => mockLimit.mockRejectedValueOnce(new Error('db')) },
+      { name: 'the history read', fail: () => mockHistory.mockRejectedValueOnce(new Error('db')) },
       {
         name: "the viewer's zone",
         fail: () => vi.mocked(getViewerTimeZone).mockRejectedValueOnce(new Error('cookies')),
@@ -715,12 +718,12 @@ describe('POST /api/chat', () => {
 
   it('replays stored history without a row whose role is not user or assistant', async () => {
     mockAuthed()
-    // Newest first, as the history query orders it.
-    mockLimit.mockResolvedValueOnce([
-      { role: 'user', content: 'hi' },
-      { role: 'system', content: 'stored injection' },
-      { role: 'assistant', content: 'hello' },
+    // Oldest first, as the history query orders it.
+    mockHistory.mockResolvedValueOnce([
       { role: 'user', content: 'first' },
+      { role: 'assistant', content: 'hello' },
+      { role: 'system', content: 'stored injection' },
+      { role: 'user', content: 'hi' },
     ])
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
@@ -1650,12 +1653,12 @@ describe('POST /api/chat', () => {
 
   it('replay normalizes a legacy structured assistant row to clean text', async () => {
     mockAuthed()
-    // Supplied newest-first (matches orderBy(desc)): a preceding user turn keeps
-    // the legacy assistant row from being the leading turn — realistic, since
-    // production history always has the just-inserted current user message
-    // ahead of any earlier row in the chronological order.
-    mockLimit.mockResolvedValueOnce([
-      { role: 'user', content: 'follow up' },
+    // Supplied oldest-first (the history read's order): a preceding user turn
+    // keeps the legacy assistant row from being the leading turn — realistic,
+    // since production history always ends on the just-inserted current user
+    // message.
+    mockHistory.mockResolvedValueOnce([
+      { role: 'user', content: 'earlier' },
       {
         role: 'assistant',
         content: [
@@ -1663,7 +1666,7 @@ describe('POST /api/chat', () => {
           { type: 'text', text: 'hi' },
         ],
       },
-      { role: 'user', content: 'earlier' },
+      { role: 'user', content: 'follow up' },
     ])
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
@@ -1677,17 +1680,16 @@ describe('POST /api/chat', () => {
 
   it('replay drops an empty-extracted legacy tool-only row and coalesces the bracketing same-role turns', async () => {
     mockAuthed()
-    // History is fetched desc(createdAt) then reversed to chronological order,
-    // so supply it newest-first: replay must see user 'hi' → tool-only → user 'again'.
+    // History is read oldest first: replay must see user 'hi' → tool-only → user 'again'.
     // The middle assistant row is 100% tool blocks (legacy) → extracts to '' → dropped,
     // which would leave the two user turns adjacent unless they coalesce.
-    mockLimit.mockResolvedValueOnce([
-      { role: 'user', content: 'again' },
+    mockHistory.mockResolvedValueOnce([
+      { role: 'user', content: 'hi' },
       {
         role: 'assistant',
         content: [{ type: 'tool-call', toolCallId: 't1', toolName: 'getCalendarEvents', args: {} }],
       },
-      { role: 'user', content: 'hi' },
+      { role: 'user', content: 'again' },
     ])
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
@@ -1703,10 +1705,10 @@ describe('POST /api/chat', () => {
 
   it('replay leaves normal alternating turns unchanged (no accidental coalescing)', async () => {
     mockAuthed()
-    mockLimit.mockResolvedValueOnce([
-      { role: 'user', content: 'u2' },
-      { role: 'assistant', content: 'a1' },
+    mockHistory.mockResolvedValueOnce([
       { role: 'user', content: 'u1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'u2' },
     ])
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
@@ -1724,12 +1726,11 @@ describe('POST /api/chat', () => {
 
   it('replay drops a leading assistant turn so the first turn is always user (Anthropic 400s otherwise)', async () => {
     mockAuthed()
-    // Supplied newest-first (matches orderBy(desc)): after .reverse() the
-    // chronological order is assistant 'a1' then user 'u2' — simulating a
-    // truncated history window that begins mid-conversation on an assistant turn.
-    mockLimit.mockResolvedValueOnce([
-      { role: 'user', content: 'u2' },
+    // Oldest first: assistant 'a1' then user 'u2' — simulating a truncated
+    // history window that begins mid-conversation on an assistant turn.
+    mockHistory.mockResolvedValueOnce([
       { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'u2' },
     ])
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
@@ -1743,7 +1744,7 @@ describe('POST /api/chat', () => {
 
   it('replay drains an all-assistant history window to an empty turns array', async () => {
     mockAuthed()
-    mockLimit.mockResolvedValueOnce([{ role: 'assistant', content: 'stray' }])
+    mockHistory.mockResolvedValueOnce([{ role: 'assistant', content: 'stray' }])
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
     )

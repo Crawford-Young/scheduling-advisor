@@ -1,6 +1,6 @@
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { and, desc, eq, isNull, ne, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import type { NewestTurn } from '@/lib/chat/reply-pending'
 import { tokenBalanceOf } from '@/server/queries/tokens'
@@ -100,31 +100,32 @@ export async function storeUserTurn(
 export type StoredMessage = typeof messages.$inferSelect
 
 /**
- * The turns a new turn replays (`historyLimit` of them): the newest rows of the
- * conversation, oldest first. A cut-off marker (#894) is no turn, nor is a
- * charged tool-only turn's empty reply row (#898): replay drops both, so
- * neither takes a slot. `content` is a json column, so its text is read with
- * `#>> '{}'` (json has no `<>`); a structured legacy row is kept, and replay
- * normalizes it. Plain server module: the caller has already bound
- * `conversationId` to the user it got from auth().
+ * The turns a new turn replays, oldest first: every row from the oldest of the
+ * conversation's newest `limit` rows with text on. Only rows with text count
+ * toward the limit (#898), so a charged tool-only turn's empty reply row takes
+ * no slot; it is still read inside the window, where it is the reply between
+ * two same-text user turns that keeps both (#396). A cut-off marker (#894) is
+ * no turn: never read, never counted. `content` is a json column, so its text
+ * is read with `#>> '{}'` (json has no `<>`); a structured legacy row counts
+ * as text here, and replay normalizes it. Plain server module: the caller has
+ * already bound `conversationId` to the user it got from auth().
  */
 export async function readReplayHistory(
   conversationId: string,
   limit: number,
 ): Promise<StoredMessage[]> {
-  const newestFirst = await db
+  const replayable = and(
+    eq(messages.conversationId, conversationId),
+    ne(messages.role, CUT_OFF_ROLE),
+  )
+  const withText = and(replayable, sql`${messages.content} #>> '{}' <> ''`)
+  const newestWithText = sql`select ${messages.createdAt} as created_at from ${messages} where ${withText} order by ${messages.createdAt} desc limit ${limit}`
+  const windowStart = sql`(select min(window_rows.created_at) from (${newestWithText}) as window_rows)`
+  return db
     .select()
     .from(messages)
-    .where(
-      and(
-        eq(messages.conversationId, conversationId),
-        ne(messages.role, CUT_OFF_ROLE),
-        sql`${messages.content} #>> '{}' <> ''`,
-      ),
-    )
-    .orderBy(desc(messages.createdAt))
-    .limit(limit)
-  return newestFirst.reverse()
+    .where(and(replayable, gte(messages.createdAt, windowStart)))
+    .orderBy(asc(messages.createdAt))
 }
 
 /**

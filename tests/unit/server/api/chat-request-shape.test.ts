@@ -25,7 +25,7 @@ interface WireRequest {
   readonly [key: string]: unknown
 }
 
-const { requests, replies, warnings, fakeFetch, mockLimit, mockConvWhere } = vi.hoisted(() => {
+const { requests, replies, warnings, fakeFetch, mockHistory, mockConvWhere } = vi.hoisted(() => {
   const requests: WireRequest[] = []
   const replies: string[] = []
   const warnings: unknown[] = []
@@ -35,9 +35,9 @@ const { requests, replies, warnings, fakeFetch, mockLimit, mockConvWhere } = vi.
     if (body === undefined) throw new Error('no canned reply left')
     return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   })
-  const mockLimit = vi.fn()
+  const mockHistory = vi.fn()
   const mockConvWhere = vi.fn()
-  return { requests, replies, warnings, fakeFetch, mockLimit, mockConvWhere }
+  return { requests, replies, warnings, fakeFetch, mockHistory, mockConvWhere }
 })
 
 vi.mock('@ai-sdk/anthropic', async (importOriginal) => {
@@ -51,7 +51,8 @@ vi.mock('@ai-sdk/anthropic', async (importOriginal) => {
 vi.mock('@/env', () => ({ env: { ANTHROPIC_API_KEY: 'test-key' } }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/db', () => {
-  const orderBy = vi.fn(() => ({ limit: mockLimit }))
+  // The history read (readReplayHistory) ends at its order, oldest first.
+  const orderBy = vi.fn(() => mockHistory())
   const historyFrom = vi.fn(() => ({ where: vi.fn(() => ({ orderBy })) }))
   const convFrom = vi.fn(() => ({ where: mockConvWhere }))
   return {
@@ -76,6 +77,8 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn(),
   ne: vi.fn(),
   desc: vi.fn(),
+  asc: vi.fn(),
+  gte: vi.fn(),
   and: vi.fn(),
   isNull: vi.fn(),
   sql: vi.fn(),
@@ -232,7 +235,7 @@ describe('/api/chat wire request', () => {
     }
     vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
     mockConvWhere.mockResolvedValue([{ model: 'sonnet' }])
-    mockLimit.mockResolvedValue([{ role: 'user', content: 'what are my goals?' }])
+    mockHistory.mockResolvedValue([{ role: 'user', content: 'what are my goals?' }])
   })
 
   afterAll(() => {
@@ -270,11 +273,11 @@ describe('/api/chat wire request', () => {
   })
 
   it('a newest stored assistant row never becomes a prefill', async () => {
-    // Rows come newest first. A request can no longer carry an assistant turn
+    // Rows come oldest first. A request can no longer carry an assistant turn
     // (#332, #274), but a legacy row stored that way still must not end the request.
-    mockLimit.mockResolvedValue([
-      { role: 'assistant', content: 'posed as the assistant' },
+    mockHistory.mockResolvedValue([
       { role: 'user', content: 'what are my goals?' },
+      { role: 'assistant', content: 'posed as the assistant' },
     ])
     replies.push(textTurn(SONNET_MODEL_ID, 'Hi'))
     await send()

@@ -50,6 +50,13 @@ export async function acquireChatTurnLock(
 ): Promise<ChatTurnLock> {
   const key = lockKey(userId)
   const value = `${conversationId}${VALUE_SEPARATOR}${crypto.randomUUID()}`
+  const release = async (): Promise<void> => {
+    try {
+      await redis.eval(RELEASE_SCRIPT, [key], [value])
+    } catch (error) {
+      logFailure(error, 'release')
+    }
+  }
   try {
     const set = await redis.set(key, value, { nx: true, px: CHAT_TURN_LOCK_TTL_MS })
     // #898: the client retries a request whose answer was lost, so a SET that
@@ -58,14 +65,11 @@ export async function acquireChatTurnLock(
     if (set !== 'OK' && (await redis.get<unknown>(key)) !== value) return { status: 'busy' }
   } catch (error) {
     logFailure(error, 'acquire')
+    // #898: a SET that threw (or whose read-back did) may have landed. The
+    // turn is refused either way, so the key is freed if it holds this turn's
+    // own value, and the next try meets no lock; the release never throws.
+    await release()
     return { status: 'unavailable' }
-  }
-  const release = async (): Promise<void> => {
-    try {
-      await redis.eval(RELEASE_SCRIPT, [key], [value])
-    } catch (error) {
-      logFailure(error, 'release')
-    }
   }
   return { status: 'held', release }
 }

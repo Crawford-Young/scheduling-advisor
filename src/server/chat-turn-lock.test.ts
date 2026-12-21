@@ -116,6 +116,42 @@ describe('the chat turn lock (cybond-specs#48)', () => {
       })
     })
 
+    // #898: a SET that failed may still have landed, so an unavailable acquire
+    // frees the key if it holds this turn's own value; the next try then
+    // meets no lock rather than a 409 until the TTL. Still fail closed.
+    describe('an acquire that fails (#898)', () => {
+      function expectReleasedOwnValue(): void {
+        expect(redis.eval).toHaveBeenCalledTimes(1)
+        const [script, keys, args] = vi.mocked(redis.eval).mock.calls[0]!
+        expect(script).toContain("redis.call('get', KEYS[1]) == ARGV[1]")
+        expect(keys).toEqual([KEY])
+        expect(args).toEqual([storedValue()])
+      }
+
+      it('frees a SET that landed before it threw, and is unavailable', async () => {
+        vi.mocked(redis.set).mockRejectedValueOnce(upstashDown())
+        expect(await acquireChatTurnLock(USER, CONVO)).toEqual({ status: 'unavailable' })
+        expectReleasedOwnValue()
+      })
+
+      it('frees a SET whose read-back threw, and is unavailable', async () => {
+        vi.mocked(redis.set).mockResolvedValueOnce(null)
+        vi.mocked(redis.get).mockRejectedValueOnce(upstashDown())
+        expect(await acquireChatTurnLock(USER, CONVO)).toEqual({ status: 'unavailable' })
+        expectReleasedOwnValue()
+      })
+
+      it('is unavailable when the free fails too, both logged by name only', async () => {
+        vi.mocked(redis.set).mockRejectedValueOnce(upstashDown())
+        vi.mocked(redis.eval).mockRejectedValueOnce(upstashDown())
+        expect(await acquireChatTurnLock(USER, CONVO)).toEqual({ status: 'unavailable' })
+        expect(vi.mocked(logger.error).mock.calls).toEqual([
+          [{ errorName: 'UpstashError' }, 'chat turn lock: acquire failed'],
+          [{ errorName: 'UpstashError' }, 'chat turn lock: release failed'],
+        ])
+      })
+    })
+
     it('stores a fresh owner token per turn', async () => {
       await held()
       const first = storedValue()

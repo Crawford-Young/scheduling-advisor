@@ -29,8 +29,7 @@ const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } 
   }
   const mockInsert = vi.fn().mockReturnValue({ values })
   // The history read returns the user turn the route just stored.
-  const mockLimit = vi.fn().mockResolvedValue([{ role: 'user', content: 'hi' }])
-  const mockOrderBy = vi.fn().mockReturnValue({ limit: mockLimit })
+  const mockOrderBy = vi.fn().mockResolvedValue([{ role: 'user', content: 'hi' }])
   const mockSelectWhere = vi.fn().mockReturnValue({ orderBy: mockOrderBy })
   const mockFrom = vi.fn().mockReturnValue({ where: mockSelectWhere })
   const mockConvWhere = vi.fn().mockResolvedValue([{ model: 'sonnet' }])
@@ -226,6 +225,8 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn(),
   ne: vi.fn(),
   desc: vi.fn(),
+  asc: vi.fn(),
+  gte: vi.fn(),
   and: vi.fn(),
   isNull: vi.fn(),
   sql: vi.fn(),
@@ -1934,8 +1935,6 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     // before the release is slowed here, so an early error chunk would show.
     describe('a streamed error reaches the browser only once the lock is free (#883)', () => {
       const SLOW_BUMP_MS = 50
-      // Long past a sent error part; short of the test's own timeout.
-      const HELD_MS = 1_000
       const textSoFar = [
         { type: 'stream-start', warnings: [] },
         { type: 'text-start', id: 't1' },
@@ -1996,14 +1995,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
 
       // #898: the wait is bounded. A turn whose end hangs would otherwise hold
       // its error part, and the browser's Retry, until the function's limit.
-      // Past ERROR_PART_WAIT_MS (cut to nothing here) the part goes out, the
-      // lock still held, and that is logged; the turn still ends later.
+      // At ERROR_PART_WAIT_MS (on fake timers) the part goes out, the lock
+      // still held, and that is logged; the turn still ends later.
       it('an error part whose turn has not ended is sent once the wait runs out (#898)', async () => {
-        const realSetTimeout = globalThis.setTimeout
-        const shortened = vi
-          .spyOn(globalThis, 'setTimeout')
-          .mockImplementation(((handler: () => void, ms?: number) =>
-            realSetTimeout(handler, ms === ERROR_PART_WAIT_MS ? 0 : ms)) as typeof setTimeout)
         let bumped!: () => void
         vi.mocked(bumpConversationExpiryForUser).mockImplementationOnce(
           () =>
@@ -2012,14 +2006,18 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
             }),
         )
         model.plan = [cases[0]!.first]
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         try {
-          const sent = await Promise.race([
-            readUntilError(await startTurn()).then(() => 'sent'),
-            new Promise((resolve) => realSetTimeout(() => resolve('held'), HELD_MS)),
-          ])
-          expect(sent).toBe('sent')
+          let sent = false
+          const reading = readUntilError(await startTurn()).then(() => {
+            sent = true
+          })
+          await vi.advanceTimersByTimeAsync(ERROR_PART_WAIT_MS - 1)
+          expect(sent).toBe(false)
+          await vi.advanceTimersByTimeAsync(1)
+          await reading
         } finally {
-          shortened.mockRestore()
+          vi.useRealTimers()
         }
         expect(releaseTurn).not.toHaveBeenCalled()
         expect(logger.info).toHaveBeenCalledWith(
