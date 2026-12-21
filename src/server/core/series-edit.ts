@@ -1,6 +1,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { and, eq, gt, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
@@ -397,8 +398,8 @@ export async function updateSeriesOccurrencesFor(
     or(eq(events.id, eventId), and(eq(events.status, 'pending'), gt(events.startAt, now))),
   )
 
-  let time: Record<string, unknown> = {}
-  let rule: Record<string, unknown> = {}
+  let time: PgUpdateSetSource<typeof events> = {}
+  let rule: PgUpdateSetSource<typeof eventSeries> = {}
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
