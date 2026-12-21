@@ -1057,12 +1057,39 @@ describe('buildMeasureViews', () => {
     expect(view?.totalEntries).toBe(MAX_LISTED_ENTRIES + 7)
     expect(view?.entries[0]).toEqual({
       id: newer.id,
+      date: '2027-02-16',
       dateLabel: 'Feb 16, 2027',
+      value: 10,
+      typed: 6.21,
       amount: '6.21 mi',
       note: 'Hills',
     })
     expect(view?.entries[1]).toMatchObject({ dateLabel: 'Feb 14, 2027', amount: '11.18 mi' })
     expect(view?.entries[1]?.note).toBeNull()
+  })
+
+  it('gives each entry the stored value and the number its edit form opens with', () => {
+    const typedOf = (
+      m: Partial<OwnerMeasure>,
+      value: number,
+      prefs = DEFAULT_UNIT_PREFS,
+    ): unknown => {
+      const [view] = buildMeasureViews(
+        goal([target({})]),
+        [measure({ ...m, entries: [entry('2027-02-14', value)] })],
+        prefs,
+      )
+      return [view?.entries[0]?.value, view?.entries[0]?.typed]
+    }
+    // In the owner's unit at display precision; the stored value stays exact beside it.
+    expect(typedOf({ dimension: 'mass' }, 80, { massUnit: 'lb', distanceUnit: 'km' })).toEqual([
+      80, 176.4,
+    ])
+    expect(typedOf({ dimension: 'free', freeUnit: 'pages' }, 12.345)).toEqual([12.345, 12.35])
+    // Whole minutes, as the hours and minutes boxes take them.
+    expect(typedOf({ dimension: 'duration' }, 450.4)).toEqual([450.4, 450])
+    expect(typedOf({ dimension: 'count' }, 7)).toEqual([7, 7])
+    expect(typedOf({ dimension: 'done' }, 1)).toEqual([1, 1])
   })
 })
 

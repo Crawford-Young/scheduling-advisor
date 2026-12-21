@@ -2,11 +2,12 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { logMeasureEntry } from '@/server/actions/measures'
+import { logMeasureEntry, updateMeasureEntry } from '@/server/actions/measures'
 import { actionErrorText } from '@/lib/goals/builder'
-import type { MeasureView } from '@/lib/goals/view'
+import type { EntryView, MeasureView } from '@/lib/goals/view'
 import { shiftDate } from '@/lib/day-rating'
-import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE } from '@/lib/schemas/goals'
+import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE, type EntryUnit } from '@/lib/schemas/goals'
+import { CANONICAL_UNITS } from '@/lib/units'
 import { Button, Input } from '@/lib/ui'
 import { FormField, SELECT_CLASS, type FieldAria } from './form-field'
 
@@ -14,13 +15,43 @@ const MINUTES_PER_HOUR = 60
 const ENTER_VALUE = 'Enter a value'
 const NOT_NEGATIVE = 'Enter zero or more'
 const SAVE_FAILED = 'Could not log the entry. Try again.'
+const EDIT_FAILED = 'Could not save the entry. Try again.'
 
-type LoggedMeasure = Pick<MeasureView, 'id' | 'name' | 'dimension' | 'freeUnit' | 'inputUnit'>
+export type LoggedMeasure = Pick<
+  MeasureView,
+  'id' | 'name' | 'dimension' | 'freeUnit' | 'inputUnit'
+>
+export type EditedEntry = Pick<EntryView, 'id' | 'date' | 'value' | 'typed' | 'note'>
 
 interface MeasureLogFormProps {
   readonly measure: LoggedMeasure
   /** The viewer's local date from the server: the newest day an entry may name. */
   readonly today: string
+  /** Edits this entry (`updateMeasureEntry`) instead of logging a new one. */
+  readonly entry?: EditedEntry
+  /** Called once an edit is saved, before the page refreshes. */
+  readonly onSaved?: () => void
+  /** Told when a save starts and settles, so a dialog can stay open meanwhile. */
+  readonly onPendingChange?: (pending: boolean) => void
+}
+
+/** What the value fields hold as the form opens: empty to log, the entry's own to edit. */
+interface ValueTexts {
+  readonly amount: string
+  readonly hours: string
+  readonly minutes: string
+  readonly done: string
+}
+
+function openingTexts(entry: EditedEntry | undefined): ValueTexts {
+  if (entry === undefined) return { amount: '', hours: '', minutes: '', done: '1' }
+  const { typed } = entry
+  return {
+    amount: String(typed),
+    hours: String(Math.floor(typed / MINUTES_PER_HOUR)),
+    minutes: String(typed % MINUTES_PER_HOUR),
+    done: String(typed),
+  }
 }
 
 interface ParsedValue {
@@ -36,6 +67,12 @@ interface ParsedError {
 }
 
 type Parsed = ParsedValue | ParsedError
+
+/** The value an entry is saved with, and its unit when the measure has one. */
+interface SentValue {
+  readonly value: number
+  readonly unit?: EntryUnit
+}
 
 // A number input's value is '' for anything unparsable, and the server
 // range-checks what arrives, so blank and negative are the cases to name here.
@@ -64,26 +101,62 @@ function valueLabel(measure: LoggedMeasure): string {
   return unit === null ? 'Value' : `Value (${unit})`
 }
 
-/** Logs one value for a measure on today or a day in the backfill window. */
-export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.JSX.Element {
+/**
+ * Logs one value for a measure on today or a day in the backfill window, or,
+ * given an `entry`, edits that entry's value, day and note.
+ */
+export function MeasureLogForm({
+  measure,
+  today,
+  entry,
+  onSaved,
+  onPendingChange,
+}: MeasureLogFormProps): React.JSX.Element {
   const router = useRouter()
-  const prefix = `log-${measure.id}`
-  const [amount, setAmount] = React.useState('')
-  const [hours, setHours] = React.useState('')
-  const [minutes, setMinutes] = React.useState('')
-  const [done, setDone] = React.useState('1')
-  const [date, setDate] = React.useState(today)
-  const [note, setNote] = React.useState('')
+  const prefix = entry === undefined ? `log-${measure.id}` : `edit-${entry.id}`
+  const [opening] = React.useState(() => openingTexts(entry))
+  const [amount, setAmount] = React.useState(opening.amount)
+  const [hours, setHours] = React.useState(opening.hours)
+  const [minutes, setMinutes] = React.useState(opening.minutes)
+  const [done, setDone] = React.useState(opening.done)
+  const [date, setDate] = React.useState(entry?.date ?? today)
+  const [note, setNote] = React.useState(entry?.note ?? '')
   const [fieldError, setFieldError] = React.useState<string | undefined>(undefined)
   const [faulty, setFaulty] = React.useState<readonly DurationField[]>([])
   const [formError, setFormError] = React.useState<string | null>(null)
   const [logged, setLogged] = React.useState(false)
   const [pending, startTransition] = React.useTransition()
 
+  React.useEffect(() => {
+    onPendingChange?.(pending)
+  }, [pending, onPendingChange])
+
   function parsed(): Parsed {
     if (measure.dimension === 'done') return { value: Number(done) }
     if (measure.dimension === 'duration') return parseDuration(hours, minutes)
     return parseAmount(amount)
+  }
+
+  /**
+   * The value to send. An edit that left the value fields as they opened sends
+   * the stored value (in its canonical unit, `CANONICAL_UNITS`), so display rounding
+   * never moves it.
+   */
+  function sent(result: ParsedValue): SentValue {
+    const untouched =
+      amount === opening.amount &&
+      hours === opening.hours &&
+      minutes === opening.minutes &&
+      done === opening.done
+    if (entry !== undefined && untouched) {
+      if (measure.inputUnit === null) return { value: entry.value }
+      const stored =
+        measure.dimension === 'mass' ? CANONICAL_UNITS.massUnit : CANONICAL_UNITS.distanceUnit
+      return { value: entry.value, unit: stored }
+    }
+    return measure.inputUnit === null
+      ? { value: result.value }
+      : { value: result.value, unit: measure.inputUnit }
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
@@ -101,30 +174,39 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
     const trimmed = note.trim()
     const input = {
       measureId: measure.id,
-      value: result.value,
-      ...(measure.inputUnit === null ? {} : { unit: measure.inputUnit }),
+      ...sent(result),
       date,
       ...(trimmed === '' ? {} : { note: trimmed }),
     }
+    const failed = entry === undefined ? SAVE_FAILED : EDIT_FAILED
     startTransition(async () => {
       let saved: Awaited<ReturnType<typeof logMeasureEntry>>
       try {
-        saved = await logMeasureEntry(input)
+        saved =
+          entry === undefined
+            ? await logMeasureEntry(input)
+            : await updateMeasureEntry({ id: entry.id, ...input })
       } catch {
-        saved = { error: SAVE_FAILED }
+        saved = { error: failed }
       }
       if ('error' in saved) {
-        setFormError(actionErrorText(saved.error, SAVE_FAILED))
+        setFormError(actionErrorText(saved.error, failed))
         return
       }
-      setAmount('')
-      setHours('')
-      setMinutes('')
-      setNote('')
-      setLogged(true)
+      if (entry === undefined) {
+        setAmount('')
+        setHours('')
+        setMinutes('')
+        setNote('')
+        setLogged(true)
+      } else {
+        onSaved?.()
+      }
       router.refresh()
     })
   }
+
+  const earliest = shiftDate(today, -MAX_BACKFILL_DAYS)
 
   const durationErrorId = `${prefix}-duration-error`
   /** Ties the one duration error line to the boxes at fault only. */
@@ -137,7 +219,7 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
   return (
     <form
       noValidate
-      aria-label={`Log ${measure.name}`}
+      aria-label={entry === undefined ? `Log ${measure.name}` : `Edit ${measure.name} entry`}
       onSubmit={handleSubmit}
       className="space-y-4"
     >
@@ -217,7 +299,8 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
             <Input
               {...aria}
               type="date"
-              min={shiftDate(today, -MAX_BACKFILL_DAYS)}
+              // An entry kept on an older day may still be saved there.
+              min={entry !== undefined && entry.date < earliest ? entry.date : earliest}
               max={today}
               value={date}
               onChange={(e) => setDate(e.target.value)}
@@ -237,7 +320,7 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
       </FormField>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={pending}>
-          Log
+          {entry === undefined ? 'Log' : 'Save'}
         </Button>
         <p role="status" className="text-muted-foreground text-sm">
           {logged ? 'Logged.' : ''}
