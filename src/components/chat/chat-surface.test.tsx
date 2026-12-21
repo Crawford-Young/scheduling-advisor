@@ -114,6 +114,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     onRetry,
     onReload,
     loadingNote,
+    composerError,
   }: {
     messages: readonly UIMessage[]
     input: string
@@ -137,6 +138,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     onRetry?: () => void
     onReload?: () => void
     loadingNote?: string
+    composerError?: string
   }) => {
     capturedPanelSubmit = handleSubmit
     capturedAppend = append
@@ -169,6 +171,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
         <button type="button" onClick={onReload}>
           panel-reload
         </button>
+        {composerError !== undefined && <p data-testid="composer-error">{composerError}</p>}
         {inputReplacement ?? (
           <>
             <textarea
@@ -188,6 +191,9 @@ const getTokenBalanceActionMock = vi.fn().mockResolvedValue(50)
 vi.mock('@/server/actions/tokens', () => ({
   getTokenBalanceAction: () => getTokenBalanceActionMock(),
 }))
+
+const reportErrorMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
 const setConversationTitleMock = vi.fn()
 vi.mock('@/server/actions/conversations', () => ({
@@ -229,6 +235,7 @@ describe('ChatSurface', () => {
     capturedCarriedProposals = undefined
     sendMessageMock.mockClear()
     regenerateMock.mockClear()
+    reportErrorMock.mockClear()
     setMessagesMock.mockReset()
     getTokenBalanceActionMock.mockClear()
     getTokenBalanceActionMock.mockResolvedValue(50)
@@ -466,7 +473,9 @@ describe('ChatSurface', () => {
       expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
     })
 
-    it('puts the text back when the create fails, and a retry sends it once', async () => {
+    // #266: the panel drops the submit's promise, so a failed create is handled
+    // here (no unhandled rejection) and said at the composer.
+    it('puts the text back when the create fails, says so, and a retry sends it once', async () => {
       const failure = new Error('create failed')
       const onEnsureConversation = vi
         .fn<() => Promise<{ id: string }>>()
@@ -474,12 +483,14 @@ describe('ChatSurface', () => {
         .mockResolvedValueOnce({ id: 'new-id' })
       renderSurface({ conversation: null, onEnsureConversation })
       type('  hello  ')
-      let thrown: unknown
       await act(async () => {
-        thrown = await submitNow().catch((error: unknown) => error)
+        await expect(submitNow()).resolves.toBeUndefined()
       })
-      // Still reported: the failure is not swallowed.
-      expect(thrown).toBe(failure)
+      // Handled, so reported rather than lost.
+      expect(reportErrorMock).toHaveBeenCalledExactlyOnceWith(failure)
+      expect(screen.getByTestId('composer-error')).toHaveTextContent(
+        "Couldn't start the chat. Your message is back in the box; try again.",
+      )
       expect(sendMessageMock).not.toHaveBeenCalled()
       expect(screen.getByLabelText('chat input')).toHaveValue('  hello  ')
       expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
@@ -487,6 +498,7 @@ describe('ChatSurface', () => {
       await act(async () => {
         await submitNow()
       })
+      expect(screen.queryByTestId('composer-error')).not.toBeInTheDocument()
       expect(onEnsureConversation).toHaveBeenCalledTimes(2)
       expect(sendMessageMock).toHaveBeenCalledTimes(1)
       expect(sendMessageMock).toHaveBeenCalledWith(
@@ -501,7 +513,7 @@ describe('ChatSurface', () => {
       type('hello')
       let pending: Promise<unknown> | undefined
       act(() => {
-        pending = submitNow().catch((error: unknown) => error)
+        pending = submitNow()
       })
       type('newer')
       await act(async () => {

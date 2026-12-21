@@ -10,6 +10,8 @@ import { conversationExpiryFromNow } from '@/server/queries/conversation-expiry'
 import { getNewestTurn } from '@/server/queries/chat-turns'
 import { getChatTurnInFlight } from '@/server/chat-turn-lock'
 import { isReplyPending } from '@/lib/chat/reply-pending'
+import { CONVERSATION_TITLE_MAX_LENGTH } from '@/lib/chat/conversation-title'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { modelTierSchema, type ModelTier } from '@/lib/chat/model-tiers'
 
 export type ConversationType = 'check_in' | 'general'
@@ -27,6 +29,13 @@ interface LatestConversation {
 
 // `conversations.id` is a Postgres uuid: any other id names no conversation.
 const conversationIdSchema = z.guid()
+
+// A title as `ChatSurface` writes it (`conversationTitleFrom`): never longer
+// than an automatic one, and never blank once trimmed.
+const conversationTitleSchema = z.object({
+  conversationId: conversationIdSchema,
+  title: z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH),
+})
 
 /**
  * cybond-specs#48 for the popup (#899, #872): whether the caller's reply in
@@ -84,15 +93,18 @@ export async function createConversation(
 
 /**
  * "New conversation" on Reflections: the caller's general conversation that has
- * no message yet, or a new one when there is none. Repeated taps therefore add
- * no rows, and the chat has its own `/chat/<id>` address from the start. Two
- * taps racing each other can both insert (neon-http has no transactions); the
- * next tap reuses one of the two.
+ * no message yet, or a new one when there is none. Repeated taps of this button
+ * therefore add no rows, and the chat has its own `/chat/<id>` address from the
+ * start. Two taps racing each other can both insert (neon-http has no
+ * transactions); the next tap reuses one of the two. Rate limited, failing
+ * open: it starts no model run, so a down limiter must not stop a person
+ * opening a chat.
  */
 export async function openNewConversation(): Promise<ConversationId> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
   const userId = session.user.id
+  if ((await checkRateLimit(userId)) === 'limited') throw new Error('Too many requests')
 
   const [unused] = await db
     .select({ id: conversations.id })
@@ -113,11 +125,12 @@ export async function openNewConversation(): Promise<ConversationId> {
 
   if (!unused) return insertConversation(userId, 'general')
 
-  // Reopened, so it lives a full term again rather than expiring under the user.
+  // Reopened, so it lives a full term again rather than expiring under the user,
+  // and on the default tier, as a new row would be.
   await db
     .update(conversations)
-    .set({ expiresAt: conversationExpiryFromNow(), updatedAt: new Date() })
-    .where(eq(conversations.id, unused.id))
+    .set({ expiresAt: conversationExpiryFromNow(), model: sql`default`, updatedAt: new Date() })
+    .where(and(eq(conversations.id, unused.id), eq(conversations.userId, userId)))
   return { id: unused.id }
 }
 
@@ -147,21 +160,37 @@ export async function deleteConversation(
   return deleted.length === 0 ? { error: 'not_found' } : {}
 }
 
+/**
+ * Titles the caller's untitled conversation. A client-callable endpoint: the
+ * input is validated (an invalid one changes nothing), identity comes from
+ * `auth()` only, and the write is owner-bound and lands only while the title is
+ * still unset, so a title the chat route wrote first is never replaced.
+ */
 export async function setConversationTitle(conversationId: string, title: string): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
+  const userId = session.user.id
+  const parsed = conversationTitleSchema.safeParse({ conversationId, title })
+  if (!parsed.success) return
 
-  const [row] = await db.select().from(conversations).where(eq(conversations.id, conversationId))
+  const [row] = await db
+    .select({ userId: conversations.userId })
+    .from(conversations)
+    .where(eq(conversations.id, parsed.data.conversationId))
 
   if (!row) return
-  if (row.userId !== session.user.id) throw new Error('Forbidden')
+  if (row.userId !== userId) throw new Error('Forbidden')
 
-  if (row.title === null) {
-    await db
-      .update(conversations)
-      .set({ title, updatedAt: new Date() })
-      .where(eq(conversations.id, conversationId))
-  }
+  await db
+    .update(conversations)
+    .set({ title: parsed.data.title, updatedAt: new Date() })
+    .where(
+      and(
+        eq(conversations.id, parsed.data.conversationId),
+        eq(conversations.userId, userId),
+        isNull(conversations.title),
+      ),
+    )
   // The list on Reflections otherwise keeps a just-started chat as "Untitled"
   // until a reload (#251). It revalidates even when the chat route titled the
   // conversation first at the end of its turn (#237).

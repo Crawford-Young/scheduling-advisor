@@ -39,6 +39,7 @@ vi.mock('@/server/chat-turn-lock', () => ({ getChatTurnInFlight: vi.fn() }))
 vi.mock('@/server/queries/chat-turns', () => ({ getNewestTurn: vi.fn() }))
 const revalidatePathMock = vi.hoisted(() => vi.fn())
 vi.mock('next/cache', () => ({ revalidatePath: (path: string) => revalidatePathMock(path) }))
+vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
 
 import {
   createConversation,
@@ -53,6 +54,8 @@ import {
 import { getConversationMessages } from '@/server/queries/conversations'
 import { getChatTurnInFlight } from '@/server/chat-turn-lock'
 import { getNewestTurn } from '@/server/queries/chat-turns'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { CONVERSATION_TITLE_MAX_LENGTH } from '@/lib/chat/conversation-title'
 import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
@@ -132,6 +135,7 @@ describe('openNewConversation ("New conversation" on Reflections)', () => {
     mockSelectWhere.mockReturnValue({ orderBy: mockOrderBy })
     mockLimit.mockResolvedValue([])
     mockReturning.mockResolvedValue([{ id: 'conv-new' }])
+    vi.mocked(checkRateLimit).mockResolvedValue('ok')
   })
 
   // The chained shape is this suite's own; the suites below resolve `where` directly.
@@ -181,8 +185,40 @@ describe('openNewConversation ("New conversation" on Reflections)', () => {
     const thirtyDays = 30 * 24 * 60 * 60 * 1000
     expect(set.expiresAt.getTime()).toBeGreaterThanOrEqual(before + thirtyDays - 5000)
     expect(set.updatedAt.getTime()).toBeGreaterThanOrEqual(before)
+  })
+
+  // #266: the refresh is owner-bound too, not only the read that found the row.
+  it('binds the refresh of a reused conversation to its id and the session user', async () => {
+    mockLimit.mockResolvedValue([{ id: 'conv-empty' }])
+    await openNewConversation()
     const [target] = mockUpdateWhere.mock.calls[0] as unknown as [SQL]
-    expect(new PgDialect().sqlToQuery(target).params).toEqual(['conv-empty'])
+    const { sql, params } = new PgDialect().sqlToQuery(target)
+    expect(sql).toBe('("conversations"."id" = $1 and "conversations"."user_id" = $2)')
+    expect(params).toEqual(['conv-empty', 'user-1'])
+  })
+
+  // #266: a reused chat opens on the default tier, as a new row would, whatever
+  // tier it was left on.
+  it("resets a reused conversation's model to the column default", async () => {
+    mockLimit.mockResolvedValue([{ id: 'conv-empty' }])
+    await openNewConversation()
+    const [set] = mockUpdateSet.mock.calls[0] as unknown as [{ model: SQL }]
+    expect(new PgDialect().sqlToQuery(set.model).sql).toBe('default')
+  })
+
+  // #266: fails OPEN (the guard's default): it starts no model run, and a down
+  // limiter must not stop a person opening a chat.
+  it('spends the shared limiter for the session user, failing open', async () => {
+    await openNewConversation()
+    expect(checkRateLimit).toHaveBeenCalledExactlyOnceWith('user-1')
+  })
+
+  it('refuses, reading and writing nothing, once the caller is over the limit', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValueOnce('limited')
+    await expect(openNewConversation()).rejects.toThrow('Too many requests')
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('throws Unauthorized, reading and writing nothing, if unauthenticated', async () => {
@@ -191,6 +227,7 @@ describe('openNewConversation ("New conversation" on Reflections)', () => {
     await expect(openNewConversation()).rejects.toThrow('Unauthorized')
     expect(mockSelect).not.toHaveBeenCalled()
     expect(mockInsert).not.toHaveBeenCalled()
+    expect(checkRateLimit).not.toHaveBeenCalled()
   })
 
   it('throws Insert failed when the insert returns no row', async () => {
@@ -255,23 +292,71 @@ describe('deleteConversation', () => {
 
 // ── setConversationTitle ──────────────────────────────────────────────────────
 describe('setConversationTitle', () => {
+  const GUID = '5b1e7c2a-9f4d-4e3b-8a6c-1d2f3e4a5b6c'
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockUpdateWhere.mockResolvedValue(undefined)
   })
 
   it('writes title when currently null', async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: 'conv-1', userId: 'user-1', title: null }])
-    await setConversationTitle('conv-1', 'My planning session')
+    mockSelectWhere.mockResolvedValueOnce([{ id: GUID, userId: 'user-1', title: null }])
+    await setConversationTitle(GUID, 'My planning session')
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'My planning session' }),
     )
   })
 
+  // #266: the unset-title check is the UPDATE's own, so a title written between
+  // a read and the write (the chat route's, #237) is never replaced.
+  it('binds the write to the id, the session user and a still unset title', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ id: GUID, userId: 'user-1', title: null }])
+    await setConversationTitle(GUID, 'My planning session')
+    const [target] = mockUpdateWhere.mock.calls[0] as unknown as [SQL]
+    const { sql, params } = new PgDialect().sqlToQuery(target)
+    expect(sql).toBe(
+      '("conversations"."id" = $1 and "conversations"."user_id" = $2' +
+        ' and "conversations"."title" is null)',
+    )
+    expect(params).toEqual([GUID, 'user-1'])
+  })
+
+  it('stores the title trimmed', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ id: GUID, userId: 'user-1', title: null }])
+    await setConversationTitle(GUID, '  My planning session \n')
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'My planning session' }),
+    )
+  })
+
+  it('takes a title of exactly the automatic title length', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ id: GUID, userId: 'user-1', title: null }])
+    const longest = 'a'.repeat(CONVERSATION_TITLE_MAX_LENGTH)
+    await setConversationTitle(GUID, longest)
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: longest }))
+  })
+
+  // #266: a client-callable endpoint, so its input is checked before any read.
+  it.each([
+    ['an id that is no uuid', 'conv-1', 'Title'],
+    ['an id that is no string', 42, 'Title'],
+    ['an empty title', GUID, ''],
+    ['a title of whitespace alone', GUID, '   \n'],
+    ['a title longer than an automatic one', GUID, 'a'.repeat(CONVERSATION_TITLE_MAX_LENGTH + 1)],
+    ['a title that is no string', GUID, { title: 'x' }],
+  ])('reads, writes and revalidates nothing for %s', async (_case, id, title) => {
+    await expect(
+      setConversationTitle(id as unknown as string, title as unknown as string),
+    ).resolves.toBeUndefined()
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(revalidatePathMock).not.toHaveBeenCalled()
+  })
+
   // #251: the list on /reflections must not keep reading "Untitled" until a reload.
   it('revalidates the Reflections list once the title is written', async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: 'conv-1', userId: 'user-1', title: null }])
-    await setConversationTitle('conv-1', 'My planning session')
+    mockSelectWhere.mockResolvedValueOnce([{ id: GUID, userId: 'user-1', title: null }])
+    await setConversationTitle(GUID, 'My planning session')
     expect(revalidatePathMock).toHaveBeenCalledWith('/reflections')
     expect(mockUpdateWhere.mock.invocationCallOrder[0]).toBeLessThan(
       revalidatePathMock.mock.invocationCallOrder[0]!,
@@ -281,37 +366,29 @@ describe('setConversationTitle', () => {
   // #237: the chat route titles a conversation at the end of its turn, so the
   // client's call usually finds the title set and must still refresh the list.
   it('revalidates the Reflections list when the route titled it first', async () => {
-    mockSelectWhere.mockResolvedValueOnce([
-      { id: 'conv-1', userId: 'user-1', title: 'Existing title' },
-    ])
-    await setConversationTitle('conv-1', 'New title')
+    mockSelectWhere.mockResolvedValueOnce([{ id: GUID, userId: 'user-1', title: 'Existing title' }])
+    await setConversationTitle(GUID, 'New title')
     expect(revalidatePathMock).toHaveBeenCalledExactlyOnceWith('/reflections')
-  })
-
-  it('is a no-op if title already set', async () => {
-    mockSelectWhere.mockResolvedValueOnce([
-      { id: 'conv-1', userId: 'user-1', title: 'Existing title' },
-    ])
-    await setConversationTitle('conv-1', 'New title')
-    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('throws Unauthorized if unauthenticated', async () => {
     const { auth } = await import('@/auth')
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     vi.mocked(auth).mockResolvedValueOnce(null as any)
-    await expect(setConversationTitle('conv-1', 'Title')).rejects.toThrow('Unauthorized')
+    await expect(setConversationTitle(GUID, 'Title')).rejects.toThrow('Unauthorized')
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 
   it('throws Forbidden if user does not own conversation', async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: 'conv-1', userId: 'other-user', title: null }])
-    await expect(setConversationTitle('conv-1', 'Title')).rejects.toThrow('Forbidden')
+    mockSelectWhere.mockResolvedValueOnce([{ id: GUID, userId: 'other-user', title: null }])
+    await expect(setConversationTitle(GUID, 'Title')).rejects.toThrow('Forbidden')
+    expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePathMock).not.toHaveBeenCalled()
   })
 
   it('is a no-op if conversation does not exist', async () => {
     mockSelectWhere.mockResolvedValueOnce([])
-    await setConversationTitle('missing-id', 'Title')
+    await setConversationTitle(GUID, 'Title')
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePathMock).not.toHaveBeenCalled()
   })

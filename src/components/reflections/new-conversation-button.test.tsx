@@ -2,6 +2,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import * as React from 'react'
 import { NewConversationButton } from './new-conversation-button'
+import { reportError } from '@/lib/report-error'
 
 const pushMock = vi.fn()
 const openNewConversationMock = vi.fn()
@@ -13,30 +14,31 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/server/actions/conversations', () => ({
   openNewConversation: (...args: readonly unknown[]) => openNewConversationMock(...args),
 }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
+
+const OPEN_FAILED = "Couldn't open a new chat. Try again."
 
 interface BoundaryState {
-  readonly message: string | null
+  readonly caught: boolean
 }
 
+// Stands in for the segment error boundary, which replaces the whole page.
 class Boundary extends React.Component<React.PropsWithChildren, BoundaryState> {
-  override state: BoundaryState = { message: null }
+  override state: BoundaryState = { caught: false }
 
-  static getDerivedStateFromError(error: Error): BoundaryState {
-    return { message: error.message }
+  static getDerivedStateFromError(): BoundaryState {
+    return { caught: true }
   }
 
   override render(): React.ReactNode {
-    return this.state.message === null ? (
-      this.props.children
-    ) : (
-      <p>Could not open: {this.state.message}</p>
-    )
+    return this.state.caught ? <p>Page replaced</p> : this.props.children
   }
 }
 
 describe('NewConversationButton', () => {
   beforeEach(() => {
     pushMock.mockClear()
+    vi.mocked(reportError).mockClear()
     openNewConversationMock.mockReset().mockResolvedValue({ id: 'conv-new' })
   })
 
@@ -96,18 +98,42 @@ describe('NewConversationButton', () => {
     expect(openNewConversationMock).toHaveBeenCalledOnce()
   })
 
-  // A failed open is the segment error boundary's to show (it offers a retry).
-  it('hands a failed open to the error boundary and navigates nowhere', async () => {
-    openNewConversationMock.mockRejectedValueOnce(new Error('down'))
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+  // #266: a failed open says so beside the button and leaves the page as it
+  // was, so nothing unsaved on it is lost to the segment error boundary.
+  it('shows a failed open inline, keeping the page, and navigates nowhere', async () => {
+    const failure = new Error('down')
+    openNewConversationMock.mockRejectedValueOnce(failure)
     render(
       <Boundary>
+        <input aria-label="Unsaved note" defaultValue="half a thought" />
         <NewConversationButton />
       </Boundary>,
     )
     fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
-    expect(await screen.findByText('Could not open: down')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(OPEN_FAILED)
+    expect(screen.queryByText('Page replaced')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Unsaved note')).toHaveValue('half a thought')
     expect(pushMock).not.toHaveBeenCalled()
-    vi.restoreAllMocks()
+    // Handled, so it is reported rather than lost.
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(failure)
+    // The button takes the next press once the failed one has ended.
+    await vi.waitFor(() =>
+      expect(screen.getByRole('button', { name: 'New conversation' })).toHaveAttribute(
+        'aria-disabled',
+        'false',
+      ),
+    )
+  })
+
+  it('clears the error when the next press opens the chat', async () => {
+    openNewConversationMock.mockRejectedValueOnce(new Error('down'))
+    render(<NewConversationButton />)
+    const button = screen.getByRole('button', { name: 'New conversation' })
+    fireEvent.click(button)
+    await screen.findByRole('alert')
+    await vi.waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'))
+    fireEvent.click(button)
+    await vi.waitFor(() => expect(pushMock).toHaveBeenCalledWith('/chat/conv-new'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
