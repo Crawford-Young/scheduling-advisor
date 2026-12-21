@@ -20,7 +20,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
 import { MAX_TEMPLATE_NAME_LENGTH, MAX_TEMPLATE_TITLE_LENGTH } from '@/lib/event-templates'
-import { GEAR_GROUPS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
+import { GEAR_GROUPS, MAX_GEAR_NAME_LENGTH, type GearGroup } from '@/lib/gear'
 import {
   GOOGLE_CALENDAR_ACCESS_ROLES,
   GOOGLE_LINK_KINDS,
@@ -771,10 +771,12 @@ export const seriesMergeEvents = pgTable(
 // ── My gear ──────────────────────────────────────────────────────────────────
 // What a person owns, one row per item. `name` is the display form and
 // `name_key` the matching form (src/lib/gear.ts normalises both); a name
-// exists once per person whatever its group, since the group is only where the
-// item is shown. OWNER-ONLY: never in a friend, profile, search, Cy or MCP
+// exists once per person whatever its series, since the series is only where
+// the item is shown. OWNER-ONLY: never in a friend, profile, search, Cy or MCP
 // shape (tests/unit/gear-privacy.test.ts, docs/agents/gear.md). Account
 // deletion cascades.
+// What an insert that leaves out the old group column stores (migration 0060, #786).
+const GEAR_DEFAULT_GROUP: GearGroup = 'other'
 const GEAR_GROUP_LITERALS = sql.raw(GEAR_GROUPS.map((group) => `'${group}'`).join(','))
 const GEAR_NAME_LENGTH_RANGE = sql.raw(`BETWEEN 1 AND ${MAX_GEAR_NAME_LENGTH}`)
 
@@ -787,7 +789,11 @@ export const userGear = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     nameKey: text('name_key').notNull(),
-    activityGroup: text('activity_group', { enum: GEAR_GROUPS }).notNull(),
+    // On its way out (#786): an insert that leaves it out stores 'other'
+    // (migration 0060) until the contract migration drops it and its CHECK.
+    activityGroup: text('activity_group', { enum: GEAR_GROUPS })
+      .notNull()
+      .default(GEAR_DEFAULT_GROUP),
     // The series this item is shown under (#758). Null, an unmarked series or a
     // deleted one (the FK nulls it) all mean Other: no item is ever lost.
     seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),

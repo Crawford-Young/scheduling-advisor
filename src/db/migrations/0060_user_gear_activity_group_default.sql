@@ -1,0 +1,1 @@
+ALTER TABLE "user_gear" ALTER COLUMN "activity_group" SET DEFAULT 'other';

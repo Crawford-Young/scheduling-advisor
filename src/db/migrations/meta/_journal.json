@@ -421,6 +421,13 @@
       "when": 1797862094992,
       "tag": "0059_events_user_end_index",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797882747404,
+      "tag": "0060_user_gear_activity_group_default",
+      "breakpoints": true
     }
   ]
 }
