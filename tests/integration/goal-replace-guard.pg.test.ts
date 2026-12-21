@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 // Any other failure of the batch must throw, not read as a refusal: a
 // division by zero (what the old `1 / count(*)` guard was matched by), raised
 // here by a test-only trigger on goal_targets, and a 22P02 that does not name
-// the marker.
+// the marker. A target that breaks a CHECK rolls the whole edit back (#228).
 
 vi.mock('server-only', () => ({}))
 
@@ -17,7 +17,7 @@ import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { goals, goalTargets, users } from '@/db/schema'
 import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
-import { resetDatabase } from '../e2e/support/database'
+import { goalRowCounts, goalTargetRows, resetDatabase } from '../e2e/support/database'
 
 const OWNER = '7a000000-0000-4000-8000-00000000007a'
 const DAY_MS = 86_400_000
@@ -134,6 +134,43 @@ describe('replaceGoal on Postgres', () => {
       message: 'not the guard',
     })
     expect(await titleOf(goalId)).toBe('Divided')
+  })
+
+  it('rolls back a whole edit when one target breaks a CHECK', async () => {
+    // The create batch's rollback case (tests/e2e/signed-in/goals-batch.spec.ts), for an edit: the
+    // rename, the new measure, the kept target's update and the dropped target's delete all come
+    // before the broken target in the same batch and are valid on their own.
+    const goalId = randomUUID()
+    const measureId = randomUUID()
+    await writeNewGoal(db, {
+      userId: OWNER,
+      goalId,
+      title: 'Checked',
+      startedOn: dateIn(-STARTED_DAYS_AGO),
+      measures: [{ id: measureId, name: 'Checked km', dimension: 'distance', freeUnit: null }],
+      targets: [
+        { ...target(measureId), label: 'Kept' },
+        { ...target(measureId), label: 'Dropped' },
+      ],
+      now: new Date(),
+    })
+    const before = await goalTargetRows(goalId)
+    const counts = await goalRowCounts(OWNER)
+    const added = randomUUID()
+    const broken: GoalWritePlan = {
+      ...edit(goalId, measureId, 'Checked, renamed'),
+      measures: [{ id: added, name: 'Checked pages', dimension: 'count', freeUnit: null }],
+      targets: [
+        { ...target(measureId), id: before[0]!.id, label: 'Kept, renamed' },
+        { ...target(added), label: 'New' },
+        // A range target with no high value breaks `gt_range_shape`.
+        { ...target(measureId), label: 'Broken', kind: 'range', aggregation: 'avg' },
+      ],
+    }
+    await expect(replaceGoal(db, broken)).rejects.toThrow(/gt_range_shape/)
+    expect(await titleOf(goalId)).toBe('Checked')
+    expect(await goalTargetRows(goalId)).toEqual(before)
+    expect(await goalRowCounts(OWNER)).toEqual(counts)
   })
 
   it('throws an invalid-text error that does not name the marker, and writes nothing', async () => {

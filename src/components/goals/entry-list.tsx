@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { Trash2 } from 'lucide-react'
+import { Pencil, Trash2 } from 'lucide-react'
 import { deleteMeasureEntry } from '@/server/actions/measures'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import type { EntryView } from '@/lib/goals/view'
@@ -16,13 +16,21 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
   toast,
 } from '@/lib/ui'
+import { MeasureLogForm, type LoggedMeasure } from './measure-log-form'
 
 const DELETE_ERROR = 'Could not delete the entry. Try again.'
 
 interface EntryListProps {
-  readonly measureName: string
+  readonly measure: LoggedMeasure
+  /** The viewer's local date from the server, for the edit form's date bounds. */
+  readonly today: string
   /** Newest first. */
   readonly entries: readonly EntryView[]
   readonly totalEntries: number
@@ -32,13 +40,18 @@ function describeEntry(entry: EntryView): string {
   return `${entry.amount} on ${entry.dateLabel}`
 }
 
-/** A measure's logged values, newest first, each deletable after a confirmation. */
+/**
+ * A measure's logged values, newest first, each editable in a dialog
+ * (`updateMeasureEntry`) and deletable after a confirmation.
+ */
 export function EntryList({
-  measureName,
+  measure,
+  today,
   entries,
   totalEntries,
 }: EntryListProps): React.JSX.Element {
   const router = useRouter()
+  const [editing, setEditing] = React.useState<EntryView | null>(null)
   const [pendingDelete, setPendingDelete] = React.useState<EntryView | null>(null)
   const [deleting, startTransition] = React.useTransition()
 
@@ -65,7 +78,7 @@ export function EntryList({
 
   return (
     <div className="space-y-2">
-      <ul aria-label={`${measureName} entries`} className="divide-y rounded-lg border">
+      <ul aria-label={`${measure.name} entries`} className="divide-y rounded-lg border">
         {entries.map((entry) => (
           <li key={entry.id} className="flex items-center gap-3 px-3 py-2 text-sm">
             <div className="min-w-0 flex-1">
@@ -77,6 +90,15 @@ export function EntryList({
                 <p className="text-muted-foreground truncate">{entry.note}</p>
               )}
             </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={`Edit ${describeEntry(entry)}`}
+              onClick={() => setEditing(entry)}
+            >
+              <Pencil aria-hidden="true" />
+            </Button>
             <Button
               type="button"
               variant="ghost"
@@ -95,6 +117,29 @@ export function EntryList({
           {`Showing the newest ${entries.length} of ${totalEntries} entries.`}
         </p>
       )}
+      <Dialog
+        open={editing !== null}
+        // No trigger: the edit buttons open it, so any change is a close.
+        onOpenChange={() => setEditing(null)}
+      >
+        <DialogContent className={DIALOG_GUTTER_CLASS}>
+          <DialogHeader>
+            <DialogTitle>Edit entry</DialogTitle>
+            <DialogDescription>
+              {editing !== null && `${measure.name}: ${describeEntry(editing)}`}
+            </DialogDescription>
+          </DialogHeader>
+          {editing !== null && (
+            <MeasureLogForm
+              key={editing.id}
+              measure={measure}
+              today={today}
+              entry={editing}
+              onSaved={() => setEditing(null)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
       <AlertDialog
         open={pendingDelete !== null}
         // No trigger: the trash buttons open it, so any change is a close.

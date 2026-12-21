@@ -8,14 +8,19 @@ import { MeasureLogForm } from './measure-log-form'
 
 const refreshMock = vi.hoisted(() => vi.fn())
 const logMock = vi.hoisted(() => vi.fn())
+const updateMock = vi.hoisted(() => vi.fn())
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
 vi.mock('@/server/actions/measures', () => ({
   logMeasureEntry: (input: unknown) => logMock(input),
+  updateMeasureEntry: (input: unknown) => updateMock(input),
 }))
 
 const MEASURE_ID = '33333333-3333-4333-8333-333333333333'
 const TODAY = '2027-02-18'
+const ENTRY_ID = '44444444-4444-4444-8444-444444444444'
+/** 80 kg stored, shown to a pounds user as 176.4 lb. */
+const ENTRY = { id: ENTRY_ID, date: '2027-02-14', value: 80, typed: 176.4, note: 'Morning' }
 
 function measure(overrides: Partial<MeasureView> = {}): MeasureView {
   return {
@@ -38,6 +43,8 @@ beforeEach(() => {
   refreshMock.mockReset()
   logMock.mockReset()
   logMock.mockResolvedValue({ data: { id: 'e1' } })
+  updateMock.mockReset()
+  updateMock.mockResolvedValue({ data: { id: ENTRY_ID } })
 })
 
 describe('MeasureLogForm', () => {
@@ -252,5 +259,141 @@ describe('MeasureLogForm', () => {
     const { container } = render(<MeasureLogForm measure={measure()} today={TODAY} />)
     await user.click(form().getByRole('button', { name: 'Log' }))
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  describe('editing an entry', () => {
+    const EDIT = 'Edit Weight entry'
+
+    it('opens with the entry’s value, day and note, and saves an untouched value as stored', async () => {
+      const user = userEvent.setup()
+      const onSaved = vi.fn()
+      render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} onSaved={onSaved} />)
+      const f = form(EDIT)
+      expect(f.getByLabelText('Value (lb)')).toHaveValue(176.4)
+      expect(f.getByLabelText('Date')).toHaveValue('2027-02-14')
+      expect(f.getByLabelText('Note (optional)')).toHaveValue('Morning')
+      await user.clear(f.getByLabelText('Note (optional)'))
+      await user.type(f.getByLabelText('Note (optional)'), 'New scale')
+      await user.click(f.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(onSaved).toHaveBeenCalled())
+      // Display rounding never moves a value the person left alone: it goes back in kg, exact.
+      expect(updateMock).toHaveBeenCalledWith({
+        id: ENTRY_ID,
+        measureId: MEASURE_ID,
+        value: 80,
+        unit: 'kg',
+        date: '2027-02-14',
+        note: 'New scale',
+      })
+      expect(refreshMock).toHaveBeenCalled()
+      expect(logMock).not.toHaveBeenCalled()
+    })
+
+    it('sends a changed value in the preferred unit, a new day and no emptied note', async () => {
+      const user = userEvent.setup()
+      render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} />)
+      const f = form(EDIT)
+      await user.clear(f.getByLabelText('Value (lb)'))
+      await user.type(f.getByLabelText('Value (lb)'), '175')
+      await user.clear(f.getByLabelText('Date'))
+      await user.type(f.getByLabelText('Date'), '2027-02-15')
+      await user.clear(f.getByLabelText('Note (optional)'))
+      await user.click(f.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+      expect(updateMock.mock.lastCall?.[0]).toEqual({
+        id: ENTRY_ID,
+        measureId: MEASURE_ID,
+        value: 175,
+        unit: 'lb',
+        date: '2027-02-15',
+      })
+    })
+
+    it('sends an untouched distance back in km', async () => {
+      const user = userEvent.setup()
+      render(
+        <MeasureLogForm
+          measure={measure({ name: 'Run', dimension: 'distance', inputUnit: 'mi' })}
+          today={TODAY}
+          entry={{ ...ENTRY, value: 18, typed: 11.18, note: null }}
+        />,
+      )
+      const f = form('Edit Run entry')
+      expect(f.getByLabelText('Value (mi)')).toHaveValue(11.18)
+      expect(f.getByLabelText('Note (optional)')).toHaveValue('')
+      await user.click(f.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalled())
+      expect(updateMock.mock.lastCall?.[0]).toMatchObject({ value: 18, unit: 'km' })
+    })
+
+    it('opens a duration as hours and minutes and sends an untouched one as stored', async () => {
+      const user = userEvent.setup()
+      render(
+        <MeasureLogForm
+          measure={measure({ name: 'Sleep', dimension: 'duration', inputUnit: null })}
+          today={TODAY}
+          entry={{ ...ENTRY, value: 450.4, typed: 450 }}
+        />,
+      )
+      const f = form('Edit Sleep entry')
+      expect(f.getByLabelText('Hours')).toHaveValue(7)
+      expect(f.getByLabelText('Minutes')).toHaveValue(30)
+      await user.click(f.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalled())
+      expect(updateMock.mock.lastCall?.[0]).toEqual({
+        id: ENTRY_ID,
+        measureId: MEASURE_ID,
+        value: 450.4,
+        date: '2027-02-14',
+        note: 'Morning',
+      })
+      await user.clear(f.getByLabelText('Minutes'))
+      await user.type(f.getByLabelText('Minutes'), '45')
+      await user.click(f.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(2))
+      expect(updateMock.mock.lastCall?.[0]).toMatchObject({ value: 465 })
+    })
+
+    it('opens a done entry on its result', () => {
+      render(
+        <MeasureLogForm
+          measure={measure({ name: 'Stretch', dimension: 'done', inputUnit: null })}
+          today={TODAY}
+          entry={{ ...ENTRY, value: 0, typed: 0 }}
+        />,
+      )
+      expect(form('Edit Stretch entry').getByLabelText('Result')).toHaveValue('0')
+    })
+
+    it('lets the date field reach back to an entry older than the window', () => {
+      render(
+        <MeasureLogForm
+          measure={measure()}
+          today={TODAY}
+          entry={{ ...ENTRY, date: '2025-06-01' }}
+        />,
+      )
+      const date = form(EDIT).getByLabelText('Date')
+      expect(date).toHaveValue('2025-06-01')
+      expect(date).toHaveAttribute('min', '2025-06-01')
+      expect(date).toHaveAttribute('max', TODAY)
+    })
+
+    it('shows a refusal or a failed save, and stays open', async () => {
+      const user = userEvent.setup()
+      const onSaved = vi.fn()
+      updateMock.mockResolvedValueOnce({ error: 'Entry not found' })
+      render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} onSaved={onSaved} />)
+      const f = form(EDIT)
+      await user.click(f.getByRole('button', { name: 'Save' }))
+      expect(await f.findByRole('alert')).toHaveTextContent('Entry not found')
+      updateMock.mockRejectedValueOnce(new Error('network down'))
+      await user.click(f.getByRole('button', { name: 'Save' }))
+      await waitFor(() =>
+        expect(f.getByRole('alert')).toHaveTextContent('Could not save the entry. Try again.'),
+      )
+      expect(onSaved).not.toHaveBeenCalled()
+      expect(refreshMock).not.toHaveBeenCalled()
+    })
   })
 })

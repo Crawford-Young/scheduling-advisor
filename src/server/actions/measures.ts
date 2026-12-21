@@ -130,7 +130,11 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
   return { data: { id: savedId } }
 }
 
-/** Edits one of the caller's entries: value (in `unit`), day and note. */
+/**
+ * Edits one of the caller's entries: value (in `unit`), day and note. A moved
+ * entry's new day must be in the backfill window; one kept on its day is saved
+ * there however old (#228).
+ */
 export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
   let caller: SignedIn | Failure
   try {
@@ -152,8 +156,6 @@ export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
   }
   const now = new Date()
   const today = localDateKey(now, zone)
-  const dateError = entryDateError(date, today)
-  if (dateError !== null) return { error: dateError }
 
   const owned = and(eq(measureEntries.id, id), eq(measureEntries.userId, caller.userId))
   // The composite (measure_id, user_id) FK makes the measure the caller's too.
@@ -176,6 +178,9 @@ export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
   if (!entry || (measureId !== undefined && measureId !== entry.measureId)) {
     return { error: 'Entry not found' }
   }
+  // The window bounds a day the caller picks: an entry kept on its own day stays editable (#228).
+  const dateError = date === entry.localDate ? null : entryDateError(date, today)
+  if (dateError !== null) return { error: dateError }
   const canonical = canonicalEntryValue(entry.dimension, value, unit)
   if ('error' in canonical) return { error: canonical.error }
 
