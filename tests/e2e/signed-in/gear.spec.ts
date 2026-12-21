@@ -176,7 +176,7 @@ for (const viewport of VIEWPORTS) {
       await expect(usesGear).toBeChecked()
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
       await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
-      expect(await seriesUsesGear(seriesId)).toBe(true)
+      await expect.poll(() => seriesUsesGear(seriesId), { timeout: SETTLE_TIMEOUT_MS }).toBe(true)
 
       await openMe(page)
       await expect(section(page, TRAIL).getByRole('heading', { level: 3 })).toHaveText(TRAIL)

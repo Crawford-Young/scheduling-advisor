@@ -198,7 +198,9 @@ test('pick, sync, delete, reselect and disconnect with remove', async ({ page, u
     timeout: SETTLE_TIMEOUT_MS,
   })
   await expect(importSection(page)).toHaveCount(0)
-  expect(titlesOf(await teamEvents(userId))).toEqual([fixed.title])
+  await expect
+    .poll(async () => titlesOf(await teamEvents(userId)), { timeout: SETTLE_TIMEOUT_MS })
+    .toEqual([fixed.title])
 })
 
 for (const theme of THEMES) {
