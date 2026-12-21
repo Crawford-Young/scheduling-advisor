@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 // A rule edit on an IMPORTED series against a real Postgres (#416,
 // docs/agents/google-import.md). The edit rebuilds the series' upcoming
@@ -31,6 +31,11 @@ const CAL = 'person@example.com'
 const MASTER = 'gym0416'
 const MS_PER_MINUTE = 60_000
 const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE
+/**
+ * The suite's "now": the clock is pinned here (Date only), so the code under test and the
+ * assertions agree on what is upcoming and no case depends on the day it runs.
+ */
+const REFERENCE_NOW = new Date('2031-06-11T10:00:00.000Z')
 const START_MINUTES = 6 * 60
 const OLD_DURATION_MIN = 30
 /** The edit: a longer session at the same time, so every slot keeps its instant. */
@@ -58,6 +63,7 @@ interface Seeded {
 }
 
 beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: REFERENCE_NOW })
   await resetDatabase()
   await db.insert(users).values([
     { id: OWNER, email: 'pg-import@example.test', name: 'Owner', username: 'pg_import' },
@@ -73,6 +79,10 @@ beforeAll(async () => {
   })
 })
 
+afterAll(() => {
+  vi.useRealTimers()
+})
+
 async function upcomingOf(seriesId: string) {
   return db
     .select({ id: events.id, startAt: events.startAt, endAt: events.endAt })
@@ -81,7 +91,7 @@ async function upcomingOf(seriesId: string) {
       and(
         eq(events.seriesId, seriesId),
         eq(events.status, 'pending'),
-        gt(events.startAt, new Date()),
+        gt(events.startAt, REFERENCE_NOW),
       ),
     )
     .orderBy(asc(events.startAt))
@@ -184,7 +194,7 @@ function planted(
     readonly fixed: boolean
   },
 ) {
-  const midnight = Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY
+  const midnight = Math.floor(REFERENCE_NOW.getTime() / MS_PER_DAY) * MS_PER_DAY
   const startAt = new Date(midnight + daysAhead * MS_PER_DAY + OFF_SLOT_MS)
   return {
     ...owner,
@@ -312,7 +322,7 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
           eq(events.seriesId, seeded.id),
           eq(events.userId, OWNER),
           eq(events.status, 'pending'),
-          gt(events.startAt, new Date()),
+          gt(events.startAt, REFERENCE_NOW),
           eq(events.fixed, true),
         ),
       )
@@ -356,7 +366,7 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
           eq(events.seriesId, seeded.id),
           eq(events.userId, OWNER),
           eq(events.status, 'pending'),
-          gt(events.startAt, new Date()),
+          gt(events.startAt, REFERENCE_NOW),
           eq(events.fixed, false),
         ),
       )
@@ -402,7 +412,7 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
   // (#285): the same save's new lead time reaches them too, re-armed (#480).
   it('gives the rows it keeps a new reminder from the same save, and no other row', async () => {
     const seeded = await seedImported('Gym, reminded', `${MASTER}g`)
-    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    const sentAt = new Date(REFERENCE_NOW.getTime() - MS_PER_DAY)
     await db.update(events).set({ reminderSentAt: sentAt }).where(eq(events.id, seeded.overrideId))
     const [ownFixed] = await db
       .insert(events)
@@ -447,7 +457,7 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
 
   it('keeps the stamp of a kept row already on the new lead time (#490)', async () => {
     const seeded = await seedImported('Gym, same lead', `${MASTER}i`)
-    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    const sentAt = new Date(REFERENCE_NOW.getTime() - MS_PER_DAY)
     const [ownFixed] = await db
       .insert(events)
       .values({
@@ -482,7 +492,7 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
 
   it('re-arms only the rows whose lead time changes on a reminder-only save (#490)', async () => {
     const seeded = await seedImported('Gym, reminder only', `${MASTER}j`)
-    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    const sentAt = new Date(REFERENCE_NOW.getTime() - MS_PER_DAY)
     const base = { userId: OWNER, status: 'pending', fixed: false } as const
     const rows = await db
       .insert(events)
@@ -524,7 +534,7 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
   // #508: the scoped re-arm CASE with a null bound parameter.
   it('re-arms only the rows not already off on a reminder-only save that turns it off', async () => {
     const seeded = await seedImported('Gym, reminder only off', `${MASTER}o`)
-    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    const sentAt = new Date(REFERENCE_NOW.getTime() - MS_PER_DAY)
     const base = { userId: OWNER, status: 'pending', fixed: false } as const
     await updateSeriesFor(OWNER, { id: seeded.id, remindMinutesBefore: REMIND_30_MIN_BEFORE })
     const rows = await db
@@ -617,7 +627,7 @@ describe('an "All in series" lead-time edit (#509)', () => {
     })
     if (!('data' in created)) throw new Error('the series was not created')
     const [first, second, third] = await upcomingOf(created.data.id)
-    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    const sentAt = new Date(REFERENCE_NOW.getTime() - MS_PER_DAY)
     await db
       .update(events)
       .set({ remindMinutesBefore: REMIND_10_MIN_BEFORE, reminderSentAt: sentAt })
