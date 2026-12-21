@@ -3,8 +3,9 @@ import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
 // Migration 0060 (#786): `user_gear.activity_group` gets DEFAULT 'other', so an
 // insert that leaves the column out is stored, ahead of the contract
 // migration that drops it (0061). The schema is taken back to before 0060 (the
-// column put back as 0061 found it, then its default dropped), an insert without the column is refused, the migration's
-// own statements are sent as the neon-http migrator sends them, and then:
+// column as it stood before 0061, then its default dropped), an insert without
+// the column is refused, the migration's own statements are sent as the
+// neon-http migrator sends them, and then:
 // an insert without the column stores 'other', the old code's insert naming
 // 'other' still works, the column stays NOT NULL and its CHECK still holds,
 // and a re-run changes nothing. Only the session (auth()), the limiter,
