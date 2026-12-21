@@ -22,6 +22,7 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  seriesMatchKey,
   uidKey,
   uidKeyOf,
   withDonors,
@@ -343,6 +344,240 @@ describe('planSync: first sync', () => {
       }),
     )
     expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'active', kind: 'event' })
+  })
+})
+
+describe('planSync: the first sync’s series and instance match (#415)', () => {
+  const GYM_ID = 'gym0001'
+  const GYM_CHILDREN = FIRST.filter((item) => item.recurringEventId === GYM_ID)
+  /** The person's own series, as Google's Gym master would make it. */
+  const mine = (fields: Partial<SeriesRow> = {}) => seriesMatchKey(seriesRow('mine', fields))
+  const planGym = (key: string, firstSync = true) =>
+    planSync(
+      state({
+        firstSync,
+        items: [GYM, ...GYM_CHILDREN],
+        seriesMatches: map([[key, 'mine']]),
+      }),
+    )
+
+  it('suppresses a master matching the person’s series, and imports none of it', () => {
+    const p = planGym(mine())
+    expect(linkOf(p, GYM_ID)).toEqual(
+      expect.objectContaining({
+        kind: 'series',
+        state: 'suppressed',
+        suppression: 'match',
+        seriesId: null,
+        eventId: null,
+      }),
+    )
+    // No second series, no generation to fill one, and no child of it imported.
+    expect(p.seriesInserts).toEqual([])
+    expect(p.generations).toEqual([])
+    expect(p.eventInserts).toEqual([])
+    expect(p.links.map((l) => l.googleEventId)).toEqual([GYM_ID])
+    expect(p.summary).toMatchObject({ created: 0, updated: 0, removed: 0 })
+  })
+
+  it('compares the title trimmed and in any case, and the weekdays in any order', () => {
+    const p = planGym(mine({ title: '  gYM ', weekdays: [5, 1, 3, 3] }))
+    expect(linkOf(p, GYM_ID)).toMatchObject({ state: 'suppressed', suppression: 'match' })
+  })
+
+  it.each([
+    // Google's whole-second UNTIL against Cybond's end of that day.
+    [
+      'UNTIL',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20270130T045959Z',
+      '2027-01-30T04:59:59.999Z',
+    ],
+    // COUNT=3 ends on Friday 2026-11-06; Cybond ends that day in New York.
+    ['COUNT', 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=3', '2026-11-07T04:59:59.999Z'],
+  ])('matches a master ending by %s against the series ending that day', (_n, rule, until) => {
+    const ended: GoogleEvent = { ...GYM, recurrence: [rule] }
+    const p = planSync(
+      state({
+        items: [ended],
+        seriesMatches: map([[mine({ until: new Date(until) }), 'mine']]),
+      }),
+    )
+    expect(linkOf(p, GYM_ID)).toMatchObject({ state: 'suppressed', suppression: 'match' })
+    expect(p.seriesInserts).toEqual([])
+  })
+
+  it.each([
+    ['title', { title: 'Swim' }],
+    ['first start', { startsAt: new Date('2026-11-04T12:00:00Z') }],
+    ['weekdays', { weekdays: [1, 3] }],
+    ['frequency', { freq: 'daily', weekdays: null }],
+    ['end', { until: new Date('2027-06-01T00:00:00Z') }],
+  ] as const)('imports the master as a series when the %s differs', (_name, fields) => {
+    const p = planGym(mine(fields as Partial<SeriesRow>))
+    expect(linkOf(p, GYM_ID)).toMatchObject({ kind: 'series', state: 'active' })
+    expect(p.seriesInserts).toHaveLength(1)
+  })
+
+  it('matches a series only on the first sync', () => {
+    const p = planGym(mine(), false)
+    expect(linkOf(p, GYM_ID)).toMatchObject({ kind: 'series', state: 'active' })
+    expect(p.seriesInserts).toHaveLength(1)
+  })
+
+  it('never matches a master the mapper cannot repeat: its instances are matched instead', () => {
+    const team = seriesMatchKey(seriesRow('mine', { title: 'Team sync', freq: 'weekly' }))
+    const p = planSync(state({ items: [TEAM], seriesMatches: map([[team, 'mine']]) }))
+    expect(linkOf(p, 'teamsync0001')).toMatchObject({ kind: 'fallback', state: 'active' })
+  })
+
+  describe('a fallback instance', () => {
+    const { from, through } = expansionWindow(NOW)
+    const INSTANCE: GoogleEvent = {
+      id: 'teamsync0001_20270112T150000Z',
+      etag: '"i1"',
+      status: 'confirmed',
+      summary: 'Team sync',
+      recurringEventId: 'teamsync0001',
+      originalStartTime: { dateTime: '2027-01-12T10:00:00-05:00' },
+      start: { dateTime: '2027-01-12T10:00:00-05:00' },
+      end: { dateTime: '2027-01-12T10:30:00-05:00' },
+    }
+    const INSTANCE_START = new Date('2027-01-12T15:00:00Z')
+    const planTeam = (key: string, extra: Partial<SyncState> = {}) =>
+      planSync(
+        state({
+          items: [TEAM],
+          expansions: [
+            { masterId: 'teamsync0001', from, through, full: true, instances: [INSTANCE] },
+          ],
+          matches: map([[key, 'mine']]),
+          ...extra,
+        }),
+      )
+
+    it('matching the person’s event by title and start is suppressed, not imported', () => {
+      const p = planTeam(matchKey('Team sync', INSTANCE_START))
+      expect(linkOf(p, INSTANCE.id!)).toEqual(
+        expect.objectContaining({
+          kind: 'instance',
+          state: 'suppressed',
+          suppression: 'match',
+          eventId: null,
+          recurringEventId: 'teamsync0001',
+          originalStartAt: INSTANCE_START,
+        }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(p.summary).toMatchObject({ fallbackEvents: 0, fallbackMasters: 1 })
+    })
+
+    it('listed as an exception is matched the same way', () => {
+      const p = planSync(
+        state({
+          items: [TEAM, INSTANCE],
+          matches: map([[matchKey('Team sync', INSTANCE_START), 'mine']]),
+        }),
+      )
+      expect(linkOf(p, INSTANCE.id!)).toMatchObject({ state: 'suppressed', suppression: 'match' })
+      expect(p.eventInserts).toEqual([])
+    })
+
+    it.each([
+      ['title', matchKey('Standup', INSTANCE_START)],
+      ['start', matchKey('Team sync', new Date('2027-01-12T15:30:00Z'))],
+    ])('is imported when the %s differs', (_name, key) => {
+      const p = planTeam(key)
+      expect(linkOf(p, INSTANCE.id!)).toMatchObject({ kind: 'instance', state: 'active' })
+      expect(p.eventInserts).toHaveLength(1)
+    })
+
+    it('is matched only on the first sync', () => {
+      const p = planTeam(matchKey('Team sync', INSTANCE_START), { firstSync: false })
+      expect(linkOf(p, INSTANCE.id!)).toMatchObject({ kind: 'instance', state: 'active' })
+    })
+  })
+})
+
+describe('seriesMatchKey', () => {
+  it('reads only the title, first start and rule, each normalized', () => {
+    const base = seriesMatchKey(seriesRow('a'))
+    expect(seriesMatchKey(seriesRow('b', { title: ' GYM', weekdays: [3, 1, 5] }))).toBe(base)
+    // Text, zone, length and time are not the rule: the first start already fixes the time.
+    expect(
+      seriesMatchKey(
+        seriesRow('c', { description: 'x', durationMin: 90, timeZone: 'UTC', startMinutes: 1 }),
+      ),
+    ).toBe(base)
+    expect(seriesMatchKey(seriesRow('d', { startsAt: null }))).not.toBe(base)
+    expect(
+      seriesMatchKey(seriesRow('e', { freq: 'monthly', weekdays: null, dayOfMonth: 2 })),
+    ).not.toBe(
+      seriesMatchKey(
+        seriesRow('f', { freq: 'monthly', weekdays: null, nthOrdinal: 1, nthWeekday: 1 }),
+      ),
+    )
+  })
+
+  describe('the end is the last occurrence it allows', () => {
+    // Mon/Wed/Fri at 07:00 New York; 2027-01-29 is a Friday.
+    const key = (until: Date | null, fields: Partial<SeriesRow> = {}) =>
+      seriesMatchKey(seriesRow('u', { until, ...fields }))
+
+    it('reads Google’s whole-second UNTIL and Cybond’s end of day as one end', () => {
+      const cybond = new Date('2027-01-30T04:59:59.999Z')
+      const google = new Date('2027-01-30T04:59:59.000Z')
+      expect(key(google)).toBe(key(cybond))
+    })
+
+    it('reads an UNTIL at the last slot’s start and the end of that day as one end', () => {
+      const atSlot = new Date('2027-01-29T12:00:00.000Z')
+      const endOfDay = new Date('2027-01-30T04:59:59.999Z')
+      expect(key(atSlot)).toBe(key(endOfDay))
+      // The days after the last slot (Sat, Sun) allow no more occurrences either.
+      expect(key(new Date('2027-01-31T04:59:59.999Z'))).toBe(key(endOfDay))
+    })
+
+    it('tells ends that allow different occurrences apart, and an end from no end', () => {
+      const friday = new Date('2027-01-30T04:59:59.999Z')
+      const wednesday = new Date('2027-01-28T04:59:59.999Z')
+      expect(key(wednesday)).not.toBe(key(friday))
+      expect(key(friday)).not.toBe(key(null))
+    })
+
+    it('falls back to the instant when no occurrence is allowed, the series has no first start or none in a zone', () => {
+      const early = new Date('2026-11-01T04:59:59.999Z')
+      expect(key(early)).not.toBe(key(new Date('2026-11-01T04:59:59.000Z')))
+      const noStart = { startsAt: null }
+      expect(key(early, noStart)).not.toBe(key(new Date('2026-11-01T04:59:59.000Z'), noStart))
+    })
+
+    it('reads a series with no zone in UTC', () => {
+      const utc = { timeZone: null, startsAt: new Date('2026-11-02T07:00:00Z'), startMinutes: 420 }
+      expect(key(new Date('2027-01-29T07:00:00.000Z'), utc)).toBe(
+        key(new Date('2027-01-29T23:59:59.999Z'), utc),
+      )
+    })
+
+    it('finds a yearly rule’s last occurrence up to a year before its end', () => {
+      const yearly = { freq: 'yearly', weekdays: null, month: 11, dayOfMonth: 2 } as const
+      // Every 2 November at 07:00 New York; the next after 2030 is 2031-11-02T12:00Z.
+      expect(key(new Date('2031-11-02T11:59:59.999Z'), yearly)).toBe(
+        key(new Date('2030-11-02T12:00:00.000Z'), yearly),
+      )
+    })
+
+    it('keeps an end at the last instants a Date holds as the instant', () => {
+      const last = new Date(8.64e15)
+      expect(key(last)).not.toBe(key(new Date(8.64e15 - 1)))
+    })
+
+    it('reads an end a century out by its last occurrence too, walking only its last year', () => {
+      // 2199-12-31 is a Tuesday: the last slot is Mon 2199-12-30 at 07:00 New York.
+      const endOfDay = new Date('2200-01-01T04:59:59.999Z')
+      expect(key(new Date('2200-01-01T04:59:59.000Z'))).toBe(key(endOfDay))
+      expect(key(new Date('2199-12-30T12:00:00.000Z'))).toBe(key(endOfDay))
+      expect(key(new Date('2199-12-30T11:59:59.999Z'))).not.toBe(key(endOfDay))
+    })
   })
 })
 

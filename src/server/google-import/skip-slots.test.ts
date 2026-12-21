@@ -53,8 +53,10 @@ const EX = '2026-12-25T12:00:00.000Z'
 /** A joined row of a series never moved in Cybond, in UTC. */
 function row(fields: Partial<SkipSlotRow> & Pick<SkipSlotRow, 'seriesId'>): SkipSlotRow {
   return {
+    masterState: 'active',
     exdates: [],
     originalStartAt: null,
+    childEventId: null,
     startsAt: null,
     timeZone: 'UTC',
     startMinutes: 0,
@@ -131,6 +133,27 @@ describe('foldSkipSlots', () => {
       row({ seriesId: 's1', originalStartAt: A, timeZone: null, importOffsetMin: -HOUR_MIN }),
     ])
     expect(slots.get('s1')).toEqual(new Set([Date.parse('2027-01-11T11:00:00Z')]))
+  })
+})
+
+describe('foldSkipSlots: a detached master (#482)', () => {
+  it('keeps only the slots a child’s row still stands in for', () => {
+    const detached = { seriesId: 's1', masterState: 'detached' as const, exdates: [EX] }
+    const slots = foldSkipSlots([
+      row({ ...detached, originalStartAt: A, childEventId: 'override-row' }),
+      row({ ...detached, originalStartAt: B }),
+    ])
+    expect(slots.get('s1')).toEqual(new Set([A.getTime()]))
+  })
+
+  it('reads a detached master with no child as a series with no skipped slot', () => {
+    const slots = foldSkipSlots([row({ seriesId: 's1', masterState: 'detached', exdates: [EX] })])
+    expect(slots.get('s1')).toEqual(new Set())
+  })
+
+  it('still skips an active master’s child whose row is gone, as before', () => {
+    const slots = foldSkipSlots([row({ seriesId: 's1', exdates: [EX], originalStartAt: A })])
+    expect(slots.get('s1')).toEqual(new Set([Date.parse(EX), A.getTime()]))
   })
 })
 
@@ -294,6 +317,14 @@ describe('foldSkipSlots: a first start in a spring-forward gap (#756, #616)', ()
 })
 
 describe('importedSkipSlots', () => {
+  it('reads the master’s state and the child’s row, for a detached master (#482)', async () => {
+    mockWhere.mockResolvedValueOnce([])
+    await importedSkipSlots('user-1')
+    const fields = vi.mocked(db.select).mock.calls[0]![0] as unknown as Record<string, unknown>
+    expect(fields).toMatchObject({ masterState: googleEventLinks.state })
+    expect(rendered(sql`${fields.childEventId}`)).toBe('"child"."event_id"')
+  })
+
   it('reads each series’ first start, for the rule’s own time in Google’s frame (#756)', async () => {
     mockWhere.mockResolvedValueOnce([])
     await importedSkipSlots('user-1')

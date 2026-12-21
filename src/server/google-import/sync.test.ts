@@ -217,6 +217,8 @@ interface Scenario {
   /** The rows at a listed override's slot (#420). */
   readonly slotRows?: unknown[][]
   readonly matches?: unknown[][]
+  /** The person's unlinked series at a listed master's first start (#415). */
+  readonly seriesMatches?: unknown[][]
   /** Google ids another of the person's calendars links. */
   readonly copies?: unknown[][]
   /** iCalUIDs another of the person's calendars links: uid, master id, original start. */
@@ -251,6 +253,8 @@ const SERIES_READ = /^select .* from "google_event_links" inner join "event_seri
 const OCCURRENCE_READ = /^select .* from "events" where .*"events"\."series_id" in /
 const SLOT_READ = /^select .* from "events" where .*"events"\."series_id" = /
 const MATCH_READ = /^select "id", "title", "start_at" from "events" where /
+const SERIES_MATCH_READ =
+  /^select "id", "title", "starts_at", "freq", .* from "event_series" where /
 const COPY_READ = /^select "google_event_id" from "google_event_links" where /
 const UID_READ =
   /^select "ical_uid", "recurring_event_id", "original_start_at" from "google_event_links" where /
@@ -305,6 +309,7 @@ function play(scenario: Scenario): void {
     if (OCCURRENCE_READ.test(call.sql)) return scenario.occurrences ?? []
     if (SLOT_READ.test(call.sql)) return scenario.slotRows ?? []
     if (MATCH_READ.test(call.sql)) return scenario.matches ?? []
+    if (SERIES_MATCH_READ.test(call.sql)) return scenario.seriesMatches ?? []
     if (COPY_READ.test(call.sql)) return scenario.copies ?? []
     if (UID_READ.test(call.sql)) return scenario.owners ?? []
     if (ADOPT_READ.test(call.sql)) return scenario.adoptable ?? []
@@ -1035,6 +1040,115 @@ describe('the first sync’s title-and-start match', () => {
 
     expect(callsMatching(MATCH_READ)).toEqual([])
     expect(callsMatching(/^insert into "events"/)).toHaveLength(1)
+  })
+
+  // #415: a series the person keeps in Cybond, and a fallback master's instance.
+  it('reads series candidates only at the listed masters’ first starts, and suppresses a match', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DAILY_MASTER, FALLBACK_MASTER, DENTIST]))
+    play({
+      claimed: FIRST_RUN,
+      // The person's series: the master's rule, start and title, in another case.
+      seriesMatches: [
+        [
+          MINE,
+          ' gym ',
+          '2026-01-06 14:00:00+00',
+          'daily',
+          null,
+          null,
+          null,
+          null,
+          null,
+          'America/New_York',
+          null,
+        ],
+      ],
+    })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const [match] = callsMatching(SERIES_MATCH_READ)
+    expect(shape(match!.sql)).toBe(
+      'select "id", "title", "starts_at", "freq", "weekdays", "day_of_month", "nth_ordinal",' +
+        ' "nth_weekday", "month", "time_zone", "until" from "event_series" where ("event_series"."user_id" = ?' +
+        ' and "event_series"."starts_at" in (?)' +
+        ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "event_series"."user_id" and "google_event_links"."series_id" = "event_series"."id")))',
+    )
+    // Only the master the mapper repeats is a candidate, not the fallback one.
+    expect(match!.params).toEqual([USER, '2026-01-06T14:00:00.000Z'])
+    // No second series and nothing generated: the link is suppressed with no target.
+    expect(callsMatching(/^insert into "event_series"/)).toEqual([])
+    expect(planSeriesGeneration).not.toHaveBeenCalled()
+    const linkInsert = batchCalls().find((call) =>
+      call.sql.startsWith('insert into "google_event_links"'),
+    )
+    expect(linkInsert!.params).toEqual(expect.arrayContaining(['gym', 'suppressed', 'match']))
+    expect(JSON.stringify(proxy.calls)).not.toContain(MINE)
+  })
+
+  it('imports the series when the person’s series has another rule', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DAILY_MASTER]))
+    play({
+      claimed: FIRST_RUN,
+      seriesMatches: [
+        [
+          MINE,
+          'Gym',
+          '2026-01-06 14:00:00+00',
+          'weekly',
+          '[2]',
+          null,
+          null,
+          null,
+          null,
+          'America/New_York',
+          null,
+        ],
+      ],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(/^insert into "event_series"/)).toHaveLength(1)
+  })
+
+  it('sends no series read when no listed master maps, nor after the first sync', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([FALLBACK_MASTER, DENTIST]))
+    play({ claimed: FIRST_RUN })
+    await syncGoogleCalendar(USER, CAL, NOW)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DAILY_MASTER]))
+    play({})
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(SERIES_MATCH_READ)).toEqual([])
+  })
+
+  it('reads candidates at an expanded fallback master’s instances, and suppresses a match', async () => {
+    const exception: GoogleEvent = {
+      ...FALLBACK_INSTANCE,
+      id: 'team_20260108T140000Z',
+      originalStartTime: { dateTime: '2026-01-08T09:00:00-05:00' },
+      start: { dateTime: '2026-01-08T11:00:00-05:00' },
+      end: { dateTime: '2026-01-08T11:30:00-05:00' },
+    }
+    read.listGoogleEvents.mockResolvedValueOnce(listed([FALLBACK_MASTER, exception]))
+    read.listGoogleInstances.mockResolvedValueOnce([FALLBACK_INSTANCE, exception])
+    play({ claimed: FIRST_RUN, matches: [[MINE, 'Team sync', '2026-01-06 14:00:00+00']] })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const [match] = callsMatching(MATCH_READ)
+    expect(match!.params).toEqual([USER, '2026-01-08T16:00:00.000Z', '2026-01-06T14:00:00.000Z'])
+    // The matched instance is suppressed; the unmatched exception is imported.
+    const linkInsert = batchCalls().find((call) =>
+      call.sql.startsWith('insert into "google_event_links"'),
+    )
+    expect(linkInsert!.params).toEqual(
+      expect.arrayContaining([FALLBACK_INSTANCE.id, 'suppressed', 'match']),
+    )
+    const [insert] = callsMatching(/^insert into "events"/)
+    expect(insert!.params).toEqual(expect.arrayContaining(['2026-01-08T16:00:00.000Z']))
+    expect(insert!.params).not.toEqual(expect.arrayContaining(['2026-01-06T14:00:00.000Z']))
   })
 })
 
