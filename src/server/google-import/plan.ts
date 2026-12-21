@@ -370,21 +370,23 @@ export type SeriesMatchFields = Pick<
   | 'until'
 >
 
-/** Past this span from the first start the end is compared as the instant, not by walking its days. */
-const MATCH_END_MAX_SPAN_MS = 100 * 366 * MS_PER_DAY
+/**
+ * How far before `until` the end's walk starts: every rule `event_series`
+ * holds repeats at least once in any 366 days, so the last occurrence lies in
+ * this span and a long series costs no more than a short one.
+ */
+const MATCH_END_WALK_MS = 367 * MS_PER_DAY
 
 /**
  * The start of the last occurrence a series' `until` allows (the instant
- * itself when there is none to find, or the end is a century out), so two
+ * itself when there is none to find), so two
  * rules with the same occurrences have one end: Google's UNTIL has whole
  * seconds or sits at the last slot's start, Cybond's is the end of a day.
  */
 function lastOccurrenceMs(series: SeriesMatchFields): number | null {
   const { until, startsAt } = series
   if (until === null) return null
-  if (startsAt === null || until.getTime() - startsAt.getTime() > MATCH_END_MAX_SPAN_MS) {
-    return until.getTime()
-  }
+  if (startsAt === null) return until.getTime()
   const timeZone = series.timeZone
   const first = zonedWallClock(timeZone ?? 'UTC', startsAt)
   const seeds = generateSeriesSeeds({
@@ -406,7 +408,10 @@ function lastOccurrenceMs(series: SeriesMatchFields): number | null {
       generatedThrough: null,
       dayVariants: [],
     },
-    window: { from: startsAt, to: new Date(until.getTime() + 1) },
+    window: {
+      from: new Date(Math.max(startsAt.getTime(), until.getTime() - MATCH_END_WALK_MS)),
+      to: new Date(until.getTime() + 1),
+    },
   })
   return seeds.at(-1)?.startAt.getTime() ?? until.getTime()
 }
@@ -1706,7 +1711,10 @@ export function planSync(input: SyncState): SyncPlan {
 
   /** A new master matches an unlinked series of the person's on the first sync (#415). */
   const matchesSeries = (item: Item, mapped: MappedGoogleSeries): boolean =>
-    state.firstSync && state.seriesMatches?.has(seriesMatchKey(seriesFields(item, mapped))) === true
+    state.firstSync &&
+    state.seriesMatches !== undefined &&
+    state.seriesMatches.size > 0 &&
+    state.seriesMatches.has(seriesMatchKey(seriesFields(item, mapped)))
 
   const applyFallback = (
     item: Item,

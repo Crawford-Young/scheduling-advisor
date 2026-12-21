@@ -386,6 +386,27 @@ describe('planSync: the first sync’s series and instance match (#415)', () => 
   })
 
   it.each([
+    // Google's whole-second UNTIL against Cybond's end of that day.
+    [
+      'UNTIL',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20270130T045959Z',
+      '2027-01-30T04:59:59.999Z',
+    ],
+    // COUNT=3 ends on Friday 2026-11-06; Cybond ends that day in New York.
+    ['COUNT', 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=3', '2026-11-07T04:59:59.999Z'],
+  ])('matches a master ending by %s against the series ending that day', (_n, rule, until) => {
+    const ended: GoogleEvent = { ...GYM, recurrence: [rule] }
+    const p = planSync(
+      state({
+        items: [ended],
+        seriesMatches: map([[mine({ until: new Date(until) }), 'mine']]),
+      }),
+    )
+    expect(linkOf(p, GYM_ID)).toMatchObject({ state: 'suppressed', suppression: 'match' })
+    expect(p.seriesInserts).toEqual([])
+  })
+
+  it.each([
     ['title', { title: 'Swim' }],
     ['first start', { startsAt: new Date('2026-11-04T12:00:00Z') }],
     ['weekdays', { weekdays: [1, 3] }],
@@ -537,9 +558,12 @@ describe('seriesMatchKey', () => {
       )
     })
 
-    it('keeps an end a century out as the instant, without walking its days', () => {
-      const far = new Date('2200-01-01T00:00:00.000Z')
-      expect(key(far)).not.toBe(key(new Date('2200-01-01T00:00:00.001Z')))
+    it('reads an end a century out by its last occurrence too, walking only its last year', () => {
+      // 2199-12-31 is a Tuesday: the last slot is Mon 2199-12-30 at 07:00 New York.
+      const endOfDay = new Date('2200-01-01T04:59:59.999Z')
+      expect(key(new Date('2200-01-01T04:59:59.000Z'))).toBe(key(endOfDay))
+      expect(key(new Date('2199-12-30T12:00:00.000Z'))).toBe(key(endOfDay))
+      expect(key(new Date('2199-12-30T11:59:59.999Z'))).not.toBe(key(endOfDay))
     })
   })
 })
