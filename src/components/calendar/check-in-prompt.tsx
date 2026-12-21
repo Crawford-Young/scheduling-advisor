@@ -5,8 +5,7 @@ import Link from 'next/link'
 import { X } from 'lucide-react'
 import { Button } from '@/lib/ui'
 import { LinkPendingReporter } from '@/components/layout/nav-progress'
-import { DayNoteField } from '@/components/day-ratings/day-note-field'
-import { RatingChoice } from '@/components/day-ratings/rating-choice'
+import { RatingPickFields } from '@/components/day-ratings/rating-pick-fields'
 import { useRatingPick } from '@/components/day-ratings/use-rating-pick'
 import {
   CHECK_IN_PROMPT_DISMISSED_PREFIX,
@@ -166,37 +165,14 @@ export function CheckInPrompt({
         <X aria-hidden="true" className="size-4" />
       </Button>
       {/* Its own full-width row, so the card wraps rather than overflows at 375px. */}
-      <div data-slot="check-in-rating" className="basis-full space-y-1 pr-3 pb-1">
-        {/* Visible prompt; the group carries the same text as its accessible name. */}
-        <p aria-hidden="true" className="text-sm font-medium">
-          {RATING_LABEL}
-        </p>
-        <RatingChoice
-          label={RATING_LABEL}
-          value={pick.shown}
-          onChange={pick.rate}
-          busy={pick.busy}
-        />
-        <DayNoteField
-          key={date}
-          date={date}
-          rating={pick.shown}
-          note={note}
-          subject="today"
-          busy={pick.saving}
-          onSaving={pick.noteSaveStarted}
-          onSaved={pick.noteSaveLanded}
-          onEdited={pick.noteEdited}
-        />
-        <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
-          {pick.status}
-        </p>
-        {/* Always mounted so it is a live region before text arrives; keyed so the
-            same message twice is a new node, announced again. */}
-        <p role="alert" className="text-destructive-text text-sm empty:hidden">
-          {pick.error !== null && <span key={pick.error.id}>{pick.error.text}</span>}
-        </p>
-      </div>
+      <RatingPickFields
+        pick={pick}
+        date={date}
+        note={note}
+        label={RATING_LABEL}
+        subject="today"
+        className="basis-full space-y-1 pr-3 pb-1"
+      />
     </section>
   )
 }
