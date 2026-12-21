@@ -2922,6 +2922,26 @@ describe('updateSeriesFor when a rule change fails (#295)', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
+  // #208: the failed batch wrote nothing, so the stored rule is still the old
+  // one and saving the same rule again is a rule change again: it rebuilds.
+  it('rebuilds on a re-save of the same rule after the batch failed', async () => {
+    mockBatch.mockRejectedValueOnce(failure)
+    expect(await ruleEdit()).toEqual({ error: expect.stringContaining('Save again to retry') })
+    const [failed] = mockBatch.mock.calls[0]!
+
+    const retried = await ruleEdit()
+
+    expect(retried).toEqual({ data: seriesRow({ startMinutes: 600 }) })
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledTimes(2)
+    expect(mockBatch).toHaveBeenCalledTimes(2)
+    const [resent] = mockBatch.mock.calls[1]!
+    expect(resent).toHaveLength(failed.length)
+    expect(mockDelete).toHaveBeenCalledTimes(2)
+    expect(mockUpdateSet.mock.calls[1]![0]).toEqual(
+      expect.objectContaining({ startMinutes: 600, updatedAt: SERIES_STAMP }),
+    )
+  })
+
   it('sends nothing when working out the rebuilt rows fails', async () => {
     mockPlanSeriesGeneration.mockRejectedValueOnce(failure)
 

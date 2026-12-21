@@ -497,7 +497,9 @@ function matchesRule(series: GenerationSeries, year: number, month: number, day:
     case 'daily':
       return true
     case 'weekly':
-      return series.weekdays!.includes(localWeekday(year, month, day))
+      // A weekly row stored with no weekdays lists no day, as its pattern words
+      // and weekly target read it: it generates nothing rather than throwing.
+      return (series.weekdays ?? []).includes(localWeekday(year, month, day))
     case 'monthly':
       if (series.dayOfMonth !== null) {
         return day === clampDayOfMonth(year, month, series.dayOfMonth)

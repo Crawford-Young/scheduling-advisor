@@ -100,7 +100,7 @@ function SeriesCard({
 }: EntryDisplayProps & { readonly row: SeriesListRowData }): React.JSX.Element {
   const { series } = row
   const entry = useSeriesEntry(row, display)
-  const next = nextStartLabel(row.nextStartIso, display.use24h)
+  const next = nextStartLabel(row.nextStartIso, display.use24h, display.timeZone)
 
   return (
     <CardShell
