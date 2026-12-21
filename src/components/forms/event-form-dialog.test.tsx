@@ -1303,6 +1303,59 @@ describe('repeat / recurrence', () => {
     const payload = onSubmit.mock.calls[0]![0] as EventFormValues
     expect(payload.recurrence).toEqual({ freq: 'daily' })
   })
+
+  // #646: a create whose reply was lost after it committed is retried with the
+  // same id, so the server meets its own row instead of storing a second series.
+  describe('a new series is named once per open dialog (#646)', () => {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+    async function saveDaily(onSubmit: ReturnType<typeof vi.fn>, call = 0): Promise<string> {
+      const user = userEvent.setup()
+      if (call === 0) await selectComboboxOption(user, 'Repeat', 'Daily')
+      const payload = await saveAndReadPayload(onSubmit, call)
+      expect(payload.recurrence).toEqual({ freq: 'daily' })
+      return payload.seriesId!
+    }
+
+    it('sends the same new id on every Save of the open create dialog', async () => {
+      const onSubmit = vi.fn()
+      render(<EventFormDialog {...timedProps({ onSubmit, mode: 'create' })} />)
+
+      const first = await saveDaily(onSubmit)
+      const retried = await saveDaily(onSubmit, 1)
+
+      expect(first).toMatch(UUID)
+      expect(retried).toBe(first)
+    })
+
+    it('a dialog opened again names a new series', async () => {
+      const onSubmit = vi.fn()
+      const { unmount } = render(<EventFormDialog {...timedProps({ onSubmit, mode: 'create' })} />)
+      const first = await saveDaily(onSubmit)
+      unmount()
+
+      const nextSubmit = vi.fn()
+      render(<EventFormDialog {...timedProps({ onSubmit: nextSubmit, mode: 'create' })} />)
+      const next = await saveDaily(nextSubmit)
+
+      expect(next).toMatch(UUID)
+      expect(next).not.toBe(first)
+    })
+
+    it('sends no id for a one-off create or for an edit', async () => {
+      const oneOff = vi.fn()
+      const { unmount } = render(
+        <EventFormDialog {...timedProps({ onSubmit: oneOff, mode: 'create' })} />,
+      )
+      expect(await saveAndReadPayload(oneOff)).not.toHaveProperty('seriesId')
+      unmount()
+
+      const edit = vi.fn()
+      render(<EventFormDialog {...timedProps({ onSubmit: edit, mode: 'edit' })} />)
+      await selectComboboxOption(userEvent.setup(), 'Repeat', 'Daily')
+      expect(await saveAndReadPayload(edit)).not.toHaveProperty('seriesId')
+    })
+  })
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
