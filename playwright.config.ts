@@ -16,6 +16,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from './tests/e2e/support/e2e-config'
+import { chromiumLaunchOptions } from './tests/e2e/support/chromium-launch'
 
 // Port is configurable so concurrent sessions can run e2e on a fresh port without
 // reusing another session's dev server. `next dev` reads PORT from the env itself.
@@ -23,6 +24,8 @@ import {
 // deployment (W6 production sweep) instead of a local server.
 const PORT = process.env.PORT ?? '3000'
 const BASE_URL = process.env.E2E_BASE_URL ?? `http://localhost:${PORT}`
+// PW_CHROMIUM_EXECUTABLE (unset in CI) points the Chromium projects at a local binary.
+const CHROMIUM_LAUNCH = { launchOptions: chromiumLaunchOptions(process.env) }
 const WEB_SERVER_TIMEOUT_MS = 120000
 const HELPER_SERVER_TIMEOUT_MS = 30000
 
@@ -90,13 +93,13 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...devices['Desktop Chrome'], ...CHROMIUM_LAUNCH },
       testIgnore: ['signed-in/**', '*.setup.ts'],
     },
     { name: 'signed-in setup', testMatch: 'signed-in.setup.ts' },
     {
       name: 'signed-in',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...devices['Desktop Chrome'], ...CHROMIUM_LAUNCH },
       testMatch: 'signed-in/**/*.spec.ts',
       dependencies: ['signed-in setup'],
     },
