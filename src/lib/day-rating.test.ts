@@ -9,6 +9,7 @@ import {
   MAX_BIRTH_AGE,
   MIN_BIRTH_AGE,
   NOTE_NUL_ERROR,
+  NOTE_SURROGATE_ERROR,
   PROMPT_WINDOW_DAYS,
   RATING_EDIT_DAYS_BACK,
   STALE_DATE_ERROR,
@@ -108,6 +109,33 @@ describe('setDayRatingSchema note', () => {
     expect(dayNoteSchema.parse('tabs\tand\nlines are fine')).toBe('tabs\tand\nlines are fine')
   })
 
+  // #268: invisible text is no note, so it neither keeps nor shows as one.
+  it.each([['\u200B'], ['\u200B\u200C\u200D'], [' \u2060 \u200B\n'], ['\uFEFF\u200B']])(
+    'reads a note of only zero-width characters (%j) as null',
+    (note) => {
+      expect(setDayRatingSchema.parse({ ...base, note }).note).toBeNull()
+    },
+  )
+
+  it('keeps a zero-width character inside text (an emoji joiner)', () => {
+    const family = 'with the \u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
+    expect(dayNoteSchema.parse(family)).toBe(family)
+    expect(dayNoteSchema.parse('a\u200Bb')).toBe('a\u200Bb')
+  })
+
+  it.each([['\uD800'], ['ok \uDC00'], ['\uDBFF then text'], ['\uDC00\uD800']])(
+    'refuses a lone surrogate (%j) as a plain validation error',
+    (note) => {
+      const result = setDayRatingSchema.safeParse({ ...base, note })
+      expect(result.success).toBe(false)
+      expect(z.flattenError(result.error!).fieldErrors.note).toEqual([NOTE_SURROGATE_ERROR])
+    },
+  )
+
+  it('takes a well-formed surrogate pair (an emoji)', () => {
+    expect(dayNoteSchema.parse('a good day \u{1F600}')).toBe('a good day \u{1F600}')
+  })
+
   it('says how long a note may be when it is over the cap', () => {
     const result = dayNoteSchema.safeParse('a'.repeat(MAX_DAY_NOTE_LENGTH + 1))
     expect(z.flattenError(result.error!).formErrors).toEqual([
@@ -118,6 +146,24 @@ describe('setDayRatingSchema note', () => {
   it('refuses a note that is not text', () => {
     expect(setDayRatingSchema.safeParse({ ...base, note: 7 }).success).toBe(false)
     expect(setDayRatingSchema.safeParse({ ...base, note: ['a'] }).success).toBe(false)
+  })
+})
+
+// #268: a note save from a tab that may be stale names the rating it saw, and
+// the write then applies only while the day still holds that rating.
+describe('setDayRatingSchema expectedRating', () => {
+  const base = { date: '2026-12-07', rating: 4 }
+
+  it('is left out when the input has none', () => {
+    expect('expectedRating' in setDayRatingSchema.parse(base)).toBe(false)
+  })
+
+  it('takes a whole rating 1-5', () => {
+    expect(setDayRatingSchema.parse({ ...base, expectedRating: 3 }).expectedRating).toBe(3)
+  })
+
+  it.each([[0], [6], [2.5], ['3'], [null]])('refuses %j', (expectedRating) => {
+    expect(setDayRatingSchema.safeParse({ ...base, expectedRating }).success).toBe(false)
   })
 })
 

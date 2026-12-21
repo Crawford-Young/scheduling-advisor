@@ -110,7 +110,12 @@ describe('DayNoteField', () => {
     render(field())
     await user.type(textbox(), 'A long walk')
     await user.click(saveButton())
-    expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: 'A long walk' })
+    expect(setRatingMock).toHaveBeenCalledWith({
+      date: DATE,
+      rating: 4,
+      note: 'A long walk',
+      expectedRating: 4,
+    })
     expect(onSaving).toHaveBeenCalledTimes(1)
     expect(onSaved).not.toHaveBeenCalled()
     expect(saveButton()).toHaveAttribute('aria-busy', 'true')
@@ -295,7 +300,12 @@ describe('DayNoteField', () => {
       const { unmount } = render(field({ rating: 2 as DayRating }))
       await user.type(textbox(), 'Unsaved')
       unmount()
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 2, note: 'Unsaved' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 2,
+        note: 'Unsaved',
+        expectedRating: 2,
+      })
       expect(onSaved).not.toHaveBeenCalled()
     })
 
@@ -353,12 +363,22 @@ describe('DayNoteField', () => {
       const { rerender, unmount } = render(field({ rating: 3, note: 'abc' }))
       await user.type(textbox(), 'd')
       await user.click(saveButton())
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 3, note: 'abcd' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 3,
+        note: 'abcd',
+        expectedRating: 3,
+      })
       rerender(field({ rating: 5, note: 'abc' }))
       await user.type(textbox(), 'e')
       unmount()
       expect(setRatingMock).toHaveBeenCalledTimes(2)
-      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 5, note: 'abcde' })
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: DATE,
+        rating: 5,
+        note: 'abcde',
+        expectedRating: 5,
+      })
       await act(async () => land({ data: { date: DATE, rating: 3 } }))
       expect(setRatingMock).toHaveBeenCalledTimes(2)
     })
@@ -386,7 +406,12 @@ describe('DayNoteField', () => {
       await user.type(textbox(), ' well')
       await act(async () => hide())
       expect(setRatingMock).toHaveBeenCalledTimes(1)
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: 'Slept well' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 4,
+        note: 'Slept well',
+        expectedRating: 4,
+      })
       expect(onSaving).toHaveBeenCalledTimes(1)
       expect(onSaved).toHaveBeenCalledWith(null)
       await act(async () => hide())
@@ -401,7 +426,12 @@ describe('DayNoteField', () => {
       act(() => setVisibility('visible'))
       expect(setRatingMock).not.toHaveBeenCalled()
       await act(async () => setVisibility('hidden'))
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: 'Typed' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 4,
+        note: 'Typed',
+        expectedRating: 4,
+      })
     })
 
     it('shows a failed save in the host’s alert', async () => {
@@ -450,7 +480,12 @@ describe('DayNoteField', () => {
       await act(async () => land(null))
       await act(async () => hide())
       // With the rating that write left, before the host has shown it.
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 5, note: 'Typed' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 5,
+        note: 'Typed',
+        expectedRating: 5,
+      })
     })
 
     it('stops listening once it went away', async () => {
@@ -607,7 +642,12 @@ describe('DayNoteField', () => {
       await user.type(textbox(), 'Typed')
       await user.click(saveButton())
       expect(setRatingMock).toHaveBeenCalledTimes(1)
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Typed' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: STORED,
+        note: 'Typed',
+        expectedRating: STORED,
+      })
     })
 
     // The field still shows its rating until the host's `stored` moves: the press is answered.
@@ -633,7 +673,12 @@ describe('DayNoteField', () => {
       await user.type(textbox(), 'Typed')
       await user.click(saveButton())
       expect(setRatingMock).toHaveBeenCalledTimes(1)
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: PICKED, note: 'Typed' })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: PICKED,
+        note: 'Typed',
+        expectedRating: PICKED,
+      })
     })
 
     // Another surface's rating write of the day is still in flight (the sheet
@@ -664,7 +709,12 @@ describe('DayNoteField', () => {
         land(null)
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: PICKED, note: 'Newer' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: PICKED,
+          note: 'Newer',
+          expectedRating: PICKED,
+        })
         expect(onSaved).toHaveBeenLastCalledWith(null)
       })
 
@@ -677,7 +727,12 @@ describe('DayNoteField', () => {
         land('Too many requests')
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Newer' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: STORED,
+          note: 'Newer',
+          expectedRating: STORED,
+        })
       })
 
       it('writes nothing after a clear that landed, and says the day was cleared', async () => {
@@ -735,7 +790,12 @@ describe('DayNoteField', () => {
           await user.click(saveButton())
           await settle()
           expect(setRatingMock).toHaveBeenCalledTimes(1)
-          expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Later' })
+          expect(setRatingMock).toHaveBeenCalledWith({
+            date: DATE,
+            rating: STORED,
+            note: 'Later',
+            expectedRating: STORED,
+          })
           expect(saveButton()).toHaveAttribute('aria-busy', 'false')
         } finally {
           process.off('unhandledRejection', unhandled)
@@ -756,8 +816,8 @@ describe('DayNoteField', () => {
         land(null)
         await settle()
         expect(setRatingMock.mock.calls).toEqual([
-          [{ date: DATE, rating: PICKED, note: 'Newer' }],
-          [{ date: DATE, rating: PICKED, note: 'Newer more' }],
+          [{ date: DATE, rating: PICKED, note: 'Newer', expectedRating: PICKED }],
+          [{ date: DATE, rating: PICKED, note: 'Newer more', expectedRating: PICKED }],
         ])
       })
 
@@ -775,8 +835,8 @@ describe('DayNoteField', () => {
         land(null)
         await settle()
         expect(setRatingMock.mock.calls).toEqual([
-          [{ date: DATE, rating: PICKED, note: 'Older' }],
-          [{ date: DATE, rating: PICKED, note: 'Newest' }],
+          [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
+          [{ date: DATE, rating: PICKED, note: 'Newest', expectedRating: PICKED }],
         ])
       })
 
@@ -859,7 +919,7 @@ describe('DayNoteField', () => {
           for (const land of landers) land(null)
           await settle()
           expect(setRatingMock.mock.calls).toEqual([
-            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
             [{ date: DATE, rating: SAVED, note: 'Newer' }],
           ])
           await expect(flushed).resolves.toBeNull()
@@ -875,7 +935,7 @@ describe('DayNoteField', () => {
           for (const land of landers) land(null)
           await settle()
           expect(setRatingMock.mock.calls).toEqual([
-            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
             [{ date: DATE, rating: SAVED, note: 'Bad\u0000' }],
           ])
         })
@@ -889,7 +949,7 @@ describe('DayNoteField', () => {
           for (const land of landers) land(null)
           await settle()
           expect(setRatingMock.mock.calls).toEqual([
-            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
             [{ date: DATE, rating: STORED, note: 'Newer' }],
           ])
         })
@@ -914,9 +974,9 @@ describe('DayNoteField', () => {
           landSave({ data: { date: DATE, rating: SAVED } })
           await settle()
           expect(setRatingMock.mock.calls).toEqual([
-            [{ date: DATE, rating: PICKED, note: 'Older' }],
+            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
             [{ date: DATE, rating: SAVED, note: 'Newer' }],
-            [{ date: DATE, rating: SAVED, note: 'Latest' }],
+            [{ date: DATE, rating: SAVED, note: 'Latest', expectedRating: SAVED }],
           ])
         })
       })
@@ -936,6 +996,7 @@ describe('DayNoteField', () => {
           date: DATE,
           rating: PICKED,
           note: 'Bad\u0000',
+          expectedRating: PICKED,
         })
       })
 
@@ -950,7 +1011,12 @@ describe('DayNoteField', () => {
         land(null)
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: PICKED, note: 'Newer' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: PICKED,
+          note: 'Newer',
+          expectedRating: PICKED,
+        })
       })
     })
 
@@ -970,7 +1036,12 @@ describe('DayNoteField', () => {
         await user.type(textbox(), 'Typed')
         unmount()
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Typed' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: STORED,
+          note: 'Typed',
+          expectedRating: STORED,
+        })
       })
 
       // Stored 3, pick 5, "Save check-in" in flight, one more character, away:
@@ -991,7 +1062,12 @@ describe('DayNoteField', () => {
         land(LANDED)
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(2)
-        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: PICKED, note: 'Abcd' })
+        expect(setRatingMock).toHaveBeenLastCalledWith({
+          date: DATE,
+          rating: PICKED,
+          note: 'Abcd',
+          expectedRating: PICKED,
+        })
       })
 
       it('falls back to the stored rating when that flush is refused', async () => {
@@ -1008,7 +1084,12 @@ describe('DayNoteField', () => {
         land({ error: 'Too many requests' })
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(2)
-        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: STORED, note: 'Abcd' })
+        expect(setRatingMock).toHaveBeenLastCalledWith({
+          date: DATE,
+          rating: STORED,
+          note: 'Abcd',
+          expectedRating: STORED,
+        })
       })
 
       it('writes nothing more when a refused first save leaves no stored rating', async () => {
@@ -1051,7 +1132,12 @@ describe('DayNoteField', () => {
         await user.type(textbox(), 'd')
         unmount()
         expect(setRatingMock).toHaveBeenCalledTimes(2)
-        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: STORED, note: 'Abcd' })
+        expect(setRatingMock).toHaveBeenLastCalledWith({
+          date: DATE,
+          rating: STORED,
+          note: 'Abcd',
+          expectedRating: STORED,
+        })
       })
 
       // The host's own write of a changed rating alone (no note text to send).
@@ -1071,6 +1157,7 @@ describe('DayNoteField', () => {
           date: DATE,
           rating: PICKED,
           note: 'Typed in flight',
+          expectedRating: PICKED,
         })
       })
 
@@ -1089,6 +1176,7 @@ describe('DayNoteField', () => {
           date: DATE,
           rating: STORED,
           note: 'Typed in flight',
+          expectedRating: STORED,
         })
       })
 
@@ -1119,7 +1207,12 @@ describe('DayNoteField', () => {
         land('Failed to save rating')
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Abcd' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: STORED,
+          note: 'Abcd',
+          expectedRating: STORED,
+        })
       })
 
       it('treats a host write that throws as refused, with no unhandled rejection', async () => {
@@ -1143,6 +1236,7 @@ describe('DayNoteField', () => {
             date: DATE,
             rating: STORED,
             note: 'Typed in flight',
+            expectedRating: STORED,
           })
           expect(unhandled).not.toHaveBeenCalled()
         } finally {
@@ -1174,6 +1268,7 @@ describe('DayNoteField', () => {
           date: DATE,
           rating: LATER,
           note: 'Typed in flight',
+          expectedRating: LATER,
         })
       })
 
@@ -1194,6 +1289,7 @@ describe('DayNoteField', () => {
           date: DATE,
           rating: PICKED,
           note: 'Typed in flight',
+          expectedRating: PICKED,
         })
       })
 
@@ -1232,6 +1328,7 @@ describe('DayNoteField', () => {
           date: DATE,
           rating: PICKED,
           note: 'Typed in flight',
+          expectedRating: PICKED,
         })
       })
 
@@ -1251,7 +1348,12 @@ describe('DayNoteField', () => {
         await user.type(textbox(), 'd')
         unmount()
         expect(setRatingMock).toHaveBeenCalledTimes(2)
-        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: PICKED, note: 'Abcd' })
+        expect(setRatingMock).toHaveBeenLastCalledWith({
+          date: DATE,
+          rating: PICKED,
+          note: 'Abcd',
+          expectedRating: PICKED,
+        })
       })
 
       // Another surface rates the day while this save waits (a sheet reopened, a
@@ -1277,7 +1379,12 @@ describe('DayNoteField', () => {
         landSecond(null)
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: LATER, note: 'Typed' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: LATER,
+          note: 'Typed',
+          expectedRating: LATER,
+        })
       })
 
       it('keeps the rating that landed when the other surface’s write is refused', async () => {
@@ -1297,7 +1404,12 @@ describe('DayNoteField', () => {
         landSecond('Too many requests')
         await settle()
         expect(setRatingMock).toHaveBeenCalledTimes(1)
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: PICKED, note: 'Typed' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: PICKED,
+          note: 'Typed',
+          expectedRating: PICKED,
+        })
       })
 
       // Both wait for the rating write, and go out in the order made: the newer
@@ -1317,8 +1429,8 @@ describe('DayNoteField', () => {
         land(null)
         await settle()
         expect(setRatingMock.mock.calls).toEqual([
-          [{ date: DATE, rating: PICKED, note: 'Older' }],
-          [{ date: DATE, rating: PICKED, note: 'Newer' }],
+          [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
+          [{ date: DATE, rating: PICKED, note: 'Newer', expectedRating: PICKED }],
         ])
       })
 
@@ -1330,7 +1442,12 @@ describe('DayNoteField', () => {
         const { unmount } = render(picked()[0])
         await user.type(screen.getAllByRole('textbox', { name: NOTE_LABEL })[1]!, 'Typed')
         unmount()
-        expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: STORED, note: 'Typed' })
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: STORED,
+          note: 'Typed',
+          expectedRating: STORED,
+        })
       })
 
       it('follows the host’s stored rating once it moves after a write landed', async () => {
@@ -1348,8 +1465,95 @@ describe('DayNoteField', () => {
           date: DATE,
           rating: LATER,
           note: 'Typed later',
+          expectedRating: LATER,
         })
       })
+    })
+  })
+
+  // #268: a note write names the rating this tab holds (`expectedRating`), and
+  // the server applies it only while the day still holds that rating, so a
+  // stale tab cannot put back a rating changed elsewhere or re-create a cleared day.
+  describe('against a day changed in another tab', () => {
+    it('"Save note" expects the rating it sends', async () => {
+      const user = userEvent.setup()
+      render(field({ rating: 3 as DayRating }))
+      await user.type(textbox(), 'A long walk')
+      await user.click(saveButton())
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 3,
+        note: 'A long walk',
+        expectedRating: 3,
+      })
+    })
+
+    it('the save made on going away expects the rating it sends', async () => {
+      const user = userEvent.setup()
+      const { unmount } = render(field({ rating: 2 as DayRating }))
+      await user.type(textbox(), 'Unsaved')
+      unmount()
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 2,
+        note: 'Unsaved',
+        expectedRating: 2,
+      })
+    })
+
+    it('the save made as the page hides expects the rating it sends', async () => {
+      const user = userEvent.setup()
+      render(field({ rating: 2 as DayRating }))
+      await user.type(textbox(), 'Unsaved')
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'))
+      })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 2,
+        note: 'Unsaved',
+        expectedRating: 2,
+      })
+    })
+
+    it('a host’s flush of the rating it holds expects it; one that changes the rating does not', async () => {
+      const user = userEvent.setup()
+      const handle = React.createRef<DayNoteFieldHandle>()
+      render(field({ ref: handle, rating: 4 as DayRating }))
+      await user.type(textbox(), 'Same rating')
+      await act(async () => {
+        await handle.current!.flush(4)
+      })
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: DATE,
+        rating: 4,
+        note: 'Same rating',
+        expectedRating: 4,
+      })
+      await user.type(textbox(), '!')
+      // A new rating is the person's own pick: it is written as picked.
+      await act(async () => {
+        await handle.current!.flush(5)
+      })
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: DATE,
+        rating: 5,
+        note: 'Same rating!',
+      })
+    })
+
+    it('shows the server’s refusal and keeps the text unsaved', async () => {
+      const user = userEvent.setup()
+      const refusal = 'This day was changed somewhere else, so the note was not saved.'
+      setRatingMock.mockResolvedValueOnce({ error: refusal })
+      const onDirtyChange = vi.fn()
+      render(field({ onDirtyChange }))
+      await user.type(textbox(), 'Typed in a stale tab')
+      await user.click(saveButton())
+      await settle()
+      expect(onSaved).toHaveBeenCalledWith(refusal)
+      expect(textbox()).toHaveValue('Typed in a stale tab')
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true)
     })
   })
 

@@ -460,14 +460,24 @@ describe('CheckInPrompt', () => {
       fireEvent.change(noteBox(), { target: { value: NOTE } })
       await pressSaveNote()
       expect(setRatingMock).toHaveBeenCalledTimes(2)
-      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 3, note: NOTE })
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: DATE,
+        rating: 3,
+        note: NOTE,
+        expectedRating: 3,
+      })
     })
 
     it('saves the note with the shown rating and says so politely', async () => {
       render(prompt(false, 4))
       fireEvent.change(noteBox(), { target: { value: NOTE } })
       await pressSaveNote()
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: NOTE })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 4,
+        note: NOTE,
+        expectedRating: 4,
+      })
       expect(screen.getByText('Note saved.').closest('[aria-live]')).toHaveAttribute(
         'aria-live',
         'polite',
@@ -536,7 +546,12 @@ describe('CheckInPrompt', () => {
         screen.getByRole('button', { name: 'Dismiss the check-in reminder for today' }),
       )
       expect(card()).toBeNull()
-      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: NOTE })
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 4,
+        note: NOTE,
+        expectedRating: 4,
+      })
     })
 
     // The card shows a tap before the server took it: dismissing then must not
@@ -551,7 +566,12 @@ describe('CheckInPrompt', () => {
       expect(setRatingMock).toHaveBeenCalledTimes(1)
       await act(async () => land({ error: 'Too many requests' }))
       expect(setRatingMock).toHaveBeenCalledTimes(2)
-      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 4, note: NOTE })
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: DATE,
+        rating: 4,
+        note: NOTE,
+        expectedRating: 4,
+      })
     })
 
     it('has no axe violations with a note, in either theme', async () => {

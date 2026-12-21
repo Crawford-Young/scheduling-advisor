@@ -71,26 +71,44 @@ export const MAX_DAY_NOTE_LENGTH = 1000
 
 export const NOTE_TOO_LONG_ERROR = `Keep the note to ${MAX_DAY_NOTE_LENGTH} characters or fewer`
 export const NOTE_NUL_ERROR = 'A note cannot contain a null character'
+export const NOTE_SURROGATE_ERROR = 'A note cannot contain a broken character'
 
 // Postgres `text` refuses U+0000, so it is turned away here as a validation
 // error rather than surfacing as a failed write.
 const NUL = '\u0000'
+// Half of a surrogate pair on its own is no character at all (it cannot be
+// stored as UTF-8 either). In a `u` pattern a well-formed pair reads as one
+// code point, so only a lone half matches.
+const LONE_SURROGATE = /\p{Cs}/u
+// Nothing a reader would see: whitespace and the zero-width characters.
+const INVISIBLE_ONLY = /^[\s\u200B-\u200D\u2060\uFEFF]*$/u
 
-/** The optional private day note: trimmed and capped; blank or null means "no note". */
+/**
+ * The optional private day note: trimmed and capped; blank, invisible-only or
+ * null means "no note".
+ */
 export const dayNoteSchema = z
   .string()
   .trim()
   .max(MAX_DAY_NOTE_LENGTH, NOTE_TOO_LONG_ERROR)
   .refine((note) => !note.includes(NUL), NOTE_NUL_ERROR)
+  .refine((note) => !LONE_SURROGATE.test(note), NOTE_SURROGATE_ERROR)
   .nullable()
-  .transform((note) => (note === '' ? null : note))
+  .transform((note) => (note === null || INVISIBLE_ONLY.test(note) ? null : note))
+
+const dayRatingSchema = z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING)
 
 // `note` has three readings: absent leaves a saved note untouched (a rating tap
-// sends none), null or blank clears it, text replaces it.
+// sends none), null or blank clears it, text replaces it. `expectedRating` is
+// the rating the sender last saw on the day: with it the write applies only
+// while the day still holds that rating and never creates the day, so a note
+// saved from a stale tab cannot put back a rating changed elsewhere or bring
+// back a cleared day (#268).
 export const setDayRatingSchema = z.strictObject({
   date: localDateSchema,
-  rating: z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING),
+  rating: dayRatingSchema,
   note: dayNoteSchema.optional(),
+  expectedRating: dayRatingSchema.optional(),
 })
 
 export const clearDayRatingSchema = z.strictObject({ date: localDateSchema })

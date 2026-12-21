@@ -7,9 +7,11 @@ import { cn } from '@/lib/utils'
 import { buildYearHeatmap, type RatedDay } from '@/lib/day-rating-views'
 import { YearHeatmapView } from './year-heatmap'
 import { EarlierDays } from './earlier-days'
+import { DayLookup } from './day-lookup'
 import { LifeInWeeksView } from './life-in-weeks'
 import { RatingLegend } from './rating-legend'
 import { DayRatingSheet } from './day-rating-sheet'
+import { useLocalToday } from './use-local-today'
 import { AHEAD_CLASS, NOT_RATED_CLASS, OPEN_CLASS } from './rating-styles'
 
 // The client island behind "Your days": it takes the ratings as compact data
@@ -64,12 +66,15 @@ interface SheetState {
 }
 
 export function YourDaysViews({
-  today,
+  today: serverToday,
   birthYear,
   ratings,
   notes,
   joined,
 }: YourDaysViewsProps): React.JSX.Element {
+  // Moves on at each local midnight while the page stays open (#268), so a day
+  // that has left the edit window reads as read-only without a refresh.
+  const today = useLocalToday(serverToday)
   const [view, setView] = React.useState<View>('year')
   const [sheet, setSheet] = React.useState<SheetState | null>(null)
   // The square that opened the sheet (focused by the tap or the key) gets focus back.
@@ -100,6 +105,7 @@ export function YourDaysViews({
     <div ref={root} className="space-y-4">
       <YearHeatmapView heatmap={heatmap} onEditDay={editDay} />
       <EarlierDays heatmap={heatmap} onEditDay={editDay} />
+      <DayLookup heatmap={heatmap} />
       {sheet !== null && (
         <DayRatingSheet
           date={sheet.date}

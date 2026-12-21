@@ -78,6 +78,7 @@ describe('YesterdayPrompt', () => {
       date: YESTERDAY,
       rating: 4,
       note: 'slept well',
+      expectedRating: 4,
     })
     await user.type(field, '!')
     unmount()
@@ -85,6 +86,7 @@ describe('YesterdayPrompt', () => {
       date: YESTERDAY,
       rating: 4,
       note: 'slept well!',
+      expectedRating: 4,
     })
   })
 

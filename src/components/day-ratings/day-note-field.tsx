@@ -383,7 +383,13 @@ export function DayNoteField({
         sentCount.current += 1
         // Nothing is left on screen to show a failure in, so a toast says it; a
         // thrown request must not surface as an unhandled rejection either.
-        void setDayRating({ date: last.date, rating: withRating, note: last.draft })
+        // Applied only while the day still holds that rating (#268).
+        void setDayRating({
+          date: last.date,
+          rating: withRating,
+          note: last.draft,
+          expectedRating: withRating,
+        })
           .catch(() => null)
           .then((result) => {
             if (result === null || 'error' in result) toast.error(leaveFailedText(last.date))
@@ -473,8 +479,13 @@ export function DayNoteField({
     })
   }
 
-  /** The one note write: null when it saved, else the message to show. */
-  function send(current: DayRating): Promise<string | null> {
+  /**
+   * The one note write: null when it saved, else the message to show. With
+   * `expected` the server applies it only while the day still holds that rating
+   * (#268), so text saved from a tab that has not caught up never puts back a
+   * rating changed elsewhere nor brings back a day cleared elsewhere.
+   */
+  function send(current: DayRating, expected?: DayRating): Promise<string | null> {
     // The typed text stays in the field whether or not the save lands. Text the
     // schema refuses still goes to the server, whose reason is then shown.
     const sent = typed.success ? { note: typed.data } : null
@@ -482,7 +493,10 @@ export function DayNoteField({
     writing.current = true
     setSaving(true)
     // A thrown action (network) reads as a failed write, never a crash.
-    const write = setDayRating({ date, rating: current, note: draft })
+    const input = { date, rating: current, note: draft }
+    const write = setDayRating(
+      expected === undefined ? input : { ...input, expectedRating: expected },
+    )
       .catch(() => null)
       .then((result: { data: unknown } | { error: unknown } | null) => {
         writing.current = false
@@ -507,7 +521,7 @@ export function DayNoteField({
    * the field (the save made on going away) holds newer text and speaks for it.
    */
   function sendAnswered(current: DayRating): void {
-    const write = send(current)
+    const write = send(current, current)
     const mine = noteWritesSent.current
     void write.then((failure) => {
       if (failure !== null && gone.current && noteWritesSent.current === mine) {
@@ -523,7 +537,7 @@ export function DayNoteField({
    * save's older text never lands after it.
    */
   function flush(rating: DayRating): Promise<string | null> {
-    if (!noteWriteMustWait(date)) return send(rating)
+    if (!noteWriteMustWait(date)) return sendFlush(rating)
     writing.current = true
     // Its text counts as on its way, so going away meanwhile does not send it twice.
     flying.current = { note: typed.success ? { note: typed.data } : null }
@@ -534,9 +548,18 @@ export function DayNoteField({
         // The rating the server holds now, which this save replaces: a change
         // makes the note writes queued after it wait for it.
         settled.current = { rating: ratingAfter(landed, settled.current) }
-        void send(rating).then(resolve)
+        void sendFlush(rating).then(resolve)
       })
     })
+  }
+
+  /**
+   * A flush keeping the rating this tab holds is a note save, applied only
+   * while the day still holds it; one changing it is the person's own pick,
+   * written as picked.
+   */
+  function sendFlush(rating: DayRating): Promise<string | null> {
+    return send(rating, rating === heldRating() ? rating : undefined)
   }
 
   /** "Save note": the text with the rating the server holds. */

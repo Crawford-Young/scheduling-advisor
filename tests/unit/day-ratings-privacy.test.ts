@@ -79,8 +79,10 @@ describe('day ratings privacy', () => {
     )
     // The note's column, its reader and the reader's module: a Cy, profile or
     // friend module may name none of them (so it cannot import the reader either).
+    // The column by name: plain, optional, parenthesised or non-null access.
+    const NOTE_COLUMN = /\bdayRatings[\s)!]*\??\.\s*note\b/
     const NOTE_NAMES =
-      /\b(?:dayRatings\s*\??\.\s*note|getYourDays|getDayNote|readDayNote|MAX_DAY_NOTE_LENGTH|dayNoteSchema)\b|queries\/day-ratings\b/
+      /\b(?:dayRatings[\s)!]*\??\.\s*note|getYourDays|getDayNote|readDayNote|MAX_DAY_NOTE_LENGTH|dayNoteSchema)\b|queries\/day-ratings\b/
 
     // Every file that may name the table at all, by any spelling: a named or
     // namespace import (`schema.dayRatings`), `db.query.dayRatings`, raw SQL.
@@ -99,21 +101,37 @@ describe('day ratings privacy', () => {
     // Inside the files that use the table, every shape that could carry the
     // note without naming `dayRatings.note`. They hold no such shape for any
     // table today, so the patterns need not work out which table a line is on.
+    // `dayRatings` not followed by a member access (through `)`, `!` or `?.`).
+    const BARE = String.raw`dayRatings\b(?![\s)!]*\??\.)`
+    // Where the bare table is a query's own argument, not a value handed on.
+    const QUERY_CALL = String.raw`(?<!\.(?:from|insert|update|delete|(?:inner|left|right|full)Join))`
     const UNSAFE_TABLE_USES: readonly (readonly [string, RegExp])[] = [
       ['a whole-row select', /\.select\(\s*\)/],
       ['a whole-row returning', /\.returning\(\s*\)/],
       ['a relational query', /\bquery\s*\.\s*dayRatings\b/],
       ['every column at once', /\bgetTableColumns\b/],
-      ['bracket access to a column', /\bdayRatings\s*\??\.?\s*\[/],
+      ['bracket access to a column', /\bdayRatings[\s)!]*\??\.?\s*\[/],
       [
         'an alias, destructure or spread',
         /=\s*dayRatings\b(?!\s*\.)|\bdayRatings\s+as\b|\.\.\.\s*dayRatings\b/,
       ],
+      ['an object-property alias', new RegExp(String.raw`:\s*${BARE}|[{,]\s*dayRatings\s*[,}]`)],
+      ['a function-argument alias', new RegExp(String.raw`${QUERY_CALL}\(\s*${BARE}|,\s*${BARE}`)],
       ['raw SQL', /\bsql\s*[`<(.]/],
+      [
+        'an aliased sql',
+        /\bsql\s+as\b|\bsql\s*:\s*[\w$]|=\s*sql\b(?!\s*(?:<[^>`]*>)?\s*`)|[(,]\s*sql\s*[,)]/,
+      ],
     ]
 
+    // Import lists name the table and `sql` bare; an aliased import is still caught above.
+    const IMPORT = /^import\s[^;]*?\sfrom\s*['"][^'"]+['"];?$/gm
+
     function unsafeUses(source: string): string[] {
-      return UNSAFE_TABLE_USES.filter(([, pattern]) => pattern.test(source)).map(([name]) => name)
+      const code = source.replace(IMPORT, (statement) =>
+        /\bas\b/.test(statement) ? statement : '',
+      )
+      return UNSAFE_TABLE_USES.filter(([, pattern]) => pattern.test(code)).map(([name]) => name)
     }
 
     const WHOLE_ROW_READ =
@@ -127,7 +145,7 @@ describe('day ratings privacy', () => {
     }
 
     it('is selected by the owner’s own query module and action and by nothing else in src', () => {
-      expect(filesNaming(['src'], /\bdayRatings\s*\??\.\s*note\b/).sort()).toEqual(NOTE_READERS)
+      expect(filesNaming(['src'], NOTE_COLUMN).sort()).toEqual(NOTE_READERS)
     })
 
     it('the table is named only by its definition and the listed files', () => {
@@ -151,9 +169,46 @@ describe('day ratings privacy', () => {
     // "no raw SQL" rule cannot hold for the file. Each of its templates is
     // checked instead: none may name this table or a note.
     const RAW_SQL_FILE = 'src/server/core/reads.ts'
-    // A typed template (sql<T>`...`) is a template too.
-    const SQL_TEMPLATE = /\bsql(?:<[^>`]*>)?`[^`]*`/g
+    // Where a template opens; a typed template (sql<T>`...`) is a template too.
+    const SQL_TEMPLATE = /\bsql(?:<[^>`]*>)?`/g
     const NOTE_IN_SQL = /note|day_?ratings/i
+
+    // Where `text`'s template literal, opened just before `at`, closes: past its
+    // closing backtick, reading every `${…}` (and any template inside it) whole.
+    function templateEnd(text: string, at: number): number {
+      let index = at
+      while (index < text.length) {
+        const char = text[index]!
+        if (char === '\\') index += 2
+        else if (char === '`') return index + 1
+        else if (text.startsWith('${', index)) index = expressionEnd(text, index + 2)
+        else index += 1
+      }
+      return index
+    }
+
+    // Past the `}` that closes an expression opened just before `at`.
+    function expressionEnd(text: string, at: number): number {
+      let depth = 1
+      let index = at
+      while (index < text.length && depth > 0) {
+        const char = text[index]!
+        if (char === '`') index = templateEnd(text, index + 1)
+        else {
+          if (char === '{') depth += 1
+          if (char === '}') depth -= 1
+          index += 1
+        }
+      }
+      return index
+    }
+
+    // Every `sql` template in `source`, each read whole, a nested one also on its own.
+    function sqlTemplates(source: string): string[] {
+      return [...source.matchAll(SQL_TEMPLATE)].map((match) =>
+        source.slice(match.index, templateEnd(source, match.index + match[0].length)),
+      )
+    }
 
     it.each(TABLE_USERS)('%s uses the table only field by field', (relative) => {
       const source = readFileSync(path.join(ROOT, relative), 'utf8')
@@ -162,7 +217,7 @@ describe('day ratings privacy', () => {
         return
       }
       expect(unsafeUses(source)).toEqual(['raw SQL'])
-      const templates = source.match(SQL_TEMPLATE) ?? []
+      const templates = sqlTemplates(source)
       // Every raw SQL use is a template this test can read: no `sql.raw(`, no `sql(`.
       expect(templates.length).toBe(source.match(/\bsql\s*[`<(.]/g)?.length)
       expect(templates.filter((template) => NOTE_IN_SQL.test(template))).toEqual([])
@@ -172,7 +227,24 @@ describe('day ratings privacy', () => {
       expect(NOTE_IN_SQL.test('sql`select note from day_ratings`')).toBe(true)
       expect(NOTE_IN_SQL.test('sql`${dayRatings}.*`')).toBe(true)
       expect(NOTE_IN_SQL.test('sql`${events.startAt} IS NULL`')).toBe(false)
-      expect('sql<Date | null>`min(${events.startAt})`'.match(SQL_TEMPLATE)).toHaveLength(1)
+      expect(sqlTemplates('sql<Date | null>`min(${events.startAt})`')).toEqual([
+        'sql<Date | null>`min(${events.startAt})`',
+      ])
+    })
+
+    // #268: a template inside a template's `${…}` is read whole, not cut at its first backtick.
+    it('the raw SQL check reads a nested template literal whole', () => {
+      for (const source of [
+        'sql`select ${`note`} from x`',
+        'sql`select ${sql`note`} from x`',
+        'sql`select ${pick({ a: `}` }, `${`note`}`)} from x`',
+      ]) {
+        const templates = sqlTemplates(source)
+        expect(templates[0]).toBe(source)
+        expect(templates.some((template) => NOTE_IN_SQL.test(template))).toBe(true)
+      }
+      // One template per `sql` use, the nested one included.
+      expect(sqlTemplates('sql`a ${sql`b`} c` + sql`d`')).toHaveLength(3)
     })
 
     it('the unsafe-use patterns catch each way round the note’s name', () => {
@@ -189,12 +261,28 @@ describe('day ratings privacy', () => {
         ['{ ...dayRatings }', 'an alias, destructure or spread'],
         ['note: sql<string>`"note"`', 'raw SQL'],
         ['sql`select * from day_ratings`', 'raw SQL'],
+        // #268: the table reached through a second name.
+        ['const tables = { days: dayRatings }', 'an object-property alias'],
+        ['const tables = { users, dayRatings }', 'an object-property alias'],
+        ['pick(dayRatings)', 'a function-argument alias'],
+        ['pick(users, dayRatings!)', 'a function-argument alias'],
+        ['pick((dayRatings))', 'a function-argument alias'],
+        ['(dayRatings)[column]', 'bracket access to a column'],
+        ['dayRatings![column]', 'bracket access to a column'],
+        ["import { sql as raw } from 'drizzle-orm'", 'an aliased sql'],
+        ['const raw = sql\n', 'an aliased sql'],
+        ['const { sql: raw } = orm', 'an aliased sql'],
+        ['run(sql)', 'an aliased sql'],
       ]
       for (const [source, name] of caught) expect(unsafeUses(source)).toContain(name)
       expect(
         unsafeUses(
-          'const day = dayRatings.date\ndb.select({ rating: dayRatings.rating }).from(dayRatings)\n' +
-            '  .returning({ date: dayRatings.date })',
+          "import {\n  checkIns,\n  dayRatings,\n  users,\n} from '@/db/schema'\n" +
+            "import { and, eq, sql } from 'drizzle-orm'\n" +
+            'const day = dayRatings.date\ndb.select({ rating: dayRatings.rating }).from(dayRatings)\n' +
+            '  .returning({ date: dayRatings.date })\n' +
+            'db.insert(dayRatings)\ndb.update(dayRatings)\ndb.delete(dayRatings)\n' +
+            'const order = { target: [dayRatings.userId, dayRatings.date] }',
         ),
       ).toEqual([])
     })
@@ -246,10 +334,17 @@ describe('day ratings privacy', () => {
         'MAX_DAY_NOTE_LENGTH',
         'dayNoteSchema',
         "from '@/server/queries/day-ratings'",
+        // #268: parenthesised or non-null access.
+        '(dayRatings).note',
+        'dayRatings!.note',
+        '(dayRatings!)\n  .note',
+        '(dayRatings)?.note',
       ]) {
         expect(NOTE_NAMES.test(`use ${name} here`)).toBe(true)
+        if (name.includes('dayRatings')) expect(NOTE_COLUMN.test(name)).toBe(true)
       }
       expect(NOTE_NAMES.test('note')).toBe(false)
+      expect(NOTE_COLUMN.test('dayRatings.notes')).toBe(false)
     })
   })
 
