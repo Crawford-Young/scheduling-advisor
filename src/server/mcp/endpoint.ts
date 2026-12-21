@@ -19,7 +19,6 @@ import { readCappedText } from '@/server/oauth/http'
 import {
   mcpBearerPeek,
   mcpBearerSpend,
-  mcpClientLimit,
   mcpIpPeek,
   mcpIpSpend,
   mcpReadLimit,
@@ -158,15 +157,14 @@ async function authenticate(
 }
 
 /**
- * User, then token, then client (design §9). The client bucket is shared by
- * every user of the client, so a request an earlier limit refuses never spends
- * it. All three fail open on an outage.
+ * User, then token (design §9). No per-client bucket (#342): client ids are
+ * public, so other accounts could fill one and lock that client's users out,
+ * and the per-user limit already bounds every user and client pair. A request
+ * the user limit refuses never spends the token's. Both fail open on an outage.
  */
 async function limited(record: AccessTokenRecord): Promise<boolean> {
   return (
-    (await mcpReadLimit(record.userId)) !== 'ok' ||
-    (await mcpTokenLimit(record.tokenId)) !== 'ok' ||
-    (await mcpClientLimit(record.clientId)) !== 'ok'
+    (await mcpReadLimit(record.userId)) !== 'ok' || (await mcpTokenLimit(record.tokenId)) !== 'ok'
   )
 }
 

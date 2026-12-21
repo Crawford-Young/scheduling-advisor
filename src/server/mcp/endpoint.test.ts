@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const limiters = vi.hoisted(() => ({
   mcpIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   mcpBearerRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
-  mcpClientRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
   mcpWriteRatelimit: { limit: vi.fn() },
@@ -367,7 +366,6 @@ describe('JSON-RPC batches', () => {
 
 describe('rate limits (design §9)', () => {
   it.each([
-    ['per client', limiters.mcpClientRatelimit, `mcp:c:${RECORD.clientId}`],
     ['per token', limiters.mcpTokenRatelimit, 'mcp:t:token-row-1'],
     ['per user', limiters.mcpReadRatelimit, `mcp:u:${USER}`],
   ])(
@@ -385,8 +383,8 @@ describe('rate limits (design §9)', () => {
   )
 })
 
-describe('limiter order: user, then token, then the shared client bucket', () => {
-  it('peeks the caller IP, then the bearer, then checks the user, token and client', async () => {
+describe('limiter order: user, then token', () => {
+  it('peeks the caller IP, then the bearer, then checks the user and token', async () => {
     await handleMcp(mcpRequest(toolCall('get_habits', {})))
     const order = [
       limiters.mcpIpRatelimit.getRemaining,
@@ -394,25 +392,55 @@ describe('limiter order: user, then token, then the shared client bucket', () =>
       store.findAccessToken,
       limiters.mcpReadRatelimit.limit,
       limiters.mcpTokenRatelimit.limit,
-      limiters.mcpClientRatelimit.limit,
     ].map((check) => check.mock.invocationCallOrder[0] ?? Number.NaN)
     expect(order.every(Number.isFinite)).toBe(true)
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
-  it('never spends the shared client bucket on a request the user limit refuses', async () => {
+  it('never spends the token bucket on a request the user limit refuses', async () => {
     limiters.mcpReadRatelimit.limit.mockResolvedValueOnce({ success: false })
     const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
     expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
     expect(limiters.mcpTokenRatelimit.limit).not.toHaveBeenCalled()
-    expect(limiters.mcpClientRatelimit.limit).not.toHaveBeenCalled()
   })
+})
 
-  it('never spends the shared client bucket on a request the token limit refuses', async () => {
-    limiters.mcpTokenRatelimit.limit.mockResolvedValueOnce({ success: false })
-    const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
-    expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
-    expect(limiters.mcpClientRatelimit.limit).not.toHaveBeenCalled()
+// Client ids are public: other accounts using the same client, each at its
+// own cap, must never refuse this client's other users. There is no
+// per-client bucket for them to fill: the per-user read limit bounds every
+// user and client pair (#342).
+describe('no per-client bucket: one set of accounts cannot fill a client for others', () => {
+  it('serves another user of a client whose 20 other users are all at their own cap', async () => {
+    const USER_CAP = 2
+    const ATTACKERS = 20
+    const counts = new Map<string, number>()
+    limiters.mcpReadRatelimit.limit.mockImplementation(async (key: string) => {
+      const count = (counts.get(key) ?? 0) + 1
+      counts.set(key, count)
+      return { success: count <= USER_CAP }
+    })
+    for (let i = 0; i < ATTACKERS; i += 1) {
+      const attacker = {
+        ...RECORD,
+        userId: `0c000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`,
+        tokenId: `attacker-token-${i}`,
+      }
+      for (let n = 0; n <= USER_CAP; n += 1) store.findAccessToken.mockResolvedValueOnce(attacker)
+      for (let n = 0; n < USER_CAP; n += 1) {
+        expect((await handleMcp(mcpRequest(toolCall('get_habits', {})))).status).toBe(HTTP_OK)
+      }
+      expect((await handleMcp(mcpRequest(toolCall('get_habits', {})))).status).toBe(
+        HTTP_TOO_MANY_REQUESTS,
+      )
+    }
+    expect((await handleMcp(mcpRequest(toolCall('get_habits', {})))).status).toBe(HTTP_OK)
+    expect(limiters.mcpReadRatelimit.limit).toHaveBeenLastCalledWith(`mcp:u:${USER}`)
+    const keys = Object.values(limiters).flatMap((limiter) => [
+      ...limiter.limit.mock.calls,
+      ...('getRemaining' in limiter ? limiter.getRemaining.mock.calls : []),
+    ])
+    expect(keys.length).toBeGreaterThan(0)
+    expect(keys.filter(([key]) => String(key).includes(RECORD.clientId))).toEqual([])
   })
 })
 
@@ -444,7 +472,6 @@ describe('pre-auth IP limit: random bearers cannot buy unlimited token lookups',
   it.each([
     ['user', limiters.mcpReadRatelimit],
     ['token', limiters.mcpTokenRatelimit],
-    ['client', limiters.mcpClientRatelimit],
   ])('valid token over its %s limit spends its bearer bucket, not the IP', async (_, limiter) => {
     limiter.limit.mockResolvedValueOnce({ success: false })
     expect((await handleMcp(fromIp())).status).toBe(HTTP_TOO_MANY_REQUESTS)
@@ -748,7 +775,7 @@ describe('last used (grant stamp)', () => {
   })
 
   it('a refused request schedules no touchGrant', async () => {
-    limiters.mcpClientRatelimit.limit.mockResolvedValueOnce({ success: false })
+    limiters.mcpReadRatelimit.limit.mockResolvedValueOnce({ success: false })
     expect((await handleMcp(mcpRequest(toolCall('get_habits', {})))).status).toBe(
       HTTP_TOO_MANY_REQUESTS,
     )
