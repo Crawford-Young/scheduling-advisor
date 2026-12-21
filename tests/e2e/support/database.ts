@@ -1990,7 +1990,7 @@ export async function seedGear(userId: string, rows: readonly GearSeed[]): Promi
         userId,
         name: row.name,
         nameKey: row.name.toLowerCase(),
-        // What the app writes on every insert: where an item shows is its series.
+        // Redundant since 0060 (the column defaults to 'other'); the step-2 drop removes this key.
         activityGroup: 'other' as const,
         seriesId: row.seriesId ?? null,
         createdAt: new Date(first + index),
