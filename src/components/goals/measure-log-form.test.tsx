@@ -289,6 +289,30 @@ describe('MeasureLogForm', () => {
       expect(logMock).not.toHaveBeenCalled()
     })
 
+    it('reports a save as pending until the action settles', async () => {
+      const user = userEvent.setup()
+      const onPendingChange = vi.fn()
+      let settle: (result: unknown) => void = () => undefined
+      updateMock.mockReturnValue(
+        new Promise((resolve) => {
+          settle = resolve
+        }),
+      )
+      render(
+        <MeasureLogForm
+          measure={measure()}
+          today={TODAY}
+          entry={ENTRY}
+          onPendingChange={onPendingChange}
+        />,
+      )
+      expect(onPendingChange).toHaveBeenLastCalledWith(false)
+      await user.click(form(EDIT).getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(true))
+      settle({ error: 'Entry not found' })
+      await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false))
+    })
+
     it('sends a changed value in the preferred unit, a new day and no emptied note', async () => {
       const user = userEvent.setup()
       render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} />)

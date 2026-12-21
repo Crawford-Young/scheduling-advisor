@@ -6,6 +6,7 @@ import { Pencil, Trash2 } from 'lucide-react'
 import { deleteMeasureEntry } from '@/server/actions/measures'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import type { EntryView } from '@/lib/goals/view'
+import { useReturnFocus } from '@/lib/use-return-focus'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -52,8 +53,26 @@ export function EntryList({
 }: EntryListProps): React.JSX.Element {
   const router = useRouter()
   const [editing, setEditing] = React.useState<EntryView | null>(null)
+  const [saving, setSaving] = React.useState(false)
   const [pendingDelete, setPendingDelete] = React.useState<EntryView | null>(null)
   const [deleting, startTransition] = React.useTransition()
+  // Neither dialog has a Trigger, so each hands focus back to its row's button itself.
+  const returnFocus = useReturnFocus()
+
+  function openEdit(entry: EntryView): void {
+    returnFocus.remember()
+    setEditing(entry)
+  }
+
+  function closeEdit(): void {
+    setSaving(false)
+    setEditing(null)
+  }
+
+  function openDelete(entry: EntryView): void {
+    returnFocus.remember()
+    setPendingDelete(entry)
+  }
 
   function handleConfirm(): void {
     const entry = pendingDelete as EntryView
@@ -95,7 +114,7 @@ export function EntryList({
               variant="ghost"
               size="icon"
               aria-label={`Edit ${describeEntry(entry)}`}
-              onClick={() => setEditing(entry)}
+              onClick={() => openEdit(entry)}
             >
               <Pencil aria-hidden="true" />
             </Button>
@@ -105,7 +124,7 @@ export function EntryList({
               size="icon"
               aria-label={`Delete ${describeEntry(entry)}`}
               disabled={deleting}
-              onClick={() => setPendingDelete(entry)}
+              onClick={() => openDelete(entry)}
             >
               <Trash2 aria-hidden="true" />
             </Button>
@@ -119,10 +138,16 @@ export function EntryList({
       )}
       <Dialog
         open={editing !== null}
-        // No trigger: the edit buttons open it, so any change is a close.
-        onOpenChange={() => setEditing(null)}
+        // No trigger: the edit buttons open it, so any change is a close. A save in
+        // flight holds it open, so a late refusal still has a form to show in.
+        onOpenChange={() => {
+          if (!saving) closeEdit()
+        }}
       >
-        <DialogContent className={DIALOG_GUTTER_CLASS}>
+        <DialogContent
+          className={DIALOG_GUTTER_CLASS}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+        >
           <DialogHeader>
             <DialogTitle>Edit entry</DialogTitle>
             <DialogDescription>
@@ -135,7 +160,8 @@ export function EntryList({
               measure={measure}
               today={today}
               entry={editing}
-              onSaved={() => setEditing(null)}
+              onSaved={closeEdit}
+              onPendingChange={setSaving}
             />
           )}
         </DialogContent>
@@ -145,7 +171,10 @@ export function EntryList({
         // No trigger: the trash buttons open it, so any change is a close.
         onOpenChange={() => setPendingDelete(null)}
       >
-        <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
+        <AlertDialogContent
+          className={DIALOG_GUTTER_CLASS}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this entry?</AlertDialogTitle>
             <AlertDialogDescription>

@@ -7,6 +7,7 @@ import { actionErrorText } from '@/lib/goals/builder'
 import type { EntryView, MeasureView } from '@/lib/goals/view'
 import { shiftDate } from '@/lib/day-rating'
 import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE, type EntryUnit } from '@/lib/schemas/goals'
+import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { Button, Input } from '@/lib/ui'
 import { FormField, SELECT_CLASS, type FieldAria } from './form-field'
 
@@ -30,6 +31,8 @@ interface MeasureLogFormProps {
   readonly entry?: EditedEntry
   /** Called once an edit is saved, before the page refreshes. */
   readonly onSaved?: () => void
+  /** Told when a save starts and settles, so a dialog can stay open meanwhile. */
+  readonly onPendingChange?: (pending: boolean) => void
 }
 
 /** What the value fields hold as the form opens: empty to log, the entry's own to edit. */
@@ -107,6 +110,7 @@ export function MeasureLogForm({
   today,
   entry,
   onSaved,
+  onPendingChange,
 }: MeasureLogFormProps): React.JSX.Element {
   const router = useRouter()
   const prefix = entry === undefined ? `log-${measure.id}` : `edit-${entry.id}`
@@ -123,6 +127,10 @@ export function MeasureLogForm({
   const [logged, setLogged] = React.useState(false)
   const [pending, startTransition] = React.useTransition()
 
+  React.useEffect(() => {
+    onPendingChange?.(pending)
+  }, [pending, onPendingChange])
+
   function parsed(): Parsed {
     if (measure.dimension === 'done') return { value: Number(done) }
     if (measure.dimension === 'duration') return parseDuration(hours, minutes)
@@ -131,7 +139,7 @@ export function MeasureLogForm({
 
   /**
    * The value to send. An edit that left the value fields as they opened sends
-   * the stored value (in kg or km for mass and distance), so display rounding
+   * the stored value (in the canonical unit, `DEFAULT_UNIT_PREFS`), so display rounding
    * never moves it.
    */
   function sent(result: ParsedValue): SentValue {
@@ -142,7 +150,9 @@ export function MeasureLogForm({
       done === opening.done
     if (entry !== undefined && untouched) {
       if (measure.inputUnit === null) return { value: entry.value }
-      return { value: entry.value, unit: measure.dimension === 'mass' ? 'kg' : 'km' }
+      const stored =
+        measure.dimension === 'mass' ? DEFAULT_UNIT_PREFS.massUnit : DEFAULT_UNIT_PREFS.distanceUnit
+      return { value: entry.value, unit: stored }
     }
     return measure.inputUnit === null
       ? { value: result.value }

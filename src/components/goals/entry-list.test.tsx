@@ -170,6 +170,68 @@ describe('EntryList', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
+  it('returns focus to the row Edit button when the edit dialog closes on Escape', async () => {
+    const user = userEvent.setup()
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const edit = screen.getByRole('button', { name: 'Edit 11.18 mi on Feb 14, 2027' })
+    await user.click(edit)
+    await screen.findByRole('dialog', { name: 'Edit entry' })
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(edit).toHaveFocus()
+  })
+
+  it('returns focus to the row Edit button after a save closes the dialog', async () => {
+    const user = userEvent.setup()
+    updateMock.mockResolvedValue({ data: { id: 'e2' } })
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const edit = screen.getByRole('button', { name: 'Edit 6.21 mi on Feb 16, 2027' })
+    await user.click(edit)
+    const dialog = await screen.findByRole('dialog', { name: 'Edit entry' })
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(edit).toHaveFocus()
+  })
+
+  it('returns focus to the row Delete button when the delete dialog closes', async () => {
+    const user = userEvent.setup()
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const remove = screen.getByRole('button', { name: 'Delete 11.18 mi on Feb 14, 2027' })
+    await user.click(remove)
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(remove).toHaveFocus()
+    await user.click(remove)
+    await screen.findByRole('alertdialog', { name: 'Delete this entry?' })
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(remove).toHaveFocus()
+  })
+
+  it('holds the edit dialog open while a save is pending, so a late refusal is shown', async () => {
+    const user = userEvent.setup()
+    let settle: (result: unknown) => void = () => undefined
+    updateMock.mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve
+      }),
+    )
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    await user.click(screen.getByRole('button', { name: 'Edit 6.21 mi on Feb 16, 2027' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit entry' })
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1))
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('dialog', { name: 'Edit entry' })).toBeInTheDocument()
+    settle({ error: 'Entry not found' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Entry not found')
+    // Once the save has settled, Escape closes it again.
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Save' })).toBeEnabled())
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
   it.each(['dark', 'light'])('has no axe violations (%s)', async (theme) => {
     document.documentElement.className = theme
     const { container } = render(
