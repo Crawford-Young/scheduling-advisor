@@ -15,7 +15,7 @@ import {
   hasModifier,
   isOpaque,
   moduleText,
-  parse,
+  parse as parseSource,
   resolveSpecifier,
   sourceFiles,
   staticSpecifier,
@@ -31,6 +31,17 @@ import {
 // reaching it through value imports). A 'use server' file is where the walk
 // stops: Next replaces it with server references in a client bundle, which is
 // how a client component calls the wrappers without reaching the core.
+
+// The scans below re-read the same file many times: one syntax tree per (file, source).
+const parseCache = new Map<string, ts.SourceFile>()
+function parse(file: string, source: string): ts.SourceFile {
+  const key = `${file}\0${source}`
+  const cached = parseCache.get(key)
+  if (cached !== undefined) return cached
+  const tree = parseSource(file, source)
+  parseCache.set(key, tree)
+  return tree
+}
 
 const CORE_DIR = path.join(SRC, 'server', 'core')
 /** The MCP server and its tools: they hand the core a userId, so the same wall applies. */
