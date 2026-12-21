@@ -157,6 +157,8 @@ export function toRepeatOnCreateInputs(values: EventFormValues): EventCreateInpu
 }
 
 export interface SeriesSubmitInput {
+  /** The id the dialog named the new series with (#646): a retry sends it again. */
+  readonly id?: string
   readonly title: string
   readonly description: string | null
   readonly location: string | null
@@ -223,6 +225,7 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
   const endAt = values.endAt!
   const slot = values.wallClockSlot
   return {
+    ...(values.seriesId === undefined ? {} : { id: values.seriesId }),
     title: values.title,
     description: values.description ?? null,
     location: values.location ?? null,

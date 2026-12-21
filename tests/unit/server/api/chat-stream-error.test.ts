@@ -1077,7 +1077,10 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         cutStepOutputTokens: 0,
         weighted: 1200,
         completedStepUsage: [expect.objectContaining({ inputTokens: 1000, outputTokens: 200 })],
+        completedStepFinishReasons: ['tool-calls'],
       })
+      expect(usageLog()).not.toHaveProperty('refused')
+      expect(usageLog()).not.toHaveProperty('failed')
     })
 
     it('mid-text in a single step: floor(chars / 4) output tokens at the tier multiplier, logged only', async () => {
@@ -1103,6 +1106,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         weighted: 10,
         tier: 'opus',
         completedStepUsage: [],
+        completedStepFinishReasons: [],
       })
     })
 
@@ -1235,6 +1239,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           aborted: true,
           weighted: 1200,
           completedStepUsage: [STEP_USAGE, STEP_USAGE],
+          completedStepFinishReasons: ['tool-calls', finishReason],
         })
       },
     )
@@ -1700,6 +1705,45 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           .map(([fields]) => fields),
       ).toEqual([{ errorName: 'RangeError' }])
       expectStoredAndChargedOnce(1200)
+    })
+
+    // #360: onEnd's reply row, charge, bump and lock release are after()'s own
+    // work from the moment onEnd starts, not only through the generation, so
+    // no end of the stream before they land can let a freeze drop the charge.
+    describe("onEnd's settle (#360)", () => {
+      const SETTLE_AFTER_FAILED = 'Failed to register the chat turn settle with after()'
+      // The turn's generation is after()'s first task; onEnd's settle its second.
+      const SETTLE_TASK = 1
+
+      it('is handed to after() as one promise before its charged write starts', async () => {
+        model.plan = [{ parts: finishedInPlace() }]
+        await runTurn()
+        expect(after).toHaveBeenCalledTimes(2)
+        expect(vi.mocked(after).mock.calls[SETTLE_TASK]![0]).toBeInstanceOf(Promise)
+        expect(vi.mocked(after).mock.invocationCallOrder[SETTLE_TASK]).toBeLessThan(
+          charges.mock.invocationCallOrder[0]!,
+        )
+        expectStoredAndChargedOnce(1200)
+        expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      })
+
+      it('an after() that throws for it is logged by name; the reply is stored and charged once', async () => {
+        vi.mocked(after)
+          .mockImplementationOnce((task) => void afterTasks.push(task))
+          .mockImplementationOnce(() => {
+            throw new RangeError('after outside a request scope: secret detail')
+          })
+        model.plan = [{ parts: finishedInPlace() }]
+        await runTurn()
+        expect(
+          vi
+            .mocked(logger.error)
+            .mock.calls.filter(([, msg]) => msg === SETTLE_AFTER_FAILED)
+            .map(([fields]) => fields),
+        ).toEqual([{ errorName: 'RangeError' }])
+        expectStoredAndChargedOnce(1200)
+        expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
+      })
     })
   })
 

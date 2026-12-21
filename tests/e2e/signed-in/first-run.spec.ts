@@ -159,6 +159,8 @@ test.describe('first run', () => {
       await grantCredits(userId)
       await openFirstRun(page)
       await page.getByRole('button', { name: 'Next', exact: true }).click()
+      // Same guard as the no-token test: wait for step 2 before pressing Next again.
+      await expect(page.getByRole('heading', { level: 2, name: 'Your day' })).toBeVisible()
       await page.getByRole('button', { name: 'Next', exact: true }).click()
       await expect(page.getByRole('button', { name: /Add your first event/ })).toHaveCount(0)
       await page.getByRole('button', { name: /Ask Cy to plan my week/ }).click()
@@ -189,6 +191,8 @@ test.describe('first run', () => {
     try {
       await openFirstRun(page)
       await page.getByRole('button', { name: 'Next', exact: true }).click()
+      // Next saves before it advances: wait for the step, or the second press lands on step 1.
+      await expect(page.getByRole('heading', { level: 2, name: 'Your day' })).toBeVisible()
       await page.getByRole('button', { name: 'Next', exact: true }).click()
       await expect(page.getByRole('heading', { level: 2, name: 'Start' })).toBeVisible()
       await expect(page.getByRole('button', { name: /Ask Cy/ })).toHaveCount(0)

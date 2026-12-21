@@ -670,7 +670,8 @@ async function newSeriesRow(
   const sharing = await resolveSharingFor(userId, data)
 
   return {
-    id: randomUUID(),
+    // The client's id when it named the series (#646, safe to retry), else a new one.
+    id: data.id ?? randomUUID(),
     userId,
     title: data.title,
     description: data.description ?? null,
@@ -705,6 +706,37 @@ async function newSeriesRow(
   }
 }
 
+/** Not compared (#646): the id is the read's own condition, and a sweep moves the mark. */
+const NOT_THE_CREATE: ReadonlySet<string> = new Set(['id', 'generatedThrough'])
+
+/**
+ * The series a failed create's batch stored after all (#646), or undefined.
+ * neon-http can lose a batch's reply after it committed, and a retry under the
+ * client's id meets that row: its INSERT conflicts on the key, and the whole
+ * batch, occurrences included, rolls back. The row is read by id AND owner, so
+ * another user's series under that id is never read, and it counts only when
+ * every column the create sets still matches the planned row; any other row,
+ * or a read that fails too, leaves the create failed.
+ */
+async function storedCreate(planned: PlannedSeriesRow): Promise<SeriesRow | undefined> {
+  try {
+    const [stored] = await db
+      .select()
+      .from(eventSeries)
+      .where(and(eq(eventSeries.id, planned.id), eq(eventSeries.userId, planned.userId)))
+      .limit(1)
+    if (!stored) return undefined
+    const same = Object.entries(planned).every(
+      ([key, value]) =>
+        NOT_THE_CREATE.has(key) || isDeepStrictEqual(stored[key as keyof SeriesRow], value),
+    )
+    return same ? stored : undefined
+  } catch {
+    // The create's own failure is the one logged.
+    return undefined
+  }
+}
+
 /**
  * Creates the series and generates it over `window` from `startMark`, all or
  * nothing (#244, #375). The occurrences are planned first, from the row as it
@@ -713,6 +745,7 @@ async function newSeriesRow(
  * neon-http. So no sweep ever sees the row without its occurrences (it would
  * fill the same span beside them), a throw leaves nothing to undo, and a
  * function killed mid-request leaves either the whole series or none of it.
+ * After a throw, a row the batch stored after all is the answer (`storedCreate`).
  */
 async function createAndGenerate(
   userId: string,
@@ -736,12 +769,15 @@ async function createAndGenerate(
     ])
     series = inserted
   } catch (err) {
-    // The name only: a driver error holds the statement and its bound values.
-    logger.error(
-      { userId, seriesId: planned.id, errorName: errorName(unwrapQueryError(err)) },
-      'Series create failed',
-    )
-    return { error: CREATE_FAILED }
+    series = await storedCreate(planned)
+    if (!series) {
+      // The name only: a driver error holds the statement and its bound values.
+      logger.error(
+        { userId, seriesId: planned.id, errorName: errorName(unwrapQueryError(err)) },
+        'Series create failed',
+      )
+      return { error: CREATE_FAILED }
+    }
   }
   if (!series) return { error: 'Insert failed' }
 
