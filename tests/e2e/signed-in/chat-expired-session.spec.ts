@@ -146,7 +146,12 @@ test('an expired session sends the chat to /login and back to this chat', async 
     await expect(signedOut).toHaveText('You are signed out.', { timeout: SEND_PROBE_TIMEOUT_MS })
   }).toPass({ timeout: SEND_TIMEOUT_MS })
   await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Sign in again' }).click({ timeout: CLICK_TIMEOUT_MS })
+  // Scoped to the chat panel: since signed-out actions answer 401 (#1014), another
+  // read that meets the ended session can raise a toast with the same label.
+  await page
+    .getByTestId('chat-panel')
+    .getByRole('button', { name: 'Sign in again' })
+    .click({ timeout: CLICK_TIMEOUT_MS })
 
   await expect(page).toHaveURL(/\/login\?callbackUrl=/, { timeout: LOGIN_COMPILE_TIMEOUT_MS })
   await expect(page.locator('input[name="callbackUrl"]')).toHaveValue(CHAT_PATH)
