@@ -332,6 +332,9 @@ function silentStep(finish: { unified: string; raw: string }): { parts: unknown[
     ],
   }
 }
+// A turn whose thinking used the step's whole output cap before any text: no
+// reply and no tool call, so a failed turn, stored and charged as none.
+const BLANK_AT_CAP = silentStep({ unified: 'length', raw: 'max_tokens' })
 const TOOL_ONLY = [TOOL_STEP, silentStep({ unified: 'stop', raw: 'end_turn' })]
 const TOOL_ONLY_CHARGE = 2 * ANSWERED_CHARGE
 const TOOL_ONLY_REFUSED = [TOOL_STEP, silentStep({ unified: 'content-filter', raw: 'refusal' })]
@@ -404,6 +407,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     ['a refusal', REFUSED],
     ['a provider error mid-stream', FAILED_MID_STREAM],
     ['a provider call failing before any output', FAILED_BEFORE_OUTPUT],
+    ['a reply with no text (thinking used the step cap)', BLANK_AT_CAP],
   ])('refuse or error → Retry: after %s, one user row and the answer', async (_, first) => {
     model.plan = [first, ANSWERED]
     await send('Plan my week', 'submit-message')

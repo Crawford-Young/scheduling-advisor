@@ -3,13 +3,16 @@ import { NextRequest } from 'next/server'
 
 // The wire request /api/chat sends, per tier. The route runs for real on the
 // real AI SDK and the real @ai-sdk/anthropic provider; only `fetch` is faked, so
-// no model is ever called. Claude Sonnet 5.5 answers 400 to a forced
-// tool_choice ('any' or 'tool'), to thinking {type:'disabled'}, to a sampling
-// parameter (temperature, top_p, top_k) and to an assistant prefill.
-// The provider drops or rewrites some of these before the wire (a sampling
-// parameter on both tiers; a forced tool choice and disabled thinking on the
-// 5.5 id) and says so in a call warning, so the route's ask is pinned through
-// the SDK's warning logger as well as on the wire.
+// no model is ever called. Both live models (Claude Sonnet 5.6 and Claude Opus
+// 5.6) think adaptively, always, and answer 400 to a forced tool_choice ('any'
+// or 'tool'), to any thinking parameter that is not adaptive (disabled,
+// between_tools, or a budget_tokens one), to a sampling parameter (temperature,
+// top_p, top_k) and to an assistant prefill.
+// @ai-sdk/anthropic 4.0.120 does not list the 5.6 ids; it resolves them by
+// family to the claude-sonnet-5 and claude-opus-5 rows, which accept a forced
+// tool choice and disabled thinking, so the provider would pass either to the
+// wire untouched. The wire assertions below are the guard; the SDK's warning
+// logger is pinned too, for what it still drops (a sampling parameter).
 
 interface WireMessage {
   readonly role: string
@@ -18,6 +21,7 @@ interface WireMessage {
 
 interface WireRequest {
   readonly model: string
+  readonly output_config?: Readonly<Record<string, unknown>>
   readonly messages: readonly WireMessage[]
   readonly tool_choice?: { readonly type: string }
   readonly thinking?: { readonly type: string }
@@ -125,9 +129,12 @@ interface WarningLoggerGlobal {
 const warningGlobal = globalThis as WarningLoggerGlobal
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
-const SONNET_MODEL_ID = 'claude-sonnet-5-5'
-const OPUS_MODEL_ID = 'claude-opus-4-8'
+const SONNET_MODEL_ID = 'claude-sonnet-5-6'
+const OPUS_MODEL_ID = 'claude-opus-5-6'
 const FORCED_TOOL_CHOICES = ['any', 'tool']
+// The effort the route sets on every call, both tiers: medium, set explicitly.
+// It equals the 5.6 API default, which is what the eval harness measures.
+const CHAT_EFFORT = 'medium'
 
 function sse(events: ReadonlyArray<Record<string, unknown>>): string {
   return events.map((e) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`).join('')
@@ -215,9 +222,14 @@ async function send(content = 'what are my goals?'): Promise<string> {
   return res.text()
 }
 
-function expectSonnetSafe(request: WireRequest): void {
+function expectWireSafe(request: WireRequest): void {
   expect(FORCED_TOOL_CHOICES).not.toContain(request.tool_choice?.type)
-  expect(request.thinking?.type).not.toBe('disabled')
+  // No thinking parameter at all: omitted is adaptive on both 5.6 ids, and
+  // every other form (disabled, between_tools, a budget) is a 400 there.
+  expect(request).not.toHaveProperty('thinking')
+  expect(JSON.stringify(request)).not.toMatch(/budget_tokens|between_tools/)
+  // Effort is explicit, and it is the only output setting sent.
+  expect(request.output_config).toEqual({ effort: CHAT_EFFORT })
   expect(request).not.toHaveProperty('temperature')
   expect(request).not.toHaveProperty('top_p')
   expect(request).not.toHaveProperty('top_k')
@@ -256,7 +268,7 @@ describe('/api/chat wire request', () => {
     for (const request of requests) {
       expect(request.model).toBe(modelId)
       expect(request.tools?.length).toBeGreaterThan(0)
-      expectSonnetSafe(request)
+      expectWireSafe(request)
     }
     // The second step hands the thinking block back unchanged, ahead of the tool call.
     const assistant = requests[1]!.messages.at(-2)!
@@ -281,7 +293,7 @@ describe('/api/chat wire request', () => {
     ])
     replies.push(textTurn(SONNET_MODEL_ID, 'Hi'))
     await send()
-    expectSonnetSafe(requests[0]!)
+    expectWireSafe(requests[0]!)
   })
 
   it('a refusal reaches the client as finishReason content-filter, not as an error', async () => {
