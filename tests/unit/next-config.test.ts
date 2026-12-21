@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import nextConfig from '../../next.config'
 
 describe('next.config redirects', () => {
@@ -32,8 +32,8 @@ describe('next.config redirects', () => {
   })
 })
 
-async function cspDirectives(): Promise<Map<string, readonly string[]>> {
-  const rules = await nextConfig.headers!()
+async function cspDirectives(config = nextConfig): Promise<Map<string, readonly string[]>> {
+  const rules = await config.headers!()
   const everyRoute = rules.find((rule) => rule.source === '/(.*)')
   const csp = everyRoute?.headers.find((h) => h.key === 'Content-Security-Policy')?.value ?? ''
   const directives = new Map<string, readonly string[]>()
@@ -43,6 +43,41 @@ async function cspDirectives(): Promise<Map<string, readonly string[]>> {
   }
   return directives
 }
+
+// upgrade-insecure-requests breaks fetch redirects on an http origin (localhost
+// dev/e2e), so it is omitted only when NEXT_PUBLIC_APP_URL is http (#484).
+describe('next.config Content-Security-Policy (upgrade-insecure-requests, #484)', () => {
+  async function directivesWithAppUrl(
+    appUrl: string | undefined,
+  ): Promise<Map<string, readonly string[]>> {
+    const previous = process.env.NEXT_PUBLIC_APP_URL
+    if (appUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL
+    else process.env.NEXT_PUBLIC_APP_URL = appUrl
+    try {
+      vi.resetModules()
+      return await cspDirectives((await import('../../next.config')).default)
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_APP_URL
+      else process.env.NEXT_PUBLIC_APP_URL = previous
+    }
+  }
+
+  it('keeps the directive for an https app URL', async () => {
+    expect(
+      (await directivesWithAppUrl('https://example.test')).has('upgrade-insecure-requests'),
+    ).toBe(true)
+  })
+
+  it('keeps the directive when no app URL is configured', async () => {
+    expect((await directivesWithAppUrl(undefined)).has('upgrade-insecure-requests')).toBe(true)
+  })
+
+  it('omits the directive for an http app URL', async () => {
+    const directives = await directivesWithAppUrl('http://localhost:3000')
+    expect(directives.has('upgrade-insecure-requests')).toBe(false)
+    expect(directives.has('frame-ancestors')).toBe(true)
+  })
+})
 
 // Hosts from Google's published AdSense + Funding Choices CSP guidance (#129).
 // Pinned exactly, so a removed host and a stray widening both fail here.
