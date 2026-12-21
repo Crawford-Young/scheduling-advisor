@@ -18,6 +18,13 @@ const FAB_SIZE = 56
 const STORAGE_KEY = 'chat-fab-position'
 const SIDEBAR_WIDTH = 256
 const COLLAPSED_SIDEBAR_WIDTH = 56
+const TOP_CLEARANCE_VAR = '--fab-top-clearance'
+// Top bar clearance (56) + the fab (56) + a 16px gap: where a top-right fab ends.
+const TOP_RIGHT_CLEARANCE = '128px'
+
+function topClearance(): string {
+  return document.documentElement.style.getPropertyValue(TOP_CLEARANCE_VAR)
+}
 
 // Default (never-dragged) fab sits at the bottom-right corner with 24px padding.
 const DEFAULT_FAB_LEFT = VIEWPORT_WIDTH - FAB_SIZE - FAB_PADDING_PX // 944
@@ -182,6 +189,7 @@ describe('useFabPosition', () => {
 
   afterEach(() => {
     document.querySelectorAll('aside[aria-label="Main sidebar"]').forEach((aside) => aside.remove())
+    document.documentElement.style.removeProperty(TOP_CLEARANCE_VAR)
   })
 
   describe('default (no stored position)', () => {
@@ -599,6 +607,50 @@ describe('useFabPosition', () => {
       // Same width as a right-corner panel on this phone: the sidebar does not eat it.
       expect(box.width).toBe(375 - 2 * FAB_PADDING_PX)
       expectInsideViewport(box, 375, 667)
+    })
+  })
+
+  // The session page's sticky details column sits where a top-right fab rests,
+  // so the hook publishes how far down the fab reaches; unset in other corners.
+  describe('top clearance for content under a top-right fab', () => {
+    it('publishes the clearance while the fab rests top right', () => {
+      storeCorner('top-right')
+      render(<Harness />)
+      expect(topClearance()).toBe(TOP_RIGHT_CLEARANCE)
+    })
+
+    it.each(['top-left', 'bottom-left', 'bottom-right'] as const)(
+      'publishes nothing for %s',
+      (c) => {
+        storeCorner(c)
+        render(<Harness />)
+        expect(topClearance()).toBe('')
+      },
+    )
+
+    it('publishes nothing for the default, never-dragged fab', () => {
+      render(<Harness />)
+      expect(topClearance()).toBe('')
+    })
+
+    it('follows a drag into and out of the top-right corner', () => {
+      storeCorner('bottom-right')
+      render(<Harness />)
+      pointerDown(DEFAULT_FAB_LEFT, DEFAULT_FAB_TOP)
+      pointerMove(990, 80)
+      pointerUp(990, 80)
+      expect(topClearance()).toBe(TOP_RIGHT_CLEARANCE)
+      pointerDown(DEFAULT_FAB_LEFT, TOP_LEFT_TOP)
+      pointerMove(990, 700)
+      pointerUp(990, 700)
+      expect(topClearance()).toBe('')
+    })
+
+    it('removes it when the fab unmounts', () => {
+      storeCorner('top-right')
+      const { unmount } = render(<Harness />)
+      unmount()
+      expect(topClearance()).toBe('')
     })
   })
 

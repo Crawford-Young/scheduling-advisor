@@ -15,11 +15,11 @@ import {
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
 import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
-import { STICKY_BAR_FAB_CLEARANCE_CLASS } from '@/lib/shell-padding'
 import { cn } from '@/lib/utils'
 import { formatDay, formatDose, formatItemCount } from '@/lib/session-plan-format'
 import { useIsClient } from '@/hooks/use-is-client'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useIsScrollable } from '@/hooks/use-is-scrollable'
 import {
   buildTimerSegments,
   describeSegment,
@@ -56,17 +56,22 @@ const NO_TIME_LINE = "This session has no time, so it can't be checked in."
 const DETAILS_HINT = 'Open Details on an exercise to see it here.'
 const ICON_CLASS = 'size-4'
 const DETAILS_COLUMN_LABEL = 'Exercise details'
-// From lg the details column sticks under main's top edge (`lg:top-4`, the
-// `--spacing(4)` below) and is never taller than what main shows between that
-// and the Cy fab's strip above the action bar; past that it scrolls inside
-// itself (#215). `--topbar-height` and `--fab-clearance` live in globals.css,
-// and the bar publishes its own height. It takes focus so the keyboard can
-// scroll it when no field is inside.
+// From lg the details column sticks near main's top edge and is never taller
+// than what main shows between there and the Cy fab's strip above the action
+// bar; past that it scrolls inside itself (#215). `--topbar-height` and
+// `--fab-clearance` live in globals.css (sizes in src/lib/fab-layout.ts), and
+// the bar publishes its own height. It starts 16px under main, or below a fab
+// dragged top right: the fab hook publishes where that fab ends as
+// `--fab-top-clearance`, measured from the viewport's top, so the top bar's
+// height comes off it. It takes focus, so the keyboard can scroll it when no
+// field is inside, only while it scrolls. `outline-hidden` (not `outline-none`)
+// keeps a focus outline in forced-colors mode, where the ring is not drawn.
 const DETAILS_COLUMN_CLASS =
-  'border-border focus-visible:ring-ring rounded-xl border p-4 focus-visible:ring-2 focus-visible:outline-none lg:sticky lg:top-4 lg:max-h-[calc(100dvh-var(--topbar-height)-(--spacing(4))-var(--sticky-action-bar-height,0px)-var(--fab-clearance))] lg:overflow-y-auto'
+  'border-border focus-visible:ring-ring rounded-xl border p-4 focus-visible:ring-2 focus-visible:outline-hidden lg:[--details-top:max(--spacing(4),calc(var(--fab-top-clearance,0px)-var(--topbar-height)))] lg:sticky lg:top-(--details-top) lg:max-h-[calc(100dvh-var(--topbar-height)-var(--details-top)-var(--sticky-action-bar-height,0px)-var(--fab-clearance))] lg:overflow-y-auto'
 // From lg the open row's details sit in a second column beside the list.
 const NO_MEASURE_FIELDS: readonly CheckInMeasureField[] = []
-const WIDE_QUERY = '(min-width: 1024px)'
+// In rem, like Tailwind's `lg:` (64rem), so a larger root font size moves both together.
+const WIDE_QUERY = '(min-width: 64rem)'
 
 interface SessionPlanViewProps {
   readonly eventId: string
@@ -224,6 +229,7 @@ export function SessionPlanView({
   const baseId = useId()
   const isClient = useIsClient()
   const isWide = useMediaQuery(WIDE_QUERY)
+  const [detailsRef, detailsScroll] = useIsScrollable()
   const savedRoute = savedRouteOf(plan, checkIn)
   // Open on the saved check-in's route; else the first (sessionPlanSchema
   // guarantees at least one route, so routes[0] always exists).
@@ -408,8 +414,10 @@ export function SessionPlanView({
 
   return (
     // `relative` keeps the sr-only live region from escaping into the scroller.
-    <div className="relative">
-      <div className="mx-auto w-full max-w-2xl space-y-6 pb-6 md:pb-0 lg:max-w-5xl">
+    // `data-page-fill` (globals.css) stretches the page to main's height, so the
+    // bar's `mt-auto` rests it on main's bottom edge however short the plan is.
+    <div data-page-fill className="relative">
+      <div className="mx-auto w-full max-w-2xl space-y-6 pb-6 md:pb-(--fab-clearance) lg:max-w-5xl">
         {(durationMin !== null || route !== null) && (
           <p
             data-testid="session-stats"
@@ -617,7 +625,8 @@ export function SessionPlanView({
                   key={detailItem?.id}
                   role="region"
                   aria-label={DETAILS_COLUMN_LABEL}
-                  tabIndex={0}
+                  ref={detailsRef}
+                  tabIndex={detailsScroll ? 0 : undefined}
                   className={DETAILS_COLUMN_CLASS}
                 >
                   {detailItem === null ? (
@@ -647,9 +656,9 @@ export function SessionPlanView({
       </div>
 
       {showBar && (
-        // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it,
-        // so from md the fab clearance moves above the bar (md:mt-24).
-        <StickyActionBar label="Session actions" className={STICKY_BAR_FAB_CLEARANCE_CLASS}>
+        // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it, so
+        // from md the fab clearance is the plan's end padding, above the bar.
+        <StickyActionBar label="Session actions" className="mt-auto">
           <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center gap-x-3 gap-y-2 lg:max-w-5xl">
             {timedItems.length > 0 && (
               <Button

@@ -278,11 +278,70 @@ test('at 1280x480 the details column scrolls from the keyboard, with a visible f
     }
   })
   expect(ring.outline || ring.shadow).toBe(true)
+  // The column scrolls (that is why it is a tab stop): End must move it.
+  expect(await column.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  // Focusing the first field may have scrolled it; start from the top, then End must move it.
+  await column.evaluate((el) => el.scrollTo({ top: 0, behavior: 'instant' }))
+  expect(await column.evaluate((el) => el.scrollTop)).toBe(0)
   await page.keyboard.press('End')
   await expect
     .poll(() => column.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
     .toBeLessThanOrEqual(1)
   expect(await column.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+})
+
+// A column that fits all its content has nothing to scroll, so it is no tab stop.
+test('at 1280x800 the details column fits and is not a tab stop', async ({ page }) => {
+  await page.setViewportSize(DESKTOP)
+  await openSession(page)
+  const column = page.getByRole('region', { name: 'Exercise details' })
+  await expect(column).toBeVisible()
+  await expect.poll(() => column.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true)
+  await expect(column).not.toHaveAttribute('tabindex')
+})
+
+// The fab dragged to the top right rests where the sticky details column sticks.
+const TOP_RIGHT_FAB_VIEWPORT = { width: 1280, height: 600 }
+
+test('a fab parked top right does not cover the sticky details column', async ({ page }) => {
+  await page.addInitScript(() =>
+    window.localStorage.setItem('chat-fab-position', JSON.stringify({ corner: 'top-right' })),
+  )
+  await page.setViewportSize(TOP_RIGHT_FAB_VIEWPORT)
+  await openSession(page)
+  await openPushUpDetails(page)
+  await expect
+    .poll(async () => {
+      await scrollMainToEnd(page)
+      const column = await boxOf(page, `${PUSH_UP_DETAILS} >> xpath=..`)
+      const fab = await boxOf(page, FAB)
+      // Either wholly below the fab, or clear of it sideways.
+      return Math.max(column.top - fab.bottom, column.left - fab.right, fab.left - column.right)
+    })
+    .toBeGreaterThanOrEqual(FAB_GAP_PX - SUBPIXEL_PX)
+  expect(await fabOverlaps(page)).toEqual([])
+})
+
+// A short plan on a tall window: the bar rests on main's bottom edge instead of
+// floating under the plan, and the fab clearance adds no scroll of its own.
+const TALL_DESKTOP = { width: 1280, height: 1600 }
+
+test('a short plan fills the window, with the bar on main’s bottom edge', async ({ page }) => {
+  await page.setViewportSize(TALL_DESKTOP)
+  await openSession(page)
+  await expect
+    .poll(async () => {
+      const bar = await boxOf(page, BAR)
+      const main = await boxOf(page, 'main')
+      return Math.round(bar.bottom - main.bottom)
+    })
+    .toBe(0)
+  expect(
+    await page.evaluate(() => {
+      const main = document.querySelector('main')!
+      return main.scrollHeight - main.clientHeight
+    }),
+  ).toBeLessThanOrEqual(1)
 })
 
 test('at 900px the plan ends a gutter above the lifted Cy fab', async ({ page }) => {
@@ -331,6 +390,22 @@ for (const theme of THEMES) {
       })
     })
   }
+
+  // At the capped height the details column scrolls inside itself and is a tab stop.
+  test(`${SESSION_PATH} has no WCAG AA axe violations at the capped height, in the ${theme} theme`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(SHORT_DESKTOP)
+    await openSession(page, theme)
+    await openPushUpDetails(page)
+    await expect(page.getByRole('region', { name: 'Exercise details' })).toHaveAttribute(
+      'tabindex',
+      '0',
+    )
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+  })
 
   test(`the check-in error in the action bar meets WCAG AA in the ${theme} theme`, async ({
     page,
