@@ -144,7 +144,7 @@ test('Sign out is reachable through the Me tab and signs the user out', async ({
   // not exist in a production build, so take it out of the hit test.
   await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' })
   // The press is lost on a button React has not wired yet: wait for that state.
-  await waitForHydrated(page, 'button:has-text("Sign out")')
+  await waitForHydrated(page, 'main form button[type="submit"]')
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page).toHaveURL(/\/login/, { timeout: NAVIGATION_TIMEOUT_MS })
 })
