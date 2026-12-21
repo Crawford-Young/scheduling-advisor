@@ -28,6 +28,15 @@ export function saveComposerDraft(conversationId: string, text: string): void {
   }
 }
 
+/** Remove the draft kept for a conversation that is deleted, so its key is not orphaned. */
+export function clearComposerDraft(conversationId: string): void {
+  try {
+    window.sessionStorage.removeItem(storageKey(conversationId))
+  } catch {
+    // Nothing to clear if storage is unavailable.
+  }
+}
+
 /** The text kept for `conversationId`, removed as it is read; null when none is. */
 export function takeComposerDraft(conversationId: string): string | null {
   try {

@@ -17,13 +17,14 @@ export const REFUSED_FINISH_REASON = 'content-filter'
 // may come after part of a reply has streamed.
 export const FAILED_FINISH_REASON = 'error'
 // The cut step of a cancelled turn has no usage; its delivered text is
-// charged as output at about this many characters per token, rounded down.
+// weighed as output at about this many characters per token, rounded down
+// (for the log only: a cancelled turn is never charged, #894).
 const CHARS_PER_ESTIMATED_TOKEN = 4
 // A refused or failed step is a reply the user never got: never charged.
 const unpaidFinish = (finishReason: string): boolean =>
   finishReason === REFUSED_FINISH_REASON || finishReason === FAILED_FINISH_REASON
 
-// What a cancelled turn's charge reads off each completed step.
+// What a cancelled turn's logged cost reads off each completed step.
 export interface CompletedStep {
   readonly usage: LanguageModelUsage
   readonly finishReason: string
