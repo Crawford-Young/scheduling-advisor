@@ -1,7 +1,8 @@
 import { clientIp } from '@/lib/client-ip'
+import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
 import { MCP_RESOURCE, isMcpResource, parseScopeParam, scopeString } from './config'
 import { NO_STORE_HEADERS, limitResponse, oauthError, readForm } from './http'
-import { tokenMintLimit } from './limits'
+import { tokenMintLimit, tokenRefreshLimit } from './limits'
 import { exchangeCode, refreshTokens, type TokenResult } from './tokens'
 import { reportRedacted } from './report'
 
@@ -85,10 +86,20 @@ function grant(params: Params): Promise<Response> | Response {
     : refreshGrant(params, clientId, resource)
 }
 
+/**
+ * Refresh spends its own, larger per-IP allowance (a hosted client refreshes
+ * all its users from one egress IP); every other request, malformed or of an
+ * unknown grant type included, spends the tight code-exchange bucket. Both
+ * fail closed.
+ */
+function limitFor(params: Params, ip: string): Promise<RateLimitOutcome> {
+  return params.get('grant_type') === 'refresh_token' ? tokenRefreshLimit(ip) : tokenMintLimit(ip)
+}
+
 export async function handleToken(req: Request): Promise<Response> {
   const params = await readForm(req)
   if (params instanceof Response) return params
-  const limit = await tokenMintLimit(clientIp(req))
+  const limit = await limitFor(params, clientIp(req))
   if (limit !== 'ok') return limitResponse(limit)
   try {
     return await grant(params)

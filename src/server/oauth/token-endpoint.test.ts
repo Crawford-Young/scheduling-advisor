@@ -14,7 +14,7 @@ const store = vi.hoisted(() => ({
   rotateRefreshToken: vi.fn(),
   revokeReusedFamily: vi.fn(),
 }))
-const limits = vi.hoisted(() => ({ tokenMintLimit: vi.fn() }))
+const limits = vi.hoisted(() => ({ tokenMintLimit: vi.fn(), tokenRefreshLimit: vi.fn() }))
 const log = vi.hoisted(() => ({ warn: vi.fn() }))
 const reportError = vi.hoisted(() => vi.fn())
 
@@ -118,6 +118,7 @@ async function expectError(res: Response, error: string, status = 400): Promise<
 beforeEach(() => {
   vi.clearAllMocks()
   limits.tokenMintLimit.mockResolvedValue('ok')
+  limits.tokenRefreshLimit.mockResolvedValue('ok')
   store.findCode.mockResolvedValue(CODE)
   store.spendCode.mockResolvedValue(true)
   store.redeemCode.mockResolvedValue({ spent: true, issued: true })
@@ -142,6 +143,7 @@ describe('POST /api/oauth/token: authorization_code (PKCE through exchange)', ()
     })
     expect(store.findCode).toHaveBeenCalledWith(hashSecret(CODE_VALUE))
     expect(limits.tokenMintLimit).toHaveBeenCalledWith('198.51.100.7')
+    expect(limits.tokenRefreshLimit).not.toHaveBeenCalled()
   })
 
   it('accepts the resource in any scheme/host case (normalised before compare)', async () => {
@@ -224,6 +226,10 @@ describe('POST /api/oauth/token: refresh_token', () => {
     expect(store.rotateRefreshToken).toHaveBeenCalledWith(
       expect.objectContaining({ tokenHash: hashSecret(OLD_REFRESH), clientId: CLIENT }),
     )
+    // Its own, larger per-IP allowance: a hosted client's refreshes never
+    // spend the code-exchange bucket.
+    expect(limits.tokenRefreshLimit).toHaveBeenCalledWith('198.51.100.7')
+    expect(limits.tokenMintLimit).not.toHaveBeenCalled()
   })
 
   it('narrows to a requested subset of scopes', async () => {
@@ -285,6 +291,7 @@ describe('POST /api/oauth/token: request shape', () => {
     const res = await token(CODE_GRANT, FORM, `${ENDPOINT}?code=${CODE_VALUE}`)
     await expectError(res, 'invalid_request')
     expect(limits.tokenMintLimit).not.toHaveBeenCalled()
+    expect(limits.tokenRefreshLimit).not.toHaveBeenCalled()
     expect(store.findCode).not.toHaveBeenCalled()
   })
 
@@ -318,7 +325,32 @@ describe('POST /api/oauth/token: request shape', () => {
 
   it('counts a request with no client by IP only', async () => {
     await token({ grant_type: 'refresh_token' })
+    expect(limits.tokenRefreshLimit).toHaveBeenCalledWith('198.51.100.7')
+  })
+
+  // Only an exact refresh_token grant reaches the larger allowance: anything
+  // else, malformed or unknown, spends the tight code-exchange bucket.
+  it.each([
+    ['no grant_type', { client_id: CLIENT }],
+    ['an unknown grant_type', { grant_type: 'client_credentials', client_id: CLIENT }],
+    ['a refresh grant_type in another case', { ...REFRESH_GRANT, grant_type: 'Refresh_Token' }],
+  ])('counts %s on the code-exchange bucket', async (_, params) => {
+    await token(params)
     expect(limits.tokenMintLimit).toHaveBeenCalledWith('198.51.100.7')
+    expect(limits.tokenRefreshLimit).not.toHaveBeenCalled()
+  })
+
+  it('answers 429 slow_down when a refresh is over its limit, rotating nothing', async () => {
+    limits.tokenRefreshLimit.mockResolvedValueOnce('limited')
+    await expectError(await token(REFRESH_GRANT), 'slow_down', 429)
+    expect(store.findRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it('fails a refresh CLOSED with 503 when its limiter is down (limiter outage, §11)', async () => {
+    limits.tokenRefreshLimit.mockResolvedValueOnce('unavailable')
+    await expectError(await token(REFRESH_GRANT), 'temporarily_unavailable', 503)
+    expect(store.findRefreshToken).not.toHaveBeenCalled()
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
   })
 
   it('answers 429 slow_down when over the limit, minting nothing', async () => {

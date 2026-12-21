@@ -30,7 +30,6 @@ const ANALYTICS_ALLOWED = [
   'default',
   'ratelimit:promo-redeem',
   'ratelimit:oauth-authorize',
-  'ratelimit:mcp-client',
   'ratelimit:mcp-read',
   'ratelimit:mcp-token',
   'ratelimit:mcp-write',
