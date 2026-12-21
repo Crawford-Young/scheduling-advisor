@@ -11,6 +11,7 @@ import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { CUT_OFF_METADATA, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
+import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
@@ -21,7 +22,6 @@ import { setConversationTitle } from '@/server/actions/conversations'
 
 const CHAT_API_ROUTE = '/api/chat'
 const MIN_TITLE_MESSAGE_COUNT = 2
-const TITLE_MAX_LENGTH = 60
 // The AI SDK reports an Anthropic `refusal` stop reason as this finish reason.
 const REFUSED_FINISH_REASON = 'content-filter'
 // A refused reply is no useChat error, so it gets one: the panel shows its
@@ -252,7 +252,7 @@ export function ChatSurface({
     if (messages.length < MIN_TITLE_MESSAGE_COUNT) return
     const firstUser = messages.find((m) => m.role === 'user')
     if (!firstUser) return
-    const title = extractText(firstUser.parts).slice(0, TITLE_MAX_LENGTH)
+    const title = conversationTitleFrom(extractText(firstUser.parts))
     void setConversationTitle(activeConversationId, title)
     onTitleGenerated?.(title)
   }, [isLoading, messages, activeConversationId, activeConversationTitle, onTitleGenerated])

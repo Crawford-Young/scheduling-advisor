@@ -24,6 +24,7 @@ import {
 } from '@/server/queries/conversation-expiry'
 
 const NOW = new Date('2026-06-10T12:00:00.000Z')
+const TITLE = 'Plan my week'
 const EXPECTED_EXPIRY = new Date('2026-07-10T12:00:00.000Z')
 
 function whereQuery(): { readonly sql: string; readonly params: unknown[] } {
@@ -51,7 +52,7 @@ describe('conversationExpiryFromNow', () => {
 
 describe('bumpConversationExpiryForUser', () => {
   it('sets expiresAt thirty days out and stamps updatedAt', async () => {
-    await bumpConversationExpiryForUser('user-1', 'conv-1')
+    await bumpConversationExpiryForUser('user-1', 'conv-1', TITLE)
 
     expect(mockUpdate).toHaveBeenCalledExactlyOnceWith(conversations)
     expect(mockUpdateSet).toHaveBeenCalledOnce()
@@ -64,8 +65,20 @@ describe('bumpConversationExpiryForUser', () => {
     expect(new PgDialect().sqlToQuery(set.updatedAt).sql).toBe('now()')
   })
 
+  // #237: a chat left while its first reply streams never runs the client's
+  // title save, so every end of a turn titles an untitled conversation, in the
+  // same statement, and never replaces a title it already has.
+  it('titles an untitled conversation and keeps a title it has', async () => {
+    await bumpConversationExpiryForUser('user-1', 'conv-1', TITLE)
+
+    const [set] = mockUpdateSet.mock.calls[0] as unknown as [{ readonly title: SQL }]
+    const { sql, params } = new PgDialect().sqlToQuery(set.title)
+    expect(sql).toBe('coalesce("conversations"."title", $1)')
+    expect(params).toEqual([TITLE])
+  })
+
   it('binds the update to the conversation AND its owner', async () => {
-    await bumpConversationExpiryForUser('user-1', 'conv-1')
+    await bumpConversationExpiryForUser('user-1', 'conv-1', TITLE)
 
     const { sql, params } = whereQuery()
     expect(sql).toBe('("conversations"."id" = $1 and "conversations"."user_id" = $2)')
@@ -73,7 +86,7 @@ describe('bumpConversationExpiryForUser', () => {
   })
 
   it('binds whichever userId the caller passes, not a fixed one', async () => {
-    await bumpConversationExpiryForUser('user-2', 'conv-9')
+    await bumpConversationExpiryForUser('user-2', 'conv-9', TITLE)
 
     expect(whereQuery().params).toEqual(['conv-9', 'user-2'])
   })
@@ -81,18 +94,20 @@ describe('bumpConversationExpiryForUser', () => {
   it('is silent when the conversation belongs to someone else (no row matches)', async () => {
     mockUpdateWhere.mockResolvedValueOnce({ rowCount: 0 })
 
-    await expect(bumpConversationExpiryForUser('intruder', 'conv-1')).resolves.toBeUndefined()
+    await expect(
+      bumpConversationExpiryForUser('intruder', 'conv-1', TITLE),
+    ).resolves.toBeUndefined()
     expect(whereQuery().params).toEqual(['conv-1', 'intruder'])
   })
 
   it('is silent when the conversation does not exist', async () => {
     mockUpdateWhere.mockResolvedValueOnce({ rowCount: 0 })
 
-    await expect(bumpConversationExpiryForUser('user-1', 'missing')).resolves.toBeUndefined()
+    await expect(bumpConversationExpiryForUser('user-1', 'missing', TITLE)).resolves.toBeUndefined()
   })
 
   it('never calls auth() and never reads before writing (one statement)', async () => {
-    await bumpConversationExpiryForUser('user-1', 'conv-1')
+    await bumpConversationExpiryForUser('user-1', 'conv-1', TITLE)
 
     expect(authMock).not.toHaveBeenCalled()
     expect(mockSelect).not.toHaveBeenCalled()

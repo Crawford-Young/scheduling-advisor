@@ -22,6 +22,7 @@ import { buildChatTools, pickTools } from '@/lib/chat/tools'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
 import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
+import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
@@ -242,7 +243,13 @@ export async function POST(req: NextRequest): Promise<Response> {
   // cannot skip what comes after (#460).
   const bumpExpiry = async (): Promise<void> => {
     try {
-      await bumpConversationExpiryForUser(userId, conversationId)
+      // Titles an untitled conversation too, so a chat left while its first
+      // reply streams still gets the title ChatSurface would give it (#237).
+      await bumpConversationExpiryForUser(
+        userId,
+        conversationId,
+        conversationTitleFrom(lastMessage.content),
+      )
     } catch (err) {
       safeLogError('Failed to bump conversation expiry', err, { conversationId })
     }

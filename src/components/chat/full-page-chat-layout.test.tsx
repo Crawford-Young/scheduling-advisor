@@ -536,6 +536,29 @@ describe('FullPageChatLayout', () => {
     expect(screen.getByTestId('panel')).toHaveAttribute('data-id', 'chat-panel')
   })
 
+  // #237: a revalidating action or router.refresh re-renders the page mid-chat
+  // with fresh props for the same conversation. The live chat (ChatSurface's
+  // useChat state) must take them in place, never remount.
+  it('keeps the live chat mounted through a server re-render of the same conversation', () => {
+    const { rerender } = render(
+      <FullPageChatLayout
+        conversation={{ ...conversation, title: null }}
+        initialMessages={[]}
+        tokenBalance={42}
+      />,
+    )
+    rerender(
+      <FullPageChatLayout
+        conversation={conversation}
+        initialMessages={initialMessages}
+        tokenBalance={0}
+        replyPending
+      />,
+    )
+    expect(chatSurfaceMounts).toBe(1)
+    expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-balance', '0')
+  })
+
   it('brings the schedule column in beside the live chat without remounting it', () => {
     renderLayout()
     revealSchedule()

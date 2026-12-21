@@ -155,14 +155,16 @@ export async function setConversationTitle(conversationId: string, title: string
 
   if (!row) return
   if (row.userId !== session.user.id) throw new Error('Forbidden')
-  if (row.title !== null) return
 
-  await db
-    .update(conversations)
-    .set({ title, updatedAt: new Date() })
-    .where(eq(conversations.id, conversationId))
+  if (row.title === null) {
+    await db
+      .update(conversations)
+      .set({ title, updatedAt: new Date() })
+      .where(eq(conversations.id, conversationId))
+  }
   // The list on Reflections otherwise keeps a just-started chat as "Untitled"
-  // until a reload (#251).
+  // until a reload (#251). It revalidates even when the chat route titled the
+  // conversation first at the end of its turn (#237).
   revalidatePath('/reflections')
 }
 
