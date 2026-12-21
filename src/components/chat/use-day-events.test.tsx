@@ -1,10 +1,13 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getEventsForDay } from '@/server/actions/day-events'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 import { useDayEvents } from './use-day-events'
 
 vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
 const getEventsForDayMock = vi.mocked(getEventsForDay)
+const noticeSignedOut = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
+vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut }))
 
 const ORIGINAL_TZ = process.env.TZ
 
@@ -20,6 +23,7 @@ const event = {
 describe('useDayEvents', () => {
   beforeEach(() => {
     getEventsForDayMock.mockReset()
+    noticeSignedOut.mockReset()
   })
 
   afterEach(() => {
@@ -53,6 +57,15 @@ describe('useDayEvents', () => {
     getEventsForDayMock.mockRejectedValue(new Error('offline'))
     const { result } = renderHook(() => useDayEvents('2026-06-02'))
     await waitFor(() => expect(result.current.lookup).toEqual({ status: 'failed' }))
+  })
+
+  // #485: the proxy answers a signed-out server action 401, thrown as this error.
+  it('hands a lookup refused signed out to the signed-out notice', async () => {
+    const signedOut = new Error(SIGNED_OUT_ACTION_MESSAGE)
+    getEventsForDayMock.mockRejectedValue(signedOut)
+    const { result } = renderHook(() => useDayEvents('2026-06-02'))
+    await waitFor(() => expect(result.current.lookup).toEqual({ status: 'failed' }))
+    expect(noticeSignedOut).toHaveBeenCalledExactlyOnceWith(signedOut)
   })
 
   it('goes back to loading and refetches when the date changes', async () => {

@@ -26,6 +26,20 @@ export const HTTP_UNAUTHORIZED = 401
  */
 export const PATHNAME_HEADER = 'x-pathname'
 
+/**
+ * The body the proxy answers a signed-out server action with, as `text/plain`
+ * (#485). Next's client turns a non-RSC answer of 400 or more that is exactly
+ * `text/plain` into an `Error` carrying the body, so this is the message the
+ * action's promise rejects with. A server action that calls `auth()` itself
+ * throws the same message when nobody is signed in.
+ */
+export const SIGNED_OUT_ACTION_MESSAGE = 'Unauthorized'
+
+/** Whether a server action failed because the session has ended (#485). */
+export function isSignedOutActionError(error: unknown): boolean {
+  return error instanceof Error && error.message === SIGNED_OUT_ACTION_MESSAGE
+}
+
 /** Far above a real authorize URL (redirect URI ≤ 2048, state ≤ 512), far below abuse. */
 const MAX_CALLBACK_LENGTH = 4096
 /**
