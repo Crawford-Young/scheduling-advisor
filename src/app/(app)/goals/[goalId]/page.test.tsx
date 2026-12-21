@@ -1,12 +1,12 @@
 import { render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { OwnerGoalDetail } from '@/server/queries/goals'
+import type { DoneEventOption, OwnerGoalDetail } from '@/server/queries/goals'
 import GoalPage from './page'
 
 const getGoalMock = vi.hoisted(() => vi.fn())
 const getDoneEventOptionsMock = vi.hoisted(() =>
-  vi.fn(async () => [
+  vi.fn<(targetDate: string) => Promise<DoneEventOption[]>>(async () => [
     {
       id: '77777777-7777-4777-8777-777777777777',
       title: 'Time trial',
@@ -31,7 +31,7 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('@/server/queries/goals', () => ({
   getGoal: (id: string) => getGoalMock(id),
-  getDoneEventOptions: () => getDoneEventOptionsMock(),
+  getDoneEventOptions: (targetDate: string) => getDoneEventOptionsMock(targetDate),
   getLinkableSeries: async () => [
     { id: '44444444-4444-4444-8444-444444444444', title: 'Run' },
     { id: '55555555-5555-4555-8555-555555555555', title: 'Swim' },
@@ -262,6 +262,8 @@ describe('GoalPage', () => {
     )
     expect(done.getByText('Apr 11, 2027 · Not completed yet')).toBeInTheDocument()
     expect(done.getByRole('option', { name: 'Time trial (Mar 6, 2027)' })).toBeInTheDocument()
+    // The events to pick are the ones nearest the milestone's target date (#279).
+    expect(getDoneEventOptionsMock).toHaveBeenCalledWith('2027-04-11')
   })
 
   it('offers to add the event on the target date when a milestone has none, or one with no time', async () => {

@@ -32,6 +32,7 @@ export default async function EditGoalPage({
     kind: goal.kind,
     startedOn: goal.startedOn,
     targetDate: goal.targetDate,
+    doneEventTitle: goal.doneEvent?.title ?? null,
     targets: goal.targets.map((target) => ({
       id: target.id,
       measureId: target.measureId,

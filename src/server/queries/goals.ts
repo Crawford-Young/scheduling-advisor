@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
@@ -379,17 +379,24 @@ export interface DoneEventOption {
   readonly startAt: Date
 }
 
-/** The picker lists this many events at most, soonest first. */
+/** The picker lists this many events at most: the ones nearest the target date. */
 export const MAX_DONE_EVENT_OPTIONS = 50
+
+/** The target date's midday (UTC), which the picker measures nearness from. */
+const TARGET_DAY_MIDDAY = 'T12:00:00Z'
 
 /**
  * The caller's own one-off events (no series) from a day back onward, for a
- * milestone's "done event" picker. `setGoalDoneEvent` reads the picked event
- * back as the caller's own one-off again before it writes.
+ * milestone's "done event" picker. It keeps the `MAX_DONE_EVENT_OPTIONS`
+ * nearest `targetDate` (the milestone's due date), so a race months out is
+ * listed however busy the weeks before it are, then shows them soonest first.
+ * `setGoalDoneEvent` reads the picked event back as the caller's own one-off
+ * again before it writes.
  */
-export async function getDoneEventOptions(): Promise<DoneEventOption[]> {
+export async function getDoneEventOptions(targetDate: string): Promise<DoneEventOption[]> {
   const userId = await sessionUserId()
   if (userId === null) return []
+  const target = new Date(`${targetDate}${TARGET_DAY_MIDDAY}`).toISOString()
   const rows = await db
     .select({ id: events.id, title: events.title, startAt: events.startAt })
     .from(events)
@@ -400,10 +407,13 @@ export async function getDoneEventOptions(): Promise<DoneEventOption[]> {
         gte(events.startAt, new Date(Date.now() - MS_PER_DAY)),
       ),
     )
-    .orderBy(asc(events.startAt))
+    .orderBy(
+      sql`abs(extract(epoch from (${events.startAt} - ${target}::timestamptz)))`,
+      asc(events.startAt),
+    )
     .limit(MAX_DONE_EVENT_OPTIONS)
   // `start_at >= ...` never matches an event with no time, so every row has one.
-  return rows as DoneEventOption[]
+  return (rows as DoneEventOption[]).sort((a, b) => a.startAt.getTime() - b.startAt.getTime())
 }
 
 /** The caller's measures (for the goal builder's "existing measure" picker). */

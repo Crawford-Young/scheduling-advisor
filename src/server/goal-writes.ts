@@ -151,11 +151,28 @@ export interface GoalRows {
 }
 
 /**
+ * A template measure whose name the caller already uses for a measure of
+ * another dimension: it can be neither reused (it measures something else)
+ * nor created (the name index refuses it). `measureName` is the caller's own.
+ */
+export class KeyedMeasureNameTaken extends Error {
+  readonly measureName: string
+
+  constructor(measureName: string) {
+    super('A template measure’s name is taken by a measure of another dimension')
+    this.name = 'KeyedMeasureNameTaken'
+    this.measureName = measureName
+  }
+}
+
+/**
  * Find-or-create for template measures (design §4.2): a new measure carrying a
  * `key` is dropped from the insert list when the user already has that key, or
  * else a measure of the same name and dimension, and the targets naming it are
  * pointed at the existing row. Unkeyed measures are left alone. The read binds
- * `userId`, so only the caller's own measures are ever reused.
+ * `userId`, so only the caller's own measures are ever reused. A keyed measure
+ * whose name the caller uses in another dimension throws `KeyedMeasureNameTaken`
+ * before anything is written (#279).
  */
 export async function resolveKeyedMeasures(
   db: GoalWriteDb,
@@ -194,7 +211,12 @@ export async function resolveKeyedMeasures(
       owned.find(
         (o) => o.name.toLowerCase() === m.name.toLowerCase() && o.dimension === m.dimension,
       )
-    if (found) existing.set(m.id, found.id)
+    if (found) {
+      existing.set(m.id, found.id)
+      continue
+    }
+    const taken = owned.find((o) => o.name.toLowerCase() === m.name.toLowerCase())
+    if (taken) throw new KeyedMeasureNameTaken(taken.name)
   }
   return {
     measures: rows.measures.filter((m) => !existing.has(m.id)),
@@ -228,13 +250,25 @@ export async function writeNewGoal(
   ])
 }
 
-/** SQLSTATE `division_by_zero`: what `replaceGoal`'s guard raises when the goal matched no row. */
-const DIVISION_BY_ZERO = '22012'
+/**
+ * `replaceGoal`'s guard: when the goal UPDATE returned no row it casts this
+ * marker to an integer, which Postgres refuses with `invalid_text_representation`
+ * naming the marker. No other statement in the batch casts it, so the refusal is
+ * the guard's alone; a division by zero elsewhere is not read as one (#279).
+ */
+const GUARD_MARKER = 'goal_not_editable'
+const INVALID_TEXT_REPRESENTATION = '22P02'
 
 /** Whether the batch was refused by that guard; drizzle may wrap the driver's error. */
 function isGuardRefusal(error: unknown): boolean {
-  const refused = (e: unknown): boolean =>
-    (e as { code?: unknown } | null)?.code === DIVISION_BY_ZERO
+  const refused = (e: unknown): boolean => {
+    const fields = e as { code?: unknown; message?: unknown } | null
+    return (
+      fields?.code === INVALID_TEXT_REPRESENTATION &&
+      typeof fields.message === 'string' &&
+      fields.message.includes(`"${GUARD_MARKER}"`)
+    )
+  }
   return refused(error) || refused((error as { cause?: unknown } | null)?.cause)
 }
 
@@ -250,10 +284,10 @@ function isGuardRefusal(error: unknown): boolean {
  * `archived_at` cannot decide that: neon-http has no interactive transaction,
  * so the batch cannot look at one statement's row count before sending the
  * next. Instead the goal UPDATE, matching only `archived_at IS NULL`, is a CTE
- * whose own statement divides by the rows it returned: zero rows raise
- * `division_by_zero`, which fails the batch's one transaction before any
- * target or measure statement can apply. A matched row is locked until the
- * commit, so the goal cannot be archived under the statements that follow.
+ * whose own statement casts `GUARD_MARKER` to an integer when it returned no
+ * row: that raises, which fails the batch's one transaction before any target
+ * or measure statement can apply. A matched row is locked until the commit,
+ * so the goal cannot be archived under the statements that follow.
  */
 export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise<boolean> {
   const { userId, goalId, title, now } = plan
@@ -276,7 +310,9 @@ export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise
     await db.batch([
       db
         .with(edited)
-        .select({ matched: sql<number>`1 / count(*)` })
+        .select({
+          matched: sql<null>`(case when count(*) = 0 then ${sql.raw(`'${GUARD_MARKER}'`)} end)::int`,
+        })
         .from(edited),
       ...keptTargetWrites(db, plan),
       ...measureInserts(db, plan),

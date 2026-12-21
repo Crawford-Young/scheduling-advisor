@@ -151,12 +151,14 @@ test.describe('goal values at check-in, 1280px', () => {
     await expect(async () => {
       if (await asks.isVisible()) return
       const form = page.getByRole('form', { name: 'Link a habit' })
-      await form.getByLabel('Habit', { exact: true }).selectOption({ label: HABIT })
+      // Each step is bounded, so one stuck before hydration retries instead of using the whole test.
+      const bound = { timeout: HYDRATION_ATTEMPT_TIMEOUT_MS }
+      await form.getByLabel('Habit', { exact: true }).selectOption({ label: HABIT }, bound)
       await form
         .getByLabel('Check-in measure (optional)', { exact: true })
-        .selectOption({ label: MEASURE })
-      await form.getByRole('button', { name: 'Link habit' }).click()
-      await expect(asks).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+        .selectOption({ label: MEASURE }, bound)
+      await form.getByRole('button', { name: 'Link habit' }).click(bound)
+      await expect(asks).toBeVisible(bound)
     }).toPass()
 
     // Check in: Did, 8 km.

@@ -12,6 +12,7 @@ vi.mock('drizzle-orm', async (importOriginal) => ({
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { goalTargets, goals, measures } from '@/db/schema'
 import {
+  KeyedMeasureNameTaken,
   replaceGoal,
   resolveKeyedMeasures,
   writeNewGoal,
@@ -69,6 +70,11 @@ const TARGET = {
   startsOn: null,
   dueOn: null,
 } as const
+/** What Postgres answers when `replaceGoal`'s guard matched no goal (measured on Postgres 16). */
+const GUARD_REFUSAL = Object.assign(
+  new Error('invalid input syntax for type integer: "goal_not_editable"'),
+  { code: '22P02' },
+)
 const PLAN: GoalWritePlan = {
   userId: 'user-1',
   goalId: 'g-1',
@@ -191,22 +197,43 @@ describe('replaceGoal', () => {
     const { db, batch } = fakeDb()
     expect(await replaceGoal(db, PLAN)).toBe(true)
     const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
-    // The first statement divides by the rows the goal update returned, in the
-    // update's own statement: zero rows raise, and the transaction rolls back.
+    // The first statement casts a marker to an integer when the goal update
+    // returned no row, in the update's own statement: zero rows raise, and the
+    // transaction rolls back. A matched row casts null, which raises nothing.
     const guard = queries[0] as { guard: { matched: never }; reads: boolean; returned: object }
     expect(Object.keys(guard.returned)).toEqual(['id'])
     expect(guard.reads).toBe(true)
-    expect(new PgDialect().sqlToQuery(guard.guard.matched).sql).toBe('1 / count(*)')
+    expect(new PgDialect().sqlToQuery(guard.guard.matched)).toEqual({
+      sql: "(case when count(*) = 0 then 'goal_not_editable' end)::int",
+      params: [],
+    })
   })
 
   it('answers false, not a failure, when that guard refused the batch', async () => {
     const { db, batch } = fakeDb()
-    batch.mockRejectedValueOnce(Object.assign(new Error('division by zero'), { code: '22012' }))
+    batch.mockRejectedValueOnce(GUARD_REFUSAL)
     expect(await replaceGoal(db, PLAN)).toBe(false)
     // drizzle may wrap the driver's error.
-    const cause = Object.assign(new Error('division by zero'), { code: '22012' })
-    batch.mockRejectedValueOnce(new Error('Failed query', { cause }))
+    batch.mockRejectedValueOnce(new Error('Failed query', { cause: GUARD_REFUSAL }))
     expect(await replaceGoal(db, PLAN)).toBe(false)
+  })
+
+  it('propagates a failure that only looks like the guard’s: its code or its marker alone', async () => {
+    const { db, batch } = fakeDb()
+    // A division by zero anywhere in the batch is not the guard (#279).
+    const division = Object.assign(new Error('division by zero'), { code: '22012' })
+    batch.mockRejectedValueOnce(division)
+    await expect(replaceGoal(db, PLAN)).rejects.toBe(division)
+    // Another bad integer is not the guard either.
+    const other = Object.assign(new Error('invalid input syntax for type integer: "x"'), {
+      code: '22P02',
+    })
+    batch.mockRejectedValueOnce(other)
+    await expect(replaceGoal(db, PLAN)).rejects.toBe(other)
+    // Nor is the marker under another code.
+    const marked = Object.assign(new Error(GUARD_REFUSAL.message), { code: '23514' })
+    batch.mockRejectedValueOnce(new Error('Failed query', { cause: marked }))
+    await expect(replaceGoal(db, PLAN)).rejects.toThrow('Failed query')
   })
 
   it('propagates any other batch failure (the caller maps it)', async () => {
@@ -344,10 +371,24 @@ describe('resolveKeyedMeasures', () => {
     expect(result.targets[0]?.measureId).toBe('named')
   })
 
-  it('does not reuse a same-name measure of another dimension (the name index refuses it)', async () => {
-    const owned = [{ id: 'named', key: null, name: 'Run distance', dimension: 'duration' }]
+  it('refuses a same-name measure of another dimension, naming it, rather than reuse it', async () => {
+    const owned = [{ id: 'named', key: null, name: 'RUN distance', dimension: 'duration' }]
     const { db } = fakeDb(owned)
-    expect(await resolveKeyedMeasures(db, 'user-1', rows)).toEqual(rows)
+    const refusal = await resolveKeyedMeasures(db, 'user-1', rows).catch((e: unknown) => e)
+    expect(refusal).toBeInstanceOf(KeyedMeasureNameTaken)
+    // The caller's own measure, as they named it: the one to tell them about.
+    expect(refusal).toMatchObject({ measureName: 'RUN distance' })
+  })
+
+  it('reuses the keyed measure over a same-name one of another dimension', async () => {
+    // The key wins: a same-name measure in another dimension is no clash then.
+    const owned = [
+      { id: 'named', key: null, name: 'Run distance', dimension: 'duration' },
+      { id: 'keyed', key: 'run_distance', name: 'Running', dimension: 'distance' },
+    ]
+    const { db } = fakeDb(owned)
+    const result = await resolveKeyedMeasures(db, 'user-1', rows)
+    expect(result.targets[0]?.measureId).toBe('keyed')
   })
 
   it('resolves each keyed measure on its own and leaves unkeyed ones new', async () => {

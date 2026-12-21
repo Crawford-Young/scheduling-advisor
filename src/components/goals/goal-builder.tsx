@@ -25,6 +25,7 @@ import {
   daysMoved,
   earliestDue,
   editDateError,
+  explainShiftedDue,
   goalToDrafts,
   hasCheckpointToMove,
   isTemplateDraft,
@@ -51,7 +52,14 @@ import {
 import type { MeasureDimension, UnitPrefs } from '@/lib/units'
 import { Button, Input, toast } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
-import { AlsoAdd, BuilderNotes, MoveCheckpoints, TemplatePicker } from './goal-builder-extras'
+import {
+  AlsoAdd,
+  BuilderNotes,
+  DoneEventDropped,
+  DoneEventStays,
+  MoveCheckpoints,
+  TemplatePicker,
+} from './goal-builder-extras'
 import { missedText, runFollowUps } from './goal-follow-ups'
 
 const KIND_LABEL: Readonly<Record<GoalDraftKind, string>> = {
@@ -154,6 +162,20 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
     edit !== undefined && kind === 'milestone' && hasCheckpointToMove(edit, drafts)
       ? daysMoved(edit.targetDate, targetDate)
       : 0
+  // A ticked move the person can no longer see is forgotten, so the choice never
+  // comes back ticked when the date moves again.
+  if (movedDays === 0 && moveCheckpoints) setMoveCheckpoints(false)
+  // A moved milestone date leaves its linked done event where it is: say so.
+  const doneEventStays =
+    edit?.doneEventTitle != null &&
+    kind === 'milestone' &&
+    targetDate !== '' &&
+    targetDate !== edit.targetDate
+      ? edit.doneEventTitle
+      : null
+  // Made ongoing, the goal drops its done event on save (an ongoing goal has none): say so.
+  const doneEventDropped =
+    edit?.doneEventTitle != null && kind === 'ongoing' ? edit.doneEventTitle : null
 
   const newId = (): string => crypto.randomUUID()
 
@@ -252,7 +274,8 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
       targetDate,
       today,
     })
-    if (refused('errors' in built ? built.errors : null) || 'errors' in built) return
+    const found = 'errors' in built ? explainShiftedDue(built.errors, drafts, sent) : null
+    if (refused(found) || 'errors' in built) return
     startTransition(async () => {
       const result = await updateGoal(built.input)
       if ('error' in result) {
@@ -360,6 +383,8 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
       {movedDays !== 0 && (
         <MoveCheckpoints days={movedDays} checked={moveCheckpoints} onChange={setMoveCheckpoints} />
       )}
+      {doneEventStays !== null && <DoneEventStays title={doneEventStays} />}
+      {doneEventDropped !== null && <DoneEventDropped title={doneEventDropped} />}
       <BuilderNotes needed={stillNeeded(composed, targetDate, drafts)} dropped={composed.dropped} />
       {drafts.map((draft, index) => (
         <TargetFields
