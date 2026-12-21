@@ -41,6 +41,7 @@ import {
 import { collapseDuplicates } from '@/server/google-import/collapse'
 import { syncIfStale, syncUserCalendars } from '@/server/google-import/runs'
 import { logger } from '@/lib/logger'
+import { MAPPER_VERSION } from '@/lib/google-rrule'
 import { updateSeriesFor } from '@/server/core/series'
 import {
   ADOPT_SETTLE_MS,
@@ -428,6 +429,23 @@ describe('first sync', () => {
 })
 
 describe('incremental sync', () => {
+  // #413: Settings shows the last change, not the last run.
+  it('keeps the first run’s counts and instant through a no-change run, moving the check time', async () => {
+    await firstSync()
+    const first = await calendarState()
+    expect(first.lastSummary).toMatchObject({ changedAt: NOW.toISOString() })
+    expect(first.lastSummary!.created).toBeGreaterThan(0)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    const second = await calendarState()
+    expect(second.syncToken).toBe(TOKEN_2)
+    expect(second.lastSyncedAt).toEqual(LATER)
+    expect(second.lastSummary).toEqual(first.lastSummary)
+    expect(second.lastSummary!.mapperVersion).toBe(MAPPER_VERSION)
+  })
+
   it('applies an edit, a delete, a rule change and a new override with the stored token', async () => {
     await firstSync()
     const conference = await linkOf('conference0001')

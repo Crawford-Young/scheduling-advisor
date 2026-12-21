@@ -1989,6 +1989,48 @@ describe('the mapper-version full list (#756)', () => {
     expect(batchCalls()[0]!.params).toContain(NEW_TOKEN)
     expect(storedSummary()).toEqual({ ...EMPTY_SUMMARY, mapperVersion: MAPPER_VERSION })
   })
+
+  it('keeps the last change when a later run changes nothing, moving only the mapper version (#413)', async () => {
+    const lastChange: GoogleImportSummary = {
+      ...EMPTY_SUMMARY,
+      created: 12,
+      mapperVersion: MAPPER_VERSION - 1,
+      changedAt: '2026-12-01T09:00:00.000Z',
+    }
+    play({ claimed: olderRun(lastChange) })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(storedSummary()).toEqual({ ...lastChange, mapperVersion: MAPPER_VERSION })
+  })
+
+  it('stores a run that changed something with its instant (#413)', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST]))
+    play({
+      claimed: olderRun({ ...EMPTY_SUMMARY, updated: 4, changedAt: '2026-12-01T09:00:00.000Z' }),
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(storedSummary()).toEqual({
+      ...EMPTY_SUMMARY,
+      created: 1,
+      mapperVersion: MAPPER_VERSION,
+      changedAt: NOW.toISOString(),
+    })
+  })
+
+  it('stores a first run that found nothing as "no changes", stamped (#413)', async () => {
+    play({ claimed: FIRST_RUN })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(storedSummary()).toEqual({
+      ...EMPTY_SUMMARY,
+      mapperVersion: MAPPER_VERSION,
+      changedAt: NOW.toISOString(),
+    })
+  })
 })
 
 describe('a delta that brings a fallback master back as a series (#756)', () => {
