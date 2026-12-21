@@ -407,7 +407,7 @@ describe('CheckInPrompt', () => {
     it('wraps the rating onto its own full-width row, so the card fits 375 px', () => {
       renderPrompt()
       expect(card()).toHaveClass('flex-wrap')
-      expect(ratingGroup().closest('[data-slot="check-in-rating"]')).toHaveClass('basis-full')
+      expect(ratingGroup().closest('[data-slot="rating-pick"]')).toHaveClass('basis-full')
     })
 
     it('has no axe violations with a rating chosen', async () => {
