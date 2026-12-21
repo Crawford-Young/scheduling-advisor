@@ -239,7 +239,7 @@ vi.mock('@/lib/chat/message-content', async (importOriginal) => {
 
 import { streamText } from 'ai'
 import { auth } from '@/auth'
-import type { ChargedReply } from '@/server/queries/tokens'
+import { storeChargedReply, type ChargedReply } from '@/server/queries/tokens'
 import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { ratelimit } from '@/lib/redis'
 import { POST } from '@/app/api/chat/route'
@@ -928,6 +928,89 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
       expect(lastModelTurns()).toEqual([
         { role: 'user', content: 'Plan my week\nJust Monday then' },
       ])
+    })
+  })
+
+  // #360: once the response has ended, a serverless function may be frozen,
+  // and only the work after() holds keeps it running. A finished turn's
+  // settle (its reply row, its charge, the expiry bump and the lock release)
+  // must be in that work until it lands, whoever ends the stream first: a
+  // client that leaves, or the turn's deadline passing while the settle writes.
+  describe('a finished turn whose settle is still writing (#360)', () => {
+    const HELD_FOR_MS = 20
+    // Holds the reply's charged write open until `release` is called;
+    // `started` resolves once the settle has reached that write.
+    const holdChargedWrite = (): { started: Promise<void>; release: () => void } => {
+      const write = vi.mocked(storeChargedReply).getMockImplementation()!
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let markStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve
+      })
+      vi.mocked(storeChargedReply).mockImplementationOnce(async (...args) => {
+        markStarted()
+        await gate
+        return write(...args)
+      })
+      return { started, release }
+    }
+    // True when some work handed to after() has not ended within HELD_FOR_MS.
+    const afterStillHolds = async (): Promise<boolean> => {
+      const timedOut = Symbol('timed out')
+      const ended = await Promise.race([
+        Promise.allSettled(afterTasks),
+        new Promise((resolve) => setTimeout(() => resolve(timedOut), HELD_FOR_MS)),
+      ])
+      return ended === timedOut
+    }
+    // A request whose client leaves at once, without reading the reply.
+    const sendAndLeave = async (): Promise<void> => {
+      vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+      model.deadline = new AbortController()
+      afterTasks.length = 0
+      const response = await POST(chatRequest('Plan my week', 'submit-message', randomUUID()))
+      await response.body!.cancel()
+    }
+    const expectStoredAndChargedOnce = (): void => {
+      expect(stored()).toEqual([
+        { role: 'user', content: 'Plan my week' },
+        { role: 'assistant', content: 'Here is your plan.' },
+      ])
+      expect(charges).toHaveBeenCalledOnce()
+      expect(charges).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+      expect(lockRelease).toHaveBeenCalledOnce()
+    }
+
+    it('a client that leaves: after() holds the turn until its reply is stored and charged', async () => {
+      model.plan = [ANSWERED]
+      const write = holdChargedWrite()
+      await sendAndLeave()
+      await write.started
+      expect(await afterStillHolds()).toBe(true)
+      expect(charges).not.toHaveBeenCalled()
+      write.release()
+      await Promise.all(afterTasks)
+      expectStoredAndChargedOnce()
+    })
+
+    // The deadline passes while onEnd writes the charge. The turn has settled,
+    // so whatever the SDK does with the abort (ai 7.1.5 waits for onEnd and
+    // runs no onAbort), nothing marks it cut or ends it a second time, and the
+    // write stays held by after().
+    it('a deadline that passes mid-settle: after() holds it; charged once, no cut-off marker', async () => {
+      model.plan = [ANSWERED]
+      const write = holdChargedWrite()
+      await sendAndLeave()
+      await write.started
+      model.deadline.abort()
+      expect(await afterStillHolds()).toBe(true)
+      expect(charges).not.toHaveBeenCalled()
+      write.release()
+      await Promise.all(afterTasks)
+      expectStoredAndChargedOnce()
     })
   })
 })
