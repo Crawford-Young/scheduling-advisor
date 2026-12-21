@@ -80,6 +80,42 @@ describe('the chat turn lock (cybond-specs#48)', () => {
       expectLoggedNameOnly('chat turn lock: acquire failed')
     })
 
+    // #898: the Upstash client retries a request whose answer was lost. When
+    // the first SET landed, the retry finds the key set and answers null; the
+    // key then holds this turn's own value, so the lock is this turn's.
+    describe('a SET that answers null (#898)', () => {
+      it('holds the lock when the key holds this turn’s own value', async () => {
+        vi.mocked(redis.set).mockResolvedValueOnce(null)
+        vi.mocked(redis.get).mockImplementationOnce(async () => storedValue())
+        const lock = await acquireChatTurnLock(USER, CONVO)
+        expect(lock.status).toBe('held')
+        expect(redis.get).toHaveBeenCalledWith(KEY)
+        if (lock.status !== 'held') return
+        await lock.release()
+        expect(vi.mocked(redis.eval).mock.calls[0]![2]).toEqual([storedValue()])
+      })
+
+      it('is busy when the key holds another turn’s value', async () => {
+        vi.mocked(redis.set).mockResolvedValueOnce(null)
+        vi.mocked(redis.get).mockResolvedValueOnce(`${CONVO}:another-turn`)
+        expect(await acquireChatTurnLock(USER, CONVO)).toEqual({ status: 'busy' })
+      })
+
+      it('is busy when the key has gone by the time it is read', async () => {
+        vi.mocked(redis.set).mockResolvedValueOnce(null)
+        vi.mocked(redis.get).mockResolvedValueOnce(null)
+        expect(await acquireChatTurnLock(USER, CONVO)).toEqual({ status: 'busy' })
+      })
+
+      // Fail CLOSED, as a SET that throws does.
+      it('is unavailable, and logged by name only, when the read throws', async () => {
+        vi.mocked(redis.set).mockResolvedValueOnce(null)
+        vi.mocked(redis.get).mockRejectedValueOnce(upstashDown())
+        expect(await acquireChatTurnLock(USER, CONVO)).toEqual({ status: 'unavailable' })
+        expectLoggedNameOnly('chat turn lock: acquire failed')
+      })
+    })
+
     it('stores a fresh owner token per turn', async () => {
       await held()
       const first = storedValue()

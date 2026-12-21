@@ -78,6 +78,7 @@ vi.mock('drizzle-orm', () => ({
   desc: vi.fn(),
   and: vi.fn(),
   isNull: vi.fn(),
+  sql: vi.fn(),
 }))
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },

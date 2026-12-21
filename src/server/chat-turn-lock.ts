@@ -52,7 +52,10 @@ export async function acquireChatTurnLock(
   const value = `${conversationId}${VALUE_SEPARATOR}${crypto.randomUUID()}`
   try {
     const set = await redis.set(key, value, { nx: true, px: CHAT_TURN_LOCK_TTL_MS })
-    if (set !== 'OK') return { status: 'busy' }
+    // #898: the client retries a request whose answer was lost, so a SET that
+    // landed can answer null to its own retry. The key then holds this turn's
+    // value, which no other turn can have written: the lock is this turn's.
+    if (set !== 'OK' && (await redis.get<unknown>(key)) !== value) return { status: 'busy' }
   } catch (error) {
     logFailure(error, 'acquire')
     return { status: 'unavailable' }

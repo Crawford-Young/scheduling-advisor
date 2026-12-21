@@ -96,6 +96,37 @@ export async function storeUserTurn(
   return stored.length > 0
 }
 
+/** A stored `messages` row, as the history read returns it. */
+export type StoredMessage = typeof messages.$inferSelect
+
+/**
+ * The turns a new turn replays (`historyLimit` of them): the newest rows of the
+ * conversation, oldest first. A cut-off marker (#894) is no turn, nor is a
+ * charged tool-only turn's empty reply row (#898): replay drops both, so
+ * neither takes a slot. `content` is a json column, so its text is read with
+ * `#>> '{}'` (json has no `<>`); a structured legacy row is kept, and replay
+ * normalizes it. Plain server module: the caller has already bound
+ * `conversationId` to the user it got from auth().
+ */
+export async function readReplayHistory(
+  conversationId: string,
+  limit: number,
+): Promise<StoredMessage[]> {
+  const newestFirst = await db
+    .select()
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, conversationId),
+        ne(messages.role, CUT_OFF_ROLE),
+        sql`${messages.content} #>> '{}' <> ''`,
+      ),
+    )
+    .orderBy(desc(messages.createdAt))
+    .limit(limit)
+  return newestFirst.reverse()
+}
+
 /**
  * The newest stored row of the user's own live conversation: its role and
  * when it was stored, never its text. The chat page reads it to tell a reply

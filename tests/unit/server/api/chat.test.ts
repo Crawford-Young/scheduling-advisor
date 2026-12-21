@@ -144,6 +144,7 @@ vi.mock('drizzle-orm', () => ({
   desc: vi.fn(),
   and: vi.fn(),
   isNull: vi.fn(),
+  sql: vi.fn(),
 }))
 
 import { auth } from '@/auth'
@@ -1046,6 +1047,30 @@ describe('POST /api/chat', () => {
       }
       expect(charges).toHaveBeenCalledTimes(1)
       expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
+    })
+
+    // #898: the turn's end runs in a finally, so a settle step that throws
+    // still bumps the expiry and frees the lock (the TTL would hold the user
+    // for minutes), and the settle still never rejects. The throw is logged
+    // by name with the conversation id only.
+    it('a settle step that throws: still bumps and frees the lock, logged by name', async () => {
+      const { bumpConversationExpiryForUser } = await import('@/server/queries/conversation-expiry')
+      const args = await startedTurn()
+      const event = { responseMessages: REPLY, finishReason: 'stop' }
+      Object.defineProperty(event, 'usage', {
+        get: () => {
+          throw new TypeError('unreadable usage: secret detail')
+        },
+      })
+      await expect(args.onEnd!(event as never)).resolves.toBeUndefined()
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledTimes(1)
+      expect(releaseTurnLock).toHaveBeenCalledTimes(1)
+      expect(releaseTurnLock.mock.invocationCallOrder[0]).toBeGreaterThan(
+        vi.mocked(bumpConversationExpiryForUser).mock.invocationCallOrder[0]!,
+      )
+      expect(errorLogs('Failed to settle a finished chat turn')).toEqual([
+        { errorName: 'TypeError', conversationId: CONVO_ID },
+      ])
     })
 
     it('a failed assistant row whose log throws: charged once, the expiry still bumped', async () => {

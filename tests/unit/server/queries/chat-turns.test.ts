@@ -14,7 +14,7 @@ const chain = vi.hoisted(() => {
   const where = vi.fn(() => ({ orderBy }))
   const innerJoin = vi.fn(() => ({ where }))
   const leftJoin = vi.fn()
-  const from = vi.fn(() => ({ innerJoin, leftJoin }))
+  const from = vi.fn(() => ({ innerJoin, leftJoin, where }))
   const select = vi.fn(() => ({ from }))
   const as = vi.fn()
   const returning = vi.fn()
@@ -42,6 +42,7 @@ import { messages } from '@/db/schema'
 import {
   getNewestTurn,
   getNewestTurnAndBalance,
+  readReplayHistory,
   readResentTurn,
   storeUserTurn,
 } from '@/server/queries/chat-turns'
@@ -206,6 +207,41 @@ describe('readResentTurn (#48)', () => {
     expect(where.params).toEqual([CONVO, OWNER, 'cut_off'])
     const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
     expect(order.sql).toBe('"messages"."created_at" desc')
+  })
+})
+
+// #898: the route's history read. Neither a cut-off marker nor an empty reply
+// row takes a slot of the history limit; the json text read and the order on
+// a real Postgres are held in tests/integration/chat-turns.pg.test.ts.
+describe('readReplayHistory (#898)', () => {
+  const HISTORY_LIMIT = 20
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('reads the newest non-empty turns of the conversation, past any cut-off marker', async () => {
+    chain.limit.mockResolvedValueOnce([])
+    await readReplayHistory(CONVO, HISTORY_LIMIT)
+    expect(chain.select).toHaveBeenCalledWith()
+    expect(chain.from).toHaveBeenCalledWith(messages)
+    expect(chain.limit).toHaveBeenCalledWith(HISTORY_LIMIT)
+    const where = query((chain.where.mock.calls[0] as unknown[])[0])
+    expect(where.sql).toBe(
+      '("messages"."conversation_id" = $1 and "messages"."role" <> $2 and ' +
+        `"messages"."content" #>> '{}' <> '')`,
+    )
+    expect(where.params).toEqual([CONVO, 'cut_off'])
+    const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
+    expect(order.sql).toBe('"messages"."created_at" desc')
+  })
+
+  it('answers them oldest first, the replay order', async () => {
+    chain.limit.mockResolvedValueOnce([{ role: 'assistant' }, { role: 'user' }])
+    expect(await readReplayHistory(CONVO, HISTORY_LIMIT)).toEqual([
+      { role: 'user' },
+      { role: 'assistant' },
+    ])
   })
 })
 

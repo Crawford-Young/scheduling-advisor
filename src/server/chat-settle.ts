@@ -16,6 +16,13 @@ export const REFUSED_FINISH_REASON = 'content-filter'
 // The AI SDK's finish reason for a step whose provider stream errored, which
 // may come after part of a reply has streamed.
 export const FAILED_FINISH_REASON = 'error'
+/**
+ * The longest a streamed error part waits for its turn to end and free the
+ * lock (#883) before it is sent anyway (#898). A turn ends within a few writes
+ * of its error, so only a turn whose end hangs reaches this; its Retry then
+ * meets the lock's 409, rather than the stream hanging to the function's limit.
+ */
+export const ERROR_PART_WAIT_MS = 10_000
 // The cut step of a cancelled turn has no usage; its delivered text is
 // weighed as output at about this many characters per token, rounded down
 // (for the log only: a cancelled turn is never charged, #894).
