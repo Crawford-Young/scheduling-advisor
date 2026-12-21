@@ -16,6 +16,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { coveredBy } from '../support/fab-overlap'
 import { settle } from '../support/settle'
 
 // cybond-specs#39 slice 1 against the real database: build a goal in the UI,
@@ -314,6 +315,26 @@ test.describe('goals at 1280px', () => {
     await page.goto('/goals')
     await expect(page.getByRole('link', { name: GOAL_TITLE })).toBeVisible()
     await expect(page.getByText(`${MEASURE}: 9 of 30 km this week`, { exact: true })).toBeVisible()
+  })
+
+  // #277: the Cy fab is fixed bottom right (56px, 24px in) and the log form's
+  // Date field is the right column of its first row, so the page must keep them
+  // apart where the owner first meets the form.
+  test('the Cy fab does not cover the measure log Date field', async ({ page, owner }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const { goalId } = await seedRunningGoal(owner.id, {
+      title: SEEDED_TITLE,
+      measureName: SEEDED_MEASURE,
+      archived: false,
+    })
+    await open(page, `/goals/${goalId}`, SEEDED_TITLE, 'dark')
+    await expect(page.getByRole('button', { name: 'Open Cy' })).toBeVisible()
+    await expect(logForm(page, SEEDED_MEASURE).getByLabel('Date', { exact: true })).toBeVisible()
+    expect(
+      await coveredBy(page, '[data-testid="chat-fab-wrapper"] button', [
+        'form[aria-label^="Log "] input[type="date"]',
+      ]),
+    ).toEqual([])
   })
 
   test('logs a run with a note, archives the goal, restores it, then deletes it', async ({
