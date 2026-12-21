@@ -57,6 +57,9 @@ function resolveTurbopackRoot(): string {
 }
 
 const nextConfig: NextConfig = {
+  // Experimental Go route handlers (route.go). Builds need Go on PATH; the
+  // version comes from go.mod. Pilot route: src/app/api/go-health/route.go.
+  experimental: { goRoutes: true },
   // No experimental.viewTransition: Next removed the flag in 16.3, and view
   // transitions work in the App Router without configuration.
   turbopack: {
