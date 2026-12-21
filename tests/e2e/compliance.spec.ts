@@ -167,10 +167,17 @@ test('the login page is fully visible with JavaScript disabled', async ({ browse
   await context.close()
 })
 
-test('the http e2e build serves a CSP without upgrade-insecure-requests (#484)', async ({
+// The spec runs against dev (http) in the gate and against production (https)
+// afterwards, so the expectation follows the base URL's scheme (#484).
+test('the CSP carries upgrade-insecure-requests only on an https origin (#484)', async ({
   request,
+  baseURL,
 }) => {
   const csp = (await request.get('/login')).headers()['content-security-policy'] ?? ''
   expect(csp).toContain("frame-ancestors 'none'")
-  expect(csp).not.toContain('upgrade-insecure-requests')
+  if (new URL(baseURL ?? SITE_URL).protocol === 'http:') {
+    expect(csp).not.toContain('upgrade-insecure-requests')
+  } else {
+    expect(csp).toContain('upgrade-insecure-requests')
+  }
 })

@@ -32,8 +32,8 @@ describe('next.config redirects', () => {
   })
 })
 
-async function cspDirectives(): Promise<Map<string, readonly string[]>> {
-  const rules = await nextConfig.headers!()
+async function cspDirectives(config = nextConfig): Promise<Map<string, readonly string[]>> {
+  const rules = await config.headers!()
   const everyRoute = rules.find((rule) => rule.source === '/(.*)')
   const csp = everyRoute?.headers.find((h) => h.key === 'Content-Security-Policy')?.value ?? ''
   const directives = new Map<string, readonly string[]>()
@@ -49,16 +49,13 @@ async function cspDirectives(): Promise<Map<string, readonly string[]>> {
 describe('next.config Content-Security-Policy (upgrade-insecure-requests, #484)', () => {
   async function directivesWithAppUrl(
     appUrl: string | undefined,
-  ): Promise<Map<string | undefined, boolean>> {
+  ): Promise<Map<string, readonly string[]>> {
     const previous = process.env.NEXT_PUBLIC_APP_URL
     if (appUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL
     else process.env.NEXT_PUBLIC_APP_URL = appUrl
     try {
       vi.resetModules()
-      const fresh = (await import('../../next.config')).default
-      const rules = await fresh.headers!()
-      const csp = rules[0]?.headers.find((h) => h.key === 'Content-Security-Policy')?.value ?? ''
-      return new Map(csp.split(';').map((part) => [part.trim().split(/\s+/)[0], true]))
+      return await cspDirectives((await import('../../next.config')).default)
     } finally {
       if (previous === undefined) delete process.env.NEXT_PUBLIC_APP_URL
       else process.env.NEXT_PUBLIC_APP_URL = previous
