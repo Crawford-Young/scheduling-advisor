@@ -158,7 +158,13 @@ export const MAX_LISTED_ENTRIES = 50
 
 export interface EntryView {
   readonly id: string
+  /** Its local day, as the edit form's date field takes it. */
+  readonly date: string
   readonly dateLabel: string
+  /** As stored (canonical): what an edit that leaves the value alone sends back. */
+  readonly value: number
+  /** What the edit form's value fields open with: the owner's unit, display precision. */
+  readonly typed: number
   /** In the owner's display unit: "11.18 mi", "7 h 30 min", "Done". */
   readonly amount: string
   readonly note: string | null
@@ -621,6 +627,12 @@ export function inputUnitOf(dimension: MeasureDimension, prefs: UnitPrefs): Entr
   return null
 }
 
+/** A stored entry value as the edit form shows it: whole minutes, else display precision. */
+function typedEntryValue(dimension: MeasureDimension, value: number, prefs: UnitPrefs): number {
+  if (dimension === 'duration') return Math.round(value)
+  return roundForDisplay(dimension, fromCanonical(dimension, value, prefs))
+}
+
 /** The measures a goal's targets read (once each, in target order) with their entry log. */
 export function buildMeasureViews(
   goal: OwnerGoal,
@@ -637,7 +649,10 @@ export function buildMeasureViews(
       .reverse()
       .map((e) => ({
         id: e.id,
+        date: e.localDate,
         dateLabel: formatLocalDate(e.localDate),
+        value: e.value,
+        typed: typedEntryValue(dimension, e.value, prefs),
         amount: formatMeasureValue(dimension, e.value, prefs, freeUnit),
         note: e.note,
       }))

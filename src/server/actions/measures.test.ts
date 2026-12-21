@@ -289,6 +289,27 @@ describe('updateMeasureEntry', () => {
     expect(m.set).not.toHaveBeenCalled()
   })
 
+  it('saves an entry kept on its own day even when that day is past the backfill window', async () => {
+    // The window bounds a day the caller picks; an old entry's value or note stays editable.
+    const OLD_DAY = '2025-11-01'
+    m.measureRows = [{ measureId: MEASURE_ID, localDate: OLD_DAY, dimension: 'mass' }]
+    expect(await updateMeasureEntry({ ...EDIT, date: OLD_DAY, note: 'fixed' })).toEqual({
+      data: { id: ENTRY_ID },
+    })
+    expect(m.set).toHaveBeenCalledWith({
+      value: 165 * 0.45359237,
+      localDate: OLD_DAY,
+      note: 'fixed',
+      updatedAt: NOW,
+    })
+    // Moved to another day past the window, it is still refused.
+    m.set.mockClear()
+    expect(await updateMeasureEntry({ ...EDIT, date: '2025-10-31' })).toEqual({
+      error: BACKFILL_ERROR,
+    })
+    expect(m.set).not.toHaveBeenCalled()
+  })
+
   it('rejects a userId key, an entry that is not the caller’s and a mismatched measure', async () => {
     expect(await updateMeasureEntry({ ...EDIT, userId: 'someone' })).toHaveProperty('error')
     expect(

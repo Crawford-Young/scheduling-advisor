@@ -119,7 +119,14 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             </h2>
             <MeasureLogForm measure={measure} today={data.today} />
             <EntryList
-              measureName={measure.name}
+              measure={{
+                id: measure.id,
+                name: measure.name,
+                dimension: measure.dimension,
+                freeUnit: measure.freeUnit,
+                inputUnit: measure.inputUnit,
+              }}
+              today={data.today}
               entries={measure.entries}
               totalEntries={measure.totalEntries}
             />

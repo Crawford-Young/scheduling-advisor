@@ -19,7 +19,7 @@ import {
 import { settle } from '../support/settle'
 
 // cybond-specs#39 slice 1 against the real database: build a goal in the UI,
-// log and delete entries, archive, restore and delete it, and axe /goals,
+// log, delete and edit entries, archive, restore and delete it, and axe /goals,
 // /goals/new and a goal page in both themes at both widths. Each test signs in
 // as its OWN fresh user (seedGoalsUser), so no shared row changes.
 const test = base.extend<{ readonly owner: { readonly id: string } }>({
@@ -246,7 +246,7 @@ test.beforeEach(() => {
 test.describe('goals at 1280px', () => {
   test.use({ viewport: DESKTOP })
 
-  test('builds a weekly distance goal, logs two runs, reads its status, deletes a run', async ({
+  test('builds a weekly distance goal, logs two runs, reads its status, deletes and edits a run', async ({
     page,
     owner,
   }) => {
@@ -302,9 +302,18 @@ test.describe('goals at 1280px', () => {
     await expect(entries(page, MEASURE)).toHaveCount(1)
     await expect(page.getByText('8 of 30 km this week', { exact: true })).toBeVisible()
 
+    // Editing the one left (#228) moves the week's sum with it.
+    await page.getByRole('button', { name: /^Edit 8 km on / }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit entry' })
+    await edit.getByLabel('Value (km)', { exact: true }).fill('9')
+    await edit.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(edit).toHaveCount(0)
+    await expect(entries(page, MEASURE)).toHaveCount(1)
+    await expect(page.getByText('9 of 30 km this week', { exact: true })).toBeVisible()
+
     await page.goto('/goals')
     await expect(page.getByRole('link', { name: GOAL_TITLE })).toBeVisible()
-    await expect(page.getByText(`${MEASURE}: 8 of 30 km this week`, { exact: true })).toBeVisible()
+    await expect(page.getByText(`${MEASURE}: 9 of 30 km this week`, { exact: true })).toBeVisible()
   })
 
   test('logs a run with a note, archives the goal, restores it, then deletes it', async ({
