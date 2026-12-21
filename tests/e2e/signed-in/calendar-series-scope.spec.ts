@@ -13,6 +13,7 @@ import {
 import { E2E_TIMEZONE } from '../support/e2e-config'
 import { recordServerActions } from '../support/server-actions'
 import { chip, endOf, isoDay, startOf, sundayOf, thisSunday, WEEK_MS } from '../support/calendar'
+import { isActionNaming, watchPage, type PageWatch } from '../support/page-watch'
 
 // "This event / All in series" (cybond-specs#26 part 2). Happy-dom has no
 // pointer layout and the unit suites mock the database, so the real drag, the
@@ -42,6 +43,12 @@ const TUESDAY = 2
 const WEDNESDAY = 3
 const THEMES = ['light', 'dark'] as const
 const QUESTION_NAME = 'This event repeats'
+// How long a drop has to send its move before the drag counts as unsent.
+const MOVE_SENT_TIMEOUT_MS = 10_000
+const PAGE_LOG_NAME = 'page-log'
+const REDRAG_ANNOTATION = 'redrag'
+// A window property set before a drag: gone after it means the page reloaded.
+const DOCUMENT_MARK = '__e2eDragDocument'
 
 type Theme = (typeof THEMES)[number]
 
@@ -122,21 +129,61 @@ function shifted(
   )
 }
 
+/** Each test's page log, begun before its first load (#822). */
+const watches = new WeakMap<Page, PageWatch>()
+
+function watchOf(page: Page): PageWatch {
+  const watch = watches.get(page)
+  if (watch === undefined) throw new Error('this page is not watched')
+  return watch
+}
+
+/** A Week URL's date is its rolling window's first day (#754): Sunday to Saturday. */
+function weekUrl(sunday: number): string {
+  return `/calendar?view=week&date=${isoDay(sunday)}`
+}
+
+function weekRegion(page: Page): Locator {
+  return page.getByRole('region', { name: 'Week calendar', exact: true })
+}
+
+/**
+ * Resolves once the page is at rest on `url`: no navigation under way, no view
+ * transition running, and no server action or router fetch in flight. Next's
+ * router runs those one at a time, so one still in flight would hold back the
+ * move a drop sends (#822).
+ */
+async function settleWeek(page: Page, url: string): Promise<void> {
+  await expect(page).toHaveURL(url)
+  await page.waitForLoadState('load')
+  await expect(weekRegion(page)).toBeVisible()
+  await page.waitForFunction(
+    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
+    undefined,
+    { timeout: SETTLE_TIMEOUT_MS },
+  )
+  const watch = watchOf(page)
+  await expect
+    .poll(() => watch.inFlight(), {
+      timeout: SETTLE_TIMEOUT_MS,
+      message: 'server actions or router fetches still in flight before the drag',
+    })
+    .toEqual([])
+}
+
 async function openWeek(page: Page, sunday: number, theme?: Theme): Promise<Locator> {
   if (theme !== undefined) {
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
   }
-  // A Week URL's date is its rolling window's first day (#754): Sunday to Saturday.
   // The drag must start after that refresh has landed and its reveal is over:
   // a press during a view transition hits <html>, and the event never moves (#822).
-  await openAfterFirstLoad(page, `/calendar?view=week&date=${isoDay(sunday)}`)
+  await openAfterFirstLoad(page, weekUrl(sunday))
   if (theme !== undefined) {
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   }
-  const region = page.getByRole('region', { name: 'Week calendar', exact: true })
-  await expect(region).toBeVisible()
   await page.waitForLoadState('networkidle')
-  return region
+  await settleWeek(page, weekUrl(sunday))
+  return weekRegion(page)
 }
 
 function question(page: Page): Locator {
@@ -149,6 +196,15 @@ interface Point {
 }
 
 async function gripOf(target: Locator, label: string): Promise<Point> {
+  const first = await target.boundingBox()
+  if (first === null) throw new Error(`${label} has no box`)
+  // Attached, visible, stable and the topmost element at the grip, so a press
+  // there lands on the chip (a trial runs the checks and presses nothing).
+  await target.click({
+    trial: true,
+    position: { x: CHIP_GRIP_INSET_PX, y: first.height / 2 },
+    timeout: SETTLE_TIMEOUT_MS,
+  })
   const box = await target.boundingBox()
   if (box === null) throw new Error(`${label} has no box`)
   return { x: box.x + CHIP_GRIP_INSET_PX, y: box.y + box.height / 2 }
@@ -182,6 +238,61 @@ async function dragOneDayOneHourLater(page: Page, region: Locator, title: string
     )
   }
   await page.mouse.up()
+}
+
+type MarkedWindow = Record<string, unknown>
+
+/** Marks the page's document, so a reload is told apart from a same-document navigation. */
+async function markDocument(page: Page): Promise<void> {
+  await page.evaluate((key) => {
+    ;(window as unknown as MarkedWindow)[key] = true
+  }, DOCUMENT_MARK)
+}
+
+/** Whether the document `markDocument` marked is still the page's. */
+async function isSameDocument(page: Page): Promise<boolean> {
+  // An evaluate cut short by a navigation throws: that document is gone too.
+  return page
+    .evaluate((key) => (window as unknown as MarkedWindow)[key] === true, DOCUMENT_MARK)
+    .catch(() => false)
+}
+
+/**
+ * Runs `drag` and waits for the drop to send a server action naming
+ * `eventId`. A drop that sent nothing while a new document loaded under the
+ * gesture (a refresh that falls back to a browser navigation reloads the page,
+ * #822) is dragged once more on the settled page; the reload kept nothing of
+ * the first drag, so the event moves once. Any other unsent drop is left to the
+ * caller's assertions, and the page log names what held it.
+ */
+async function dragUntilSent(
+  page: Page,
+  url: string,
+  eventId: string,
+  drag: () => Promise<void>,
+): Promise<void> {
+  const dragAndWait = async (): Promise<boolean> => {
+    const sent = page
+      .waitForRequest((request) => isActionNaming(request, eventId), {
+        timeout: MOVE_SENT_TIMEOUT_MS,
+      })
+      .then(
+        () => true,
+        () => false,
+      )
+    await drag()
+    return sent
+  }
+  await markDocument(page)
+  if (await dragAndWait()) return
+  if (await isSameDocument(page)) return
+  watchOf(page).note('the drop sent nothing and the page reloaded under it: dragging again')
+  test.info().annotations.push({
+    type: REDRAG_ANNOTATION,
+    description: 'a reload raced the drag and ate the drop (#822); dragged again',
+  })
+  await settleWeek(page, url)
+  await dragAndWait()
 }
 
 const SHIFT_MS = DAY_MS + HOUR_MS
@@ -227,6 +338,22 @@ async function expectNoAxeViolations(page: Page): Promise<void> {
 
 test.describe('at 1280px', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
+
+  test.beforeEach(({ page }) => {
+    watches.set(page, watchPage(page))
+  })
+
+  // A failed or re-dragged test attaches its page log and prints it, since CI
+  // job logs are readable where the report artifact is not (#822).
+  test.afterEach(async ({ page }, testInfo) => {
+    const watch = watches.get(page)
+    const failed = testInfo.status !== testInfo.expectedStatus
+    const redragged = testInfo.annotations.some((a) => a.type === REDRAG_ANNOTATION)
+    if (watch === undefined || (!failed && !redragged)) return
+    const body = watch.report()
+    await testInfo.attach(PAGE_LOG_NAME, { body, contentType: 'text/plain' })
+    process.stdout.write(`[${PAGE_LOG_NAME}] ${testInfo.titlePath.join(' › ')}\n${body}\n`)
+  })
 
   test('"All in series" on a drag shifts the upcoming pending occurrences, never past or completed ones', async ({
     page,
@@ -350,9 +477,13 @@ test.describe('at 1280px', () => {
       { title: prefix, startAt: new Date(start), endAt: new Date(start + HOUR_MS) },
     ])
     const before = await timesById(prefix)
+    const [eventId] = Object.keys(before)
+    if (eventId === undefined) throw new Error(`${prefix} was not seeded`)
     const region = await openWeek(page, sunday)
 
-    await dragOneDayOneHourLater(page, region, prefix)
+    await dragUntilSent(page, weekUrl(sunday), eventId, () =>
+      dragOneDayOneHourLater(page, region, prefix),
+    )
 
     await expect
       .poll(() => timesById(prefix), { timeout: SETTLE_TIMEOUT_MS })

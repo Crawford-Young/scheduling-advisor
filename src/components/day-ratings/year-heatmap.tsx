@@ -20,7 +20,8 @@ const SUMMARY_ID = 'your-year-summary'
 const WEEKDAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', ''] as const
 
 // Today is left out: its own card asks, so there is one writer of today's rating.
-// The squares are 12 px, so the hint points at the full-size rows (EarlierDays).
+// The squares are 12 px, 24 px apart (WCAG 2.2 target size, by its spacing
+// exception), and the hint points at the full-size rows (EarlierDays).
 const EDIT_HINT =
   `Tap yesterday or any day up to ${RATING_EDIT_DAYS_BACK} days back to rate it, ` +
   'or an older rated day to read it. The lists below hold the same days as full-size rows.'
@@ -62,12 +63,12 @@ export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): R
         hint={editing ? EDIT_HINT : undefined}
         onActivate={editing ? (cell) => onEditDay(cell.dataset.date!, cell) : undefined}
         scroll
-        className="flex w-max flex-col gap-0.75"
+        className="flex w-max flex-col gap-3"
         aside={
           <div
             data-weekdays=""
             aria-hidden="true"
-            className="text-muted-foreground flex shrink-0 flex-col gap-0.75 pt-5 text-[0.625rem] leading-3"
+            className="text-muted-foreground flex shrink-0 flex-col gap-3 pt-5 text-[0.625rem] leading-3"
           >
             {WEEKDAY_LABELS.map((label, index) => (
               <span key={index} className="h-3">
@@ -80,7 +81,7 @@ export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): R
           <div
             data-months=""
             aria-hidden="true"
-            className="text-muted-foreground mb-1 flex h-4 w-max gap-0.75 text-[0.625rem] leading-4"
+            className="text-muted-foreground mb-1 flex h-4 w-max gap-3 text-[0.625rem] leading-4"
           >
             {heatmap.months.map((month, index) => (
               <span key={index} className="w-3 shrink-0 whitespace-nowrap">
@@ -91,7 +92,7 @@ export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): R
         }
       >
         {heatmap.rows.map((row, rowIndex) => (
-          <div role="row" key={rowIndex} className="flex gap-0.75">
+          <div role="row" key={rowIndex} className="flex gap-3">
             {row.map((day, colIndex) =>
               day === null ? (
                 <div role="gridcell" key={colIndex} className="size-3" />

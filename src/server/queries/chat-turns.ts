@@ -35,12 +35,13 @@ function ownLiveConversation(userId: string, conversationId: string): SQL | unde
  * was stored), so it is stored with its own client id and its reply follows
  * it. Migration 0056 copied each older user row's id (the client's, since
  * #885) into that column; the fallback to the row id is for a user row the
- * pre-#878 code still stores while 0056 is applied ahead of its deploy. With no id (a tab from
- * before #885) the text alone decides, as before: never charged twice.
+ * pre-#878 code still stores while 0056 is applied ahead of its deploy. With no id (a tab
+ * from before #885) the text alone decides, as before: never charged twice.
  * - `unstored`: anything else; the turn is new.
  * Newest by created_at, as the route's history read and the replay order both
  * take it. Cut-off markers are skipped as the history read skips them (#894):
- * a cut turn's Retry finds its question `stored` and runs it. Plain server module: the caller passes the userId it got from auth().
+ * a cut turn's Retry finds its question `stored` and runs it.
+ * Plain server module: the caller passes the userId it got from auth().
  */
 export async function readResentTurn(
   userId: string,

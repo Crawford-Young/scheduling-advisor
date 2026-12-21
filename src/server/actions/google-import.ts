@@ -93,8 +93,9 @@ export async function syncGoogleImportNow(): Promise<SyncNowResult> {
 }
 
 /**
- * Restore for one of the caller's calendars: clears its suppressions, so the
- * next sync (a full list) imports those items again.
+ * Restore for one of the caller's calendars: clears what was deleted from it
+ * (never a first-sync match, #406), so the next sync (a full list) imports
+ * those items again.
  */
 export async function restoreGoogleImport(input: unknown): Promise<RestoreImportResult> {
   const who = await caller()

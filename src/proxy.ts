@@ -1,6 +1,23 @@
 import { auth } from '@/auth'
-import { HTTP_UNAUTHORIZED, loginPath, PATHNAME_HEADER } from '@/lib/login-callback'
+import {
+  HTTP_UNAUTHORIZED,
+  loginPath,
+  PATHNAME_HEADER,
+  SIGNED_OUT_ACTION_MESSAGE,
+} from '@/lib/login-callback'
 import { NextResponse, type NextRequest } from 'next/server'
+
+/**
+ * The header Next's client sends with every server-action call (`ACTION_HEADER`
+ * in next/dist/client/components/app-router-headers). Next treats any POST
+ * carrying it, an empty value included, as an action call.
+ */
+const ACTION_HEADER = 'next-action'
+
+/** Whether Next would read this request as a server-action call. */
+function isServerActionCall(req: NextRequest): boolean {
+  return req.method === 'POST' && req.headers.has(ACTION_HEADER)
+}
 
 /** Lets the request on to its page or route, stamped with its own address. */
 function passThrough(req: NextRequest): NextResponse {
@@ -27,12 +44,20 @@ function isApiPath(pathname: string): boolean {
  *   401s use, and `no-store`. A redirect there handed `fetch` the login page's
  *   HTML with a 200, which no client could tell from an answer; the client
  *   sends the person to /login itself (`redirectToLogin`).
+ * - a server-action call (a POST with Next's action header) is answered 401
+ *   too, `no-store` (#485). A redirect there gave Next's client `{}` and a
+ *   generic "unexpected response" error. The body is plain text, not JSON,
+ *   because Next's client hands an exactly `text/plain` body of a 4xx to the
+ *   caller as the error message and swallows any other: the action rejects
+ *   with `SIGNED_OUT_ACTION_MESSAGE` and the caller shows the signed-out
+ *   notice (`noticeSignedOut`). The header only picks this shape over the
+ *   redirect for a request already refused; it lets nothing through.
  * - a page request is redirected to /login, carrying the address it asked for
  *   as `callbackUrl`. That address is the visitor's own, so `loginPath` drops
  *   one the login page would refuse, and the login page checks it again when
  *   it reads it (`loginCallbackTarget`).
  *
- * Both branches refuse. Which one a request takes decides only the shape of
+ * Every branch refuses. Which one a request takes decides only the shape of
  * the refusal, so a path misread as a page is still refused.
  */
 export default auth((req) => {
@@ -54,6 +79,12 @@ export default auth((req) => {
         { error: 'Unauthorized' },
         { status: HTTP_UNAUTHORIZED, headers: { 'Cache-Control': 'no-store' } },
       )
+    }
+    if (isServerActionCall(req)) {
+      return new NextResponse(SIGNED_OUT_ACTION_MESSAGE, {
+        status: HTTP_UNAUTHORIZED,
+        headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' },
+      })
     }
     return NextResponse.redirect(new URL(loginPath(`${pathname}${search}`), req.url))
   }

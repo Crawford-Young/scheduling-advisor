@@ -15,7 +15,8 @@ export const MAX_CHAT_MESSAGE_LENGTH = 50_000
 // resends it, so a Retry of an answered question is told apart
 // from an identical question sent again whose own send was never stored.
 // Optional, so a tab from before it was sent still works.
-export const chatTurnIdSchema = z.uuid()
+// Lowercased, as Postgres returns the stored uuid, so a resend in another case matches.
+export const chatTurnIdSchema = z.uuid().transform((id) => id.toLowerCase())
 
 // A client sends user turns only: assistant turns come from the server's own
 // stored history, so any other role is refused (#332, #274).

@@ -3225,6 +3225,8 @@ describe('the batch', () => {
     expect(batchCalls()[8]!.params).toEqual(expect.arrayContaining([USER, CAL, 'dentist']))
     // The upsert writes the plan's state: the detach below judges the row (#419).
     expect(statements[8]).toContain('"state" = excluded.state, ')
+    // A suppression's kind goes with its state, so Restore clears only a delete (#406).
+    expect(statements[8]).toContain('"suppression" = excluded.suppression, ')
     // The link of a row the batch rewrites is left detached when the row is no
     // longer changeable, by the update's own predicate (#419): this calendar's
     // active links of those rows, inserted or upserted.
@@ -3354,7 +3356,7 @@ describe('the batch', () => {
     // Only this calendar's target-less instance links the person's delete left:
     // a link Google's delete released follows Google, and an active one is the upsert's.
     expect(statements[10]).toBe(
-      'update "google_event_links" set "kind" = ?, "state" = ?, "updated_at" = ?' +
+      'update "google_event_links" set "kind" = ?, "state" = ?, "suppression" = ?, "updated_at" = ?' +
         ' where (("google_event_links"."user_id" = ?' +
         ' and "google_event_links"."calendar_id" = ?)' +
         ' and "google_event_links"."google_event_id" in (?)' +
@@ -3366,6 +3368,7 @@ describe('the batch', () => {
     expect(batchCalls()[10]!.params).toEqual([
       'override',
       'suppressed',
+      'deleted',
       NOW.toISOString(),
       USER,
       CAL,
@@ -3555,9 +3558,11 @@ describe('the batch', () => {
     const count = (part: string): number => sqlText.split(part).length - 1
     // The active link naming a row: its id, and its state judged on that row.
     expect(count(`case when ${row} is null then 'suppressed' else 'active' end`)).toBe(1)
-    // The dentist's id and state, and the detached link's id.
-    expect(count(row)).toBe(3)
-    expect(upsert.params.filter((param) => param === EVENT)).toHaveLength(2)
+    // A row gone by the batch is the person's delete: Restore brings it back (#406).
+    expect(count(`case when ${row} is null then 'deleted' end`)).toBe(1)
+    // The dentist's id, state and suppression kind, and the detached link's id.
+    expect(count(row)).toBe(4)
+    expect(upsert.params.filter((param) => param === EVENT)).toHaveLength(3)
     expect(upsert.params.filter((param) => param === MINE)).toHaveLength(1)
     // A series link, and a link the plan writes no longer active, go as written.
     expect(upsert.params.filter((param) => param === SERIES)).toHaveLength(1)
@@ -3657,7 +3662,8 @@ describe('the batch', () => {
     const count = (part: string): number => sqlText.split(part).length - 1
     // Each active link naming a stored series: its id, and its state judged on that series.
     expect(count(`case when ${SERIES_ROW} is null then 'suppressed' else 'active' end`)).toBe(2)
-    expect(count(SERIES_ROW)).toBe(4)
+    expect(count(`case when ${SERIES_ROW} is null then 'deleted' end`)).toBe(2)
+    expect(count(SERIES_ROW)).toBe(6)
     // A series this batch inserted goes as written.
     expect(upsert.params.filter((param) => param === SERIES)).toHaveLength(1)
     expect(sqlText).toContain('"series_id" = excluded.series_id')

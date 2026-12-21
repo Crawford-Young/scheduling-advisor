@@ -111,12 +111,11 @@ describe('settleCancelledTurn', () => {
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
     expect(usageLog()).toEqual({
       completedStepUsage: [cached, cached],
+      completedStepFinishReasons: ['tool-calls', 'tool-calls'],
       weighted: 4813,
       charged: false,
       tier: 'opus',
       mode: 'advisor',
-      refused: false,
-      failed: false,
       aborted: true,
       estimated: true,
       cutStepChars: 25,
@@ -174,8 +173,10 @@ describe('settleCancelledTurn', () => {
     expect(bumpExpiry).toHaveBeenCalledTimes(1)
   })
 
+  // #360: the log names each completed step's finish reason, so an unpaid
+  // (refused or failed) step can be told from a paid one.
   it.each(['content-filter', 'error'])(
-    "a completed step that finished '%s' is not weighed, but its usage is logged",
+    "a completed step that finished '%s' is not weighed, but its usage and finish reason are logged",
     async (finishReason) => {
       const { turn } = cancelledTurn()
       settleCancelledTurn([step(), step(finishReason)], turn)
@@ -183,9 +184,17 @@ describe('settleCancelledTurn', () => {
       expect(usageLog()).toMatchObject({
         weighted: 1200,
         completedStepUsage: [STEP_USAGE, STEP_USAGE],
+        completedStepFinishReasons: ['tool-calls', finishReason],
       })
     },
   )
+
+  it('a turn with no completed step logs no finish reasons', async () => {
+    const { turn } = cancelledTurn({ cutStepChars: 8 })
+    settleCancelledTurn([], turn)
+    await Promise.all(afterTasks)
+    expect(usageLog()).toMatchObject({ completedStepFinishReasons: [] })
+  })
 
   it('a step whose usage cannot be weighed is logged by name, and the rest is still weighed', async () => {
     const { turn, bumpExpiry, storeCutOff } = cancelledTurn()
@@ -236,11 +245,33 @@ describe('settleCancelledTurn', () => {
       expect(errorLogs(REASON_UNREAD)).toEqual([{ errorName: 'TypeError' }])
       expect(errorLogs(STEP_UNWEIGHED)).toEqual([])
       expect(bumpExpiry).toHaveBeenCalledTimes(1)
+      // Unread, the finish reasons are logged as null; the usage line stands.
       expect(usageLog()).toMatchObject({
         weighted: 0,
         completedStepUsage: [STEP_USAGE, STEP_USAGE, STEP_USAGE],
+        completedStepFinishReasons: null,
       })
+      expect(errorLogs('Failed to log chat token usage')).toEqual([])
       expect(errorLogs(SETTLE_FAILED)).toEqual([])
+    })
+
+    it('each finish reason is read once, for the weight and the log alike', async () => {
+      let reads = 0
+      const counted = {
+        usage: STEP_USAGE,
+        get finishReason(): string {
+          reads++
+          return 'tool-calls'
+        },
+      } as unknown as CompletedStep
+      const { turn } = cancelledTurn()
+      settleCancelledTurn([counted], turn)
+      await Promise.all(afterTasks)
+      expect(reads).toBe(1)
+      expect(usageLog()).toMatchObject({
+        weighted: 1200,
+        completedStepFinishReasons: ['tool-calls'],
+      })
     })
 
     it('the same turn with every reason readable is weighed as before', async () => {

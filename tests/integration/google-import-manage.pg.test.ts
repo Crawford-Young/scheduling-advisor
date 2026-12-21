@@ -155,7 +155,7 @@ async function seedImport() {
     link({ googleEventId: 'past', kind: 'event', eventId: ids.past }),
     link({ googleEventId: 'completed', kind: 'event', state: 'detached', eventId: ids.completed }),
     link({ googleEventId: 'gone', kind: 'event', eventId: deletedByPerson }),
-    link({ googleEventId: 'matched', kind: 'event', state: 'suppressed' }),
+    link({ googleEventId: 'matched', kind: 'event', state: 'suppressed', suppression: 'match' }),
     link({ googleEventId: MASTER, kind: 'series', seriesId: ids.series }),
     link({
       googleEventId: `${MASTER}_1`,
@@ -281,8 +281,13 @@ describe('disconnectImport', () => {
     expect(await eventExists(ids.occurrences.fixedOverride)).toBe(true)
     expect(await linkOf(`${FIXED_MASTER}_1`)).toMatchObject({ state: 'detached' })
     // Target-less links stay, as suppressions: the person's own delete and the first-sync match.
-    expect(await linkOf('gone')).toMatchObject({ state: 'suppressed', eventId: null })
-    expect(await linkOf('matched')).toMatchObject({ state: 'suppressed' })
+    // The person's delete is marked so, for Restore to bring back; the match keeps its kind (#406).
+    expect(await linkOf('gone')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      eventId: null,
+    })
+    expect(await linkOf('matched')).toMatchObject({ state: 'suppressed', suppression: 'match' })
     // A fallback master is freed too: a reselect expands it afresh.
     expect(await linkOf(FALLBACK)).toBeNull()
     // The person's own event, never linked, is untouched.
@@ -406,11 +411,15 @@ describe('hasSelectedImportCalendars (#407: selected with no connection)', () =>
 })
 
 describe('restoreImport', () => {
-  it('clears the suppressed and target-less non-fallback links, and resets the token and expansion', async () => {
+  it('clears the deleted suppressions and target-less non-fallback links, and resets the token and expansion', async () => {
     const live = await newEvent()
     const series = await newSeries()
     await db.insert(googleEventLinks).values([
-      link({ googleEventId: 'skip', kind: 'event', state: 'suppressed' }),
+      link({ googleEventId: 'skip', kind: 'event', state: 'suppressed', suppression: 'deleted' }),
+      // A first-sync match, and a suppression of no known kind, stay (#406):
+      // the person's own event stands for each, so clearing one would duplicate it.
+      link({ googleEventId: 'matched', kind: 'event', state: 'suppressed', suppression: 'match' }),
+      link({ googleEventId: 'unknown', kind: 'event', state: 'suppressed' }),
       link({ googleEventId: 'live', kind: 'event', eventId: live }),
       link({
         googleEventId: 'kept',
@@ -421,7 +430,10 @@ describe('restoreImport', () => {
       link({ googleEventId: MASTER, kind: 'series', seriesId: series }),
       link({ googleEventId: FALLBACK, kind: 'fallback', expandedThrough: EXPANDED }),
       link({ googleEventId: 'deleted', kind: 'event', eventId: await newEvent() }),
-      link({ googleEventId: 'other', kind: 'event', state: 'suppressed' }, WORK),
+      link(
+        { googleEventId: 'other', kind: 'event', state: 'suppressed', suppression: 'deleted' },
+        WORK,
+      ),
     ])
     // The person deletes an imported row and a series: target-less, not yet marked.
     const [deleted] = await db
@@ -438,6 +450,8 @@ describe('restoreImport', () => {
       `${CAL}/${FALLBACK}`,
       `${CAL}/kept`,
       `${CAL}/live`,
+      `${CAL}/matched`,
+      `${CAL}/unknown`,
       `${WORK}/other`,
     ])
     expect(await linkOf(FALLBACK)).toMatchObject({ expandedThrough: null })
