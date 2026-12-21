@@ -26,6 +26,8 @@ export interface EventsListProps {
   readonly view: EventsView
   readonly use24h: boolean
   readonly shareDetailsByDefault: boolean
+  /** The viewer's IANA zone every entry prints its times in. */
+  readonly timeZone: string
 }
 
 type GroupKey = keyof EventGroupsData
@@ -112,6 +114,7 @@ function GroupSection({
   loading = false,
   use24h,
   shareDetailsByDefault,
+  timeZone,
 }: GroupSectionProps): React.JSX.Element {
   const id = React.useId()
   const headingId = `${id}-heading`
@@ -152,6 +155,7 @@ function GroupSection({
                 row={row}
                 use24h={use24h}
                 shareDetailsByDefault={shareDetailsByDefault}
+                timeZone={timeZone}
               />
             ))}
           </ul>
@@ -198,6 +202,7 @@ export function EventsList({
   view,
   use24h,
   shareDetailsByDefault,
+  timeZone,
 }: EventsListProps): React.JSX.Element {
   const router = useRouter()
   const closed: Readonly<Record<LocalGroup, boolean>> = {
@@ -228,7 +233,7 @@ export function EventsList({
       router.replace(eventsViewHref({ ...view, past: next }), { scroll: false })
     })
   }
-  const display = { use24h, shareDetailsByDefault }
+  const display = { use24h, shareDetailsByDefault, timeZone }
 
   return (
     <div className="space-y-6">

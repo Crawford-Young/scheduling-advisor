@@ -1471,6 +1471,65 @@ describe('ruleEditWindow', () => {
   })
 })
 
+// #208: in a zone whose DST change falls at midnight, the start's local day
+// still begins on that day: at the gap's end when midnight is skipped, at its
+// first reading when it is repeated, never on the evening before.
+describe('ruleEditWindow — a zone whose DST change is at midnight', () => {
+  const HAVANA = 'America/Havana'
+  const before = new Date('2026-01-01T12:00:00.000Z')
+
+  it.each([
+    // Santiago springs forward Sun 2026-09-06 00:00 (UTC-4) to 01:00 (UTC-3).
+    [SANTIAGO, '2026-09-06T12:00:00.000Z', '2026-09-06T04:00:00.000Z'],
+    // Santiago falls back at Sun 2026-04-05 00:00 (UTC-3) to Sat 23:00 (UTC-4).
+    [SANTIAGO, '2026-04-05T13:00:00.000Z', '2026-04-05T04:00:00.000Z'],
+    // Havana springs forward Sun 2026-03-08 00:00 (UTC-5) to 01:00 (UTC-4).
+    [HAVANA, '2026-03-08T13:00:00.000Z', '2026-03-08T05:00:00.000Z'],
+    // Havana falls back Sun 2026-11-01 01:00 (UTC-4) to 00:00 (UTC-5): midnight repeats.
+    [HAVANA, '2026-11-01T14:00:00.000Z', '2026-11-01T04:00:00.000Z'],
+  ])('%s: a start at %s floors at %s, on its own local day', (zone, start, floor) => {
+    const startsAt = new Date(start)
+    const window = ruleEditWindow(before, { startsAt, timeZone: zone })
+    expect(window.from.toISOString()).toBe(floor)
+    const day = zonedWallClock(zone, window.from)
+    const startDay = zonedWallClock(zone, startsAt)
+    expect([day.year, day.month, day.day]).toEqual([startDay.year, startDay.month, startDay.day])
+    expect(window.from.getTime()).toBeLessThanOrEqual(startsAt.getTime())
+  })
+
+  it('keeps the first day of a Santiago series that starts on the spring-forward Sunday', () => {
+    const startsAt = new Date('2026-09-06T12:00:00.000Z') // Sun 09:00 (UTC-3)
+    const window = ruleEditWindow(before, { startsAt, timeZone: SANTIAGO })
+    const series = makeSeries({
+      freq: 'weekly',
+      weekdays: [6, 0, 1],
+      timeZone: SANTIAGO,
+      startMinutes: 8 * 60,
+      until: new Date('2026-09-08T02:59:59.999Z'), // Mon 23:59:59.999 (UTC-3)
+      generatedThrough: new Date(window.from.getTime() - 1),
+    })
+    // Saturday is before the first day; Sunday and Monday are kept.
+    expect(starts(generateSeriesSeeds({ series, window }))).toEqual([
+      iso('2026-09-06T11:00:00.000Z'),
+      iso('2026-09-07T11:00:00.000Z'),
+    ])
+  })
+})
+
+// #208: a weekly row stored with no weekdays (the schema refuses one, an old
+// or hand-edited row may hold it) lists no day, as its pattern words and its
+// weekly target read it: no occurrence, and no throw that stops the sweep.
+describe('generateSeriesSeeds — a weekly row with no weekdays', () => {
+  it('generates nothing instead of throwing', () => {
+    const series = makeSeries({ freq: 'weekly', weekdays: null, timeZone: NY })
+    const window: GenerationWindow = {
+      from: new Date('2026-09-01T00:00:00.000Z'),
+      to: new Date('2026-09-15T00:00:00.000Z'),
+    }
+    expect(generateSeriesSeeds({ series, window })).toEqual([])
+  })
+})
+
 describe('rule-edit mark floor keeps a midnight first slot', () => {
   it('generates the 00:00 first day when the mark is the floor minus 1 ms', () => {
     const now = new Date('2026-01-01T17:00:00.000Z')

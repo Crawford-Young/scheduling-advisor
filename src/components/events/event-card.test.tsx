@@ -1,7 +1,8 @@
+import { renderToString } from 'react-dom/server'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from '@/lib/ui'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
@@ -64,7 +65,7 @@ vi.mock('@/components/habits/use-row-actions', () => ({
 function renderCard(row: EventsListRowData): { readonly container: HTMLElement } {
   return render(
     <ul>
-      <EventCard row={row} use24h={false} shareDetailsByDefault />
+      <EventCard row={row} use24h={false} shareDetailsByDefault timeZone="UTC" />
     </ul>,
   )
 }
@@ -389,5 +390,63 @@ describe('EventCard — fitting a phone', () => {
   ])('has no axe violations for %s', async (_, row) => {
     const { container } = renderCard(row)
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+// #208: the times are the viewer's zone, never the runtime's, so the server
+// render and the browser's hydration print the same string.
+describe('EventCard — times in the viewer zone', () => {
+  const ORIGINAL_TZ = process.env.TZ
+  const TOKYO = 'Asia/Tokyo'
+
+  afterEach(() => {
+    if (ORIGINAL_TZ === undefined) delete process.env.TZ
+    else process.env.TZ = ORIGINAL_TZ
+  })
+
+  function serverHtml(row: EventsListRowData): string {
+    return renderToString(
+      <ul>
+        <EventCard row={row} use24h={false} shareDetailsByDefault timeZone={TOKYO} />
+      </ul>,
+    )
+  }
+
+  function clientText(row: EventsListRowData): string {
+    render(
+      <ul>
+        <EventCard row={row} use24h={false} shareDetailsByDefault timeZone={TOKYO} />
+      </ul>,
+    )
+    return card().textContent ?? ''
+  }
+
+  it("prints a one-off's start in the viewer zone on the server and the client alike", () => {
+    // 15:00Z on Dec 9 is midnight Dec 10 in Tokyo.
+    process.env.TZ = 'America/Los_Angeles'
+    const server = serverHtml(eventTableRow())
+    process.env.TZ = 'Asia/Kolkata'
+    const client = clientText(eventTableRow())
+    expect(server).toContain('One-off · Dec 10, 12:00 AM')
+    expect(client).toContain('One-off · Dec 10, 12:00 AM')
+  })
+
+  it("prints a series' next start in the viewer zone on the server and the client alike", () => {
+    // 07:00Z on Dec 9 is 4:00 PM in Tokyo.
+    process.env.TZ = 'America/Los_Angeles'
+    const server = serverHtml(seriesTableRow())
+    process.env.TZ = 'Asia/Kolkata'
+    const client = clientText(seriesTableRow())
+    expect(server).toContain('Next Dec 9, 4:00 PM')
+    expect(client).toContain('Next Dec 9, 4:00 PM')
+  })
+
+  it('prints 24-hour times in the viewer zone too', () => {
+    render(
+      <ul>
+        <EventCard row={eventTableRow()} use24h shareDetailsByDefault timeZone={TOKYO} />
+      </ul>,
+    )
+    expect(card()).toHaveTextContent('One-off · Dec 10, 00:00')
   })
 })

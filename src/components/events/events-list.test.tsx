@@ -56,6 +56,7 @@ function props(
     view: { ...DEFAULT_EVENTS_VIEW, ...view },
     use24h: false,
     shareDetailsByDefault: false,
+    timeZone: 'UTC',
     ...patch,
   }
 }
@@ -116,6 +117,15 @@ describe('EventsList — groups', () => {
     expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: /^Recurring/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /^Past/ })).toBeNull()
+  })
+
+  it("prints every entry's time in the viewer zone it is given (#208)", () => {
+    render(<EventsList {...props({ timeZone: 'Asia/Tokyo' })} />)
+    const upcoming = screen.getByRole('list', { name: 'Upcoming, 2' })
+    // 15:00Z on Dec 9 is midnight Dec 10 in Tokyo; 07:00Z is 4:00 PM.
+    expect(within(upcoming).getAllByText('One-off · Dec 10, 12:00 AM')).toHaveLength(2)
+    const recurring = screen.getByRole('list', { name: 'Recurring, 1' })
+    expect(within(recurring).getByText('Next Dec 9, 4:00 PM')).toBeVisible()
   })
 
   it('keeps every toggle a 44px target', () => {
