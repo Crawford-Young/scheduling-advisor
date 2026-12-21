@@ -36,7 +36,8 @@ export type GoogleLinkKind = (typeof GOOGLE_LINK_KINDS)[number]
  *   suppressed and marks it so.
  * - `suppressed`: a Google id deliberately mapped to nothing: a first-sync
  *   title-and-start match, or a row the person deleted in Cybond. It has no
- *   target, and a resync never imports it again.
+ *   target, and a resync never imports it again. Its `suppression` says which
+ *   (`GOOGLE_LINK_SUPPRESSIONS`).
  * - `detached`: the calendar was deselected or disconnected with "keep" (or
  *   the sync left a row it may not change). The link keeps its target and the
  *   sync never writes it again: a reselect leaves it detached, so the kept row
@@ -44,6 +45,20 @@ export type GoogleLinkKind = (typeof GOOGLE_LINK_KINDS)[number]
  */
 export const GOOGLE_LINK_STATES = ['active', 'suppressed', 'detached'] as const
 export type GoogleLinkState = (typeof GOOGLE_LINK_STATES)[number]
+
+/**
+ * Why a `suppressed` link maps its Google id to nothing (#406). Also a CHECK
+ * on the table (NULL passes), so changing this list needs its own migration.
+ * - `match`: a row the import does not own stands for the item: a first-sync
+ *   title-and-start match to the person's own event, or a child whose slot
+ *   another row holds. Restore keeps it, so it never imports a second copy.
+ * - `deleted`: the item's row is gone, deleted by the person in Cybond or by
+ *   the sync on Google's delete. Restore clears it and the item comes back.
+ * A suppressed link with none (written before 0058, or by code that names no
+ * kind) is kept by Restore, as a match is.
+ */
+export const GOOGLE_LINK_SUPPRESSIONS = ['match', 'deleted'] as const
+export type GoogleLinkSuppression = (typeof GOOGLE_LINK_SUPPRESSIONS)[number]
 
 /**
  * The etag a deselect stores on the links it releases (#377): `detached`, with
