@@ -38,6 +38,10 @@ vi.mock('@/db', () => ({
             chain.joins.push({ table: joined._, on }),
             builder
           ),
+          leftJoin: (joined: { _: string }, on: unknown) => (
+            chain.joins.push({ table: joined._, on, left: true }),
+            builder
+          ),
           where: (where: unknown) => ((chain.where = where), builder),
           orderBy: (...order: unknown[]) => ((chain.orderBy = order), builder),
           limit: (n: number) => ((chain.limit = n), builder),
@@ -179,8 +183,13 @@ function expectOwnerScoped(): void {
   }
 }
 
-const LINK = { goalId: GOAL_ID, seriesId: 's-1', promptMeasureId: 'm-1', title: 'Run' }
-const OWNER_LINK = { seriesId: 's-1', promptMeasureId: 'm-1', title: 'Run' }
+const OWNER_LINK = {
+  seriesId: 's-1',
+  promptMeasureId: 'm-1',
+  promptMeasureName: 'Distance',
+  title: 'Run',
+}
+const LINK = { goalId: GOAL_ID, ...OWNER_LINK }
 
 describe('getGoals', () => {
   it('returns null when signed out, before any read', async () => {
@@ -215,7 +224,19 @@ describe('getGoals', () => {
           ],
         },
       },
+      // The prompt measure's name, which may have left the goal's targets: owner-bound too.
+      {
+        table: 'measures',
+        on: {
+          and: [
+            { eq: ['measures.id', 'goalSeriesLinks.promptMeasureId'] },
+            { eq: ['measures.userId', USER] },
+          ],
+        },
+        left: true,
+      },
     ])
+    expect(links?.columns).toMatchObject({ promptMeasureName: 'measures.name' })
     const goalsChain = state.chains.find((c) => c.table === 'goals')
     expect(JSON.stringify(goalsChain?.where)).toContain('"isNull":"goals.archivedAt"')
     expect(state.chains.find((c) => c.table === 'measureEntries')?.limit).toBe(MAX_ENTRIES_READ)

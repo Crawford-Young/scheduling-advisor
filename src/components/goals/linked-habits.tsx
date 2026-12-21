@@ -8,11 +8,14 @@ import { linkSeries, unlinkSeries } from '@/server/actions/goal-links'
 import { actionErrorText } from '@/lib/goals/builder'
 import { MAX_LINKS_PER_GOAL } from '@/lib/schemas/goals'
 import { Button } from '@/lib/ui'
+import { cn } from '@/lib/utils'
 import { FormField, SELECT_CLASS } from './form-field'
 
 const LINK_FAILED = 'Could not link the habit. Try again.'
 const UNLINK_FAILED = 'Could not unlink the habit. Try again.'
 const CHOOSE_HABIT = 'Choose a habit to link.'
+/** The form's selects at a 44px target; `cn` drops SELECT_CLASS's h-10. */
+const LINK_SELECT_CLASS = cn(SELECT_CLASS, 'h-11')
 
 interface Option {
   readonly id: string
@@ -28,6 +31,8 @@ interface LinkView {
   readonly seriesId: string
   readonly title: string
   readonly promptMeasureId: string | null
+  /** The prompt measure's name, read with the link: it may no longer be one of the goal's targets. */
+  readonly promptMeasureName: string | null
 }
 
 export interface LinkedHabitsProps {
@@ -52,8 +57,11 @@ function linkInput(goalId: string, seriesId: string, measureId: string): Record<
 
 function MeasureOptions({
   measures,
+  stale,
 }: {
   readonly measures: readonly MeasureOption[]
+  /** A link's prompt measure that left the goal's targets: shown so the select holds it, and "None" clears it. */
+  readonly stale?: MeasureOption
 }): React.JSX.Element {
   return (
     <>
@@ -63,8 +71,15 @@ function MeasureOptions({
           {m.name}
         </option>
       ))}
+      {stale !== undefined && <option value={stale.id}>{`${stale.name} (not a target)`}</option>}
     </>
   )
+}
+
+/** The prompt measure of a link when it is no longer one of the goal's targets. */
+function staleMeasure(link: LinkView, targetIds: ReadonlySet<string>): MeasureOption | undefined {
+  const { promptMeasureId: id, promptMeasureName: name } = link
+  return id === null || name === null || targetIds.has(id) ? undefined : { id, name }
 }
 
 export function LinkedHabits({
@@ -79,15 +94,17 @@ export function LinkedHabits({
   const [error, setError] = React.useState('')
   const [seriesId, setSeriesId] = React.useState('')
   const [measureId, setMeasureId] = React.useState('')
+  const headingRef = React.useRef<HTMLHeadingElement>(null)
 
   const linkedIds = new Set(links.map((l) => l.seriesId))
   const available = linkable.filter((s) => !linkedIds.has(s.id))
-  const measureName = new Map(measures.map((m) => [m.id, m.name]))
+  const targetIds = new Set(measures.map((m) => m.id))
 
   function run(action: () => Promise<ActionResult>, fallback: string, onDone?: () => void): void {
     setError('')
     startTransition(async () => {
-      const result = await action()
+      // A thrown action (network) reads as a failed write, never a crash.
+      const result = await action().catch(() => ({ error: null }))
       if ('error' in result) {
         setError(actionErrorText(result.error, fallback))
         return
@@ -132,7 +149,7 @@ export function LinkedHabits({
             {(aria) => (
               <select
                 {...aria}
-                className={SELECT_CLASS}
+                className={LINK_SELECT_CLASS}
                 value={seriesId}
                 onChange={(e) => setSeriesId(e.target.value)}
               >
@@ -149,7 +166,7 @@ export function LinkedHabits({
             {(aria) => (
               <select
                 {...aria}
-                className={SELECT_CLASS}
+                className={LINK_SELECT_CLASS}
                 value={measureId}
                 onChange={(e) => setMeasureId(e.target.value)}
               >
@@ -158,7 +175,7 @@ export function LinkedHabits({
             )}
           </FormField>
         </div>
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" className="min-h-11" disabled={pending}>
           Link habit
         </Button>
       </form>
@@ -170,7 +187,13 @@ export function LinkedHabits({
       aria-labelledby={`linked-habits-${goalId}`}
       className="bg-card space-y-4 rounded-lg border p-4"
     >
-      <h2 id={`linked-habits-${goalId}`} className="text-base font-semibold">
+      {/* Takes focus after an Unlink, whose button leaves with its row. */}
+      <h2
+        ref={headingRef}
+        id={`linked-habits-${goalId}`}
+        tabIndex={-1}
+        className="text-base font-semibold focus-visible:outline-none"
+      >
         Linked habits
       </h2>
       {links.length === 0 ? (
@@ -178,22 +201,26 @@ export function LinkedHabits({
       ) : (
         <ul className="divide-border divide-y">
           {links.map((link) => {
-            // A prompt measure no longer among the goal's measures reads as none.
-            const asks = measureName.get(link.promptMeasureId ?? '')
-            const prompt = asks === undefined ? '' : (link.promptMeasureId as string)
+            // A prompt measure that left the goal's targets still asks at check-in,
+            // so it is named (and marked) until it is changed or cleared.
+            const stale = staleMeasure(link, targetIds)
+            const asks =
+              stale === undefined
+                ? link.promptMeasureName
+                : `${stale.name} (not a target of this goal)`
             return (
               <li key={link.seriesId} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2">
                 <div className="min-w-0 flex-1">
                   <p className="font-medium break-words">{link.title}</p>
-                  {asks !== undefined && (
+                  {asks !== null && (
                     <p className="text-muted-foreground text-xs">{`asks for: ${asks}`}</p>
                   )}
                 </div>
                 {!archived && (
                   <select
                     aria-label={`Check-in measure for ${link.title}`}
-                    className={`${SELECT_CLASS} h-11 w-auto`}
-                    value={prompt}
+                    className={cn(SELECT_CLASS, 'h-11 w-auto')}
+                    value={link.promptMeasureId ?? ''}
                     disabled={pending}
                     onChange={(e) =>
                       run(
@@ -202,7 +229,7 @@ export function LinkedHabits({
                       )
                     }
                   >
-                    <MeasureOptions measures={measures} />
+                    <MeasureOptions measures={measures} stale={stale} />
                   </select>
                 )}
                 <Button
@@ -212,7 +239,11 @@ export function LinkedHabits({
                   aria-label={`Unlink ${link.title}`}
                   disabled={pending}
                   onClick={() =>
-                    run(() => unlinkSeries({ goalId, seriesId: link.seriesId }), UNLINK_FAILED)
+                    run(
+                      () => unlinkSeries({ goalId, seriesId: link.seriesId }),
+                      UNLINK_FAILED,
+                      () => headingRef.current?.focus(),
+                    )
                   }
                 >
                   Unlink

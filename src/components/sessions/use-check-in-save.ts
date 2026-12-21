@@ -66,6 +66,11 @@ function messageOf(result: { readonly error: unknown } | null, fallback: string)
   return typeof result?.error === 'string' ? result.error : fallback
 }
 
+/** The measure a values refusal names, so its field is marked. */
+function measureIdOf(result: { readonly measureId?: string } | null): string | null {
+  return result?.measureId ?? null
+}
+
 /**
  * Saving the check-in for the chosen route, then its goal values, and the
  * error. Saving never calls the AI. The values are a separate write after the
@@ -140,7 +145,12 @@ export function useCheckInSave({
       if (entries.length > 0) {
         const logged = await logCheckInMeasures({ eventId, entries }).catch(() => null)
         if (logged === null || 'error' in logged) {
-          showError(messageOf(logged, MEASURES_ERROR), editCountRef.current)
+          showError(
+            messageOf(logged, MEASURES_ERROR),
+            editCountRef.current,
+            null,
+            measureIdOf(logged),
+          )
           return
         }
         onMeasuresSaved(sentMeasures)

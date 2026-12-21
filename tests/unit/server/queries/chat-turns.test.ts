@@ -10,11 +10,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const chain = vi.hoisted(() => {
   const limit = vi.fn()
-  const orderBy = vi.fn(() => ({ limit }))
+  // A read that ends at its order (no limit) answers what `ordered` gives.
+  const ordered = vi.fn()
+  const orderBy = vi.fn(() => ({
+    limit,
+    then: (ok: (rows: unknown) => unknown, fail: (err: unknown) => unknown) =>
+      Promise.resolve(ordered()).then(ok, fail),
+  }))
   const where = vi.fn(() => ({ orderBy }))
   const innerJoin = vi.fn(() => ({ where }))
   const leftJoin = vi.fn()
-  const from = vi.fn(() => ({ innerJoin, leftJoin }))
+  const from = vi.fn(() => ({ innerJoin, leftJoin, where }))
   const select = vi.fn(() => ({ from }))
   const as = vi.fn()
   const returning = vi.fn()
@@ -30,6 +36,7 @@ const chain = vi.hoisted(() => {
     where,
     orderBy,
     limit,
+    ordered,
     insert,
     values,
     onConflictDoNothing,
@@ -42,6 +49,7 @@ import { messages } from '@/db/schema'
 import {
   getNewestTurn,
   getNewestTurnAndBalance,
+  readReplayHistory,
   readResentTurn,
   storeUserTurn,
 } from '@/server/queries/chat-turns'
@@ -206,6 +214,47 @@ describe('readResentTurn (#48)', () => {
     expect(where.params).toEqual([CONVO, OWNER, 'cut_off'])
     const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
     expect(order.sql).toBe('"messages"."created_at" desc')
+  })
+})
+
+// #898: the route's history read. Neither a cut-off marker nor an empty reply
+// row takes a slot of the history limit; the json text read and the order on
+// a real Postgres are held in tests/integration/chat-turns.pg.test.ts.
+describe('readReplayHistory (#898)', () => {
+  const HISTORY_LIMIT = 20
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  const REPLAYABLE = '("messages"."conversation_id" = $1 and "messages"."role" <> $2)'
+  const WITH_TEXT =
+    '(("messages"."conversation_id" = $3 and "messages"."role" <> $4) and ' +
+    `"messages"."content" #>> '{}' <> '')`
+
+  it('reads every row from the oldest of the newest turns with text, past any cut-off marker', async () => {
+    chain.ordered.mockResolvedValueOnce([])
+    await readReplayHistory(CONVO, HISTORY_LIMIT)
+    expect(chain.select).toHaveBeenCalledWith()
+    expect(chain.from).toHaveBeenCalledWith(messages)
+    expect(chain.limit).not.toHaveBeenCalled()
+    const where = query((chain.where.mock.calls[0] as unknown[])[0])
+    expect(where.sql).toBe(
+      `(${REPLAYABLE} and "messages"."created_at" >= (select min(window_rows.created_at) from ` +
+        '(select "messages"."created_at" as created_at from "messages" where ' +
+        `${WITH_TEXT} order by "messages"."created_at" desc limit $5) as window_rows))`,
+    )
+    expect(where.params).toEqual([CONVO, 'cut_off', CONVO, 'cut_off', HISTORY_LIMIT])
+    const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
+    expect(order.sql).toBe('"messages"."created_at" asc')
+  })
+
+  it('answers the rows as read, oldest first', async () => {
+    chain.ordered.mockResolvedValueOnce([{ role: 'user' }, { role: 'assistant' }])
+    expect(await readReplayHistory(CONVO, HISTORY_LIMIT)).toEqual([
+      { role: 'user' },
+      { role: 'assistant' },
+    ])
   })
 })
 

@@ -29,8 +29,7 @@ const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } 
   }
   const mockInsert = vi.fn().mockReturnValue({ values })
   // The history read returns the user turn the route just stored.
-  const mockLimit = vi.fn().mockResolvedValue([{ role: 'user', content: 'hi' }])
-  const mockOrderBy = vi.fn().mockReturnValue({ limit: mockLimit })
+  const mockOrderBy = vi.fn().mockResolvedValue([{ role: 'user', content: 'hi' }])
   const mockSelectWhere = vi.fn().mockReturnValue({ orderBy: mockOrderBy })
   const mockFrom = vi.fn().mockReturnValue({ where: mockSelectWhere })
   const mockConvWhere = vi.fn().mockResolvedValue([{ model: 'sonnet' }])
@@ -226,8 +225,11 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn(),
   ne: vi.fn(),
   desc: vi.fn(),
+  asc: vi.fn(),
+  gte: vi.fn(),
   and: vi.fn(),
   isNull: vi.fn(),
+  sql: vi.fn(),
 }))
 
 import { APICallError, RetryError, StreamProviderError, streamText } from 'ai'
@@ -239,6 +241,7 @@ import { logger } from '@/lib/logger'
 import { POST } from '@/app/api/chat/route'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
+import { ERROR_PART_WAIT_MS } from '@/server/chat-settle'
 
 // The SDK turns the route's `timeout` into AbortSignal.timeout(ms); the turn's
 // deadline is handed model.deadline's signal instead, which ABORT fires. The
@@ -1988,6 +1991,42 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(await retried.text()).toContain('Hi.')
         await Promise.all(afterTasks)
         expect(model.calls).toBe(2)
+      })
+
+      // #898: the wait is bounded. A turn whose end hangs would otherwise hold
+      // its error part, and the browser's Retry, until the function's limit.
+      // At ERROR_PART_WAIT_MS (on fake timers) the part goes out, the lock
+      // still held, and that is logged; the turn still ends later.
+      it('an error part whose turn has not ended is sent once the wait runs out (#898)', async () => {
+        let bumped!: () => void
+        vi.mocked(bumpConversationExpiryForUser).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              bumped = () => resolve(undefined)
+            }),
+        )
+        model.plan = [cases[0]!.first]
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          let sent = false
+          const reading = readUntilError(await startTurn()).then(() => {
+            sent = true
+          })
+          await vi.advanceTimersByTimeAsync(ERROR_PART_WAIT_MS - 1)
+          expect(sent).toBe(false)
+          await vi.advanceTimersByTimeAsync(1)
+          await reading
+        } finally {
+          vi.useRealTimers()
+        }
+        expect(releaseTurn).not.toHaveBeenCalled()
+        expect(logger.info).toHaveBeenCalledWith(
+          { conversationId: CONVO_ID },
+          'chat error part sent before its turn ended',
+        )
+        bumped()
+        await Promise.all(afterTasks)
+        expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(1)
       })
 
       it("a reply's text is not held back while its turn is still ending", async () => {

@@ -214,6 +214,81 @@ describe('changedMeasureEntries', () => {
   })
 })
 
+describe('changedMeasureEntries — refusals named for the measure (#249)', () => {
+  const fields = checkInMeasureFields(
+    [DISTANCE, WEIGHT, SLEEP, PAGES, PUSHUPS, STRETCHED],
+    IMPERIAL,
+  )
+
+  it('refuses a value of 1,000,000 or more on the client, not with a retry', () => {
+    expect(changedMeasureEntries(fields, { 'm-pages': draft({ amount: '1000000' }) }, {})).toEqual({
+      error: 'Enter less than 1,000,000 for Pages read',
+      measureId: 'm-pages',
+    })
+    expect(changedMeasureEntries(fields, { 'm-sleep': draft({ hours: '20000' }) }, {})).toEqual({
+      error: 'Enter a shorter time for Sleep',
+      measureId: 'm-sleep',
+    })
+  })
+
+  it('refuses a value that is out of range once converted, as the server would', () => {
+    // 700,000 mi is over 1,000,000 km, the stored unit.
+    expect(
+      changedMeasureEntries(fields, { 'm-distance': draft({ amount: '700000' }) }, {}),
+    ).toEqual({ error: 'Value out of range for Run distance', measureId: 'm-distance' })
+  })
+
+  it('refuses a fractional count, naming the measure', () => {
+    expect(changedMeasureEntries(fields, { 'm-count': draft({ amount: '2.5' }) }, {})).toEqual({
+      error: 'Enter a whole number for Push-ups',
+      measureId: 'm-count',
+    })
+  })
+
+  it('reports text the number field could not read instead of skipping it', () => {
+    expect(
+      changedMeasureEntries(
+        fields,
+        { 'm-pages': draft({ amount: '', unreadable: { amount: true } }) },
+        {},
+      ),
+    ).toEqual({ error: 'Enter a number for Pages read', measureId: 'm-pages' })
+    expect(
+      changedMeasureEntries(
+        fields,
+        { 'm-sleep': draft({ hours: '1', minutes: '', unreadable: { minutes: true } }) },
+        {},
+      ),
+    ).toEqual({ error: 'Enter a number for Sleep', measureId: 'm-sleep' })
+  })
+
+  it('words a typed value that is not a number as one, not as a negative', () => {
+    expect(changedMeasureEntries(fields, { 'm-pages': draft({ amount: 'abc' }) }, {})).toEqual({
+      error: 'Enter a number for Pages read',
+      measureId: 'm-pages',
+    })
+    expect(changedMeasureEntries(fields, { 'm-sleep': draft({ hours: 'x' }) }, {})).toEqual({
+      error: 'Enter a number for Sleep',
+      measureId: 'm-sleep',
+    })
+  })
+
+  it('sends a field again once its text reads as a number', () => {
+    expect(
+      changedMeasureEntries(
+        fields,
+        { 'm-pages': draft({ amount: '12', unreadable: { amount: false } }) },
+        {},
+      ),
+    ).toEqual({ entries: [{ measureId: 'm-pages', value: 12 }] })
+  })
+
+  it('is dirty while a field holds unreadable text', () => {
+    const unread = { 'm-pages': draft({ unreadable: { amount: true } }) }
+    expect(measureDraftsDirty(fields, unread, {})).toBe(true)
+  })
+})
+
 describe('measureDraftsDirty', () => {
   const fields = checkInMeasureFields([DISTANCE, STRETCHED], DEFAULT_UNIT_PREFS)
 

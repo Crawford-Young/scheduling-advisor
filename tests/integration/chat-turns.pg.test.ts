@@ -16,7 +16,8 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
-import { readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
+import { toModelTurns } from '@/lib/chat/request-parts'
+import { readReplayHistory, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -215,6 +216,89 @@ describe('getConversationMessages on Postgres, after a cut-off (#894)', () => {
     ])
     const shown = await getConversationMessages(conversationId)
     expect(shown.map(({ role }) => role)).toEqual(['user', 'assistant'])
+  })
+})
+
+// #898: the route's history read, the turns a new turn replays. A charged
+// tool-only turn's empty reply row and a cut-off marker are no turns, so
+// neither takes a slot of the history limit.
+describe('readReplayHistory on Postgres (#898)', () => {
+  const LIMIT = 3
+  const TOOL_BLOCKS = [{ type: 'tool-call', toolCallId: 'c1', toolName: 'getHabits', input: {} }]
+
+  beforeEach(async () => {
+    conversationId = await newConversation(OWNER)
+  })
+
+  const replayed = async (id: string): Promise<unknown[]> =>
+    (await readReplayHistory(id, LIMIT)).map(({ role, content }) => ({ role, content }))
+
+  it('fills the limit with the newest turns, oldest first, past an empty reply', async () => {
+    await storeRows(conversationId, [
+      ['user', 'First question'],
+      ['assistant', 'First answer'],
+      ['user', 'Second question'],
+      ['assistant', ''],
+      ['user', TEXT],
+    ])
+    expect(await replayed(conversationId)).toEqual([
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: 'Second question' },
+      { role: 'assistant', content: '' },
+      { role: 'user', content: TEXT },
+    ])
+  })
+
+  // The empty reply is still read inside the window: it is the reply between
+  // two same-text user turns, so both replay (#396 drops a doubled turn only
+  // when nothing came between).
+  it('keeps an empty reply between two same-text user turns, so both replay', async () => {
+    await storeRows(conversationId, [
+      ['user', 'First question'],
+      ['assistant', 'First answer'],
+      ['user', TEXT],
+      ['assistant', ''],
+      ['user', TEXT],
+    ])
+    expect(toModelTurns(await readReplayHistory(conversationId, LIMIT))).toEqual([
+      { role: 'user', content: `${TEXT}\n${TEXT}` },
+    ])
+  })
+
+  it('reads nothing when the conversation holds no turn with text', async () => {
+    await storeRows(conversationId, [
+      ['user', ''],
+      [CUT_OFF_ROLE, ''],
+    ])
+    expect(await replayed(conversationId)).toEqual([])
+  })
+
+  it('leaves cut-off markers out', async () => {
+    await storeRows(conversationId, [
+      ['user', 'First question'],
+      ['assistant', 'First answer'],
+      ['user', TEXT],
+      [CUT_OFF_ROLE, ''],
+    ])
+    expect(await replayed(conversationId)).toEqual([
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: TEXT },
+    ])
+  })
+
+  // A structured legacy row is still read; replay normalizes it (toModelTurns).
+  it('keeps a structured row, and reads this conversation only', async () => {
+    const other = await newConversation(OWNER)
+    await storeRows(other, [['user', 'Another chat']])
+    await storeRows(conversationId, [
+      ['assistant', TOOL_BLOCKS],
+      ['user', TEXT],
+    ])
+    expect(await replayed(conversationId)).toEqual([
+      { role: 'assistant', content: TOOL_BLOCKS },
+      { role: 'user', content: TEXT },
+    ])
   })
 })
 

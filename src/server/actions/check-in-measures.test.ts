@@ -58,7 +58,7 @@ vi.mock('@/db/schema', () => {
     checkIns: table('checkIns', ['id', 'userId', 'eventId', 'occurredAt']),
     events: table('events', ['id', 'userId', 'seriesId']),
     goals: table('goals', ['id', 'userId', 'archivedAt']),
-    measures: table('measures', ['id', 'userId', 'dimension']),
+    measures: table('measures', ['id', 'userId', 'name', 'dimension']),
     goalSeriesLinks: table('goalSeriesLinks', ['goalId', 'userId', 'seriesId', 'promptMeasureId']),
     measureEntries: table('measureEntries', ['id', 'userId', 'measureId', 'checkInId']),
   }
@@ -90,6 +90,7 @@ const STARTED = new Date('2027-02-15T06:30:00Z')
 const NOW = new Date('2027-02-18T10:00:00Z')
 
 const RUN = { measureId: RUN_ID, value: 8, unit: 'km' }
+const RUN_MEASURE = { id: RUN_ID, name: 'Run distance', dimension: 'distance' }
 const INPUT = { eventId: EVENT_ID, entries: [RUN] }
 
 function queue(table: string, ...results: unknown[][]): void {
@@ -97,7 +98,7 @@ function queue(table: string, ...results: unknown[][]): void {
 }
 
 /** The caller's check-in on a series-linked event, and the measures its active goals ask for. */
-function checkedIn(asked: unknown[] = [{ id: RUN_ID, dimension: 'distance' }]): void {
+function checkedIn(asked: unknown[] = [RUN_MEASURE]): void {
   queue('checkIns', [{ id: CHECK_IN_ID, occurredAt: STARTED, seriesId: SERIES_ID }])
   queue('goalSeriesLinks', asked)
 }
@@ -149,10 +150,7 @@ describe('logCheckInMeasures', () => {
   })
 
   it('upserts each value on (check-in, measure), canonical, stamped from the session', async () => {
-    checkedIn([
-      { id: RUN_ID, dimension: 'distance' },
-      { id: PAGES_ID, dimension: 'free' },
-    ])
+    checkedIn([RUN_MEASURE, { id: PAGES_ID, name: 'Pages read', dimension: 'free' }])
     m.returning.mockResolvedValueOnce([{ id: 'entry-1' }, { id: 'entry-2' }])
     const result = await logCheckInMeasures({
       eventId: EVENT_ID,
@@ -229,10 +227,7 @@ describe('logCheckInMeasures', () => {
   })
 
   it('counts a measure asked by two goals once', async () => {
-    checkedIn([
-      { id: RUN_ID, dimension: 'distance' },
-      { id: RUN_ID, dimension: 'distance' },
-    ])
+    checkedIn([RUN_MEASURE, RUN_MEASURE])
     expect(await logCheckInMeasures(INPUT)).toEqual({ data: { saved: 1 } })
   })
 
@@ -242,7 +237,26 @@ describe('logCheckInMeasures', () => {
       eventId: EVENT_ID,
       entries: [{ ...RUN, unit: 'kg' }],
     })
-    expect(result).toEqual({ error: 'Name a distance unit' })
+    expect(result).toEqual({ error: 'Name a distance unit for Run distance', measureId: RUN_ID })
+    expect(m.values).not.toHaveBeenCalled()
+  })
+
+  it('names the measure at fault in a value refusal, so the client can mark its field', async () => {
+    checkedIn([RUN_MEASURE, { id: PAGES_ID, name: 'Push-ups', dimension: 'count' }])
+    expect(
+      await logCheckInMeasures({
+        eventId: EVENT_ID,
+        entries: [RUN, { measureId: PAGES_ID, value: 2.5 }],
+      }),
+    ).toEqual({ error: 'Enter a whole number for Push-ups', measureId: PAGES_ID })
+    checkedIn()
+    // 700,000 miles is under the input cap but over it once converted to km.
+    expect(
+      await logCheckInMeasures({
+        eventId: EVENT_ID,
+        entries: [{ ...RUN, value: 700_000, unit: 'mi' }],
+      }),
+    ).toEqual({ error: 'Value out of range for Run distance', measureId: RUN_ID })
     expect(m.values).not.toHaveBeenCalled()
   })
 

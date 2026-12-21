@@ -3,7 +3,7 @@ import { after, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
-import { eq, ne, desc, and, isNull } from 'drizzle-orm'
+import { eq, and, isNull } from 'drizzle-orm'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import {
   APICallError,
@@ -33,9 +33,10 @@ import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, storeChargedReply } from '@/server/queries/tokens'
-import { readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
+import { readReplayHistory, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
+  ERROR_PART_WAIT_MS,
   FAILED_FINISH_REASON,
   NOT_CHARGED_NO_ROW,
   safeLogError,
@@ -112,6 +113,12 @@ const WEIGHED_FROM_STEPS = 'steps'
 const STORED_EMPTY_AFTER_FAILED_WRITE = 'chat reply stored empty after a failed write'
 // The error log of an after() that would not take a finished turn's settle (#360).
 const SETTLE_AFTER_FAILED = 'Failed to register the chat turn settle with after()'
+// The error log of a finished turn's settle step that threw (#898).
+const SETTLE_FAILED = 'Failed to settle a finished chat turn'
+// The info log of an error part sent before its turn had ended (#898).
+const ERROR_SENT_BEFORE_TURN_ENDED = 'chat error part sent before its turn ended'
+// What an error part's wait answers when ERROR_PART_WAIT_MS ran out first (#898).
+const WAIT_OVER = Symbol('error part wait over')
 
 // What the model call is built from, read after the user turn is stored.
 interface TurnInputs {
@@ -284,20 +291,15 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
   const readTurnInputs = async (): Promise<TurnInputs> => {
-    // A cut-off marker (#894) is no turn: it is never sent to the model and
-    // takes no slot of the history limit.
-    const history = await db
-      .select()
-      .from(messages)
-      .where(and(eq(messages.conversationId, conversationId), ne(messages.role, CUT_OFF_ROLE)))
-      .orderBy(desc(messages.createdAt))
-      .limit(mode.historyLimit)
+    // Cut-off markers (#894) are left out in SQL. Empty reply rows are read
+    // inside the window but take no slot of the history limit (#898).
+    const history = await readReplayHistory(conversationId, mode.historyLimit)
     // The viewer's zone (tz cookie, UTC fallback) dates the context block and
     // sets the week getHabits/getWeekSchedule count in (#85).
     const timeZone = await getViewerTimeZone()
     return {
       // Text only, empty rows dropped, same-role turns joined, user turn first.
-      turns: toModelTurns(history.reverse()),
+      turns: toModelTurns(history),
       // Stable cached prefix, then the volatile context block.
       instructions: buildChatInstructions(mode.buildSystem(), await mode.buildContext(timeZone)),
       tools: pickTools(buildChatTools(userId, timeZone, requestStartedAt), mode.toolNames),
@@ -426,9 +428,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       bumpExpiry: endTurn,
     })
   }
-  // A finished turn's settle (onEnd, below), once it is marked settled: its
-  // reply row and charge, its usage log, then the end of the turn.
-  const settleFinishedTurn = async ({
+  // A finished turn's reply row, its charge and its usage log (#871, #886).
+  const storeFinishedTurn = async ({
     responseMessages,
     usage,
     finishReason,
@@ -517,8 +518,20 @@ export async function POST(req: NextRequest): Promise<Response> {
       }
       if (!recorded) safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId }))
     }
-
-    await endTurn()
+  }
+  // A finished turn's settle (onEnd, below), once it is marked settled: its
+  // reply row and charge, its usage log, then the end of the turn. #898: the
+  // end runs in a finally, so a step that throws (each is guarded today)
+  // still frees the lock rather than leaving it to its TTL; the throw is
+  // logged by name, and the settle never rejects.
+  const settleFinishedTurn = async (event: StreamTextEndEvent<ToolSet>): Promise<void> => {
+    try {
+      await storeFinishedTurn(event)
+    } catch (err) {
+      safeLogError(SETTLE_FAILED, err, { conversationId })
+    } finally {
+      await endTurn()
+    }
   }
   const startTurn = () =>
     streamText({
@@ -599,6 +612,21 @@ export async function POST(req: NextRequest): Promise<Response> {
     safeLogError('Failed to register the chat turn with after()', err)
   }
 
+  // An error part's wait (#883, below): the turn's end, or ERROR_PART_WAIT_MS,
+  // whichever comes first (#898). The timer is cleared once either does.
+  const turnEndedOrWaitOver = async (): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const waitOver = new Promise<typeof WAIT_OVER>((resolve) => {
+      timer = setTimeout(() => resolve(WAIT_OVER), ERROR_PART_WAIT_MS)
+    })
+    try {
+      if ((await Promise.race([turnEnded, waitOver])) === WAIT_OVER) {
+        safeLogInfo(ERROR_SENT_BEFORE_TURN_ENDED, () => ({ conversationId }))
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   const toClient: Transformer<StreamPart, StreamPart> = {
     // A cut-off turn ends with a plain finish part, which useChat would show
     // as a complete answer; an error part ahead of it makes the client drop
@@ -609,16 +637,18 @@ export async function POST(req: NextRequest): Promise<Response> {
     // stream's own included, waits until the turn has ended and freed the
     // lock: a Retry sent sooner would meet the lock and be told Cy is still
     // answering. The turn ends from the other reader, which this one never
-    // holds up, so the wait always ends. Other parts pass straight through.
+    // holds up, so the wait ends with the settle; it is bounded all the same
+    // (#898, ERROR_PART_WAIT_MS), so a turn whose end hangs cannot hold the
+    // browser's Retry to the function's limit. Other parts pass straight through.
     async transform(part, controller) {
       if (part.type === 'finish' && cutOff(part.finishReason)) {
-        await turnEnded
+        await turnEndedOrWaitOver()
         controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
       } else if (part.type === 'abort') {
-        await turnEnded
+        await turnEndedOrWaitOver()
         controller.enqueue({ type: 'error', error: new Error('chat turn deadline passed') })
       } else if (part.type === 'error') {
-        await turnEnded
+        await turnEndedOrWaitOver()
       }
       controller.enqueue(part)
     },

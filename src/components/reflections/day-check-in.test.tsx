@@ -990,6 +990,23 @@ describe('DayCheckIn — goal values', () => {
     expect(logMeasuresMock).not.toHaveBeenCalled()
   })
 
+  // #249 ruling: a value hangs off the check-in, not the answer, so a
+  // "Didn't" row logs its values like a "Did" row (docs/agents/goals.md).
+  it('logs the values of a row answered Didn’t, like a Did row', async () => {
+    renderGoals()
+    fireEvent.click(choice('Walk', "Didn't"))
+    fireEvent.change(distance(), { target: { value: '3' } })
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledWith({
+      entries: [{ eventId: WALK_ID, answer: 'didnt', note: '' }],
+    })
+    expect(logMeasuresMock).toHaveBeenCalledWith({
+      eventId: WALK_ID,
+      entries: [{ measureId: DISTANCE_ID, value: 3, unit: 'km' }],
+    })
+    expect(status()).toHaveTextContent('Saved.')
+  })
+
   it('refuses a negative value, marking its field', async () => {
     renderGoals()
     fireEvent.click(choice('Walk', 'Did'))
