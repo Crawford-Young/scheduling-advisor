@@ -287,8 +287,12 @@ export function useEventActions({
         id: event.id,
         title: values.title,
         // No time while the event stays fixed as the dialog showed it (its time
-        // read-only); the new time with fixed:false otherwise.
-        ...editTimeFields(values, seededFixed),
+        // read-only), nor while it reads as the stored row (#139); the new time otherwise.
+        ...editTimeFields(values, seededFixed, {
+          start: event.startAt,
+          end: event.endAt,
+          allDay: event.allDay,
+        }),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,

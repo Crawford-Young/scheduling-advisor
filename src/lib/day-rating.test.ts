@@ -109,31 +109,29 @@ describe('setDayRatingSchema note', () => {
     expect(dayNoteSchema.parse('tabs\tand\nlines are fine')).toBe('tabs\tand\nlines are fine')
   })
 
-  // #268: invisible text is no note, so it neither keeps nor shows as one.
-  it.each([['\u200B'], ['\u200B\u200C\u200D'], [' \u2060 \u200B\n'], ['\uFEFF\u200B']])(
-    'reads a note of only zero-width characters (%j) as null',
+  it.each([['\u200B'], [' \u200B\u200C\u200D\u2060\uFEFF '], ['\u200B \n\u200B']])(
+    'reads a note of only zero-width characters (%j) as null, which clears the note',
     (note) => {
       expect(setDayRatingSchema.parse({ ...base, note }).note).toBeNull()
     },
   )
 
-  it('keeps a zero-width character inside text (an emoji joiner)', () => {
-    const family = 'with the \u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
-    expect(dayNoteSchema.parse(family)).toBe(family)
-    expect(dayNoteSchema.parse('a\u200Bb')).toBe('a\u200Bb')
+  it('keeps a note that has text beside its zero-width characters, characters untouched', () => {
+    expect(dayNoteSchema.parse('\u200Ba\u200D')).toBe('\u200Ba\u200D')
+    expect(dayNoteSchema.parse('family 👨\u200D👩')).toBe('family 👨\u200D👩')
   })
 
-  it.each([['\uD800'], ['ok \uDC00'], ['\uDBFF then text'], ['\uDC00\uD800']])(
+  it.each([['\uD800'], ['a\uDC00b'], ['x\uDBFF'], ['\uDC00\uD800']])(
     'refuses a lone surrogate (%j) as a plain validation error',
     (note) => {
-      const result = setDayRatingSchema.safeParse({ ...base, note })
+      const result = dayNoteSchema.safeParse(note)
       expect(result.success).toBe(false)
-      expect(z.flattenError(result.error!).fieldErrors.note).toEqual([NOTE_SURROGATE_ERROR])
+      expect(z.flattenError(result.error!).formErrors).toEqual([NOTE_SURROGATE_ERROR])
     },
   )
 
-  it('takes a well-formed surrogate pair (an emoji)', () => {
-    expect(dayNoteSchema.parse('a good day \u{1F600}')).toBe('a good day \u{1F600}')
+  it('accepts a well-formed surrogate pair', () => {
+    expect(dayNoteSchema.parse('great 😀')).toBe('great 😀')
   })
 
   it('says how long a note may be when it is over the cap', () => {

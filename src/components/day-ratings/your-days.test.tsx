@@ -15,6 +15,7 @@ import { YourDays } from './your-days'
 
 const TODAY = '2026-12-07'
 const AXE_TIMEOUT_MS = 90_000
+const AXE_ROWS_PER_COPY = 10
 const RATINGS = [{ date: '2026-12-01', rating: 4 }] as const
 
 function section(): HTMLElement {
@@ -217,6 +218,23 @@ describe('YourDays', () => {
     expect(setRatingMock).not.toHaveBeenCalled()
   })
 
+  it('reads an open day as read-only once it leaves the edit window under the open sheet', async () => {
+    const user = userEvent.setup()
+    readNoteMock.mockResolvedValue({ data: { note: 'Just out of reach' } })
+    const props = { birthYear: null, ratings: [{ date: '2026-11-07', rating: 3 }] as const }
+    const { rerender } = render(<YourDays today={TODAY} {...props} />)
+    await user.click(screen.getByRole('gridcell', { name: /^Saturday, November 7, 2026/ }))
+    const sheet = screen.getByRole('dialog', { name: 'Saturday, November 7, 2026' })
+    expect(within(sheet).getByRole('radiogroup')).toBeInTheDocument()
+    // The day turns over (a refresh brings the new today): day 31 back.
+    rerender(<YourDays today="2026-12-08" {...props} />)
+    const same = screen.getByRole('dialog', { name: 'Saturday, November 7, 2026' })
+    expect(same).toHaveAccessibleDescription('This day can no longer be edited.')
+    expect(within(same).queryByRole('radio')).toBeNull()
+    expect(within(same).queryByRole('textbox')).toBeNull()
+    expect(await within(same).findByText('Just out of reach')).toBeInTheDocument()
+  })
+
   it('a day inside the window still opens the editor, with no on-demand read', async () => {
     const user = userEvent.setup()
     render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
@@ -324,12 +342,38 @@ describe('YourDays', () => {
     for (const tab of screen.getAllByRole('tab')) expect(tab).toHaveClass('min-h-11')
   })
 
-  // ~3,800 cells in the life view: axe in happy-dom needs well over 5 s.
+  // ~3,800 cells in the life view. axe's cost in happy-dom grows with the square of the cell
+  // count (#810), so the life view is checked as copies of the section that each keep a few of
+  // the life grid's rows; together the copies cover every row, with the tabs around them.
   it('has no axe violations in either view', { timeout: AXE_TIMEOUT_MS }, async () => {
     const user = userEvent.setup()
-    const { container } = render(<YourDays today={TODAY} birthYear={1990} ratings={RATINGS} />)
+    const { container, unmount } = render(
+      <YourDays today={TODAY} birthYear={1990} ratings={RATINGS} />,
+    )
     expect(await axe(container)).toHaveNoViolations()
     await user.click(screen.getByRole('tab', { name: 'Life in weeks' }))
-    expect(await axe(container)).toHaveNoViolations()
+    const lifeRows = (root: HTMLElement): HTMLElement[] =>
+      Array.from(
+        root
+          .querySelector('[aria-label="Your life in weeks"]')!
+          .querySelectorAll<HTMLElement>('[role="row"]'),
+      )
+    const copies: HTMLElement[] = []
+    for (let first = 0; first < lifeRows(container).length; first += AXE_ROWS_PER_COPY) {
+      const copy = container.cloneNode(true) as HTMLElement
+      lifeRows(copy).forEach((row, index) => {
+        if (index < first || index >= first + AXE_ROWS_PER_COPY) row.remove()
+      })
+      copies.push(copy)
+    }
+    unmount()
+    for (const copy of copies) {
+      document.body.append(copy)
+      try {
+        expect(await axe(copy)).toHaveNoViolations()
+      } finally {
+        copy.remove()
+      }
+    }
   })
 })

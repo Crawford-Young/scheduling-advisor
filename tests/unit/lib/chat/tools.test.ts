@@ -1,7 +1,15 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { toJSONSchema, type z } from 'zod'
+import {
+  descendants,
+  dynamicSpecifier,
+  parse,
+  resolveSpecifier,
+  staticSpecifier,
+} from '../../support/source-scan'
 
 // getWeekSchedule reads events for a week via a userId-scoped db select; the
 // rest of the read/mutation surface delegates to auth-scoped queries/actions.
@@ -1597,4 +1605,51 @@ describe('chat tools module boundary', () => {
     // …and none of them is event-bulk.
     expect(specifiers.filter((s) => /event-bulk/.test(s ?? ''))).toEqual([])
   })
+
+  it('reaches the bulk event actions from no chat tool module, however indirectly', () => {
+    const bulk = join(process.cwd(), 'src/server/actions/event-bulk.ts')
+    const reached = reachableFrom([
+      join(process.cwd(), 'src/lib/chat/tools.ts'),
+      join(process.cwd(), 'src/lib/chat/tool-definitions.ts'),
+    ])
+    // The walk really follows imports (it reaches the tools' own direct action)…
+    expect(reached).toContain(join(process.cwd(), 'src/server/actions/events.ts'))
+    // …and never arrives at event-bulk.
+    expect(reached).not.toContain(bulk)
+  })
+
+  it('the import walk follows a transitive value import but not a type-only one', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tools-walk-'))
+    try {
+      writeFileSync(
+        join(dir, 'a.ts'),
+        "import { b } from './b'\nimport type { t } from './typed'\n",
+      )
+      writeFileSync(join(dir, 'b.ts'), "export const b = () => import('./c')\n")
+      writeFileSync(join(dir, 'c.ts'), 'export const c = 1\n')
+      writeFileSync(join(dir, 'typed.ts'), 'export type t = 1\n')
+      const reached = reachableFrom([join(dir, 'a.ts')])
+      expect(reached).toContain(join(dir, 'c.ts'))
+      expect(reached).not.toContain(join(dir, 'typed.ts'))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
+
+/** Every source file the starts reach through value imports (static, re-export, dynamic). */
+function reachableFrom(starts: readonly string[]): ReadonlySet<string> {
+  const seen = new Set<string>()
+  const queue = [...starts]
+  while (queue.length > 0) {
+    const file = queue.pop() as string
+    if (seen.has(file)) continue
+    seen.add(file)
+    const tree = parse(file, readFileSync(file, 'utf8'))
+    for (const node of descendants(tree)) {
+      const specifier = staticSpecifier(node) ?? dynamicSpecifier(node)
+      if (specifier !== null) queue.push(...resolveSpecifier(file, specifier))
+    }
+  }
+  return seen
+}

@@ -198,10 +198,10 @@ function harness(
     exits: [],
     maxInFlight: 0,
     run: (args, overrides = {}) => {
-      // A paid smoke or sweep needs a verified measurement: unless a test brings its own file
-      // (or says `unverified`), this one sizes nothing and records every model as verified.
+      // A paid smoke, sweep or grade needs a verified measurement: unless a test brings its own
+      // file (or says `unverified`), this one sizes nothing and records every model as verified.
       const config = overrides.config ?? CONFIG
-      const paying = args[0] === 'smoke' || args[0] === 'sweep'
+      const paying = args[0] === 'smoke' || args[0] === 'sweep' || args[0] === 'grade'
       const seeded =
         paying &&
         overrides.unverified !== true &&
@@ -2521,6 +2521,68 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
 
       expect(h.output()).toMatch(/Refused: grader has not been verified/)
       expect(h.keysGiven).toEqual([])
+    })
+
+    describe('grade is gated on the grader alone', () => {
+      /** A harness whose results directory holds the recorded turns a grade reads. */
+      async function sweptHarness(): Promise<Harness> {
+        const h = harness()
+        await h.run(['sweep', '--confirm-spend'])
+        h.sent.length = 0
+        h.keysGiven.length = 0
+        return h
+      }
+
+      it('is refused with exit 3 before any key, dry or confirmed, on a recorded failure', async () => {
+        const h = await sweptHarness()
+        withFailure(h, [{ model: 'model-b', reason: 'model mismatch' }], ['model-a', 'grader'])
+
+        expect(await h.run(['grade'])).toBe(EXIT_STOP)
+        expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_STOP)
+
+        expect(h.output()).toContain('Refused: the measurement names model-b (model mismatch)')
+        expect(h.keysGiven).toEqual([])
+        expect(h.sent).toEqual([])
+      })
+
+      it('is refused with exit 3 before any key when the grader is not verified', async () => {
+        const h = await sweptHarness()
+        withFailure(h, [], ['model-a', 'model-b'])
+
+        expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_STOP)
+
+        expect(h.output()).toMatch(/Refused: grader has not been verified by measure/)
+        expect(h.output()).toContain('Run measure first')
+        expect(h.keysGiven).toEqual([])
+        expect(h.sent).toEqual([])
+      })
+
+      it('says Would refuse on a dry grade with no verification, and still plans', async () => {
+        const h = await sweptHarness()
+
+        expect(await h.run(['grade'], { unverified: true })).toBe(EXIT_OK)
+
+        expect(h.output()).toMatch(
+          /^Would refuse: grader not verified by measure; run measure first/m,
+        )
+        expect(h.output()).toContain('Planned requests:')
+        expect(h.sent).toEqual([])
+      })
+
+      it('needs only the grader verified: a sweep model left unverified does not stop it', async () => {
+        const h = await sweptHarness()
+        const file = path.join(h.results, 'measurement.json')
+        mkdirSync(h.results, { recursive: true })
+        writeFileSync(
+          file,
+          JSON.stringify({ version: 1, models: {}, probe: { failures: [], verified: ['grader'] } }),
+        )
+
+        expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+
+        expect(h.output()).not.toMatch(/Would refuse|Refused/)
+        expect(h.keysGiven.length).toBeGreaterThan(0)
+      })
     })
 
     describe('the request prefix fingerprint', () => {

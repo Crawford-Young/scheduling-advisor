@@ -181,7 +181,7 @@ describe('cy-eval smoke: the plan', () => {
     )
     expect(run.output).toContain(`Skipped, no oracle reply: ${NO_ORACLE.join(', ')}`)
     expect(run.output).toContain('Skipped, oracle reply fails its own checks: none')
-    // The checks need no model, so the plan already shows them: the null reply passes one case.
+    // The checks need no model, so the plan already shows them: the null reply passes none.
     expect(run.output).toContain(
       'Deterministic checks (no model): oracle 4 of 4 pass, null 0 of 4 pass',
     )

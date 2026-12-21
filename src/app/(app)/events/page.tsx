@@ -50,7 +50,7 @@ export default async function EventsPage({
   // and filters don't matter. Anything else is ignored, never an error.
   const parsedEdit = editParamSchema.safeParse(params.edit)
   const now = new Date()
-  // The list's weeks (fit, streak) are the viewer's, so the zone comes first.
+  // The list's weeks (fit, streak) and printed times are the viewer's, so the zone comes first.
   const timeZone = await getViewerTimeZone()
   // The session user's import links (#444) stay on the server: each row gets
   // one boolean from them.
@@ -85,6 +85,7 @@ export default async function EventsPage({
               view={view}
               use24h={use24h}
               shareDetailsByDefault={shareDetailsByDefault}
+              timeZone={timeZone}
             />
           </section>
         </StaggerReveal>

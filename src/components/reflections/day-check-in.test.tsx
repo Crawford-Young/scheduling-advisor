@@ -1102,6 +1102,38 @@ describe('DayCheckIn — goal values', () => {
     expect(alertText()).toBe('')
   })
 
+  it('marks only the refused row when the server refuses a measure shared by two rows', async () => {
+    logMeasuresMock.mockImplementation(({ eventId }: { eventId: string }) =>
+      Promise.resolve(
+        eventId === READ_ID
+          ? { error: 'Enter zero or more for Run distance', measureId: DISTANCE_ID }
+          : { data: { saved: 1 } },
+      ),
+    )
+    renderGoals([WALK, READ], { [WALK_ID]: DISTANCE, [READ_ID]: DISTANCE })
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.click(choice('Read', 'Did'))
+    fireEvent.change(distance(), { target: { value: '8' } })
+    const read = screen.getByRole('spinbutton', { name: 'Run distance (km), Read' })
+    fireEvent.change(read, { target: { value: '9' } })
+    await pressSave()
+    expect(alertText()).toBe('Enter zero or more for Run distance')
+    expect(read).toHaveAttribute('aria-invalid', 'true')
+    expect(read).toHaveAttribute('aria-describedby', screen.getByRole('alert').id)
+    expect(distance()).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('marks only the row whose value the client refuses, for a shared measure', async () => {
+    renderGoals([WALK, READ], { [WALK_ID]: DISTANCE, [READ_ID]: DISTANCE })
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.click(choice('Read', 'Did'))
+    const read = screen.getByRole('spinbutton', { name: 'Run distance (km), Read' })
+    fireEvent.change(read, { target: { value: '-2' } })
+    await pressSave()
+    expect(read).toHaveAttribute('aria-invalid', 'true')
+    expect(distance()).not.toHaveAttribute('aria-invalid')
+  })
+
   it('shows a thrown value write as a failure that keeps the answers saved', async () => {
     logMeasuresMock.mockRejectedValueOnce(new Error('network'))
     renderGoals([WALK])

@@ -310,6 +310,8 @@ describe('EventsPage', () => {
     expect(timeZone).toBe('America/Chicago')
     expect(dataOf('toolbar', 'data-view')).toEqual(view)
     expect(dataOf('list', 'data-view')).toEqual(view)
+    // The list prints its times in the same zone (#208).
+    expect(dataOf('list', 'data-rest')).toMatchObject({ timeZone: 'America/Chicago' })
   })
 
   it('gives the list its three groups, rows in order, with their counts', async () => {
@@ -337,7 +339,11 @@ describe('EventsPage', () => {
         screen.getByTestId(`group-${group}`).getAttribute('data-count'),
       ),
     ).toEqual(['250', '1', '4'])
-    expect(dataOf('list', 'data-rest')).toEqual({ use24h: false, shareDetailsByDefault: false })
+    expect(dataOf('list', 'data-rest')).toEqual({
+      use24h: false,
+      shareDetailsByDefault: false,
+      timeZone: 'UTC',
+    })
   })
 
   it('labels each series row with the goals it works toward', async () => {
@@ -357,7 +363,11 @@ describe('EventsPage', () => {
       defaultVisibility: 'friends',
     })
     await renderPage()
-    expect(dataOf('list', 'data-rest')).toEqual({ use24h: true, shareDetailsByDefault: true })
+    expect(dataOf('list', 'data-rest')).toEqual({
+      use24h: true,
+      shareDetailsByDefault: true,
+      timeZone: 'UTC',
+    })
     const button = screen.getByRole('button', { name: 'New habit' })
     expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toEqual({
       use24h: true,

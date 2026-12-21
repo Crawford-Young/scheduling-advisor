@@ -40,15 +40,21 @@ export interface EntryDisplayProps {
   readonly use24h: boolean
   /** Account default for the Shared flag of blocks added in an edit dialog. */
   readonly shareDetailsByDefault: boolean
+  /**
+   * The viewer's IANA zone (the page's `getViewerTimeZone`): every time is
+   * printed in it, so the server render and the browser's hydration agree.
+   */
+  readonly timeZone: string
 }
 
-function formatDateTime(iso: string, use24h: boolean): string {
+function formatDateTime(iso: string, use24h: boolean, timeZone: string): string {
   return new Date(iso).toLocaleString('en-US', {
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
     hour12: !use24h,
+    timeZone,
   })
 }
 
@@ -158,7 +164,7 @@ export interface OneOffEntry extends EntryActions {
 /** A one-off entry's tracking, start and complete/edit/delete wiring. */
 export function useOneOffEntry(
   row: EventListRowData,
-  { use24h, shareDetailsByDefault }: EntryDisplayProps,
+  { use24h, shareDetailsByDefault, timeZone }: EntryDisplayProps,
 ): OneOffEntry {
   const { event } = row
   const [tracked, toggleTracked] = useTrackToggle(event.title, row.tracked, (next) =>
@@ -169,7 +175,7 @@ export function useOneOffEntry(
   return {
     tracked,
     toggleTracked,
-    when: event.startAt === null ? NO_TIME_SET : formatDateTime(event.startAt, use24h),
+    when: event.startAt === null ? NO_TIME_SET : formatDateTime(event.startAt, use24h, timeZone),
     isCompleted: event.status === 'completed',
     completeLabel,
     isPending,
@@ -180,9 +186,13 @@ export function useOneOffEntry(
   }
 }
 
-/** "Next <date>" for a series' next start, or null when none is scheduled. */
-export function nextStartLabel(nextStartIso: string | null, use24h: boolean): string | null {
-  return nextStartIso === null ? null : `Next ${formatDateTime(nextStartIso, use24h)}`
+/** "Next <date>" for a series' next start in `timeZone`, or null when none is scheduled. */
+export function nextStartLabel(
+  nextStartIso: string | null,
+  use24h: boolean,
+  timeZone: string,
+): string | null {
+  return nextStartIso === null ? null : `Next ${formatDateTime(nextStartIso, use24h, timeZone)}`
 }
 
 interface SeriesPatternLineProps {

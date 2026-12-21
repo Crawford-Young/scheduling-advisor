@@ -204,6 +204,14 @@ const SERIES_SUBMIT_REPEATED_HOUR: MockEventValues = {
   recurrence: { freq: 'daily' },
 }
 
+// #139: an overnight edit, 22:00 EDT to 02:00 EDT the next day: 240 minutes.
+const SERIES_SUBMIT_OVERNIGHT: MockEventValues = {
+  title: 'Night shift',
+  startAt: '2026-07-07T02:00:00.000Z',
+  endAt: '2026-07-07T06:00:00.000Z',
+  recurrence: { freq: 'daily' },
+}
+
 // #393: an EDITED time on the New York spring-forward night, 01:00 EST to
 // 04:00 EDT: 120 real minutes, 180 on the wall clock.
 const SERIES_SUBMIT_SPRING_EDIT: MockEventValues = {
@@ -497,6 +505,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_REPEATED_HOUR)}>
           series-save-repeated-hour
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_OVERNIGHT)}>
+          series-save-overnight
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_SPRING_EDIT)}>
           series-save-spring-edit
@@ -894,15 +905,32 @@ describe('useEventActions — fixed (cybond-specs#9)', () => {
     expect(payload).not.toHaveProperty('allDay')
   })
 
-  it('an untouched save of an event that is not fixed still sends its time', async () => {
+  // #139: the dialog has one date, so it cannot show a stored row over a day
+  // long; re-sending its re-built time would cut the row short.
+  const LONG_ROW = { startAt: '2026-07-02T09:00:00.000Z', endAt: '2026-07-04T15:00:00.000Z' }
+
+  it('an untouched save of a row over a day long that is not fixed sends no time (#139)', async () => {
     const user = userEvent.setup()
-    render(<EventHarness event={makeEvent({ fixed: false })} />)
+    render(<EventHarness event={makeEvent({ ...LONG_ROW, fixed: false })} />)
     await user.click(screen.getByRole('button', { name: 'edit-event' }))
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    const payload = updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist' })
+    for (const key of ['startAt', 'endAt', 'allDay']) {
+      expect(payload).not.toHaveProperty(key)
+    }
+  })
+
+  it('a retimed save of a row over a day long sends the new time (#139)', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ ...LONG_ROW, fixed: false })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-unfixed-moved' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
     expect(updateEventMock.mock.calls[0]![0]).toMatchObject({
-      startAt: '2026-07-02T09:00:00.000Z',
-      endAt: '2026-07-02T10:00:00.000Z',
+      startAt: '2026-07-02T11:00:00.000Z',
+      endAt: '2026-07-02T12:00:00.000Z',
       allDay: false,
     })
   })
@@ -1961,6 +1989,19 @@ describe('useSeriesActions across a DST change (#393)', () => {
     expect(sixty.end.toISOString()).toBe('2026-03-08T08:00:00.000Z')
     expect(seventyFive.end.toISOString()).toBe('2026-03-08T08:15:00.000Z')
     expect(seventyFive.end.getTime()).toBeGreaterThan(sixty.end.getTime())
+  })
+
+  it('stores an overnight edit as its start and a positive length past midnight (#139)', async () => {
+    vi.setSystemTime(new Date('2026-07-06T15:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-overnight' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+      startMinutes: 1320,
+      durationMin: 240,
+    })
   })
 
   it('stores the real length when the repeated hour makes the wall clock run backwards', async () => {

@@ -14,6 +14,7 @@ const MIN_TAP_TARGET_PX = 44
 const COMPOSER_PX = 44
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
+const SHEET_PRESS_TIMEOUT_MS = 2_000
 const THEMES = ['light', 'dark'] as const
 // The schedule column should open near its 40% default, never as a sliver.
 /** With no schedule column the chat spans the full main width; 60% is a loose floor that a column squeezing it to 40% or less would miss. */
@@ -112,8 +113,12 @@ test.describe('phone', () => {
     const openBox = await open.boundingBox()
     expect(openBox?.width ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
     expect(openBox?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
-    await open.click()
     const sheet = page.getByRole('dialog', { name: 'Conversations' })
+    await expect(async () => {
+      // A press that beats hydration is dropped (the SSR button has no handler yet).
+      if (!(await sheet.isVisible())) await open.click({ timeout: SHEET_PRESS_TIMEOUT_MS })
+      await expect(sheet).toBeVisible({ timeout: SHEET_PRESS_TIMEOUT_MS })
+    }).toPass({ timeout: SETTLE_TIMEOUT_MS })
     await expect(sheet.getByRole('button', { name: 'New conversation' })).toBeVisible()
     await expect(sheet.getByRole('link', { name: CHAT_FIXTURE_TITLE })).toHaveAttribute(
       'aria-current',

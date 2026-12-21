@@ -53,6 +53,7 @@ import {
   nextFullHourRange,
   toRepeatOnCreateInputs,
   toSeriesSubmitInput,
+  type StoredTime,
 } from '@/components/forms/event-form-submit'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
@@ -579,7 +580,7 @@ export function CalendarClient({
     const seriesEdit =
       persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seededFixed)
     if (seriesEdit === null) {
-      saveEdit(target, values, seededFixed)
+      saveEdit(target, values, seededFixed, persisted)
       return
     }
     const weekday = variantWeekday(target.id, persisted!.start, (zone) =>
@@ -592,7 +593,7 @@ export function CalendarClient({
       else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
         toast.error(TIME_GAP_ERROR)
         resyncNow()
-      } else if (scope === 'one') saveEdit(target, values, seededFixed)
+      } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted)
       else if (scope === 'day') {
         // No allDay: the weekday's write keeps the timed row timed.
         const { startAt, endAt, wallClockSlot, fields } = seriesEdit
@@ -617,19 +618,22 @@ export function CalendarClient({
 
   // The single-event save: one updateEvent call. `seededFixed` is the stored
   // row's flag as the dialog opened with it, not the library's optimistic
-  // event nor the row as it stands now (#945).
+  // event nor the row as it stands now (#945). `persisted` is the stored row
+  // the time is compared with (#139): not the dialog's seed, which the
+  // library's inline popover edit may already have moved.
   function saveEdit(
     target: LibraryCalendarEvent,
     values: EventFormValues,
     seededFixed: boolean,
+    persisted: StoredTime | undefined,
   ): void {
     startTransition(async () => {
       const result = await updateEvent({
         id: target.id,
         title: values.title,
         // No time while the event stays fixed as the dialog showed it (its time
-        // read-only); the new time with fixed:false otherwise.
-        ...editTimeFields(values, seededFixed),
+        // read-only), nor while it reads as stored; the new time otherwise.
+        ...editTimeFields(values, seededFixed, persisted),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,

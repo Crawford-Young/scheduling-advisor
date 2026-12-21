@@ -36,7 +36,12 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { dayRatings } from '@/db/schema'
 import { logger } from '@/lib/logger'
-import { FUTURE_DATE_ERROR, MAX_DAY_NOTE_LENGTH, STALE_DATE_ERROR } from '@/lib/day-rating'
+import {
+  FUTURE_DATE_ERROR,
+  MAX_DAY_NOTE_LENGTH,
+  NOTE_SURROGATE_ERROR,
+  STALE_DATE_ERROR,
+} from '@/lib/day-rating'
 import { DAY_CHANGED_ERROR, INVALID_TODAY_ERROR, setDayRatingFor } from '@/server/core/day-ratings'
 
 const USER_B = 'user-b'
@@ -212,6 +217,16 @@ describe('setDayRatingFor', () => {
     expect(await setDayRatingFor(USER_B, { date: TODAY, rating: 4, note: null }, TODAY)).toEqual({
       error: 'Failed to save note',
     })
+  })
+
+  it('refuses a lone surrogate in the note before any write', async () => {
+    const result = await setDayRatingFor(
+      USER_B,
+      { date: TODAY, rating: 4, note: 'a\uD800b' },
+      TODAY,
+    )
+    expect(result).toMatchObject({ error: { fieldErrors: { note: [NOTE_SURROGATE_ERROR] } } })
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('refuses a null character in the note before any write', async () => {

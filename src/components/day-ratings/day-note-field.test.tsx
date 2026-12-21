@@ -295,6 +295,14 @@ describe('DayNoteField', () => {
   })
 
   describe('when it goes away', () => {
+    it('treats a stored note of only zero-width characters as no note: clean, and no write', () => {
+      const onDirtyChange = vi.fn()
+      const { unmount } = render(field({ note: '\u200B\uFEFF', onDirtyChange }))
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+      unmount()
+      expect(setRatingMock).not.toHaveBeenCalled()
+    })
+
     it('saves unsaved text with the day’s rating', async () => {
       const user = userEvent.setup()
       const { unmount } = render(field({ rating: 2 as DayRating }))

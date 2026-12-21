@@ -523,11 +523,11 @@ describe('editTimeFields (cybond-specs#9)', () => {
   }
 
   it('sends no time fields while a stored fixed event stays fixed', () => {
-    expect(editTimeFields({ ...untouched, fixed: true }, true)).toEqual({})
+    expect(editTimeFields({ ...untouched, fixed: true }, true, undefined)).toEqual({})
   })
 
   it('sends the new time when Fixed is turned off in the same save', () => {
-    expect(editTimeFields({ ...untouched, fixed: false }, true)).toEqual({
+    expect(editTimeFields({ ...untouched, fixed: false }, true, undefined)).toEqual({
       startAt: untouched.startAt,
       endAt: untouched.endAt,
       allDay: false,
@@ -535,7 +535,7 @@ describe('editTimeFields (cybond-specs#9)', () => {
   })
 
   it('sends the time for an event that was not fixed, even when it is being fixed', () => {
-    expect(editTimeFields({ ...untouched, fixed: true }, false)).toEqual({
+    expect(editTimeFields({ ...untouched, fixed: true }, false, undefined)).toEqual({
       startAt: untouched.startAt,
       endAt: untouched.endAt,
       allDay: false,
@@ -543,10 +543,113 @@ describe('editTimeFields (cybond-specs#9)', () => {
   })
 
   it('falls back to null times and not-all-day when the submit has none', () => {
-    expect(editTimeFields({ title: 'x' }, false)).toEqual({
+    expect(editTimeFields({ title: 'x' }, false, undefined)).toEqual({
       startAt: null,
       endAt: null,
       allDay: false,
+    })
+  })
+})
+
+// #139 review: the dialog has one date, so it re-builds a stored timed row that
+// spans more than a day (Google import, MCP and Cy can store one) as at most a
+// day, and a fall-back row whose end reads before its start as a day longer.
+// While the date, the times and All day read as stored, a save sends no time
+// and the stored instants stay as they are. Suite zone: America/New_York.
+describe('editTimeFields: a time that reads as stored (#139)', () => {
+  // Mon 6 Jul 2026 18:00 EDT to Wed 8 Jul 12:00 EDT: the end's clock is before the start's.
+  const LONG_BEFORE = { start: '2026-07-06T22:00:00.000Z', end: '2026-07-08T16:00:00.000Z' }
+  // Mon 6 Jul 2026 09:00 EDT to Wed 8 Jul 17:00 EDT: the end's clock is after the start's.
+  const LONG_AFTER = { start: '2026-07-06T13:00:00.000Z', end: '2026-07-08T21:00:00.000Z' }
+  // Sun 1 Nov 2026, New York falls back: 01:50 EDT to 01:10 EST is 20 real minutes.
+  const FALL_BACK = { start: '2026-11-01T05:50:00.000Z', end: '2026-11-01T06:10:00.000Z' }
+
+  it('sends no time for a row over a day long whose end clock is before its start', () => {
+    // What the dialog builds untouched: 18:00 to 12:00, the end on the next day.
+    const values = { title: 'Trip', startAt: LONG_BEFORE.start, endAt: '2026-07-07T16:00:00.000Z' }
+    expect(editTimeFields(values, false, LONG_BEFORE)).toEqual({})
+  })
+
+  it('sends no time for a row over a day long whose end clock is after its start', () => {
+    // What the dialog builds untouched: 09:00 to 17:00 on the start's day.
+    const values = { title: 'Trip', startAt: LONG_AFTER.start, endAt: '2026-07-06T21:00:00.000Z' }
+    expect(editTimeFields(values, false, LONG_AFTER)).toEqual({})
+  })
+
+  it('sends no time for a fall-back row whose end reads before its start', () => {
+    // What the dialog builds untouched: 01:50 EDT to 01:10 EST the next day.
+    const values = { title: 'Feed', startAt: FALL_BACK.start, endAt: '2026-11-02T06:10:00.000Z' }
+    expect(editTimeFields(values, false, FALL_BACK)).toEqual({})
+  })
+
+  it('sends no time for an all-day row on its own start day, whatever its end', () => {
+    const stored = {
+      start: '2026-07-06T04:00:00.000Z',
+      end: '2026-07-09T03:59:00.000Z',
+      allDay: true,
+    }
+    const values = {
+      title: 'Trip',
+      startAt: '2026-07-06T04:00:00.000Z',
+      endAt: '2026-07-07T03:59:00.000Z',
+      allDay: true,
+    }
+    expect(editTimeFields(values, false, stored)).toEqual({})
+  })
+
+  it('sends the time once the start, the end, the date or All day changes', () => {
+    const base = {
+      title: 'Trip',
+      startAt: LONG_BEFORE.start,
+      endAt: '2026-07-07T16:00:00.000Z',
+      allDay: false,
+    }
+    const changed = [
+      { ...base, startAt: '2026-07-06T23:00:00.000Z' },
+      { ...base, endAt: '2026-07-07T17:00:00.000Z' },
+      { ...base, startAt: '2026-07-07T22:00:00.000Z', endAt: '2026-07-08T16:00:00.000Z' },
+      {
+        ...base,
+        startAt: '2026-07-06T04:00:00.000Z',
+        endAt: '2026-07-07T03:59:00.000Z',
+        allDay: true,
+      },
+    ]
+    for (const values of changed) {
+      expect(editTimeFields(values, false, LONG_BEFORE)).toEqual({
+        startAt: values.startAt,
+        endAt: values.endAt,
+        allDay: values.allDay,
+      })
+    }
+  })
+
+  it('sends a time typed in a spring-forward gap even where its instants read as stored', () => {
+    // Sun 8 Mar 2026: 02:30 does not exist, so the typed 02:30-04:00 builds 03:30-04:00 EDT.
+    const stored = { start: '2026-03-08T07:30:00.000Z', end: '2026-03-08T08:00:00.000Z' }
+    const values = {
+      title: 'Gap',
+      startAt: stored.start,
+      endAt: stored.end,
+      wallClockSlot: { startMinutes: 150, durationMin: 90 },
+    }
+    expect(editTimeFields(values, false, stored)).toMatchObject({ startAt: stored.start })
+  })
+
+  it('sends the time when either side has no instants to compare', () => {
+    const values = { title: 'Trip', startAt: LONG_AFTER.start, endAt: LONG_AFTER.end }
+    expect(editTimeFields(values, false, undefined)).toMatchObject({ startAt: LONG_AFTER.start })
+    expect(editTimeFields(values, false, { ...LONG_AFTER, start: null })).toMatchObject({
+      startAt: LONG_AFTER.start,
+    })
+    expect(editTimeFields(values, false, { ...LONG_AFTER, end: null })).toMatchObject({
+      startAt: LONG_AFTER.start,
+    })
+    expect(editTimeFields({ ...values, startAt: null }, false, LONG_AFTER)).toMatchObject({
+      startAt: null,
+    })
+    expect(editTimeFields({ ...values, endAt: null }, false, LONG_AFTER)).toMatchObject({
+      endAt: null,
     })
   })
 })

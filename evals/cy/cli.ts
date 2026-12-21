@@ -1791,6 +1791,8 @@ async function run(
     )
   }
   const paying = options.mode === 'smoke' || options.mode === 'sweep'
+  // `grade` sends only grader requests, so it answers to the same probe record, for the grader alone.
+  const gated = paying || options.mode === 'grade'
   // Checked before any forecast verdict is drawn from the measurement: one taken on another
   // request shape sizes and verifies nothing for this one.
   if (paying && ctx.rawMeasurement !== null) {
@@ -1815,18 +1817,19 @@ async function run(
     return EXIT_CAP_REACHED
   }
   const failedProbes = ctx.probeFailures
-  if (paying && failedProbes.length > 0) {
+  if (gated && failedProbes.length > 0) {
     out(
       `Refused: the measurement names ${failedProbes.map(({ model, reason }) => `${model} (${reason})`).join(', ')} as failing the served-model check: nothing is sent. Stop and report; the owner decides. Run measure again once it is settled.`,
     )
     return EXIT_SMOKE_STOP
   }
   // Every model the run would pay for must have been verified by measure; checked before any key.
-  const unverified = paying
-    ? [...new Set([...options.sweepModels, config.graderModel])].filter(
-        (model) => !ctx.probeVerified.includes(model),
-      )
-    : []
+  const paidModels = paying
+    ? [...new Set([...options.sweepModels, config.graderModel])]
+    : options.mode === 'grade'
+      ? [config.graderModel]
+      : []
+  const unverified = paidModels.filter((model) => !ctx.probeVerified.includes(model))
   if (unverified.length > 0) {
     const names = unverified.join(', ')
     if (options.confirmSpend) {
