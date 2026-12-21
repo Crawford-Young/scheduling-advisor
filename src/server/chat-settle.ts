@@ -17,13 +17,16 @@ export const REFUSED_FINISH_REASON = 'content-filter'
 // may come after part of a reply has streamed.
 export const FAILED_FINISH_REASON = 'error'
 // The cut step of a cancelled turn has no usage; its delivered text is
-// charged as output at about this many characters per token, rounded down.
+// weighed as output at about this many characters per token, rounded down
+// (for the log only: a cancelled turn is never charged, #894).
 const CHARS_PER_ESTIMATED_TOKEN = 4
-// A refused or failed step is a reply the user never got: never charged.
+// A refused or failed step is a reply the user never got: never charged, and not
+// weighed in the logged cost of a cancelled turn (which is never charged).
 const unpaidFinish = (finishReason: string): boolean =>
   finishReason === REFUSED_FINISH_REASON || finishReason === FAILED_FINISH_REASON
 
-// What a cancelled turn's charge reads off each completed step.
+// What a completed step carries: weighStep reads it to charge a finished turn and to
+// weigh a cancelled turn's logged cost (settleCancelledTurn never charges).
 export interface CompletedStep {
   readonly usage: LanguageModelUsage
   readonly finishReason: string
@@ -85,15 +88,16 @@ export function weighStep(step: CompletedStep, failureMessage: string): number {
   }
 }
 
-// #530: the steps a cancelled turn's logged weight counts, or null when any
-// step's finish reason cannot be read. That read runs after the turn is
-// marked settled, so it is guarded: the turn then weighs nothing (the cut
-// step's text included), logged by error name only. The marker, the usage
-// log and the expiry bump still run. A cancelled turn is never charged
-// (#894), so this weight is the logged cost only.
-function paidSteps(steps: readonly CompletedStep[]): readonly CompletedStep[] | null {
+// #530: a cancelled turn's completed steps' finish reasons, each read once,
+// or null when any cannot be read. That read runs after the turn is marked
+// settled, so it is guarded: the turn then weighs nothing (the cut step's
+// text included), logged by error name only. The marker, the usage log and
+// the expiry bump still run. A cancelled turn is never charged (#894), so
+// its weight is the logged cost only. The usage log records these reasons
+// (#360), so a refused or failed step, which is not weighed, shows there.
+function readFinishReasons(steps: readonly CompletedStep[]): readonly string[] | null {
   try {
-    return steps.filter((step) => !unpaidFinish(step.finishReason))
+    return steps.map((step) => step.finishReason)
   } catch (err) {
     safeLogError("Failed to read a cancelled step's finish reason — turn not charged", err)
     return null
@@ -136,13 +140,15 @@ export function settleCancelledTurn(steps: readonly CompletedStep[], turn: Cance
   if (!turn.settle()) return
   const { cutStepChars } = turn
   const cutStepOutputTokens = Math.floor(cutStepChars / CHARS_PER_ESTIMATED_TOKEN)
-  const paid = paidSteps(steps)
+  const finishReasons = readFinishReasons(steps)
   const rawWeighted =
-    paid === null
+    finishReasons === null
       ? 0
-      : paid.reduce(
-          (sum, step) =>
-            sum + weighStep(step, 'Failed to weigh a cancelled step — step not charged'),
+      : steps.reduce(
+          (sum, step, index) =>
+            unpaidFinish(finishReasons[index]!)
+              ? sum
+              : sum + weighStep(step, 'Failed to weigh a cancelled step — step not charged'),
           0,
         ) +
         computeWeightedTokens({
@@ -155,12 +161,11 @@ export function settleCancelledTurn(steps: readonly CompletedStep[], turn: Cance
   const settleAbort = async (): Promise<void> => {
     safeLogInfo('chat token usage', () => ({
       completedStepUsage: steps.map((step) => step.usage),
+      completedStepFinishReasons: finishReasons,
       weighted: total,
       charged: false,
       tier: turn.tier,
       mode: turn.modeName,
-      refused: false,
-      failed: false,
       aborted: true,
       estimated: true,
       cutStepChars,

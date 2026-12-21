@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useEffect, useRef, useState, useTransition } from 'react'
+import { startTransition, useEffect, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { Button, Input, Label } from '@/lib/ui'
 import { addGear, removeGear } from '@/server/actions/gear'
@@ -75,6 +75,11 @@ interface Notice {
   readonly field: boolean
   /** The section the alert shows in. */
   readonly section: string
+}
+
+/** A held Enter repeats keydown: it must not add or remove again and again. */
+function ignoreHeldEnter(event: React.KeyboardEvent): void {
+  if (event.key === 'Enter' && event.repeat) event.preventDefault()
 }
 
 function isPending(id: string): boolean {
@@ -199,7 +204,6 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
   const focusOnceShown = useRef<string | null>(null)
   // Adds per section whose save has not answered yet.
   const addsInFlight = useRef(new Map<string, number>())
-  const [, startSaving] = useTransition()
 
   useEffect(() => {
     if (focusOnceShown.current === null) return
@@ -275,7 +279,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     const pendingId = `${PENDING_ID_PREFIX}${current}`
     setItems((latest) => [...latest, { id: pendingId, name: itemName, seriesId }])
     countAdd(key, 1)
-    startSaving(async () => {
+    startTransition(async () => {
       let result: AddAnswer | null
       try {
         result = await addGear({ name: itemName, seriesId })
@@ -293,8 +297,6 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
             item.id === pendingId || gearKey(item.name) === savedKey ? saved : item,
           ),
         )
-        // A refusal raised against a field while this save was open is out of date now.
-        setNotice((latest) => (latest?.field === true ? null : latest))
         setUnseen((latest) => new Set(latest).add(saved.id))
         setSaid({ added: saved })
         return
@@ -325,11 +327,13 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
    * new item's remove button once it shows.
    */
   function addSuggestion(view: SectionView, suggestion: string, position: number): void {
+    const tapped = document.getElementById(suggestionId(view.key, position))
+    const held = tapped !== null && document.activeElement === tapped
     const neighbour = position + 1 < view.suggestions.length ? position + 1 : position - 1
-    const target = document.getElementById(suggestionId(view.key, neighbour))
+    const target = held ? document.getElementById(suggestionId(view.key, neighbour)) : null
     target?.focus()
     const pendingId = add(suggestion, view.seriesId, null)
-    if (target === null) focusOnceShown.current = `${REMOVE_ID_PREFIX}${pendingId}`
+    if (held && target === null) focusOnceShown.current = `${REMOVE_ID_PREFIX}${pendingId}`
   }
 
   /** A name the form will not send: the reason shows against the section's field. */
@@ -356,8 +360,13 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     add(parsed.data.name, view.seriesId, name)
   }
 
-  /** Focus goes to the next item's remove button, else the one before, else the section's field. */
+  /**
+   * Focus goes to the next item's remove button, else the one before, else the
+   * section's field; only when the tapped button held it (a tap on iOS Safari
+   * does not focus a button, and focus must not jump to somewhere unasked).
+   */
   function moveFocusFrom(item: SavedGearItem): void {
+    if (document.activeElement?.id !== `${REMOVE_ID_PREFIX}${item.id}`) return
     const order = views.flatMap((view) => view.items)
     const position = order.findIndex((listed) => listed.id === item.id)
     const neighbour = order[position + 1] ?? order[position - 1]
@@ -376,7 +385,7 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     moveFocusFrom(item)
     setItems((latest) => latest.filter((listed) => listed.id !== item.id))
     setRemoved((latest) => new Set(latest).add(item.id))
-    startSaving(async () => {
+    startTransition(async () => {
       let failed: boolean
       try {
         failed = 'error' in (await removeGear({ id: item.id }))
@@ -394,7 +403,11 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
   }
 
   return (
-    <section aria-labelledby={HEADING_ID} className="relative space-y-4">
+    <section
+      aria-labelledby={HEADING_ID}
+      className="relative space-y-4"
+      onKeyDown={ignoreHeldEnter}
+    >
       <div className="space-y-1">
         <h2 id={HEADING_ID} className="text-foreground text-base font-semibold">
           My gear

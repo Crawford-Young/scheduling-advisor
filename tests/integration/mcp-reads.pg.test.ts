@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // The MCP reads against a real Postgres (#304, docs/agents/testing-and-qa.md,
 // "Postgres integration tests"): every owner condition in src/server/core/
@@ -46,6 +46,8 @@ const DAY_END = new Date(`${DAY}T10:00:00Z`)
 const SHARED_WORD = 'zebrafinch'
 const MS_PER_MINUTE = 60_000
 const MS_PER_DAY = 86_400_000
+/** A Wednesday noon UTC: well inside a week, for the case that reads this week's habits. */
+const HABITS_REFERENCE_NOW = new Date('2031-06-11T12:00:00.000Z')
 /** How far ahead the search cases' upcoming hits are seeded, and the length of `YYYY-MM-DD`. */
 const UPCOMING_LEAD_DAYS = 30
 const ISO_DATE_LENGTH = 10
@@ -195,6 +197,11 @@ describe('another user’s rows never reach a read (the owner condition of each 
   })
 
   it('get_habits lists the person’s habits and none of theirs, and counts only the person’s occurrences', async () => {
+    // The clock is pinned (Date only) to midweek, so "this week" cannot roll over mid-test.
+    vi.useFakeTimers({ toFake: ['Date'], now: HABITS_REFERENCE_NOW })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const now = new Date()
     const weekStart = zonedWeekBounds(now, 'UTC').start
     const mine = await seedTrackedSeries(OWNER, 'Mine habit')

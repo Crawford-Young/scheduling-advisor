@@ -50,13 +50,15 @@ export function LifeInWeeksView({
       <RatingGrid
         label="Your life in weeks"
         describedBy={SUMMARY_ID}
-        className="flex max-w-[40rem] flex-col gap-px"
+        scroll
+        startAtEnd={false}
+        className="flex w-max flex-col gap-3"
       >
         {life.rows.map((row) => (
           <div
             role="row"
             key={row.age}
-            className="grid grid-cols-[1.5rem_repeat(52,minmax(0,1fr))] gap-px"
+            className="grid grid-cols-[1.5rem_repeat(52,0.75rem)] gap-3"
           >
             {/* h-0: the label overflows down instead of making its row taller. */}
             <span
@@ -73,7 +75,7 @@ export function LifeInWeeksView({
                 aria-label={week.label}
                 data-state={week.state}
                 {...gridCellProps(row.age, index, row.age === now.row && index === now.week)}
-                className={cn('aspect-square rounded-[1px]', CELL_FOCUS_CLASS, weekClass(week))}
+                className={cn('size-3 rounded-[1px]', CELL_FOCUS_CLASS, weekClass(week))}
               />
             ))}
           </div>

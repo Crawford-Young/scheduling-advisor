@@ -12,9 +12,9 @@ export const SRC = path.join(ROOT, 'src')
 /** Every kind of source `allowJs` lets the build compile: .ts .tsx .js .jsx .mjs .cjs .mts .cts. */
 export const SOURCE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/
 export const TEST_FILE = /\.test\.(?:[cm]?[jt]s|[jt]sx)$/
-export const RESOLVE_SUFFIXES = ['', '.ts', '.tsx', '/index.ts', '/index.tsx'] as const
+const RESOLVE_SUFFIXES = ['', '.ts', '.tsx', '/index.ts', '/index.tsx'] as const
 /** A TypeScript source may name its sibling by the file it compiles to. */
-export const JS_EXTENSION = /\.(?:m?js|jsx)$/
+const JS_EXTENSION = /\.(?:m?js|jsx)$/
 /** Stands for the part of a dynamic import's specifier that is not literal text. */
 export const WILDCARD = '*'
 
@@ -91,7 +91,7 @@ export function moduleText(specifier: ts.Expression): string | null {
 /** True for a dynamic import whose target the scan cannot narrow at all. */
 export const isOpaque = (specifier: string): boolean => specifier.startsWith(WILDCARD)
 
-export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
  * The source files a specifier can load. One file for a plain specifier; for

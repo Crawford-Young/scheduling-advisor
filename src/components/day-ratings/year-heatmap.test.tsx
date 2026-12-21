@@ -177,6 +177,18 @@ describe('YearHeatmapView', () => {
     expect(day(/December 2, 2026/)).toHaveClass('size-3')
   })
 
+  // WCAG 2.2 target size (2.5.8): a 12px square passes by the spacing exception
+  // only when its centre is 24px from every neighbour's, so size-3 + gap-3.
+  it('puts the 12px squares 24px apart in both directions', () => {
+    renderMap()
+    expect(grid()).toHaveClass('gap-3')
+    for (const row of within(grid()).getAllByRole('row')) expect(row).toHaveClass('gap-3')
+    expect(day(/December 2, 2026/)).toHaveClass('size-3')
+    const scroller = grid().parentElement!
+    expect(scroller.querySelector('[data-months]')).toHaveClass('gap-3')
+    expect(scroller.parentElement!.querySelector('[data-weekdays]')).toHaveClass('gap-3')
+  })
+
   it('has no axe violations, view-only or editable', async () => {
     const { container, unmount } = renderMap()
     expect(await axe(container)).toHaveNoViolations()

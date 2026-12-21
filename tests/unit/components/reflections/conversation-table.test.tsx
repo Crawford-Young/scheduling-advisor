@@ -151,6 +151,7 @@ describe('ConversationTable', () => {
     toastErrorMock.mockReset()
     dialogState.lingerOnClose = false
     vi.mocked(deleteConversation).mockClear()
+    window.sessionStorage.clear()
   })
 
   it('shows empty state when no conversations', () => {
@@ -315,6 +316,36 @@ describe('ConversationTable', () => {
       expect(screen.queryByText('My first chat')).not.toBeInTheDocument()
     })
     expect(screen.getByText('Untitled')).toBeInTheDocument()
+  })
+
+  // #898 b12: a deleted conversation leaves no composer draft key behind.
+  it('removes the conversation composer draft once the delete succeeds', async () => {
+    window.sessionStorage.setItem('chat-composer-draft:conv-1', 'draft')
+    window.sessionStorage.setItem('chat-composer-draft:conv-2', 'other')
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await vi.waitFor(() => {
+      expect(window.sessionStorage.getItem('chat-composer-draft:conv-1')).toBeNull()
+    })
+    expect(window.sessionStorage.getItem('chat-composer-draft:conv-2')).toBe('other')
+  })
+
+  it('keeps the draft when the delete returns an error or throws', async () => {
+    window.sessionStorage.setItem('chat-composer-draft:conv-1', 'draft')
+    vi.mocked(deleteConversation).mockResolvedValueOnce({ error: 'not_found' })
+    const first = render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await vi.waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
+    expect(window.sessionStorage.getItem('chat-composer-draft:conv-1')).toBe('draft')
+    first.unmount()
+    vi.mocked(deleteConversation).mockRejectedValueOnce(new Error('Forbidden'))
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await vi.waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(2))
+    expect(window.sessionStorage.getItem('chat-composer-draft:conv-1')).toBe('draft')
   })
 
   it('keeps a deleted row hidden when a stale prop still carries it', async () => {

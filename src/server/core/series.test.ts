@@ -538,6 +538,134 @@ describe.each([
   })
 })
 
+// #646: neon-http can lose a batch's reply after the batch committed. The
+// client names the new series (one id per open dialog, sent again on a retry),
+// so a retry's INSERT conflicts on the stored row and the whole batch rolls
+// back: no second series, no second set of occurrences. The create then reads
+// the row by id AND owner, and answers it only when it is the create it was
+// asked for; another user's row, or another shape, is the old failure.
+describe('a series create is safe to retry after a lost reply (#646)', () => {
+  const CLIENT_ID = '646e8400-e29b-41d4-a716-446655440646'
+  const lostReply = Object.assign(new Error('Failed query: insert ... params: a secret value'), {
+    name: 'DrizzleQueryError',
+  })
+  /** The row a first, committed create of WEEKLY stored, since marked further by a sweep. */
+  const STORED = seriesRow({
+    id: CLIENT_ID,
+    tracked: true,
+    usesGear: false,
+    importOffsetMin: 0,
+    mergedIntoId: null,
+    generatedThrough: new Date('2026-05-01T00:00:00.000Z'),
+    createdAt: new Date('2026-03-01T12:00:00.000Z'),
+    updatedAt: new Date('2026-03-02T12:00:00.000Z'),
+  })
+
+  beforeEach(() => {
+    mockPlanSeriesGeneration.mockResolvedValueOnce(CREATE_PLAN)
+  })
+
+  it('plans and stores the series under the id the client sent', async () => {
+    mockInsertReturning.mockResolvedValueOnce([STORED])
+
+    const result = await createSeriesFor(USER_B, { ...WEEKLY, id: CLIENT_ID })
+
+    expect(result).toEqual({ data: STORED })
+    expect(plannedSeries().id).toBe(CLIENT_ID)
+    expect(insertedSeries().id).toBe(CLIENT_ID)
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('refuses an id that is not a uuid, writing nothing', async () => {
+    const result = await createSeriesFor(USER_B, { ...WEEKLY, id: 'not-a-uuid' })
+
+    expect(result).toEqual({
+      error: expect.objectContaining({ fieldErrors: { id: [expect.any(String)] } }),
+    })
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
+  })
+
+  it('a retry whose INSERT meets the stored row answers that row and writes nothing more', async () => {
+    mockBatch.mockRejectedValueOnce(lostReply)
+    mockSelectLimit.mockResolvedValueOnce([STORED])
+
+    const result = await createSeriesFor(USER_B, { ...WEEKLY, id: CLIENT_ID })
+
+    expect(result).toEqual({ data: STORED })
+    // The read names the id and the caller: never another user's row.
+    expect(mockSelectWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'eventSeries.id', val: CLIENT_ID },
+        { op: 'eq', col: 'eventSeries.userId', val: USER_B },
+      ],
+    })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
+  })
+
+  it('a batch that committed but lost its reply answers the stored row on the same request', async () => {
+    mockBatch.mockRejectedValueOnce(lostReply)
+    mockSelectLimit.mockImplementationOnce(async () => [{ ...STORED, id: plannedSeries().id }])
+
+    const result = await createSeriesFor(USER_B, WEEKLY)
+
+    expect(result).toEqual({ data: { ...STORED, id: plannedSeries().id } })
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('an id no row of the caller holds (another user’s, or none) answers the old failure', async () => {
+    mockBatch.mockRejectedValueOnce(lostReply)
+    mockSelectLimit.mockResolvedValueOnce([])
+
+    const result = await createSeriesFor(USER_B, { ...WEEKLY, id: CLIENT_ID })
+
+    expect(result).toEqual({ error: CREATE_FAILED })
+    expect(revalidatePath).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: CLIENT_ID, errorName: 'DrizzleQueryError' },
+      'Series create failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+  })
+
+  it.each([
+    ['title', { title: 'Another' }],
+    ['rule', { weekdays: [2] }],
+    ['start', { startsAt: new Date('2026-03-02T09:00:00.000Z') }],
+    ['fill field', { details: [{ type: 'note', text: 'x' }] }],
+  ])('the caller’s own row under that id with another %s is not this create', async (_, change) => {
+    mockBatch.mockRejectedValueOnce(lostReply)
+    mockSelectLimit.mockResolvedValueOnce([{ ...STORED, ...change }])
+
+    const result = await createSeriesFor(USER_B, { ...WEEKLY, id: CLIENT_ID })
+
+    expect(result).toEqual({ error: CREATE_FAILED })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('a read that fails too answers the old failure, logged once by name', async () => {
+    mockBatch.mockRejectedValueOnce(lostReply)
+    mockSelectLimit.mockRejectedValueOnce(new Error('fetch failed: a secret value'))
+
+    const result = await createSeriesFor(USER_B, { ...WEEKLY, id: CLIENT_ID })
+
+    expect(result).toEqual({ error: CREATE_FAILED })
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: CLIENT_ID, errorName: 'DrizzleQueryError' },
+      'Series create failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+  })
+})
+
 describe('updateSeriesFor', () => {
   it('reads and writes only the given user’s series', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
@@ -833,6 +961,32 @@ describe('updateSeriesFor', () => {
       expect(result).toEqual({ data: updated })
       expect(mockUpdateSet).toHaveBeenCalledWith(
         expect.objectContaining({ dayOfMonth: 15, nthOrdinal: null, nthWeekday: null }),
+      )
+    })
+
+    it('refuses an nth ordinal sent alone on a day-of-month series (a partial pair)', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ ...MONTHLY_BASE, dayOfMonth: 15 })])
+
+      const result = await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        freq: 'monthly',
+        nthOrdinal: 3,
+      })
+
+      expect(result).toHaveProperty('error')
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('keeps the stored weekday when an nth-weekday series sends only a new ordinal', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ ...MONTHLY_BASE, ...THIRD_FRIDAY })])
+      const updated = seriesRow({ ...MONTHLY_BASE, nthOrdinal: 2, nthWeekday: 5 })
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, nthOrdinal: 2 })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ dayOfMonth: null, nthOrdinal: 2, nthWeekday: 5 }),
       )
     })
 
@@ -1956,6 +2110,16 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     const options = mockPlanSeriesGeneration.mock.calls[0]![3]
     expect(options.skipLocalDays).toEqual(localDayKeys('America/New_York', slots))
     expect(options.skipLocalDays).not.toEqual(localDayKeys('Asia/Tokyo', slots))
+  })
+
+  it('plans the rebuild in the edited zone (#518)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ timeZone: 'Asia/Tokyo' }))
+    expect(mockPlanSeriesGeneration.mock.calls[0]![0]).toMatchObject({ timeZone: 'Asia/Tokyo' })
   })
 
   it('plans with the instants of the linked events its DELETE keeps, read for this user and series', async () => {

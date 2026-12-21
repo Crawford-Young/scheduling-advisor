@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { TokenChip } from '@/lib/ui'
+import { noticeSignedOut } from '@/lib/signed-out-notice'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 
 interface TokenChipLiveProps {
@@ -17,8 +18,9 @@ export function TokenChipLive({ initialBalance }: TokenChipLiveProps): React.JSX
     async function refresh(): Promise<void> {
       try {
         setBalance(await getTokenBalanceAction())
-      } catch {
-        // non-fatal — stale balance ok
+      } catch (error) {
+        // Non-fatal, a stale balance is fine; an ended session is said once.
+        noticeSignedOut(error)
       }
     }
     function handleChanged(): void {

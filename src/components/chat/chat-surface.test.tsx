@@ -7,6 +7,7 @@ import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import type { AppEvent } from './tool-result-renderer'
+import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 // ai@7 useChat mock — no input/handleSubmit/append/reload; the surface owns the
 // controlled input and calls sendMessage / regenerate.
@@ -198,6 +199,11 @@ const START_FAILED = "Couldn't start the chat, so your message wasn't sent. Try 
 const reportErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
+// #485: the proxy answers a signed-out server action 401, thrown as this error.
+const SIGNED_OUT = new Error(SIGNED_OUT_ACTION_MESSAGE)
+const noticeSignedOutMock = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
+vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut: noticeSignedOutMock }))
+
 const setConversationTitleMock = vi.fn()
 vi.mock('@/server/actions/conversations', () => ({
   setConversationTitle: (id: string, title: string) => setConversationTitleMock(id, title),
@@ -243,6 +249,8 @@ describe('ChatSurface', () => {
     getTokenBalanceActionMock.mockClear()
     getTokenBalanceActionMock.mockResolvedValue(50)
     setConversationTitleMock.mockClear()
+    noticeSignedOutMock.mockReset()
+    noticeSignedOutMock.mockImplementation((error) => isSignedOutActionError(error))
   })
 
   it('renders the messages from useChat as data', () => {
@@ -508,6 +516,24 @@ describe('ChatSurface', () => {
       )
     })
 
+    it('puts the text back and shows the signed-out notice when the session has ended', async () => {
+      const onEnsureConversation = vi
+        .fn<() => Promise<{ id: string }>>()
+        .mockRejectedValueOnce(SIGNED_OUT)
+      renderSurface({ conversation: null, onEnsureConversation })
+      type('hello')
+      await act(async () => {
+        await expect(submitNow()).resolves.toBeUndefined()
+      })
+      expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(SIGNED_OUT)
+      // Signed out is no fault to report, and a Try again would be refused again.
+      expect(reportErrorMock).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('composer-error')).not.toBeInTheDocument()
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('hello')
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
+    })
+
     it('keeps what was typed during a create that then fails', async () => {
       const create = deferred()
       renderSurface({ conversation: null, onEnsureConversation: () => create.promise })
@@ -593,6 +619,15 @@ describe('ChatSurface', () => {
       await capturedOnFinish?.({ messages: [], finishReason: 'stop' })
     })
     expect(getTokenBalanceActionMock).toHaveBeenCalled()
+  })
+
+  it('shows the signed-out notice when the balance refresh finds the session ended', async () => {
+    getTokenBalanceActionMock.mockRejectedValueOnce(SIGNED_OUT)
+    renderSurface()
+    await act(async () => {
+      await capturedOnFinish?.({ messages: [], finishReason: 'stop' })
+    })
+    expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(SIGNED_OUT)
   })
 
   describe('zero balance', () => {
