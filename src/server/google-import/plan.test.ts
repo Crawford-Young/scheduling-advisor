@@ -22,6 +22,7 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  seriesMatchKey,
   uidKey,
   uidKeyOf,
   withDonors,
@@ -343,6 +344,157 @@ describe('planSync: first sync', () => {
       }),
     )
     expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'active', kind: 'event' })
+  })
+})
+
+describe('planSync: the first sync’s series and instance match (#415)', () => {
+  const GYM_ID = 'gym0001'
+  const GYM_CHILDREN = FIRST.filter((item) => item.recurringEventId === GYM_ID)
+  /** The person's own series, as Google's Gym master would make it. */
+  const mine = (fields: Partial<SeriesRow> = {}) => seriesMatchKey(seriesRow('mine', fields))
+  const planGym = (key: string, firstSync = true) =>
+    planSync(
+      state({
+        firstSync,
+        items: [GYM, ...GYM_CHILDREN],
+        seriesMatches: map([[key, 'mine']]),
+      }),
+    )
+
+  it('suppresses a master matching the person’s series, and imports none of it', () => {
+    const p = planGym(mine())
+    expect(linkOf(p, GYM_ID)).toEqual(
+      expect.objectContaining({
+        kind: 'series',
+        state: 'suppressed',
+        suppression: 'match',
+        seriesId: null,
+        eventId: null,
+      }),
+    )
+    // No second series, no generation to fill one, and no child of it imported.
+    expect(p.seriesInserts).toEqual([])
+    expect(p.generations).toEqual([])
+    expect(p.eventInserts).toEqual([])
+    expect(p.links.map((l) => l.googleEventId)).toEqual([GYM_ID])
+    expect(p.summary).toMatchObject({ created: 0, updated: 0, removed: 0 })
+  })
+
+  it('compares the title trimmed and in any case, and the weekdays in any order', () => {
+    const p = planGym(mine({ title: '  gYM ', weekdays: [5, 1, 3, 3] }))
+    expect(linkOf(p, GYM_ID)).toMatchObject({ state: 'suppressed', suppression: 'match' })
+  })
+
+  it.each([
+    ['title', { title: 'Swim' }],
+    ['first start', { startsAt: new Date('2026-11-04T12:00:00Z') }],
+    ['weekdays', { weekdays: [1, 3] }],
+    ['frequency', { freq: 'daily', weekdays: null }],
+    ['end', { until: new Date('2027-06-01T00:00:00Z') }],
+  ] as const)('imports the master as a series when the %s differs', (_name, fields) => {
+    const p = planGym(mine(fields as Partial<SeriesRow>))
+    expect(linkOf(p, GYM_ID)).toMatchObject({ kind: 'series', state: 'active' })
+    expect(p.seriesInserts).toHaveLength(1)
+  })
+
+  it('matches a series only on the first sync', () => {
+    const p = planGym(mine(), false)
+    expect(linkOf(p, GYM_ID)).toMatchObject({ kind: 'series', state: 'active' })
+    expect(p.seriesInserts).toHaveLength(1)
+  })
+
+  it('never matches a master the mapper cannot repeat: its instances are matched instead', () => {
+    const team = seriesMatchKey(seriesRow('mine', { title: 'Team sync', freq: 'weekly' }))
+    const p = planSync(state({ items: [TEAM], seriesMatches: map([[team, 'mine']]) }))
+    expect(linkOf(p, 'teamsync0001')).toMatchObject({ kind: 'fallback', state: 'active' })
+  })
+
+  describe('a fallback instance', () => {
+    const { from, through } = expansionWindow(NOW)
+    const INSTANCE: GoogleEvent = {
+      id: 'teamsync0001_20270112T150000Z',
+      etag: '"i1"',
+      status: 'confirmed',
+      summary: 'Team sync',
+      recurringEventId: 'teamsync0001',
+      originalStartTime: { dateTime: '2027-01-12T10:00:00-05:00' },
+      start: { dateTime: '2027-01-12T10:00:00-05:00' },
+      end: { dateTime: '2027-01-12T10:30:00-05:00' },
+    }
+    const INSTANCE_START = new Date('2027-01-12T15:00:00Z')
+    const planTeam = (key: string, extra: Partial<SyncState> = {}) =>
+      planSync(
+        state({
+          items: [TEAM],
+          expansions: [
+            { masterId: 'teamsync0001', from, through, full: true, instances: [INSTANCE] },
+          ],
+          matches: map([[key, 'mine']]),
+          ...extra,
+        }),
+      )
+
+    it('matching the person’s event by title and start is suppressed, not imported', () => {
+      const p = planTeam(matchKey('Team sync', INSTANCE_START))
+      expect(linkOf(p, INSTANCE.id!)).toEqual(
+        expect.objectContaining({
+          kind: 'instance',
+          state: 'suppressed',
+          suppression: 'match',
+          eventId: null,
+          recurringEventId: 'teamsync0001',
+          originalStartAt: INSTANCE_START,
+        }),
+      )
+      expect(p.eventInserts).toEqual([])
+      expect(p.summary).toMatchObject({ fallbackEvents: 0, fallbackMasters: 1 })
+    })
+
+    it('listed as an exception is matched the same way', () => {
+      const p = planSync(
+        state({
+          items: [TEAM, INSTANCE],
+          matches: map([[matchKey('Team sync', INSTANCE_START), 'mine']]),
+        }),
+      )
+      expect(linkOf(p, INSTANCE.id!)).toMatchObject({ state: 'suppressed', suppression: 'match' })
+      expect(p.eventInserts).toEqual([])
+    })
+
+    it.each([
+      ['title', matchKey('Standup', INSTANCE_START)],
+      ['start', matchKey('Team sync', new Date('2027-01-12T15:30:00Z'))],
+    ])('is imported when the %s differs', (_name, key) => {
+      const p = planTeam(key)
+      expect(linkOf(p, INSTANCE.id!)).toMatchObject({ kind: 'instance', state: 'active' })
+      expect(p.eventInserts).toHaveLength(1)
+    })
+
+    it('is matched only on the first sync', () => {
+      const p = planTeam(matchKey('Team sync', INSTANCE_START), { firstSync: false })
+      expect(linkOf(p, INSTANCE.id!)).toMatchObject({ kind: 'instance', state: 'active' })
+    })
+  })
+})
+
+describe('seriesMatchKey', () => {
+  it('reads only the title, first start and rule, each normalized', () => {
+    const base = seriesMatchKey(seriesRow('a'))
+    expect(seriesMatchKey(seriesRow('b', { title: ' GYM', weekdays: [3, 1, 5] }))).toBe(base)
+    // Text, zone, length and time are not the rule: the first start already fixes the time.
+    expect(
+      seriesMatchKey(
+        seriesRow('c', { description: 'x', durationMin: 90, timeZone: 'UTC', startMinutes: 1 }),
+      ),
+    ).toBe(base)
+    expect(seriesMatchKey(seriesRow('d', { startsAt: null }))).not.toBe(base)
+    expect(
+      seriesMatchKey(seriesRow('e', { freq: 'monthly', weekdays: null, dayOfMonth: 2 })),
+    ).not.toBe(
+      seriesMatchKey(
+        seriesRow('f', { freq: 'monthly', weekdays: null, nthOrdinal: 1, nthWeekday: 1 }),
+      ),
+    )
   })
 })
 
