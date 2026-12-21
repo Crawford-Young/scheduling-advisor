@@ -323,6 +323,21 @@ describe('useCheckInSave', () => {
       expect(onMeasuresSaved).not.toHaveBeenCalled()
     })
 
+    it("marks the field the server's value refusal names", async () => {
+      vi.mocked(logCheckInMeasures).mockResolvedValueOnce({
+        error: 'Value out of range for Run distance',
+        measureId: DISTANCE_ID,
+      })
+      const { result } = setup({ drafts: CHOSEN, editCount: 2, measureDrafts: EIGHT_KM })
+      act(() => result.current.save())
+      await waitFor(() =>
+        expect(result.current.error).toMatchObject({
+          text: 'Value out of range for Run distance',
+          measureId: DISTANCE_ID,
+        }),
+      )
+    })
+
     it('shows a general values message for a non-string or thrown failure', async () => {
       vi.mocked(logCheckInMeasures).mockResolvedValueOnce({ error: { fieldErrors: {} } })
       const { result } = setup({ drafts: CHOSEN, editCount: 0, measureDrafts: EIGHT_KM })

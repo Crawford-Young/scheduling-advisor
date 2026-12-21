@@ -336,6 +336,7 @@ describe('GoalPage', () => {
             seriesId: '44444444-4444-4444-8444-444444444444',
             title: 'Run',
             promptMeasureId: MEASURE_ID,
+            promptMeasureName: 'Distance',
           },
         ],
       },

@@ -1,5 +1,10 @@
 import { inputUnitOf } from '@/lib/goals/view'
-import type { CheckInMeasureEntryInput, EntryUnit } from '@/lib/schemas/goals'
+import {
+  MAX_MEASURE_VALUE,
+  canonicalEntryValue,
+  type CheckInMeasureEntryInput,
+  type EntryUnit,
+} from '@/lib/schemas/goals'
 import { fromCanonical, roundForDisplay, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 import type { CheckInPromptMeasure } from '@/server/queries/goals'
 
@@ -8,10 +13,19 @@ import type { CheckInPromptMeasure } from '@/server/queries/goals'
 // sends out. Parsing follows the goal page's log form: a typed amount, hours
 // and minutes, or Done / Not done. Every field is optional, so a blank one is
 // skipped, and emptying a pre-filled field is no change: the logged entry
-// stays until it is deleted on the goal page.
+// stays until it is deleted on the goal page. A value the server would refuse
+// (unreadable text, negative, 1,000,000 or more, a fractional count, out of
+// range once converted) is refused here first, named for its measure (#249).
 
 const MINUTES_PER_HOUR = 60
 const DONE_THRESHOLD = 0.5
+const NOT_A_NUMBER = 'Enter a number'
+const NOT_NEGATIVE = 'Enter zero or more'
+const TOO_LONG = 'Enter a shorter time'
+const TOO_LARGE = `Enter less than ${MAX_MEASURE_VALUE.toLocaleString('en-US')}`
+
+/** The number boxes a draft has. */
+export type MeasureDraftPart = 'amount' | 'hours' | 'minutes'
 
 /** What a measure's fields hold, as typed. `done` is '1', '0' or '' (not answered). */
 export interface MeasureDraft {
@@ -19,6 +33,11 @@ export interface MeasureDraft {
   readonly hours: string
   readonly minutes: string
   readonly done: string
+  /**
+   * The boxes holding text the browser could not read as a number: a number
+   * input then reports '' for it, which would otherwise read as blank.
+   */
+  readonly unreadable?: Readonly<Partial<Record<MeasureDraftPart, boolean>>>
 }
 
 export const BLANK_MEASURE_DRAFT: MeasureDraft = { amount: '', hours: '', minutes: '', done: '' }
@@ -83,18 +102,35 @@ export function measureFieldLabel(field: CheckInMeasureField): string {
   return unit === null ? field.name : `${field.name} (${unit})`
 }
 
-/** Null for a blank field, NaN for a refused (negative) one, else the typed number. */
-function parsedValue(dimension: MeasureDimension, draft: MeasureDraft): number | null {
+interface Refused {
+  /** The refusal, before the measure's name is added. */
+  readonly refused: string
+}
+
+/** Null for a blank field, the refusal for one that cannot be read, else the typed number. */
+function parsedValue(dimension: MeasureDimension, draft: MeasureDraft): number | Refused | null {
   if (dimension === 'done') return draft.done === '' ? null : Number(draft.done)
-  if (dimension === 'duration') {
-    if (draft.hours === '' && draft.minutes === '') return null
-    const hours = Number(draft.hours || 0)
-    const minutes = Number(draft.minutes || 0)
-    return Math.min(hours, minutes) < 0 ? Number.NaN : hours * MINUTES_PER_HOUR + minutes
-  }
-  if (draft.amount === '') return null
-  const value = Number(draft.amount)
-  return value < 0 ? Number.NaN : value
+  const parts: readonly MeasureDraftPart[] =
+    dimension === 'duration' ? ['hours', 'minutes'] : ['amount']
+  if (parts.some((part) => draft.unreadable?.[part] === true)) return { refused: NOT_A_NUMBER }
+  if (parts.every((part) => draft[part] === '')) return null
+  const numbers = parts.map((part) => Number(draft[part] || 0))
+  if (numbers.some(Number.isNaN)) return { refused: NOT_A_NUMBER }
+  if (Math.min(...numbers) < 0) return { refused: NOT_NEGATIVE }
+  const [first, minutes] = numbers as [number, number?]
+  return minutes === undefined ? first : first * MINUTES_PER_HOUR + minutes
+}
+
+/** Why the server would refuse a typed value, or null: its range, then its stored form. */
+function valueRefusal(field: CheckInMeasureField, value: number): string | null {
+  if (value >= MAX_MEASURE_VALUE) return field.dimension === 'duration' ? TOO_LONG : TOO_LARGE
+  const canonical = canonicalEntryValue(field.dimension, value, field.inputUnit ?? undefined)
+  return 'error' in canonical ? canonical.error : null
+}
+
+/** A refusal named for its measure, so the field at fault is marked. */
+function refusal(field: CheckInMeasureField, reason: string): MeasureEntryError {
+  return { error: `${reason} for ${field.name}`, measureId: field.id }
 }
 
 /**
@@ -110,9 +146,9 @@ export function changedMeasureEntries(
   for (const field of fields) {
     const value = parsedValue(field.dimension, drafts[field.id] ?? field.initial)
     if (value === null) continue
-    if (Number.isNaN(value)) {
-      return { error: `Enter zero or more for ${field.name}`, measureId: field.id }
-    }
+    if (typeof value !== 'number') return refusal(field, value.refused)
+    const refused = valueRefusal(field, value)
+    if (refused !== null) return refusal(field, refused)
     if (value === parsedValue(field.dimension, saved[field.id] ?? field.initial)) continue
     entries.push(
       field.inputUnit === null
