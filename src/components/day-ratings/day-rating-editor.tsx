@@ -2,8 +2,7 @@
 
 import * as React from 'react'
 import type { DayRating } from '@/lib/day-rating'
-import { DayNoteField } from './day-note-field'
-import { RatingChoice } from './rating-choice'
+import { RatingPickFields } from './rating-pick-fields'
 import { useRatingPick } from './use-rating-pick'
 
 // One day's 1-5 rating, saved on tap and clearable (cybond-specs#34): the
@@ -41,39 +40,14 @@ export function DayRatingEditor({
   const pick = useRatingPick(date, rating)
 
   return (
-    <div className="space-y-1">
-      {/* Visible prompt; the group carries the same text as its accessible name. */}
-      <p aria-hidden="true" className="text-sm font-medium">
-        {label}
-      </p>
-      <RatingChoice
-        label={label}
-        subject={subject}
-        value={pick.shown}
-        onChange={pick.rate}
-        onClear={() => pick.rate(null)}
-        busy={pick.busy}
-      />
-      {/* Always mounted, so a cleared rating never reads as the field going away. */}
-      <DayNoteField
-        date={date}
-        rating={pick.shown}
-        note={note}
-        subject={subject}
-        busy={pick.saving}
-        cleared={pick.cleared}
-        onSaving={pick.noteSaveStarted}
-        onSaved={pick.noteSaveLanded}
-        onEdited={pick.noteEdited}
-      />
-      <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
-        {pick.status}
-      </p>
-      {/* Always mounted so it is a live region before text arrives; keyed so the
-          same message twice is a new node, announced again. */}
-      <p role="alert" className="text-destructive-text text-sm empty:hidden">
-        {pick.error !== null && <span key={pick.error.id}>{pick.error.text}</span>}
-      </p>
-    </div>
+    <RatingPickFields
+      pick={pick}
+      date={date}
+      note={note}
+      label={label}
+      subject={subject}
+      clearable
+      className="space-y-1"
+    />
   )
 }
