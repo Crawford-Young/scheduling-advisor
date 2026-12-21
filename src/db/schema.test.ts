@@ -89,7 +89,7 @@ it('events carries a visibility column with the enum values and a private defaul
   expect(events.visibility.enumValues).toEqual(['public', 'friends', 'busy', 'private'])
 })
 
-it('events is indexed for the per-user start read, the per-series slot reads and the series FK (#373, #599, #659)', () => {
+it('events is indexed for the per-user start read, the per-series slot reads, the series FK and the due reminder read (#373, #599, #659, #657)', () => {
   const indexes = getTableConfig(events).indexes.map((index) => [
     index.config.name,
     index.config.columns.map((column) => ('name' in column ? column.name : null)),
@@ -100,6 +100,7 @@ it('events is indexed for the per-user start read, the per-series slot reads and
     ['events_user_start_idx', ['user_id', 'start_at'], false, true],
     ['events_user_series_start_idx', ['user_id', 'series_id', 'start_at'], false, true],
     ['events_series_id_idx', ['series_id'], false, true],
+    ['events_user_end_idx', ['user_id', 'end_at'], false, true],
   ])
 })
 
