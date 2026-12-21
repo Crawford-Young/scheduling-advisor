@@ -2,11 +2,17 @@ import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
+// CI runs of 244-709 s spend 42-52% importing modules across workers; under that load ten
+// unrelated tests hit vitest's 5 s default (#602). The suite budget, not any one test, is
+// what depends on runner speed, so it gets the headroom.
+const TEST_TIMEOUT_MS = 15_000
+
 export default defineConfig({
   plugins: [react()],
   test: {
     environment: 'happy-dom',
     globals: true,
+    testTimeout: TEST_TIMEOUT_MS,
     setupFiles: ['./tests/setup.ts'],
     // tests/integration needs a real Postgres: `just integration` (vitest.integration.config.ts).
     exclude: ['**/node_modules/**', '**/tests/e2e/**', '**/tests/integration/**'],
