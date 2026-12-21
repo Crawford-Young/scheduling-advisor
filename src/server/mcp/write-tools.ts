@@ -87,14 +87,15 @@ import {
 // update or a delete first reads whether it would touch a fixed row and
 // refuses, and then passes `unlessFixed` so the write itself carries the same
 // condition: an event fixed in the app after the read is still not touched.
-// The same option keeps a delete from removing a goal's done event. The
+// The same option keeps a delete from removing an active goal's done event
+// (an archived goal protects nothing, #279). The
 // options and refusals below are frozen: shared by every call, so no code
 // that runs later can switch a guard off for all of them.
 
 /** What an agent is told when its write would touch a fixed event. */
 export const FIXED_EVENT_MESSAGE = 'That event is fixed. Change it in Cybond yourself.'
 /**
- * What an agent is told when its delete would remove a goal's done event. It
+ * What an agent is told when its delete would remove an active goal's done event. It
  * names no goal: the person sees which one in the app, and deletes there.
  */
 export const GOAL_DONE_EVENT_MESSAGE =
