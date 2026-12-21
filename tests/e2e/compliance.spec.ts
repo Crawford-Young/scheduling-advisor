@@ -166,3 +166,11 @@ test('the login page is fully visible with JavaScript disabled', async ({ browse
   expect(transparent).toBe(0)
   await context.close()
 })
+
+test('the http e2e build serves a CSP without upgrade-insecure-requests (#484)', async ({
+  request,
+}) => {
+  const csp = (await request.get('/login')).headers()['content-security-policy'] ?? ''
+  expect(csp).toContain("frame-ancestors 'none'")
+  expect(csp).not.toContain('upgrade-insecure-requests')
+})
