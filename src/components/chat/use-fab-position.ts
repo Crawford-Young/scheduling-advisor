@@ -1,19 +1,30 @@
 'use client'
 import * as React from 'react'
 import { STICKY_ACTION_BAR_HEIGHT_VAR } from '@/components/ui-shims/sticky-action-bar'
+import {
+  FAB_GAP_REM,
+  FAB_INSET_REM,
+  FAB_SIZE_REM,
+  FAB_TOP_CLEARANCE_VAR,
+  TOPBAR_HEIGHT_REM,
+  remToPx,
+} from '@/lib/fab-layout'
 
 export const DRAG_THRESHOLD_PX = 5
 // Padding kept from the open right/bottom viewport edges (no app chrome there).
-export const FAB_PADDING_PX = 24
+export const FAB_PADDING_PX = remToPx(FAB_INSET_REM)
 // "Barely not touching" clearance kept between the fab/panel and the app
 // chrome bars (topbar, sidebar).
 export const BAR_GAP_PX = 8
-const TOPBAR_HEIGHT_PX = 48
+const TOPBAR_HEIGHT_PX = remToPx(TOPBAR_HEIGHT_REM)
 // Clears the app topbar by BAR_GAP_PX. The fab is hidden on /chat so all
 // fab-visible pages share this bar.
 export const FAB_TOP_PADDING_PX = TOPBAR_HEIGHT_PX + BAR_GAP_PX
 
-const FAB_SIZE_PX = 56
+const FAB_SIZE_PX = remToPx(FAB_SIZE_REM)
+// Where a top-right fab ends, and a gap below it: content that sticks near the
+// top (the session page's details column) starts below this while it rests there.
+const TOP_RIGHT_CLEARANCE = `${FAB_TOP_PADDING_PX + FAB_SIZE_PX + remToPx(FAB_GAP_REM)}px`
 const PANEL_WIDTH_PX = 380
 const PANEL_HEIGHT_PX = 560
 const STORAGE_KEY = 'chat-fab-position'
@@ -326,6 +337,17 @@ export function useFabPosition(): UseFabPositionResult {
       sidebarObserver?.disconnect()
     }
   }, [])
+
+  const restingCorner = (storedPosition ?? DEFAULT_POSITION).corner
+  React.useEffect(() => {
+    const root = document.documentElement
+    if (restingCorner === 'top-right')
+      root.style.setProperty(FAB_TOP_CLEARANCE_VAR, TOP_RIGHT_CLEARANCE)
+    else root.style.removeProperty(FAB_TOP_CLEARANCE_VAR)
+    return () => {
+      root.style.removeProperty(FAB_TOP_CLEARANCE_VAR)
+    }
+  }, [restingCorner])
 
   const currentPixel = React.useMemo<FabPixelPosition>(
     () =>

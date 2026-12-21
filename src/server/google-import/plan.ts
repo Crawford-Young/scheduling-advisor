@@ -13,6 +13,7 @@ import {
   type GoogleImportSummary,
   type GoogleLinkKind,
   type GoogleLinkState,
+  type GoogleLinkSuppression,
 } from '@/lib/google-import'
 import {
   MAPPER_VERSION,
@@ -230,7 +231,21 @@ export interface LinkWrite {
    * it (the person deleted the row in Cybond) still owns. Never cleared by the upsert.
    */
   readonly releasedAt?: Date
+  /**
+   * Why a suppressed link maps to nothing (#406): `deleted` when its row is
+   * gone, which Restore brings back; `match` when a row the import does not own
+   * stands for it, which Restore keeps. Every write to `suppressed` names one.
+   */
+  readonly suppression?: GoogleLinkSuppression
 }
+
+/** A link suppressed because its row is gone (#406): Restore brings the item back. */
+const DELETED = {
+  state: 'suppressed',
+  suppression: 'deleted',
+} as const satisfies Partial<LinkWrite>
+/** A link suppressed because a row the import does not own stands for it (#406): Restore keeps it. */
+const MATCH = { state: 'suppressed', suppression: 'match' } as const satisfies Partial<LinkWrite>
 
 /** A stored link whose null iCalUID this run's listed item fills (#377), whatever its state. */
 export interface UidFill {
@@ -1135,7 +1150,7 @@ export function planSync(input: SyncState): SyncPlan {
       if (!kinds.includes(link.kind as GoogleLinkKind) || keep(link)) continue
       write(
         drop && removeEvent(link.eventId)
-          ? linkWrite(link, { state: 'suppressed', eventId: null, seriesId: null, releasedAt: now })
+          ? linkWrite(link, { ...DELETED, eventId: null, seriesId: null, releasedAt: now })
           : linkWrite(link, { state: 'detached' }),
       )
     }
@@ -1208,7 +1223,7 @@ export function planSync(input: SyncState): SyncPlan {
   const updateEvent = (link: LinkRow, etag: string, fields: EventFields): boolean => {
     const event = state.events.get(link.eventId!)
     if (!event || !changeable(event, now)) {
-      write(linkWrite(link, { state: event ? 'detached' : 'suppressed' }, etag))
+      write(linkWrite(link, event ? { state: 'detached' } : DELETED, etag))
       return false
     }
     if (event.editedSinceSync === true && merge.donated.has(link.googleEventId)) {
@@ -1247,7 +1262,7 @@ export function planSync(input: SyncState): SyncPlan {
       plan.instanceRetags.push(link.googleEventId)
       return
     }
-    const suppressed = linkWrite(link, { kind: 'override', state: 'suppressed' })
+    const suppressed = linkWrite(link, { kind: 'override', ...DELETED })
     retagged.set(link.googleEventId, suppressed)
     write(suppressed)
   }
@@ -1457,7 +1472,7 @@ export function planSync(input: SyncState): SyncPlan {
       if (!at || !end) {
         write(
           !row.editedSinceSync && removeEvent(row.id)
-            ? linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now })
+            ? linkWrite(link, { ...DELETED, eventId: null, releasedAt: now })
             : linkWrite(link, { state: 'detached' }),
         )
         continue
@@ -1524,7 +1539,7 @@ export function planSync(input: SyncState): SyncPlan {
           fresh(id, 'override', RDATE_ETAG, { ...extra, eventId, icalUid: item.iCalUID ?? null }),
         )
       } else if (isRdateLink(prior) && prior.state === 'active') {
-        if (prior.eventId === null) write(linkWrite(prior, { state: 'suppressed' }))
+        if (prior.eventId === null) write(linkWrite(prior, DELETED))
         else updateEvent(prior, RDATE_ETAG, rdateFields(item, mapped, at))
       }
     }
@@ -1553,7 +1568,7 @@ export function planSync(input: SyncState): SyncPlan {
   const updateSeries = (link: LinkRow, item: Item, mapped: MappedGoogleSeries): void => {
     const current = state.series.get(link.seriesId!)
     if (!current || current.fixed) {
-      write(linkWrite(link, { state: current ? 'detached' : 'suppressed' }, item.etag))
+      write(linkWrite(link, current ? { state: 'detached' } : DELETED, item.etag))
       return
     }
     const fields = seriesFields(item, mapped)
@@ -1629,7 +1644,7 @@ export function planSync(input: SyncState): SyncPlan {
     const matched =
       state.firstSync && !link && state.matches.get(matchKey(fields.title, fields.startAt!))
     if (matched) {
-      write(fresh(item.id, 'event', item.etag, { state: 'suppressed' }))
+      write(fresh(item.id, 'event', item.etag, MATCH))
       return
     }
     createEvent(item, fields, 'event')
@@ -1659,7 +1674,7 @@ export function planSync(input: SyncState): SyncPlan {
       write(linkWrite(link, { state: 'detached', releasedAt: now }, etag))
       return
     }
-    write(linkWrite(link, { state: 'suppressed', eventId: null, releasedAt: now }, etag))
+    write(linkWrite(link, { ...DELETED, eventId: null, releasedAt: now }, etag))
   }
 
   /**
@@ -1685,7 +1700,7 @@ export function planSync(input: SyncState): SyncPlan {
     if (!taken) return undefined
     if (taken.state !== 'active') {
       const extra = { recurringEventId: masterId, originalStartAt: original }
-      write(fresh(item.id, 'override', item.etag, { ...extra, state: 'suppressed' }))
+      write(fresh(item.id, 'override', item.etag, { ...extra, ...MATCH }))
       return null
     }
     plan.linkDeletes.push(taken.googleEventId)
@@ -1741,7 +1756,7 @@ export function planSync(input: SyncState): SyncPlan {
     }
     const fields = eventFields(item, timeZone)
     if (!slotFree || fields === null) {
-      write(fresh(item.id, 'override', item.etag, { ...base, state: 'suppressed' }))
+      write(fresh(item.id, 'override', item.etag, { ...base, ...MATCH }))
       return
     }
     createEvent(item, fields, 'override', base, seriesId)
@@ -1781,7 +1796,7 @@ export function planSync(input: SyncState): SyncPlan {
     if (link && !isLive(link)) {
       // A target-less link the sync has not marked yet (the person deleted the
       // Cybond row) is marked suppressed; a suppressed or detached one is never written.
-      if (link.state === 'active') write(linkWrite(link, { state: 'suppressed' }))
+      if (link.state === 'active') write(linkWrite(link, DELETED))
       return
     }
     // A fallback master the mapper now reads converts under an unchanged etag (#756).

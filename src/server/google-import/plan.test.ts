@@ -244,7 +244,11 @@ describe('planSync: first sync', () => {
   )
 
   it('suppresses a title-and-start match and never imports or touches it', () => {
-    expect(linkOf(plan, 'dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(plan, 'dentist0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'match',
+      eventId: null,
+    })
     expect(plan.eventInserts.some((e) => e.title === 'Dentist')).toBe(false)
     expect(plan.eventUpdates).toEqual([])
     expect(plan.eventDeletes).toEqual([])
@@ -356,7 +360,11 @@ describe('planSync: what is never written', () => {
       }),
     )
     expect(p.links).toEqual([
-      expect.objectContaining({ googleEventId: 'dentist0001', state: 'suppressed' }),
+      expect.objectContaining({
+        googleEventId: 'dentist0001',
+        state: 'suppressed',
+        suppression: 'deleted',
+      }),
     ])
     expect(p.unknownKinds).toBe(1)
     expect(p.eventInserts).toEqual([])
@@ -398,7 +406,11 @@ describe('planSync: Google changes', () => {
       { id: 'e1', fields: expect.objectContaining({ startAt: new Date('2027-01-08T16:00:00Z') }) },
     ])
     expect(p.eventDeletes).toEqual(['e2'])
-    expect(linkOf(p, 'conference0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'conference0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      eventId: null,
+    })
     expect(linkOf(p, 'dentist0001')).toMatchObject({ etag: '"3410000000000010"', state: 'active' })
     expect(p.summary).toMatchObject({ updated: 1, removed: 1 })
   })
@@ -428,14 +440,18 @@ describe('planSync: Google changes', () => {
     const p = planSync(
       state({ items: [INCREMENTAL[0]!], links: map([['dentist0001', dentistLink]]) }),
     )
-    expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'suppressed' })
+    expect(linkOf(p, 'dentist0001')).toMatchObject({ state: 'suppressed', suppression: 'deleted' })
     const q = planSync(
       state({
         items: [{ ...CONFERENCE, status: 'cancelled' }],
         links: map([['conference0001', conferenceLink]]),
       }),
     )
-    expect(linkOf(q, 'conference0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(q, 'conference0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      eventId: null,
+    })
   })
 
   it('rebuilds a changed series: upcoming loose occurrences go, kept ones and missing slots stay', () => {
@@ -518,7 +534,7 @@ describe('planSync: Google changes', () => {
     expect(fixed.seriesUpdates).toEqual([])
     expect(linkOf(fixed, 'gym0001')).toMatchObject({ state: 'detached' })
     const gone = planSync(state({ items, links }))
-    expect(linkOf(gone, 'gym0001')).toMatchObject({ state: 'suppressed' })
+    expect(linkOf(gone, 'gym0001')).toMatchObject({ state: 'suppressed', suppression: 'deleted' })
   })
 
   it('ends a deleted series (past occurrences stay) and detaches its link; a fixed one is left whole', () => {
@@ -1225,6 +1241,7 @@ describe('planSync: Google changes', () => {
     expect(linkOf(fixedSlot, item.id!)).toMatchObject({
       kind: 'override',
       state: 'suppressed',
+      suppression: 'match',
       eventId: null,
     })
     const fixedOverride = planSync(
@@ -1303,6 +1320,7 @@ describe('planSync: Google changes', () => {
       expect(linkOf(override, item.id!)).toMatchObject({
         kind: 'override',
         state: 'suppressed',
+        suppression: 'match',
         eventId: null,
       })
       const cancel = planSync(state({ ...at, items: [{ ...item, status: 'cancelled' }] }))
@@ -1649,7 +1667,7 @@ describe('planSync: fallback masters', () => {
       }),
     )
     expect(p.eventDeletes).toEqual(['ea'])
-    expect(linkOf(p, 'teamsync0001')).toMatchObject({ state: 'suppressed' })
+    expect(linkOf(p, 'teamsync0001')).toMatchObject({ state: 'suppressed', suppression: 'deleted' })
   })
 
   it('applies a changed or cancelled instance listed on its own, and ignores a cancelled unknown one', () => {
@@ -2122,7 +2140,11 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
       { id: 's-new', fields: { until: NOW } },
       { id: 's-old', fields: { until: NOW } },
     ])
-    expect(linkOf(p, 'gone')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'gone')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      eventId: null,
+    })
     // In the window but past: the row stays and the link is detached.
     expect(linkOf(p, 'gone-at-from')).toMatchObject({ state: 'detached', eventId: 'e-at-from' })
     // A fixed row stays and its link is detached, as for a cancelled item.
@@ -2130,10 +2152,21 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
     expect(linkOf(p, 'gone-series')).toMatchObject({ state: 'detached', seriesId: 's-new' })
     expect(linkOf(p, 'old-series')).toMatchObject({ state: 'detached', seriesId: 's-old' })
     expect(linkOf(p, 'ending-series')).toMatchObject({ state: 'detached', seriesId: 's-ending' })
-    expect(linkOf(p, 'gone-fallback')).toMatchObject({ state: 'suppressed' })
-    expect(linkOf(p, 'gone-fallback_1')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'gone-fallback')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+    })
+    expect(linkOf(p, 'gone-fallback_1')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      eventId: null,
+    })
     // A child retires with its master.
-    expect(linkOf(p, 'override')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'override')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      eventId: null,
+    })
     expect(p.summary.removed).toBe(5)
     // Before the listed window (an old one-off, a series ended before it, a
     // fallback whose last instance link is before it), listed, not live, or an
@@ -2204,12 +2237,20 @@ describe('planSync: a series Google deleted takes its children with it (review 3
   const expectChildrenRetired = (p: ReturnType<typeof planSync>): void => {
     expect(p.eventDeletes).toEqual(['e-ov'])
     expect(linkOf(p, 'gym')).toMatchObject({ state: 'detached', seriesId: 's1' })
-    expect(linkOf(p, 'gym_ov')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'gym_ov')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      eventId: null,
+    })
     // A past or fixed override's row stays: its link is detached.
     expect(linkOf(p, 'gym_past')).toMatchObject({ state: 'detached', eventId: 'e-past' })
     expect(linkOf(p, 'gym_fixed')).toMatchObject({ state: 'detached', eventId: 'e-fixed' })
     // A cancelled slot has no row to delete; a suppressed link holds no target.
-    expect(linkOf(p, 'gym_cancel')).toMatchObject({ state: 'suppressed', seriesId: null })
+    expect(linkOf(p, 'gym_cancel')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      seriesId: null,
+    })
     expect(linkOf(p, 'gym_gone')).toBeUndefined()
     expect(linkOf(p, 'other_ov')).toBeUndefined()
     expect(p.links.filter((l) => l.state === 'active')).toEqual([])
@@ -2454,10 +2495,14 @@ describe('planSync: a series Google deleted releases its item (#377)', () => {
       }),
     )
     for (const id of ['dentist', 'gym_ov']) {
-      expect(linkOf(p, id)).toMatchObject({ state: 'suppressed', releasedAt: NOW })
+      expect(linkOf(p, id)).toMatchObject({
+        state: 'suppressed',
+        suppression: 'deleted',
+        releasedAt: NOW,
+      })
     }
     // The person deleted this row in Cybond: suppressed, not released, so it still owns.
-    expect(linkOf(p, 'mine')).toMatchObject({ state: 'suppressed' })
+    expect(linkOf(p, 'mine')).toMatchObject({ state: 'suppressed', suppression: 'deleted' })
     expect(linkOf(p, 'mine')).not.toHaveProperty('releasedAt')
   })
 
@@ -2703,6 +2748,7 @@ describe('planSync: the iCalUID (#377 import once)', () => {
     )
     expect(linkOf(p, 'dentist0001')).toMatchObject({
       state: 'suppressed',
+      suppression: 'match',
       icalUid: 'dentist0001@google.com',
     })
   })
@@ -3877,7 +3923,11 @@ describe('planSync: RDATE occurrences (#756)', () => {
         }),
       )
       expect(p.eventInserts).toEqual([])
-      expect(linkOf(p, 'weekend0001_other')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(linkOf(p, 'weekend0001_other')).toMatchObject({
+        state: 'suppressed',
+        suppression: 'deleted',
+        eventId: null,
+      })
       expect(p.linkDeletes).toEqual([instanceId(nov(3, 14))])
     })
 
@@ -3894,7 +3944,11 @@ describe('planSync: RDATE occurrences (#756)', () => {
       )
       expect(p.eventInserts).toEqual([])
       expect(p.eventUpdates).toEqual([])
-      expect(linkOf(p, 'weekend0001_other')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(linkOf(p, 'weekend0001_other')).toMatchObject({
+        state: 'suppressed',
+        suppression: 'match',
+        eventId: null,
+      })
       expect(p.linkDeletes).toEqual([])
     })
   })
@@ -4114,7 +4168,10 @@ describe('planSync: RDATE occurrences (#756)', () => {
         }),
       )
       expect(p.eventInserts).toEqual([])
-      expect(linkOf(p, instanceId(nov(3, 14)))).toMatchObject({ state: 'suppressed' })
+      expect(linkOf(p, instanceId(nov(3, 14)))).toMatchObject({
+        state: 'suppressed',
+        suppression: 'deleted',
+      })
     })
 
     it('leaves the RDATEs of a fixed series alone', () => {
@@ -4670,7 +4727,11 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       eventId: null,
       releasedAt: NOW,
     })
-    expect(linkOf(p, 'tw_nostart')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(linkOf(p, 'tw_nostart')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+      eventId: null,
+    })
     expect(linkOf(p, 'tw_exheld')).toMatchObject({ state: 'detached', eventId: 'e_exheld' })
     // A row the person deleted keeps its slot as a suppressed override, through
     // the retag UPDATE (#765); a link whose row is only unread is left as it is.
@@ -4803,6 +4864,7 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       expect(linkOf(p, 'tw_unmarked')).toMatchObject({
         kind: 'override',
         state: 'suppressed',
+        suppression: 'deleted',
         eventId: null,
         recurringEventId: 'twice0001',
         originalStartAt: feb(25),
@@ -4819,7 +4881,11 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
 
     it('lets a same-run child of a target-less link read the suppressed override', () => {
       const p = convert([TWICE, child('tw_unmarked', feb(25), { etag: '"c3"' })])
-      expect(linkOf(p, 'tw_unmarked')).toMatchObject({ kind: 'override', state: 'suppressed' })
+      expect(linkOf(p, 'tw_unmarked')).toMatchObject({
+        kind: 'override',
+        state: 'suppressed',
+        suppression: 'deleted',
+      })
       expect(p.eventInserts).toEqual([])
     })
 

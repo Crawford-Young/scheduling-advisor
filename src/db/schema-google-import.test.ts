@@ -5,6 +5,7 @@ import {
   GOOGLE_CALENDAR_ACCESS_ROLES,
   GOOGLE_LINK_KINDS,
   GOOGLE_LINK_STATES,
+  GOOGLE_LINK_SUPPRESSIONS,
 } from '@/lib/google-import'
 
 // cybond-specs#44: Google Calendar import (migration 0043). One state row per
@@ -138,6 +139,12 @@ describe('GOOGLE_LINK_STATES', () => {
   })
 })
 
+describe('GOOGLE_LINK_SUPPRESSIONS', () => {
+  it('names a first-sync match and a deleted row (#406)', () => {
+    expect([...GOOGLE_LINK_SUPPRESSIONS]).toEqual(['match', 'deleted'])
+  })
+})
+
 describe('googleEventLinks', () => {
   it('links one Google event per person and calendar', () => {
     expect(getTableName(googleEventLinks)).toBe('google_event_links')
@@ -211,6 +218,16 @@ describe('googleEventLinks', () => {
     expectInstants([t.releasedAt])
   })
 
+  it('carries a nullable suppression kind, set on a suppressed link only (#406, migration 0058)', () => {
+    const t = googleEventLinks
+    expect(t.suppression.name).toBe('suppression')
+    expect(t.suppression.getSQLType()).toBe('text')
+    expect(t.suppression.notNull).toBe(false)
+    // No default: a link the old code writes reads null, which Restore keeps.
+    expect(t.suppression.hasDefault).toBe(false)
+    expect(t.suppression.enumValues).toEqual([...GOOGLE_LINK_SUPPRESSIONS])
+  })
+
   it('checks the target, the kind and its shape in the database', () => {
     expect(checkNamesOf(googleEventLinks)).toEqual([
       'google_event_links_calendar_id_not_alias',
@@ -219,6 +236,7 @@ describe('googleEventLinks', () => {
       'google_event_links_kind_shape',
       'google_event_links_kind_valid',
       'google_event_links_state_valid',
+      'google_event_links_suppression_valid',
       'google_event_links_target_count',
     ])
   })
