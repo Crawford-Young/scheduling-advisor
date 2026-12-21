@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -468,7 +468,7 @@ describe('MyGear', () => {
       await screen.findByText('Added Rope to Workout')
     })
 
-    it('clears a field error raised while an add was open once that add saves', async () => {
+    it('keeps a field error raised while an add was open when that add saves', async () => {
       const user = userEvent.setup()
       const call = deferred()
       addGear.mockReturnValueOnce(call.promise)
@@ -476,11 +476,10 @@ describe('MyGear', () => {
       await user.type(nameInput('Workout'), 'Rope{Enter}')
       await user.type(nameInput('Workout'), '  {Enter}')
       expect(screen.getByRole('alert')).toHaveTextContent('Enter a name')
-      expect(nameInput('Workout')).toHaveAttribute('aria-invalid', 'true')
       call.settle({ data: { id: SAVED_ID, name: 'Rope', seriesId: WORKOUT_ID } })
       await screen.findByText('Added Rope to Workout')
-      expect(screen.queryByRole('alert')).toBeNull()
-      expect(nameInput('Workout')).not.toHaveAttribute('aria-invalid')
+      expect(screen.getByRole('alert')).toHaveTextContent('Enter a name')
+      expect(nameInput('Workout')).toHaveAttribute('aria-invalid', 'true')
     })
 
     it('keeps the alert of a later failed save when an earlier add saves', async () => {
@@ -711,6 +710,46 @@ describe('MyGear', () => {
       call.settle({ error: 'Failed to save gear', code: 'failed' })
       await screen.findByRole('alert')
       expect(screen.getByRole('button', { name: 'Remove Bench' })).toHaveFocus()
+    })
+  })
+
+  describe('a tap on a control that does not hold focus', () => {
+    it('leaves focus alone when a suggestion is added', () => {
+      render(<MyGear gear={gear()} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Add dumbbells to Workout' }))
+      expect(addGear).toHaveBeenCalledWith({ name: 'Dumbbells', seriesId: WORKOUT_ID })
+      expect(document.body).toHaveFocus()
+    })
+
+    it("does not take the section's last suggestion's new chip for a focus target", async () => {
+      render(<MyGear gear={gear()} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Add e-reader to Read' }))
+      await screen.findByRole('button', { name: 'Remove E-reader' })
+      expect(document.body).toHaveFocus()
+    })
+
+    it('leaves focus alone when an item is removed', () => {
+      render(<MyGear gear={gear({ workout: [BENCH, BIKE] })} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      expect(removeGear).toHaveBeenCalledWith({ id: BENCH.id })
+      expect(document.body).toHaveFocus()
+    })
+  })
+
+  describe('a held Enter', () => {
+    const held = { key: 'Enter', repeat: true }
+    const first = { key: 'Enter', repeat: false }
+
+    it.each([
+      ['a remove button', () => screen.getByRole('button', { name: 'Remove Bench' })],
+      ['a suggestion', () => screen.getByRole('button', { name: 'Add dumbbells to Workout' })],
+      ['the Add button', () => screen.getByRole('button', { name: 'Add to Workout' })],
+      ['a name field', () => nameInput('Workout')],
+    ])('is not a repeat tap on %s', (_name, control) => {
+      render(<MyGear gear={gear({ workout: [BENCH] })} />)
+      expect(fireEvent.keyDown(control(), held)).toBe(false)
+      expect(fireEvent.keyDown(control(), first)).toBe(true)
+      expect(fireEvent.keyDown(control(), { key: 'a', repeat: true })).toBe(true)
     })
   })
 
