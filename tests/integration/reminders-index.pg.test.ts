@@ -26,9 +26,16 @@ const PAST_ROWS = 20_000
 const MS_PER_MINUTE = 60_000
 const LEAD = 10
 const DURATION_MIN = 45
-/** Rows of the owner's not yet ended: two due now, one later today. */
+/** Rows of the owner's near now: two due now, one later today. */
 const NEAR_TERM_ROWS = 3
 const LATER_START_MIN = 180
+/**
+ * Rows of the owner's past the read's 60-minute horizon: one a week for the
+ * coming weeks, as series generation fills a weekly series ahead. Not yet
+ * ended, so they sit inside the index range and the filter drops them.
+ */
+const FUTURE_WEEKS = 4
+const MINUTES_PER_WEEK = 7 * 24 * 60
 
 interface PlanNode {
   readonly 'Node Type': string
@@ -107,8 +114,11 @@ beforeAll(async () => {
       from generate_series(1, ${PAST_ROWS}) as g`)
   }
   const near = [minutesFromNow(5), minutesFromNow(-5), minutesFromNow(LATER_START_MIN)]
+  const future = Array.from({ length: FUTURE_WEEKS }, (_, week) =>
+    minutesFromNow((week + 1) * MINUTES_PER_WEEK),
+  )
   await db.insert(events).values(
-    near.map((startAt) => ({
+    [...near, ...future].map((startAt) => ({
       userId: OWNER,
       title: 'Strength',
       startAt,
@@ -134,7 +144,7 @@ describe('the due reminder read on a long history (#657)', () => {
     const scans = nodesOf(plan).filter((node) => node['Relation Name'] === 'events')
     expect(scans).toHaveLength(1)
     const scan = scans[0]!
-    const index = [scan, ...nodesOf(scan)].find((node) => node['Index Name'] !== undefined)
+    const index = nodesOf(scan).find((node) => node['Index Name'] !== undefined)
     expect(index?.['Index Name']).toBe('events_user_end_idx')
     expect(index?.['Index Cond']).toContain('end_at >')
 
@@ -144,6 +154,7 @@ describe('the due reminder read on a long history (#657)', () => {
         (scan['Rows Removed by Filter'] ?? 0) +
         (scan['Rows Removed by Index Recheck'] ?? 0)) *
       loops
-    expect(read).toBeLessThanOrEqual(NEAR_TERM_ROWS)
+    // Every row the index range holds, near now or weeks ahead; never the past ones.
+    expect(read).toBeLessThanOrEqual(NEAR_TERM_ROWS + FUTURE_WEEKS)
   })
 })
