@@ -9,7 +9,11 @@ import { describe, it, expect, vi } from 'vitest'
 // app and could not fail.
 vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }))
 
-import { loginCallbackTarget } from '@/lib/login-callback'
+import {
+  isSignedOutActionError,
+  loginCallbackTarget,
+  SIGNED_OUT_ACTION_MESSAGE,
+} from '@/lib/login-callback'
 
 import {
   compileMatcher,
@@ -237,6 +241,86 @@ describe('proxy handler', () => {
     it('says nothing about the request in the 401', async () => {
       const response = await proxy(proxyRequest('/api/chat?conversation=abc123'))
       expect(await response.text()).toBe('{"error":"Unauthorized"}')
+    })
+  })
+
+  // #485: a server action is a POST to the page's own address carrying Next's
+  // `Next-Action` header. A redirect to /login there was followed by `fetch`
+  // and answered `{}`, which Next's client threw as "An unexpected response".
+  // The 401 is plain text because Next's client throws a 4xx `text/plain`
+  // answer as an Error carrying the body, so the caller can tell signed out
+  // from any other failure (`isSignedOutActionError`).
+  describe('a signed-out server-action POST', () => {
+    const ACTION_ID = '7f3a9c'
+
+    function actionRequest(target: string, actionId = ACTION_ID) {
+      const request = proxyRequest(target, { method: 'POST' })
+      request.headers.set('next-action', actionId)
+      return request
+    }
+
+    it.each([
+      '/calendar',
+      '/calendar?view=week&date=2026-12-10',
+      `/goals/${GOAL_ID}/edit`,
+      '/chat/abc123',
+      '/oauth/consent?client_id=dcr_abc&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb&state=xyz',
+    ])('gets a plain-text 401 from %s, not a redirect', async (target) => {
+      const response = await proxy(actionRequest(target))
+      expect(response.status).toBe(401)
+      expect(passedThrough(response)).toBe(false)
+      expect(response.headers.get('location')).toBeNull()
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      // Exactly `text/plain`: Next's client passes the body on only then.
+      expect(response.headers.get('content-type')).toBe('text/plain')
+      const body = await response.text()
+      expect(body).toBe(SIGNED_OUT_ACTION_MESSAGE)
+      expect(isSignedOutActionError(new Error(body))).toBe(true)
+    })
+
+    it('answers an action id of any value, an empty one included, as Next reads it', async () => {
+      const response = await proxy(actionRequest('/calendar', ''))
+      expect(response.status).toBe(401)
+    })
+
+    it('says nothing about the request in the 401', async () => {
+      const response = await proxy(actionRequest('/u/someone?as=friend'))
+      expect(await response.text()).toBe('Unauthorized')
+    })
+
+    // The header only picks the shape of a refusal: an action is always a POST,
+    // so a GET carrying it is a page request and is redirected as one.
+    it.each(['GET', 'HEAD'])(
+      'still redirects a signed-out %s that carries the header',
+      async (method) => {
+        const request = proxyRequest('/calendar', { method })
+        request.headers.set('next-action', ACTION_ID)
+        const response = await proxy(request)
+        expect(response.status).toBe(307)
+        expect(passedThrough(response)).toBe(false)
+      },
+    )
+
+    it('keeps the JSON 401 on an API path', async () => {
+      const response = await proxy(actionRequest('/api/chat'))
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'Unauthorized' })
+    })
+
+    it.each(['/api/auth/session', '/api/health', '/api/stripe/webhook', '/login'])(
+      'still lets a signed-out action-headed POST through to %s',
+      async (pathname) => {
+        expect(passedThrough(await proxy(actionRequest(pathname)))).toBe(true)
+      },
+    )
+
+    it('lets a signed-in action through, stamped with its address', async () => {
+      const request = proxyRequest('/calendar?view=week', { method: 'POST', signedIn: true })
+      request.headers.set('next-action', ACTION_ID)
+      const response = await proxy(request)
+      expect(passedThrough(response)).toBe(true)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-middleware-request-x-pathname')).toBe('/calendar?view=week')
     })
   })
 

@@ -5,6 +5,7 @@ import { axe } from 'jest-axe'
 import { MeasureProposalCard } from './measure-proposal-card'
 import { logMeasureEntry } from '@/server/actions/measures'
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
+import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 vi.mock('@/lib/ui', () => ({
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -19,6 +20,11 @@ vi.mock('@/lib/ui', () => ({
 }))
 
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
+
+// #485: the proxy answers a signed-out server action 401, thrown as this error.
+const SIGNED_OUT = new Error(SIGNED_OUT_ACTION_MESSAGE)
+const noticeSignedOutMock = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
+vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut: noticeSignedOutMock }))
 
 const logMeasureEntryMock = vi.mocked(logMeasureEntry)
 
@@ -41,6 +47,8 @@ describe('MeasureProposalCard', () => {
   beforeEach(() => {
     logMeasureEntryMock.mockReset()
     logMeasureEntryMock.mockResolvedValue({ data: { id: 'entry-1' } })
+    noticeSignedOutMock.mockReset()
+    noticeSignedOutMock.mockImplementation((error) => isSignedOutActionError(error))
   })
 
   afterEach(() => {
@@ -101,6 +109,19 @@ describe('MeasureProposalCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't log the entry. Try again.")
     expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+  })
+
+  it('shows the signed-out notice and keeps the proposal open when the session has ended', async () => {
+    logMeasureEntryMock.mockRejectedValue(SIGNED_OUT)
+    const append = vi.fn()
+    render(<MeasureProposalCard proposal={proposal()} append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(SIGNED_OUT))
+    // No "Try again": a retry signed out is refused again.
+    await waitFor(() => expect(screen.getByRole('button', { name: /confirm/i })).toBeEnabled())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(append).not.toHaveBeenCalled()
   })
 
   it('sends no unit for a measure that takes none', async () => {

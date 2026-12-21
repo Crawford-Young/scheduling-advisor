@@ -18,6 +18,7 @@ import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
+import { SIGN_IN_AGAIN_LABEL, SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import { HTTP_CONFLICT, turnInFlightPlace } from '@/lib/chat/turn-in-flight'
 import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
@@ -95,8 +96,8 @@ const REFUSED_RECOVERY: ErrorRecovery = {
   action: { label: 'Reload to continue', reload: true },
 }
 const SIGNED_OUT_RECOVERY: ErrorRecovery = {
-  message: 'You are signed out.',
-  action: { label: 'Sign in again', run: signInAgain },
+  message: SIGNED_OUT_NOTICE,
+  action: { label: SIGN_IN_AGAIN_LABEL, run: signInAgain },
 }
 
 /** A reload shows the reply still in flight, or the one that landed. */

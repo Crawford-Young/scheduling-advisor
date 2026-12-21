@@ -2,7 +2,8 @@ import { test, expect } from '@playwright/test'
 
 // #461: what the proxy answers a signed-out visitor, through the real Auth.js
 // wrapper and Next (the unit suites stub the wrapper). An API call gets 401
-// JSON it can act on, never the login page's HTML behind a redirect; a page
+// JSON it can act on, never the login page's HTML behind a redirect; a
+// server-action call gets a plain-text 401 (#485); a page
 // request is sent to /login and carries the address it asked for, which the
 // login page honours only as a same-origin path to a page. Signed out and
 // needing no database: no request here carries a session cookie, so none
@@ -46,6 +47,25 @@ test('a signed-out page request is redirected to /login with its address as call
   expect(location.origin).toBe(new URL(baseURL ?? '').origin)
   expect(location.pathname).toBe('/login')
   expect(location.searchParams.get('callbackUrl')).toBe(CALENDAR_WEEK)
+})
+
+// #485: a server-action call gets a 401 its client can read, not the redirect
+// Next's client cannot follow. Exactly `text/plain`, because only that content
+// type reaches the caller as the error message (`SIGNED_OUT_ACTION_MESSAGE`).
+test('a signed-out server-action call answers a plain-text 401, not a redirect', async ({
+  request,
+}) => {
+  const response = await request.fetch(CALENDAR_WEEK, {
+    method: 'POST',
+    headers: { 'next-action': '7f3a9c', 'content-type': 'text/plain;charset=UTF-8' },
+    data: '[]',
+    maxRedirects: 0,
+  })
+  expect(response.status()).toBe(HTTP_UNAUTHORIZED)
+  expect(response.headers()['location']).toBeUndefined()
+  expect(response.headers()['cache-control']).toBe('no-store')
+  expect(response.headers()['content-type']).toBe('text/plain')
+  expect(await response.text()).toBe('Unauthorized')
 })
 
 test('a page address the login page would refuse is not carried', async ({ request, baseURL }) => {

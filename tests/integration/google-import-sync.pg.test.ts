@@ -334,7 +334,11 @@ describe('first sync', () => {
       syncToken: null,
       now: NOW,
     })
-    expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'match',
+      eventId: null,
+    })
     expect(await eventById(mine!.id)).toEqual(mine)
     const all = await eventsOf()
     expect(all.filter((e) => e.title === 'Dentist')).toHaveLength(1)
@@ -1699,6 +1703,51 @@ describe('the slice 3a review fixes (M1, Restore)', () => {
     expect(read.listGoogleEvents.mock.calls.at(-1)![1]).toMatchObject({ syncToken: null })
   })
 
+  it('Restore after a first-sync match never imports a second copy of the person’s event (#406)', async () => {
+    await db.insert(events).values({
+      userId: OWNER,
+      title: 'Dentist',
+      startAt: DENTIST_START,
+      endAt: new Date('2027-01-07T21:00:00Z'),
+    })
+    await firstSync()
+    expect(await linkOf('dentist0001')).toMatchObject({ suppression: 'match' })
+    await restoreImport(OWNER, CAL, LATER)
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    // The person's own Dentist still stands for it: one, and the match is kept.
+    expect((await eventsOf()).filter((event) => event.title === 'Dentist')).toHaveLength(1)
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'match',
+      eventId: null,
+    })
+  })
+
+  it('Restore after the person deletes an imported event brings it back (#406)', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_1))
+    await syncGoogleCalendar(OWNER, CAL, NOW)
+    await db.delete(events).where(eq(events.id, (await linkOf('dentist0001'))!.eventId!))
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_2))
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+    })
+    expect(await eventsOf()).toEqual([])
+    await restoreImport(OWNER, CAL, LATER)
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const back = await linkOf('dentist0001')
+    expect(back).toMatchObject({ kind: 'event', state: 'active', suppression: null })
+    expect(await eventById(back!.eventId)).toMatchObject({ title: 'Dentist' })
+    expect(await eventsOf()).toHaveLength(1)
+  })
+
   it('a restored fallback instance comes back on the first run after Restore', async () => {
     await firstSync()
     const instance = await linkOf(TEAM_INSTANCE_ID)
@@ -1713,6 +1762,137 @@ describe('the slice 3a review fixes (M1, Restore)', () => {
     expect(await eventById(back!.eventId)).toMatchObject({ title: 'Team sync' })
     // The master's etag is Google's again, not Restore's reset.
     expect(await linkOf('teamsync0001')).toMatchObject({ etag: TEAM_MASTER.etag, state: 'active' })
+  })
+})
+
+describe('first sync: a series or instance the person already keeps (#415)', () => {
+  /** The fixture's Gym master (weekly MO, WE, FR at 07:00 New York) as the person keeps it. */
+  async function mySeries(fields: Partial<typeof eventSeries.$inferInsert> = {}) {
+    const [row] = await db
+      .insert(eventSeries)
+      .values({
+        userId: OWNER,
+        title: 'gym ',
+        freq: 'weekly',
+        weekdays: [1, 3, 5],
+        startMinutes: 420,
+        durationMin: 60,
+        timeZone: 'America/New_York',
+        startsAt: new Date('2026-11-02T12:00:00Z'),
+        ...fields,
+      })
+      .returning()
+    return row!
+  }
+
+  async function myEvent(title: string, startAt: Date) {
+    const [row] = await db
+      .insert(events)
+      .values({ userId: OWNER, title, startAt, endAt: new Date(startAt.getTime() + HOUR_MS) })
+      .returning()
+    return row!
+  }
+
+  const seriesRows = () => db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER))
+  const TEAM_START = new Date('2027-01-12T15:00:00Z')
+
+  it('a matching series is suppressed: no second series, nothing generated, nothing of it imported', async () => {
+    const mine = await mySeries()
+
+    expect(await firstSync()).toMatchObject({ kind: 'synced' })
+
+    expect(await linkOf('gym0001')).toMatchObject({
+      kind: 'series',
+      state: 'suppressed',
+      suppression: 'match',
+      seriesId: null,
+    })
+    expect(await seriesRows()).toEqual([mine])
+    // Its cancelled slot and its moved instance are not imported either.
+    expect(await linkOf('gym0001_20270111T120000Z')).toBeUndefined()
+    expect(await linkOf(OVERRIDE_ID)).toBeUndefined()
+    expect((await eventsOf()).filter((e) => e.title === 'Gym')).toEqual([])
+  })
+
+  it('Restore after a series match imports no second copy', async () => {
+    await mySeries()
+    await firstSync()
+    const before = await counts()
+    await restoreImport(OWNER, CAL, LATER)
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    expect(await counts()).toEqual(before)
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'suppressed', suppression: 'match' })
+    expect((await eventsOf()).filter((e) => e.title === 'Gym')).toEqual([])
+  })
+
+  it.each([
+    ['title', { title: 'Swim' }],
+    ['first start', { startsAt: new Date('2026-11-04T12:00:00Z') }],
+    ['rule', { weekdays: [1, 3] }],
+  ] as const)('a series with another %s is imported beside it', async (_name, fields) => {
+    await mySeries(fields as Partial<typeof eventSeries.$inferInsert>)
+
+    await firstSync()
+
+    const master = await linkOf('gym0001')
+    expect(master).toMatchObject({ kind: 'series', state: 'active', suppression: null })
+    expect(await seriesRows()).toHaveLength(2)
+    expect(await eventSeriesById(master!.seriesId!)).toMatchObject({ title: 'Gym' })
+  })
+
+  it('a series linked by an import is never matched', async () => {
+    const theirs = await mySeries()
+    await addCalendar(OTHER_CAL)
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: OTHER_CAL,
+      googleEventId: 'other-gym',
+      kind: 'series',
+      seriesId: theirs.id,
+      etag: '"x"',
+    })
+
+    await firstSync()
+
+    expect(await linkOf('gym0001')).toMatchObject({ kind: 'series', state: 'active' })
+    expect(await seriesRows()).toHaveLength(2)
+  })
+
+  it('a fallback instance matching the person’s event is suppressed, and Restore keeps it so', async () => {
+    const mine = await myEvent('Team sync', TEAM_START)
+
+    await firstSync()
+
+    expect(await linkOf(TEAM_INSTANCE_ID)).toMatchObject({
+      kind: 'instance',
+      state: 'suppressed',
+      suppression: 'match',
+      eventId: null,
+    })
+    expect((await eventsOf()).filter((e) => e.title === 'Team sync')).toEqual([mine])
+
+    await restoreImport(OWNER, CAL, LATER)
+    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    expect((await eventsOf()).filter((e) => e.title === 'Team sync')).toEqual([mine])
+    expect(await linkOf(TEAM_INSTANCE_ID)).toMatchObject({ suppression: 'match' })
+  })
+
+  it.each([
+    ['title', 'Standup', TEAM_START],
+    ['start', 'Team sync', new Date(TEAM_START.getTime() + HOUR_MS)],
+  ] as const)('a fallback instance with another %s is imported', async (_name, title, startAt) => {
+    await myEvent(title, startAt)
+
+    await firstSync()
+
+    const instance = await linkOf(TEAM_INSTANCE_ID)
+    expect(instance).toMatchObject({ kind: 'instance', state: 'active' })
+    expect(await eventById(instance!.eventId)).toMatchObject({ title: 'Team sync' })
   })
 })
 
