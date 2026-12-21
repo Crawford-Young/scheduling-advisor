@@ -218,6 +218,23 @@ describe('YourDays', () => {
     expect(setRatingMock).not.toHaveBeenCalled()
   })
 
+  it('reads an open day as read-only once it leaves the edit window under the open sheet', async () => {
+    const user = userEvent.setup()
+    readNoteMock.mockResolvedValue({ data: { note: 'Just out of reach' } })
+    const props = { birthYear: null, ratings: [{ date: '2026-11-07', rating: 3 }] as const }
+    const { rerender } = render(<YourDays today={TODAY} {...props} />)
+    await user.click(screen.getByRole('gridcell', { name: /^Saturday, November 7, 2026/ }))
+    const sheet = screen.getByRole('dialog', { name: 'Saturday, November 7, 2026' })
+    expect(within(sheet).getByRole('radiogroup')).toBeInTheDocument()
+    // The day turns over (a refresh brings the new today): day 31 back.
+    rerender(<YourDays today="2026-12-08" {...props} />)
+    const same = screen.getByRole('dialog', { name: 'Saturday, November 7, 2026' })
+    expect(same).toHaveAccessibleDescription('This day can no longer be edited.')
+    expect(within(same).queryByRole('radio')).toBeNull()
+    expect(within(same).queryByRole('textbox')).toBeNull()
+    expect(await within(same).findByText('Just out of reach')).toBeInTheDocument()
+  })
+
   it('a day inside the window still opens the editor, with no on-demand read', async () => {
     const user = userEvent.setup()
     render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)

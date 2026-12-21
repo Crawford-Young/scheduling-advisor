@@ -9,6 +9,7 @@ import {
   MAX_BIRTH_AGE,
   MIN_BIRTH_AGE,
   NOTE_NUL_ERROR,
+  NOTE_SURROGATE_ERROR,
   PROMPT_WINDOW_DAYS,
   RATING_EDIT_DAYS_BACK,
   STALE_DATE_ERROR,
@@ -106,6 +107,31 @@ describe('setDayRatingSchema note', () => {
     expect(z.flattenError(result.error!).fieldErrors.note).toEqual([NOTE_NUL_ERROR])
     expect(dayNoteSchema.safeParse('\u0000').success).toBe(false)
     expect(dayNoteSchema.parse('tabs\tand\nlines are fine')).toBe('tabs\tand\nlines are fine')
+  })
+
+  it.each([['\u200B'], [' \u200B\u200C\u200D\u2060\uFEFF '], ['\u200B \n\u200B']])(
+    'reads a note of only zero-width characters (%j) as null, which clears the note',
+    (note) => {
+      expect(setDayRatingSchema.parse({ ...base, note }).note).toBeNull()
+    },
+  )
+
+  it('keeps a note that has text beside its zero-width characters, characters untouched', () => {
+    expect(dayNoteSchema.parse('\u200Ba\u200D')).toBe('\u200Ba\u200D')
+    expect(dayNoteSchema.parse('family 👨\u200D👩')).toBe('family 👨\u200D👩')
+  })
+
+  it.each([['\uD800'], ['a\uDC00b'], ['x\uDBFF'], ['\uDC00\uD800']])(
+    'refuses a lone surrogate (%j) as a plain validation error',
+    (note) => {
+      const result = dayNoteSchema.safeParse(note)
+      expect(result.success).toBe(false)
+      expect(z.flattenError(result.error!).formErrors).toEqual([NOTE_SURROGATE_ERROR])
+    },
+  )
+
+  it('accepts a well-formed surrogate pair', () => {
+    expect(dayNoteSchema.parse('great 😀')).toBe('great 😀')
   })
 
   it('says how long a note may be when it is over the cap', () => {

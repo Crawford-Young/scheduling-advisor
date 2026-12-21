@@ -71,19 +71,31 @@ export const MAX_DAY_NOTE_LENGTH = 1000
 
 export const NOTE_TOO_LONG_ERROR = `Keep the note to ${MAX_DAY_NOTE_LENGTH} characters or fewer`
 export const NOTE_NUL_ERROR = 'A note cannot contain a null character'
+export const NOTE_SURROGATE_ERROR = 'A note cannot contain a broken character'
 
 // Postgres `text` refuses U+0000, so it is turned away here as a validation
 // error rather than surfacing as a failed write.
 const NUL = '\u0000'
 
-/** The optional private day note: trimmed and capped; blank or null means "no note". */
+// A UTF-16 surrogate with no partner is not text: it cannot be stored as UTF-8.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+// Zero-width space, non-joiner, joiner, word joiner and the byte-order mark:
+// they draw nothing, so a note made only of them (and spaces) is blank.
+const ONLY_ZERO_WIDTH = /^[\s\u200B-\u200D\u2060\uFEFF]*$/
+
+/**
+ * The optional private day note: trimmed and capped; blank (spaces, zero-width
+ * characters) or null means "no note".
+ */
 export const dayNoteSchema = z
   .string()
   .trim()
   .max(MAX_DAY_NOTE_LENGTH, NOTE_TOO_LONG_ERROR)
   .refine((note) => !note.includes(NUL), NOTE_NUL_ERROR)
+  .refine((note) => !LONE_SURROGATE.test(note), NOTE_SURROGATE_ERROR)
   .nullable()
-  .transform((note) => (note === '' ? null : note))
+  .transform((note) => (note === null || ONLY_ZERO_WIDTH.test(note) ? null : note))
 
 // `note` has three readings: absent leaves a saved note untouched (a rating tap
 // sends none), null or blank clears it, text replaces it.

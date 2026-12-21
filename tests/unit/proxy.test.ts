@@ -102,13 +102,21 @@ const PROTECTED_PATHS = [
   '/api/client-errors/extra',
   '/api/client-errors-not',
   // cybond-specs#37: the consent page needs a session; only the exact MCP
-  // route and the /api/oauth/ endpoints escape.
+  // route and the three /api/oauth/ endpoints escape.
   '/oauth/consent',
-  // Only the exact MCP route and the oauth/ subtree are let through.
+  // Only the exact MCP route and the exact token, revoke and register
+  // endpoints are let through, never the rest of the oauth/ subtree (#347).
   '/api/mcp/extra',
   '/api/mcpx',
   '/api/oauth',
+  '/api/oauth/',
   '/api/oauthx/token',
+  '/api/oauth/authorize',
+  '/api/oauth/new-endpoint',
+  '/api/oauth/tokenx',
+  '/api/oauth/token/extra',
+  '/api/oauth/revoke/extra',
+  '/api/oauth/register-x',
   // Only the cron/ subtree is let through.
   '/api/cron',
   '/api/cronx/oauth-sweep',

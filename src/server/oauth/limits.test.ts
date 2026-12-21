@@ -2,16 +2,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // §9 rate-limit seams for the authorization server, and §11 "Limiter
-// outage": credential minting, registration and CIMD fetches fail CLOSED;
-// revocation and the per-client MCP limit fail OPEN. Each limiter here throws
-// or answers as a stub; the real windows live in src/lib/redis.ts.
+// outage": credential minting (code exchange and refresh), registration and
+// CIMD fetches fail CLOSED; revocation and the MCP read limits fail OPEN. Each
+// limiter here throws or answers as a stub; the real windows live in
+// src/lib/redis.ts.
 
 const limiters = vi.hoisted(() => ({
   oauthTokenRatelimit: { limit: vi.fn() },
+  oauthRefreshRatelimit: { limit: vi.fn() },
   oauthRevokeRatelimit: { limit: vi.fn() },
   oauthRegisterRatelimit: { limit: vi.fn() },
   cimdFetchRatelimit: { limit: vi.fn() },
-  mcpClientRatelimit: { limit: vi.fn() },
   mcpIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   mcpBearerRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
@@ -29,7 +30,6 @@ import {
   cimdFetchLimit,
   mcpBearerPeek,
   mcpBearerSpend,
-  mcpClientLimit,
   mcpIpPeek,
   mcpIpSpend,
   mcpReadLimit,
@@ -38,6 +38,7 @@ import {
   registerLimit,
   revokeLimit,
   tokenMintLimit,
+  tokenRefreshLimit,
 } from './limits'
 
 const OK = { success: true }
@@ -60,11 +61,13 @@ function countingLimiter(max: number): (key: string) => Promise<{ success: boole
 }
 
 const TOKEN_PER_IP = 30
+const REFRESH_PER_IP = 300
 
-describe('tokenMintLimit', () => {
+describe('tokenMintLimit (code exchange)', () => {
   it('checks the caller IP alone on the token limiter: the body client_id is never a key', async () => {
     expect(await tokenMintLimit('203.0.113.9')).toBe('ok')
     expect(limiters.oauthTokenRatelimit.limit.mock.calls).toEqual([['oauth-tok:ip:203.0.113.9']])
+    expect(limiters.oauthRefreshRatelimit.limit).not.toHaveBeenCalled()
     expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
   })
 
@@ -87,6 +90,47 @@ describe('tokenMintLimit', () => {
   it('fails CLOSED when the limiter is down: no token is minted unbounded', async () => {
     limiters.oauthTokenRatelimit.limit.mockImplementation(outage)
     expect(await tokenMintLimit('203.0.113.9')).toBe('unavailable')
+    expect(reportError).toHaveBeenCalled()
+  })
+})
+
+describe('tokenRefreshLimit', () => {
+  const IP = '203.0.113.9'
+
+  it('checks the caller IP alone on its own refresh limiter, apart from code exchange', async () => {
+    expect(await tokenRefreshLimit(IP)).toBe('ok')
+    expect(limiters.oauthRefreshRatelimit.limit.mock.calls).toEqual([[`oauth-rt:ip:${IP}`]])
+    expect(limiters.oauthTokenRatelimit.limit).not.toHaveBeenCalled()
+    expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
+  })
+
+  // A hosted client refreshes every user's 30-minute token from one egress
+  // IP: its refreshes must not meet the code-exchange cap, and must not spend
+  // the code-exchange bucket either.
+  it('lets one egress IP refresh far past the code-exchange cap while code exchange stays capped', async () => {
+    limiters.oauthTokenRatelimit.limit.mockImplementation(countingLimiter(TOKEN_PER_IP))
+    limiters.oauthRefreshRatelimit.limit.mockImplementation(countingLimiter(REFRESH_PER_IP))
+    for (let i = 0; i < REFRESH_PER_IP; i += 1) {
+      expect(await tokenRefreshLimit(IP)).toBe('ok')
+    }
+    for (let i = 0; i < TOKEN_PER_IP; i += 1) {
+      expect(await tokenMintLimit(IP)).toBe('ok')
+    }
+    expect(await tokenMintLimit(IP)).toBe('limited')
+    expect(await tokenRefreshLimit(IP)).toBe('limited')
+  })
+
+  it('code exchanges never spend the refresh allowance', async () => {
+    limiters.oauthTokenRatelimit.limit.mockImplementation(countingLimiter(TOKEN_PER_IP))
+    limiters.oauthRefreshRatelimit.limit.mockImplementation(countingLimiter(REFRESH_PER_IP))
+    for (let i = 0; i <= TOKEN_PER_IP; i += 1) await tokenMintLimit(IP)
+    expect(await tokenMintLimit(IP)).toBe('limited')
+    expect(await tokenRefreshLimit(IP)).toBe('ok')
+  })
+
+  it('fails CLOSED when the limiter is down: no token is refreshed unbounded', async () => {
+    limiters.oauthRefreshRatelimit.limit.mockImplementation(outage)
+    expect(await tokenRefreshLimit(IP)).toBe('unavailable')
     expect(reportError).toHaveBeenCalled()
   })
 })
@@ -230,21 +274,6 @@ describe('mcpBearerPeek and mcpBearerSpend: one bucket per bearer, keyed by its 
     expect(limiters.mcpBearerRatelimit.getRemaining).toHaveBeenCalledWith(KEY)
     expect(limiters.mcpBearerRatelimit.limit).toHaveBeenCalledWith(KEY)
     expect(reportError).toHaveBeenCalledTimes(2)
-  })
-})
-
-describe('mcpClientLimit', () => {
-  it('keys every user of one client together on its own limiter', async () => {
-    limiters.mcpClientRatelimit.limit.mockResolvedValueOnce(OVER)
-    expect(await mcpClientLimit('https://client.example/meta.json')).toBe('limited')
-    expect(limiters.mcpClientRatelimit.limit).toHaveBeenCalledWith(
-      'mcp:c:https://client.example/meta.json',
-    )
-  })
-
-  it('fails OPEN when the limiter is down (ruling: per-client 600/min fails open)', async () => {
-    limiters.mcpClientRatelimit.limit.mockImplementation(outage)
-    expect(await mcpClientLimit('dcr_abc')).toBe('ok')
   })
 })
 

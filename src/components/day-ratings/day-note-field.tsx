@@ -59,6 +59,12 @@ import { setDayRating } from '@/server/actions/day-ratings'
 // going away does, unless a later write of the same field holds newer text
 // (that write's own landing, or its toast, speaks for the field).
 
+/** A stored note the schema would read as blank counts as no note. */
+function blankAsNull(stored: string | null): string | null {
+  const parsed = dayNoteSchema.safeParse(stored)
+  return parsed.success && parsed.data === null ? null : stored
+}
+
 /** The line a host announces once a note save landed. */
 export const NOTE_SAVED = 'Note saved.'
 /** What "Save note" answers, through the host's alert, when the text is the saved note. */
@@ -350,9 +356,10 @@ export function DayNoteField({
   // Kept until the host's `stored` moves: going away in between must not depend
   // on a render that has not happened yet.
   const settled = React.useRef<Settled | null>(null)
-  // The note the server holds, as far as this field knows.
-  const saved = own !== null ? own.note : note
-  const latest = React.useRef<Latest>({ date, rating, stored, draft, saved: note })
+  // The note the server holds, as far as this field knows, read through the
+  // schema's blank rule: a stored note of only zero-width characters is no note.
+  const saved = blankAsNull(own !== null ? own.note : note)
+  const latest = React.useRef<Latest>({ date, rating, stored, draft, saved: blankAsNull(note) })
   React.useEffect(() => {
     // The host's `stored` moved: it is the newer word on what the server holds.
     if (stored !== latest.current.stored) settled.current = null

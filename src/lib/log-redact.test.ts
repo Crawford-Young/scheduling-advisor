@@ -24,7 +24,6 @@ describe('LOG_REDACT (log leakage, §11)', () => {
   it.each([
     'access_token',
     'refresh_token',
-    'code',
     'code_verifier',
     'token',
     'accessToken',
@@ -58,6 +57,19 @@ describe('LOG_REDACT (log leakage, §11)', () => {
     })
     expect(line).not.toContain(SECRET)
     expect(JSON.parse(line)).toMatchObject({ response: { scope: 'cybond.read' } })
+  })
+
+  // #347: `code` is the authorization code only among a request's parameters.
+  // Anywhere else it is an outcome or error code, and the log needs it.
+  it('keeps a top-level code, such as an errno', () => {
+    const line = logLine({ code: 'ECONNRESET', userId: 'u1' })
+    expect(JSON.parse(line)).toMatchObject({ code: 'ECONNRESET', userId: 'u1' })
+  })
+
+  it.each(['body', 'params', 'form', 'query'])('censors the code inside %s', (holder) => {
+    const line = logLine({ [holder]: { code: SECRET, client_id: 'dcr_abc' } })
+    expect(line).not.toContain(SECRET)
+    expect(JSON.parse(line)).toMatchObject({ [holder]: { code: REDACTED, client_id: 'dcr_abc' } })
   })
 
   it("keeps an error's code: errno and SQLSTATE stay in the log", () => {
