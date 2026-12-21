@@ -2,13 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Insert: db.insert(userGear).select(build).onConflictDoNothing(target).returning(fields)
-const mockInsertReturning = vi.hoisted(() => vi.fn())
-const mockOnConflict = vi.hoisted(() => vi.fn().mockReturnValue({ returning: mockInsertReturning }))
-const mockInsertSelect = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ onConflictDoNothing: mockOnConflict }),
-)
-const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ select: mockInsertSelect }))
+// Insert: one db.execute(sql`insert into ... select ...`), answered as neon-http answers: { rows }
+const mockExecute = vi.hoisted(() => vi.fn())
 // Reads: db.select(fields).from(table).where(predicate), or .from(table).leftJoin(t, on).where(p)
 const mockSelectWhere = vi.hoisted(() => vi.fn())
 const mockJoinedWhere = vi.hoisted(() => vi.fn())
@@ -26,17 +21,17 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
-  db: { insert: mockInsert, select: mockSelect, delete: mockDelete },
+  db: { execute: mockExecute, select: mockSelect, delete: mockDelete },
 }))
 vi.mock('@/db/schema', () => ({
   userGear: {
-    id: 'userGear.id',
-    userId: 'userGear.userId',
-    name: 'userGear.name',
-    nameKey: 'userGear.nameKey',
-    activityGroup: 'userGear.activityGroup',
-    seriesId: 'userGear.seriesId',
-    createdAt: 'userGear.createdAt',
+    id: { name: 'id' },
+    userId: { name: 'user_id' },
+    name: { name: 'name' },
+    nameKey: { name: 'name_key' },
+    activityGroup: { name: 'activity_group' },
+    seriesId: { name: 'series_id' },
+    createdAt: { name: 'created_at' },
   },
   users: { id: 'users.id' },
   eventSeries: {
@@ -47,12 +42,17 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 vi.mock('drizzle-orm', () => {
-  const sql = (strings: TemplateStringsArray, ...values: unknown[]) => ({
-    op: 'sql',
-    text: strings.join('?'),
-    values,
-    as: (alias: string) => ({ op: 'sql', text: strings.join('?'), values, alias }),
-  })
+  const sql = Object.assign(
+    (strings: TemplateStringsArray, ...values: unknown[]) => ({
+      op: 'sql',
+      text: strings.join('?'),
+      values,
+    }),
+    {
+      identifier: (name: string) => ({ op: 'identifier', name }),
+      join: (chunks: readonly unknown[]) => ({ op: 'join', chunks }),
+    },
+  )
   return {
     and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
     eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
@@ -76,6 +76,10 @@ const GEAR_ID = '5b0c1f0e-7a55-4b57-9d63-0d3c2a6f1e11'
 const SERIES_ID = '0d9a3e52-4c1b-4f7e-9a51-6f2b8c3d4e5f'
 const STORED = { id: GEAR_ID, name: 'Pull-Up Bar', seriesId: null }
 const STORED_IN_SERIES = { ...STORED, seriesId: SERIES_ID }
+/** The rows the insert hands back, under Postgres' own column names. */
+const INSERTED = { rows: [{ id: GEAR_ID, name: 'Pull-Up Bar', series_id: null }] }
+const INSERTED_IN_SERIES = { rows: [{ id: GEAR_ID, name: 'Pull-Up Bar', series_id: SERIES_ID }] }
+const NOTHING_INSERTED = { rows: [] }
 
 /** The caller's own series of this id, marked as using gear: the only home an add may name. */
 const SERIES_TAKING_GEAR = {
@@ -95,56 +99,61 @@ interface SqlCall {
   readonly op: string
   readonly text: string
   readonly values: readonly unknown[]
-  readonly alias?: string
+}
+
+/** The skeleton of the insert: the table, its four columns, the caller's row, guards, conflict. */
+const INSERT_TEXT =
+  'insert into ? (?) select ?, ?::text, ?::text, ?::uuid from ? where ? ' +
+  'on conflict (?) do nothing returning ?'
+// Where the statement's values hold the series id and the guards.
+const SERIES_AT = 5
+const GUARDS_AT = 7
+
+/** A column named bare, as the insert's column lists name them. */
+function column(name: string): { readonly op: string; readonly name: string } {
+  return { op: 'identifier', name }
+}
+
+function columns(...names: readonly string[]): { readonly op: string; readonly chunks: unknown } {
+  return { op: 'join', chunks: names.map(column) }
 }
 
 /**
- * Runs the builder `addGear` handed to `insert().select()` against a recording
- * query builder, and returns what the one statement selects, from where, and
- * under which predicate.
+ * The one insert statement `addGear` sent: its text with every value a `?`
+ * (whitespace folded), and its values in order.
  */
-function insertedSelect(): {
-  readonly fields: Record<string, unknown>
-  readonly from: unknown
-  readonly where: { readonly op: string; readonly args: readonly unknown[] }
+function insertStatement(): {
+  readonly text: string
+  readonly values: readonly unknown[]
   readonly countFrom: unknown
   readonly countWhere: unknown
   readonly seriesFrom: unknown
   readonly seriesWhere: unknown
 } {
-  const build = mockInsertSelect.mock.calls[0]?.[0] as (qb: unknown) => unknown
-  const record: Record<string, unknown> = {}
-  const qb = {
-    select: (fields: Record<string, unknown>) => {
-      record.fields = fields
-      return {
-        from: (table: unknown) => {
-          record.from = table
-          return {
-            where: (predicate: unknown) => {
-              record.where = predicate
-              return 'built'
-            },
-          }
-        },
-      }
-    },
+  expect(mockExecute).toHaveBeenCalledTimes(1)
+  const statement = mockExecute.mock.calls[0]?.[0] as SqlCall
+  return {
+    text: statement.text.replace(/\s+/g, ' ').trim(),
+    values: statement.values,
+    // The count subquery was built with db.select(...).from(...).where(...).
+    countFrom: mockSelectFrom.mock.calls[0]?.[0],
+    countWhere: mockSelectWhere.mock.calls[0]?.[0],
+    // The series guard, when a series is named, is the second subquery.
+    seriesFrom: mockSelectFrom.mock.calls[1]?.[0],
+    seriesWhere: mockSelectWhere.mock.calls[1]?.[0],
   }
-  expect(build(qb)).toBe('built')
-  // The count subquery was built with db.select(...).from(...).where(...).
-  record.countFrom = mockSelectFrom.mock.calls[0]?.[0]
-  record.countWhere = mockSelectWhere.mock.calls[0]?.[0]
-  // The series guard, when a series is named, is the second subquery.
-  record.seriesFrom = mockSelectFrom.mock.calls[1]?.[0]
-  record.seriesWhere = mockSelectWhere.mock.calls[1]?.[0]
-  return record as ReturnType<typeof insertedSelect>
+}
+
+/** The statement's WHERE: the guards, joined by and(). */
+function guardsOf(values: readonly unknown[]): { readonly op: string; readonly args: unknown[] } {
+  return values[GUARDS_AT] as { readonly op: string; readonly args: unknown[] }
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
   signIn()
   vi.mocked(ratelimit.limit).mockResolvedValue({ success: true } as never)
-  mockInsertReturning.mockResolvedValue([STORED])
+  mockExecute.mockResolvedValue(INSERTED)
   mockSelectWhere.mockResolvedValue([])
   mockJoinedWhere.mockResolvedValue([])
   mockDeleteWhere.mockResolvedValue(undefined)
@@ -176,7 +185,7 @@ describe('addGear', () => {
       code: 'unauthorized',
     })
     expect(ratelimit.limit).not.toHaveBeenCalled()
-    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
   })
 
   it('refuses a caller over the rate limit before any write', async () => {
@@ -186,14 +195,14 @@ describe('addGear', () => {
       code: 'rate_limited',
     })
     expect(ratelimit.limit).toHaveBeenCalledWith(USER_ID)
-    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
   })
 
   it('still saves when the limiter is down (fails open), and reports the outage', async () => {
     vi.mocked(ratelimit.limit).mockRejectedValue(new Error('upstash down'))
     expect(await addGear({ name: 'bench' })).toEqual({ data: STORED })
     expect(reportError).toHaveBeenCalled()
-    expect(mockInsert).toHaveBeenCalledWith(userGear)
+    expect(insertStatement().values[0]).toBe(userGear)
   })
 
   it.each([
@@ -209,7 +218,7 @@ describe('addGear', () => {
   ])('refuses %s before any read or write', async (_label, input) => {
     const result = await addGear(input)
     expect(result).toEqual({ error: expect.any(String), code: 'invalid' })
-    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
     expect(mockSelect).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
   })
@@ -217,74 +226,65 @@ describe('addGear', () => {
   it('stores the cleaned name and its key under Other in one capped statement', async () => {
     expect(await addGear({ name: '  Pull-Up   Bar ' })).toEqual({ data: STORED })
 
-    expect(mockInsert).toHaveBeenCalledTimes(1)
-    expect(mockInsert).toHaveBeenCalledWith(userGear)
-    const built = insertedSelect()
-    // Every column, in the table's order; the owner is the session user's own row.
-    expect(Object.keys(built.fields)).toEqual([
-      'id',
-      'userId',
-      'name',
-      'nameKey',
-      'activityGroup',
-      'seriesId',
-      'createdAt',
-    ])
-    expect(built.fields.userId).toBe(users.id)
-    expect((built.fields.name as SqlCall).values).toEqual(['Pull-Up Bar'])
-    expect((built.fields.nameKey as SqlCall).values).toEqual(['pull-up bar'])
-    // The old group is no longer where an item is shown: every new row says other.
-    expect((built.fields.activityGroup as SqlCall).values).toEqual(['other'])
-    expect((built.fields.seriesId as SqlCall).text).toBe('?::uuid')
-    expect((built.fields.seriesId as SqlCall).values).toEqual([null])
-    expect(built.from).toBe(users)
+    const statement = insertStatement()
+    expect(statement.text).toBe(INSERT_TEXT)
+    // Four columns named; never the old group column, which takes its default (#786).
+    // The owner is the session user's own row; the name, key and series are bound values.
+    const [table, named, owner, name, nameKey, seriesId, from] = statement.values
+    expect(table).toBe(userGear)
+    expect(named).toEqual(columns('user_id', 'name', 'name_key', 'series_id'))
+    expect(owner).toBe(users.id)
+    expect([name, nameKey, seriesId]).toEqual(['Pull-Up Bar', 'pull-up bar', null])
+    expect(from).toBe(users)
+    // Past the table itself, nothing in the statement names the old column.
+    expect(JSON.stringify(statement.values.slice(1))).not.toContain('activity_group')
 
     // WHERE users.id = <session user> AND (count of that user's gear) < 50, and nothing else.
-    expect(built.where.op).toBe('and')
-    expect(built.where.args).toHaveLength(2)
-    expect(built.where.args[0]).toEqual({ op: 'eq', col: users.id, val: USER_ID })
-    const cap = built.where.args[1] as SqlCall
+    const guards = guardsOf(statement.values)
+    expect(guards.op).toBe('and')
+    expect(guards.args).toHaveLength(2)
+    expect(guards.args[0]).toEqual({ op: 'eq', col: users.id, val: USER_ID })
+    const cap = guards.args[1] as SqlCall
     expect(cap.text).toBe('(?) < ?')
     expect(cap.values[1]).toBe(MAX_GEAR_ITEMS)
-    expect(built.countFrom).toBe(userGear)
-    expect(built.countWhere).toEqual({ op: 'eq', col: userGear.userId, val: USER_ID })
-    expect(built.seriesFrom).toBeUndefined()
+    expect(statement.countFrom).toBe(userGear)
+    expect(statement.countWhere).toEqual({ op: 'eq', col: userGear.userId, val: USER_ID })
+    expect(statement.seriesFrom).toBeUndefined()
 
-    expect(mockOnConflict).toHaveBeenCalledWith({ target: [userGear.userId, userGear.nameKey] })
-    expect(mockInsertReturning).toHaveBeenCalledWith({
-      id: userGear.id,
-      name: userGear.name,
-      seriesId: userGear.seriesId,
-    })
+    // ON CONFLICT (user_id, name_key) DO NOTHING RETURNING id, name, series_id.
+    expect(statement.values.slice(GUARDS_AT + 1)).toEqual([
+      columns('user_id', 'name_key'),
+      columns('id', 'name', 'series_id'),
+    ])
     expect(revalidatePath).toHaveBeenCalledWith('/me')
   })
 
   it('takes null as Other, the same as no series', async () => {
     expect(await addGear({ name: 'Pull-Up Bar', seriesId: null })).toEqual({ data: STORED })
-    const built = insertedSelect()
-    expect((built.fields.seriesId as SqlCall).values).toEqual([null])
-    expect(built.where.args).toHaveLength(2)
+    const statement = insertStatement()
+    expect(statement.values[SERIES_AT]).toBeNull()
+    expect(guardsOf(statement.values).args).toHaveLength(2)
   })
 
   it("files an item under a series only when the caller's own row of it is marked, in SQL", async () => {
-    mockInsertReturning.mockResolvedValue([STORED_IN_SERIES])
+    mockExecute.mockResolvedValue(INSERTED_IN_SERIES)
     expect(await addGear({ name: 'Pull-Up Bar', seriesId: SERIES_ID })).toEqual({
       data: STORED_IN_SERIES,
     })
 
-    const built = insertedSelect()
-    expect((built.fields.seriesId as SqlCall).values).toEqual([SERIES_ID])
-    expect((built.fields.activityGroup as SqlCall).values).toEqual(['other'])
+    const statement = insertStatement()
+    expect(statement.values[SERIES_AT]).toBe(SERIES_ID)
     // The same statement: AND EXISTS (the caller's series of that id, with uses_gear).
-    expect(built.where.args).toHaveLength(3)
-    expect(built.where.args[2]).toEqual({ op: 'exists', query: expect.anything() })
-    expect(built.seriesFrom).toBe(eventSeries)
-    expect(built.seriesWhere).toEqual(SERIES_TAKING_GEAR)
+    const guards = guardsOf(statement.values)
+    expect(guards.args).toHaveLength(3)
+    expect(guards.args[2]).toEqual({ op: 'exists', query: expect.anything() })
+    expect(statement.seriesFrom).toBe(eventSeries)
+    expect(statement.seriesWhere).toEqual(SERIES_TAKING_GEAR)
     expect(revalidatePath).toHaveBeenCalledWith('/me')
   })
 
   it('refuses a name already listed, pointing at the marked series it is filed under', async () => {
-    mockInsertReturning.mockResolvedValue([])
+    mockExecute.mockResolvedValue(NOTHING_INSERTED)
     mockJoinedWhere.mockResolvedValue([{ series: { id: SERIES_ID, title: 'Morning lift' } }])
     // The message names no section: the view words it with the name it shows that series by
     // (twins are numbered there), so the answer carries the series' id and plain title.
@@ -318,7 +318,7 @@ describe('addGear', () => {
   })
 
   it('points at no series for a name already listed under no marked series (Other)', async () => {
-    mockInsertReturning.mockResolvedValue([])
+    mockExecute.mockResolvedValue(NOTHING_INSERTED)
     // drizzle reads a left join's nested object as null when the join found no row.
     mockJoinedWhere.mockResolvedValue([{ series: null }])
     expect(await addGear({ name: 'pull-up bar' })).toEqual({
@@ -329,7 +329,7 @@ describe('addGear', () => {
   })
 
   it('refuses a series that is not the caller’s or not marked, the same way for each', async () => {
-    mockInsertReturning.mockResolvedValue([])
+    mockExecute.mockResolvedValue(NOTHING_INSERTED)
     mockSelectWhere.mockResolvedValue([])
     expect(await addGear({ name: 'rope', seriesId: SERIES_ID })).toEqual({
       error: GEAR_SERIES_UNAVAILABLE_ERROR,
@@ -341,7 +341,7 @@ describe('addGear', () => {
   })
 
   it('refuses the 51st item with the cap message', async () => {
-    mockInsertReturning.mockResolvedValue([])
+    mockExecute.mockResolvedValue(NOTHING_INSERTED)
     expect(await addGear({ name: 'rope' })).toEqual({ error: GEAR_CAP_ERROR, code: 'cap' })
     expect(GEAR_CAP_ERROR).toBe('You can list up to 50 items')
     // No series named, so none is looked up.
@@ -350,7 +350,7 @@ describe('addGear', () => {
   })
 
   it('refuses the 51st item with the cap message when its series does take gear', async () => {
-    mockInsertReturning.mockResolvedValue([])
+    mockExecute.mockResolvedValue(NOTHING_INSERTED)
     mockSelectWhere.mockResolvedValue([{ id: SERIES_ID }])
     expect(await addGear({ name: 'rope', seriesId: SERIES_ID })).toEqual({
       error: GEAR_CAP_ERROR,
@@ -359,7 +359,7 @@ describe('addGear', () => {
   })
 
   it('returns a plain failure, logged without the name, when the insert throws', async () => {
-    mockInsertReturning.mockRejectedValue(new Error('db down'))
+    mockExecute.mockRejectedValue(new Error('db down'))
     expect(await addGear({ name: 'secret rope' })).toEqual({
       error: 'Failed to save gear',
       code: 'failed',
@@ -370,7 +370,7 @@ describe('addGear', () => {
   })
 
   it('returns a plain failure when the duplicate re-read throws', async () => {
-    mockInsertReturning.mockResolvedValue([])
+    mockExecute.mockResolvedValue(NOTHING_INSERTED)
     mockJoinedWhere.mockRejectedValue(new Error('db down'))
     expect(await addGear({ name: 'rope' })).toEqual({
       error: 'Failed to save gear',
@@ -379,7 +379,7 @@ describe('addGear', () => {
   })
 
   it('returns a plain failure when the series re-read throws', async () => {
-    mockInsertReturning.mockResolvedValue([])
+    mockExecute.mockResolvedValue(NOTHING_INSERTED)
     mockSelectWhere.mockRejectedValue(new Error('db down'))
     expect(await addGear({ name: 'rope', seriesId: SERIES_ID })).toEqual({
       error: 'Failed to save gear',

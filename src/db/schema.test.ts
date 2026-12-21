@@ -166,6 +166,13 @@ it('userGear carries the owner, both name forms, the group enum and a timestampt
   expect(userGear.createdAt.getSQLType()).toBe('timestamp with time zone')
 })
 
+it("userGear's old group defaults to other, so an insert may leave it out (#786, 0060)", () => {
+  expect(userGear.activityGroup.hasDefault).toBe(true)
+  expect(userGear.activityGroup.default).toBe('other')
+  // Still NOT NULL and still checked: the contract migration drops it, this one only fills it.
+  expect(userGear.activityGroup.notNull).toBe(true)
+})
+
 it('userGear is unique per user and name key, checks its bounds and cascades with the user', () => {
   const config = getTableConfig(userGear)
   expect(
