@@ -100,6 +100,19 @@ interface ShownError {
   readonly text: string
   /** The goal measure at fault, when the problem is one value's. */
   readonly measureId: string | null
+  /** The event whose row holds that measure: the same measure on another row is not at fault. */
+  readonly eventId: string | null
+}
+
+/** A failed write: the message, and the row and measure it is about, if one value's. */
+interface Failure {
+  readonly text: string
+  readonly measureId: string | null
+  readonly eventId: string | null
+}
+
+function plainFailure(text: string): Failure {
+  return { text, measureId: null, eventId: null }
 }
 
 type FieldsByEvent = Readonly<Record<string, readonly CheckInMeasureField[]>>
@@ -141,6 +154,7 @@ interface ActionOk {
 
 interface ActionFailure {
   readonly error: unknown
+  readonly measureId?: string
 }
 
 type ActionResult = ActionOk | ActionFailure
@@ -412,9 +426,18 @@ export function DayCheckIn({
   const anySaved =
     savedHere || storedRating !== null || editable.some((e) => draftFor(saved, e).answer !== null)
 
-  function showError(text: string, measureId: string | null = null, reveal = false): void {
+  function showError(
+    text: string,
+    at: { readonly eventId: string; readonly measureId: string } | null = null,
+    reveal = false,
+  ): void {
     if (reveal) setRevealed(true)
-    setError((prev) => ({ id: (prev?.id ?? 0) + 1, text, measureId }))
+    setError((prev) => ({
+      id: (prev?.id ?? 0) + 1,
+      text,
+      measureId: at?.measureId ?? null,
+      eventId: at?.eventId ?? null,
+    }))
   }
 
   function changeMeasure(event: DayReflectionEvent, measureId: string, draft: MeasureDraft): void {
@@ -437,7 +460,7 @@ export function DayCheckIn({
         savedMeasures[event.id] ?? NO_DRAFTS,
       )
       if ('error' in changed) {
-        showError(changed.error, changed.measureId, true)
+        showError(changed.error, { eventId: event.id, measureId: changed.measureId }, true)
         return null
       }
       const [first] = changed.entries
@@ -446,7 +469,7 @@ export function DayCheckIn({
       if (draft.answer === null) {
         showError(
           `Choose Did or Didn't for “${event.title}” to log its goal values.`,
-          first.measureId,
+          { eventId: event.id, measureId: first.measureId },
           true,
         )
         return null
@@ -457,17 +480,26 @@ export function DayCheckIn({
   }
 
   /** One write per event, each marked saved on its own; the first failure's message, else null. */
-  async function writeMeasures(writes: readonly MeasureWrite[]): Promise<string | null> {
+  async function writeMeasures(writes: readonly MeasureWrite[]): Promise<Failure | null> {
     const failures = await Promise.all(
       writes.map(async ({ eventId, entries, sent }) => {
         // A thrown action (network) reads as a failed save, never a crash.
         const result = await logCheckInMeasures({ eventId, entries }).catch(() => null)
-        const failure = failureText(result, MEASURES_FAILED)
-        if (failure === null) setSavedMeasures((prev) => ({ ...prev, [eventId]: sent }))
-        return failure
+        const text = failureText(result, MEASURES_FAILED)
+        if (text === null) {
+          setSavedMeasures((prev) => ({ ...prev, [eventId]: sent }))
+          return null
+        }
+        // A refusal that names a measure marks that field on this event's row alone.
+        const measureId = result !== null && 'measureId' in result ? result.measureId : undefined
+        return {
+          text,
+          measureId: measureId ?? null,
+          eventId: measureId === undefined ? null : eventId,
+        }
       }),
     )
-    return failures.find((text): text is string => text !== null) ?? null
+    return failures.find((failure): failure is Failure => failure !== null) ?? null
   }
 
   function update(event: DayReflectionEvent, change: Partial<Draft>): void {
@@ -526,7 +558,7 @@ export function DayCheckIn({
     // marked saved, so a retry resends only what failed. The goal values need
     // the answers' check-in rows, so they go once the answers saved; when only
     // values changed, the answers are not resent.
-    const writes: Promise<string | null>[] = []
+    const writes: Promise<Failure | null>[] = []
     if (entries.length > 0 || values.length > 0) {
       const answers =
         entries.length === 0
@@ -535,16 +567,16 @@ export function DayCheckIn({
               // A thrown action (network) reads as a failed save, never a crash.
               .catch(() => null)
               .then((result) => {
-                const failure = failureText(result, SAVE_FAILED)
-                if (failure === null) setSaved((prev) => ({ ...prev, ...snapshot }))
-                return failure
+                const text = failureText(result, SAVE_FAILED)
+                if (text === null) setSaved((prev) => ({ ...prev, ...snapshot }))
+                return text === null ? null : plainFailure(text)
               })
       writes.push(answers.then((failure) => failure ?? writeMeasures(values)))
     }
     if (row !== null) {
       writes.push(
         row.then((failure) => {
-          if (failure !== null) return failure
+          if (failure !== null) return plainFailure(failure)
           setRatingSaved({ date, value: rating })
           // The note went with its rating's row.
           if (rating === null) setNoteCleared((count) => count + 1)
@@ -552,9 +584,14 @@ export function DayCheckIn({
         }),
       )
     }
-    const failure = (await Promise.all(writes)).find((text): text is string => text !== null)
+    const failure = (await Promise.all(writes)).find((f): f is Failure => f !== null)
     if (failure !== undefined) {
-      showError(failure)
+      showError(
+        failure.text,
+        failure.eventId === null || failure.measureId === null
+          ? null
+          : { eventId: failure.eventId, measureId: failure.measureId },
+      )
       return false
     }
     setSavedHere(true)
@@ -666,7 +703,7 @@ export function DayCheckIn({
                         drafts={measureDrafts[event.id] ?? NO_DRAFTS}
                         idPrefix={`day-goal-${event.id}`}
                         context={event.title}
-                        invalidId={error?.measureId ?? null}
+                        invalidId={error?.eventId === event.id ? error.measureId : null}
                         describedBy={errorId}
                         onChange={(measureId, measureDraft) =>
                           changeMeasure(event, measureId, measureDraft)

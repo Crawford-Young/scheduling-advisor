@@ -18,6 +18,7 @@ import {
   type TextStreamPart,
   type ToolSet,
 } from 'ai'
+import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
@@ -28,7 +29,6 @@ import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
-import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reasons'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'

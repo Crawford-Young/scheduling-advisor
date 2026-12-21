@@ -91,6 +91,25 @@ describe('EventsToolbar', () => {
     expect(search()).toHaveValue('')
   })
 
+  it('follows Back and Forward through searches this box sent', () => {
+    vi.useFakeTimers()
+    const { rerender } = render(<EventsToolbar view={view()} />)
+    fireEvent.change(search(), { target: { value: 'run' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    rerender(<EventsToolbar view={view({ q: 'run' })} />)
+    fireEvent.change(search(), { target: { value: 'swim' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    rerender(<EventsToolbar view={view({ q: 'swim' })} />)
+    rerender(<EventsToolbar view={view({ q: 'run' })} />)
+    expect(search()).toHaveValue('run')
+    rerender(<EventsToolbar view={view()} />)
+    expect(search()).toHaveValue('')
+    rerender(<EventsToolbar view={view({ q: 'swim' })} />)
+    expect(search()).toHaveValue('swim')
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS * 4))
+    expect(replaceMock).toHaveBeenCalledTimes(2)
+  })
+
   it('does not re-push a search whose earlier echo arrives late, nor clobber the box', () => {
     vi.useFakeTimers()
     const { rerender } = render(<EventsToolbar view={view()} />)

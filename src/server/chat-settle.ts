@@ -5,7 +5,7 @@
 // (tests/unit/server/chat-settle.test.ts holds that).
 import { after } from 'next/server'
 import type { LanguageModelUsage } from 'ai'
-import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reasons'
+import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import type { ModelTierConfig } from '@/lib/chat/model-tiers'
 import { computeWeightedTokens } from '@/lib/chat/token-weights'
 import { unwrapQueryError } from '@/lib/db-errors'
