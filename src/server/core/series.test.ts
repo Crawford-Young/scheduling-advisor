@@ -964,6 +964,32 @@ describe('updateSeriesFor', () => {
       )
     })
 
+    it('refuses an nth ordinal sent alone on a day-of-month series (a partial pair)', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ ...MONTHLY_BASE, dayOfMonth: 15 })])
+
+      const result = await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        freq: 'monthly',
+        nthOrdinal: 3,
+      })
+
+      expect(result).toHaveProperty('error')
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('keeps the stored weekday when an nth-weekday series sends only a new ordinal', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ ...MONTHLY_BASE, ...THIRD_FRIDAY })])
+      const updated = seriesRow({ ...MONTHLY_BASE, nthOrdinal: 2, nthWeekday: 5 })
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, nthOrdinal: 2 })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ dayOfMonth: null, nthOrdinal: 2, nthWeekday: 5 }),
+      )
+    })
+
     it('still refuses a patch that sends both modes', async () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ ...MONTHLY_BASE, dayOfMonth: 15 })])
 
@@ -2084,6 +2110,16 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     const options = mockPlanSeriesGeneration.mock.calls[0]![3]
     expect(options.skipLocalDays).toEqual(localDayKeys('America/New_York', slots))
     expect(options.skipLocalDays).not.toEqual(localDayKeys('Asia/Tokyo', slots))
+  })
+
+  it('plans the rebuild in the edited zone while keying the skipped slots in the stored one (#518)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: 'America/New_York' })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ timeZone: 'Asia/Tokyo' })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: 'Asia/Tokyo' })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ timeZone: 'Asia/Tokyo' }))
+    expect(mockPlanSeriesGeneration.mock.calls[0]![0]).toMatchObject({ timeZone: 'Asia/Tokyo' })
   })
 
   it('plans with the instants of the linked events its DELETE keeps, read for this user and series', async () => {

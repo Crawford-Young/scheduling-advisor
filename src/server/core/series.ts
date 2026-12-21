@@ -1112,16 +1112,17 @@ async function editRule(
 }
 
 /**
- * A save that changes `fixed`, the reminder lead time or `tracked` and no rule
- * (#387). Owner ruling: marking a repeating series Fixed fixes the occurrences
- * already on the calendar too (and un-fixing frees them); a new reminder lead
- * time reaches them the same way and re-arms each one that changes
- * (cybond-specs#5). A variant's new title or description reaches its
- * weekday's upcoming rows (#887), and the series' own its upcoming rows,
- * both only those no check-in names (#888, #903, `fillWrites`). The only
- * exceptions to the fill-field rule; past and completed rows are untouched,
- * but for `tracked`, which reaches past pending rows too (#798,
- * `trackedCarry`). The series row (first, #446) and that carry go in ONE `db.batch`, one
+ * A save that changes `fixed`, the reminder lead time, `tracked`, a variant's
+ * title or description, or the series' own, and no rule (#387). Owner ruling:
+ * marking a repeating series Fixed fixes the occurrences already on the
+ * calendar too (and un-fixing frees them); a new reminder lead time reaches
+ * them the same way and re-arms each one that changes (cybond-specs#5). A
+ * variant's new title or description reaches its weekday's upcoming rows
+ * (#887), and the series' own its upcoming rows, both only those no check-in
+ * names (#888, #903, `fillWrites`). These are the exceptions to the fill-field
+ * rule a rule-free save makes; past and completed rows are untouched, but for
+ * `tracked`, which reaches past pending rows too (#798, `trackedCarry`). The
+ * series row (first, #446) and that carry go in ONE `db.batch`, one
  * transaction on neon-http, as a rule change does (#295): they are never out
  * of step, and a failure writes neither, so nothing is put back and a re-save
  * sees the change again. The batch needs no read between its statements: the

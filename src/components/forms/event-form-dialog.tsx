@@ -166,8 +166,12 @@ export interface EventFormValues {
    * A series' per-weekday title, start and length (cybond-specs#46), listed
    * under "Per day" in a series edit. Emitted only while that section is shown
    * and only when it differs from `initialValues.dayVariants`, as the full list
-   * for the rule's days, a day left with nothing of its own dropped. Absent,
-   * `updateSeries` keeps the stored list (less any day the rule no longer runs).
+   * for the rule's days, a day left with nothing of its own dropped. The series
+   * row's save does not send that list whole: `changedDayVariants`
+   * (`use-row-actions.tsx`, #932) keeps the weekdays that differ from the list
+   * the dialog opened with, and `updateSeries` merges them by weekday over the
+   * stored ones. Absent, it keeps the stored list (less any day the rule no
+   * longer runs).
    */
   readonly dayVariants?: readonly DayVariant[]
   /**
