@@ -266,7 +266,8 @@ const DONOR_READ =
   /^select "id", "calendar_id", "created_at", "google_event_id", .* from "google_event_links" where /
 const DONOR_TARGET_READ =
   /^select .* from "google_event_links" inner join "events" .*"google_event_links"\."id" in /
-const DONOR_SERIES_READ = /^select .* from "event_series" where /
+// Never the batch's series commit point, which selects no column (#401 m5).
+const DONOR_SERIES_READ = /^select "id", .* from "event_series" where /
 const DONOR_ZONE_READ = /^select "calendar_id", "time_zone" from "google_import_calendars" where /
 const MOVE = /^with "moved" as \(update "google_event_links" /
 /** The lease-expired write: `last_error` set only while this run's own lease has run out (#407). */
@@ -3153,6 +3154,26 @@ describe('#377 adoption: a meeting another calendar released is looked up here',
 })
 
 describe('the batch', () => {
+  // The series the plan updates, as the run read it: the update compares its
+  // rule against this read (#401 m5).
+  beforeEach(() => {
+    play({ series: [seriesColumns({ dayVariants: [] })] })
+  })
+
+  /** The rule as read, after the owner and `fixed = false`: the series UPDATE's WHERE (#401 m5). */
+  const SERIES_AS_READ =
+    'where ("event_series"."id" = ? and "event_series"."user_id" = ? and "event_series"."fixed" = ?' +
+    ' and ("event_series"."freq" = ? and "event_series"."weekdays" is null' +
+    ' and "event_series"."day_of_month" is null and "event_series"."nth_ordinal" is null' +
+    ' and "event_series"."nth_weekday" is null and "event_series"."month" is null' +
+    ' and "event_series"."start_minutes" = ? and "event_series"."duration_min" = ?' +
+    ' and "event_series"."time_zone" is null and "event_series"."until" is null' +
+    ' and "event_series"."day_variants" = ?))'
+  /** The batch's last statement: each updated series still standing was written by it (#401 m5). */
+  const SERIES_HELD =
+    'select ln(("event_series".xmin = pg_current_xact_id()::xid)::int) from "event_series"' +
+    ' where ("event_series"."user_id" = ? and "event_series"."id" in (?))'
+
   /** A plan with one of every write, and event rows past one INSERT's chunk. */
   function everyWrite(): SyncPlan {
     const event = {
@@ -3263,11 +3284,16 @@ describe('the batch', () => {
       'update "google_event_links" set "state" = ?, "updated_at" = ?',
       expect.stringMatching(/^update "events" set /),
       expect.stringMatching(/^update "google_event_links" set "ical_uid" = case /),
+      'select ln(("event_series".xmin = pg_current_xact_id()::xid)::int) from "event_series"',
       'update "google_import_calendars" set "sync_locked_until" = ?',
     ])
-    expect(statements[2]).toMatch(
-      /where \("event_series"\."id" = \? and "event_series"\."user_id" = \? and "event_series"\."fixed" = \?\)$/,
-    )
+    // A series update writes only over the rule as the run read it, and never a
+    // fixed series (#401 m5): an edit since the read keeps its rule.
+    expect(statements[2]).toMatch(new RegExp(` ${escape(SERIES_AS_READ)}$`))
+    expect(batchCalls()[2]!.params).toEqual(['Gym 2', SERIES, USER, false, 'daily', 540, 30, '[]'])
+    // Last, the commit point: a series the update missed rolls the batch back.
+    expect(statements[12]).toBe(SERIES_HELD)
+    expect(batchCalls()[12]!.params).toEqual([USER, SERIES])
     // The series ends and clears keep fixed, started and linked rows: strictly
     // after the batch's own instant (review m1, #421), and a row a check-in names (#771, #876).
     const unlinked =
@@ -3746,7 +3772,10 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(callsMatching(/"series_id" is null\)$/)).toEqual([])
-    expect(batchCalls().filter((call) => call.sql.includes('from "event_series"'))).toEqual([])
+    // No row reads its series at write time (the commit point reads the updated series, #401 m5).
+    expect(
+      batchCalls().filter((call) => call.sql.includes('(select "event_series"."id" from')),
+    ).toEqual([])
   })
 
   it('writes a link’s stored series only while it stands: one deleted mid-run leaves it suppressed (#399)', async () => {
@@ -3819,6 +3848,7 @@ describe('the batch', () => {
     const plan = everyWrite()
     vi.mocked(planSync).mockReturnValueOnce({ ...plan, links: retargeted(plan) })
     play({
+      series: [seriesColumns({ dayVariants: [] })],
       fail: {
         on: SPARED_CHECK,
         error: Object.assign(new Error('cannot take logarithm of zero'), {
@@ -3853,6 +3883,74 @@ describe('the batch', () => {
     await syncGoogleCalendar(USER, CAL, NOW)
 
     expect(callsMatching(SPARED_CHECK)).toEqual([])
+  })
+
+  // #401 m5: the run plans a series' rows from the series as it read it. A rule
+  // edit or a save that fixed it since makes the update miss, and the commit
+  // point takes the log of zero: nothing applies, and the next run reads the edit.
+  it('rolls back as a lost lease when a series edited since the read kept its update out', async () => {
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+    play({
+      series: [seriesColumns({ dayVariants: [] })],
+      fail: {
+        on: /^select ln\(\("event_series"\.xmin /,
+        error: Object.assign(new Error('cannot take logarithm of zero'), {
+          name: 'NeonDbError',
+          code: '2201E',
+        }),
+      },
+      leaseExpired: true,
+    })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({ kind: 'lost-lease' })
+    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER },
+      'Google calendar sync lost its lease',
+    )
+  })
+
+  it('compares an ended series against its rule as read, its until included', async () => {
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...everyWrite(),
+      seriesUpdates: [{ id: SERIES, fields: { until: NOW } }],
+    })
+    play({
+      series: [seriesColumns({ dayVariants: [{ weekday: 1, startMinutes: 600 }], until: MARK })],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    const [update] = callsMatching(/^update "event_series"/)
+    expect(shape(update!.sql)).toContain(
+      ' and "event_series"."until" = ? and "event_series"."day_variants" = ?))',
+    )
+    expect(update!.params.slice(-2)).toEqual([
+      MARK.toISOString(),
+      JSON.stringify([{ weekday: 1, startMinutes: 600 }]),
+    ])
+  })
+
+  it('sends no series commit point when the plan updates no series', async () => {
+    vi.mocked(planSync).mockReturnValueOnce({ ...everyWrite(), seriesUpdates: [] })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(/^select ln\(\("event_series"\.xmin /)).toEqual([])
+  })
+
+  // Every series the plan updates is one it read: an update with no read rule
+  // to compare is a plan bug, and the run fails before any write.
+  it('fails at the write stage, writing nothing, for a series update it never read', async () => {
+    vi.mocked(planSync).mockReturnValueOnce(everyWrite())
+    play({})
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'write:Error',
+    })
+    expect(batchCalls()).toEqual([])
   })
 
   /** The plan's one link, rewritten onto a new series. */

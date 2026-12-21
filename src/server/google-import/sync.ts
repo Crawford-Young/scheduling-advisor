@@ -72,6 +72,7 @@ import {
   type TargetEvent,
 } from '@/server/google-import/plan'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
@@ -140,12 +141,14 @@ const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
 const DIVISION_BY_ZERO = '22012'
 /**
  * Postgres' SQLSTATE for invalid_argument_for_logarithm: a later guard's `ln` of
- * zero, a donor move's `ln(count(*))` with no row (#377) or a kind change's
- * spared-row check (#399) (#407 review). Its own code, so a world changed since
- * the read is never read as the lease guard's: that ran first and passed, so
- * the lease was live when the batch ran.
+ * zero, a donor move's `ln(count(*))` with no row (#377), a kind change's
+ * spared-row check (#399) (#407 review) or the series commit point (#401 m5).
+ * Its own code, so a world changed since the read is never read as the lease
+ * guard's: that ran first and passed, so the lease was live when the batch ran.
  */
 const LATER_GUARD_MISSED = '2201E'
+/** A series update the run never read: a plan bug, failing the run before any write (#401 m5). */
+const UNREAD_SERIES = 'A series update names a series the run did not read'
 /** The error name a run that outlived its own lease logs (`SYNC_LEASE_EXPIRED_ERROR`'s, #407). */
 const LEASE_EXPIRED_NAME = 'LeaseExpired'
 const HTTP_CLIENT_ERROR = 400
@@ -1304,6 +1307,8 @@ function batchOf(
     readonly uidBackfilled: boolean
   },
   leaseMs: number,
+  /** Each linked series as the run read it: a series update writes only over its rule (#401 m5). */
+  readSeries: ReadonlyMap<string, SeriesRule>,
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
@@ -1396,13 +1401,24 @@ function batchOf(
     )
   }
   for (const rows of chunks(plan.seriesInserts)) writes.push(db.insert(eventSeries).values(rows))
+  // A linked series is rewritten only while it holds the rule the run read and
+  // planned its rows from, and is not fixed (#401 m5): an edit since the read
+  // keeps the person's rule, and the commit point at the batch's end rolls the
+  // run back. A series has one series link, so the plan updates it once.
   for (const { id, fields } of plan.seriesUpdates) {
+    const read = readSeries.get(id)
+    if (read === undefined) throw new Error(UNREAD_SERIES)
     writes.push(
       db
         .update(eventSeries)
         .set({ ...fields, updatedAt: SERIES_STAMP })
         .where(
-          and(eq(eventSeries.id, id), eq(eventSeries.userId, userId), eq(eventSeries.fixed, false)),
+          and(
+            eq(eventSeries.id, id),
+            eq(eventSeries.userId, userId),
+            eq(eventSeries.fixed, false),
+            ruleAsRead(read),
+          ),
         ),
     )
   }
@@ -1709,6 +1725,20 @@ function batchOf(
         ),
     )
   }
+  // The series commit point (#401 m5), last so every series write is behind it.
+  // neon-http reads no rowcount, so a series update that missed (its rule edited,
+  // or the series fixed, since the read) shows as a row still standing that this
+  // transaction did not write: `ln(0)` (`LATER_GUARD_MISSED`) rolls the whole
+  // batch back as a lost lease, and the next run plans from the edit. A series
+  // deleted since the read selects no row, and #399's guards stand.
+  for (const ids of chunks(plan.seriesUpdates.map((update) => update.id))) {
+    writes.push(
+      db
+        .select({ held: sql<number>`ln((${eventSeries}.xmin = pg_current_xact_id()::xid)::int)` })
+        .from(eventSeries)
+        .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, ids))),
+    )
+  }
   return [
     db
       .with(guard)
@@ -1957,6 +1987,7 @@ async function run(
           uidBackfilled: uidBackfill || uidBackfilled === true,
         },
         leaseMs,
+        state.series,
       ),
     ),
   )
@@ -2050,8 +2081,9 @@ export async function syncGoogleCalendar(
     const { stage, original }: { readonly stage: Stage; readonly original: unknown } =
       err instanceof StageError ? err : { stage: 'write', original: err }
     if (stage === 'write' && sqlState(original) === LATER_GUARD_MISSED) {
-      // A donor link moved on, or a kind change's retired row was spared, since
-      // the read (#377, #399); nothing applied, and the next run reads again.
+      // A donor link moved on, a kind change's retired row was spared, or a
+      // linked series was edited or fixed, since the read (#377, #399, #401 m5);
+      // nothing applied, and the next run reads again.
       // The lease guard ran first and passed, so the lease was live: never a
       // LeaseExpired, and no last_error of this run's.
       logger.info({ userId }, 'Google calendar sync lost its lease')
