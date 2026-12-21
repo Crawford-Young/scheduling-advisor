@@ -41,7 +41,7 @@ import {
   HTTP_UNAUTHORIZED,
   googleErrorFields,
 } from '@/lib/google-error'
-import { MAPPER_VERSION } from '@/lib/google-rrule'
+import { MAPPER_VERSION, mapGoogleRecurrence } from '@/lib/google-rrule'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
@@ -58,6 +58,7 @@ import {
   needsSlot,
   needsUidBackfill,
   planSync,
+  seriesMatchKey,
   uidKey,
   uidKeyOf,
   withDonors,
@@ -71,6 +72,7 @@ import {
   type TargetEvent,
 } from '@/server/google-import/plan'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
@@ -139,12 +141,14 @@ const OWNING_STATES = ['active', 'detached', 'suppressed'] as const
 const DIVISION_BY_ZERO = '22012'
 /**
  * Postgres' SQLSTATE for invalid_argument_for_logarithm: a later guard's `ln` of
- * zero, a donor move's `ln(count(*))` with no row (#377) or a kind change's
- * spared-row check (#399) (#407 review). Its own code, so a world changed since
- * the read is never read as the lease guard's: that ran first and passed, so
- * the lease was live when the batch ran.
+ * zero, a donor move's `ln(count(*))` with no row (#377), a kind change's
+ * spared-row check (#399) (#407 review) or the series commit point (#401 m5).
+ * Its own code, so a world changed since the read is never read as the lease
+ * guard's: that ran first and passed, so the lease was live when the batch ran.
  */
 const LATER_GUARD_MISSED = '2201E'
+/** A series update the run never read: a plan bug, failing the run before any write (#401 m5). */
+const UNREAD_SERIES = 'A series update names a series the run did not read'
 /** The error name a run that outlived its own lease logs (`SYNC_LEASE_EXPIRED_ERROR`'s, #407). */
 const LEASE_EXPIRED_NAME = 'LeaseExpired'
 const HTTP_CLIENT_ERROR = 400
@@ -301,15 +305,28 @@ async function listChanges(
   return { items: full.events, nextSyncToken: full.nextSyncToken, fullList: true }
 }
 
-/** The first sync's candidates: the person's unlinked events at a listed one-off's start. */
+/**
+ * The first sync's candidates: the person's unlinked events at a listed
+ * one-off's start, or at a fallback master's instance's (#415): one the run
+ * expanded, or a listed exception of an expanded master.
+ */
 async function readMatches(
   userId: string,
   items: readonly GoogleEvent[],
+  expansions: readonly FetchedExpansion[],
   timeZone: string,
 ): Promise<Map<string, string>> {
+  const expanded = new Set(expansions.map((expansion) => expansion.masterId))
+  const candidates = [
+    ...items.filter((item) =>
+      item.recurringEventId
+        ? expanded.has(item.recurringEventId)
+        : (item.recurrence?.length ?? 0) === 0,
+    ),
+    ...expansions.flatMap((expansion) => expansion.instances),
+  ]
   const starts = new Set<number>()
-  for (const item of items) {
-    if (item.recurringEventId || (item.recurrence?.length ?? 0) > 0) continue
+  for (const item of candidates) {
     const fields = eventFields(item, timeZone)
     if (fields?.startAt) starts.add(fields.startAt.getTime())
   }
@@ -332,6 +349,62 @@ async function readMatches(
       ),
     )
   return new Map(rows.map((row) => [matchKey(row.title, row.startAt!), row.id]))
+}
+
+/**
+ * The first sync's series candidates (#415): the person's series no link of
+ * any calendar names, first starting where a listed master the mapper repeats
+ * does, by `seriesMatchKey` (the plan compares title and rule).
+ */
+async function readSeriesMatches(
+  userId: string,
+  items: readonly GoogleEvent[],
+  timeZone: string,
+): Promise<Map<string, string>> {
+  const starts = new Set<number>()
+  for (const item of items) {
+    if (item.recurringEventId || (item.recurrence?.length ?? 0) === 0) continue
+    const mapping = mapGoogleRecurrence(item, timeZone)
+    if (mapping.kind === 'series') starts.add(mapping.series.startsAt.getTime())
+  }
+  if (starts.size === 0) return new Map()
+  const rows = await db
+    .select({
+      id: eventSeries.id,
+      title: eventSeries.title,
+      startsAt: eventSeries.startsAt,
+      freq: eventSeries.freq,
+      weekdays: eventSeries.weekdays,
+      dayOfMonth: eventSeries.dayOfMonth,
+      nthOrdinal: eventSeries.nthOrdinal,
+      nthWeekday: eventSeries.nthWeekday,
+      month: eventSeries.month,
+      timeZone: eventSeries.timeZone,
+      until: eventSeries.until,
+    })
+    .from(eventSeries)
+    .where(
+      and(
+        eq(eventSeries.userId, userId),
+        inArray(
+          eventSeries.startsAt,
+          [...starts].map((ms) => new Date(ms)),
+        ),
+        // A series a link names is an import's, never the person's own.
+        notExists(
+          db
+            .select({ id: googleEventLinks.id })
+            .from(googleEventLinks)
+            .where(
+              and(
+                eq(googleEventLinks.userId, eventSeries.userId),
+                eq(googleEventLinks.seriesId, eventSeries.id),
+              ),
+            ),
+        ),
+      ),
+    )
+  return new Map(rows.map(({ id, ...row }) => [seriesMatchKey(row), id]))
 }
 
 /**
@@ -1234,6 +1307,8 @@ function batchOf(
     readonly uidBackfilled: boolean
   },
   leaseMs: number,
+  /** Each linked series as the run read it: a series update writes only over its rule (#401 m5). */
+  readSeries: ReadonlyMap<string, SeriesRule>,
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
   const { adoptCursor } = marks
   const own = ownCalendar(userId, calendarId)
@@ -1326,13 +1401,24 @@ function batchOf(
     )
   }
   for (const rows of chunks(plan.seriesInserts)) writes.push(db.insert(eventSeries).values(rows))
+  // A linked series is rewritten only while it holds the rule the run read and
+  // planned its rows from, and is not fixed (#401 m5): an edit since the read
+  // keeps the person's rule, and the commit point at the batch's end rolls the
+  // run back. A series has one series link, so the plan updates it once.
   for (const { id, fields } of plan.seriesUpdates) {
+    const read = readSeries.get(id)
+    if (read === undefined) throw new Error(UNREAD_SERIES)
     writes.push(
       db
         .update(eventSeries)
         .set({ ...fields, updatedAt: SERIES_STAMP })
         .where(
-          and(eq(eventSeries.id, id), eq(eventSeries.userId, userId), eq(eventSeries.fixed, false)),
+          and(
+            eq(eventSeries.id, id),
+            eq(eventSeries.userId, userId),
+            eq(eventSeries.fixed, false),
+            ruleAsRead(read),
+          ),
         ),
     )
   }
@@ -1639,6 +1725,20 @@ function batchOf(
         ),
     )
   }
+  // The series commit point (#401 m5), last so every series write is behind it.
+  // neon-http reads no rowcount, so a series update that missed (its rule edited,
+  // or the series fixed, since the read) shows as a row still standing that this
+  // transaction did not write: `ln(0)` (`LATER_GUARD_MISSED`) rolls the whole
+  // batch back as a lost lease, and the next run plans from the edit. A series
+  // deleted since the read selects no row, and #399's guards stand.
+  for (const ids of chunks(plan.seriesUpdates.map((update) => update.id))) {
+    writes.push(
+      db
+        .select({ held: sql<number>`ln((${eventSeries}.xmin = pg_current_xact_id()::xid)::int)` })
+        .from(eventSeries)
+        .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, ids))),
+    )
+  }
   return [
     db
       .with(guard)
@@ -1817,7 +1917,9 @@ async function run(
         ...donated.events.map((row) => [row.id, row] as const),
       ]),
       items: kept,
-      matches: firstSync ? await readMatches(userId, kept, timeZone) : new Map<string, string>(),
+      seriesMatches: firstSync
+        ? await readSeriesMatches(userId, kept, timeZone)
+        : new Map<string, string>(),
     }
   })
   const expansions: FetchedExpansion[] = await at('expand', async () => {
@@ -1833,6 +1935,10 @@ async function run(
     }
     return out
   })
+  // After the expansions: a fallback master's instances are candidates too (#415).
+  const matches = firstSync
+    ? await at('read', () => readMatches(userId, items, expansions, timeZone))
+    : new Map<string, string>()
   const planned = await at('plan', async () =>
     planSync({
       userId,
@@ -1844,6 +1950,7 @@ async function run(
       items,
       wholeUids,
       ...state,
+      matches,
       expansions,
       newId: randomUUID,
     }),
@@ -1880,6 +1987,7 @@ async function run(
           uidBackfilled: uidBackfill || uidBackfilled === true,
         },
         leaseMs,
+        state.series,
       ),
     ),
   )
@@ -1973,8 +2081,9 @@ export async function syncGoogleCalendar(
     const { stage, original }: { readonly stage: Stage; readonly original: unknown } =
       err instanceof StageError ? err : { stage: 'write', original: err }
     if (stage === 'write' && sqlState(original) === LATER_GUARD_MISSED) {
-      // A donor link moved on, or a kind change's retired row was spared, since
-      // the read (#377, #399); nothing applied, and the next run reads again.
+      // A donor link moved on, a kind change's retired row was spared, or a
+      // linked series was edited or fixed, since the read (#377, #399, #401 m5);
+      // nothing applied, and the next run reads again.
       // The lease guard ran first and passed, so the lease was live: never a
       // LeaseExpired, and no last_error of this run's.
       logger.info({ userId }, 'Google calendar sync lost its lease')

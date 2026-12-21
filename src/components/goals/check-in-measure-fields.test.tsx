@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { describe, expect, it, vi } from 'vitest'
@@ -158,6 +158,81 @@ describe('CheckInMeasureFields', () => {
     render(<CheckInMeasureFields {...props({ drafts })} />)
     expect(screen.getByRole('spinbutton', { name: 'Run distance (km)' })).toHaveValue(3)
     expect(screen.getByRole('radio', { name: 'Done' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  /** Makes the browser report `input`'s text as unreadable (or readable again). */
+  function readable(input: HTMLElement, ok: boolean): void {
+    Object.defineProperty(input, 'validity', {
+      configurable: true,
+      get: () => ({ badInput: !ok }),
+    })
+  }
+
+  it('hands up text the number box cannot read as unreadable, not as blank (#249)', () => {
+    const onChange = vi.fn()
+    render(<CheckInMeasureFields {...props({ onChange })} />)
+    const pages = screen.getByRole('spinbutton', { name: 'Pages read (pages)' })
+    // The box reports '' for "abc", so only the input event carries it.
+    readable(pages, false)
+    fireEvent.input(pages)
+    expect(onChange).toHaveBeenLastCalledWith('pages', {
+      ...BLANK_MEASURE_DRAFT,
+      unreadable: { amount: true },
+    })
+    const minutes = screen.getByRole('spinbutton', { name: 'Minutes, Sleep' })
+    readable(minutes, false)
+    fireEvent.input(minutes)
+    expect(onChange).toHaveBeenLastCalledWith('sleep', {
+      ...BLANK_MEASURE_DRAFT,
+      unreadable: { minutes: true },
+    })
+  })
+
+  it('clears the mark once the text reads as a number, or the box is emptied', () => {
+    const onChange = vi.fn()
+    const unread: MeasureDraft = { ...BLANK_MEASURE_DRAFT, unreadable: { amount: true } }
+    const { rerender } = render(
+      <CheckInMeasureFields {...props({ onChange, drafts: { pages: unread } })} />,
+    )
+    const pages = screen.getByRole('spinbutton', { name: 'Pages read (pages)' })
+    readable(pages, true)
+    fireEvent.input(pages)
+    expect(onChange).toHaveBeenLastCalledWith('pages', {
+      ...BLANK_MEASURE_DRAFT,
+      unreadable: { amount: false },
+    })
+    rerender(<CheckInMeasureFields {...props({ onChange, drafts: { pages: unread } })} />)
+    fireEvent.change(pages, { target: { value: '12' } })
+    expect(onChange).toHaveBeenLastCalledWith('pages', {
+      ...BLANK_MEASURE_DRAFT,
+      amount: '12',
+      unreadable: { amount: false },
+    })
+  })
+
+  it('hands up nothing on an input event that changes neither the text nor its readability', () => {
+    const onChange = vi.fn()
+    render(<CheckInMeasureFields {...props({ onChange })} />)
+    const pages = screen.getByRole('spinbutton', { name: 'Pages read (pages)' })
+    readable(pages, true)
+    fireEvent.input(pages)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('wraps a long measure name inside its field instead of overflowing it (#249)', () => {
+    const long = 'Supercalifragilisticexpialidociousdistance'
+    const fields = checkInMeasureFields(
+      [
+        prompt({ id: 'a', name: long, dimension: 'distance' }),
+        prompt({ id: 'b', name: `${long} sleep`, dimension: 'duration' }),
+        prompt({ id: 'c', name: `${long} done`, dimension: 'done' }),
+      ],
+      DEFAULT_UNIT_PREFS,
+    )
+    render(<CheckInMeasureFields {...props({ fields })} />)
+    expect(screen.getByText(`${long} (km)`)).toHaveClass('wrap-anywhere')
+    expect(screen.getByText(`${long} sleep`)).toHaveClass('wrap-anywhere')
+    expect(screen.getByText(`${long} done`)).toHaveClass('wrap-anywhere')
   })
 
   it('has no axe violations', async () => {

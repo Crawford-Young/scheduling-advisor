@@ -42,6 +42,8 @@ export interface OwnerLink {
   readonly seriesId: string
   readonly title: string
   readonly promptMeasureId: string | null
+  /** Read with the link, since the measure may no longer be one of the goal's targets. */
+  readonly promptMeasureName: string | null
 }
 
 /** A milestone's done event (the race itself); completing it achieves the goal. */
@@ -206,7 +208,12 @@ async function loadGoals(userId: string, filter: SQL | undefined): Promise<Loade
       targets: targetRows.filter((t) => t.goalId === g.id),
       links: linkRows
         .filter((l) => l.goalId === g.id)
-        .map(({ seriesId, title, promptMeasureId }) => ({ seriesId, title, promptMeasureId })),
+        .map(({ seriesId, title, promptMeasureId, promptMeasureName }) => ({
+          seriesId,
+          title,
+          promptMeasureId,
+          promptMeasureName,
+        })),
     })),
     measures: withEntries,
   }
@@ -252,19 +259,24 @@ interface LinkRow extends OwnerLink {
   readonly goalId: string
 }
 
-/** The goals' linked series; the join re-binds the series to the caller as well. */
+/** The goals' linked series; every join re-binds the series and prompt measure to the caller. */
 function linksOf(userId: string, goalIds: string[]): Promise<LinkRow[]> {
   return db
     .select({
       goalId: goalSeriesLinks.goalId,
       seriesId: goalSeriesLinks.seriesId,
       promptMeasureId: goalSeriesLinks.promptMeasureId,
+      promptMeasureName: measures.name,
       title: eventSeries.title,
     })
     .from(goalSeriesLinks)
     .innerJoin(
       eventSeries,
       and(eq(eventSeries.id, goalSeriesLinks.seriesId), eq(eventSeries.userId, userId)),
+    )
+    .leftJoin(
+      measures,
+      and(eq(measures.id, goalSeriesLinks.promptMeasureId), eq(measures.userId, userId)),
     )
     .where(and(eq(goalSeriesLinks.userId, userId), inArray(goalSeriesLinks.goalId, goalIds)))
     .orderBy(asc(eventSeries.title))
