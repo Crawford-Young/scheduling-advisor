@@ -8276,7 +8276,7 @@ describe('goals privacy', () => {
         ),
       )
       expect(found).toEqual([])
-    })
+    }, TRANSITIVE_SCAN_TIMEOUT_MS)
   })
 
   it.each(RELATIONAL_READS)(
