@@ -1502,12 +1502,13 @@ function batchOf(
   // A deleted row's slot outlives its fallback master's conversion (#765): the
   // upsert below never writes a link no longer active, so this UPDATE retags a
   // suppressed or detached instance link the person's delete left target-less,
-  // never one a Google delete released (that one follows Google).
+  // never one a Google delete released (that one follows Google). It is the
+  // person's delete, so Restore brings it back (#406).
   for (const ids of chunks(plan.instanceRetags)) {
     writes.push(
       db
         .update(googleEventLinks)
-        .set({ kind: 'override', state: 'suppressed', updatedAt: now })
+        .set({ kind: 'override', state: 'suppressed', suppression: 'deleted', updatedAt: now })
         .where(
           and(
             ownLinks(userId, calendarId),
@@ -1528,6 +1529,8 @@ function batchOf(
         .values(
           rows.map((link) => ({
             ...link,
+            // Named on every row, so a link with none writes NULL, never `default` (#406).
+            suppression: link.suppression ?? null,
             ...standingRow(link, userId, inserted),
             exdates: [...link.exdates],
             userId,
@@ -1544,6 +1547,7 @@ function batchOf(
           set: {
             kind: sql`excluded.kind`,
             state: sql`excluded.state`,
+            suppression: sql`excluded.suppression`,
             eventId: sql`excluded.event_id`,
             seriesId: sql`excluded.series_id`,
             recurringEventId: sql`excluded.recurring_event_id`,
@@ -1662,7 +1666,12 @@ function standingRow(
   link: SyncPlan['links'][number],
   userId: string,
   inserted: ReadonlySet<string>,
-): { readonly eventId?: SQL; readonly seriesId?: SQL; readonly state?: SQL } {
+): {
+  readonly eventId?: SQL
+  readonly seriesId?: SQL
+  readonly state?: SQL
+  readonly suppression?: SQL
+} {
   if (link.eventId !== null) {
     const row = sql`(select ${events.id} from ${events} where ${and(
       eq(events.id, link.eventId),
@@ -1675,10 +1684,19 @@ function standingRow(
   return { seriesId: series, ...standingState(link, series) }
 }
 
-/** An active link's state on its target read at write time: suppressed once it is gone. */
-function standingState(link: SyncPlan['links'][number], target: SQL): { readonly state?: SQL } {
+/**
+ * An active link's state on its target read at write time: suppressed once it
+ * is gone, as the person's delete, which Restore brings back (#406).
+ */
+function standingState(
+  link: SyncPlan['links'][number],
+  target: SQL,
+): { readonly state?: SQL; readonly suppression?: SQL } {
   return link.state === 'active'
-    ? { state: sql`case when ${target} is null then 'suppressed' else 'active' end` }
+    ? {
+        state: sql`case when ${target} is null then 'suppressed' else 'active' end`,
+        suppression: sql`case when ${target} is null then 'deleted' end`,
+      }
     : {}
 }
 

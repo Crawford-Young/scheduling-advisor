@@ -104,10 +104,12 @@ describe('disconnectImport', () => {
     expect(deselect!.sql).toContain('update "google_import_calendars" set "selected"')
     // A link already without a target is the person's own delete: it stays a suppression.
     expect(suppress!.sql).toMatch(
-      /^update "google_event_links" set "state" = \$1, "updated_at" = \$2 where \(\("google_event_links"\."user_id" = \$3 and "google_event_links"\."state" in \(\$4, \$5\)\) and "google_event_links"\."kind" <> \$6 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)$/,
+      /^update "google_event_links" set "state" = \$1, "suppression" = \$2, "updated_at" = \$3 where \(\("google_event_links"\."user_id" = \$4 and "google_event_links"\."state" in \(\$5, \$6\)\) and "google_event_links"\."kind" <> \$7 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)$/,
     )
+    // Marked the person's delete, so a later Restore brings it back (#406).
     expect(suppress!.params).toEqual([
       'suppressed',
+      'deleted',
       NOW.toISOString(),
       USER,
       'active',
@@ -210,14 +212,25 @@ describe('disconnectImport', () => {
 })
 
 describe('restoreImport', () => {
-  it("clears one calendar's suppressions and target-less links, its token and fallback expansion", async () => {
+  it("clears one calendar's deleted suppressions and target-less links, its token and fallback expansion", async () => {
     await restoreImport(USER, CAL, NOW)
     const [clear, reset, token, ...rest] = batchStatements()
     expect(rest).toEqual([])
+    // Only what the person deleted comes back: a first-sync match, or a
+    // suppression of no known kind, stays suppressed, so Restore never imports
+    // a second copy of an event the person already has (#406).
     expect(clear!.sql).toMatch(
-      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" = \$2\) and \("google_event_links"\."state" = \$3 or \("google_event_links"\."kind" <> \$4 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)\)\)$/,
+      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" = \$2\) and \(\("google_event_links"\."state" = \$3 and "google_event_links"\."suppression" = \$4\) or \("google_event_links"\."state" in \(\$5, \$6\) and "google_event_links"\."kind" <> \$7 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)\)\)$/,
     )
-    expect(clear!.params).toEqual([USER, CAL, 'suppressed', 'fallback'])
+    expect(clear!.params).toEqual([
+      USER,
+      CAL,
+      'suppressed',
+      'deleted',
+      'active',
+      'detached',
+      'fallback',
+    ])
     // The stored etag is reset too, so the next run re-expands an unchanged
     // fallback master and a restored instance returns on that first run.
     expect(reset!.sql).toMatch(

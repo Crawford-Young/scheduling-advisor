@@ -333,7 +333,11 @@ describe('first sync', () => {
       syncToken: null,
       now: NOW,
     })
-    expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'match',
+      eventId: null,
+    })
     expect(await eventById(mine!.id)).toEqual(mine)
     const all = await eventsOf()
     expect(all.filter((e) => e.title === 'Dentist')).toHaveLength(1)
@@ -1679,6 +1683,51 @@ describe('the slice 3a review fixes (M1, Restore)', () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_2))
     await syncGoogleCalendar(OWNER, CAL, LATER)
     expect(read.listGoogleEvents.mock.calls.at(-1)![1]).toMatchObject({ syncToken: null })
+  })
+
+  it('Restore after a first-sync match never imports a second copy of the person’s event (#406)', async () => {
+    await db.insert(events).values({
+      userId: OWNER,
+      title: 'Dentist',
+      startAt: DENTIST_START,
+      endAt: new Date('2027-01-07T21:00:00Z'),
+    })
+    await firstSync()
+    expect(await linkOf('dentist0001')).toMatchObject({ suppression: 'match' })
+    await restoreImport(OWNER, CAL, LATER)
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    // The person's own Dentist still stands for it: one, and the match is kept.
+    expect((await eventsOf()).filter((event) => event.title === 'Dentist')).toHaveLength(1)
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'match',
+      eventId: null,
+    })
+  })
+
+  it('Restore after the person deletes an imported event brings it back (#406)', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_1))
+    await syncGoogleCalendar(OWNER, CAL, NOW)
+    await db.delete(events).where(eq(events.id, (await linkOf('dentist0001'))!.eventId!))
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_2))
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'suppressed',
+      suppression: 'deleted',
+    })
+    expect(await eventsOf()).toEqual([])
+    await restoreImport(OWNER, CAL, LATER)
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(DENTIST, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const back = await linkOf('dentist0001')
+    expect(back).toMatchObject({ kind: 'event', state: 'active', suppression: null })
+    expect(await eventById(back!.eventId)).toMatchObject({ title: 'Dentist' })
+    expect(await eventsOf()).toHaveLength(1)
   })
 
   it('a restored fallback instance comes back on the first run after Restore', async () => {

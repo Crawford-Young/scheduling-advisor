@@ -452,8 +452,9 @@ function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
 /**
  * "remove" past the shared statements. Order matters: a link that had already
  * lost its target (the person deleted its row in Cybond) is marked `suppressed`
- * first, so the link delete after the row delete finds only the links whose
- * rows this batch deleted. Suppressions stay: a reselect never brings back what
+ * (`deleted`, so a later Restore brings it back, #406) first, so the link
+ * delete after the row delete finds only the links whose rows this batch
+ * deleted. Suppressions stay: a reselect never brings back what
  * the person deleted or what the first sync matched to their own event. A row
  * a check-in names is detached right after the row delete (#876), before
  * `freeMasters` reads which series still hold a row. The masters are freed
@@ -464,7 +465,7 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
   return [
     db
       .update(googleEventLinks)
-      .set({ state: 'suppressed', updatedAt: now })
+      .set({ state: 'suppressed', suppression: 'deleted', updatedAt: now })
       .where(
         and(
           heldLinks,
@@ -524,12 +525,15 @@ export async function disconnectImport(
 }
 
 /**
- * Restore for one calendar: clears its suppressions (the links in `suppressed`
- * and the non-fallback links with no target the sync has not marked yet),
- * resets its fallback masters' `expanded_through` and etag (`RESTORED_ETAG`)
- * and clears its token, so the next run is a full list that imports those
- * items again. It also frees the lease: an in-flight sync's guard then matches
- * no row and its batch rolls back (lost-lease), never storing its token over
+ * Restore for one calendar: clears its deletes (the `suppressed` links marked
+ * `deleted`, whose rows the person or Google's delete removed, and the held
+ * non-fallback links with no target the sync has not marked yet), resets its
+ * fallback masters' `expanded_through` and etag (`RESTORED_ETAG`) and clears
+ * its token, so the next run is a full list that imports those items again. A
+ * first-sync match, or a suppression of no known kind, stays (#406): a row the
+ * import does not own stands for it, so clearing it would import a second
+ * copy. It also frees the lease: an in-flight sync's guard then matches no row
+ * and its batch rolls back (lost-lease), never storing its token over
  * Restore's.
  */
 export async function restoreImport(userId: string, calendarId: string, now: Date): Promise<void> {
@@ -541,8 +545,12 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
         and(
           own,
           or(
-            eq(googleEventLinks.state, 'suppressed'),
             and(
+              eq(googleEventLinks.state, 'suppressed'),
+              eq(googleEventLinks.suppression, 'deleted'),
+            ),
+            and(
+              inArray(googleEventLinks.state, HELD_STATES),
               ne(googleEventLinks.kind, 'fallback'),
               isNull(googleEventLinks.eventId),
               isNull(googleEventLinks.seriesId),
