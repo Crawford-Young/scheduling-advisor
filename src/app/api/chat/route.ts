@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { AnthropicLanguageModelOptions } from '@ai-sdk/anthropic'
 import { after, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
@@ -75,6 +76,14 @@ const INTERRUPTED_FINISH_REASON = 'interrupted'
 // deadline: four short tool steps (~1,000 tokens each) plus one capped step is
 // ~8,100 tokens, ~205 s at a conservative 40 tokens/s (Opus; Sonnet is faster).
 const MAX_OUTPUT_TOKENS_PER_STEP = 4096
+// Both tiers run at effort high, the level they ran at before the 5.6 models,
+// whose API default is medium. Effort is the only thinking control sent: the
+// 5.6 models think adaptively, always, and a thinking parameter other than
+// adaptive (disabled, between_tools, a token budget) is a 400 there, as is a
+// forced tool choice, so the call sets neither.
+const CHAT_PROVIDER_OPTIONS = {
+  anthropic: { effort: 'high' },
+} as const satisfies { anthropic: AnthropicLanguageModelOptions }
 
 // The stream error types @ai-sdk/anthropic maps to a status, plus Anthropic's
 // documented `timeout_error` (504), which the SDK does not map (#540, #547). A
@@ -539,6 +548,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
       stopWhen: isStepCount(mode.maxSteps),
       maxOutputTokens: MAX_OUTPUT_TOKENS_PER_STEP,
+      providerOptions: CHAT_PROVIDER_OPTIONS,
       tools: inputs.tools,
       instructions: inputs.instructions,
       messages: inputs.turns,

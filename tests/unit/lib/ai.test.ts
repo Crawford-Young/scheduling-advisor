@@ -10,8 +10,8 @@ vi.mock('@/env', () => ({ env: { ANTHROPIC_API_KEY: 'test-key' } }))
 describe('ai models', () => {
   it('exposes tierModels (sonnet/opus)', async () => {
     const { tierModels } = await import('@/lib/ai')
-    expect((tierModels.sonnet as { modelId: string }).modelId).toBe('claude-sonnet-5-5')
-    expect((tierModels.opus as { modelId: string }).modelId).toBe('claude-opus-4-8')
+    expect((tierModels.sonnet as { modelId: string }).modelId).toBe('claude-sonnet-5-6')
+    expect((tierModels.opus as { modelId: string }).modelId).toBe('claude-opus-5-6')
   })
 
   it('constructs each model with only the model id (v7 factory takes no settings arg)', async () => {
@@ -19,7 +19,7 @@ describe('ai models', () => {
     // mock calls before every test, so evaluate it afresh inside this one.
     vi.resetModules()
     await import('@/lib/ai')
-    expect(modelFactory).toHaveBeenCalledWith('claude-sonnet-5-5')
-    expect(modelFactory).toHaveBeenCalledWith('claude-opus-4-8')
+    expect(modelFactory).toHaveBeenCalledWith('claude-sonnet-5-6')
+    expect(modelFactory).toHaveBeenCalledWith('claude-opus-5-6')
   })
 })

@@ -311,6 +311,24 @@ describe('POST /api/chat', () => {
     expect(vi.mocked(streamText).mock.calls[0]![0].maxOutputTokens).toBe(4096)
   })
 
+  // An unset effort runs the 5.6 models at medium; the route keeps both tiers at
+  // high, the level they ran at before, and asks for nothing else: no thinking
+  // setting (omitted is adaptive) and no tool choice.
+  it.each(['sonnet', 'opus'])(
+    '%s tier: sets effort high and no thinking or tool choice',
+    async (tier) => {
+      mockAuthed()
+      mockConvWhere.mockResolvedValueOnce([{ model: tier }])
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls[0]![0]
+      expect(args.providerOptions).toEqual({ anthropic: { effort: 'high' } })
+      expect(args).not.toHaveProperty('toolChoice')
+      expect(args).not.toHaveProperty('reasoning')
+    },
+  )
+
   // #894 owner ruling: a reply that hit the cap is an answered turn, charged
   // like any other; it is neither failed nor cut off, so no marker either.
   describe("a reply that hit the per-step cap (finish 'length')", () => {
