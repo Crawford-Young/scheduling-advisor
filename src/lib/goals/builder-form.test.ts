@@ -11,6 +11,7 @@ import {
   daysMoved,
   earliestDue,
   editDateError,
+  explainShiftedDue,
   goalToDrafts,
   hasCheckpointToMove,
   isTemplateDraft,
@@ -528,6 +529,17 @@ describe('shiftCheckpoints', () => {
     expect(dues(shiftCheckpoints(before, remade, LATER))[0]).toBe('2027-01-31')
   })
 
+  it('leaves a stored dated reach made a checkpoint here: it was never a checkpoint (#279)', () => {
+    const [first, reach, third] = drafts as [GoalTargetDraft, GoalTargetDraft, GoalTargetDraft]
+    const switched: GoalTargetDraft = { ...reach, kind: 'checkpoint' }
+    expect(dues(shiftCheckpoints(before, [first, switched, third], LATER))).toEqual([
+      '2027-02-14',
+      '2027-03-01',
+      '2027-06-15',
+    ])
+    expect(hasCheckpointToMove(before, [switched])).toBe(false)
+  })
+
   it('has a checkpoint to move only while a stored one is still on its stored date', () => {
     expect(hasCheckpointToMove(before, drafts)).toBe(true)
     const [first, reach, third] = drafts as [GoalTargetDraft, GoalTargetDraft, GoalTargetDraft]
@@ -568,6 +580,24 @@ describe('shiftCheckpoints', () => {
     expect(buildGoalUpdate(before, 'T', drafts, MEASURES, PREFS, noId, fields)).toHaveProperty(
       'input',
     )
+  })
+
+  it('names the date a shift moved a refused checkpoint to: its field still shows the old one', () => {
+    const early = shiftCheckpoints(before, drafts, daysMoved('2027-10-10', '2027-09-09'))
+    const refusal = 'A checkpoint cannot be before the goal starts'
+    const errors = {
+      title: 'Enter a title',
+      [`${targetId(1)}.dueOn`]: refusal,
+      [`${targetId(3)}.value`]: 'Enter a number',
+    }
+    expect(explainShiftedDue(errors, drafts, early)).toEqual({
+      ...errors,
+      [`${targetId(1)}.dueOn`]:
+        `${refusal}: moved with the target date, it would be due Dec 31, 2026. ` +
+        'Change its due date, or untick the move.',
+    })
+    // Unshifted, each message stays as the form wrote it.
+    expect(explainShiftedDue(errors, drafts, drafts)).toEqual(errors)
   })
 
   it('counts the days a date moved, and none while a side has no date', () => {

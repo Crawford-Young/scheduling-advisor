@@ -1,15 +1,19 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 // `replaceGoal`'s in-batch guard against a real Postgres through the Neon shim
 // (#279; docs/agents/goals.md, slice 3 server side): the goal UPDATE is a CTE
 // whose SELECT casts a marker to an integer when it matched no row, and only
 // that error (22P02 naming the marker) reads as "not editable". Nothing is
 // mocked but server-only: the error's shape through the driver is the point.
+// Any other failure of the batch must throw, not read as a refusal: a
+// division by zero (what the old `1 / count(*)` guard was matched by), raised
+// here by a test-only trigger on goal_targets, and a 22P02 that does not name
+// the marker.
 
 vi.mock('server-only', () => ({}))
 
 import { randomUUID } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { goals, goalTargets, users } from '@/db/schema'
 import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
@@ -20,6 +24,10 @@ const DAY_MS = 86_400_000
 const ISO_DATE_LENGTH = 10
 const STARTED_DAYS_AGO = 14
 const KM = 30
+/** The label the test-only trigger fails on, with `division_by_zero`. */
+const FAILING_LABEL = 'Divides by zero'
+/** A measure id Postgres cannot read as a uuid: 22P02, without the guard's marker. */
+const NOT_A_UUID = 'not-a-uuid'
 
 function dateIn(days: number): string {
   return new Date(Date.now() + days * DAY_MS).toISOString().slice(0, ISO_DATE_LENGTH)
@@ -57,21 +65,41 @@ function target(measureId: string): GoalWritePlan['targets'][number] {
   }
 }
 
-function edit(goalId: string, measureId: string, title: string): GoalWritePlan {
+function edit(goalId: string, measureId: string, title: string, label = 'Weekly'): GoalWritePlan {
   return {
     userId: OWNER,
     goalId,
     title,
     measures: [],
-    targets: [target(measureId)],
+    targets: [{ ...target(measureId), label }],
     now: new Date(),
   }
+}
+
+async function titleOf(goalId: string): Promise<string | undefined> {
+  const [row] = await db.select({ title: goals.title }).from(goals).where(eq(goals.id, goalId))
+  return row?.title
 }
 
 describe('replaceGoal on Postgres', () => {
   beforeAll(async () => {
     await resetDatabase()
     await db.insert(users).values({ id: OWNER, email: 'replace-guard-owner@example.com' })
+    await db.execute(
+      sql.raw(`create function replace_guard_divide() returns trigger language plpgsql as $$
+        begin
+          raise exception 'not the guard' using errcode = 'division_by_zero';
+        end $$`),
+    )
+    await db.execute(
+      sql.raw(`create trigger replace_guard_divide before insert or update on goal_targets
+        for each row when (new.label = '${FAILING_LABEL}') execute function replace_guard_divide()`),
+    )
+  })
+
+  afterAll(async () => {
+    await db.execute(sql.raw('drop trigger if exists replace_guard_divide on goal_targets'))
+    await db.execute(sql.raw('drop function if exists replace_guard_divide()'))
   })
 
   it('edits an active goal', async () => {
@@ -96,5 +124,25 @@ describe('replaceGoal on Postgres', () => {
 
   it('answers false for a goal that is gone', async () => {
     expect(await replaceGoal(db, edit(randomUUID(), randomUUID(), 'Nobody’s'))).toBe(false)
+  })
+
+  it('throws a division by zero that is not the guard, and writes nothing', async () => {
+    const { goalId, measureId } = await seedGoal('Divided')
+    const failing = edit(goalId, measureId, 'Divided, renamed', FAILING_LABEL)
+    await expect(replaceGoal(db, failing)).rejects.toMatchObject({
+      code: '22012',
+      message: 'not the guard',
+    })
+    expect(await titleOf(goalId)).toBe('Divided')
+  })
+
+  it('throws an invalid-text error that does not name the marker, and writes nothing', async () => {
+    const { goalId } = await seedGoal('Malformed')
+    const failing = edit(goalId, NOT_A_UUID, 'Malformed, renamed')
+    await expect(replaceGoal(db, failing)).rejects.toMatchObject({
+      code: '22P02',
+      message: expect.stringContaining(NOT_A_UUID),
+    })
+    expect(await titleOf(goalId)).toBe('Malformed')
   })
 })

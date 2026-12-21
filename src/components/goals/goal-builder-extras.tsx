@@ -186,7 +186,7 @@ export function MoveCheckpoints({
   )
 }
 
-interface DoneEventStaysProps {
+interface DoneEventNoteProps {
   /** The linked done event's title. */
   readonly title: string
 }
@@ -195,10 +195,23 @@ interface DoneEventStaysProps {
  * The edit form's word on a milestone's linked done event when the target date
  * moves: the link stays and the event keeps its own date (#279).
  */
-export function DoneEventStays({ title }: DoneEventStaysProps): React.JSX.Element {
+export function DoneEventStays({ title }: DoneEventNoteProps): React.JSX.Element {
   return (
     <p className="bg-muted rounded-lg px-4 py-2 text-sm">
       {`“${title}” stays this goal’s done event and keeps its own date: moving the target date does not move it. If the day changed too, move the event on the calendar.`}
+    </p>
+  )
+}
+
+/**
+ * The edit form's word on a milestone's linked done event when the goal is
+ * made ongoing: saving unlinks it (an ongoing goal has none), and the event
+ * itself stays on the calendar (#279).
+ */
+export function DoneEventDropped({ title }: DoneEventNoteProps): React.JSX.Element {
+  return (
+    <p className="bg-muted rounded-lg px-4 py-2 text-sm">
+      {`“${title}” stops being this goal’s done event when you save: only a milestone has one. The event stays on your calendar.`}
     </p>
   )
 }

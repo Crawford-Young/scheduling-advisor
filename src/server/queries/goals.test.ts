@@ -24,6 +24,7 @@ vi.mock('@/db', () => ({
           where: unknown
           joins: unknown[]
           limit?: number
+          orderBy?: unknown[]
         } = {
           table: table._,
           columns,

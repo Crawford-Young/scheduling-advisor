@@ -321,15 +321,17 @@ export function daysMoved(from: string | null, to: string): number {
 /**
  * The stored due date of a checkpoint this edit left where it was stored, or
  * null: one just added, re-dated or moved to another measure is not such a
- * checkpoint, and neither is any other kind of target.
+ * checkpoint, and neither is any other kind of target, stored or as edited
+ * (a dated reach made a checkpoint here was never one, #279).
  */
 function untouchedCheckpointDue(
   goal: Pick<StoredGoal, 'targets'>,
   draft: GoalTargetDraft,
 ): string | null {
   if (draft.kind !== 'checkpoint') return null
-  const storedDue = editedTarget(goal, draft)?.dueOn ?? null
-  return storedDue === draft.dueOn ? storedDue : null
+  const own = editedTarget(goal, draft)
+  if (own?.kind !== 'checkpoint') return null
+  return own.dueOn === draft.dueOn ? own.dueOn : null
 }
 
 /** Whether moving the target date has any checkpoint to take with it (`shiftCheckpoints`). */
@@ -356,6 +358,29 @@ export function shiftCheckpoints(
     const storedDue = untouchedCheckpointDue(goal, d)
     return storedDue === null ? d : { ...d, dueOn: addDays(storedDue, days) }
   })
+}
+
+/**
+ * The form's errors with each refused due date a shift moved naming where it
+ * moved to: the Due field still shows the date the person sees, not the
+ * shifted one that was judged (#279). `shown` and `sent` are the drafts before
+ * and after `shiftCheckpoints`, in the same order.
+ */
+export function explainShiftedDue(
+  errors: DraftErrors,
+  shown: readonly GoalTargetDraft[],
+  sent: readonly GoalTargetDraft[],
+): DraftErrors {
+  const explained = { ...errors }
+  sent.forEach((draft, index) => {
+    const field = `${draft.key}.dueOn`
+    const error = errors[field]
+    if (error === undefined || draft.dueOn === shown[index]?.dueOn) return
+    explained[field] =
+      `${error}: moved with the target date, it would be due ${formatLocalDate(draft.dueOn)}. ` +
+      'Change its due date, or untick the move.'
+  })
+  return explained
 }
 
 /**

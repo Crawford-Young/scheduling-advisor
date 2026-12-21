@@ -234,8 +234,12 @@ describe('GoalBuilder editing a goal', () => {
     await user.click(screen.getByRole('checkbox', { name: MOVE_NAME }))
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
-    expect(target(2).getByLabelText('Due')).toHaveAccessibleDescription(
-      'A checkpoint cannot be before the goal starts',
+    // The field still shows the saved date, so the message names where the move put it.
+    const due = target(2).getByLabelText('Due')
+    expect(due).toHaveValue('2027-01-20')
+    expect(due).toHaveAccessibleDescription(
+      'A checkpoint cannot be before the goal starts: moved with the target date, it would be ' +
+        'due Dec 21, 2026. Change its due date, or untick the move.',
     )
     expect(updateGoalMock).not.toHaveBeenCalled()
   })
@@ -293,6 +297,22 @@ describe('GoalBuilder editing a goal', () => {
     renderEdit({ ...MARATHON, doneEventTitle: null })
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
     expect(screen.queryByText(/done event/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Goal kind'), { target: { value: 'ongoing' } })
+    expect(screen.queryByText(/done event/)).not.toBeInTheDocument()
+  })
+
+  it('says a milestone made ongoing loses its done event, which stays on the calendar (#279)', () => {
+    renderEdit({ ...MARATHON, doneEventTitle: 'City marathon' })
+    const note =
+      '“City marathon” stops being this goal’s done event when you save: only a milestone ' +
+      'has one. The event stays on your calendar.'
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+    const kind = screen.getByLabelText('Goal kind')
+    fireEvent.change(kind, { target: { value: 'ongoing' } })
+    expect(screen.getByText(note)).toBeInTheDocument()
+    // A milestone again, it keeps the event: nothing to say.
+    fireEvent.change(kind, { target: { value: 'milestone' } })
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
   })
 
   it('does not offer the move for a checkpoint added in this edit', async () => {
@@ -403,6 +423,10 @@ describe('GoalBuilder editing a goal', () => {
       <GoalBuilder measures={MEASURES} prefs={IMPERIAL} today={TODAY} edit={edit} />,
     )
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
+    expect(await axe(container)).toHaveNoViolations()
+    // Made ongoing, the note on losing the done event shows instead.
+    fireEvent.change(screen.getByLabelText('Goal kind'), { target: { value: 'ongoing' } })
+    expect(screen.getByText(/stops being this goal’s done event/)).toBeInTheDocument()
     expect(await axe(container)).toHaveNoViolations()
   })
 })
