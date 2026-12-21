@@ -185,6 +185,82 @@ describe('"All in series" with allowFixed (#208)', () => {
     }
   })
 
+  it('a fixed series moves as a whole: every target row and the rule', async () => {
+    const { seriesId, before } = await seriesWithFixedRows()
+    // The series itself fixed, so every row is (as saving Fixed on a series stores it).
+    await db.update(eventSeries).set({ fixed: true }).where(eq(eventSeries.id, seriesId))
+    await db
+      .update(events)
+      .set({ fixed: true })
+      .where(and(eq(events.userId, OWNER), eq(events.seriesId, seriesId)))
+
+    expect(await editFirst(before, MS_PER_HOUR, MS_PER_HOUR)).toEqual({
+      data: { count: before.length },
+    })
+
+    const after = new Map((await rowsOf(seriesId)).map((row) => [row.id, row]))
+    for (const [index, row] of before.entries()) {
+      const now = after.get(row.id)!
+      expect(now.startAt, `row ${index}`).toEqual(later(row.startAt, MS_PER_HOUR))
+      expect(now.endAt, `row ${index}`).toEqual(later(row.endAt, MS_PER_HOUR))
+      expect(now.reminderSentAt, `row ${index}`).toBeNull()
+      expect(now.fixed, `row ${index}`).toBe(true)
+    }
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seriesId))
+    expect(series!.startMinutes).toBe(START_MINUTES + 60)
+  })
+
+  it('a drop on the other reading of a fall-back hour: the other fixed row keeps its slot', async () => {
+    // New York 2026-11-01: 01:15 reads twice, EDT (05:15Z) then EST (06:15Z).
+    // Dropped on the second reading 45 minutes long, the start moves by no
+    // wall-clock time (no shift) but the length changes, so every unfixed row
+    // keeps its start and takes the new end; the other fixed row keeps both.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-29T16:00:00.000Z') })
+    const created = await createSeriesFor(OWNER, {
+      title: 'Night shift',
+      freq: 'daily',
+      startMinutes: 75,
+      durationMin: 30,
+      timeZone: 'America/New_York',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const seriesId = created.data.id
+    await db.update(events).set({ reminderSentAt: SENT_AT }).where(eq(events.seriesId, seriesId))
+    const slot = async (startIso: string): Promise<Row> => {
+      const row = (await rowsOf(seriesId)).find((r) => r.startAt?.toISOString() === startIso)
+      if (row === undefined) throw new Error(`no occurrence at ${startIso}`)
+      return row
+    }
+    const sibling = await slot('2026-10-31T05:15:00.000Z')
+    const night = await slot('2026-11-01T05:15:00.000Z')
+    for (const fixedRow of [sibling, night]) {
+      await db.update(events).set({ fixed: true }).where(eq(events.id, fixedRow.id))
+    }
+    const heldBefore = { ...sibling, fixed: true }
+    const unfixed = await slot('2026-11-02T06:15:00.000Z')
+
+    const dropped = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: night.id,
+      startAt: '2026-11-01T06:15:00.000Z',
+      endAt: '2026-11-01T07:00:00.000Z',
+      allowFixed: true,
+    })
+    expect(dropped).toHaveProperty('data')
+
+    const after = new Map((await rowsOf(seriesId)).map((row) => [row.id, row]))
+    expect(after.get(sibling.id), 'the other fixed row').toEqual(heldBefore)
+    expect(after.get(night.id)).toMatchObject({
+      startAt: new Date('2026-11-01T06:15:00.000Z'),
+      endAt: new Date('2026-11-01T07:00:00.000Z'),
+      reminderSentAt: null,
+    })
+    expect(after.get(unfixed.id)).toMatchObject({
+      startAt: unfixed.startAt,
+      endAt: later(unfixed.startAt, 45 * MS_PER_MINUTE),
+      reminderSentAt: SENT_AT,
+    })
+  })
+
   it('the MCP option still refuses the whole series: allowFixed lifts nothing there', async () => {
     const { seriesId, before } = await seriesWithFixedRows()
 

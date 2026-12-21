@@ -69,6 +69,7 @@ vi.mock('@/db/schema', () => ({
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
     dayVariants: 'eventSeries.dayVariants',
+    fixed: 'eventSeries.fixed',
     startsAt: 'eventSeries.startsAt',
     generatedThrough: 'eventSeries.generatedThrough',
     importOffsetMin: 'eventSeries.importOffsetMin',
@@ -982,6 +983,27 @@ describe('updateSeriesOccurrences — fixed', () => {
       const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
       expect(set).not.toHaveProperty('startAt')
       expect(set.endAt).toEqual(heldOnOtherFixed('events.endAt', resizedEnd('UTC', HOUR_S * 2.5)))
+    })
+
+    // #208 follow-up ruling: a series that is itself fixed moves as a whole
+    // once confirmed; the hold is for rows fixed one by one in a series that is not.
+    it('moves every row of a fixed series, holding none back', async () => {
+      reads(edited({ fixed: true }), 'UTC', [], { fixed: true })
+      await updateSeriesOccurrences({ ...MOVE, allowFixed: true })
+      const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(set.startAt).toEqual(movedStart('UTC', HOUR_S))
+      expect(set.endAt).toEqual(movedEnd('UTC', HOUR_S, HOUR_S * 1.5))
+      expect(set.reminderSentAt).toBeNull()
+      expect(mockUpdateSet.mock.calls[1]![0]).toMatchObject({ startMinutes: 300 })
+    })
+
+    it('reads whether the series itself is fixed', async () => {
+      reads(edited({ fixed: true }), 'UTC')
+      await updateSeriesOccurrences({ ...MOVE, allowFixed: true })
+      expect(mockSelect).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ fixed: 'eventSeries.fixed' }),
+      )
     })
 
     it('moves them all when the same call un-fixes them', async () => {
