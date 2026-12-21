@@ -216,6 +216,33 @@ describe('RatingGrid', () => {
     }
   })
 
+  it('leaves a sideways scroller at its start when told not to open at the end', () => {
+    let scrolled = 0
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get: () => 640,
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollLeft', {
+      configurable: true,
+      get: () => scrolled,
+      set: (value: number) => {
+        scrolled = value
+      },
+    })
+    try {
+      render(
+        <RatingGrid label="Test days" describedBy="summary" scroll startAtEnd={false}>
+          <div role="row" />
+        </RatingGrid>,
+      )
+      expect(scrolled).toBe(0)
+      expect(screen.getByRole('grid').parentElement).toHaveClass('overflow-x-auto')
+    } finally {
+      delete (HTMLElement.prototype as { scrollWidth?: number }).scrollWidth
+      delete (HTMLElement.prototype as { scrollLeft?: number }).scrollLeft
+    }
+  })
+
   it('does not scroll, or scroll sideways, unless asked', () => {
     render(<Grid />)
     const box = screen.getByRole('grid').parentElement!
