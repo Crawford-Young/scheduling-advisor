@@ -1100,6 +1100,151 @@ describe('#401 m5: a series sweep against a running sync', () => {
   })
 })
 
+// #401 m5: a series edit in Cybond against a running sync that rewrites the
+// series. An edit that read the series before the sync's batch is refused by
+// its own compare-and-set on the rule (`ruleAsRead`, #851). One that lands
+// after the sync's reads makes the sync's series UPDATE (a compare-and-set on
+// the rule as read and `fixed = false`) miss, and the batch rolls back as a
+// lost lease: the sync planned its rows from the series as it read it, so they
+// would no longer follow the series. The next run reads the edit and rewrites.
+describe('#401 m5: a series edit against a running sync', () => {
+  const ZONE = 'America/New_York'
+  const MONDAY = 1
+  /** 18:00 on the series' wall clock: a time Google's gym rule never generates at. */
+  const EDIT_MINUTES = 18 * 60
+  /** Google's gym rule, 07:00 on the series' wall clock. */
+  const GOOGLE_MINUTES = 7 * 60
+  const GOOGLE_UNTIL = new Date('2027-03-31T03:59:59Z')
+  const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  const wallClockFormat = new Intl.DateTimeFormat('en-US', {
+    timeZone: ZONE,
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  })
+
+  function wallClock(at: Date): { readonly weekday: number; readonly minutes: number } {
+    const part = (type: string): string =>
+      wallClockFormat.formatToParts(at).find((p) => p.type === type)!.value
+    return {
+      weekday: WEEKDAYS.indexOf(part('weekday')),
+      minutes: Number(part('hour')) * 60 + Number(part('minute')),
+    }
+  }
+
+  beforeEach(() => {
+    // The edit's own clock (`updateSeriesFor` reads it): the sync's `now`.
+    vi.useFakeTimers({ toFake: ['Date'], now: LATER })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+  })
+
+  async function gymSeriesId(): Promise<string> {
+    await firstSync()
+    return (await linkOf('gym0001'))!.seriesId!
+  }
+
+  /**
+   * The series as stored and its upcoming rows agree: every pending row no link
+   * names sits at its weekday's time (a variant's, else the series'), none past
+   * the series' end, and no two rows of the series share a start.
+   */
+  async function expectRowsFollowTheSeries(seriesId: string): Promise<void> {
+    const series = (await eventSeriesById(seriesId))!
+    const linked = new Set(
+      (
+        await db
+          .select({ eventId: googleEventLinks.eventId })
+          .from(googleEventLinks)
+          .where(eq(googleEventLinks.userId, OWNER))
+      ).map((row) => row.eventId),
+    )
+    const all = (await eventsOf()).filter((row) => row.seriesId === seriesId)
+    const generated = all.filter(
+      (row) => row.status === 'pending' && row.startAt! > LATER && !linked.has(row.id),
+    )
+    expect(generated.length).toBeGreaterThan(0)
+    const stale = generated.filter((row) => {
+      const { weekday, minutes } = wallClock(row.startAt!)
+      const variant = series.dayVariants.find((v) => v.weekday === weekday)
+      const past = series.until !== null && row.startAt! > series.until
+      return past || minutes !== (variant?.startMinutes ?? series.startMinutes)
+    })
+    expect(stale.map((row) => row.startAt)).toEqual([])
+    const starts = all.map((row) => row.startAt!.getTime())
+    expect(new Set(starts).size).toBe(starts.length)
+  }
+
+  it('an edit that read the series before the sync landed is refused, and writes nothing', async () => {
+    const seriesId = await gymSeriesId()
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+    let outcome: unknown
+    const synced = justBefore('update "event_series"', async () => {
+      outcome = await syncGoogleCalendar(OWNER, CAL, LATER)
+    })
+
+    const edit = await updateSeriesFor(OWNER, { id: seriesId, startMinutes: EDIT_MINUTES })
+
+    expect(synced()).toBe(true)
+    expect(outcome).toMatchObject({ kind: 'synced' })
+    expect(edit).toHaveProperty('error')
+    expect(await eventSeriesById(seriesId)).toMatchObject({
+      startMinutes: GOOGLE_MINUTES,
+      until: GOOGLE_UNTIL,
+    })
+    await expectRowsFollowTheSeries(seriesId)
+  })
+
+  it('a rule edit that lands mid-run rolls the sync back; the next run rewrites the edited series', async () => {
+    const seriesId = await gymSeriesId()
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+    const variant = { weekday: MONDAY, startMinutes: EDIT_MINUTES }
+    let edit: unknown
+    const edited = justBefore('with "guard"', async () => {
+      edit = await updateSeriesFor(OWNER, { id: seriesId, dayVariants: [variant] })
+    })
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toEqual({ kind: 'lost-lease' })
+
+    expect(edited()).toBe(true)
+    expect(edit).toHaveProperty('data')
+    expect(await eventSeriesById(seriesId)).toMatchObject({ dayVariants: [variant], until: null })
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, lastError: null })
+    await expectRowsFollowTheSeries(seriesId)
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+    expect(await eventSeriesById(seriesId)).toMatchObject({
+      dayVariants: [variant],
+      startMinutes: GOOGLE_MINUTES,
+      until: GOOGLE_UNTIL,
+    })
+    await expectRowsFollowTheSeries(seriesId)
+  })
+
+  it('a save that fixes the series mid-run rolls the sync back; the next run detaches it', async () => {
+    const seriesId = await gymSeriesId()
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+    const fixed = justBefore('with "guard"', () =>
+      updateSeriesFor(OWNER, { id: seriesId, fixed: true }),
+    )
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toEqual({ kind: 'lost-lease' })
+
+    expect(fixed()).toBe(true)
+    expect(await eventSeriesById(seriesId)).toMatchObject({ fixed: true, until: null })
+    await expectRowsFollowTheSeries(seriesId)
+
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'detached', seriesId })
+    expect(await eventSeriesById(seriesId)).toMatchObject({ fixed: true, until: null })
+    await expectRowsFollowTheSeries(seriesId)
+  })
+})
+
 describe('the 410 resync', () => {
   it('runs one full list and imports nothing twice', async () => {
     await firstSync()
