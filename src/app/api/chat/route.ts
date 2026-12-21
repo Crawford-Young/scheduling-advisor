@@ -14,6 +14,7 @@ import {
   toUIMessageStream,
   createUIMessageStreamResponse,
   type LanguageModelUsage,
+  type StreamTextEndEvent,
   type TextStreamPart,
   type ToolSet,
 } from 'ai'
@@ -109,6 +110,8 @@ const WEIGHED_FROM_STEPS = 'steps'
 // The info log of a charged reply stored as the empty row after its text
 // failed to store twice (#871): the user is charged for a reply they cannot see.
 const STORED_EMPTY_AFTER_FAILED_WRITE = 'chat reply stored empty after a failed write'
+// The error log of an after() that would not take a finished turn's settle (#360).
+const SETTLE_AFTER_FAILED = 'Failed to register the chat turn settle with after()'
 
 // What the model call is built from, read after the user turn is stored.
 interface TurnInputs {
@@ -423,6 +426,100 @@ export async function POST(req: NextRequest): Promise<Response> {
       bumpExpiry: endTurn,
     })
   }
+  // A finished turn's settle (onEnd, below), once it is marked settled: its
+  // reply row and charge, its usage log, then the end of the turn.
+  const settleFinishedTurn = async ({
+    responseMessages,
+    usage,
+    finishReason,
+  }: StreamTextEndEvent<ToolSet>): Promise<void> => {
+    // A refusal (Anthropic stop_reason 'refusal') ends normally with this
+    // finish reason, sometimes after part of a reply. It is no answer, so
+    // nothing is stored as one; the client shows its refused state (#275).
+    // Owner ruling: the user is not charged for it; its usage is still logged
+    // below as our cost. The balance and rate gates above ran as for any turn.
+    const refused = finishReason === REFUSED_FINISH_REASON
+    if (refused) {
+      safeLogInfo('chat turn refused', () => ({ conversationId, tier: tierConfig.tier }))
+    }
+    // A provider error mid-stream (#335) is a turn the user never got: like a
+    // refusal it is neither stored nor charged, and its usage is still logged
+    // as our cost. When the FIRST call fails before any output, onEnd never
+    // runs; a later step failing that way reaches onEnd via streamErrored.
+    // A stream cut off with no error (#352) is the same: a turn not given.
+    // A reply that hit the step cap (finish 'length', #894) is none of
+    // these: its finish part arrived, so it is stored and charged.
+    const failed = finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason)
+    const unanswered = refused || failed
+    // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
+    // response (assistant tool-call + tool-result + optional final text);
+    // storing those blocks persists a dangling tool_use that breaks replay.
+    // The approval card is UI-only and its outcome re-enters as the user's
+    // [CONFIRMED]/[DENY] text, so the model needs none of the tool blocks.
+    // responseMessages aggregates every step, so multi-step tool turns still
+    // yield their final assistant text. A reply that cannot be read has no
+    // text stored (#886, below), and cannot skip the bump (#460).
+    const readAssistantText = (): string | null => {
+      try {
+        return responseMessages
+          .filter((m) => m.role === 'assistant')
+          .map((m) => extractText(m.content))
+          .join('')
+          .trim()
+      } catch (err) {
+        safeLogError('Failed to read the assistant reply — not stored', err)
+        return null
+      }
+    }
+    const assistantText = readAssistantText()
+
+    // v7 aggregates usage across ALL steps. Cache weighting × tier
+    // multiplier is ceiled exactly once so the two weightings share a
+    // single rounding step. A refused or failed turn is weighed and logged
+    // as our cost, never charged.
+    let charge: number | null = null
+    if (usage) {
+      const weight = weighFinishedTurn(usage)
+      const total = Math.ceil(weight.raw * tierConfig.multiplier)
+      safeLogInfo('chat token usage', () => ({
+        usage,
+        weighted: total,
+        tier: tierConfig.tier,
+        mode: mode.name,
+        refused,
+        failed,
+        ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
+      }))
+      if (!unanswered) charge = total
+    }
+    // Empty text (the model only called a tool and said nothing) stores an
+    // empty row when the turn is charged (cybond-specs#48): it marks the
+    // turn answered, so its Retry is refused as one whose reply landed
+    // rather than answered and charged twice. Replay drops it, and the
+    // panel draws nothing for it. An uncharged turn stores nothing.
+    const answered =
+      !unanswered && assistantText !== null && (assistantText !== '' || charge !== null)
+    const hasText = answered && assistantText !== ''
+    let recorded = answered && (await storeReply(assistantText, charge))
+    if (charge !== null) {
+      // #871: a charged reply whose write failed is written once more with
+      // its text. Its ids are fixed, so a first write that landed but lost
+      // its answer makes this a no-op, never a second charge.
+      if (!recorded && hasText) recorded = await storeReply(assistantText, charge)
+      // #886: a charged turn whose reply could not be read, or whose writes
+      // failed, gets that empty row instead, for the same reason. The row
+      // and its charge are one write (#871): a charged turn with no row at
+      // all would be run and charged again by its Retry, so it is not charged.
+      if (!recorded) {
+        recorded = await storeReply('', charge)
+        if (recorded && hasText)
+          safeLogInfo(STORED_EMPTY_AFTER_FAILED_WRITE, () => ({ conversationId }))
+      }
+      if (!recorded) safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId }))
+    }
+
+    await endTurn()
+  }
   const startTurn = () =>
     streamText({
       model: tierConfig.model,
@@ -461,95 +558,22 @@ export async function POST(req: NextRequest): Promise<Response> {
       onAbort: ({ steps }) => {
         settleCancelled(steps)
       },
-      onEnd: async ({ responseMessages, usage, finishReason }) => {
+      // #360: a client that leaves, or the deadline passing, may end the
+      // response while settleFinishedTurn still writes the reply and its
+      // charge, and a serverless function can then be frozen. So the settle
+      // is after()'s own work from the start, registered before anything is
+      // awaited, as a cancelled turn's is, not held only through the
+      // generation below. It never rejects; it is returned too, so the SDK
+      // ends the stream only once it has run.
+      onEnd: (event) => {
         if (!settle()) return
-        // A refusal (Anthropic stop_reason 'refusal') ends normally with this
-        // finish reason, sometimes after part of a reply. It is no answer, so
-        // nothing is stored as one; the client shows its refused state (#275).
-        // Owner ruling: the user is not charged for it; its usage is still logged
-        // below as our cost. The balance and rate gates above ran as for any turn.
-        const refused = finishReason === REFUSED_FINISH_REASON
-        if (refused) {
-          safeLogInfo('chat turn refused', () => ({ conversationId, tier: tierConfig.tier }))
+        const work = settleFinishedTurn(event)
+        try {
+          after(work)
+        } catch (err) {
+          safeLogError(SETTLE_AFTER_FAILED, err)
         }
-        // A provider error mid-stream (#335) is a turn the user never got: like a
-        // refusal it is neither stored nor charged, and its usage is still logged
-        // as our cost. When the FIRST call fails before any output, onEnd never
-        // runs; a later step failing that way reaches onEnd via streamErrored.
-        // A stream cut off with no error (#352) is the same: a turn not given.
-        // A reply that hit the step cap (finish 'length', #894) is none of
-        // these: its finish part arrived, so it is stored and charged.
-        const failed =
-          finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason)
-        const unanswered = refused || failed
-        // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
-        // response (assistant tool-call + tool-result + optional final text);
-        // storing those blocks persists a dangling tool_use that breaks replay.
-        // The approval card is UI-only and its outcome re-enters as the user's
-        // [CONFIRMED]/[DENY] text, so the model needs none of the tool blocks.
-        // responseMessages aggregates every step, so multi-step tool turns still
-        // yield their final assistant text. A reply that cannot be read has no
-        // text stored (#886, below), and cannot skip the bump (#460).
-        const readAssistantText = (): string | null => {
-          try {
-            return responseMessages
-              .filter((m) => m.role === 'assistant')
-              .map((m) => extractText(m.content))
-              .join('')
-              .trim()
-          } catch (err) {
-            safeLogError('Failed to read the assistant reply — not stored', err)
-            return null
-          }
-        }
-        const assistantText = readAssistantText()
-
-        // v7 aggregates usage across ALL steps. Cache weighting × tier
-        // multiplier is ceiled exactly once so the two weightings share a
-        // single rounding step. A refused or failed turn is weighed and logged
-        // as our cost, never charged.
-        let charge: number | null = null
-        if (usage) {
-          const weight = weighFinishedTurn(usage)
-          const total = Math.ceil(weight.raw * tierConfig.multiplier)
-          safeLogInfo('chat token usage', () => ({
-            usage,
-            weighted: total,
-            tier: tierConfig.tier,
-            mode: mode.name,
-            refused,
-            failed,
-            ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
-          }))
-          if (!unanswered) charge = total
-        }
-        // Empty text (the model only called a tool and said nothing) stores an
-        // empty row when the turn is charged (cybond-specs#48): it marks the
-        // turn answered, so its Retry is refused as one whose reply landed
-        // rather than answered and charged twice. Replay drops it, and the
-        // panel draws nothing for it. An uncharged turn stores nothing.
-        const answered =
-          !unanswered && assistantText !== null && (assistantText !== '' || charge !== null)
-        const hasText = answered && assistantText !== ''
-        let recorded = answered && (await storeReply(assistantText, charge))
-        if (charge !== null) {
-          // #871: a charged reply whose write failed is written once more with
-          // its text. Its ids are fixed, so a first write that landed but lost
-          // its answer makes this a no-op, never a second charge.
-          if (!recorded && hasText) recorded = await storeReply(assistantText, charge)
-          // #886: a charged turn whose reply could not be read, or whose writes
-          // failed, gets that empty row instead, for the same reason. The row
-          // and its charge are one write (#871): a charged turn with no row at
-          // all would be run and charged again by its Retry, so it is not charged.
-          if (!recorded) {
-            recorded = await storeReply('', charge)
-            if (recorded && hasText)
-              safeLogInfo(STORED_EMPTY_AFTER_FAILED_WRITE, () => ({ conversationId }))
-          }
-          if (!recorded) safeLogInfo(NOT_CHARGED_NO_ROW, () => ({ conversationId }))
-        }
-
-        await endTurn()
+        return work
       },
     })
   const result = await orEndTurn(startTurn)

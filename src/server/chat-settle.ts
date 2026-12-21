@@ -85,15 +85,16 @@ export function weighStep(step: CompletedStep, failureMessage: string): number {
   }
 }
 
-// #530: the steps a cancelled turn's logged weight counts, or null when any
-// step's finish reason cannot be read. That read runs after the turn is
-// marked settled, so it is guarded: the turn then weighs nothing (the cut
-// step's text included), logged by error name only. The marker, the usage
-// log and the expiry bump still run. A cancelled turn is never charged
-// (#894), so this weight is the logged cost only.
-function paidSteps(steps: readonly CompletedStep[]): readonly CompletedStep[] | null {
+// #530: a cancelled turn's completed steps' finish reasons, each read once,
+// or null when any cannot be read. That read runs after the turn is marked
+// settled, so it is guarded: the turn then weighs nothing (the cut step's
+// text included), logged by error name only. The marker, the usage log and
+// the expiry bump still run. A cancelled turn is never charged (#894), so
+// its weight is the logged cost only. The usage log records these reasons
+// (#360), so a refused or failed step, which is not weighed, shows there.
+function readFinishReasons(steps: readonly CompletedStep[]): readonly string[] | null {
   try {
-    return steps.filter((step) => !unpaidFinish(step.finishReason))
+    return steps.map((step) => step.finishReason)
   } catch (err) {
     safeLogError("Failed to read a cancelled step's finish reason — turn not charged", err)
     return null
@@ -136,13 +137,15 @@ export function settleCancelledTurn(steps: readonly CompletedStep[], turn: Cance
   if (!turn.settle()) return
   const { cutStepChars } = turn
   const cutStepOutputTokens = Math.floor(cutStepChars / CHARS_PER_ESTIMATED_TOKEN)
-  const paid = paidSteps(steps)
+  const finishReasons = readFinishReasons(steps)
   const rawWeighted =
-    paid === null
+    finishReasons === null
       ? 0
-      : paid.reduce(
-          (sum, step) =>
-            sum + weighStep(step, 'Failed to weigh a cancelled step — step not charged'),
+      : steps.reduce(
+          (sum, step, index) =>
+            unpaidFinish(finishReasons[index]!)
+              ? sum
+              : sum + weighStep(step, 'Failed to weigh a cancelled step — step not charged'),
           0,
         ) +
         computeWeightedTokens({
@@ -155,12 +158,11 @@ export function settleCancelledTurn(steps: readonly CompletedStep[], turn: Cance
   const settleAbort = async (): Promise<void> => {
     safeLogInfo('chat token usage', () => ({
       completedStepUsage: steps.map((step) => step.usage),
+      completedStepFinishReasons: finishReasons,
       weighted: total,
       charged: false,
       tier: turn.tier,
       mode: turn.modeName,
-      refused: false,
-      failed: false,
       aborted: true,
       estimated: true,
       cutStepChars,
