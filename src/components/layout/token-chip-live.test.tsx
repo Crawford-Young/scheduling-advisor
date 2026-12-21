@@ -5,9 +5,15 @@ import { axe } from 'jest-axe'
 vi.mock('@/server/actions/tokens', () => ({
   getTokenBalanceAction: vi.fn().mockResolvedValue(99),
 }))
+vi.mock('@/lib/signed-out-notice', async () => {
+  const { isSignedOutActionError } = await import('@/lib/login-callback')
+  return { noticeSignedOut: vi.fn((error: unknown) => isSignedOutActionError(error)) }
+})
 
 import { TokenChipLive } from './token-chip-live'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { noticeSignedOut } from '@/lib/signed-out-notice'
 
 describe('TokenChipLive', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -33,6 +39,18 @@ describe('TokenChipLive', () => {
       window.dispatchEvent(new CustomEvent('token-balance-changed'))
     })
     await waitFor(() => expect(getTokenBalanceAction).toHaveBeenCalled())
+    expect(screen.getByLabelText('Token balance: 142')).toBeInTheDocument()
+  })
+
+  // #485: the proxy answers a signed-out server action 401, thrown as this error.
+  it('shows the signed-out notice, and keeps the balance, when the session has ended', async () => {
+    const signedOut = new Error(SIGNED_OUT_ACTION_MESSAGE)
+    vi.mocked(getTokenBalanceAction).mockRejectedValueOnce(signedOut)
+    render(<TokenChipLive initialBalance={142} />)
+    act(() => {
+      window.dispatchEvent(new CustomEvent('token-balance-changed'))
+    })
+    await waitFor(() => expect(noticeSignedOut).toHaveBeenCalledExactlyOnceWith(signedOut))
     expect(screen.getByLabelText('Token balance: 142')).toBeInTheDocument()
   })
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { saveComposerDraft, takeComposerDraft } from './composer-draft'
+import { clearComposerDraft, saveComposerDraft, takeComposerDraft } from './composer-draft'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 
 const CONVO = 'c0ffee00-0000-4000-8000-000000000001'
@@ -37,6 +37,23 @@ describe('composer draft (#883)', () => {
     saveComposerDraft(CONVO, 'x'.repeat(MAX_CHAT_MESSAGE_LENGTH + 1))
     expect(takeComposerDraft(CONVO)).toBeNull()
     expect(window.sessionStorage.length).toBe(0)
+  })
+
+  // #898 b12: a deleted conversation must not leave its draft key behind.
+  it('clears the draft of a deleted conversation, and only that one', () => {
+    saveComposerDraft(CONVO, 'And on Friday?')
+    saveComposerDraft(OTHER_CONVO, 'Keep me')
+    clearComposerDraft(CONVO)
+    expect(window.sessionStorage.length).toBe(1)
+    expect(takeComposerDraft(CONVO)).toBeNull()
+    expect(takeComposerDraft(OTHER_CONVO)).toBe('Keep me')
+  })
+
+  it('clearing with a storage that throws costs nothing', () => {
+    vi.spyOn(window.sessionStorage, 'removeItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError')
+    })
+    expect(() => clearComposerDraft(CONVO)).not.toThrow()
   })
 
   // Storage can be switched off or full; the reload goes ahead without it.

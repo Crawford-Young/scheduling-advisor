@@ -40,15 +40,25 @@ describe('RootLayout — Analytics and Speed Insights', () => {
 
   it('renders neither under next dev, where their debug scripts are blocked by the CSP', async () => {
     vi.stubEnv('NODE_ENV', 'development')
+    vi.stubEnv('VERCEL', '1')
     const html = await renderRoot(<p>page</p>)
     expect(html).not.toContain('data-analytics')
     expect(html).not.toContain('data-speed-insights')
   })
 
-  it('renders both in production, where the scripts are served from the same origin', async () => {
+  it('renders both in production on Vercel, which serves the scripts same-origin', async () => {
     vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('VERCEL', '1')
     const html = await renderRoot(<p>page</p>)
     expect(html).toContain('data-analytics')
     expect(html).toContain('data-speed-insights')
+  })
+
+  it('renders neither in production off Vercel, where /_vercel/* 404s (#118)', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('VERCEL', '')
+    const html = await renderRoot(<p>page</p>)
+    expect(html).not.toContain('data-analytics')
+    expect(html).not.toContain('data-speed-insights')
   })
 })

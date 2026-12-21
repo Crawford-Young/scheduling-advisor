@@ -27,6 +27,8 @@ export interface RatingGridProps {
    * starts at its end, where today is), so the page never scrolls sideways.
    */
   readonly scroll?: boolean
+  /** With `scroll`: open at the end (default, today in a year of days) or at the start. */
+  readonly startAtEnd?: boolean
   /** Decoration beside the grid (weekday labels); stays put while it scrolls. */
   readonly aside?: React.ReactNode
   /** Decoration over the grid (month labels); scrolls with it. */
@@ -74,6 +76,7 @@ export function RatingGrid({
   describedBy,
   className,
   scroll = false,
+  startAtEnd = true,
   aside,
   header,
   hint = HINT,
@@ -83,12 +86,12 @@ export function RatingGrid({
   const ref = React.useRef<HTMLDivElement>(null)
   const [readout, setReadout] = React.useState(hint)
 
-  // A sideways scroller starts at its end, where today is.
+  // A sideways scroller starts at its end, where today is, unless told otherwise.
   React.useEffect(() => {
-    if (!scroll) return
+    if (!scroll || !startAtEnd) return
     const scroller = ref.current!.parentElement!
     scroller.scrollLeft = scroller.scrollWidth
-  }, [scroll])
+  }, [scroll, startAtEnd])
 
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
     const opens = ACTIVATE_KEYS.has(event.key) ? activatable(event.target) : null

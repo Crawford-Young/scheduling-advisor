@@ -300,6 +300,19 @@ describe('toSeriesSubmitInput', () => {
     expect(input.descriptionVisible).toBe(true)
   })
 
+  it('sends the series id the dialog named, and none when it named none (#646)', () => {
+    const values = {
+      title: 'Run',
+      startAt: start.toISOString(),
+      endAt: end.toISOString(),
+      recurrence: { freq: 'daily' as const },
+    }
+    const seriesId = '646e8400-e29b-41d4-a716-446655440646'
+
+    expect(toSeriesSubmitInput({ ...values, seriesId }).id).toBe(seriesId)
+    expect(toSeriesSubmitInput(values)).not.toHaveProperty('id')
+  })
+
   // #294: the rule stores the slot's wall-clock length, which every
   // occurrence keeps, so a slot saved on a DST night is not stretched or cut.
   it('takes the duration from wall-clock times across a fall-back', () => {

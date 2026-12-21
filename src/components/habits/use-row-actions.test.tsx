@@ -1048,6 +1048,26 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
   })
 
+  // The pattern is compared as the dialog shows it, by freq: a stored field the
+  // freq does not use (a monthly nth series' leftover day of month) is not a change.
+  it.each([
+    ['a monthly day-of-month', { freq: 'monthly', weekdays: null, dayOfMonth: 15 }],
+    [
+      'a monthly nth-weekday (with a leftover day of month)',
+      { freq: 'monthly', weekdays: null, dayOfMonth: 15, nthOrdinal: 3, nthWeekday: 5 },
+    ],
+    ['a yearly', { freq: 'yearly', weekdays: null, dayOfMonth: 5, month: 3 }],
+    ['a daily', { freq: 'daily', weekdays: [1, 3] }],
+  ] as const)('an untouched save of %s series sends no rule (#927)', async (_name, over) => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ ...over })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    const payload = updateSeriesMock.mock.calls[0]![0]
+    for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
+  })
+
   it('a save that changes the Repeat end alone sends the end alone (#930)', async () => {
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
