@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  FAB_CLEARANCE_VAR,
   FAB_GAP_REM,
   FAB_INSET_REM,
   FAB_SIZE_REM,
@@ -41,8 +40,7 @@ describe('the fab and top bar sizes, defined once', () => {
   })
 
   it('builds the fab clearance from those sizes plus the safe-area inset', () => {
-    expect(FAB_CLEARANCE_VAR).toBe('--fab-clearance')
-    expect(declarations(FAB_CLEARANCE_VAR)).toEqual([
+    expect(declarations('--fab-clearance')).toEqual([
       'calc(var(--fab-size) + var(--fab-inset) + var(--fab-gap) + env(safe-area-inset-bottom))',
     ])
   })
@@ -63,5 +61,36 @@ describe('the fab and top bar sizes, defined once', () => {
 
   it('leaves the hook no size literal of its own', () => {
     expect(HOOK).not.toMatch(/(?:=|\()\s*(?:48|56|24)\b/)
+  })
+})
+
+describe('the page-fill flex chain', () => {
+  // StaggerReveal wraps every child in its own element, so the marked root sits an unknown number
+  // of wrappers under `[data-app-content]`: the chain must select every ancestor, not one level.
+  const selectors = [...GLOBALS_CSS.matchAll(/([^{}]+)\{[^}]*display:\s*flex[^}]*\}/g)].flatMap(
+    (match) =>
+      (match[1] ?? '')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .split(',')
+        .map((s) => s.trim()),
+  )
+
+  it('flexes every ancestor of the marked root below the content wrapper, at any depth', () => {
+    expect(selectors).toContain('[data-app-content] :has([data-page-fill])')
+  })
+
+  it('flexes the content wrapper and the marked root itself', () => {
+    expect(selectors).toContain('[data-app-content]:has([data-page-fill])')
+    expect(selectors).toContain('[data-page-fill]')
+  })
+
+  it('never flexes a page that carries no mark', () => {
+    const chain = selectors.filter((selector) => selector.startsWith('[data-app-content]'))
+    expect(chain.length).toBeGreaterThan(0)
+    for (const selector of chain) expect(selector).toContain(':has([data-page-fill])')
+  })
+
+  it('does not hard-code one wrapper level', () => {
+    expect(selectors.join(' ')).not.toContain('> :has(')
   })
 })

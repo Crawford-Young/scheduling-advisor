@@ -414,8 +414,9 @@ export function SessionPlanView({
 
   return (
     // `relative` keeps the sr-only live region from escaping into the scroller.
-    // `data-page-fill` (globals.css) stretches the page to main's height, so the
-    // bar's `mt-auto` rests it on main's bottom edge however short the plan is.
+    // `data-page-fill` (globals.css) stretches the page to main's height (every
+    // ancestor up to the content wrapper flexes, whatever the reveal wrapper adds),
+    // so the bar's `mt-auto` rests it on main's bottom edge however short the plan is.
     <div data-page-fill className="relative">
       <div className="mx-auto w-full max-w-2xl space-y-6 pb-6 md:pb-(--fab-clearance) lg:max-w-5xl">
         {(durationMin !== null || route !== null) && (

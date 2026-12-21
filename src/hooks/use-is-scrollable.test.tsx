@@ -24,12 +24,11 @@ class MockResizeObserver {
   }
 }
 
-function Probe({ extra = false }: { readonly extra?: boolean }): React.JSX.Element {
+function Probe(): React.JSX.Element {
   const [ref, scrollable] = useIsScrollable()
   return (
     <div ref={ref} data-testid="region" data-scrollable={String(scrollable)}>
       <p>content</p>
-      {extra && <p>more</p>}
     </div>
   )
 }

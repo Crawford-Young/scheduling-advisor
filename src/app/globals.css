@@ -85,17 +85,20 @@
 /* A page that marks its root `data-page-fill` (the session page, whose sticky
    action bar sits at the end) stretches to main's height, so the bar's
    `mt-auto` rests it on main's bottom edge however short the page is: main's
-   content wrapper, the page's reveal wrapper and the marked root become a
-   column of flex boxes. */
-[data-app-content]:has([data-page-fill]) {
+   content wrapper and every element down to the marked root become a column of
+   flex boxes. The reveal wrapper puts an element of its own around each child
+   (StaggerReveal's motion.div), and the library may change how many, so the
+   chain selects every ancestor of the mark with the descendant `:has()` form,
+   not one fixed level. A page without the mark matches none of it. */
+[data-app-content]:has([data-page-fill]),
+[data-app-content] :has([data-page-fill]),
+[data-page-fill] {
   display: flex;
   flex-direction: column;
 }
-[data-app-content]:has([data-page-fill]) > :has([data-page-fill]),
+[data-app-content] :has([data-page-fill]),
 [data-page-fill] {
-  display: flex;
   flex: 1 0 auto;
-  flex-direction: column;
 }
 
 /* Day ratings 1-5 (cybond-specs#34): a muted red to a calm green, never the
