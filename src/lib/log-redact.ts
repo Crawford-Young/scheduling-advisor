@@ -1,8 +1,9 @@
 // What pino censors before a line is written (docs/agents/mcp-oauth.md): the
 // authorization server's secrets (tokens, codes, PKCE verifiers) and bearer
 // headers. Callers already log ids, never secrets; this is the net under
-// them. `code` is censored only where a request's parameters sit, never as
-// `*.code`, so an error's errno or SQLSTATE (`err.code`) stays readable.
+// them. `code` is censored only where a request's parameters sit, never at
+// the top level or as `*.code`, so an error's errno or SQLSTATE (`code`,
+// `err.code`) stays readable (#347).
 
 export const REDACTED = '[redacted]'
 
@@ -26,7 +27,7 @@ const PARAMETER_SECRETS: readonly string[] = [...SECRET_FIELDS, 'code']
 const HEADER_HOLDERS: readonly string[] = ['headers', 'req.headers', 'request.headers']
 
 export const LOG_REDACT_PATHS: readonly string[] = Object.freeze([
-  ...PARAMETER_SECRETS,
+  ...SECRET_FIELDS,
   ...SECRET_FIELDS.map((field) => `*.${field}`),
   ...PARAMETER_HOLDERS.flatMap((holder) => PARAMETER_SECRETS.map((key) => `${holder}.${key}`)),
   ...HEADER_HOLDERS.flatMap((holder) => [`${holder}.authorization`, `${holder}.Authorization`]),

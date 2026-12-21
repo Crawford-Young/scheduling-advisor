@@ -44,6 +44,7 @@ import {
   type MeasureDraft,
   type MeasureDrafts,
 } from '@/lib/goals/check-in-measures'
+import { DAY_DID_LABEL, DAY_DIDNT_LABEL, readWholeEventCheckIn } from '@/lib/day-check-in'
 import { CheckInFields, CheckInResultChoice } from './check-in-fields'
 import { ExerciseDiagramView } from './exercise-diagram'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
@@ -186,6 +187,27 @@ function ItemDetail({ id, item, showName, checkIn }: ItemDetailProps): React.JSX
         />
       )}
     </div>
+  )
+}
+
+/**
+ * The whole-event "day check-in" answer saved for this event, read-only; nothing
+ * for a route check-in or none. Plain text only: the note is never markup.
+ */
+function DayCheckInAnswer({
+  checkIn,
+}: {
+  readonly checkIn: SavedCheckIn | null
+}): React.JSX.Element | null {
+  const day = checkIn === null ? null : readWholeEventCheckIn(checkIn.routeId, checkIn.results)
+  if (day === null) return null
+  return (
+    <p data-testid="day-check-in-answer" className="text-sm break-words">
+      <span className="font-medium">
+        Day check-in: {day.answer === 'did' ? DAY_DID_LABEL : DAY_DIDNT_LABEL}
+      </span>
+      {day.note !== '' && <span className="text-muted-foreground"> · {day.note}</span>}
+    </p>
   )
 }
 
@@ -447,6 +469,8 @@ export function SessionPlanView({
             )}
           </p>
         )}
+
+        <DayCheckInAnswer checkIn={checkIn} />
 
         {hasChoice && (
           <div className="space-y-2">

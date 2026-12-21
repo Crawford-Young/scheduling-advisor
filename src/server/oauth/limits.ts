@@ -1,11 +1,11 @@
 import {
   cimdFetchRatelimit,
   mcpBearerRatelimit,
-  mcpClientRatelimit,
   mcpIpRatelimit,
   mcpReadRatelimit,
   mcpTokenRatelimit,
   mcpWriteRatelimit,
+  oauthRefreshRatelimit,
   oauthRegisterRatelimit,
   oauthRevokeRatelimit,
   oauthTokenRatelimit,
@@ -15,18 +15,29 @@ import { hashSecret } from '@/server/oauth/crypto'
 
 // The authorization server's rate-limit seams (design §9,
 // docs/agents/mcp-oauth.md). A plain server-only module. Each seam names its
-// key and its posture on a limiter outage in ONE place: minting, registering
-// and outbound fetches fail CLOSED, and so do MCP writes; revoking, MCP reads
-// and the per-IP, per-bearer, per-client and per-token MCP limits fail OPEN
-// (rulings).
+// key and its posture on a limiter outage in ONE place: minting (code
+// exchange and refresh), registering and outbound fetches fail CLOSED, and so
+// do MCP writes; revoking, MCP reads and the per-IP, per-bearer and per-token
+// MCP limits fail OPEN (rulings).
 
 /**
- * Token endpoint, per caller IP. Fails closed. Never keyed on the body's
- * `client_id`: it is unauthenticated, so a bucket on it would let anyone lock
- * every user of a shared client out of code exchange and refresh.
+ * Token endpoint, code exchange (and any grant but an exact `refresh_token`),
+ * per caller IP. Fails closed. Never keyed on the body's `client_id`: it is
+ * unauthenticated, so a bucket on it would let anyone lock every user of a
+ * shared client out of code exchange.
  */
 export function tokenMintLimit(ip: string): Promise<RateLimitOutcome> {
   return checkRateLimit(`oauth-tok:ip:${ip}`, { failClosed: true, limiter: oauthTokenRatelimit })
+}
+
+/**
+ * Token endpoint, refresh, per caller IP, on its own larger allowance: a
+ * hosted client refreshes all its users from one egress IP, and those
+ * refreshes never spend the code-exchange bucket. Fails closed: it mints.
+ * Never keyed on the body's `client_id`, for the reason above.
+ */
+export function tokenRefreshLimit(ip: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(`oauth-rt:ip:${ip}`, { failClosed: true, limiter: oauthRefreshRatelimit })
 }
 
 /** Dynamic client registration, per IP. Fails closed. */
@@ -92,11 +103,6 @@ export function mcpBearerSpend(token: string): Promise<RateLimitOutcome> {
  */
 function mcpBearerKey(token: string): string {
   return `mcp:th:${hashSecret(`mcp-bucket:${token}`)}`
-}
-
-/** `/api/mcp`, every user of one client together. Fails open (ruling). */
-export function mcpClientLimit(clientId: string): Promise<RateLimitOutcome> {
-  return checkRateLimit(`mcp:c:${clientId}`, { limiter: mcpClientRatelimit })
 }
 
 /** `/api/mcp`, every request of one user. Fails open (ruling: MCP reads fail open). */
