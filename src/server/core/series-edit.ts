@@ -170,8 +170,8 @@ function occurrenceFill(
   fields: SeriesOccurrenceFields,
   zone: string,
   variants: readonly DayVariant[],
-): Record<string, unknown> {
-  const fill: Record<string, unknown> = { ...fields }
+): PgUpdateSetSource<typeof events> {
+  const fill: PgUpdateSetSource<typeof events> = { ...fields }
   for (const key of VARIANT_FILL_KEYS) {
     const value = fields[key]
     const kept = variants.flatMap((variant) =>
@@ -289,6 +289,16 @@ function endAfter(start: Column | SQL, end: SQL, length: number | SQL): SQL {
   return sql`CASE WHEN ${end} > ${start} THEN ${end} ELSE ${start} + make_interval(secs => ${length}) END`
 }
 
+// `then` on the edited row `eventId`, `otherwise` on every other target.
+function onEditedRow(eventId: string, then: SQL | null, otherwise: Column | SQL): SQL {
+  return sql`CASE WHEN ${eq(events.id, eventId)} THEN ${then} ELSE ${otherwise} END`
+}
+
+// `instant` as a bound timestamptz.
+function instantSql(instant: Date): SQL {
+  return sql`${instant.toISOString()}::timestamptz`
+}
+
 function revalidateCalendar(): void {
   revalidatePath('/calendar')
   revalidatePath('/events')
@@ -305,9 +315,12 @@ function revalidateCalendar(): void {
  * moves, #563 resizes; measured from the start's own wall clock where a gap
  * moved it later, #584), each start and end resolved as generation resolves a
  * slot (ends #435, starts #555); a resize with no shift leaves each start as
- * stored. The length, with or without day variants: a PLAIN move (the edited
- * row's length unchanged in whole minutes: its wall-clock span, or its
- * weekday's rule length where generation ended it, #917 `editedLength`, so a
+ * stored, except that the edited row dropped on the other reading of a
+ * fall-back's repeated hour (no wall-clock shift) lands at the instants sent,
+ * its reminder re-armed (#208). The length, with or without day variants: a
+ * PLAIN move (the edited row's length unchanged in whole minutes: its
+ * wall-clock span, or its weekday's rule length where generation ended it,
+ * #917 `editedLength`, so a
  * gap row dragged with its real length kept is plain) keeps every row its own
  * (#853, `ownLength`: its wall-clock span, seconds included, except that a row
  * whose end is where generation ends its weekday's rule length keeps that
@@ -483,13 +496,30 @@ export async function updateSeriesOccurrencesFor(
         // The end is that wall clock plus the length, on the wall clock.
         // A start stored at the second of a repeated hour can read an end at
         // the first, before it: that row keeps the length as real time.
-        time = {
-          endAt: endAfter(
-            events.startAt,
-            wallClockEnd(from, events.startAt, zone, rowLength),
-            rowLength,
-          ),
-        }
+        const resized = endAfter(
+          events.startAt,
+          wallClockEnd(from, events.startAt, zone, rowLength),
+          rowLength,
+        )
+        // A new start instant with no wall-clock shift, e.g. dropped on the
+        // other reading of a fall-back's repeated hour (#208). The rule's start
+        // and every other row's start stay (ends still resized); the edited
+        // row alone lands at the instants sent, as a move leaves it where it
+        // was dropped, and its reminder re-arms.
+        time =
+          start.getTime() === edited.startAt.getTime()
+            ? { endAt: resized }
+            : {
+                startAt: onEditedRow(eventId, instantSql(start), events.startAt),
+                endAt: onEditedRow(eventId, instantSql(end), resized),
+                reminderSentAt: onEditedRow(
+                  eventId,
+                  null,
+                  fields.remindMinutesBefore === undefined
+                    ? events.reminderSentAt
+                    : rearmedReminderSentAt(events.remindMinutesBefore, fields.remindMinutesBefore),
+                ),
+              }
       } else {
         const asked = shifted(from, shift)
         const newStart = resolvedWallClock(asked, zone, true)
