@@ -8,12 +8,19 @@ import { openNewConversation } from '@/server/actions/conversations'
 
 const OPEN_FAILED = "Couldn't open a new chat. Try again."
 
+interface NewConversationButtonProps {
+  /** Called once the chat has opened (after the push), so a sheet can close. */
+  readonly onOpened?: () => void
+}
+
 /**
  * Opens the caller's unused chat, or a new one, at its own `/chat/<id>`: the
  * address is real from the first paint, so a reload or Back keeps the chat. A
  * failed open says so beside the button and leaves the page as it was (#266).
  */
-export function NewConversationButton(): React.JSX.Element {
+export function NewConversationButton({
+  onOpened,
+}: NewConversationButtonProps = {}): React.JSX.Element {
   const router = useRouter()
   const [isPending, startTransition] = React.useTransition()
   const [failed, setFailed] = React.useState(false)
@@ -30,6 +37,7 @@ export function NewConversationButton(): React.JSX.Element {
       try {
         const { id } = await openNewConversation()
         router.push(`/chat/${id}`)
+        onOpened?.()
       } catch (error) {
         reportError(error)
         setFailed(true)

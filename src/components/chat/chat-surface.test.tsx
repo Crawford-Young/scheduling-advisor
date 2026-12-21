@@ -192,6 +192,9 @@ vi.mock('@/server/actions/tokens', () => ({
   getTokenBalanceAction: () => getTokenBalanceActionMock(),
 }))
 
+// True whether the box got the failed message back or kept newer text (#266).
+const START_FAILED = "Couldn't start the chat, so your message wasn't sent. Try again."
+
 const reportErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
@@ -488,9 +491,7 @@ describe('ChatSurface', () => {
       })
       // Handled, so reported rather than lost.
       expect(reportErrorMock).toHaveBeenCalledExactlyOnceWith(failure)
-      expect(screen.getByTestId('composer-error')).toHaveTextContent(
-        "Couldn't start the chat. Your message is back in the box; try again.",
-      )
+      expect(screen.getByTestId('composer-error')).toHaveTextContent(START_FAILED)
       expect(sendMessageMock).not.toHaveBeenCalled()
       expect(screen.getByLabelText('chat input')).toHaveValue('  hello  ')
       expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
@@ -521,6 +522,9 @@ describe('ChatSurface', () => {
         await pending
       })
       expect(screen.getByLabelText('chat input')).toHaveValue('newer')
+      // #266: the box holds the newer text, not the failed message, so the note
+      // claims no restore: it holds whichever text the box kept.
+      expect(screen.getByTestId('composer-error')).toHaveTextContent(START_FAILED)
     })
 
     it('ignores a submit while a reply is still streaming, keeping the text', async () => {

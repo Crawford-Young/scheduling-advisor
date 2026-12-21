@@ -33,7 +33,8 @@ const REFUSED_REPLY_ERROR = new Error(CHAT_STREAM_ERROR_MESSAGE)
 // Beside the loading dots while a reply started before a reload is still coming.
 const STILL_REPLYING_NOTE = 'Cy is still replying…'
 // At the composer when the popup's lazy create fails: nothing was sent (#266).
-const START_FAILED_NOTE = "Couldn't start the chat. Your message is back in the box; try again."
+// It claims no restore: text typed during the create stays in place of it.
+const START_FAILED_NOTE = "Couldn't start the chat, so your message wasn't sent. Try again."
 
 export interface ChatSurfaceProps {
   readonly conversation: { readonly id: string; readonly title: string | null } | null

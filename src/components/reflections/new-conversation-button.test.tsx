@@ -98,6 +98,26 @@ describe('NewConversationButton', () => {
     expect(openNewConversationMock).toHaveBeenCalledOnce()
   })
 
+  // #266: a host (the /chat list's sheet) hears of an open only once it has
+  // navigated, so a failed open leaves the host, and its alert, as they were.
+  it('calls onOpened once, after the push, when the open succeeds', async () => {
+    const onOpened = vi.fn()
+    render(<NewConversationButton onOpened={onOpened} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    expect(onOpened).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(onOpened).toHaveBeenCalledOnce())
+    expect(pushMock.mock.invocationCallOrder[0]).toBeLessThan(onOpened.mock.invocationCallOrder[0]!)
+  })
+
+  it('never calls onOpened when the open fails', async () => {
+    openNewConversationMock.mockRejectedValueOnce(new Error('down'))
+    const onOpened = vi.fn()
+    render(<NewConversationButton onOpened={onOpened} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    await screen.findByRole('alert')
+    expect(onOpened).not.toHaveBeenCalled()
+  })
+
   // #266: a failed open says so beside the button and leaves the page as it
   // was, so nothing unsaved on it is lost to the segment error boundary.
   it('shows a failed open inline, keeping the page, and navigates nowhere', async () => {

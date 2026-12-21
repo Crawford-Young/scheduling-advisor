@@ -18,6 +18,7 @@ vi.mock('next/link', () => ({
 vi.mock('@/server/actions/conversations', () => ({
   openNewConversation: (...args: readonly unknown[]) => openNewConversationMock(...args),
 }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
 
 const CONVERSATIONS = [
   { id: 'conv-2', title: 'Fitting runs into the week' },
@@ -101,9 +102,32 @@ describe('ConversationList', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Fitting runs into the week' }))
     expect(onNavigate).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
-    expect(onNavigate).toHaveBeenCalledTimes(2)
     // "New conversation" is the Reflections button: it finds or makes the unused chat.
     await vi.waitFor(() => expect(pushMock).toHaveBeenCalledWith('/chat/conv-new'))
+    // Reported once the chat opens, not on the press (#266).
+    expect(onNavigate).toHaveBeenCalledTimes(2)
+    expect(pushMock.mock.invocationCallOrder[0]).toBeLessThan(
+      onNavigate.mock.invocationCallOrder[1]!,
+    )
+  })
+
+  // #266: a failed open must not close the sheet, or its alert shows in a closed one.
+  it('reports no navigation when "New conversation" fails, and keeps its alert in view', async () => {
+    openNewConversationMock.mockRejectedValueOnce(new Error('down'))
+    const onNavigate = vi.fn()
+    const { container } = render(
+      <ConversationList
+        conversations={CONVERSATIONS}
+        activeId="conv-1"
+        activeTitle="Planning my calmer week"
+        onNavigate={onNavigate}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't open a new chat.")
+    expect(onNavigate).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(await axe(container)).toHaveNoViolations()
   })
 
   it('has no axe violations', async () => {
