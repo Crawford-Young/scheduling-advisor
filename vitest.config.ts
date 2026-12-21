@@ -2,9 +2,9 @@ import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
-// CI runs of 244-709 s spend 42-52% importing modules across workers; under that load ten
-// unrelated tests hit vitest's 5 s default (#602). The suite budget, not any one test, is
-// what depends on runner speed, so it gets the headroom.
+// On CI the workers spend much of the run importing modules, and under that load unrelated
+// tests hit vitest's 5 s default: the eval ledger test (#602), goals-privacy's relations scan
+// (#1015). The slowdown is suite-wide, so the headroom is suite-wide.
 const TEST_TIMEOUT_MS = 15_000
 
 export default defineConfig({
