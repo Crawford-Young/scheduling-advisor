@@ -2783,7 +2783,7 @@ describe('fixed switch', () => {
       })
       // The caller sends no time for a stored-fixed event that stays fixed —
       // which is exactly what the read-only fields show.
-      expect(editTimeFields(payload, true)).toEqual({})
+      expect(editTimeFields(payload, true, undefined)).toEqual({})
     })
 
     it('event: restores All day too', async () => {
@@ -2962,7 +2962,7 @@ describe('fixed switch', () => {
       expect(payload.fixed).toBe(true)
       expect(payload.startAt).toBe('2025-06-18T10:00:00.000Z')
       // Stored not fixed: the caller sends the time with fixed:true.
-      expect(editTimeFields(payload, false)).toEqual({
+      expect(editTimeFields(payload, false, undefined)).toEqual({
         startAt: '2025-06-18T10:00:00.000Z',
         endAt: END_AT,
         allDay: false,
@@ -3068,15 +3068,16 @@ describe('fixed switch', () => {
 
   it('does not block Save on the time order while Fixed holds the time read-only', async () => {
     const onSubmit = vi.fn()
-    // A stored-fixed overnight row: its minute fields read end (02:00) before start (22:00).
+    // A stored-fixed row exactly a day long: its minute fields read the end
+    // (09:00) equal to the start (09:00), which would block any other row.
     render(
       <EventFormDialog
         {...editProps({
           onSubmit,
           initialValues: {
             title: 'Night shift',
-            startAt: '2025-06-18T22:00:00.000Z',
-            endAt: '2025-06-19T02:00:00.000Z',
+            startAt: '2025-06-18T09:00:00.000Z',
+            endAt: '2025-06-19T09:00:00.000Z',
             fixed: true,
           },
         })}
@@ -3232,13 +3233,14 @@ describe('fixed switch', () => {
   })
 
   it('shows no inline time error for a stored-fixed row that stays fixed (#625)', () => {
+    // Exactly a day long: the fields read the end equal to the start.
     render(
       <EventFormDialog
         {...editProps({
           initialValues: {
             title: 'Night shift',
-            startAt: '2025-06-18T22:00:00.000Z',
-            endAt: '2025-06-19T02:00:00.000Z',
+            startAt: '2025-06-18T09:00:00.000Z',
+            endAt: '2025-06-19T09:00:00.000Z',
             fixed: true,
           },
         })}

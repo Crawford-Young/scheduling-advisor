@@ -5,7 +5,7 @@ import { axe } from 'jest-axe'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
-import { toSeriesSubmitInput } from './event-form-submit'
+import { editTimeFields, toSeriesSubmitInput } from './event-form-submit'
 
 // #139: the dialog has one date field, so an end time before the start time
 // means the next day ("Ends the next day" under the times). An end equal to the
@@ -257,6 +257,94 @@ describe('an overnight event (#139)', () => {
     // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
     const options = { rules: { 'aria-hidden-focus': { enabled: false } } }
     expect(await axe(document.body, options)).toHaveNoViolations()
+  })
+})
+
+// #139 review: a stored timed row the dialog's one date can't show (over a day
+// long, or a fall-back row whose end reads before its start) saves untouched
+// with no time, and the next-day hint only says what is true of it.
+describe('a stored row the one date cannot show (#139)', () => {
+  // New York (EDT) Mon 15 Jun 18:00 to Wed 17 Jun 12:00, and Mon 15 Jun 09:00 to
+  // Wed 17 Jun 17:00. Literal instants: `local` reads TZ, set only in beforeAll.
+  const LONG_BEFORE = { start: '2026-06-15T22:00:00.000Z', end: '2026-06-17T16:00:00.000Z' }
+  const LONG_AFTER = { start: '2026-06-15T13:00:00.000Z', end: '2026-06-17T21:00:00.000Z' }
+  // Sun 1 Nov 2026, New York falls back: 01:50 EDT to 01:10 EST, 20 real minutes.
+  const FALL_BACK = { start: '2026-11-01T05:50:00.000Z', end: '2026-11-01T06:10:00.000Z' }
+  const ROWS = [
+    ['over a day long, its end clock before its start', LONG_BEFORE],
+    ['over a day long, its end clock after its start', LONG_AFTER],
+    ['on a fall-back night, its end reading before its start', FALL_BACK],
+  ] as const
+
+  function renderRow(row: { readonly start: string; readonly end: string }, onSubmit = vi.fn()) {
+    render(
+      <EventFormDialog
+        {...props({
+          mode: 'edit',
+          showRecurrence: false,
+          onSubmit,
+          initialValues: { title: 'Trip', startAt: row.start, endAt: row.end },
+        })}
+      />,
+    )
+    return onSubmit
+  }
+
+  it.each(ROWS)('saves a row %s untouched with no time', async (_name, row) => {
+    const user = userEvent.setup()
+    const onSubmit = renderRow(row)
+    await user.clear(screen.getByRole('textbox', { name: /title/i }))
+    await user.type(screen.getByRole('textbox', { name: /title/i }), 'Renamed')
+    const payload = await save(user, onSubmit)
+    expect(payload.title).toBe('Renamed')
+    expect(editTimeFields(payload, false, row)).toEqual({})
+  })
+
+  it.each(ROWS)('does not say a row %s ends the next day', (_name, row) => {
+    renderRow(row)
+    expect(screen.queryByText(NEXT_DAY_HINT)).toBeNull()
+  })
+
+  it('still says a stored row ends the next day when it does', () => {
+    // Mon 15 Jun 22:00 to Tue 16 Jun 23:00: the fields read 22:00-23:00.
+    renderRow({ start: local(15, 22), end: local(16, 23) })
+    expect(screen.getByText(NEXT_DAY_HINT)).toBeInTheDocument()
+  })
+
+  it('sends the time, and says where it ends, once a time on such a row changes', async () => {
+    const user = userEvent.setup()
+    const onSubmit = renderRow(LONG_BEFORE)
+    await typeHour(user, 'Start time hour', '19')
+    expect(screen.getByText(NEXT_DAY_HINT)).toBeInTheDocument()
+    const payload = await save(user, onSubmit)
+    expect(editTimeFields(payload, false, LONG_BEFORE)).toEqual({
+      startAt: local(15, 19),
+      endAt: local(16, 12),
+      allDay: false,
+    })
+  })
+
+  it('reads the hint before the error, in the order they show', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...props({
+          initialValues: {
+            title: 'Gap',
+            startAt: '2026-03-08T04:30:00.000Z',
+            endAt: '2026-03-08T04:45:00.000Z',
+          },
+        })}
+      />,
+    )
+    await typeHour(user, 'End time hour', '02')
+    const hint = screen.getByText(NEXT_DAY_HINT)
+    const error = screen.getByText(GAP_ERROR)
+    expect(hint.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('spinbutton', { name: 'End time hour' })).toHaveAttribute(
+      'aria-describedby',
+      `${hint.id} ${error.id}`,
+    )
   })
 })
 

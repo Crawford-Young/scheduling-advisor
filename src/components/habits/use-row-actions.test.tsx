@@ -905,15 +905,32 @@ describe('useEventActions — fixed (cybond-specs#9)', () => {
     expect(payload).not.toHaveProperty('allDay')
   })
 
-  it('an untouched save of an event that is not fixed still sends its time', async () => {
+  // #139: the dialog has one date, so it cannot show a stored row over a day
+  // long; re-sending its re-built time would cut the row short.
+  const LONG_ROW = { startAt: '2026-07-02T09:00:00.000Z', endAt: '2026-07-04T15:00:00.000Z' }
+
+  it('an untouched save of a row over a day long that is not fixed sends no time (#139)', async () => {
     const user = userEvent.setup()
-    render(<EventHarness event={makeEvent({ fixed: false })} />)
+    render(<EventHarness event={makeEvent({ ...LONG_ROW, fixed: false })} />)
     await user.click(screen.getByRole('button', { name: 'edit-event' }))
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    const payload = updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist' })
+    for (const key of ['startAt', 'endAt', 'allDay']) {
+      expect(payload).not.toHaveProperty(key)
+    }
+  })
+
+  it('a retimed save of a row over a day long sends the new time (#139)', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ ...LONG_ROW, fixed: false })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-unfixed-moved' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
     expect(updateEventMock.mock.calls[0]![0]).toMatchObject({
-      startAt: '2026-07-02T09:00:00.000Z',
-      endAt: '2026-07-02T10:00:00.000Z',
+      startAt: '2026-07-02T11:00:00.000Z',
+      endAt: '2026-07-02T12:00:00.000Z',
       allDay: false,
     })
   })

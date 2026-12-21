@@ -293,6 +293,7 @@ const ALL_DAY_END_TIME = '23:59'
 const DEFAULT_COLOR: CalendarEventColor = 'default'
 // The shortest length "Per day" shows as the series' own while the end equals the start.
 const MIN_DAY_LENGTH_MIN = 1
+const MINUTES_PER_DAY = 24 * 60
 const DEFAULT_VISIBILITY: Visibility = 'private'
 // Per-detail sharing applies only where a viewer can see the event in full.
 const SHARING_VISIBILITIES: ReadonlySet<Visibility> = new Set(['public', 'friends'])
@@ -507,8 +508,6 @@ function sameTime(a: SeededTime, b: SeededTime): boolean {
   )
 }
 
-const MINUTES_PER_DAY = 24 * 60
-
 /**
  * Whether the typed end falls on the day after the picked one (#139): the form
  * has one date, so an end before the start ends the next day. Times are
@@ -516,6 +515,19 @@ const MINUTES_PER_DAY = 24 * 60
  */
 function endsNextDay(startTime: string, endTime: string, allDay: boolean): boolean {
   return !allDay && endTime < startTime
+}
+
+/**
+ * Whether a stored timed row ends on the local day after its start (#139). The
+ * untouched fields of a row over a day long, or of a fall-back night whose end
+ * reads before its start, would say "next day" by clock order alone; the
+ * stored instants say where it really ends, and an untouched save keeps them.
+ */
+function storedEndsNextDay(startAt: string, endAt: string, allDay: boolean): boolean {
+  const start = new Date(startAt)
+  const dayAfter = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
+  const end = new Date(endAt)
+  return !allDay && sameDate(new Date(end.getFullYear(), end.getMonth(), end.getDate()), dayAfter)
 }
 
 /** The typed wall-clock length in minutes: zero for an end equal to the start. */
@@ -962,7 +974,17 @@ export function EventFormDialog({
   // fix. A new or non-fixed row with Fixed switched on sends the time it shows,
   // so it is checked.
   const timeOrderInvalid = !(storedFixed && fixed) && !allDay && endTime === startTime
-  const nextDay = endsNextDay(startTime, endTime, allDay)
+  // Untouched edit fields describe the stored instants, which the save keeps.
+  const timeUntouched =
+    isEdit &&
+    sameDate(taskDate, seeded.taskDate) &&
+    startTime === seeded.startTime &&
+    endTime === seeded.endTime &&
+    allDay === seeded.allDay
+  const nextDay =
+    timeUntouched && initialValues?.startAt && initialValues.endAt
+      ? storedEndsNextDay(initialValues.startAt, initialValues.endAt, allDay)
+      : endsNextDay(startTime, endTime, allDay)
   const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a
   // one-off event is just its instants, which would land up to an hour later
@@ -981,9 +1003,9 @@ export function EventFormDialog({
       ? repeatOnGapError(repeatOnGapDay)
       : null
   const timeError = timeOrderInvalid ? TIME_ORDER_ERROR : timeInGap ? TIME_GAP_ERROR : repeatOnError
-  // What describes the time fields: the error, then the next-day hint.
+  // What describes the time fields, in the order they show: the next-day hint, then the error.
   const timeDescribedBy =
-    [timeError !== null ? timeErrorId : null, nextDay ? nextDayHintId : null]
+    [nextDay ? nextDayHintId : null, timeError !== null ? timeErrorId : null]
       .filter((id) => id !== null)
       .join(' ') || undefined
   const nextDayHint = nextDay && (

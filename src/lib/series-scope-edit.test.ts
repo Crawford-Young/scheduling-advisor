@@ -136,6 +136,17 @@ describe('seriesScopeEdit', () => {
     ).toBeNull()
   })
 
+  // #139: the dialog has one date, so a stored row over a day long comes back
+  // untouched with its end on the next day, which is not a time change.
+  it('sends no time for an untouched occurrence over a day long', () => {
+    const row: SeriesScopeRow = { ...ROW, start: local(6, 18, 0), end: local(8, 12, 0) }
+    const untouched = { ...UNTOUCHED, startAt: local(6, 18, 0), endAt: local(7, 12, 0) }
+    expect(seriesScopeEdit(untouched, row, false)).toBeNull()
+    expect(seriesScopeEdit({ ...untouched, title: 'Trip' }, row, false)).toEqual({
+      fields: { title: 'Trip' },
+    })
+  })
+
   it('carries a changed time with its all-day flag', () => {
     expect(
       seriesScopeEdit(
