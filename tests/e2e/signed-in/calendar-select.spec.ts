@@ -321,9 +321,10 @@ test.describe('at 1280px', () => {
         ),
       )
     expect(await eventsTitled(prefix)).toHaveLength(2)
-    await expect(page.getByRole('dialog', { name: 'Edit event' })).toHaveCount(0)
     await page.waitForLoadState('networkidle')
     await expect(chip(region, first)).toHaveCount(1)
+    // Checked once the move has settled, so a form opening late would still show: no dialog at all.
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     expect(calls).toHaveLength(1)
     const [payload] = calls[0] as [{ readonly moves?: readonly unknown[] }]
     expect(payload.moves).toHaveLength(1)
@@ -348,6 +349,8 @@ test.describe('at 1280px', () => {
 
     // The chip's popover (Radix: role dialog, with its Edit action); never the edit form.
     await expect(page.getByRole('dialog').getByRole('button', { name: 'Edit' })).toBeVisible()
+    // The popover is the only dialog, so the edit form's absence is not a never-yet-opened count.
+    await expect(page.getByRole('dialog')).toHaveCount(1)
     await expect(page.getByRole('dialog', { name: 'Edit event' })).toHaveCount(0)
     await expect(chip(region, first)).toHaveCount(1)
     expect(calls).toHaveLength(0)

@@ -1,7 +1,12 @@
 import { test, expect } from '@playwright/test'
 
+// A link press navigates to /login, a route `next dev` may compile for the first time
+// right then: the 5 s default for an expectation is shorter than that compile.
+const COLD_ROUTE_TIMEOUT_MS = 90_000
+
 test.describe('Home page', () => {
   test('signed-out visitor gets the public home page at /', async ({ page, request }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     expect((await request.get('/', { maxRedirects: 0 })).status()).toBe(200)
     await page.goto('/')
     await expect(page).toHaveURL(/\/$/)
@@ -10,7 +15,7 @@ test.describe('Home page', () => {
     await expect(page.getByRole('link', { name: /privacy/i })).toHaveAttribute('href', '/privacy')
     await expect(page.getByRole('link', { name: /terms/i })).toHaveAttribute('href', '/terms')
     await page.getByRole('link', { name: /sign in/i }).click()
-    await expect(page).toHaveURL(/\/login/)
+    await expect(page).toHaveURL(/\/login/, { timeout: COLD_ROUTE_TIMEOUT_MS })
   })
 
   test('unauthenticated user redirected to login from /friends', async ({ page }) => {
