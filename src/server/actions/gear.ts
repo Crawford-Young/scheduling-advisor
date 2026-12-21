@@ -182,8 +182,8 @@ export async function addGear(input: unknown): Promise<AddGearResult> {
   ]
 
   try {
-    // Plain `sql`, not drizzle's insert builder: the builder names every declared column, the old
-    // group column included, and the contract migration can only drop it once nothing names it.
+    // Plain `sql`, not drizzle's insert builder, which names every declared column: this names
+    // only the four it sets, and the database fills `id` and `created_at` (#786).
     const result = await db.execute(sql`
       insert into ${userGear} (${INSERTED_COLUMNS})
       select ${users.id}, ${name}::text, ${nameKey}::text, ${seriesId}::uuid

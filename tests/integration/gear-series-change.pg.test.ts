@@ -42,7 +42,7 @@ async function markedSeries(title: string): Promise<string> {
 async function item(name: string, seriesId: string | null): Promise<string> {
   const [row] = await db
     .insert(userGear)
-    .values({ userId: OWNER, name, nameKey: name.toLowerCase(), activityGroup: 'other', seriesId })
+    .values({ userId: OWNER, name, nameKey: name.toLowerCase(), seriesId })
     .returning({ id: userGear.id })
   return row!.id
 }
