@@ -8269,14 +8269,18 @@ describe('goals privacy', () => {
       expect(relationsLines(source, 'src/db/x.ts')).toEqual([])
     })
 
-    it('src, evals and scripts define none, so the relational scan need not read `with:` yet', () => {
-      const found = SCANNED_ROOTS.flatMap(sourceFiles).flatMap((file) =>
-        relationsLines(readFileSync(file, 'utf8'), repoPath(file)).map(
-          (line) => `${repoPath(file)}:${line}`,
-        ),
-      )
-      expect(found).toEqual([])
-    }, TRANSITIVE_SCAN_TIMEOUT_MS)
+    it(
+      'src, evals and scripts define none, so the relational scan need not read `with:` yet',
+      () => {
+        const found = SCANNED_ROOTS.flatMap(sourceFiles).flatMap((file) =>
+          relationsLines(readFileSync(file, 'utf8'), repoPath(file)).map(
+            (line) => `${repoPath(file)}:${line}`,
+          ),
+        )
+        expect(found).toEqual([])
+      },
+      TRANSITIVE_SCAN_TIMEOUT_MS,
+    )
   })
 
   it.each(RELATIONAL_READS)(
