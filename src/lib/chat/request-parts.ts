@@ -1,4 +1,5 @@
 import type { SystemModelMessage } from 'ai'
+import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
 import { extractText } from '@/lib/chat/message-content'
 
 /**
@@ -35,12 +36,16 @@ const isTurnRole = (role: string): role is Turn['role'] => role === 'user' || ro
  * one is an assistant prefill, which the Claude 4.6+ models (both chat tiers)
  * reject. A row whose role is neither user nor assistant is skipped first: it
  * is never replayed to the model, and its skip is joined over like any other.
+ * A user row identical to the one right before it, with no reply between, is
+ * a doubled turn stored before the Retry dedupe fix and replays once (#396);
+ * an empty tool-only reply row still counts as a reply between the two.
  */
 export function toModelTurns(rows: readonly StoredTurn[]): Turn[] {
-  const turns = rows
-    .flatMap((row): Turn[] =>
+  const turns = dropAdjacentDuplicateUserTurns(
+    rows.flatMap((row): Turn[] =>
       isTurnRole(row.role) ? [{ role: row.role, content: extractText(row.content) }] : [],
-    )
+    ),
+  )
     .filter((turn) => turn.content !== '')
     .reduce<Turn[]>((acc, turn) => {
       const last = acc[acc.length - 1]

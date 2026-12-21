@@ -110,8 +110,12 @@ test('a rule edit says one occurrence is kept, and keeps it alone on its day', a
   await save.click()
   await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
 
-  const [series] = await seriesOfUser(keptUser.id)
-  expect(series?.startMinutes).toBe(EDITED_START_MINUTES)
+  // The dialog closing is the UI's word; the stored rule is the write's.
+  await expect
+    .poll(async () => (await seriesOfUser(keptUser.id))[0]?.startMinutes, {
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    .toBe(EDITED_START_MINUTES)
 
   const rows = await eventsOfUser(keptUser.id)
   const kept = rows.find((row) => row.id === keptUser.fixedId)
