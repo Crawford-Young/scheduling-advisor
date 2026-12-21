@@ -946,6 +946,114 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     })
   })
 
+  // A turn that ends with no reply text and no tool call gave the person
+  // nothing to see: adaptive thinking can use a step's whole cap before any
+  // text (finish 'length', reasoning only), or a step can end with no text.
+  // It is a failed turn: nothing stored or charged, its usage logged as our
+  // cost, and the browser gets the error chunk that offers Retry.
+  describe('a reply with no text and no tool call', () => {
+    const START = { type: 'stream-start', warnings: [] }
+    const finish = (unified: string, raw: string): unknown => ({
+      type: 'finish',
+      finishReason: { unified, raw },
+      usage: USAGE,
+    })
+    const thinking = [
+      { type: 'reasoning-start', id: 'r1' },
+      { type: 'reasoning-delta', id: 'r1', delta: 'Weighing the week against the goals' },
+      { type: 'reasoning-end', id: 'r1' },
+    ]
+    const blankCases = [
+      {
+        name: "thinking used the whole step cap (finish 'length')",
+        parts: [START, ...thinking, finish('length', 'max_tokens')],
+      },
+      {
+        name: "a step that ends with nothing (finish 'stop')",
+        parts: [START, finish('stop', 'end_turn')],
+      },
+      {
+        name: 'a reply of whitespace only',
+        parts: [
+          START,
+          ...thinking,
+          { type: 'text-start', id: 't1' },
+          { type: 'text-delta', id: 't1', delta: ' \n ' },
+          { type: 'text-end', id: 't1' },
+          finish('stop', 'end_turn'),
+        ],
+      },
+    ]
+
+    it.each(blankCases)('$name: no row, no charge, usage logged failed', async ({ parts }) => {
+      model.plan = [{ parts }]
+      await runTurn()
+      expect(assistantInserts()).toEqual([])
+      expect(cutOffInserts()).toEqual([])
+      expect(charges).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ weighted: 1200, failed: true, refused: false, blank: true }),
+        'chat token usage',
+      )
+      expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
+    })
+
+    // useChat shows "Cy couldn't respond" with Retry only on an error chunk;
+    // a plain finish would leave an empty reply on screen, with no Retry.
+    it.each(blankCases)('$name: the browser gets the plain error chunk', async ({ parts }) => {
+      model.plan = [{ parts }]
+      const body = await runTurn()
+      expect(body).toContain(
+        JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
+      )
+    })
+
+    // A tool call is something the person was given (a card, a chart) or
+    // work done (an event written), so a turn that made one and then said
+    // nothing is answered: its empty row is stored and charged (#48), and
+    // its Retry is refused rather than run, and written, twice.
+    const toolStep = {
+      parts: [
+        START,
+        {
+          type: 'tool-call',
+          toolCallId: 'c1',
+          toolName: 'showLifeBalance',
+          input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60 }] }),
+        },
+        finish('tool-calls', 'tool_use'),
+      ],
+    }
+
+    it('a tool call, then nothing said: the empty row, charged, and no error chunk', async () => {
+      model.plan = [toolStep, { parts: [START, ...thinking, finish('length', 'max_tokens')] }]
+      const body = await runTurn()
+      expect(assistantInserts()).toEqual([
+        [{ conversationId: CONVO_ID, role: 'assistant', content: '' }],
+      ])
+      expect(charges).toHaveBeenCalledExactlyOnceWith('u1', 2400)
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.not.objectContaining({ blank: true }),
+        'chat token usage',
+      )
+      expect(body).not.toContain('"type":"error"')
+    })
+
+    // #275: a refusal with no text stays a refusal. The browser reads its own
+    // finish reason and shows its refused state; no error chunk is added.
+    it('a refusal with no text stays refused: uncharged, not failed, no error chunk', async () => {
+      model.plan = [{ parts: [START, finish('content-filter', 'refusal')] }]
+      const body = await runTurn()
+      expect(assistantInserts()).toEqual([])
+      expect(charges).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: false, refused: true }),
+        'chat token usage',
+      )
+      expect(body).not.toContain('"type":"error"')
+    })
+  })
+
   it('a turn that finishes normally is still stored and charged', async () => {
     model.plan = [
       {
@@ -1963,6 +2071,19 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         },
         { name: 'a stream cut off with no finish part', first: { parts: textSoFar } },
         { name: 'a turn its deadline cut short', first: { parts: [...textSoFar, ABORT] } },
+        {
+          name: 'a reply with no text',
+          first: {
+            parts: [
+              { type: 'stream-start', warnings: [] },
+              {
+                type: 'finish',
+                finishReason: { unified: 'length', raw: 'max_tokens' },
+                usage: USAGE,
+              },
+            ],
+          },
+        },
       ]
 
       // Reads the body until its error chunk arrives, then stops reading.

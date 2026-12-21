@@ -132,9 +132,9 @@ const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
 const SONNET_MODEL_ID = 'claude-sonnet-5-6'
 const OPUS_MODEL_ID = 'claude-opus-5-6'
 const FORCED_TOOL_CHOICES = ['any', 'tool']
-// The effort the route sets on every call, both tiers: the level the tiers ran
-// at before the 5.6 move (an unset effort on the 5.6 ids runs at medium).
-const CHAT_EFFORT = 'high'
+// The effort the route sets on every call, both tiers: medium, set explicitly.
+// It equals the 5.6 API default, which is what the eval harness measures.
+const CHAT_EFFORT = 'medium'
 
 function sse(events: ReadonlyArray<Record<string, unknown>>): string {
   return events.map((e) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`).join('')

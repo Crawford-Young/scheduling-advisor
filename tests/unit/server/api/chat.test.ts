@@ -166,6 +166,26 @@ import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 
 const VALID_UUID = '123e4567-e89b-12d3-a456-426614174000'
 const CONVO_ID = VALID_UUID
+// A charged reply with no text: the model drew a card and said nothing, so
+// the card is the reply. A reply with neither text nor a tool call is a
+// failed turn instead, stored and charged as none (chat-stream-error.test.ts).
+const TOOL_ONLY_REPLY = [
+  {
+    role: 'assistant',
+    content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'showLifeBalance', input: {} }],
+  },
+  {
+    role: 'tool',
+    content: [
+      {
+        type: 'tool-result',
+        toolCallId: 'c1',
+        toolName: 'showLifeBalance',
+        output: { type: 'json', value: {} },
+      },
+    ],
+  },
+]
 
 function makeRequest(body: object) {
   return new NextRequest('http://localhost/api/chat', {
@@ -311,11 +331,11 @@ describe('POST /api/chat', () => {
     expect(vi.mocked(streamText).mock.calls[0]![0].maxOutputTokens).toBe(4096)
   })
 
-  // An unset effort runs the 5.6 models at medium; the route keeps both tiers at
-  // high, the level they ran at before, and asks for nothing else: no thinking
-  // setting (omitted is adaptive) and no tool choice.
+  // Both tiers run at medium, set explicitly rather than left to the API
+  // default, and the route asks for nothing else: no thinking setting (omitted
+  // is adaptive) and no tool choice.
   it.each(['sonnet', 'opus'])(
-    '%s tier: sets effort high and no thinking or tool choice',
+    '%s tier: sets effort medium and no thinking or tool choice',
     async (tier) => {
       mockAuthed()
       mockConvWhere.mockResolvedValueOnce([{ model: tier }])
@@ -323,7 +343,7 @@ describe('POST /api/chat', () => {
         makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
       )
       const args = vi.mocked(streamText).mock.calls[0]![0]
-      expect(args.providerOptions).toEqual({ anthropic: { effort: 'high' } })
+      expect(args.providerOptions).toEqual({ anthropic: { effort: 'medium' } })
       expect(args).not.toHaveProperty('toolChoice')
       expect(args).not.toHaveProperty('reasoning')
     },
@@ -610,7 +630,7 @@ describe('POST /api/chat', () => {
     )
     const args = vi.mocked(streamText).mock.calls[0]![0]
     await args.onEnd!({
-      responseMessages: [],
+      responseMessages: TOOL_ONLY_REPLY,
       usage: {
         inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
         outputTokens: 200,
@@ -654,7 +674,7 @@ describe('POST /api/chat', () => {
     const args = vi.mocked(streamText).mock.calls[0]![0]
     expect(args.model as unknown as string).toBe('fake-model')
     await args.onEnd!({
-      responseMessages: [],
+      responseMessages: TOOL_ONLY_REPLY,
       usage: {
         inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
         outputTokens: 200,
@@ -677,7 +697,7 @@ describe('POST /api/chat', () => {
     const args = vi.mocked(streamText).mock.calls[0]![0]
     expect(args.model as unknown as string).toBe('fake-opus')
     await args.onEnd!({
-      responseMessages: [],
+      responseMessages: TOOL_ONLY_REPLY,
       usage: {
         inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
         outputTokens: 200,
@@ -812,7 +832,7 @@ describe('POST /api/chat', () => {
       const args = await startedTurn()
       args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'stop' } as never)
       await args.onEnd!({
-        responseMessages: [],
+        responseMessages: TOOL_ONLY_REPLY,
         usage: UNWEIGHABLE_USAGE,
         finishReason: 'stop',
       } as never)
@@ -830,7 +850,7 @@ describe('POST /api/chat', () => {
       const args = await startedTurn()
       args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'stop' } as never)
       await args.onEnd!({
-        responseMessages: [],
+        responseMessages: TOOL_ONLY_REPLY,
         usage: UNWEIGHABLE_USAGE,
         finishReason: 'stop',
       } as never)
@@ -851,7 +871,7 @@ describe('POST /api/chat', () => {
     it('leaves the flag off the usage log when the total was weighed', async () => {
       const args = await startedTurn()
       await args.onEnd!({
-        responseMessages: [],
+        responseMessages: TOOL_ONLY_REPLY,
         usage: STEP_USAGE,
         finishReason: 'stop',
       } as never)
@@ -874,7 +894,7 @@ describe('POST /api/chat', () => {
       args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'tool-calls' } as never)
       args.onStepEnd!({ usage: UNWEIGHABLE_USAGE, finishReason: 'stop' } as never)
       await args.onEnd!({
-        responseMessages: [],
+        responseMessages: TOOL_ONLY_REPLY,
         usage: UNWEIGHABLE_USAGE,
         finishReason: 'stop',
       } as never)
@@ -906,7 +926,7 @@ describe('POST /api/chat', () => {
           args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'tool-calls' } as never)
           args.onStepEnd!({ usage: UNWEIGHABLE_USAGE, finishReason: 'stop' } as never)
           await args.onEnd!({
-            responseMessages: [],
+            responseMessages: TOOL_ONLY_REPLY,
             usage: UNWEIGHABLE_USAGE,
             finishReason: 'stop',
           } as never)
@@ -932,7 +952,7 @@ describe('POST /api/chat', () => {
             throw new RangeError('log transport down')
           })
           await args.onEnd!({
-            responseMessages: [],
+            responseMessages: TOOL_ONLY_REPLY,
             usage: STEP_USAGE,
             finishReason: 'stop',
           } as never)
@@ -954,7 +974,7 @@ describe('POST /api/chat', () => {
       const args = await startedTurn()
       args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'content-filter' } as never)
       await args.onEnd!({
-        responseMessages: [],
+        responseMessages: TOOL_ONLY_REPLY,
         usage: UNWEIGHABLE_USAGE,
         finishReason: 'content-filter',
       } as never)
@@ -969,7 +989,7 @@ describe('POST /api/chat', () => {
         throw new RangeError('log transport down: secret detail')
       })
       await args.onEnd!({
-        responseMessages: [],
+        responseMessages: TOOL_ONLY_REPLY,
         usage: STEP_USAGE,
         finishReason: 'stop',
       } as never)
@@ -1019,7 +1039,11 @@ describe('POST /api/chat', () => {
     it('a failed charge write is logged by name and the conversation id only', async () => {
       const args = await startedTurn()
       vi.mocked(storeChargedReply).mockRejectedValueOnce(new Error('db down: secret detail'))
-      await args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never)
+      await args.onEnd!({
+        responseMessages: TOOL_ONLY_REPLY,
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
       expect(errorLogs('Failed to persist assistant message')).toEqual([
         { errorName: 'Error', conversationId: CONVO_ID },
       ])
@@ -1031,7 +1055,11 @@ describe('POST /api/chat', () => {
       vi.mocked(bumpConversationExpiryForUser).mockRejectedValueOnce(
         new Error('db down: secret detail'),
       )
-      await args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never)
+      await args.onEnd!({
+        responseMessages: TOOL_ONLY_REPLY,
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
       expect(errorLogs('Failed to bump conversation expiry')).toEqual([
         { errorName: 'Error', conversationId: CONVO_ID },
       ])
@@ -1044,7 +1072,11 @@ describe('POST /api/chat', () => {
       try {
         breakErrorLog()
         await expect(
-          args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never),
+          args.onEnd!({
+            responseMessages: TOOL_ONLY_REPLY,
+            usage: STEP_USAGE,
+            finishReason: 'stop',
+          } as never),
         ).resolves.toBeUndefined()
       } finally {
         restoreLogs()
@@ -1061,7 +1093,11 @@ describe('POST /api/chat', () => {
       try {
         breakErrorLog()
         await expect(
-          args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never),
+          args.onEnd!({
+            responseMessages: TOOL_ONLY_REPLY,
+            usage: STEP_USAGE,
+            finishReason: 'stop',
+          } as never),
         ).resolves.toBeUndefined()
       } finally {
         restoreLogs()
@@ -1379,7 +1415,7 @@ describe('POST /api/chat', () => {
       )
       const args = vi.mocked(streamText).mock.calls.at(-1)![0]
       await args.onEnd!({
-        responseMessages: [{ role: 'assistant', content: [{ type: 'text', text: '' }] }],
+        responseMessages: TOOL_ONLY_REPLY,
         usage: USAGE,
         finishReason: 'stop',
       } as never)
@@ -1556,7 +1592,7 @@ describe('POST /api/chat', () => {
       const args = vi.mocked(streamText).mock.calls[0]![0]
       await args.onEnd!({
         finishReason: 'stop',
-        responseMessages: [],
+        responseMessages: TOOL_ONLY_REPLY,
         usage: {
           inputTokenDetails: { noCacheTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
           outputTokens: 1,
