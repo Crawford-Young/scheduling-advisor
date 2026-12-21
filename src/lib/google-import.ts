@@ -259,6 +259,33 @@ export interface GoogleImportSummary {
    * carried forward after, so the backfill runs once per calendar (#736).
    */
   readonly uidBackfilled?: boolean
+  /**
+   * The instant (ISO) of the run that stored these counts (#413). Only a run that
+   * changed something replaces the counts, so this is the last change, not the last
+   * check; absent on a row stored before it, and on a summary a run just planned.
+   */
+  readonly changedAt?: string
+}
+
+/** Whether a run created, updated or removed anything (fallback events count with `created`). */
+export function hasImportChanges(summary: GoogleImportSummary): boolean {
+  return summary.created + summary.updated + summary.removed > 0
+}
+
+/**
+ * The summary a run stores (#413): the last change, not the last run. A run with no
+ * changes leaves the stored counts and `changedAt` alone and moves only the mapper
+ * version, which `needsRemap` reads, so a remap run that changed nothing does not
+ * remap again. A first run, or one that changed something, stores its own counts.
+ */
+export function nextStoredSummary(
+  previous: GoogleImportSummary | null,
+  run: GoogleImportSummary,
+  now: Date,
+  mapperVersion: number,
+): GoogleImportSummary {
+  if (previous !== null && !hasImportChanges(run)) return { ...previous, mapperVersion }
+  return { ...run, mapperVersion, changedAt: now.toISOString() }
 }
 
 /** A calendar's last sync summary as one plain line for Settings. */

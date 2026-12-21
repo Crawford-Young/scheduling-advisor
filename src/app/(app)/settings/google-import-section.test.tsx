@@ -212,7 +212,7 @@ describe('GoogleImportSection', () => {
       )
       // The reason sits beside the sync state, never in place of it.
       expect(screen.getByRole('checkbox', { name: 'Shared' })).toHaveAccessibleDescription(
-        'Primary · Not recommended: read-only, its events are changed elsewhere · Synced Dec 9, 2026, 8:00 AM',
+        'Primary · Not recommended: read-only, its events are changed elsewhere · Checked Dec 9, 2026, 8:00 AM',
       )
     })
 
@@ -227,13 +227,53 @@ describe('GoogleImportSection', () => {
     it("describes each calendar's last sync", () => {
       renderSection()
       expect(screen.getByRole('checkbox', { name: 'Ada Lovelace' })).toHaveAccessibleDescription(
-        'Primary · Synced Dec 10, 2026, 3:00 PM · 3 added, 1 updated',
+        'Primary · Checked Dec 10, 2026, 3:00 PM · 3 added, 1 updated',
       )
       expect(screen.getByRole('checkbox', { name: 'Team' })).toHaveAccessibleDescription(
         'Not imported',
       )
       expect(screen.getByRole('checkbox', { name: 'Broken' })).toHaveAccessibleDescription(
         'The last sync failed. Try Sync now.',
+      )
+    })
+
+    // #413: the note shows the last change, and the last check beside it.
+    it('shows the last change with its time beside the last check', () => {
+      renderSection([
+        {
+          ...PRIMARY,
+          lastSyncedAt: new Date('2026-12-20T10:00:00Z'),
+          lastSummary: {
+            created: 12,
+            updated: 0,
+            removed: 0,
+            fallbackEvents: 0,
+            fallbackMasters: 0,
+            changedAt: '2026-12-01T09:30:00.000Z',
+          },
+        },
+      ])
+      expect(screen.getByRole('checkbox', { name: 'Ada Lovelace' })).toHaveAccessibleDescription(
+        'Primary · Checked Dec 20, 2026, 10:00 AM · Last change Dec 1, 2026, 9:30 AM: 12 added',
+      )
+    })
+
+    it('says "No changes" for a run that changed nothing', () => {
+      renderSection([
+        {
+          ...PRIMARY,
+          lastSummary: {
+            created: 0,
+            updated: 0,
+            removed: 0,
+            fallbackEvents: 0,
+            fallbackMasters: 0,
+            changedAt: '2026-12-10T15:00:00.000Z',
+          },
+        },
+      ])
+      expect(screen.getByRole('checkbox', { name: 'Ada Lovelace' })).toHaveAccessibleDescription(
+        'Primary · Checked Dec 10, 2026, 3:00 PM · No changes',
       )
     })
 
@@ -261,7 +301,7 @@ describe('GoogleImportSection', () => {
         'Not synced yet',
       )
       expect(screen.getByRole('checkbox', { name: 'Ada Lovelace' })).toHaveAccessibleDescription(
-        'Primary · Synced Dec 10, 2026, 15:00',
+        'Primary · Checked Dec 10, 2026, 15:00',
       )
     })
 

@@ -31,6 +31,7 @@ import {
   MAX_IMPORT_ERROR_LENGTH,
   SYNC_LEASE_EXPIRED_ERROR,
   googleCalendarColor,
+  nextStoredSummary,
   type GoogleImportSummary,
 } from '@/lib/google-import'
 import { unwrapQueryError } from '@/lib/db-errors'
@@ -1224,6 +1225,8 @@ function batchOf(
   nextSyncToken: string,
   plan: SyncPlan,
   backgroundColor: string | null,
+  /** The summary this run claimed: a run with no changes leaves its counts stored (#413). */
+  previousSummary: GoogleImportSummary | null,
   marks: {
     /** The adoption cursor this run moved to, or null to leave the stored one. */
     readonly adoptCursor: AdoptCursor | null
@@ -1248,9 +1251,10 @@ function batchOf(
         lastSyncedAt: now,
         // The mapper that planned this run (#756): a later raise lists in full once.
         // The backfill's mark (#736) is carried forward, so it lists in full once too.
+        // The last change, not the last run (#413): a run with none stores its
+        // mapper version only; `lastSyncedAt` above still moves.
         lastSummary: {
-          ...plan.summary,
-          mapperVersion: MAPPER_VERSION,
+          ...nextStoredSummary(previousSummary, plan.summary, now, MAPPER_VERSION),
           ...(marks.uidBackfilled ? { uidBackfilled: true } : {}),
         },
         lastError: null,
@@ -1846,6 +1850,7 @@ async function run(
         keptToken,
         plan,
         backgroundColor,
+        claimed.lastSummary,
         {
           adoptCursor: fullList
             ? fullListCursor(
