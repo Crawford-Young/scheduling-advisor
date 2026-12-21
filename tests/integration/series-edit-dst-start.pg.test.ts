@@ -374,6 +374,74 @@ describe('a row at a skipped rule time is resized from the rule’s own time (#5
   })
 })
 
+describe('a row dropped on the other reading of a fall-back hour lands there (#208)', () => {
+  // New York 2026-11-01: 01:15 reads twice, EDT (05:15Z) then EST (06:15Z). A drop
+  // from one to the other moves the wall clock by nothing, so the rule and every
+  // other row stay; the edited row still lands where it was dropped.
+  const FALL: DstCase = {
+    now: '2026-10-29T16:00:00Z',
+    startMinutes: 75,
+    durationMin: 30,
+    anchor: '2026-11-01T05:15:00Z',
+    nightStart: '2026-11-01T05:15:00Z',
+    nightEnd: '2026-11-01T05:45:00Z',
+  }
+  const FIRST = { start: '2026-11-01T05:15:00.000Z', end: '2026-11-01T05:45:00.000Z' }
+  const SECOND = { start: '2026-11-01T06:15:00.000Z', end: '2026-11-01T06:45:00.000Z' }
+  const SENT_AT = new Date('2026-10-29T12:00:00Z')
+
+  async function dropNight(
+    from: typeof FIRST,
+    to: typeof FIRST,
+  ): Promise<{ rows: Occurrence[]; night: Occurrence; dayAfter: Occurrence }> {
+    const id = await createAnchored(FALL, 'dropped on the other 01:15')
+    const [night, dayAfter] = await pendingOf(id)
+    // Every row's reminder already went, so a re-armed one reads null.
+    await db.update(events).set({ reminderSentAt: SENT_AT }).where(eq(events.seriesId, id))
+    await db
+      .update(events)
+      .set({ startAt: new Date(from.start), endAt: new Date(from.end) })
+      .where(eq(events.id, night!.id))
+
+    const dropped = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: night!.id,
+      startAt: to.start,
+      endAt: to.end,
+    })
+    expect(dropped).toHaveProperty('data')
+
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    expect(series).toMatchObject({ startMinutes: 75, durationMin: 30 })
+    return { rows: await pendingOf(id), night: night!, dayAfter: dayAfter! }
+  }
+
+  async function reminderOf(id: string): Promise<Date | null> {
+    const [row] = await db
+      .select({ reminderSentAt: events.reminderSentAt })
+      .from(events)
+      .where(eq(events.id, id))
+    return row!.reminderSentAt
+  }
+
+  it.each([
+    ['from the first 01:15 to the second', FIRST, SECOND],
+    ['from the second 01:15 to the first', SECOND, FIRST],
+  ])('%s', async (_title, from, to) => {
+    const { rows, night, dayAfter } = await dropNight(from, to)
+
+    const byId = new Map(
+      rows.map((row) => [row.id, [row.startAt.toISOString(), row.endAt.toISOString()]]),
+    )
+    expect(byId.get(night.id)).toEqual([to.start, to.end])
+    expect(byId.get(dayAfter.id)).toEqual([
+      dayAfter.startAt.toISOString(),
+      dayAfter.endAt.toISOString(),
+    ])
+    expect(await reminderOf(night.id)).toBeNull()
+    expect(await reminderOf(dayAfter.id)).toEqual(SENT_AT)
+  })
+})
+
 describe('an "All in series" slot typed in a spring-forward gap is stored as typed (#616)', () => {
   const NUUK = 'America/Nuuk'
   /** Nuuk's rule as created, 13:15, and the slot typed in its day-ending gap, 23:15. */
