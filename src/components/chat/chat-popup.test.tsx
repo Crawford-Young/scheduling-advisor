@@ -7,6 +7,7 @@ import { ChatPopup } from './chat-popup'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { isChatOpen } from '@/lib/chat/chat-open'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
+import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 interface MockConversation {
   readonly id: string
@@ -160,6 +161,11 @@ vi.mock('@/server/actions/conversations', () => ({
 
 const getTokenBalanceActionMock = vi.fn()
 
+// #485: the proxy answers a signed-out server action 401, thrown as this error.
+const SIGNED_OUT = new Error(SIGNED_OUT_ACTION_MESSAGE)
+const noticeSignedOutMock = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
+vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut: noticeSignedOutMock }))
+
 vi.mock('@/server/actions/tokens', () => ({
   getTokenBalanceAction: () => getTokenBalanceActionMock(),
 }))
@@ -179,6 +185,8 @@ describe('ChatPopup', () => {
     createConversationMock.mockReset().mockResolvedValue({ id: 'new-conv' })
     setConversationModelMock.mockReset().mockResolvedValue(undefined)
     getTokenBalanceActionMock.mockReset().mockResolvedValue(50)
+    noticeSignedOutMock.mockReset()
+    noticeSignedOutMock.mockImplementation((error) => isSignedOutActionError(error))
     window.localStorage.clear()
     window.sessionStorage.clear()
   })
@@ -436,6 +444,40 @@ describe('ChatPopup', () => {
       expect(screen.getByTestId('cs-message-count')).toHaveTextContent('2')
       expect(screen.getByTestId('cs-token-balance')).toHaveTextContent('42')
       expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Trip planning')
+    })
+
+    it('shows the signed-out notice, and an empty panel, when the load finds the session ended', async () => {
+      getLatestConversationMock.mockRejectedValue(SIGNED_OUT)
+
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+
+      expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(SIGNED_OUT)
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
+      expect(screen.getByTestId('cs-message-count')).toHaveTextContent('0')
+    })
+
+    it('leaves any other load failure unhandled, for the browser error reporter, as before', async () => {
+      const failure = new Error('db down')
+      getLatestConversationMock.mockRejectedValue(failure)
+      // The runner's own listeners fail a run on any unhandled rejection; this
+      // one is expected, so they step aside while it is caught here.
+      const runnerListeners = process.listeners('unhandledRejection')
+      const unhandled = vi.fn()
+      process.removeAllListeners('unhandledRejection')
+      process.on('unhandledRejection', unhandled)
+      try {
+        render(<ChatPopup />)
+        openFab()
+        await screen.findByTestId('chat-surface')
+        await vi.waitFor(() => expect(unhandled).toHaveBeenCalledOnce())
+      } finally {
+        process.off('unhandledRejection', unhandled)
+        for (const listener of runnerListeners) process.on('unhandledRejection', listener)
+      }
+      expect(unhandled.mock.calls[0]?.[0]).toBe(failure)
+      expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(failure)
     })
 
     it('renders a null-conversation state with a lazy onEnsureConversation when none exists', async () => {
@@ -764,6 +806,16 @@ describe('ChatPopup', () => {
       await pollTimes(1)
       await waitFor(() => expect(awaiting()).toBe('false'))
       expect(screen.getByTestId('cs-message-count')).toHaveTextContent('2')
+    })
+
+    it('hands a re-read refused signed out to the signed-out notice', async () => {
+      pendingLatest()
+      await openPending()
+      getReplyPendingActionMock.mockRejectedValueOnce(SIGNED_OUT)
+      await pollTimes(1)
+      await vi.waitFor(() =>
+        expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(SIGNED_OUT),
+      )
     })
 
     it('stops waiting at the limit even when the last read fails', async () => {

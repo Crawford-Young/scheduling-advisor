@@ -13,6 +13,7 @@ import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
 import { localEndOfDay } from '@/lib/local-end-of-day'
+import { noticeSignedOut } from '@/lib/signed-out-notice'
 import { wallClockSlotStart } from '@/components/forms/event-form-submit'
 import {
   ACCEPTED_BADGE_CLASS,
@@ -330,7 +331,9 @@ export function EventProposalCard({
             ...(description !== undefined && { description }),
             ...templateFields(details, color),
           })
-    } catch {
+    } catch (error) {
+      // Signed out: the proposal stays open to confirm after signing in again.
+      if (noticeSignedOut(error)) return
       result = { error: 'Request failed' }
     } finally {
       setSubmitting(false)

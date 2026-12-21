@@ -11,6 +11,7 @@ import { createSeriesSchema } from '@/lib/schemas/series'
 import { generateSeriesSeeds } from '@/lib/series-generation'
 import type { DayEvent } from './day-proposal-preview'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 vi.mock('@/lib/ui', () => ({
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -26,6 +27,11 @@ vi.mock('@/lib/ui', () => ({
 
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
+
+// #485: the proxy answers a signed-out server action 401, thrown as this error.
+const SIGNED_OUT = new Error(SIGNED_OUT_ACTION_MESSAGE)
+const noticeSignedOutMock = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
+vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut: noticeSignedOutMock }))
 
 const createEventMock = vi.mocked(createEvent)
 const createSeriesMock = vi.mocked(createSeries)
@@ -62,6 +68,8 @@ describe('EventProposalCard', () => {
     createSeriesMock.mockResolvedValue({
       data: { id: 'series-1', title: 'Standup' },
     } as CreateSeriesResult)
+    noticeSignedOutMock.mockReset()
+    noticeSignedOutMock.mockImplementation((error) => isSignedOutActionError(error))
   })
 
   it('renders the title and a deterministic time label', () => {
@@ -446,6 +454,21 @@ describe('EventProposalCard', () => {
       "Couldn't create the event. Try again.",
     )
     expect(screen.getByRole('button', { name: /retry/i })).toBeEnabled()
+  })
+
+  it('shows the signed-out notice and keeps the proposal open when the session has ended', async () => {
+    createEventMock.mockRejectedValue(SIGNED_OUT)
+    const props = baseProps()
+    const append = vi.fn()
+    render(<EventProposalCard {...props} append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(SIGNED_OUT))
+    // No "Try again": a retry signed out is refused again.
+    await waitFor(() => expect(screen.getByRole('button', { name: /confirm/i })).toBeEnabled())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
+    expect(append).not.toHaveBeenCalled()
+    expect(props.onConfirmed).not.toHaveBeenCalled()
   })
 
   it('has no axe violations while pending, while denying and once added', async () => {

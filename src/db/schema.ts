@@ -25,6 +25,7 @@ import {
   GOOGLE_CALENDAR_ACCESS_ROLES,
   GOOGLE_LINK_KINDS,
   GOOGLE_LINK_STATES,
+  GOOGLE_LINK_SUPPRESSIONS,
   MAX_IMPORT_ERROR_LENGTH,
   type GoogleImportSummary,
 } from '@/lib/google-import'
@@ -846,6 +847,9 @@ const GOOGLE_LINK_KIND_LITERALS = sql.raw(GOOGLE_LINK_KINDS.map((kind) => `'${ki
 const GOOGLE_LINK_STATE_LITERALS = sql.raw(
   GOOGLE_LINK_STATES.map((state) => `'${state}'`).join(','),
 )
+const GOOGLE_LINK_SUPPRESSION_LITERALS = sql.raw(
+  GOOGLE_LINK_SUPPRESSIONS.map((suppression) => `'${suppression}'`).join(','),
+)
 // Google's alias for a person's primary calendar. Rows store the calendarList
 // id (the address) instead, so one calendar never has two keys.
 const GOOGLE_PRIMARY_ALIAS = sql.raw(`'primary'`)
@@ -928,6 +932,9 @@ export const googleImportCalendars = pgTable(
 // the event or series SETs the target NULL and keeps the link, so a resync never
 // brings the row back; the CHECKs allow that target-less row, so the person's
 // delete never fails, and the sync marks it suppressed when it next sees it.
+// `suppression` (GOOGLE_LINK_SUPPRESSIONS, #406) says which a suppressed link
+// is: Restore clears only `deleted`, so it never duplicates a `match`. NULL on
+// every other state, and on a suppressed link of no known kind (kept by Restore).
 export const googleEventLinks = pgTable(
   'google_event_links',
   {
@@ -945,6 +952,7 @@ export const googleEventLinks = pgTable(
     etag: text('etag').notNull(),
     exdates: jsonb('exdates').$type<readonly string[]>().notNull().default([]),
     state: text('state', { enum: GOOGLE_LINK_STATES }).notNull().default('active'),
+    suppression: text('suppression', { enum: GOOGLE_LINK_SUPPRESSIONS }),
     expandedThrough: timestamp('expanded_through', { withTimezone: true, mode: 'date' }),
     // Google's iCalUID: one meeting across calendars. Null until a sync reads it (#377).
     icalUid: text('ical_uid'),
@@ -983,6 +991,10 @@ export const googleEventLinks = pgTable(
       sql`num_nonnulls(${t.eventId}, ${t.seriesId}) <= CASE WHEN ${t.kind} = 'fallback' OR ${t.state} = 'suppressed' THEN 0 ELSE 1 END`,
     ),
     check('google_event_links_state_valid', sql`${t.state} IN (${GOOGLE_LINK_STATE_LITERALS})`),
+    check(
+      'google_event_links_suppression_valid',
+      sql`${t.suppression} IN (${GOOGLE_LINK_SUPPRESSION_LITERALS})`,
+    ),
     check('google_event_links_kind_valid', sql`${t.kind} IN (${GOOGLE_LINK_KIND_LITERALS})`),
     check(
       'google_event_links_kind_shape',

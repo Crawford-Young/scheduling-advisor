@@ -4,9 +4,12 @@ import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DueReminder } from '@/lib/session-reminders'
 import { REMINDER_DISMISSALS_KEY } from '@/lib/reminder-dismissals'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 const fetchDueReminders = vi.hoisted(() => vi.fn<() => Promise<readonly DueReminder[]>>())
 vi.mock('@/server/actions/reminders', () => ({ fetchDueReminders }))
+const noticeSignedOut = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
+vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut }))
 
 let pathname = '/calendar'
 vi.mock('next/navigation', () => ({ usePathname: () => pathname }))
@@ -592,6 +595,18 @@ describe('SessionReminders', () => {
     pathname = '/events'
     rerender(<SessionReminders />)
     await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
+  })
+
+  // #485: the proxy answers a signed-out server action 401, thrown as this error.
+  it('shows nothing and hands a signed-out fetch to the signed-out notice', async () => {
+    const { rerender } = render(<SessionReminders />)
+    await screen.findByText('Strength')
+    const signedOut = new Error(SIGNED_OUT_ACTION_MESSAGE)
+    fetchDueReminders.mockRejectedValue(signedOut)
+    pathname = '/events'
+    rerender(<SessionReminders />)
+    await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
+    expect(noticeSignedOut).toHaveBeenCalledExactlyOnceWith(signedOut)
   })
 
   it('ignores a fetch that answers after a newer one', async () => {
