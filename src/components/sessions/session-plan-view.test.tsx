@@ -104,7 +104,8 @@ const MEDICAL_LINE = 'This plan is not medical advice.'
 
 // The details column joins at lg; happy-dom's innerWidth (1024) would match it,
 // so every test pins the width: phone by default, wide where a test says so.
-const WIDE_QUERY = '(min-width: 1024px)'
+// In rem like Tailwind's `lg:` (64rem), so a larger root font size moves both together.
+const WIDE_QUERY = '(min-width: 64rem)'
 const originalMatchMedia = window.matchMedia
 let wide = false
 const mediaListeners = new Set<() => void>()
@@ -1694,22 +1695,75 @@ describe('SessionPlanView — details column on wide screens', () => {
 
   // #215: in a short window the column is taller than what main shows, so it
   // caps itself between the top bar and the Cy fab's strip and scrolls inside.
-  it('is a named, focusable region that caps its height and scrolls inside itself', () => {
+  it('is a named region that caps its height and scrolls inside itself', () => {
     renderOneRoute()
     setWide(true)
     const column = screen.getByRole('region', { name: 'Exercise details' })
     expect(column).toContainElement(screen.getByRole('group', { name: 'Details, Push-up' }))
-    // Keyboard reachable, with a visible ring: a scroller with no field inside
-    // (a session that cannot be checked in) is otherwise mouse-only.
-    expect(column).toHaveAttribute('tabindex', '0')
     expect(column).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-ring')
-    expect(column).toHaveClass('lg:sticky', 'lg:top-4', 'lg:overflow-y-auto')
+    expect(column).toHaveClass('lg:sticky', 'lg:top-(--details-top)', 'lg:overflow-y-auto')
     const cap = [...column.classList].find((name) => name.startsWith('lg:max-h-['))
-    // The window less the top bar, the bar it publishes and the fab's strip.
+    // The window less the top bar, the column's own top, the bar it publishes and the fab's strip.
     expect(cap).toContain('100dvh')
     expect(cap).toContain('var(--topbar-height)')
+    expect(cap).toContain('var(--details-top)')
     expect(cap).toContain('var(--sticky-action-bar-height,0px)')
     expect(cap).toContain('var(--fab-clearance)')
+  })
+
+  // The column sticks near the top of main, where a fab dragged top right rests;
+  // the fab hook publishes where that fab ends, and the column starts below it.
+  it('starts below a top-right fab, and 16px under main otherwise', () => {
+    renderOneRoute()
+    setWide(true)
+    const column = screen.getByRole('region', { name: 'Exercise details' })
+    const start = [...column.classList].find((name) => name.startsWith('lg:[--details-top:'))
+    expect(start).toContain('--spacing(4)')
+    expect(start).toContain('var(--fab-top-clearance,0px)')
+    expect(start).toContain('var(--topbar-height)')
+  })
+
+  // `outline-none` would drop the focus ring in forced-colors mode, where
+  // box-shadow rings are not drawn; `outline-hidden` keeps a transparent
+  // outline that the forced-colors palette paints.
+  it('keeps a focus outline in forced-colors mode', () => {
+    renderOneRoute()
+    setWide(true)
+    const column = screen.getByRole('region', { name: 'Exercise details' })
+    expect(column).toHaveClass('focus-visible:outline-hidden')
+    expect(column).not.toHaveClass('focus-visible:outline-none')
+  })
+
+  // A scroller needs a tab stop only while it scrolls; one that fits all its
+  // content has nothing to reach by keyboard.
+  describe('tab stop', () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    function measure(scrollHeight: number, clientHeight: number): void {
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(scrollHeight)
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(clientHeight)
+    }
+
+    it('is not a tab stop when its content fits', () => {
+      measure(300, 300)
+      renderOneRoute()
+      setWide(true)
+      expect(screen.getByRole('region', { name: 'Exercise details' })).not.toHaveAttribute(
+        'tabindex',
+      )
+    })
+
+    it('is a tab stop when its content scrolls', () => {
+      measure(900, 300)
+      renderOneRoute()
+      setWide(true)
+      expect(screen.getByRole('region', { name: 'Exercise details' })).toHaveAttribute(
+        'tabindex',
+        '0',
+      )
+    })
   })
 
   it('starts another item at the top of the column', () => {
@@ -1811,9 +1865,7 @@ describe('SessionPlanView — action bar', () => {
     return screen.getByRole('group', { name: 'Session actions' })
   }
 
-  // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it, so
-  // from md the fab's strip moves above the bar, as on Settings (#215).
-  it('keeps the Cy fab clearance above the bar from md', () => {
+  function renderPlan(): void {
     render(
       <SessionPlanView
         canCheckIn
@@ -1825,9 +1877,41 @@ describe('SessionPlanView — action bar', () => {
         durationMin={30}
       />,
     )
-    expect(bar()).toHaveClass('md:mt-24')
-    // The plan's own 24 px end gap gives way to it from md.
-    expect(bar().previousElementSibling).toHaveClass('pb-6', 'md:pb-0')
+  }
+
+  // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it, so from
+  // md the fab's strip is padding under the plan, above the bar (#215). The
+  // bar is pushed to main's bottom edge instead of carrying a fixed margin: a
+  // short plan shows no extra band, and the bar does not float mid-page.
+  it('keeps the Cy fab clearance as padding under the plan from md', () => {
+    renderPlan()
+    expect(bar()).toHaveClass('mt-auto')
+    expect(bar()).not.toHaveClass('md:mt-24')
+    // The plan's own 24 px end gap gives way to the clearance (home-indicator inset included).
+    expect(bar().previousElementSibling).toHaveClass('pb-6', 'md:pb-(--fab-clearance)')
+  })
+
+  it('leaves the fab clearance to the shell when there is no bar', () => {
+    const { container } = render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
+    )
+    expect(screen.queryByRole('group', { name: 'Session actions' })).not.toBeInTheDocument()
+    const plan = container.querySelector('[data-page-fill]')?.firstElementChild
+    expect(plan).toHaveClass('pb-6')
+    expect(plan).not.toHaveClass('md:pb-(--fab-clearance)')
+  })
+
+  it('fills main, so the bar can rest on its bottom edge', () => {
+    renderPlan()
+    expect(bar().parentElement).toHaveAttribute('data-page-fill')
   })
 
   it('holds Start session and Save check-in as 44 px buttons', () => {

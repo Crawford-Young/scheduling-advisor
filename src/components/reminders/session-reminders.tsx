@@ -25,7 +25,8 @@ const EVENT_REFETCH_DEDUPE_MS = 1_000
  * page's own header row. Phones: above the tab bar (as the toasts clear it,
  * `TOAST_MOBILE_BOTTOM`) and above a page's sticky action bar, with a 0.5rem
  * gap (the Cy fab is hidden below md). From md: bottom right, above the Cy
- * fab's `--fab-clearance` (its 3.5rem, the 1.5rem inset and a 1rem gap), at
+ * fab's `--fab-clearance` (its 3.5rem, the 1.5rem inset, a 1rem gap and the
+ * home-indicator `env(safe-area-inset-bottom)`), at
  * the fab's own 1.5rem inset, lifted with it over a sticky action bar.
  * Hidden while the page marks `data-no-fab` (the chat layout: /chat and a
  * conversation), whose composer or token prompt fills that bottom strip; the

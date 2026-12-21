@@ -68,12 +68,37 @@
 }
 
 /* Desktop chrome a panel that sticks inside main sizes itself against (the
-   session page's details column, #215). Each mirrors a class, so change the
-   pair together: the (app) header's `h-12`, and the shell's `md:pb-24`, which
-   is the Cy fab's 3.5rem, its 1.5rem inset and a 1rem gap. */
+   session page's details column, #215). The sizes are defined once, in
+   src/lib/fab-layout.ts, and pinned there: the (app) header's `h-12` mirrors
+   the top bar, and the shell's `md:pb-24` mirrors the fab, its inset and a
+   gap (without the home-indicator inset, which only the clearance adds). */
 :root {
   --topbar-height: 3rem;
-  --fab-clearance: calc(3.5rem + 1.5rem + 1rem);
+  --fab-size: 3.5rem;
+  --fab-inset: 1.5rem;
+  --fab-gap: 1rem;
+  --fab-clearance: calc(
+    var(--fab-size) + var(--fab-inset) + var(--fab-gap) + env(safe-area-inset-bottom)
+  );
+}
+
+/* A page that marks its root `data-page-fill` (the session page, whose sticky
+   action bar sits at the end) stretches to main's height, so the bar's
+   `mt-auto` rests it on main's bottom edge however short the page is: main's
+   content wrapper and every element down to the marked root become a column of
+   flex boxes. The reveal wrapper puts an element of its own around each child
+   (StaggerReveal's motion.div), and the library may change how many, so the
+   chain selects every ancestor of the mark with the descendant `:has()` form,
+   not one fixed level. A page without the mark matches none of it. */
+[data-app-content]:has([data-page-fill]),
+[data-app-content] :has([data-page-fill]),
+[data-page-fill] {
+  display: flex;
+  flex-direction: column;
+}
+[data-app-content] :has([data-page-fill]),
+[data-page-fill] {
+  flex: 1 0 auto;
 }
 
 /* Day ratings 1-5 (cybond-specs#34): a muted red to a calm green, never the
