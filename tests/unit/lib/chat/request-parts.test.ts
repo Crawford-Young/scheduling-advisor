@@ -129,3 +129,38 @@ describe('CHAT_TOOL_DEFINITIONS', () => {
     }
   })
 })
+
+describe('toModelTurns, a doubled stored user turn (#396)', () => {
+  it('replays identical adjacent stored user rows once, not joined into the text twice', () => {
+    expect(
+      toModelTurns([
+        { role: 'user', content: 'Plan my week' },
+        { role: 'user', content: 'Plan my week' },
+      ]),
+    ).toEqual([{ role: 'user', content: 'Plan my week' }])
+  })
+
+  it('keeps the same question asked again after a reply', () => {
+    expect(
+      toModelTurns([
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: 'Hello' },
+        { role: 'user', content: 'Hi' },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'Hi' },
+      { role: 'assistant', content: 'Hello' },
+      { role: 'user', content: 'Hi' },
+    ])
+  })
+
+  it('treats an empty tool-only reply row as a reply between the two', () => {
+    expect(
+      toModelTurns([
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: [{ type: 'tool-call' }] },
+        { role: 'user', content: 'Hi' },
+      ]),
+    ).toEqual([{ role: 'user', content: 'Hi\nHi' }])
+  })
+})
