@@ -50,9 +50,10 @@ export interface WriteOptions {
    * the app's writes are exactly what they were.
    *
    * On `deleteEventFor` it holds the delete to a second rule, in the same
-   * WHERE: an event a goal of the caller's names as its done event stays too
-   * (`GOAL_DONE_EVENT_ERROR`). The person deletes it in the app, where they
-   * see the goal. One option for both, so no caller can ask for half of it.
+   * WHERE: an event an active goal of the caller's names as its done event
+   * stays too (`GOAL_DONE_EVENT_ERROR`). The person deletes it in the app,
+   * where they see the goal. An archived goal protects nothing (#279), as in
+   * the TTL sweep. One option for both, so no caller can ask for half of it.
    */
   readonly unlessFixed?: boolean
 }
@@ -94,14 +95,14 @@ function writableEvent(userId: string, id: string, options: WriteOptions): SQL |
 }
 
 /**
- * "No goal of the caller's names this row as its done event", inside a DELETE
- * on `events`: the TTL sweep's condition (src/server/actions/event-ttl.ts),
- * bound to the owner as every statement here is, but over archived goals too
- * (the sweep spares only an active goal's, #279). Deleting such an event would
- * empty `goals.done_event_id` (ON DELETE SET NULL).
+ * "No active goal of the caller's names this row as its done event", inside a
+ * DELETE on `events`: the TTL sweep's condition (src/server/actions/event-ttl.ts),
+ * bound to the owner as every statement here is. An archived goal's done event
+ * is not held, here or in the sweep (#279). Deleting such an event empties
+ * `goals.done_event_id` (ON DELETE SET NULL).
  */
 function notGoalDoneEvent(userId: string): SQL {
-  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`
+  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NULL)`
 }
 
 /**
@@ -286,8 +287,8 @@ export async function updateEventFor(
 
 /**
  * Validates `input` and deletes one event, only when `userId` owns it. With
- * `unlessFixed` a fixed event and a goal's done event are left alone, and the
- * answer says which.
+ * `unlessFixed` a fixed event and an active goal's done event are left alone,
+ * and the answer says which.
  */
 export async function deleteEventFor(
   userId: string,

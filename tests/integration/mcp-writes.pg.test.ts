@@ -496,7 +496,7 @@ describe('delete_event', () => {
     expect(kept[0]).toMatchObject({ userId: OWNER, eventId: null, occurredAt: event.startAt })
   })
 
-  it('a goal’s done event is refused: event and goal intact; allowed once the goal lets go', async () => {
+  it('an active goal’s done event is refused: event and goal intact; allowed once the goal lets go', async () => {
     const event = await seedEvent()
     const goalId = await seedGoal(event.id)
 
@@ -511,6 +511,23 @@ describe('delete_event', () => {
     expectSaved(await call('delete_event', { id: event.id, scope: 'this' }))
     expect(await eventRow(event.id)).toBeUndefined()
     expect(await doneEventOf(goalId)).toBeNull()
+  })
+
+  it('an archived goal’s done event is deleted, and the goal stays archived (#279)', async () => {
+    const event = await seedEvent()
+    const goalId = await seedGoal(event.id)
+    await db.update(goals).set({ archivedAt: new Date() }).where(eq(goals.id, goalId))
+
+    expectSaved(await call('delete_event', { id: event.id, scope: 'this' }))
+
+    expect(await eventRow(event.id)).toBeUndefined()
+    // The foreign key empties the column; the goal itself stays, still archived.
+    expect(await doneEventOf(goalId)).toBeNull()
+    const [goal] = await db
+      .select({ archivedAt: goals.archivedAt })
+      .from(goals)
+      .where(eq(goals.id, goalId))
+    expect(goal?.archivedAt).toBeInstanceOf(Date)
   })
 
   it('a goal of another user naming the event does not block the delete', async () => {

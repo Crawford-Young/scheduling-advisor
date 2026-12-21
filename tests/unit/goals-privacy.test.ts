@@ -102,6 +102,8 @@ interface GuardPin {
   readonly outer: string
   /** That table's column. */
   readonly outerColumn: string
+  /** The guarded table's column the SQL must hold `IS NULL` (a sixth value), when it has one. */
+  readonly archivedColumn?: string
 }
 
 /** Where an allowed goal table may be referenced: one guard function, and the one function that may call it. */
@@ -116,14 +118,18 @@ interface GuardAllowance {
   readonly pin: GuardPin
 }
 
-/** `NOT EXISTS (SELECT 1 FROM t WHERE t.tie = outer.column AND t.user_id = userId)`: a WHERE guard. */
-const NOT_EXISTS_TEXTS: readonly string[] = [
+/**
+ * `NOT EXISTS (SELECT 1 FROM t WHERE t.tie = outer.column AND t.user_id = userId AND
+ * t.archived_at IS NULL)`: a WHERE guard that an archived row does not hold (#279).
+ */
+const NOT_EXISTS_ACTIVE_TEXTS: readonly string[] = [
   'not exists (select 1 from ',
   ' where ',
   ' = ',
   ' and ',
   ' = ',
-  ')',
+  ' and ',
+  ' is null)',
 ]
 /** `EXISTS (SELECT 1 FROM t WHERE t.tie = outer.column AND t.user_id = userId)`: one bit. */
 const EXISTS_TEXTS: readonly string[] = [
@@ -168,10 +174,11 @@ const TRANSITIVE_ALLOWED_TABLES: ReadonlyMap<string, ReadonlyMap<string, GuardAl
             caller: 'deletableEvent',
             entries: ['deleteEventFor'],
             pin: {
-              texts: NOT_EXISTS_TEXTS,
+              texts: NOT_EXISTS_ACTIVE_TEXTS,
               tie: 'doneEventId',
               outer: 'events',
               outerColumn: 'id',
+              archivedColumn: 'archivedAt',
             },
           },
         ],
@@ -2916,7 +2923,7 @@ function guardShapeLine(
   visit(guard)
   if (stray !== undefined) return lineOf(tree, stray)
   // The SQL itself is pinned to the guard's `pin`, case and runs of whitespace aside: its text,
-  // and its five values in order.
+  // and its five values (six with an archived column) in order.
   const texts = ts.isTemplateExpression(template)
     ? [template.head.text, ...template.templateSpans.map((span) => span.literal.text)]
     : [template.text]
@@ -2928,7 +2935,7 @@ function guardShapeLine(
     ts.isIdentifier(span.expression) &&
     owners.has(span.expression.text) &&
     span.name.text === name
-  const [tableSpan, tie, outerColumn, owner, userId] = spans
+  const [tableSpan, tie, outerColumn, owner, userId, archived] = spans
   const pinned =
     texts.length === pin.texts.length &&
     texts.every((text, index) => sqlWords(text) === pin.texts[index]) &&
@@ -2939,7 +2946,10 @@ function guardShapeLine(
     column(owner, locals, 'userId') &&
     userId !== undefined &&
     ts.isIdentifier(userId) &&
-    parameters.some((name) => ts.isIdentifier(name) && name.text === userId.text)
+    parameters.some((name) => ts.isIdentifier(name) && name.text === userId.text) &&
+    (pin.archivedColumn === undefined
+      ? spans.length === 5
+      : spans.length === 6 && column(archived, locals, pin.archivedColumn))
   if (!pinned) return lineOf(tree, returned)
   // Its one parameter is the user id: plain, with no default and no rest.
   const [parameter] = guard.parameters
@@ -5780,7 +5790,7 @@ describe('goals privacy', () => {
     describe('the core/events allowance holds only inside notGoalDoneEvent', () => {
       const core = 'src/server/core/events.ts'
       const guardFn =
-        'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}'
+        'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NULL)`\n}'
       const callerFn =
         'function deletableEvent(userId: string, id: string) {\n  return and(ownedEvent(userId, id), notGoalDoneEvent(userId))\n}'
       const withImport = (rest: string) => ({
@@ -5828,7 +5838,7 @@ describe('goals privacy', () => {
       it('tracks a renamed goals import inside and outside the guard', () => {
         const files = (rest: string) => ({
           [consumer]: "import { e } from '@/server/core/events'",
-          [core]: `import { events, goals as g } from '@/db/schema'\nfunction notGoalDoneEvent(userId: string) {\n  return sql\`NOT EXISTS (SELECT 1 FROM \${g} WHERE \${g.doneEventId} = \${events.id} AND \${g.userId} = \${userId})\`\n}\n${rest}`,
+          [core]: `import { events, goals as g } from '@/db/schema'\nfunction notGoalDoneEvent(userId: string) {\n  return sql\`NOT EXISTS (SELECT 1 FROM \${g} WHERE \${g.doneEventId} = \${events.id} AND \${g.userId} = \${userId} AND \${g.archivedAt} IS NULL)\`\n}\n${rest}`,
           ...SCHEMA_STUB,
         })
         expect(run(files(callerFn))).toBeNull()
@@ -5900,7 +5910,7 @@ describe('goals privacy', () => {
         ],
         [
           'OR TRUE after the guard',
-          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId}) OR TRUE`\n}',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NULL) OR TRUE`\n}',
           3,
         ],
         [
@@ -5910,42 +5920,57 @@ describe('goals privacy', () => {
         ],
         [
           'another goals column in place of doneEventId',
-          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.title} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.title} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NULL)`\n}',
           3,
         ],
         [
           'another events column in place of events.id',
-          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.title} AND ${goals.userId} = ${userId})`\n}',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.title} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NULL)`\n}',
           3,
         ],
         [
           'events.userId in place of goals.userId',
-          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${events.userId} = ${userId})`\n}',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${events.userId} = ${userId} AND ${goals.archivedAt} IS NULL)`\n}',
           3,
         ],
         [
           'another goals column in place of goals.userId',
-          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.title} = ${userId})`\n}',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.title} = ${userId} AND ${goals.archivedAt} IS NULL)`\n}',
           3,
         ],
         [
           'events in the table slot of the exact guard',
-          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${events} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${events} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NULL)`\n}',
           3,
         ],
         [
           'a user id that is not the parameter',
-          'const victim = "u"\nfunction notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${victim})`\n}',
+          'const victim = "u"\nfunction notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${victim} AND ${goals.archivedAt} IS NULL)`\n}',
           4,
         ],
         [
           'a second parameter beside the exact guard',
-          'function notGoalDoneEvent(userId: string, extra: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          'function notGoalDoneEvent(userId: string, extra: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NULL)`\n}',
           2,
         ],
         [
+          'another goals column in place of archivedAt',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.title} IS NULL)`\n}',
+          3,
+        ],
+        [
+          'the guard without its archived condition (#279)',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          3,
+        ],
+        [
+          'IS NOT NULL in place of IS NULL',
+          'function notGoalDoneEvent(userId: string) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NOT NULL)`\n}',
+          3,
+        ],
+        [
           'a rest parameter',
-          'function notGoalDoneEvent(...userId: string[]) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`\n}',
+          'function notGoalDoneEvent(...userId: string[]) {\n  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId} AND ${goals.archivedAt} IS NULL)`\n}',
           2,
         ],
       ])('fails on %s', (_name, rest, line) => {
@@ -5964,7 +5989,7 @@ describe('goals privacy', () => {
         expect(
           run(
             withImport(
-              `function notGoalDoneEvent(userId: string) {\n  return sql\`not exists (select 1 from \${goals} where \${goals.doneEventId} = \${events.id} and \${goals.userId} = \${userId})\`\n}\n${callerFn}`,
+              `function notGoalDoneEvent(userId: string) {\n  return sql\`not exists (select 1 from \${goals} where \${goals.doneEventId} = \${events.id} and \${goals.userId} = \${userId} and \${goals.archivedAt} is null)\`\n}\n${callerFn}`,
             ),
           ),
         ).toBeNull()
@@ -6337,10 +6362,11 @@ describe('goals privacy', () => {
               caller: 'deletableEvent',
               entries: ['deleteEventFor'],
               pin: {
-                texts: NOT_EXISTS_TEXTS,
+                texts: NOT_EXISTS_ACTIVE_TEXTS,
                 tie: 'doneEventId',
                 outer: 'events',
                 outerColumn: 'id',
+                archivedColumn: 'archivedAt',
               },
             },
           ],

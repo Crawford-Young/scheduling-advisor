@@ -318,7 +318,8 @@ describe('each series write carries the rule itself (a row fixed after the read)
 
 // A milestone goal's done event (`goals.done_event_id`). Deleting it would
 // empty that column (ON DELETE SET NULL) with nobody looking at the goal, so
-// `delete_event` leaves it, as the TTL sweep does while the goal is active. A done event is a one-off:
+// `delete_event` leaves it while the goal is active, as the TTL sweep does. An
+// archived goal's done event is deleted like any other (#279). A done event is a one-off:
 // `setGoalDoneEvent` refuses an event that has a series, and nothing gives an
 // existing event one, so scope `series` deletes none and only scope `this` is
 // played here.
@@ -326,12 +327,12 @@ describe('delete_event does not delete a goal’s done event', () => {
   const TOOL_READ = 'select "series_id", "fixed" from "events"'
   const READ_AFTER_A_REFUSAL =
     'select "fixed" from "events" where ("events"."id" = ? and "events"."user_id" = ?) limit ?'
-  /** The one DELETE: the actor's row, not fixed, and no goal of the actor's naming it. */
+  /** The one DELETE: the actor's row, not fixed, and no active goal of the actor's naming it. */
   const DELETE_UNLESS_FIXED_OR_A_DONE_EVENT = [
     'delete from "events" where ((("events"."id" = ? and "events"."user_id" = ?)',
     ' and "events"."fixed" = ?)',
     ' and NOT EXISTS (SELECT 1 FROM "goals" WHERE "goals"."done_event_id" = "events"."id"',
-    ' AND "goals"."user_id" = ?)) returning "id"',
+    ' AND "goals"."user_id" = ? AND "goals"."archived_at" IS NULL)) returning "id"',
   ].join('')
 
   /** What the tool reads first: a one-off of the actor's that is not fixed. It reads no goal. */
