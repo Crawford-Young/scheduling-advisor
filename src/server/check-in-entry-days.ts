@@ -4,54 +4,94 @@
 // call it (saveCheckIn, saveDayCheckIn). Every read and write binds the user.
 //
 // A value logged with a check-in is stamped with the session's start
-// (`logCheckInMeasures`). When the event moves and the check-in is saved
-// again, the check-in takes the new start, and this moves its values with it:
-// a day the values could not be logged on (the future, or past the backfill
-// window) keeps the old one.
+// (`logCheckInMeasures`). The action reads its check-ins' times before the
+// save (`readCheckInTimes`); when the event moved, the save gives the check-in
+// the new start, and `restampCheckInEntries` moves the values still on the old
+// time with it. A value whose day the owner edited by hand (updateMeasureEntry
+// restamps it) no longer carries the old time, so it stays. A day the values
+// could not be logged on (the future, or past the backfill window) keeps the
+// old one.
 import { revalidatePath } from 'next/cache'
-import { and, eq, inArray, ne } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, measureEntries } from '@/db/schema'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { logger } from '@/lib/logger'
 import { entryDateError } from '@/lib/schemas/goals'
+import { getViewerTimeZone } from '@/server/viewer-zone'
+
+/** A check-in and the time it carried when read. */
+export interface CheckInTime {
+  readonly id: string
+  readonly occurredAt: Date
+}
+
+const timeColumns = { id: checkIns.id, occurredAt: checkIns.occurredAt }
 
 /**
- * Re-stamps the values of the caller's check-ins on `eventIds` whose time no
- * longer matches the check-in's. Never throws: the check-in is saved already,
- * so a failure is logged and the next save repairs it.
+ * The caller's check-ins on `eventIds` and their times, read before a save.
+ * Never throws: a failed read answers none, so nothing is re-stamped.
+ */
+export async function readCheckInTimes(
+  userId: string,
+  eventIds: readonly string[],
+): Promise<readonly CheckInTime[]> {
+  if (eventIds.length === 0) return []
+  try {
+    return await db
+      .select(timeColumns)
+      .from(checkIns)
+      .where(and(eq(checkIns.userId, userId), inArray(checkIns.eventId, [...eventIds])))
+  } catch (error) {
+    logger.error({ error }, 'readCheckInTimes failed')
+    return []
+  }
+}
+
+/**
+ * Moves the values of the caller's check-ins in `before` whose time changed in
+ * the save to the new time and local day (the viewer's zone), but only values
+ * still on the old time. Never throws: the check-in is saved already, so a
+ * failure is logged and the values keep their day (the owner can move them).
  */
 export async function restampCheckInEntries(
   userId: string,
-  eventIds: readonly string[],
-  timeZone: string,
+  before: readonly CheckInTime[],
   now: Date = new Date(),
 ): Promise<void> {
+  if (before.length === 0) return
   try {
-    const moved = await db
-      .selectDistinct({ id: checkIns.id, occurredAt: checkIns.occurredAt })
+    const was = new Map(before.map(({ id, occurredAt }) => [id, occurredAt]))
+    const after = await db
+      .select(timeColumns)
       .from(checkIns)
-      .innerJoin(
-        measureEntries,
-        and(
-          eq(measureEntries.checkInId, checkIns.id),
-          eq(measureEntries.userId, userId),
-          ne(measureEntries.occurredAt, checkIns.occurredAt),
-        ),
-      )
-      .where(and(eq(checkIns.userId, userId), inArray(checkIns.eventId, [...eventIds])))
+      .where(and(eq(checkIns.userId, userId), inArray(checkIns.id, [...was.keys()])))
+    const moved = after.flatMap(({ id, occurredAt }) => {
+      const from = was.get(id)
+      return from === undefined || from.getTime() === occurredAt.getTime()
+        ? []
+        : [{ id, from, occurredAt }]
+    })
+    if (moved.length === 0) return
+    const timeZone = await getViewerTimeZone()
     const today = localDateKey(now, timeZone)
-    const stamps = moved.flatMap(({ id, occurredAt }) => {
-      const localDate = localDateKey(occurredAt, timeZone)
-      return entryDateError(localDate, today) === null ? [{ id, occurredAt, localDate }] : []
+    const stamps = moved.flatMap((stamp) => {
+      const localDate = localDateKey(stamp.occurredAt, timeZone)
+      return entryDateError(localDate, today) === null ? [{ ...stamp, localDate }] : []
     })
     if (stamps.length === 0) return
     await Promise.all(
-      stamps.map(({ id, occurredAt, localDate }) =>
+      stamps.map(({ id, from, occurredAt, localDate }) =>
         db
           .update(measureEntries)
           .set({ localDate, occurredAt, updatedAt: now })
-          .where(and(eq(measureEntries.checkInId, id), eq(measureEntries.userId, userId))),
+          .where(
+            and(
+              eq(measureEntries.checkInId, id),
+              eq(measureEntries.userId, userId),
+              eq(measureEntries.occurredAt, from),
+            ),
+          ),
       ),
     )
     revalidatePath('/goals', 'layout')

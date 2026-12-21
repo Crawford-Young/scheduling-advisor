@@ -5,7 +5,7 @@ import { conversations } from '@/db/schema'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { NO_TOKENS_ERROR, dailyCheckInTitle, saveDayCheckInSchema } from '@/lib/day-check-in'
-import { restampCheckInEntries } from '@/server/check-in-entry-days'
+import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry-days'
 import { saveDayCheckInFor, type SaveDayCheckInResult } from '@/server/core/check-ins'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { sessionUserId } from '@/server/session-user'
@@ -40,12 +40,14 @@ type StartReflectionChatResult = ChatStarted | Refused
 export async function saveDayCheckIn(input: unknown): Promise<SaveDayCheckInResult> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
+  // The check-ins' times before this save: their goal values follow only a moved session.
+  const parsed = saveDayCheckInSchema.safeParse(input)
+  const eventIds = parsed.success ? parsed.data.entries.map((entry) => entry.eventId) : []
+  const before = await readCheckInTimes(userId, eventIds)
   const result = await saveDayCheckInFor(userId, input)
-  if ('data' in result) {
-    // Saved, so the input parsed. The rows took their events' starts: goal values follow.
-    const eventIds = saveDayCheckInSchema.parse(input).entries.map((entry) => entry.eventId)
-    await restampCheckInEntries(userId, eventIds, await getViewerTimeZone())
-  }
+  // After any outcome: a failed save may have written some rows' new starts
+  // first. The re-stamp moves only check-ins whose time changed.
+  await restampCheckInEntries(userId, before)
   return result
 }
 

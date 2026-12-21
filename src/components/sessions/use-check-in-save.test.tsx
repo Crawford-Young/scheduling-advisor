@@ -327,7 +327,7 @@ describe('useCheckInSave', () => {
       vi.mocked(logCheckInMeasures).mockResolvedValueOnce({
         error: 'Value out of range for Run distance',
         measureId: DISTANCE_ID,
-      } as never)
+      })
       const { result } = setup({ drafts: CHOSEN, editCount: 2, measureDrafts: EIGHT_KM })
       act(() => result.current.save())
       await waitFor(() =>

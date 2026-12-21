@@ -24,8 +24,10 @@ vi.mock('@/lib/redis', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
-vi.mock('@/server/check-in-entry-days', () => ({ restampCheckInEntries: vi.fn() }))
+vi.mock('@/server/check-in-entry-days', () => ({
+  readCheckInTimes: vi.fn(),
+  restampCheckInEntries: vi.fn(),
+}))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
 }))
@@ -57,8 +59,7 @@ import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { checkIns, events } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
-import { getViewerTimeZone } from '@/server/viewer-zone'
-import { restampCheckInEntries } from '@/server/check-in-entry-days'
+import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry-days'
 import { saveCheckIn } from './check-ins'
 
 const USER_ID = 'user-1'
@@ -66,6 +67,7 @@ const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const SERIES_ID = '1c9e2b7a-3d4f-4a5b-8c6d-7e8f9a0b1c2d'
 const START_AT = new Date('2026-11-29T17:15:00.000Z')
 const NOW = new Date('2026-12-01T09:00:00.000Z')
+const BEFORE = [{ id: 'ci-1', occurredAt: new Date('2026-11-28T17:15:00.000Z') }]
 
 const ONE_ROUTE: SessionPlan = {
   routes: [
@@ -183,7 +185,7 @@ beforeEach(() => {
   mockLimit.mockResolvedValue([eventRow()])
   mockReturning.mockResolvedValue([{ id: 'ci-1' }])
   mockUpdateWhere.mockResolvedValue(undefined)
-  vi.mocked(getViewerTimeZone).mockResolvedValue('America/Los_Angeles')
+  vi.mocked(readCheckInTimes).mockResolvedValue(BEFORE)
 })
 
 describe('module export shape', () => {
@@ -631,9 +633,13 @@ describe('saveCheckIn — the write', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
-  it('moves the goal values to the session’s day once saved, in the viewer’s zone (#249)', async () => {
+  it('reads the check-in’s old time before the save, then moves the values on it (#249)', async () => {
     await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
-    expect(restampCheckInEntries).toHaveBeenCalledWith(USER_ID, [EVENT_ID], 'America/Los_Angeles')
+    expect(readCheckInTimes).toHaveBeenCalledWith(USER_ID, [EVENT_ID])
+    expect(vi.mocked(readCheckInTimes).mock.invocationCallOrder[0]).toBeLessThan(
+      mockInsert.mock.invocationCallOrder[0]!,
+    )
+    expect(restampCheckInEntries).toHaveBeenCalledWith(USER_ID, BEFORE)
   })
 
   it('imports nothing that can reach a model (no AI call on this path)', () => {
@@ -664,5 +670,13 @@ describe('saveCheckIn — the write', () => {
     })
     expect(logger.error).toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('still moves the goal values when the status update fails after the check-in wrote (#249)', async () => {
+    mockUpdateWhere.mockRejectedValueOnce(new Error('db down'))
+    expect(await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })).toEqual({
+      error: 'Failed to save check-in',
+    })
+    expect(restampCheckInEntries).toHaveBeenCalledWith(USER_ID, BEFORE)
   })
 })

@@ -25,7 +25,10 @@ vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.f
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
-vi.mock('@/server/check-in-entry-days', () => ({ restampCheckInEntries: vi.fn() }))
+vi.mock('@/server/check-in-entry-days', () => ({
+  readCheckInTimes: vi.fn(),
+  restampCheckInEntries: vi.fn(),
+}))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
 }))
@@ -61,7 +64,7 @@ import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getViewerTimeZone } from '@/server/viewer-zone'
-import { restampCheckInEntries } from '@/server/check-in-entry-days'
+import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry-days'
 import { checkIns, conversations, events } from '@/db/schema'
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
 import { UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
@@ -75,6 +78,7 @@ const SERIES_ID = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d'
 const START_A = new Date('2026-12-07T14:00:00Z')
 const START_B = new Date('2026-12-07T19:00:00Z')
 const NOW = new Date('2026-12-08T03:00:00Z')
+const BEFORE = [{ id: 'c1', occurredAt: new Date('2026-12-06T14:00:00Z') }]
 const DAY_MS = 24 * 60 * 60 * 1000
 const CONVERSATION_TTL_DAYS = 30
 
@@ -107,6 +111,7 @@ beforeEach(() => {
   mockUpdateWhere.mockResolvedValue(undefined)
   vi.mocked(getTokenBalance).mockResolvedValue(5)
   vi.mocked(getViewerTimeZone).mockResolvedValue('America/New_York')
+  vi.mocked(readCheckInTimes).mockResolvedValue(BEFORE)
 })
 
 afterEach(() => {
@@ -230,13 +235,20 @@ describe('saveDayCheckIn', () => {
     expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
   })
 
-  it('moves the saved events’ goal values to their day, in the viewer’s zone (#249)', async () => {
+  it('reads the check-ins’ old times before the save, then moves the values on them (#249)', async () => {
     expect(await saveDayCheckIn(INPUT)).toHaveProperty('data')
-    expect(restampCheckInEntries).toHaveBeenCalledWith(
-      USER_ID,
-      [EVENT_A, EVENT_B],
-      'America/New_York',
+    expect(readCheckInTimes).toHaveBeenCalledWith(USER_ID, [EVENT_A, EVENT_B])
+    expect(vi.mocked(readCheckInTimes).mock.invocationCallOrder[0]).toBeLessThan(
+      mockInsert.mock.invocationCallOrder[0]!,
     )
+    expect(restampCheckInEntries).toHaveBeenCalledWith(USER_ID, BEFORE)
+  })
+
+  it('reads no times for input that does not parse, so nothing can move', async () => {
+    vi.mocked(readCheckInTimes).mockResolvedValueOnce([])
+    expect(await saveDayCheckIn({ entries: 'nope' })).toHaveProperty('error')
+    expect(readCheckInTimes).toHaveBeenCalledWith(USER_ID, [])
+    expect(restampCheckInEntries).toHaveBeenCalledWith(USER_ID, [])
   })
 
   it('fails when the upsert skipped a row (a session check-in landed meanwhile)', async () => {
@@ -244,7 +256,8 @@ describe('saveDayCheckIn', () => {
     expect(await saveDayCheckIn(INPUT)).toEqual({ error: 'Failed to save check-in' })
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
-    expect(restampCheckInEntries).not.toHaveBeenCalled()
+    // The rows it did write took their new starts: their goal values still follow (#249).
+    expect(restampCheckInEntries).toHaveBeenCalledWith(USER_ID, BEFORE)
   })
 
   it('logs a DB failure and returns an error, never a throw', async () => {
