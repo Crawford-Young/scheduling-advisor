@@ -3,10 +3,12 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_LOGIN_REDIRECT,
   HTTP_UNAUTHORIZED,
+  isSignedOutActionError,
   LOGIN_PATH,
   loginCallbackTarget,
   loginPath,
   redirectToLogin,
+  SIGNED_OUT_ACTION_MESSAGE,
 } from './login-callback'
 
 // Open-redirect defence (cybond-specs#37, design note §10, §11 "Open
@@ -175,5 +177,27 @@ describe('redirectToLogin', () => {
 describe('HTTP_UNAUTHORIZED', () => {
   it('is the status the proxy answers a signed-out API call with', () => {
     expect(HTTP_UNAUTHORIZED).toBe(401)
+  })
+})
+
+// #485: Next's client throws the proxy's plain-text 401 to a server action as
+// `new Error(<body>)`. An action whose own auth() finds no session throws the
+// same word, though only a dev build passes it on. Either way, signed out.
+describe('isSignedOutActionError', () => {
+  it('knows the error a signed-out server action is thrown as', () => {
+    expect(isSignedOutActionError(new Error(SIGNED_OUT_ACTION_MESSAGE))).toBe(true)
+  })
+
+  it.each([
+    new Error('An unexpected response was received from the server.'),
+    new Error('Unauthorized '),
+    new Error('unauthorized'),
+    new Error('Forbidden'),
+    'Unauthorized',
+    { message: 'Unauthorized' },
+    null,
+    undefined,
+  ])('does not take %o for signed out', (error) => {
+    expect(isSignedOutActionError(error)).toBe(false)
   })
 })

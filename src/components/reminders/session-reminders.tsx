@@ -8,6 +8,7 @@ import { BellRing, X } from 'lucide-react'
 import { Button, Card } from '@/lib/ui'
 import { dismissReminder, isReminderDismissed } from '@/lib/reminder-dismissals'
 import type { DueReminder } from '@/lib/session-reminders'
+import { noticeSignedOut } from '@/lib/signed-out-notice'
 import { fetchDueReminders } from '@/server/actions/reminders'
 
 const TIME_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
@@ -120,7 +121,8 @@ export function SessionReminders(): React.JSX.Element {
     let next: readonly DueReminder[]
     try {
       next = await fetchDueReminders()
-    } catch {
+    } catch (error) {
+      noticeSignedOut(error)
       next = []
     }
     if (request !== latestRequest.current) return
