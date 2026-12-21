@@ -38,7 +38,9 @@ const isTurnRole = (role: string): role is Turn['role'] => role === 'user' || ro
  * is never replayed to the model, and its skip is joined over like any other.
  * A user row identical to the one right before it, with no reply between, is
  * a doubled turn stored before the Retry dedupe fix and replays once (#396);
- * an empty tool-only reply row still counts as a reply between the two.
+ * an empty tool-only reply row still counts as a reply between the two, which
+ * is why `readReplayHistory` reads empty rows inside its window even though
+ * they take no slot of `historyLimit` (#898).
  */
 export function toModelTurns(rows: readonly StoredTurn[]): Turn[] {
   const turns = dropAdjacentDuplicateUserTurns(

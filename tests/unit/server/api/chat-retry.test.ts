@@ -48,10 +48,13 @@ const { store, model, afterTasks } = vi.hoisted(() => ({
 const ABORT = 'ABORT'
 
 // An in-memory db: the conversation guard always finds the caller's live
-// conversation; every messages read returns the newest rows first, as the
-// route's `orderBy(desc(createdAt))` asks, with the projection's columns. A
-// read whose condition names the cut-off role (#894) leaves those rows out,
-// as its SQL does; no other condition is applied. A row stored with no id
+// conversation; every limited messages read returns the newest rows first, as
+// its `orderBy(desc(createdAt))` asks, with the projection's columns. The
+// history read (readReplayHistory, awaited with no limit) returns, oldest
+// first, every row from the oldest of the newest N rows with text on, N being
+// its SQL's last param, as its window subquery does (#898). A read whose
+// condition names the cut-off role (#894) leaves those rows out, as its SQL
+// does; no other condition is applied. A row stored with no id
 // gets one, as the column's default does. An insert that skips a conflict
 // (#878) stores nothing when a row of its conversation already holds its
 // client message id, as the unique index on the two does; it runs when its
@@ -61,8 +64,18 @@ vi.mock('@/db', async () => {
   const { randomUUID } = await import('node:crypto')
   const { PgDialect } = await import('drizzle-orm/pg-core')
   const { CUT_OFF_ROLE } = await import('@/lib/chat/cut-off')
-  const skipsCutOffs = (condition: unknown): boolean =>
-    new PgDialect().sqlToQuery(condition as never).params.includes(CUT_OFF_ROLE)
+  const paramsOf = (condition: unknown): unknown[] =>
+    new PgDialect().sqlToQuery(condition as never).params
+  // `content #>> '{}' <> ''`: a string with text, or any structured row.
+  const hasText = (row: StoredRow): boolean => row.content !== ''
+  const replayWindow = (params: unknown[], skipCutOffs: boolean): unknown[] => {
+    const rows = [...store.rows]
+      .filter((row) => !skipCutOffs || row.role !== CUT_OFF_ROLE)
+      .sort((a, b) => a.seq - b.seq)
+    const counted = rows.filter(hasText).slice(-(params.at(-1) as number))
+    const start = counted[0]?.seq ?? Infinity
+    return rows.filter((row) => row.seq >= start).map((row) => ({ ...row, seq: undefined }))
+  }
   const newestFirst = (
     n: number,
     projection: Record<string, unknown> | undefined,
@@ -120,16 +133,19 @@ vi.mock('@/db', async () => {
             return { where: async () => [{ model: 'sonnet' }] }
           }
           let skipCutOffs = false
+          let params: unknown[] = []
           const query = {
             innerJoin: () => query,
             where: (condition: unknown) => {
-              skipCutOffs = skipsCutOffs(condition)
+              params = paramsOf(condition)
+              skipCutOffs = params.includes(CUT_OFF_ROLE)
               return query
             },
             orderBy: () => query,
-            limit: async (n: number) => {
-              if (projection === undefined) store.historyReads.push({ skipCutOffs })
-              return newestFirst(n, projection, skipCutOffs)
+            limit: async (n: number) => newestFirst(n, projection, skipCutOffs),
+            then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
+              store.historyReads.push({ skipCutOffs })
+              return Promise.resolve(replayWindow(params, skipCutOffs)).then(resolve, reject)
             },
           }
           return query
