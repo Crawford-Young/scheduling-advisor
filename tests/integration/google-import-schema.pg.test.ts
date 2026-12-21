@@ -411,6 +411,26 @@ describe('google_event_links', () => {
     expect(await linkCount()).toBe(0)
   })
 
+  it('keeps a suppression kind it knows, or none, and refuses one it does not (0058)', async () => {
+    await db.insert(googleEventLinks).values([
+      link({
+        googleEventId: 'matched',
+        kind: 'event',
+        state: 'suppressed',
+        suppression: 'match',
+      }),
+      link({ googleEventId: 'gone', kind: 'event', state: 'suppressed', suppression: 'deleted' }),
+      link({ googleEventId: 'live', kind: 'event' }),
+    ])
+    expect(await linkOf('live')).toMatchObject({ suppression: null })
+    const unknownSuppression = db.execute(
+      sql`INSERT INTO google_event_links (user_id, calendar_id, google_event_id, kind, state, suppression, etag)
+          VALUES (${OWNER}, ${CALENDAR}, 'odd', 'event', 'suppressed', 'forgotten', '"1"')`,
+    )
+    expect(await sqlStateOf(unknownSuppression)).toBe(CHECK_VIOLATION)
+    expect(await linkCount()).toBe(3)
+  })
+
   it("deleting an override's and an instance's event keeps both links, with no target", async () => {
     await db.insert(googleEventLinks).values([
       link({
@@ -490,7 +510,7 @@ describe('google_event_links', () => {
     expect(await linkOf('a')).toMatchObject({ state: 'detached', eventId: null })
   })
 
-  it('restoring a calendar clears its suppressed and target-less non-fallback links, and only its own', async () => {
+  it('restoring a calendar clears its deleted suppressions and target-less non-fallback links, and only its own', async () => {
     await db.insert(googleImportCalendars).values({
       userId: OWNER,
       calendarId: 'work@example.test',
@@ -499,7 +519,7 @@ describe('google_event_links', () => {
     })
     const deleted = await newEvent()
     await db.insert(googleEventLinks).values([
-      link({ googleEventId: 'skip', kind: 'event', state: 'suppressed' }),
+      link({ googleEventId: 'skip', kind: 'event', state: 'suppressed', suppression: 'deleted' }),
       link({ googleEventId: 'live', kind: 'event', eventId: await newEvent() }),
       link({ googleEventId: 'deleted', kind: 'event', state: 'detached', eventId: deleted }),
       link({ googleEventId: MASTER, kind: 'fallback', expandedThrough: EXPANDED_THROUGH }),
