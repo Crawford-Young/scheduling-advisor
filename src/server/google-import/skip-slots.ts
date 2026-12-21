@@ -5,6 +5,7 @@ import { and, eq, exists, gt, inArray, notExists, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
+import type { GoogleLinkState } from '@/lib/google-import'
 import { atRuleTime } from '@/lib/google-rrule'
 import { zonedWallClock } from '@/lib/series-generation'
 import { movedSeriesSlot, type MovedSeries } from '@/lib/wall-clock-shift'
@@ -20,8 +21,12 @@ const DEFAULT_SERIES_TIME_ZONE = 'UTC'
  */
 export interface SkipSlotRow extends MovedSeries {
   readonly seriesId: string
+  /** The master link's state: a `detached` one no longer follows Google (#482). */
+  readonly masterState: GoogleLinkState
   readonly exdates: unknown
   readonly originalStartAt: Date | null
+  /** The row the child still names, if any: null once its row is gone (ON DELETE SET NULL). */
+  readonly childEventId: string | null
   /** The series' first start: Google's DTSTART, moved by any "All in series" move. */
   readonly startsAt: Date | null
 }
@@ -63,7 +68,10 @@ function onGoogleRuleTime(row: SkipSlotRow, slot: Date): boolean {
  * (`movedSeriesSlot`), as the move moved its rule, so each lands where the
  * moved rule generates, a DST night included (#497). An EXDATE or a child's
  * original start off Google's rule time (an RDATE occurrence's) is left out
- * (`onGoogleRuleTime`), so its day keeps the rule's occurrence.
+ * (`onGoogleRuleTime`), so its day keeps the rule's occurrence. A detached
+ * master no longer follows Google (#482, owner ruling A): its EXDATEs and the
+ * slots of children whose row is gone fill again, and only a child whose row
+ * still stands keeps its original slot, which that row stands in for.
  */
 export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<number>> {
   const slots = new Map<string, Set<number>>()
@@ -73,12 +81,15 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
     const add = (ms: number): void => {
       set.add(movedSeriesSlot(row, new Date(ms)).getTime())
     }
-    for (const exdate of Array.isArray(row.exdates) ? row.exdates : []) {
+    const followsGoogle = row.masterState !== 'detached'
+    const exdates = followsGoogle && Array.isArray(row.exdates) ? row.exdates : []
+    for (const exdate of exdates) {
       const ms = typeof exdate === 'string' ? Date.parse(exdate) : Number.NaN
       if (!Number.isNaN(ms) && onGoogleRuleTime(row, new Date(ms))) add(ms)
     }
     const original = row.originalStartAt
-    if (original !== null && onGoogleRuleTime(row, original)) add(original.getTime())
+    const stands = followsGoogle || row.childEventId !== null
+    if (original !== null && stands && onGoogleRuleTime(row, original)) add(original.getTime())
   }
   return slots
 }
@@ -88,16 +99,21 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
  * master's EXDATEs and the original slots of its cancelled and overridden
  * instances (an override's event stands in for its slot), each on Google's
  * rule time (an RDATE occurrence's slot is not one, `foldSkipSlots`), moved by the
- * series' `importOffsetMin` (`foldSkipSlots`). One query for the whole sweep,
- * keyed by series id; a series with no master link is absent.
+ * series' `importOffsetMin` (`foldSkipSlots`). A detached master keeps only
+ * the original slots of its children whose row still stands (#482,
+ * `foldSkipSlots`); only the master's state is read, never a child's. One
+ * query for the whole sweep, keyed by series id; a series with no master link
+ * is absent.
  */
 export async function importedSkipSlots(userId: string): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
   const rows = await db
     .select({
       seriesId: eventSeries.id,
+      masterState: googleEventLinks.state,
       exdates: googleEventLinks.exdates,
       originalStartAt: child.originalStartAt,
+      childEventId: child.eventId,
       startsAt: eventSeries.startsAt,
       timeZone: eventSeries.timeZone,
       startMinutes: eventSeries.startMinutes,
