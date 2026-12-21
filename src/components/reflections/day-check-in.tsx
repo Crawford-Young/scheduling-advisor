@@ -20,6 +20,8 @@ import {
   type DayAnswer,
   type DayReflection,
   type DayReflectionEvent,
+  DAY_DID_LABEL,
+  DAY_DIDNT_LABEL,
 } from '@/lib/day-check-in'
 import type { DayRating } from '@/lib/day-rating'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
@@ -270,7 +272,9 @@ function SessionRow({ event }: EventRowProps): React.JSX.Element {
       <p className="text-sm">
         {event.answer !== null && (
           <>
-            <span className="font-medium">{event.answer === 'did' ? 'Did it' : "Didn't"}</span>
+            <span className="font-medium">
+              {event.answer === 'did' ? DAY_DID_LABEL : DAY_DIDNT_LABEL}
+            </span>
             {' · '}
           </>
         )}
