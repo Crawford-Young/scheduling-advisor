@@ -288,8 +288,8 @@ describe('a sweep that changes nothing', () => {
     // The second compares the mark it read, which the first has moved.
     const lost = await writeGuardedOne(read, { rows: [], generatedThrough: second })
 
-    expect(won).toEqual({ claimed: true, inserted: 0 })
-    expect(lost).toEqual({ claimed: false, inserted: 0 })
+    expect(won).toEqual({ claimed: true, inserted: 0, failed: false })
+    expect(lost).toEqual({ claimed: false, inserted: 0, failed: false })
     const after = await seriesOf(id)
     expect(after.generatedThrough).toEqual(first)
     expect(after.updatedAt).toEqual(read.updatedAt)
@@ -312,7 +312,7 @@ describe('a sweep that changes nothing', () => {
       rows: [],
       generatedThrough: new Date(read.generatedThrough!.getTime() + MS_PER_HOUR),
     })
-    expect(claim).toEqual({ claimed: false, inserted: 0 })
+    expect(claim).toEqual({ claimed: false, inserted: 0, failed: false })
     expect(await seriesOf(id)).toEqual(saved)
   })
 
@@ -417,8 +417,8 @@ describe('two sweeps that read the same row', () => {
     const first = await writeGuardedOne(read, plan)
     const second = await writeGuardedOne(read, plan)
 
-    expect(first).toEqual({ claimed: true, inserted: SLOT_COUNT })
-    expect(second).toEqual({ claimed: false, inserted: 0 })
+    expect(first).toEqual({ claimed: true, inserted: SLOT_COUNT, failed: false })
+    expect(second).toEqual({ claimed: false, inserted: 0, failed: false })
     const stored = await db
       .select({ startAt: events.startAt })
       .from(events)

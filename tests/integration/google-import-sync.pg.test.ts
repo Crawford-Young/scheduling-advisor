@@ -1090,7 +1090,7 @@ describe('#401 m5: a series sweep against a running sync', () => {
         rows: [staleRow(version.id)],
         generatedThrough: STALE_THROUGH,
       }),
-    ).toEqual({ claimed: false, inserted: 0 })
+    ).toEqual({ claimed: false, inserted: 0, failed: false })
     expect(await staleRows()).toEqual([])
     expect((await eventSeriesById(version.id))!.generatedThrough).not.toEqual(STALE_THROUGH)
   })
@@ -1110,7 +1110,7 @@ describe('#401 m5: a series sweep against a running sync', () => {
     expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
 
     expect(sweep()).toBe(true)
-    expect(swept).toEqual({ claimed: true, inserted: 1 })
+    expect(swept).toEqual({ claimed: true, inserted: 1, failed: false })
     expect(await staleRows()).toEqual([])
     const after = (await eventSeriesById(version.id))!
     expect(after.until).toEqual(new Date('2027-03-31T03:59:59Z'))

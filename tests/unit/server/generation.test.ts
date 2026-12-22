@@ -888,7 +888,7 @@ function guardedPlan(index: number): GuardedPlan {
 /** The guarded write taking every series row: every planned row is inserted. */
 function claimEverySeries(): void {
   mockWriteGuarded.mockImplementation(async (writes: readonly GuardedWrite[]) =>
-    writes.map(({ plan }) => ({ claimed: true, inserted: plan.rows.length })),
+    writes.map(({ plan }) => ({ claimed: true, inserted: plan.rows.length, failed: false })),
   )
 }
 
@@ -949,8 +949,8 @@ describe('generateEvents', () => {
     mockWriteGuarded.mockImplementationOnce(async (writes: readonly GuardedWrite[]) =>
       writes.map(({ series, plan }) =>
         series.id === 'edited'
-          ? { claimed: false, inserted: 0 }
-          : { claimed: true, inserted: plan.rows.length },
+          ? { claimed: false, inserted: 0, failed: false }
+          : { claimed: true, inserted: plan.rows.length, failed: false },
       ),
     )
 
@@ -966,6 +966,27 @@ describe('generateEvents', () => {
     )
     expect(mockInsert).not.toHaveBeenCalled()
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('does not log a series whose write failed as changed: the writer reported it', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow({ id: 'broken' }),
+      makeSeriesRow({ id: 'steady' }),
+    ])
+    mockWriteGuarded.mockImplementationOnce(async (writes: readonly GuardedWrite[]) =>
+      writes.map(({ series, plan }) =>
+        series.id === 'broken'
+          ? { claimed: false, inserted: 0, failed: true }
+          : { claimed: true, inserted: plan.rows.length, failed: false },
+      ),
+    )
+
+    const total = await generateEvents('user-123')
+
+    expect(total).toBe(guardedPlan(1).rows.length)
+    expect(vi.mocked(logger.info).mock.calls.map(([, message]) => message)).not.toContain(
+      'Series generation skipped: the series changed since the sweep read it',
+    )
   })
 
   it('second sweep at the same instant inserts zero (idempotent)', async () => {

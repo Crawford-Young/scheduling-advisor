@@ -5,8 +5,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { getTableColumns, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
-import { unwrapQueryError } from '@/lib/db-errors'
-import { errorName } from '@/lib/log-error'
+import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
 import { logger } from '@/lib/logger'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -27,6 +26,15 @@ const CLAIM_PARAMS = 4
 /** A seed's bound values beyond its columns: its series' claim id. */
 const SEED_CLAIM_PARAMS = 1
 
+/** SQLSTATE class 23, integrity constraint violation: a CHECK, unique or foreign key. */
+const INTEGRITY_CONSTRAINT_CLASS = '23'
+/** SQLSTATE deadlock_detected: Postgres aborted this statement to free another. */
+const DEADLOCK_DETECTED = '40P01'
+/** SQLSTATE serialization_failure: a concurrent write won. */
+const SERIALIZATION_FAILURE = '40001'
+
+const FAILED = 'Series generation failed: the series was left as it was'
+
 /** The version of a series row a sweep read: what its write is conditional on. */
 export interface SeriesVersion {
   readonly id: SeriesRow['id']
@@ -46,10 +54,21 @@ export interface GuardedWrite {
   readonly plan: GuardedGeneration
 }
 
-/** How the write ended: `claimed` is false when the series changed since it was read. */
+/**
+ * How the write ended: `claimed` is false when the series changed since it
+ * was read, or when its own write `failed` (it was reported, and left as it
+ * was for the next sweep).
+ */
 export interface GuardedGenerationResult {
   readonly claimed: boolean
   readonly inserted: number
+  readonly failed: boolean
+}
+
+/** What one statement's run of series came to. */
+interface RunOutcome {
+  readonly claimed: readonly string[]
+  readonly failed: readonly string[]
 }
 
 /** A value bound and cast as its column stores it. */
@@ -125,30 +144,62 @@ async function claimedIds(statement: SQL): Promise<string[]> {
 }
 
 /**
- * The ids `build`'s statement for `run` claimed. When it fails, each series is
- * sent again on its own, so one series whose write fails (a stored row a CHECK
- * now refuses, say) costs only itself: the rest still generate. A lone series
- * that fails is reported by its id and the error's name alone (a driver error
- * holds the row, its title included) and left as it was; the next sweep tries
- * it again.
+ * Whether a failed statement may be down to one series' row rather than the
+ * database: a constraint the row breaks, or a lock it lost.
+ */
+function isRowSpecific(error: unknown): boolean {
+  const code = sqlStateOf(unwrapQueryError(error))
+  return (
+    code !== undefined &&
+    (code.startsWith(INTEGRITY_CONSTRAINT_CLASS) ||
+      code === DEADLOCK_DETECTED ||
+      code === SERIALIZATION_FAILURE)
+  )
+}
+
+/**
+ * Reports a series whose own write failed and leaves it as it was; the next
+ * sweep tries it again. The logger's allowlist keeps the error's code and
+ * constraint and withholds its message and detail, which hold the row.
+ */
+function reportFailed(seriesId: string, error: unknown): void {
+  logger.error({ seriesId, error }, FAILED)
+}
+
+/**
+ * What `build`'s statement for `run` claimed, and which series failed. Only a
+ * row-specific failure (`isRowSpecific`) is worth sending each series again
+ * on its own, so one bad series (a stored row a CHECK now refuses, say) costs
+ * only itself while the rest still generate. Any other failure is the
+ * database's, not a row's: it is thrown as it came, for the sweep's caller to
+ * report. So is the shared statement's failure when every series fails alone
+ * too, since no one row is then to blame.
  */
 async function claimedIn(
   run: readonly GuardedWrite[],
   build: (writes: readonly GuardedWrite[]) => SQL,
-): Promise<string[]> {
+): Promise<RunOutcome> {
   try {
-    return await claimedIds(build(run))
+    return { claimed: await claimedIds(build(run)), failed: [] }
   } catch (error) {
-    if (run.length > 1) {
-      const ids: string[] = []
-      for (const write of run) ids.push(...(await claimedIn([write], build)))
-      return ids
+    if (!isRowSpecific(error)) throw error
+    if (run.length === 1) {
+      reportFailed(run[0]!.series.id, error)
+      return { claimed: [], failed: [run[0]!.series.id] }
     }
-    logger.error(
-      { seriesId: run[0]!.series.id, errorName: errorName(unwrapQueryError(error)) },
-      'Series generation failed: the series was left as it was',
-    )
-    return []
+    const claimed: string[] = []
+    const failures: { readonly seriesId: string; readonly error: unknown }[] = []
+    for (const write of run) {
+      try {
+        claimed.push(...(await claimedIds(build([write]))))
+      } catch (single) {
+        if (!isRowSpecific(single)) throw single
+        failures.push({ seriesId: write.series.id, error: single })
+      }
+    }
+    if (failures.length === run.length) throw error
+    for (const failure of failures) reportFailed(failure.seriesId, failure.error)
+    return { claimed, failed: failures.map((failure) => failure.seriesId) }
   }
 }
 
@@ -213,9 +264,10 @@ function markOnlyStatement(writes: readonly GuardedWrite[]): SQL {
  * more (cybond-specs#53), cut only past the parameter budget, so the sweep's
  * statement count does not grow with its series. The series go in id order,
  * so two sweeps lock rows alike (not the import sync, which updates in its
- * plan's order: a deadlock between them fails one statement, and the next
- * sweep retries). A statement that fails is retried one series at a time
- * (`claimedIn`), so one bad series is reported and the rest still generate.
+ * plan's order: a deadlock between them can fail one statement). A statement
+ * that fails on a row or a lost lock is retried one series at a time
+ * (`claimedIn`), so one bad series is reported and the rest still generate;
+ * any other failure is thrown.
  * Answers in the order asked.
  */
 export async function writeGuardedGenerations(
@@ -227,6 +279,7 @@ export async function writeGuardedGenerations(
   const rowParams = SEED_CLAIM_PARAMS + rowKeys(inserting).length
 
   const claimed = new Set<string>()
+  const failed = new Set<string>()
   const runs = [
     ...chunks(inserting, (write) => CLAIM_PARAMS + write.plan.rows.length * rowParams).map(
       (run) => ({ run, build: insertStatement }),
@@ -234,11 +287,13 @@ export async function writeGuardedGenerations(
     ...chunks(markOnly, () => CLAIM_PARAMS).map((run) => ({ run, build: markOnlyStatement })),
   ]
   for (const { run, build } of runs) {
-    for (const id of await claimedIn(run, build)) claimed.add(id)
+    const outcome = await claimedIn(run, build)
+    for (const id of outcome.claimed) claimed.add(id)
+    for (const id of outcome.failed) failed.add(id)
   }
 
   return writes.map(({ series, plan }) => {
     const taken = claimed.has(series.id)
-    return { claimed: taken, inserted: taken ? plan.rows.length : 0 }
+    return { claimed: taken, inserted: taken ? plan.rows.length : 0, failed: failed.has(series.id) }
   })
 }

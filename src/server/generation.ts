@@ -415,7 +415,7 @@ export async function generateEvents(userId: string): Promise<number> {
   const results = await writeGuardedGenerations(writes)
   let total = 0
   results.forEach((written, index) => {
-    if (!written.claimed) {
+    if (!written.claimed && !written.failed) {
       logger.info(
         { userId, seriesId: writes[index]!.series.id },
         'Series generation skipped: the series changed since the sweep read it',

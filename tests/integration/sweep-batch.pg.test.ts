@@ -8,9 +8,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // leaves are exactly the ones the per-series sweep left (that sweep is kept
 // below, as the test's oracle only), the count stays put for 1, 5 and 20
 // series, a second sweep inserts nothing, and the guard still turns away each
-// series that changed while the rest are written. One series whose own write
-// fails (a stored row a CHECK now refuses) costs only itself: the rest still
-// generate, and it is reported. Only `next/cache` and `server-only` are
+// series that changed while the rest are written. A series whose own write
+// fails (a stored row a CHECK now refuses) costs only itself, in the inserting
+// claim and the mark-only one alike: the rest still generate, and it is
+// reported. Only `next/cache` and `server-only` are
 // mocked; the app's clock is frozen so both sweeps share it.
 
 vi.mock('server-only', () => ({}))
@@ -26,6 +27,7 @@ import {
   googleImportCalendars,
   users,
 } from '@/db/schema'
+import { serializeLoggedError } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { resolveGenerationWindow, skippedDays } from '@/lib/series-generation'
 import { updateSeriesFor } from '@/server/core/series'
@@ -593,73 +595,110 @@ describe('the batched write’s guard, series by series', () => {
 })
 
 const SERIES_CHECK = 'event_series_weekly_target_range'
+const CHECK_VIOLATION = '23514'
 /** A weekly target 0062's CHECK refuses, as a row stored before it may hold. */
 const LEGACY_WEEKLY_TARGET = 0
 const FAILED = 'Series generation failed: the series was left as it was'
+const HORIZON_WEEKS = 8
+/**
+ * A mark a day short of the window's end (a Monday noon): a Wednesday series
+ * marked there has no slot due, but its mark moves, so it goes in the
+ * mark-only claim.
+ */
+const NEARLY_THROUGH = new Date(NOW.getTime() + HORIZON_WEEKS * MS_PER_WEEK - MS_PER_DAY)
+
+interface LegacySeeds {
+  readonly goodInserting: readonly string[]
+  readonly goodMarkOnly: string
+  readonly badInserting: string
+  readonly badMarkOnly: string
+}
 
 /**
- * A series stored before 0062 with a weekly target its CHECK refuses, beside
- * two good ones. The CHECK is taken off for the insert and put back NOT VALID
- * by 0062's own statements, as a database migrated over such a row holds it.
+ * Two series stored before 0062 with a weekly target its CHECK refuses: one
+ * with rows due (the inserting claim) and one marked nearly through the
+ * window (the mark-only claim), each beside good ones of its kind. The CHECK
+ * is taken off for their insert and put back NOT VALID by 0062's own
+ * statements, as a database migrated over such rows holds it.
  */
-async function seedWithLegacyRow(): Promise<{ bad: string; good: string[] }> {
-  const weekly = (title: string, hour: number) => ({
+async function seedWithLegacyRows(): Promise<LegacySeeds> {
+  const series = (title: string, weekday: number, hour: number) => ({
     userId: BROKEN,
     title,
     freq: 'weekly' as const,
-    weekdays: [MONDAY],
+    weekdays: [weekday],
     startMinutes: hour * MINUTES_PER_HOUR,
     durationMin: DURATION_MIN,
     timeZone: 'UTC',
   })
+  const legacy = { tracked: true, weeklyTarget: LEGACY_WEEKLY_TARGET }
   const good = await db
     .insert(eventSeries)
-    .values([weekly('Good early', RACE_START_HOUR), weekly('Good late', RACE_OTHER_HOUR)])
+    .values([
+      series('Good early', MONDAY, RACE_START_HOUR),
+      series('Good late', MONDAY, RACE_OTHER_HOUR),
+      {
+        ...series('Good, nearly through', WEDNESDAY, RACE_START_HOUR),
+        generatedThrough: NEARLY_THROUGH,
+      },
+    ])
     .returning({ id: eventSeries.id })
   await db.execute(sql`ALTER TABLE "event_series" DROP CONSTRAINT ${sql.identifier(SERIES_CHECK)}`)
   try {
-    const [bad] = await db
+    const bad = await db
       .insert(eventSeries)
-      .values({
-        ...weekly('Legacy target', RACE_EDITED_HOUR),
-        tracked: true,
-        weeklyTarget: LEGACY_WEEKLY_TARGET,
-      })
+      .values([
+        { ...series('Legacy target', MONDAY, RACE_EDITED_HOUR), ...legacy },
+        {
+          ...series('Legacy target, nearly through', WEDNESDAY, RACE_EDITED_HOUR),
+          ...legacy,
+          generatedThrough: NEARLY_THROUGH,
+        },
+      ])
       .returning({ id: eventSeries.id })
-    return { bad: bad!.id, good: good.map((row) => row.id) }
+    return {
+      goodInserting: [good[0]!.id, good[1]!.id],
+      goodMarkOnly: good[2]!.id,
+      badInserting: bad[0]!.id,
+      badMarkOnly: bad[1]!.id,
+    }
   } finally {
     await runStatements(migrationStatements('0062_weekly_target_check'))
   }
 }
 
 describe('a series whose own write fails', () => {
-  it('costs only itself: the rest generate and move their marks, and it is reported', async () => {
+  it('costs only itself in each claim: the rest generate and move their marks, and it is reported', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: NOW })
-    const { bad, good } = await seedWithLegacyRow()
+    const seeded = await seedWithLegacyRows()
     const reported = vi.spyOn(logger, 'error')
+    const sent = recordSql()
 
     const total = await generateEvents(BROKEN)
 
-    const counts = await Promise.all(good.map(countOf))
+    // Each claim's shared statement failed, then went again one series at a time.
+    expect(sent.filter((text) => text.startsWith(GUARDED_INSERT))).toHaveLength(1 + 3)
+    expect(sent.filter((text) => text.startsWith(CLAIM_ONLY))).toHaveLength(1 + 2)
+    const counts = await Promise.all(seeded.goodInserting.map(countOf))
     expect(counts.every((count) => count > 0)).toBe(true)
     expect(total).toBe(counts.reduce((sum, count) => sum + count, 0))
-    expect(await countOf(bad)).toBe(0)
-    expect((await seriesOf(bad)).generatedThrough).toBeNull()
-    expect(reported).toHaveBeenCalledWith({ seriesId: bad, errorName: expect.any(String) }, FAILED)
-
-    // A day on, only marks move: the mark-only claim costs only the bad series too.
-    const marks = await Promise.all(good.map(async (id) => (await seriesOf(id)).generatedThrough))
-    vi.setSystemTime(new Date(NOW.getTime() + NEXT_DAY * MS_PER_DAY))
-    reported.mockClear()
-
-    expect(await generateEvents(BROKEN)).toBe(0)
-
-    for (const [index, id] of good.entries()) {
-      expect((await seriesOf(id)).generatedThrough!.getTime()).toBe(
-        marks[index]!.getTime() + NEXT_DAY * MS_PER_DAY,
-      )
+    expect((await seriesOf(seeded.goodMarkOnly)).generatedThrough).toEqual(
+      resolveGenerationWindow(NOW).to,
+    )
+    // The bad ones are left as they were.
+    expect(await countOf(seeded.badInserting)).toBe(0)
+    expect((await seriesOf(seeded.badInserting)).generatedThrough).toBeNull()
+    expect((await seriesOf(seeded.badMarkOnly)).generatedThrough).toEqual(NEARLY_THROUGH)
+    // Each reported once, by its id, its error as the logger's allowlist keeps it.
+    expect(reported).toHaveBeenCalledTimes(2)
+    for (const seriesId of [seeded.badInserting, seeded.badMarkOnly]) {
+      expect(reported).toHaveBeenCalledWith({ seriesId, error: expect.anything() }, FAILED)
     }
-    expect((await seriesOf(bad)).generatedThrough).toBeNull()
-    expect(reported).toHaveBeenCalledWith({ seriesId: bad, errorName: expect.any(String) }, FAILED)
+    for (const [fields] of reported.mock.calls) {
+      const logged = JSON.stringify(serializeLoggedError((fields as { error: unknown }).error))
+      expect(logged).toContain(CHECK_VIOLATION)
+      expect(logged).toContain(SERIES_CHECK)
+      expect(logged).not.toContain('Legacy target')
+    }
   })
 })

@@ -37,6 +37,8 @@ vi.mock('@/db', async () => {
 
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 
+import { unwrapQueryError } from '@/lib/db-errors'
+import { serializeLoggedError } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { MAX_STATEMENT_PARAMS, writeGuardedGenerations } from '@/server/guarded-generation'
 
@@ -161,7 +163,7 @@ describe('writeGuardedGenerations', () => {
       { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
     ])
 
-    expect(result).toEqual([{ claimed: true, inserted: 2 }])
+    expect(result).toEqual([{ claimed: true, inserted: 2, failed: false }])
     // One statement: nothing can land between the claim and the INSERT.
     expect(proxy.calls).toHaveLength(1)
     expect(shape(proxy.calls[0]!.sql)).toBe(guardedInsert(1, 2))
@@ -204,7 +206,7 @@ describe('writeGuardedGenerations', () => {
       { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
     ])
 
-    expect(result).toEqual([{ claimed: false, inserted: 0 }])
+    expect(result).toEqual([{ claimed: false, inserted: 0, failed: false }])
     expect(proxy.calls).toHaveLength(1)
   })
 
@@ -226,7 +228,7 @@ describe('writeGuardedGenerations', () => {
       { series: VERSION, plan: { rows: [], generatedThrough: NEXT_MARK } },
     ])
 
-    expect(result).toEqual([{ claimed: true, inserted: 0 }])
+    expect(result).toEqual([{ claimed: true, inserted: 0, failed: false }])
     expect(proxy.calls).toHaveLength(1)
     // No `updated_at` in the SET (#529): the guard still compares the one read.
     expect(shape(proxy.calls[0]!.sql)).toBe(markOnlyClaim(1))
@@ -243,7 +245,7 @@ describe('writeGuardedGenerations', () => {
       { series: VERSION, plan: { rows: [], generatedThrough: NEXT_MARK } },
     ])
 
-    expect(result).toEqual([{ claimed: false, inserted: 0 }])
+    expect(result).toEqual([{ claimed: false, inserted: 0, failed: false }])
   })
 
   it('sends nothing when no series has anything to write', async () => {
@@ -272,9 +274,9 @@ describe('writeGuardedGenerations, many series at once (cybond-specs#53)', () =>
 
     // Answered in the order asked.
     expect(result).toEqual([
-      { claimed: true, inserted: 3 },
-      { claimed: true, inserted: 0 },
-      { claimed: true, inserted: 2 },
+      { claimed: true, inserted: 3, failed: false },
+      { claimed: true, inserted: 0, failed: false },
+      { claimed: true, inserted: 2, failed: false },
     ])
     expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
       guardedInsert(2, 5),
@@ -292,8 +294,8 @@ describe('writeGuardedGenerations, many series at once (cybond-specs#53)', () =>
     ])
 
     expect(result).toEqual([
-      { claimed: false, inserted: 0 },
-      { claimed: true, inserted: 3 },
+      { claimed: false, inserted: 0, failed: false },
+      { claimed: true, inserted: 3, failed: false },
     ])
   })
 
@@ -331,9 +333,9 @@ describe('writeGuardedGenerations, many series at once (cybond-specs#53)', () =>
     ])
 
     expect(result).toEqual([
-      { claimed: true, inserted: rowsPerSeries },
-      { claimed: true, inserted: rowsPerSeries },
-      { claimed: true, inserted: 0 },
+      { claimed: true, inserted: rowsPerSeries, failed: false },
+      { claimed: true, inserted: rowsPerSeries, failed: false },
+      { claimed: true, inserted: 0, failed: false },
     ])
     expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
       guardedInsert(1, rowsPerSeries),
@@ -371,22 +373,58 @@ describe('writeGuardedGenerations, a series whose own write fails', () => {
     occurrence('2026-01-15T10:00:00.000Z', '2026-01-15T11:00:00.000Z', OTHER),
   ]
   const FAILED = 'Series generation failed: the series was left as it was'
+  const CHECK_VIOLATION = '23514'
+  const DEADLOCK = '40P01'
+  const SERIALIZATION_FAILURE = '40001'
+  /** A connection lost: no one row's fault. */
+  const CONNECTION_FAILURE = '08006'
+  const CONSTRAINT = 'event_series_weekly_target_range'
 
-  /** A failure of one row's own, its message naming a title as a driver's may. */
-  class RowFailure extends Error {
-    override name = 'RowFailure'
+  /**
+   * A driver error: a SQLSTATE (`null` for none) and a constraint, its message
+   * echoing the row as Postgres's may.
+   */
+  class DriverFailure extends Error {
+    override name = 'NeonDbError'
+    readonly constraint = CONSTRAINT
+    readonly code: string | undefined
+    constructor(code: string | null) {
+      super('new row violates check constraint: failing row contains (Gym)')
+      this.code = code ?? undefined
+    }
   }
 
-  /** Every statement that binds `bad` fails; the rest claim every series they name. */
-  function failingOn(bad: string): (call: Call) => unknown[] {
-    return (call) => {
-      if (call.params.includes(bad)) throw new RowFailure('check constraint failed for "Gym"')
+  /** Every error the proxy threw, in order. */
+  let thrown: DriverFailure[] = []
+
+  /** Every statement that binds one of `bad` fails with `code`; the rest claim every series they name. */
+  function failingOn(bad: readonly string[], code: string | null = CHECK_VIOLATION) {
+    return (call: Call): unknown[] => {
+      if (bad.some((id) => call.params.includes(id))) {
+        const failure = new DriverFailure(code)
+        thrown.push(failure)
+        throw failure
+      }
       return CLAIMED_ALL(call)
     }
   }
 
+  /** The driver error under what the write rejected with: drizzle wraps it. */
+  async function rejection(write: Promise<unknown>): Promise<unknown> {
+    try {
+      await write
+    } catch (error) {
+      return unwrapQueryError(error)
+    }
+    throw new Error('the write did not reject')
+  }
+
+  beforeEach(() => {
+    thrown = []
+  })
+
   it('retries a failed shared statement one series at a time: the rest still generate', async () => {
-    proxy.respond = failingOn(SERIES)
+    proxy.respond = failingOn([SERIES])
 
     const result = await writeGuardedGenerations([
       { series: other, plan: { rows: otherRows, generatedThrough: NEXT_MARK } },
@@ -394,8 +432,8 @@ describe('writeGuardedGenerations, a series whose own write fails', () => {
     ])
 
     expect(result).toEqual([
-      { claimed: true, inserted: 3 },
-      { claimed: false, inserted: 0 },
+      { claimed: true, inserted: 3, failed: false },
+      { claimed: false, inserted: 0, failed: true },
     ])
     // The shared statement, then each series alone, in id order.
     expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
@@ -403,14 +441,32 @@ describe('writeGuardedGenerations, a series whose own write fails', () => {
       guardedInsert(1, 2),
       guardedInsert(1, 3),
     ])
-    // The bad series is reported by its id and the error's name: no title, no statement.
     expect(logger.error).toHaveBeenCalledTimes(1)
-    expect(logger.error).toHaveBeenCalledWith({ seriesId: SERIES, errorName: 'RowFailure' }, FAILED)
-    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('Gym')
+    expect(logger.error).toHaveBeenCalledWith(
+      { seriesId: SERIES, error: expect.anything() },
+      FAILED,
+    )
+  })
+
+  it('logs the failed series’ error as the logger’s allowlist keeps it: code and constraint, no row', async () => {
+    proxy.respond = failingOn([SERIES])
+
+    await writeGuardedGenerations([
+      { series: other, plan: { rows: otherRows, generatedThrough: NEXT_MARK } },
+      { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
+    ])
+
+    const [[fields]] = vi.mocked(logger.error).mock.calls as unknown as [[{ error: unknown }]]
+    // Its own statement's error: the one thrown for the series alone.
+    expect(unwrapQueryError(fields.error)).toBe(thrown[1])
+    const logged = JSON.stringify(serializeLoggedError(fields.error))
+    expect(logged).toContain(CHECK_VIOLATION)
+    expect(logged).toContain(CONSTRAINT)
+    expect(logged).not.toContain('Gym')
   })
 
   it('retries a failed mark-only claim one series at a time', async () => {
-    proxy.respond = failingOn(THIRD)
+    proxy.respond = failingOn([THIRD])
 
     const result = await writeGuardedGenerations([
       { series: third, plan: { rows: [], generatedThrough: NEXT_MARK } },
@@ -418,19 +474,95 @@ describe('writeGuardedGenerations, a series whose own write fails', () => {
     ])
 
     expect(result).toEqual([
-      { claimed: false, inserted: 0 },
-      { claimed: true, inserted: 0 },
+      { claimed: false, inserted: 0, failed: true },
+      { claimed: true, inserted: 0, failed: false },
     ])
     expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
       markOnlyClaim(2),
       markOnlyClaim(1),
       markOnlyClaim(1),
     ])
-    expect(logger.error).toHaveBeenCalledWith({ seriesId: THIRD, errorName: 'RowFailure' }, FAILED)
+    expect(logger.error).toHaveBeenCalledWith({ seriesId: THIRD, error: expect.anything() }, FAILED)
+  })
+
+  it.each([DEADLOCK, SERIALIZATION_FAILURE])(
+    'retries a shared statement aborted with %s one series at a time',
+    async (code) => {
+      // Aborted once, as a deadlock victim is: each series alone then goes through.
+      proxy.respond = (call) => {
+        if (proxy.calls.length === 1) throw new DriverFailure(code)
+        return CLAIMED_ALL(call)
+      }
+
+      const result = await writeGuardedGenerations([
+        { series: other, plan: { rows: otherRows, generatedThrough: NEXT_MARK } },
+        { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
+      ])
+
+      expect(result).toEqual([
+        { claimed: true, inserted: 3, failed: false },
+        { claimed: true, inserted: 2, failed: false },
+      ])
+      expect(proxy.calls).toHaveLength(3)
+      expect(logger.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([CONNECTION_FAILURE, null])(
+    'rethrows a shared statement’s failure that is no row’s own (%s), retrying nothing',
+    async (code) => {
+      proxy.respond = failingOn([SERIES], code)
+
+      const failure = await rejection(
+        writeGuardedGenerations([
+          { series: other, plan: { rows: otherRows, generatedThrough: NEXT_MARK } },
+          { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
+        ]),
+      )
+
+      expect(failure).toBe(thrown[0])
+      expect(proxy.calls).toHaveLength(1)
+      expect(logger.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rethrows a series’ own retry that fails for no row’s reason', async () => {
+    // The shared statement deadlocks; then the connection goes.
+    proxy.respond = () => {
+      const failure = new DriverFailure(proxy.calls.length === 1 ? DEADLOCK : CONNECTION_FAILURE)
+      thrown.push(failure)
+      throw failure
+    }
+
+    const failure = await rejection(
+      writeGuardedGenerations([
+        { series: other, plan: { rows: otherRows, generatedThrough: NEXT_MARK } },
+        { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
+      ]),
+    )
+
+    expect(failure).toBe(thrown[1])
+    expect(proxy.calls).toHaveLength(2)
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('rethrows the shared statement’s error when every series alone fails too', async () => {
+    proxy.respond = failingOn([SERIES, OTHER])
+
+    const failure = await rejection(
+      writeGuardedGenerations([
+        { series: other, plan: { rows: otherRows, generatedThrough: NEXT_MARK } },
+        { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
+      ]),
+    )
+
+    expect(failure).toBe(thrown[0])
+    expect(proxy.calls).toHaveLength(3)
+    expect(logger.error).not.toHaveBeenCalled()
   })
 
   it('reports a lone series’ failed statement without sending it again', async () => {
-    proxy.respond = failingOn(SERIES)
+    proxy.respond = failingOn([SERIES])
 
     const result = await writeGuardedGenerations([
       { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
@@ -438,8 +570,8 @@ describe('writeGuardedGenerations, a series whose own write fails', () => {
     ])
 
     expect(result).toEqual([
-      { claimed: false, inserted: 0 },
-      { claimed: true, inserted: 0 },
+      { claimed: false, inserted: 0, failed: true },
+      { claimed: true, inserted: 0, failed: false },
     ])
     expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
       guardedInsert(1, 2),
