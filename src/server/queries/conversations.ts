@@ -2,6 +2,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
 import { eq, and, isNull, gt, desc, asc, ne, sql, type SQL } from 'drizzle-orm'
+import { isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE, shownCutOffs } from '@/lib/chat/cut-off'
 import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
 import type { ModelTier } from '@/lib/chat/model-tiers'
@@ -59,12 +60,25 @@ export interface ConversationRow {
 }
 
 // cybond-specs#48: a charged tool-only turn stores an empty reply row, always
-// right after its user row, so the newest two rows hold the newest text.
-const PREVIEW_ROWS = 2
+// right after its user row. #50: that user row may be the hidden confirm signal.
+// The newest three rows hold the newest text a person saw.
+const PREVIEW_ROWS = 3
 
-/** The newest row's text, past an empty reply row (newest first); '' when it is not plain text. */
-function previewText(contents: readonly unknown[]): string {
-  const newest = contents.find((content) => content !== '')
+interface PreviewRow {
+  readonly role: string
+  readonly content: unknown
+}
+
+/**
+ * The newest shown row's text (newest first), past an empty reply row and the
+ * hidden confirm signal; '' when it is not plain text.
+ */
+function previewText(rows: readonly PreviewRow[]): string {
+  const newest = rows.find(
+    ({ role, content }) =>
+      content !== '' &&
+      !(role === 'user' && typeof content === 'string' && isHiddenSignal(content)),
+  )?.content
   return typeof newest === 'string' ? newest : ''
 }
 
@@ -104,7 +118,7 @@ export async function listConversations(): Promise<ConversationRow[]> {
       .orderBy(desc(messages.createdAt))
       .limit(PREVIEW_ROWS)
 
-    const preview = previewText(lastMsgs.map((m) => m.content)).slice(0, 80)
+    const preview = previewText(lastMsgs).slice(0, 80)
 
     result.push({
       id: row.id,

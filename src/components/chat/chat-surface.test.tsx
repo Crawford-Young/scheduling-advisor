@@ -1340,4 +1340,101 @@ describe('ChatSurface', () => {
     renderSurface()
     expect(capturedCarriedProposals).toBeUndefined()
   })
+
+  // cybond-specs#50: a card pressed while a turn runs would POST into the
+  // turn lock (409), so its line waits for the turn to end.
+  describe('card lines during a turn', () => {
+    const FIRST = '[CONFIRMED] Gym'
+    const SECOND = '[CONFIRMED] Run'
+
+    function surface(awaitingReply = false): React.JSX.Element {
+      return (
+        <ChatSurface
+          conversation={existingConversation}
+          initialMessages={initialMessages}
+          initialTokenBalance={50}
+          awaitingReply={awaitingReply}
+        />
+      )
+    }
+
+    function press(content: string): void {
+      act(() => capturedAppend?.({ role: 'user', content }))
+    }
+
+    it.each(['submitted', 'streaming'] as const)('holds the line while %s', (status) => {
+      useChatStatus = status
+      const view = render(surface())
+      press(FIRST)
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      useChatStatus = 'ready'
+      view.rerender(surface())
+      expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith({ text: FIRST })
+    })
+
+    it('sends held lines one turn at a time, in order', () => {
+      useChatStatus = 'streaming'
+      const view = render(surface())
+      press(FIRST)
+      press(SECOND)
+      sendMessageMock.mockImplementationOnce(() => {
+        useChatStatus = 'submitted'
+        return Promise.resolve()
+      })
+      useChatStatus = 'ready'
+      view.rerender(surface())
+      expect(sendMessageMock.mock.calls).toEqual([[{ text: FIRST }]])
+      useChatStatus = 'ready'
+      view.rerender(surface())
+      expect(sendMessageMock.mock.calls).toEqual([[{ text: FIRST }], [{ text: SECOND }]])
+    })
+
+    it('holds the line while a reply from before a reload is still coming', () => {
+      const view = render(surface(true))
+      press(FIRST)
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      view.rerender(surface(false))
+      expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith({ text: FIRST })
+    })
+
+    it('keeps the line held behind a failed turn, so its Retry stays offered', () => {
+      useChatStatus = 'streaming'
+      const view = render(surface())
+      press(FIRST)
+      useChatStatus = 'error'
+      useChatError = new Error(CHAT_STREAM_ERROR_MESSAGE)
+      view.rerender(surface())
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      useChatStatus = 'ready'
+      useChatError = undefined
+      view.rerender(surface())
+      expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith({ text: FIRST })
+    })
+
+    it('keeps the line held behind a refused reply', async () => {
+      useChatMessages = [uiMessage('u1', 'user', 'hi')]
+      useChatStatus = 'streaming'
+      const view = render(surface())
+      press(FIRST)
+      useChatStatus = 'ready'
+      await act(async () => {
+        const done = capturedOnFinish?.({
+          messages: useChatMessages,
+          finishReason: 'content-filter',
+        })
+        view.rerender(surface())
+        await done
+      })
+      expect(screen.getByTestId('panel-error')).toBeInTheDocument()
+      expect(sendMessageMock).not.toHaveBeenCalled()
+    })
+
+    it('sends at once when no turn is running, even beside an error row', () => {
+      useChatStatus = 'error'
+      useChatError = new Error(CHAT_STREAM_ERROR_MESSAGE)
+      render(surface())
+      press(FIRST)
+      expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith({ text: FIRST })
+    })
+  })
 })

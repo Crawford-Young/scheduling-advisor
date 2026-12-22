@@ -4,7 +4,7 @@ import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import Link from 'next/link'
 import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
-import { Send } from 'lucide-react'
+import { ArrowDown, Send } from 'lucide-react'
 import { ProposeEventResult, ToolResultRenderer } from '@/components/chat/tool-result-renderer'
 import type {
   AppEvent,
@@ -15,6 +15,7 @@ import type {
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
+import { isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
@@ -50,6 +51,16 @@ const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 function scrollBehavior(): ScrollBehavior {
   return window.matchMedia(REDUCED_MOTION_QUERY).matches ? 'auto' : 'smooth'
 }
+
+// cybond-specs#50: new content is followed only from this close to the end.
+const FOLLOW_THRESHOLD_PX = 80
+const JUMP_TO_LATEST_LABEL = 'Jump to latest message'
+
+/** A user turn the person sees as their own send. */
+function isOwnLine(message: UIMessage): boolean {
+  return message.role === 'user' && !isHiddenSignal(extractText(message.parts))
+}
+
 const RETRY_LABEL = 'Retry'
 // /api/chat refuses the request itself with these (bad body, conversation not
 // the caller's): a Retry resends the same request and fails the same way (#383).
@@ -288,9 +299,46 @@ export function ChatMessagesPanel({
     el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`
   }, [input])
 
-  React.useEffect(() => {
+  const logRef = React.useRef<HTMLDivElement>(null)
+  const followingRef = React.useRef(true)
+  const lastScrollTopRef = React.useRef(0)
+  const seenOwnLinesRef = React.useRef(new Set<string>())
+  const [scrolledUp, setScrolledUp] = React.useState(false)
+
+  const scrollToLatest = React.useCallback((): void => {
+    followingRef.current = true
+    setScrolledUp(false)
     bottomRef.current?.scrollIntoView({ behavior: scrollBehavior() })
-  }, [messages])
+  }, [])
+
+  // A new send of the person's own always scrolls down; anything else only
+  // while they are at the end. Ids are remembered, so a refused send being
+  // taken back is not read as a new one.
+  React.useEffect(() => {
+    const seen = seenOwnLinesRef.current
+    const sent = messages.filter((m) => isOwnLine(m) && !seen.has(m.id))
+    sent.forEach((m) => seen.add(m.id))
+    if (sent.length > 0 || followingRef.current) scrollToLatest()
+  }, [messages, scrollToLatest])
+
+  // Only an upward move stops following: a smooth scroll of our own reports
+  // positions short of the end on its way down.
+  function onScroll(e: React.UIEvent<HTMLDivElement>): void {
+    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget
+    const movedUp = scrollTop < lastScrollTopRef.current
+    lastScrollTopRef.current = scrollTop
+    const atEnd = scrollHeight - scrollTop - clientHeight <= FOLLOW_THRESHOLD_PX
+    if (!atEnd && !movedUp) return
+    followingRef.current = atEnd
+    setScrolledUp(!atEnd)
+  }
+
+  // The button unmounts on press, so the log takes its focus (not the composer,
+  // which would open a phone's keyboard).
+  function jumpToLatest(): void {
+    logRef.current?.focus({ preventScroll: true })
+    scrollToLatest()
+  }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -303,151 +351,172 @@ export function ChatMessagesPanel({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        {messages.length === 0 && (
-          <div className="flex flex-col items-center gap-3 pt-8">
-            <CyAvatar size="md" />
-            <p className="text-muted-foreground text-center text-sm">
-              Ask me anything about your schedule.
-            </p>
-          </div>
-        )}
-        {messages.map((message, index) => {
-          if (isCutOffMessage(message)) {
-            // #894: a turn its deadline cut short, replayed after a reload. Only
-            // the newest one, with nothing running and no error row, offers Retry.
-            const retryable = index === messages.length - 1 && !isLoading && !recovery
-            return (
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={logRef}
+          tabIndex={-1}
+          onScroll={onScroll}
+          className="h-full space-y-4 overflow-y-auto p-4"
+          data-testid="chat-scroll"
+        >
+          {messages.length === 0 && (
+            <div className="flex flex-col items-center gap-3 pt-8">
+              <CyAvatar size="md" />
+              <p className="text-muted-foreground text-center text-sm">
+                Ask me anything about your schedule.
+              </p>
+            </div>
+          )}
+          {messages.map((message, index) => {
+            if (isCutOffMessage(message)) {
+              // #894: a turn its deadline cut short, replayed after a reload. Only
+              // the newest one, with nothing running and no error row, offers Retry.
+              const retryable = index === messages.length - 1 && !isLoading && !recovery
+              return (
+                <div key={message.id} className="flex justify-start gap-2">
+                  <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                  <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+                    <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
+                    {retryable && (
+                      // A bare call: the click event must never reach regenerate (#486).
+                      <Button type="button" variant="ghost" size="sm" onClick={() => onRetry?.()}>
+                        {RETRY_LABEL}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )
+            }
+            const text = extractText(message.parts)
+            if (message.role === 'user' && isHiddenSignal(text)) return null
+            if (message.role !== 'user' && !text && !message.parts.some(drawsSomething)) return null
+            return message.role === 'user' ? (
+              <div key={message.id} className="flex justify-end">
+                <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
+                  <p className="text-accent-foreground text-sm whitespace-pre-wrap">{text}</p>
+                </div>
+              </div>
+            ) : (
               <div key={message.id} className="flex justify-start gap-2">
                 <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-                <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
-                  <p className="text-muted-foreground text-sm">{CUT_OFF_NOTE}</p>
-                  {retryable && (
-                    // A bare call: the click event must never reach regenerate (#486).
-                    <Button type="button" variant="ghost" size="sm" onClick={() => onRetry?.()}>
-                      {RETRY_LABEL}
-                    </Button>
+                <div className="max-w-[85%] min-w-0 space-y-2">
+                  {text && (
+                    <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
+                      <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
+                    </div>
                   )}
+                  {message.parts.map((part) => {
+                    const toolResult = toToolResultPart(part)
+                    if (!toolResult) return null
+                    return (
+                      <ToolResultRenderer
+                        key={toolResult.toolCallId}
+                        toolInvocation={toolResult}
+                        append={append}
+                        onScheduleUpdate={onScheduleUpdate}
+                        onItemConfirmed={onItemConfirmed}
+                        onEventProposed={onEventProposed}
+                        onEventResolved={onEventResolved}
+                        inlineDayPreview={inlineDayPreview}
+                      />
+                    )
+                  })}
                 </div>
               </div>
             )
-          }
-          const text = extractText(message.parts)
-          if (message.role !== 'user' && !text && !message.parts.some(drawsSomething)) return null
-          return message.role === 'user' ? (
-            <div key={message.id} className="flex justify-end">
-              <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
-                <p className="text-accent-foreground text-sm whitespace-pre-wrap">{text}</p>
+          })}
+          {carriedProposals?.map((p) => (
+            <div key={p.toolCallId} className="flex justify-start gap-2">
+              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+              <div className="max-w-[85%] min-w-0">
+                <ProposeEventResult
+                  toolCallId={p.toolCallId}
+                  result={{
+                    title: p.title,
+                    date: p.date,
+                    start: p.start,
+                    end: p.end,
+                    description: p.description,
+                    recurrence: p.recurrence,
+                    recurrenceDays: p.recurrenceDays,
+                    recurrenceCount: p.recurrenceCount,
+                    details: p.details,
+                    color: p.color,
+                    templateName: p.templateName,
+                  }}
+                  append={append}
+                  onEventProposed={onEventProposed}
+                  onEventResolved={onEventResolved}
+                  inlineDayPreview={inlineDayPreview}
+                />
+              </div>
+            </div>
+          ))}
+          {recovery ? (
+            <div className="flex justify-start gap-2">
+              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+              <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
+                <p role="alert" className="text-destructive-text text-sm">
+                  {recovery.message}
+                </p>
+                {recovery.action === null ? null : recovery.action?.href ? (
+                  // A replaced composer (zero balance) already offers this link; one is enough.
+                  inputReplacement === undefined && (
+                    <Button asChild variant="ghost" size="sm">
+                      <Link href={recovery.action.href}>{recovery.action.label}</Link>
+                    </Button>
+                  )
+                ) : (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    // Bare calls: the click event must never reach regenerate (#486).
+                    onClick={() =>
+                      (recovery.action?.reload ? onReload : (recovery.action?.run ?? onRetry))?.()
+                    }
+                  >
+                    {recovery.action?.label ?? RETRY_LABEL}
+                  </Button>
+                )}
               </div>
             </div>
           ) : (
-            <div key={message.id} className="flex justify-start gap-2">
-              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-              <div className="max-w-[85%] min-w-0 space-y-2">
-                {text && (
-                  <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
-                    <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
-                  </div>
-                )}
-                {message.parts.map((part) => {
-                  const toolResult = toToolResultPart(part)
-                  if (!toolResult) return null
-                  return (
-                    <ToolResultRenderer
-                      key={toolResult.toolCallId}
-                      toolInvocation={toolResult}
-                      append={append}
-                      onScheduleUpdate={onScheduleUpdate}
-                      onItemConfirmed={onItemConfirmed}
-                      onEventProposed={onEventProposed}
-                      onEventResolved={onEventResolved}
-                      inlineDayPreview={inlineDayPreview}
-                    />
-                  )
-                })}
-              </div>
-            </div>
-          )
-        })}
-        {carriedProposals?.map((p) => (
-          <div key={p.toolCallId} className="flex justify-start gap-2">
-            <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-            <div className="max-w-[85%] min-w-0">
-              <ProposeEventResult
-                toolCallId={p.toolCallId}
-                result={{
-                  title: p.title,
-                  date: p.date,
-                  start: p.start,
-                  end: p.end,
-                  description: p.description,
-                  recurrence: p.recurrence,
-                  recurrenceDays: p.recurrenceDays,
-                  recurrenceCount: p.recurrenceCount,
-                  details: p.details,
-                  color: p.color,
-                  templateName: p.templateName,
-                }}
-                append={append}
-                onEventProposed={onEventProposed}
-                onEventResolved={onEventResolved}
-                inlineDayPreview={inlineDayPreview}
-              />
-            </div>
-          </div>
-        ))}
-        {recovery ? (
-          <div className="flex justify-start gap-2">
-            <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-            <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
-              <p role="alert" className="text-destructive-text text-sm">
-                {recovery.message}
-              </p>
-              {recovery.action === null ? null : recovery.action?.href ? (
-                // A replaced composer (zero balance) already offers this link; one is enough.
-                inputReplacement === undefined && (
-                  <Button asChild variant="ghost" size="sm">
-                    <Link href={recovery.action.href}>{recovery.action.label}</Link>
-                  </Button>
-                )
-              ) : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  // Bare calls: the click event must never reach regenerate (#486).
-                  onClick={() =>
-                    (recovery.action?.reload ? onReload : (recovery.action?.run ?? onRetry))?.()
-                  }
+            isLoading && (
+              <div className="flex justify-start gap-2">
+                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                <div
+                  className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2"
+                  data-testid="loading-dots"
                 >
-                  {recovery.action?.label ?? RETRY_LABEL}
-                </Button>
-              )}
-            </div>
-          </div>
-        ) : (
-          isLoading && (
-            <div className="flex justify-start gap-2">
-              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-              <div
-                className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2"
-                data-testid="loading-dots"
-              >
-                <div className="flex gap-1">
-                  <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
-                  <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
-                    •
-                  </span>
-                  <span className="text-muted-foreground [animation-delay:0.2s] motion-safe:animate-bounce">
-                    •
-                  </span>
+                  <div className="flex gap-1">
+                    <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
+                    <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
+                      •
+                    </span>
+                    <span className="text-muted-foreground [animation-delay:0.2s] motion-safe:animate-bounce">
+                      •
+                    </span>
+                  </div>
+                  {loadingNote && <LiveNote text={loadingNote} />}
                 </div>
-                {loadingNote && <LiveNote text={loadingNote} />}
               </div>
-            </div>
-          )
+            )
+          )}
+          <div ref={bottomRef} />
+        </div>
+        {scrolledUp && (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={JUMP_TO_LATEST_LABEL}
+            onClick={jumpToLatest}
+            className="bg-background absolute bottom-3 left-1/2 size-11 -translate-x-1/2 rounded-full shadow-md"
+          >
+            <ArrowDown className="h-4 w-4" aria-hidden />
+          </Button>
         )}
-        <div ref={bottomRef} />
       </div>
 
       {inputReplacement ?? (

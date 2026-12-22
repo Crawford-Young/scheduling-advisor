@@ -21,6 +21,7 @@ import {
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
+import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence type from the card.
@@ -346,7 +347,7 @@ export function EventProposalCard({
     const recurringNote = recurrence ? ' (recurring)' : ''
     append?.({
       role: 'user',
-      content: `[CONFIRMED] ${title} — ${date} ${start}–${end}${recurringNote}`,
+      content: `${CONFIRMED_SIGNAL_PREFIX}${title} — ${date} ${start}–${end}${recurringNote}`,
     })
     onConfirmed(
       recurrence

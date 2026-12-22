@@ -107,6 +107,19 @@ describe('listConversations', () => {
     expect(result[0]!.lastMessagePreview).toBe('Show my balance')
   })
 
+  // cybond-specs#50: the hidden confirm signal is no message either, even when
+  // its turn failed or only called a tool and it is still the newest text.
+  it('reads past the hidden confirm signal to the message before it', async () => {
+    mockMsgLimit.mockResolvedValueOnce([
+      { content: '[CONFIRMED] Standup', role: 'user' },
+      { content: '', role: 'assistant' },
+      { content: 'Add a standup', role: 'user' },
+    ])
+    const result = await listConversations()
+    expect(result[0]!.lastMessagePreview).toBe('Add a standup')
+    expect(mockMsgLimit).toHaveBeenCalledWith(3)
+  })
+
   // #894: a cut-off marker is no message; the preview reads the conversation's
   // own newest rows past it, in SQL.
   it('reads its preview from the conversation’s own rows, past any cut-off marker', async () => {

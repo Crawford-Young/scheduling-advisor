@@ -240,6 +240,9 @@ test.describe('Cy proposes a measure entry', () => {
     expect(followUps[0]).toContain(
       `[CONFIRMED] Logged ${PROPOSED_AMOUNT} for ${MEASURE_NAME} on ${date}`,
     )
+    // cybond-specs#50: the model reads the signal; the transcript never shows it.
+    await expect(page.getByText(FOLLOW_UP_REPLY, { exact: true })).toBeVisible()
+    await expect(page.getByText('[CONFIRMED]')).toHaveCount(0)
     expect(await measureEntriesOf(owner.id)).toEqual([
       seeded,
       { measureId, value: PROPOSED_KG, localDate: date, source: 'cy' },

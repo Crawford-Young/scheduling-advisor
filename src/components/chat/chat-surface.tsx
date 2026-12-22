@@ -232,13 +232,35 @@ export function ChatSurface({
   // Card-driven transcript lines ([CONFIRMED]/[DENY]/[CONFIRM]) are user turns;
   // ai@7 has no `append`, so wrap `sendMessage`. The conversation already exists
   // by the time a card resolves, so the transport body carries its id.
-  const append = React.useCallback(
-    (message: ChatAppendMessage): void => {
+  const sendCardLine = React.useCallback(
+    (content: string): void => {
       unsentRef.current = { composerText: null }
-      void sendMessage({ text: message.content })
+      void sendMessage({ text: content })
     },
     [sendMessage],
   )
+
+  // cybond-specs#50: a card can be pressed while its reply still streams, and a
+  // second POST then meets the turn lock (409) and the line is lost. It waits.
+  const [heldLines, setHeldLines] = React.useState<readonly string[]>([])
+  const append = React.useCallback(
+    (message: ChatAppendMessage): void => {
+      if (isLoading) setHeldLines((held) => [...held, message.content])
+      else sendCardLine(message.content)
+    },
+    [isLoading, sendCardLine],
+  )
+
+  // One held line per turn. They stay held behind a failed or refused turn, so
+  // its Retry stays offered, and go once a turn ends well. Declared after the
+  // effect that swaps in a reloaded history, so the line is added to that.
+  React.useEffect(() => {
+    const [next, ...rest] = heldLines
+    if (next === undefined || isLoading || error !== undefined || refused) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setHeldLines(rest)
+    sendCardLine(next)
+  }, [heldLines, isLoading, error, refused, sendCardLine])
 
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
