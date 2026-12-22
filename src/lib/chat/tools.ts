@@ -131,6 +131,28 @@ const NOT_SIGNED_IN: ToolError = { error: 'Not signed in' }
 const MEASURE_NOT_FOUND: ToolError = { error: 'Measure not found' }
 const TEMPLATE_NOT_FOUND: ToolError = { error: 'Template not found' }
 
+/**
+ * What updateEvent and deleteEvent answer in a request whose latest user turn
+ * is not an older card's `[CONFIRM]` line (cybond-specs#52): nothing is read or
+ * written, and the model is pointed at the card that makes a change.
+ */
+export const UNCONFIRMED_WRITE_REFUSAL =
+  'Nothing was changed: updateEvent and deleteEvent run only for a [CONFIRM] line ' +
+  'from an earlier card. To change or remove an event, call proposeAction.'
+const UNCONFIRMED_WRITE: ToolError = { error: UNCONFIRMED_WRITE_REFUSAL }
+
+/** What the chat request's own turn tells its tools (cybond-specs#52). */
+export interface ChatToolTurn {
+  /**
+   * The request's latest user turn is the `[CONFIRM] <summary>` line an older
+   * action card sends (`isConfirmSignal`): the only turn in which updateEvent
+   * and deleteEvent write. A data flag, never a narrower tool list, so the
+   * tools sent to the model, and the prompt cache over them, are the same in
+   * every request.
+   */
+  readonly legacyConfirm: boolean
+}
+
 /** Keys of a template proposal that only the card needs. */
 const CARD_ONLY_KEYS: ReadonlySet<string> = new Set(['details', 'color'])
 
@@ -243,13 +265,16 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * at that request's deadline. `refs` is the request's one ref table, the one
  * its context block was built with (cybond-specs#52): every reported event and
  * habit is named by its ref, and updateEvent, deleteEvent and proposeAction
- * take a ref and resolve it through the table, never an id.
+ * take a ref and resolve it through the table, never an id. `turn` gates
+ * updateEvent and deleteEvent: outside an older card's `[CONFIRM]` turn they
+ * refuse before any read and write nothing.
  */
 export function buildChatTools(
   userId: string,
   timeZone: string,
   requestStartedMs: number,
   refs: TurnRefs,
+  turn: ChatToolTurn,
 ): ChatToolSet {
   // Formats each reported event's `start` in the viewer's zone; its `now` is unused.
   const clock = contextClock(new Date(requestStartedMs), timeZone)
@@ -395,7 +420,9 @@ export function buildChatTools(
         return buildMeasureProposal(measure, input, localDateKey(new Date(), timeZone))
       },
     }),
-    // ── Mutation tools (only after [CONFIRM]) ───────────────────────────────
+    // ── Mutation tools ──────────────────────────────────────────────────────
+    // createEvent and createEvents are outside the advisor's list. updateEvent
+    // and deleteEvent write only in a [CONFIRM] turn (`turn.legacyConfirm`).
     createEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.createEvent,
       execute: async (props) => {
@@ -425,6 +452,7 @@ export function buildChatTools(
       ...CHAT_TOOL_DEFINITIONS.updateEvent,
       // The expectations check the target and never reach the write.
       execute: async ({ id: ref, addDetails, expectedTitle, expectedStart, ...change }) => {
+        if (!turn.legacyConfirm) return UNCONFIRMED_WRITE
         // An invalid addition fails before any read of the event.
         const cleaned =
           addDetails === undefined
@@ -453,6 +481,7 @@ export function buildChatTools(
     deleteEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.deleteEvent,
       execute: async ({ id: ref, expectedTitle, expectedStart }) => {
+        if (!turn.legacyConfirm) return UNCONFIRMED_WRITE
         const expected = { expectedTitle, expectedStart }
         const target = await checkedTarget(userId, refs, ref, expected, timeZone)
         return isToolError(target) ? target : deleteChatEvent(userId, target.id)

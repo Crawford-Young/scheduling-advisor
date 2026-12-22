@@ -488,7 +488,67 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       expect.any(Number),
       expect.any(Object),
+      { legacyConfirm: false },
     )
+  })
+
+  // cybond-specs#52: Cy's updateEvent and deleteEvent run only in a request
+  // whose latest user turn is an older card's [CONFIRM] line; the route reads
+  // that from the turn it stores and hands the tools the fact, not a new tool list.
+  describe('tells the tools whether the latest user turn is a [CONFIRM] line', () => {
+    // A question left unanswered, so a record-only line still reaches the model.
+    const UNANSWERED = [{ role: 'user', content: 'Plan my week' }]
+
+    it.each([
+      { turn: 'a typed message', sent: ['Delete my standup'], confirm: false },
+      { turn: "an older card's [CONFIRM] line", sent: ['[CONFIRM] Delete Standup'], confirm: true },
+      { turn: 'a [CONFIRMED] line', sent: ['[CONFIRMED] Delete Standup'], confirm: false },
+      { turn: 'a bare [DENY]', sent: ['[DENY]'], confirm: false },
+      { turn: 'a named [DENY]', sent: ['[DENY] Delete Standup'], confirm: false },
+      {
+        turn: 'a reasoned [DENY]',
+        sent: ['[DENY] Delete Standup reason: keep it'],
+        confirm: false,
+      },
+      {
+        turn: 'a typed turn after a [CONFIRM] line',
+        sent: ['[CONFIRM] Delete Standup', 'Actually, wait'],
+        confirm: false,
+      },
+      {
+        turn: 'a [CONFIRM] line after a typed turn',
+        sent: ['Actually, wait', '[CONFIRM] Delete Standup'],
+        confirm: true,
+      },
+    ])('$turn: legacyConfirm $confirm', async ({ sent, confirm }) => {
+      mockAuthed()
+      mockHistory.mockResolvedValue(UNANSWERED)
+      onTestFinished(() => {
+        mockHistory.mockResolvedValue([])
+      })
+      await POST(
+        makeRequest({
+          messages: sent.map((content) => ({ role: 'user', content })),
+          conversationId: CONVO_ID,
+        }),
+      )
+      expect(streamText).toHaveBeenCalledTimes(1)
+      expect(buildChatTools).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(buildChatTools).mock.calls[0]![4]).toEqual({ legacyConfirm: confirm })
+    })
+
+    it('sends the model the same tools either way, so the cached prefix holds', async () => {
+      const sentTools = async (content: string): Promise<string> => {
+        vi.mocked(streamText).mockClear()
+        mockAuthed()
+        await POST(makeRequest({ messages: [{ role: 'user', content }], conversationId: CONVO_ID }))
+        const { tools } = vi.mocked(streamText).mock.calls[0]![0]
+        return JSON.stringify(
+          Object.entries(tools!).map(([name, tool]) => [name, tool.description]),
+        )
+      }
+      expect(await sentTools('Delete my standup')).toBe(await sentTools('[CONFIRM] Delete Standup'))
+    })
   })
 
   // cybond-specs#52: the refs the context block names are the ones the tools
@@ -531,6 +591,7 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       REQUEST_START,
       expect.any(Object),
+      { legacyConfirm: false },
     )
   })
 

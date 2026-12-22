@@ -20,7 +20,7 @@ import {
   type ToolSet,
   type UIMessageChunk,
 } from 'ai'
-import { isRecordOnlySignal } from '@/lib/chat/card-signal'
+import { isConfirmSignal, isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
@@ -368,7 +368,15 @@ export async function POST(req: NextRequest): Promise<Response> {
       messages: buildChatMessages(toModelTurns(history), await mode.buildContext(timeZone, refs)),
       // The stable, cached system prompt.
       instructions: buildChatInstructions(mode.buildSystem()),
-      tools: pickTools(buildChatTools(userId, timeZone, requestStartedAt, refs), mode.toolNames),
+      // cybond-specs#52: updateEvent and deleteEvent write only when the turn
+      // just stored is an older card's [CONFIRM] line. The same tools go to
+      // the model either way: the gate is data, so the cached prefix holds.
+      tools: pickTools(
+        buildChatTools(userId, timeZone, requestStartedAt, refs, {
+          legacyConfirm: isConfirmSignal(lastMessage.content),
+        }),
+        mode.toolNames,
+      ),
     }
   }
   const inputs = await orEndTurn(readTurnInputs)
