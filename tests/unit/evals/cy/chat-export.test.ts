@@ -540,6 +540,32 @@ describe('scrub rules', () => {
     )
   })
 
+  it('keeps a named [DENY] line as its template: summary and reason scrubbed, dates moved', () => {
+    const scrubber = createScrubber(IDENTITY)
+    expect(
+      scrubber.scrub('[DENY] Call pat@elsewhere.test — 2026-03-04 09:00–10:00', FIXED_SHIFT_DAYS),
+    ).toBe('[DENY] Call [EMAIL] — 2026-02-11 09:00–10:00')
+    expect(
+      scrubber.scrub(
+        '[DENY] Log 79.4 kg for Body weight on 2026-03-04 reason: ask Robin at @patfriend',
+        FIXED_SHIFT_DAYS,
+      ),
+    ).toBe('[DENY] Log 79.4 kg for Body weight on 2026-02-11 reason: ask [OWN_NAME] at [HANDLE]')
+    expect(scrubber.scrub('[DENY] Delete the run · 2026-03-04 · 07:00', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY] Delete the run · 2026-02-11 · 07:00',
+    )
+    expect(scrubber.counts).toMatchObject({ denyLine: 3, email: 1, ownName: 1, handle: 1, date: 3 })
+  })
+
+  it('reads the older reasoned [DENY] line as before, and splits a named one at its first reason', () => {
+    const scrubber = createScrubber(IDENTITY)
+    expect(scrubber.scrub('[DENY] reason: ', FIXED_SHIFT_DAYS)).toBe('[DENY] reason: ')
+    expect(scrubber.scrub('[DENY] Run reason: Robin reason: @patfriend', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY] Run reason: [OWN_NAME] reason: [HANDLE]',
+    )
+    expect(scrubber.counts).toMatchObject({ denyLine: 2, ownName: 1, handle: 1 })
+  })
+
   it('keeps a [CONFIRM] line as its template and scrubs the action', () => {
     const scrubber = createScrubber(IDENTITY)
     expect(
@@ -560,6 +586,13 @@ describe('scrub rules', () => {
     expect(scrubber.scrub('[DENY] reason: confirmed', FIXED_SHIFT_DAYS)).toBe(
       '[DENY] reason: [OWN_NAME]',
     )
+    const reasoned = createScrubber({ name: 'Deny Reason', username: null, email: EMAIL })
+    expect(reasoned.scrub('[DENY] Ask deny reason: Reason', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY] Ask [OWN_NAME] reason: [OWN_NAME]',
+    )
+    expect(reasoned.scrub('[DENY] reason: deny', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY] reason: [OWN_NAME]',
+    )
     expect(scrubber.scrub('[CONFIRMED] Confirm — 2026-03-04 09:00–10:00', FIXED_SHIFT_DAYS)).toBe(
       '[CONFIRMED] [OWN_USERNAME] — 2026-02-11 09:00–10:00',
     )
@@ -567,7 +600,11 @@ describe('scrub rules', () => {
 
   it('scrubs a line that only starts like a template with the ordinary rules', () => {
     expect(scrub('[CONFIRMED] see @patfriend')).toBe('[CONFIRMED] see [HANDLE]')
-    expect(scrub('[DENY] because of @patfriend')).toBe('[DENY] because of [HANDLE]')
+    expect(scrub('[DENY]: because of @patfriend')).toBe('[DENY]: because of [HANDLE]')
+    expect(scrub('[DENY]because of @patfriend')).toBe('[DENY]because of [HANDLE]')
+    const scrubber = createScrubber(IDENTITY)
+    expect(scrubber.scrub('[DENY] ', FIXED_SHIFT_DAYS)).toBe('[DENY] ')
+    expect(scrubber.counts).toMatchObject({ denyLine: 0 })
     expect(scrub('[CONFIRM]: see @patfriend')).toBe('[CONFIRM]: see [HANDLE]')
   })
 
@@ -582,12 +619,15 @@ describe('scrub rules', () => {
     expect(scrubber.scrub('[CONFIRMED] Run — 2026-03-04 18:30–19:15\r', FIXED_SHIFT_DAYS)).toBe(
       '[CONFIRMED] Run — 2026-02-11 18:30–19:15\r',
     )
+    expect(scrubber.scrub('[DENY] Run on 2026-03-04 reason: late\r', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY] Run on 2026-02-11 reason: late\r',
+    )
     expect(scrubber.counts).toMatchObject({
-      denyLine: 2,
+      denyLine: 3,
       confirmLine: 1,
       confirmedLine: 1,
       email: 1,
-      date: 1,
+      date: 2,
     })
     // The fixed word stays out of the rules there too: it is not the account's name.
     const named = createScrubber({ name: 'Deny Confirmed', username: 'confirm', email: EMAIL })
@@ -684,6 +724,11 @@ describe('scrub work', () => {
     ['the account name, then spaces', (length) => `robin${repeated(' ', length)}x`],
     ['short words and numbers, as an address chain', (length) => repeated('ab.1 ', length)],
     ['card lines', (length) => `[CONFIRMED] ${repeated(' — 2026-01-01 09:00–10:00 x', length)}`],
+    ['deny lines full of reasons', (length) => `[DENY] ${repeated('a reason: ', length)}`],
+    [
+      'a deny line that ends in a line separator',
+      (length) => `[DENY] ${repeated(' reason: a', length)}\u2028`,
+    ],
   ]
   /** The shorter line; the longer one is `GROWTH` times as long. */
   const SHORT_LENGTH = 1_024

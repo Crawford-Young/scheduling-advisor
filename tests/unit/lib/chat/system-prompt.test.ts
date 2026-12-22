@@ -40,11 +40,19 @@ describe('buildSystemPrompt', () => {
   it('re-proposes a denied new event with proposeEvent, a denied update or delete with proposeAction', () => {
     const sys = buildSystemPrompt()
     expect(sys).toMatch(
-      /`\[DENY\] reason: \.\.\.` after a proposed new event[^.;]*`proposeEvent` again/,
+      /`\[DENY\] <summary> reason: \.\.\.` after a proposed new event[^.;]*`proposeEvent` again/,
     )
     expect(sys).toMatch(
       /denied update or delete of an existing event is re-proposed with `proposeAction`/,
     )
+  })
+
+  it('names the deny lines the cards send: the proposal summary, then any reason', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toMatch(/deny with a reason \(`\[DENY\] <summary> reason: \.\.\.`\)/)
+    expect(sys).toMatch(/a plain `\[DENY\] <summary>` declines it without a reason/)
+    // The older reason-only shape is no longer what a card writes.
+    expect(sys).not.toMatch(/`\[DENY\] reason:/)
   })
 
   it('no longer lists the direct event-create tools as advisor mutation tools', () => {
@@ -133,7 +141,7 @@ describe('buildSystemPrompt', () => {
     })
 
     it('revises on [DENY] and treats a tool error as nothing shown', () => {
-      expect(sys).toMatch(/\[DENY\] reason: \.\.\.`[^.]*`proposeMeasureEntry` again/i)
+      expect(sys).toMatch(/\[DENY\] <summary> reason: \.\.\.`[^.]*`proposeMeasureEntry` again/i)
       expect(sys).toMatch(/error[^.]*no card was shown/i)
     })
 
