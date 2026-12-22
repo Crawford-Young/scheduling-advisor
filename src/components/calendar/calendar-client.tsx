@@ -279,6 +279,8 @@ interface CalendarClientProps {
    * dialog here.
    */
   readonly shareDetailsByDefault?: boolean
+  /** Google Calendar is already connected, so the empty cue suggests no connect. */
+  readonly calendarConnected?: boolean
   /**
    * Event id → one-line session-plan summary, for events whose own or series
    * plan resolves (built server-side). Feeds the chip popover's session block.
@@ -403,6 +405,7 @@ export function CalendarClient({
   use24h,
   defaultVisibility,
   shareDetailsByDefault = false,
+  calendarConnected = false,
   sessionSummaries = NO_SESSION_SUMMARIES,
   detailViews = NO_DETAIL_VIEWS,
   seriesInfo = NO_SERIES_INFO,
@@ -1157,16 +1160,20 @@ export function CalendarClient({
             className="text-muted-foreground flex items-start gap-2 text-sm"
           >
             <CalendarPlus className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span>
-              Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
-              <Link
-                href="/settings?from=calendar#integrations"
-                className="text-foreground font-medium underline underline-offset-4"
-              >
-                Settings
-              </Link>
-              .
-            </span>
+            {calendarConnected ? (
+              <span>Your calendar is empty. Add an event or a habit.</span>
+            ) : (
+              <span>
+                Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
+                <Link
+                  href="/settings?from=calendar#integrations"
+                  className="text-foreground font-medium underline underline-offset-4"
+                >
+                  Settings
+                </Link>
+                .
+              </span>
+            )}
           </p>
         </div>
       )}

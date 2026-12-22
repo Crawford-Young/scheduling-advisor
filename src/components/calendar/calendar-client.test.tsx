@@ -1148,9 +1148,10 @@ function resetMocks(): void {
 describe('CalendarClient — empty calendar cue', () => {
   beforeEach(resetMocks)
 
-  function renderWith(events: typeof EVENTS | []): void {
+  function renderWith(events: typeof EVENTS | [], calendarConnected?: boolean): void {
     render(
       <CalendarClient
+        calendarConnected={calendarConnected}
         date={WEEK_START}
         events={events}
         wakeHour={9}
@@ -1173,6 +1174,14 @@ describe('CalendarClient — empty calendar cue', () => {
       'href',
       '/settings?from=calendar#integrations',
     )
+  })
+
+  it('with Google Calendar already connected, says the calendar is empty with no connect prompt', () => {
+    renderWith([], true)
+    const cue = screen.getByTestId('calendar-empty-cue')
+    expect(cue).toHaveTextContent('Your calendar is empty. Add an event or a habit.')
+    expect(cue).not.toHaveTextContent(/Google|connect|Settings/i)
+    expect(within(cue).queryByRole('link')).not.toBeInTheDocument()
   })
 
   it('keeps the week grid and the Add menu alongside the cue', () => {

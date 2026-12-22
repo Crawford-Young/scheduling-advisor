@@ -1,6 +1,7 @@
 import { getTableName } from 'drizzle-orm'
-import { getTableConfig } from 'drizzle-orm/pg-core'
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core'
 import * as schema from '@/db/schema'
+import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import {
   events,
   checkIns,
@@ -82,6 +83,21 @@ it('events carries the seriesId column', () => {
   expect(events.seriesId).toBeDefined()
 })
 
+it('events and eventSeries hold weeklyTarget to the range the write schema allows (#208, migration 0062)', () => {
+  const dialect = new PgDialect()
+  for (const [table, name] of [
+    [events, 'events_weekly_target_range'],
+    [eventSeries, 'event_series_weekly_target_range'],
+  ] as const) {
+    const check = getTableConfig(table).checks.find((c) => c.name === name)
+    expect(check?.name).toBe(name)
+    expect(dialect.sqlToQuery(check!.value)).toEqual({
+      sql: `"${getTableName(table)}"."weekly_target" BETWEEN ${MIN_WEEKLY_TARGET} AND ${MAX_WEEKLY_TARGET}`,
+      params: [],
+    })
+  }
+})
+
 it('events carries a visibility column with the enum values and a private default', () => {
   expect(events.visibility).toBeDefined()
   expect(events.visibility.notNull).toBe(true)
@@ -150,7 +166,7 @@ it('users carries the nullable rename-limit stamp column', () => {
   expect(users.lastUsernameChangeAt.notNull).toBe(false)
 })
 
-it('userGear carries the owner, both name forms, the group enum and a timestamptz stamp', () => {
+it('userGear carries the owner, both name forms, its series and a timestamptz stamp', () => {
   expect(getTableName(userGear)).toBe('user_gear')
   expect(userGear.id.primary).toBe(true)
   expect(userGear.id.hasDefault).toBe(true)
@@ -158,19 +174,21 @@ it('userGear carries the owner, both name forms, the group enum and a timestampt
   expect(userGear.name.notNull).toBe(true)
   expect(userGear.nameKey.notNull).toBe(true)
   expect(userGear.nameKey.name).toBe('name_key')
-  expect(userGear.activityGroup.notNull).toBe(true)
-  expect(userGear.activityGroup.name).toBe('activity_group')
-  expect(userGear.activityGroup.enumValues).toEqual(['workout', 'stretch', 'read', 'code', 'other'])
   expect(userGear.createdAt.notNull).toBe(true)
   expect(userGear.createdAt.hasDefault).toBe(true)
   expect(userGear.createdAt.getSQLType()).toBe('timestamp with time zone')
 })
 
-it("userGear's old group defaults to other, so an insert may leave it out (#786, 0060)", () => {
-  expect(userGear.activityGroup.hasDefault).toBe(true)
-  expect(userGear.activityGroup.default).toBe('other')
-  // Still NOT NULL and still checked: the contract migration drops it, this one only fills it.
-  expect(userGear.activityGroup.notNull).toBe(true)
+it('userGear no longer carries the old group column (#786, migration 0061)', () => {
+  expect('activityGroup' in userGear).toBe(false)
+  expect(getTableConfig(userGear).columns.map((column) => column.name)).toEqual([
+    'id',
+    'user_id',
+    'name',
+    'name_key',
+    'series_id',
+    'created_at',
+  ])
 })
 
 it('userGear is unique per user and name key, checks its bounds and cascades with the user', () => {
@@ -178,8 +196,8 @@ it('userGear is unique per user and name key, checks its bounds and cascades wit
   expect(
     config.uniqueConstraints.map((u) => [u.name, u.columns.map((column) => column.name)]),
   ).toEqual([['user_gear_user_name_key_unique', ['user_id', 'name_key']]])
+  // The old group's CHECK went with its column (0061).
   expect(config.checks.map((c) => c.name).sort()).toEqual([
-    'user_gear_activity_group_valid',
     'user_gear_name_key_length',
     'user_gear_name_length',
   ])
@@ -202,8 +220,6 @@ it('userGear links to a series that nulls out on the series delete, indexed for 
   expect(userGear.seriesId.name).toBe('series_id')
   expect(userGear.seriesId.getSQLType()).toBe('uuid')
   expect(userGear.seriesId.notNull).toBe(false)
-  // The fixed group stays until the contract migration drops it.
-  expect(userGear.activityGroup.notNull).toBe(true)
   const config = getTableConfig(userGear)
   const seriesForeignKey = config.foreignKeys.find(
     (foreignKey) => foreignKey.reference().foreignTable === eventSeries,

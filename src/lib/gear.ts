@@ -5,9 +5,8 @@ import { z } from 'zod'
 // constants). Model and rules: docs/agents/gear.md.
 
 /**
- * The old fixed groups: still the list the schema checks the old group column
- * against until the contract migration drops it (#786), and the suggestion
- * sets an activity's title can match. No app code reads or writes that column;
+ * The old fixed groups, kept only as the suggestion sets an activity's title
+ * can match. The column that once stored them is gone (migration 0061, #786);
  * where an item is shown is its series.
  */
 export const GEAR_GROUPS = ['workout', 'stretch', 'read', 'code', 'other'] as const
