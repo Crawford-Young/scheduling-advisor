@@ -7,14 +7,14 @@ Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-i
 - **One planner.** Outlook items are read into the Google shapes `src/server/google-import/plan.ts` takes (`GoogleEvent`, `GoogleCalendarListEntry`), so there is no second sync engine. `src/server/outlook/graph.ts` answers the same five questions as `google-calendar-read.ts`.
 - **Off unless configured.** `outlookCredentials()` (`src/server/outlook/config.ts`) is null unless both `OUTLOOK_CLIENT_ID` and `OUTLOOK_CLIENT_SECRET` are set. Every entry point must check it.
 - **Scopes:** `openid email offline_access` and Graph's `Calendars.Read`. Never a write scope. `$select` is built from the schema in `src/lib/outlook-events.ts`: guests, the organizer, the full body and meeting links are never asked for, so do not add them to that schema.
-- **Server-only.** `src/server/outlook/*` returns live tokens: never `'use server'`, and only the files listed in `tests/unit/outlook-boundary.test.ts` may import it.
+- **Server-only.** `src/server/outlook/*` returns live tokens: never `'use server'`, and only the files listed in `tests/unit/outlook-boundary.test.ts` may import it. `tests/unit/server-core-boundary.test.ts` holds `src/server/signed-ticket.ts` to the server too.
 
 ## Sign-in (`oauth.ts`, `connect-cookie.ts`)
 
 - Code flow with PKCE, outside Auth.js: connecting a calendar never signs anyone in or links a login.
-- `newConnectTicket` draws the state, nonce and verifier; `sealConnect` signs them with the user's id into the `__Host-cy_outlook` cookie (10 minutes). The callback calls `openConnect` with the id from `auth()` and must **clear the cookie on every outcome**. The cookie is signed, not encrypted: its holder can read the verifier, which is useless without the client secret. `src/server/signed-ticket.ts` is shared with the MCP consent cookie; each use has its own key label and MAC context.
+- `newConnectTicket` draws the state, nonce and verifier; `sealConnect` signs them with the user's id into the `__Host-cy_outlook` cookie (10 minutes). The callback calls `openConnect` with the id from `auth()` and must **clear the cookie on every outcome**. The cookie is signed, not encrypted: its holder can read the verifier, which is useless without the client secret. `src/server/signed-ticket.ts` is shared with the MCP consent cookie; each use has its own key label and MAC context. `connect-cookie.ts` also takes `randomToken` and `pkceChallengeOf` from `@/server/oauth/crypto`, the MCP OAuth server's module: a known coupling, so a change to either function changes this sign-in too.
 - `exchangeCode` returns `connected` or `refused` with a reason to show. `refreshTokens` returns `refreshed` or `reconnect`. A thrown `OutlookError` is our fault or Microsoft's: keep the connection and try later.
-- **Save both tokens after every refresh.** Microsoft replaces the refresh token each time. `google-calendar.ts` saves only the access token and its expiry: do not copy that. Encrypt both with `encryptToken` before they are stored.
+- **Save both tokens after every refresh.** Microsoft replaces the refresh token each time. `src/server/services/impl/google-calendar.ts` saves only the access token and its expiry: do not copy that. Encrypt both with `encryptToken` before they are stored.
 - The account id is `<tid>.<sub>`. The email is for display only: it can change hands.
 - `OutlookError` carries a stage, a reason from a closed list and the HTTP status, never a URL, a token, an id or Microsoft's message. Log `outlookErrorFields(error)` and nothing more.
 
@@ -42,10 +42,10 @@ These are facts the wiring has to handle, each with what goes wrong if it does n
 - **Retiring is one-way.** The planner writes nothing for an item whose link is `suppressed` or `detached`. An event moved into the past by mistake and back, or an ended series that is extended, would not return by itself.
 - **Unlisted children.** The planner retires a child only with its master or on an explicit cancellation, because Google's delta sends one. Outlook sends none: when a moved occurrence goes back to its place, or a deleted one returns, it just stops being listed, and an `override` or `cancelled` link stays behind.
   - `instanceSlots` skips the slot of every such link, whatever its state. Suppressing the link, or making up a cancellation for it, leaves the occurrence missing. The link has to be deleted with its row, and the series generated again, which an unchanged master etag does not do.
-  - The list leaves older children out on purpose, so a missing child whose original start (`original_start_at`) is before the window may be no change at all. If its row is inside the window and was not edited here (`editedSinceSync`), Outlook undid the move. If it was edited here, nothing stored says which.
+  - The list leaves older children out on purpose, so a missing child whose original start (`original_start_at`) is before the window may be no change at all. If its row is inside the window and was not edited here (`editedSinceSync`), Outlook changed it: it undid the move, or it deleted the occurrence, because a deleted one from before the window is left out as well. Either way the row is stale. If it was edited here, nothing stored says which.
   - A fallback's moved occurrence is an `instance` link: it is right only after its instances are read again.
-- `fallbackExpansions` (`plan.ts`) returns before it slides a fallback's window when the list is full, and skips a fallback whose etag is unchanged. Outlook lists are always full, so passed as they are, a fallback series would never get new weeks. The wiring must handle this.
-- The etag of a fallback master does not change when only an occurrence was deleted, except where the mapping folds the deleted list in. The same change has to cover it.
+- **Fallback series get no new weeks.** `fallbackExpansions` (`src/server/google-import/plan.ts`) stops before it slides any window when `fullList` is true, and Outlook lists are always full. Passing `fullList = false` is not enough by itself: the slide loop also skips every master the list holds, and a listed master with an unchanged etag is not read again either. The wiring must handle this.
+- **An occurrence deleted from a fallback series** may leave its master's etag as it was (point 12 below), and then its instances are not read again. The same change has to cover it. Where the mapping folds the deleted list into the etag, it already does.
 
 ## Unconfirmed against a real account
 
@@ -62,6 +62,7 @@ The fake server is written from Microsoft's documentation and from memory, so it
 9. The error for a sign-in that still needs consent. If it is `invalid_grant` with a `suberror`, `exchangeCode` reports it as an expired code.
 10. A series on day 29, 30 or 31, or on 29 February, moves to the last day of a shorter month. `seriesOverBy` counts on it: if Outlook skips those months instead, a counted series can be left out while it still runs.
 11. Whether an event moved to another calendar is still found by id under the old one.
+12. Whether a series master's etag changes when only one occurrence is deleted or moved. We assume it does not.
 
 ## The fake Microsoft
 
