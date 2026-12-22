@@ -5,7 +5,9 @@ import {
   updateCardView,
   type ActionCardClock,
 } from '@/lib/chat/action-card-view'
+import { titleMatches } from '@/lib/chat/event-target'
 import {
+  hasConfirmedChange,
   leftOutNote,
   movedTimes,
   type ChangeProposal,
@@ -21,28 +23,34 @@ import type { TurnRefs } from '@/lib/chat/turn-refs'
 // to the caller's own row, read once for the whole call, and each change it
 // can make becomes a proposeAction card (the same shape, words and version),
 // confirmed the same way (chat-action-writes.ts checks it all again). What is
-// left out comes from the rows, never from the model: a fixed event, a move
-// already made, an event that is gone and a change the write would refuse.
+// left out comes from the rows and this chat's own confirmed lines, never from
+// the model: an event that is not the one named, a fixed event, a move already
+// made or confirmed, an event that is gone, a second change to one event and a
+// change the write would refuse.
 
 interface ProposalOptions {
   readonly refs: TurnRefs
   readonly timeZone: string
   readonly clock: ActionCardClock
+  /** The summaries of the cards confirmed in this chat's replayed history. */
+  readonly confirmed: readonly string[]
 }
 
-/** One ref the call names: deleted, or started at `to`. */
+/** One event the call names: deleted, or started at `to`. */
 interface Named {
   readonly ref: string
+  readonly title: string
   readonly to?: string
 }
 
 const NO_CHANGE_LEFT = 'No change left to propose.'
-const COUNTED_REASONS = ['done', 'unknown', 'invalid'] as const
+const COUNTED_REASONS = ['done', 'unknown', 'mismatch', 'conflict', 'invalid'] as const
 
+/** Every event the call names, in its order: the deletes, then each move group. */
 function named(input: ChangeProposalInput): Named[] {
   return [
-    ...(input.delete ?? []).map((ref) => ({ ref })),
-    ...(input.move ?? []).flatMap(({ to, refs }) => refs.map((ref) => ({ ref, to }))),
+    ...(input.delete ?? []),
+    ...(input.move ?? []).flatMap(({ to, refs }) => refs.map((event) => ({ ...event, to }))),
   ]
 }
 
@@ -56,8 +64,11 @@ function moveCard(
   id: string,
   row: ChatTargetRow,
   to: string,
-  { timeZone, clock }: ProposalOptions,
+  { timeZone, clock, confirmed }: ProposalOptions,
 ): ProposedChangeCard | LeftOutReason {
+  if (hasConfirmedChange({ title: row.title, ...deleteCardView(row, clock) }, confirmed)) {
+    return 'done'
+  }
   if (row.allDay || row.startAt === null) return 'invalid'
   const changes = movedTimes(to, row.startAt, row.endAt, timeZone)
   if (changes === null) return 'invalid'
@@ -77,10 +88,11 @@ function moveCard(
 function judged(
   id: string | undefined,
   row: ChatTargetRow | undefined,
-  to: string | undefined,
+  { title, to }: Named,
   options: ProposalOptions,
 ): ProposedChangeCard | LeftOutReason {
   if (id === undefined || row === undefined) return 'unknown'
+  if (!titleMatches(row.title, title)) return 'mismatch'
   if (row.fixed) return 'fixed'
   if (to !== undefined) return moveCard(id, row, to, options)
   return {
@@ -95,7 +107,9 @@ function judged(
 /**
  * The cards for the changes `userId` can still make among those named, in
  * order, and what was left out; an error naming what was left out when no card
- * is left. A ref named twice draws its first change only.
+ * is left. A ref named twice is judged once, by its first mention: a later one
+ * is a conflict when the first drew a card, and is not counted again when the
+ * first was left out.
  */
 export async function proposeChatChanges(
   userId: string,
@@ -106,14 +120,25 @@ export async function proposeChatChanges(
   const ids = [...new Set(items.flatMap(({ id }) => (id === undefined ? [] : [id])))]
   const rows =
     ids.length === 0 ? new Map<string, ChatTargetRow>() : await readChatTargets(userId, ids)
-  const leftOut: Record<LeftOutReason, string[]> = { fixed: [], done: [], unknown: [], invalid: [] }
+  const leftOut: Record<LeftOutReason, string[]> = {
+    fixed: [],
+    done: [],
+    unknown: [],
+    mismatch: [],
+    conflict: [],
+    invalid: [],
+  }
   const fixedNotes: string[] = []
   const cards: ProposedChangeCard[] = []
-  const seen = new Set<string>()
-  for (const { ref, to, id } of items) {
+  // Each ref judged so far, and whether its first mention drew a card.
+  const drew = new Map<string, boolean>()
+  for (const item of items) {
+    const { ref, id } = item
+    const first = drew.get(ref)
+    if (first === false) continue
     const row = id === undefined ? undefined : rows.get(id)
-    const card = seen.has(ref) ? 'invalid' : judged(id, row, to, options)
-    seen.add(ref)
+    const card = first === true ? 'conflict' : judged(id, row, item, options)
+    if (first === undefined) drew.set(ref, typeof card !== 'string')
     if (typeof card !== 'string') cards.push(card)
     else leftOut[card].push(ref)
     if (card === 'fixed') fixedNotes.push(fixedNote(row!, options.clock))

@@ -162,6 +162,12 @@ export interface ChatToolTurn {
    * every request.
    */
   readonly legacyConfirm: boolean
+  /**
+   * The summaries of the cards confirmed in this chat's replayed history
+   * (`confirmedSummaries`). proposeChanges leaves out a move of an event one
+   * of them already moved or changed, so "continue" never moves one twice.
+   */
+  readonly confirmed: readonly string[]
 }
 
 /** Keys of a template proposal that only the card needs. */
@@ -422,7 +428,13 @@ export function buildChatTools(
     // card per change, and the model is told only the count and what was left out.
     proposeChanges: tool({
       ...CHAT_TOOL_DEFINITIONS.proposeChanges,
-      execute: (input) => proposeChatChanges(userId, input, { refs, timeZone, clock }),
+      execute: (input) =>
+        proposeChatChanges(userId, input, {
+          refs,
+          timeZone,
+          clock,
+          confirmed: turn.confirmed,
+        }),
       toModelOutput: ({ output }) => ({
         type: 'json',
         value: changeProposalForModel(output),

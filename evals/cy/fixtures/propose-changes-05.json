@@ -89,11 +89,11 @@
         "calls": 1,
         "assert": [
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "52081d47-40a3-49af-9243-8ab7f0899221"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "c5c1a1d5-b715-4acb-8d00-6f2957c208d9"
           },
           {
@@ -105,15 +105,15 @@
             "length": 3
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "56a93d85-c38c-4728-8d62-af575fb58100"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "8b095e7c-1b29-49f9-84fb-8adae74c86b1"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "8b97504f-7bf7-4a37-be2d-062ba3c74f80"
           }
         ]

@@ -70,27 +70,27 @@
         "calls": 1,
         "assert": [
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "6b909573-7f11-415c-bb2a-a2947868185c"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "abb3fb94-be7d-4568-a777-97afcffba885"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "59a1d891-7541-43b9-bd5b-7c695df99494"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "f4f9207b-d6f0-4e4f-b7b2-0fc8a86ea58e"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "682bbef6-c391-491f-8782-935d4e88bd88"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "c9a18149-43ff-4c98-8552-2a1508e3f137"
           },
           {

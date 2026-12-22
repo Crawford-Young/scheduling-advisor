@@ -3,6 +3,8 @@ import {
   MAX_PROPOSED_CHANGES,
   changeProposalForModel,
   changeProposalSummaries,
+  confirmedSummaries,
+  hasConfirmedChange,
   leftOutNote,
   movedTimes,
   proposedRefCount,
@@ -43,12 +45,18 @@ describe('movedTimes', () => {
     expect(movedTimes('08:00', START, null, ZONE)).toEqual({ startAt: '2027-03-02T13:00:00.000Z' })
   })
 
-  it.each(['24:00', '07:60', '2027-02-30 07:00', '2027-13-01 07:00', '7:00', 'soon'])(
-    'is null for %s, which names no time',
-    (to) => {
-      expect(movedTimes(to, START, END, ZONE)).toBeNull()
-    },
-  )
+  it.each([
+    '24:00',
+    '07:60',
+    '2027-02-30 07:00',
+    '2027-13-01 07:00',
+    '0999-03-02 07:00',
+    '0000-01-01 07:00',
+    '7:00',
+    'soon',
+  ])('is null for %s, which names no time', (to) => {
+    expect(movedTimes(to, START, END, ZONE)).toBeNull()
+  })
 })
 
 describe('proposedRefCount', () => {
@@ -56,10 +64,19 @@ describe('proposedRefCount', () => {
     expect(proposedRefCount({})).toBe(0)
     expect(
       proposedRefCount({
-        delete: ['e1', 'e2'],
+        delete: [
+          { ref: 'e1', title: 'Kite repair' },
+          { ref: 'e2', title: 'Seed swap' },
+        ],
         move: [
-          { to: '07:00', refs: ['e3'] },
-          { to: '08:00', refs: ['e4', 'e5'] },
+          { to: '07:00', refs: [{ ref: 'e3', title: 'Choir warmup' }] },
+          {
+            to: '08:00',
+            refs: [
+              { ref: 'e4', title: 'Tide pool count' },
+              { ref: 'e5', title: 'Harbour fair' },
+            ],
+          },
         ],
       }),
     ).toBe(5)
@@ -77,6 +94,68 @@ describe('leftOutNote', () => {
     expect(leftOutNote('unknown', 1)).toBe('1 event not found, left out.')
     expect(leftOutNote('unknown', 2)).toBe('2 events not found, left out.')
     expect(leftOutNote('invalid', 1)).toBe('1 change that cannot be made, left out.')
+    expect(leftOutNote('mismatch', 1)).toBe('1 event not matching its title, left out.')
+    expect(leftOutNote('mismatch', 2)).toBe('2 events not matching their titles, left out.')
+    expect(leftOutNote('conflict', 1)).toBe('1 conflicting change, left out.')
+    expect(leftOutNote('conflict', 4)).toBe('4 conflicting changes, left out.')
+  })
+})
+
+// Review of #1097: "continue" must never move an event twice, whatever time
+// the model sends, so the route hands the tool what this chat's cards confirmed.
+describe('confirmedSummaries', () => {
+  it("is every summary the user rows' [CONFIRMED] lines name, a Confirm all line's each", () => {
+    expect(
+      confirmedSummaries([
+        'Push my swims back',
+        '[CONFIRMED] Move Lantern walk · 2027-03-02 · 07:00–08:00',
+        '[CONFIRMED] Delete Kiln check · 2027-03-03 · 10:00–11:00\n[CONFIRMED] Move Loom · 2027-03-04 · 08:00–09:00',
+      ]),
+    ).toEqual([
+      'Move Lantern walk · 2027-03-02 · 07:00–08:00',
+      'Delete Kiln check · 2027-03-03 · 10:00–11:00',
+      'Move Loom · 2027-03-04 · 08:00–09:00',
+    ])
+  })
+
+  it('skips every other line: typed words, a [CONFIRM] line, a denial and a bare prefix', () => {
+    expect(
+      confirmedSummaries([
+        'continue',
+        '[CONFIRM] Move Loom · 2027-03-04 · 08:00–09:00',
+        '[DENY] Move Loom · 2027-03-04 · 08:00–09:00',
+        '[CONFIRMED] ',
+        'I said [CONFIRMED] Move Loom',
+      ]),
+    ).toEqual([])
+  })
+})
+
+describe('hasConfirmedChange', () => {
+  // The event as it is now: a confirmed move left it at 07:00–08:00.
+  const NOW = { title: 'Lantern walk', date: '2027-03-02', time: '07:00–08:00' }
+
+  it('is true when a confirmed move or change left the event as it is now', () => {
+    const moved = 'Move Lantern walk · 2027-03-02 · 07:00–08:00 · Was 2027-03-02 09:00–10:00'
+    expect(hasConfirmedChange(NOW, [moved])).toBe(true)
+    expect(hasConfirmedChange(NOW, ['Change Lantern walk · 2027-03-02 · 07:00–08:00'])).toBe(true)
+  })
+
+  it('is false for a change that left it elsewhere, another event, or a delete', () => {
+    expect(hasConfirmedChange(NOW, ['Move Lantern walk · 2027-03-03 · 07:00–08:00'])).toBe(false)
+    expect(hasConfirmedChange(NOW, ['Move Lantern walk · 2027-03-02 · 07:30–08:30'])).toBe(false)
+    expect(hasConfirmedChange(NOW, ['Move Lantern walk two · 2027-03-02 · 07:00–08:00'])).toBe(
+      false,
+    )
+    expect(hasConfirmedChange(NOW, ['Delete Lantern walk · 2027-03-02 · 07:00–08:00'])).toBe(false)
+    expect(hasConfirmedChange(NOW, [])).toBe(false)
+  })
+
+  it('reads a summary the confirmed line clipped, before or after the times', () => {
+    const tail = 'Move Lantern walk · 2027-03-02 · 07:00–08:00 · Was 2027-03-02 09:00'
+    expect(hasConfirmedChange(NOW, [`${tail}…`])).toBe(true)
+    expect(hasConfirmedChange(NOW, ['Move Lantern walk · 2027-03-02 · 07:0…'])).toBe(true)
+    expect(hasConfirmedChange(NOW, ['Move Lantern walk · 2027-03-02 · 07:3…'])).toBe(false)
   })
 })
 
@@ -100,7 +179,7 @@ const MOVE_CARD = {
 const PROPOSAL = {
   cards: [CARD, MOVE_CARD],
   notes: ['Pottery · 2027-03-03 18:00 is fixed; you can change it yourself.'],
-  leftOut: { fixed: ['e7'], done: [], unknown: [], invalid: [] },
+  leftOut: { fixed: ['e7'], done: [], unknown: [], mismatch: [], conflict: [], invalid: [] },
 }
 
 describe('changeProposalSummaries', () => {
@@ -123,7 +202,10 @@ describe('changeProposalForModel', () => {
   })
 
   it('leaves out an empty leftOut', () => {
-    const none = { ...PROPOSAL, leftOut: { fixed: [], done: [], unknown: [], invalid: [] } }
+    const none = {
+      ...PROPOSAL,
+      leftOut: { fixed: [], done: [], unknown: [], mismatch: [], conflict: [], invalid: [] },
+    }
     expect(changeProposalForModel(none)).toEqual({ proposed: 2 })
   })
 

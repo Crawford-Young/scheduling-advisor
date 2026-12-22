@@ -54,9 +54,19 @@ const ROWS: Record<string, ChatTargetRow> = {
 
 let refs: TurnRefs
 
-function proposal(input: object): ReturnType<typeof proposeChatChanges> {
-  return proposeChatChanges('u1', input, { refs, timeZone: ZONE, clock })
+/** A ref the call names, with the title the model expects it to have: e1 is id-1's. */
+function named(ref: string, title?: string): { ref: string; title: string } {
+  return { ref, title: title ?? ROWS[`id-${ref.slice(1)}`]?.title ?? 'Gone' }
 }
+
+function proposal(
+  input: object,
+  confirmed: readonly string[] = [],
+): ReturnType<typeof proposeChatChanges> {
+  return proposeChatChanges('u1', input, { refs, timeZone: ZONE, clock, confirmed })
+}
+
+const NONE_LEFT_OUT = { fixed: [], done: [], unknown: [], mismatch: [], conflict: [], invalid: [] }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -70,7 +80,7 @@ beforeEach(() => {
 
 describe('proposeChatChanges', () => {
   it('draws a delete card per deleted ref, shaped as a proposeAction card', async () => {
-    const result = await proposal({ delete: ['e1'] })
+    const result = await proposal({ delete: [named('e1')] })
     expect(result).toEqual({
       cards: [
         {
@@ -84,12 +94,12 @@ describe('proposeChatChanges', () => {
         },
       ],
       notes: [],
-      leftOut: { fixed: [], done: [], unknown: [], invalid: [] },
+      leftOut: NONE_LEFT_OUT,
     })
   })
 
   it('draws a move card that starts the event at the time named, on its own day, keeping its length', async () => {
-    const result = await proposal({ move: [{ to: '07:15', refs: ['e2'] }] })
+    const result = await proposal({ move: [{ to: '07:15', refs: [named('e2')] }] })
     expect(result).toMatchObject({
       cards: [
         {
@@ -107,19 +117,22 @@ describe('proposeChatChanges', () => {
   })
 
   it('moves to another day when the day is named', async () => {
-    const result = await proposal({ move: [{ to: '2031-06-08 10:00', refs: ['e1'] }] })
+    const result = await proposal({ move: [{ to: '2031-06-08 10:00', refs: [named('e1')] }] })
     expect(result).toMatchObject({
       cards: [{ date: '2031-06-08', time: '10:00–11:00' }],
     })
   })
 
   it('reads every row once, as the caller', async () => {
-    await proposal({ delete: ['e1', 'e2'], move: [{ to: '08:00', refs: ['e4'] }] })
+    await proposal({
+      delete: [named('e1'), named('e2')],
+      move: [{ to: '08:00', refs: [named('e4')] }],
+    })
     expect(readChatTargets).toHaveBeenCalledExactlyOnceWith('u1', ['id-1', 'id-2', 'id-4'])
   })
 
   it('leaves out a fixed event, naming it in a note, and still draws the rest', async () => {
-    const result = await proposal({ delete: ['e3', 'e1'] })
+    const result = await proposal({ delete: [named('e3'), named('e1')] })
     expect(result).toMatchObject({
       cards: [{ entityId: 'id-1' }],
       notes: ['Choir warmup · 2031-06-05 18:00–19:00 is fixed; you can change it yourself.'],
@@ -130,8 +143,8 @@ describe('proposeChatChanges', () => {
   it('leaves out a move already made, so a second proposal never moves it twice', async () => {
     const result = await proposal({
       move: [
-        { to: '09:00', refs: ['e1'] },
-        { to: '08:00', refs: ['e2'] },
+        { to: '09:00', refs: [named('e1')] },
+        { to: '08:00', refs: [named('e2')] },
       ],
     })
     expect(result).toMatchObject({
@@ -143,7 +156,9 @@ describe('proposeChatChanges', () => {
 
   it('leaves out a ref this turn never gave and an event no longer there', async () => {
     refs.events.refFor('id-gone')
-    const result = await proposal({ delete: ['e1', 'e99', 'e6', 'not-a-ref'] })
+    const result = await proposal({
+      delete: [named('e1'), named('e99'), named('e6'), named('not-a-ref')],
+    })
     expect(result).toMatchObject({
       cards: [{ entityId: 'id-1' }],
       notes: ['3 events not found, left out.'],
@@ -152,18 +167,108 @@ describe('proposeChatChanges', () => {
     expect(readChatTargets).toHaveBeenCalledExactlyOnceWith('u1', ['id-1', 'id-gone'])
   })
 
-  it('leaves out a second change to the same event, an all-day move and an impossible one', async () => {
+  it('leaves out an all-day move and an impossible one', async () => {
     const result = await proposal({
-      delete: ['e1'],
       move: [
-        { to: '08:00', refs: ['e1', 'e5'] },
-        { to: '2031-02-30 08:00', refs: ['e2'] },
+        { to: '08:00', refs: [named('e1'), named('e5')] },
+        { to: '2031-02-30 08:00', refs: [named('e2')] },
       ],
     })
     expect(result).toMatchObject({
+      cards: [{ entityId: 'id-1', operation: 'update' }],
+      notes: ['2 changes that cannot be made, left out.'],
+      leftOut: { invalid: ['e5', 'e2'] },
+    })
+  })
+
+  // Review of #1097: items are judged in the order the call names them, its
+  // deletes then each move group; the first change to an event wins.
+  it('counts a second change to an event that drew a card as a conflict', async () => {
+    const result = await proposal({
+      delete: [named('e1')],
+      move: [
+        { to: '08:00', refs: [named('e1'), named('e2')] },
+        { to: '10:00', refs: [named('e2')] },
+      ],
+    })
+    expect(result).toMatchObject({
+      cards: [
+        { entityId: 'id-1', operation: 'delete' },
+        { entityId: 'id-2', operation: 'update' },
+      ],
+      notes: ['2 conflicting changes, left out.'],
+      leftOut: { ...NONE_LEFT_OUT, conflict: ['e1', 'e2'] },
+    })
+  })
+
+  it('never counts again a ref the call named before and that was already left out', async () => {
+    const result = await proposal({
+      delete: [named('e3'), named('e42'), named('e5', 'Wrong')],
+      move: [{ to: '08:00', refs: [named('e3'), named('e42'), named('e5', 'Wrong'), named('e1')] }],
+    })
+    expect(result).toMatchObject({
+      cards: [{ entityId: 'id-1' }],
+      notes: [
+        'Choir warmup · 2031-06-05 18:00–19:00 is fixed; you can change it yourself.',
+        '1 event not found, left out.',
+        '1 event not matching its title, left out.',
+      ],
+      leftOut: { ...NONE_LEFT_OUT, fixed: ['e3'], unknown: ['e42'], mismatch: ['e5'] },
+    })
+  })
+
+  // cybond-specs#51 for the bulk tool: each ref carries the title the model
+  // expects, checked as proposeAction checks it (case, spaces, NFC ignored).
+  it('leaves out a ref whose event is not the one the model named, before any other check', async () => {
+    const result = await proposal({
+      delete: [named('e1', '  KITE   repair '), named('e2', 'Kite repair'), named('e3', 'Choir')],
+      move: [{ to: '08:00', refs: [named('e4', 'Tide pool count')] }],
+    })
+    expect(result).toMatchObject({
       cards: [{ entityId: 'id-1', operation: 'delete' }],
-      notes: ['3 changes that cannot be made, left out.'],
-      leftOut: { invalid: ['e1', 'e5', 'e2'] },
+      notes: ['3 events not matching their titles, left out.'],
+      leftOut: { ...NONE_LEFT_OUT, mismatch: ['e2', 'e3', 'e4'] },
+    })
+  })
+
+  // Review of #1097: a relative shift ("an hour earlier") sent again on
+  // "continue" names new times for the events already moved; a move confirmed
+  // in this chat that still stands is left out whatever time the model sends.
+  it('leaves out a move of an event a confirmed card in this chat already changed', async () => {
+    const confirmed = [
+      'Move Kite repair · 2031-06-03 · 09:00–10:00 · Was 2031-06-03 10:00–11:00',
+      'Change Seed swap · 2031-06-06 · 07:00–08:00 · Location: Barn',
+    ]
+    const result = await proposal(
+      {
+        move: [
+          { to: '08:00', refs: [named('e1'), named('e2')] },
+          { to: '06:00', refs: [named('e4')] },
+        ],
+      },
+      confirmed,
+    )
+    expect(result).toMatchObject({
+      cards: [{ entityId: 'id-2', time: '08:00–08:30' }],
+      notes: ['2 changes already made, left out.'],
+      leftOut: { ...NONE_LEFT_OUT, done: ['e1', 'e4'] },
+    })
+  })
+
+  it('still moves an event whose confirmed change no longer stands, and still deletes one', async () => {
+    const result = await proposal(
+      { delete: [named('e1')], move: [{ to: '08:00', refs: [named('e2')] }] },
+      [
+        'Move Kite repair · 2031-06-03 · 09:00–10:00',
+        'Move Tide pool count · 2031-06-04 · 10:00–10:30 · Was 2031-06-04 09:00–09:30',
+      ],
+    )
+    expect(result).toMatchObject({
+      cards: [
+        { entityId: 'id-1', operation: 'delete' },
+        { entityId: 'id-2', operation: 'update' },
+      ],
+      leftOut: NONE_LEFT_OUT,
     })
   })
 
@@ -175,12 +280,18 @@ describe('proposeChatChanges', () => {
         ['id-4', untitled],
       ]),
     )
-    const result = await proposal({ delete: ['e1'], move: [{ to: '08:00', refs: ['e4'] }] })
+    const result = await proposal({
+      delete: [named('e1')],
+      move: [{ to: '08:00', refs: [named('e4', '')] }],
+    })
     expect(result).toMatchObject({ cards: [{ entityId: 'id-1' }], leftOut: { invalid: ['e4'] } })
   })
 
   it('answers an error, drawing nothing, when nothing is left to propose', async () => {
-    const result = await proposal({ delete: ['e3'], move: [{ to: '09:00', refs: ['e1'] }] })
+    const result = await proposal({
+      delete: [named('e3')],
+      move: [{ to: '09:00', refs: [named('e1')] }],
+    })
     expect(result).toEqual({
       error:
         'No change left to propose. Choir warmup · 2031-06-05 18:00–19:00 is fixed; you can change it yourself. 1 change already made, left out.',
@@ -188,7 +299,7 @@ describe('proposeChatChanges', () => {
   })
 
   it('reads nothing when no ref resolves', async () => {
-    const result = await proposal({ delete: ['e42'] })
+    const result = await proposal({ delete: [named('e42')] })
     expect(result).toEqual({ error: 'No change left to propose. 1 event not found, left out.' })
     expect(readChatTargets).not.toHaveBeenCalled()
   })

@@ -68,27 +68,27 @@
             "length": 4
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "7fcf5609-e078-4b02-b926-7bd62701bbde"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "f4193cb7-88f3-4218-94cc-09f3e998c7df"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "129a24b0-3265-42c7-af7e-080ebbce03f1"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "0c76eb65-81ef-4481-8ad9-e9e0cf987e02"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "ebe191c6-2f2a-4011-ac9d-774d0f5431b7"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "53462b51-09b0-403d-9c54-333cb69deb36"
           },
           {

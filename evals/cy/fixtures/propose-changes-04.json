@@ -58,19 +58,19 @@
         "calls": 1,
         "assert": [
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "4f1ca433-84ac-4ede-9b56-5e4746785ad2"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "140ffb99-3114-44b0-804c-6e558b4a16b4"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "c35918cd-c7a0-40f1-9489-c1cd8ffaa3a3"
           },
           {
-            "path": "move.*.refs.*",
+            "path": "move.*.refs.*.ref",
             "eventId": "9023d633-0f13-4e5c-9958-5a4009d9cccf"
           },
           {

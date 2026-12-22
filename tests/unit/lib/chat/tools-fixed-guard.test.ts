@@ -97,7 +97,7 @@ const EVENT_REF = 'e1'
 const REQUEST_STARTED_MS = Date.parse('2026-06-03T12:00:00Z')
 // The writes run only in a request whose latest user turn is an older card's
 // [CONFIRM] line; these suites test what happens once that gate is open.
-const CONFIRM = { legacyConfirm: true }
+const CONFIRM = { legacyConfirm: true, confirmed: [] }
 const REFUSAL = 'That event is fixed; you can change it yourself.'
 // cybond-specs#51: each call names its target, which the tool reads before the write.
 const TARGET = { expectedTitle: 'Run', expectedStart: '2026-01-05 18:00' }

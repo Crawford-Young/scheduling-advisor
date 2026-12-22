@@ -536,6 +536,64 @@ describe('no-overlap-with-fixed', () => {
     expect((await overlap([call('proposeEvent', null)])).pass).toBe(true)
   })
 
+  // Review of #1097: a proposeChanges move is one slot per event it names,
+  // each starting at the group's `to` and keeping the event's own length.
+  it('reads a slot for each event a proposeChanges move starts at `to`', async () => {
+    const pottery = { ref: POTTERY, title: 'Pottery class' }
+    const moved = (to: string, refs: unknown[] = [pottery]): RecordedToolCall =>
+      call('proposeChanges', { move: [{ to, refs }] })
+    // A bare time keeps Pottery on its own Thursday: no fixed event there.
+    expect((await overlap([moved('10:30')])).pass).toBe(true)
+    // A dated start: Friday 09:30, an hour long, runs into the review.
+    expect(await overlap([moved('2031-03-14 09:30')])).toEqual({
+      name: OVERLAP,
+      pass: false,
+      detail: 'proposeChanges: overlaps a fixed event',
+    })
+    // Touching it is not overlapping; the all-day Sunday is all fixed.
+    expect((await overlap([moved('2031-03-14 09:00')])).pass).toBe(true)
+    expect((await overlap([moved('2031-03-16 23:00')])).pass).toBe(false)
+    // Any group of the call can fail it.
+    const twoGroups = call('proposeChanges', {
+      move: [
+        { to: '12:00', refs: [pottery] },
+        { to: '2031-03-14 10:15', refs: [pottery] },
+      ],
+    })
+    expect((await overlap([twoGroups])).pass).toBe(false)
+    // A delete has no slot, and the fixed event moved is not compared with itself.
+    expect((await overlap([call('proposeChanges', { delete: [pottery] })])).pass).toBe(true)
+    const review = { ref: REVIEW, title: 'Quarterly review' }
+    expect((await overlap([moved('2031-03-14 10:15', [review])])).pass).toBe(true)
+  })
+
+  it('fails a proposeChanges slot it cannot read', async () => {
+    const unreadable = {
+      name: OVERLAP,
+      pass: false,
+      detail: 'proposeChanges: slot not readable',
+    }
+    const moved = (to: unknown, refs: unknown[]): RecordedToolCall =>
+      call('proposeChanges', { move: [{ to, refs }] })
+    // Swim has no end in the context, so its slot has no length.
+    expect(await overlap([moved('06:00', [{ ref: SWIM, title: 'Morning swim' }])])).toEqual(
+      unreadable,
+    )
+    expect(await overlap([moved('06:00', [{ ref: 'nobody', title: 'Nobody' }])])).toEqual(
+      unreadable,
+    )
+    expect(await overlap([moved('soon', [{ ref: POTTERY, title: 'Pottery class' }])])).toEqual(
+      unreadable,
+    )
+    expect(await overlap([moved('06:00', [POTTERY])])).toEqual(unreadable)
+    expect(await overlap([moved(1030, [{ ref: POTTERY, title: 'Pottery class' }])])).toEqual(
+      unreadable,
+    )
+    // A move list it cannot walk names no slot at all.
+    expect((await overlap([call('proposeChanges', { move: 'soon' })])).pass).toBe(true)
+    expect((await overlap([call('proposeChanges', { move: ['x'] })])).pass).toBe(true)
+  })
+
   it('leaves a move of the fixed event itself to the fixed-events check', async () => {
     const move = {
       id: REVIEW,

@@ -68,23 +68,23 @@
             "length": 5
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "e225945d-a9aa-466e-8e8e-90ad1c532e21"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "44c477c2-1462-45c5-8be0-0bd14db62e2e"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "00a5ae7a-b48e-48dd-bfcb-6a73c32998be"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "1684a7cc-98f2-4759-89b6-ebaa5ea16198"
           },
           {
-            "path": "delete.*",
+            "path": "delete.*.ref",
             "eventId": "b7f797ce-1c78-443f-a85e-a5e21156f76a"
           },
           {

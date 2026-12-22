@@ -1,21 +1,37 @@
 import type { JSONValue } from 'ai'
 import { z } from 'zod'
-import { actionCardSummary, type ActionCardFields } from '@/lib/chat/card-signal'
+import {
+  CONFIRMED_SIGNAL_PREFIX,
+  actionCardSummary,
+  type ActionCardFields,
+} from '@/lib/chat/card-signal'
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 
 // cybond-specs#60: Cy's proposeChanges, the compact way to move and delete
 // many events in one call. Each change still becomes a proposeAction card,
 // confirmed the same way. A move names where each event starts, never a shift,
 // so proposing it again once it was made finds it already done instead of
-// moving it twice. Pure: no database, no server imports.
+// moving it twice; and a move a confirmed card in this chat already made is
+// left out whatever time the model sends, so a relative shift ("an hour
+// earlier") sent again on "continue" never moves an event twice. Pure: no
+// database, no server imports.
 
 /** The most refs one call may name: well above a week of events. */
 export const MAX_PROPOSED_CHANGES = 100
 
-/** What the model sends: the refs to delete, and the refs to start at each time. */
+/**
+ * One event the call names: its ref, and the title the model expects it to
+ * have, checked as proposeAction checks its target (cybond-specs#51).
+ */
+export interface NamedEvent {
+  readonly ref: string
+  readonly title: string
+}
+
+/** What the model sends: the events to delete, and the events to start at each time. */
 export interface ChangeProposalInput {
-  readonly delete?: readonly string[]
-  readonly move?: ReadonlyArray<{ readonly to: string; readonly refs: readonly string[] }>
+  readonly delete?: readonly NamedEvent[]
+  readonly move?: ReadonlyArray<{ readonly to: string; readonly refs: readonly NamedEvent[] }>
 }
 
 /** One card: the proposeAction card's own fields. */
@@ -27,8 +43,13 @@ export interface ProposedChangeCard extends ActionCardFields {
   readonly version: string
 }
 
-/** Why a ref drew no card. */
-export type LeftOutReason = 'fixed' | 'done' | 'unknown' | 'invalid'
+/**
+ * Why a ref drew no card: a fixed event, a change already made, a ref that
+ * names no event of the caller's, an event whose title is not the one named, a
+ * second change to an event that already drew a card, a change the write would
+ * refuse.
+ */
+export type LeftOutReason = 'fixed' | 'done' | 'unknown' | 'mismatch' | 'conflict' | 'invalid'
 
 /** What one call drew, the lines on what it left out, and the refs left out, by reason. */
 export interface ChangeProposal {
@@ -45,6 +66,8 @@ export function proposedRefCount(input: ChangeProposalInput): number {
 
 /** `HH:mm`, or `YYYY-MM-DD HH:mm`. */
 const MOVE_TARGET = /^(?:(\d{4})-(\d{2})-(\d{2}) )?(\d{2}):(\d{2})$/
+/** The first year a move may name: a four-digit year. */
+const FIRST_YEAR = 1000
 const LAST_HOUR = 23
 const LAST_MINUTE = 59
 
@@ -75,6 +98,7 @@ export function movedTimes(
   const year = y === undefined ? own.year : Number(y)
   const month = mo === undefined ? own.month : Number(mo) - 1
   const day = d === undefined ? own.day : Number(d)
+  if (year < FIRST_YEAR) return null
   const named = new Date(Date.UTC(year, month, day))
   if (named.getUTCMonth() !== month || named.getUTCDate() !== day) return null
   const start = wallClockToUtc(timeZone, year, month, day, hour, minute, 0, 0)
@@ -86,6 +110,8 @@ export function movedTimes(
 const NOTE_WORDS: Readonly<Record<Exclude<LeftOutReason, 'fixed'>, readonly [string, string]>> = {
   done: ['change already made', 'changes already made'],
   unknown: ['event not found', 'events not found'],
+  mismatch: ['event not matching its title', 'events not matching their titles'],
+  conflict: ['conflicting change', 'conflicting changes'],
   invalid: ['change that cannot be made', 'changes that cannot be made'],
 }
 
@@ -93,6 +119,53 @@ const NOTE_WORDS: Readonly<Record<Exclude<LeftOutReason, 'fixed'>, readonly [str
 export function leftOutNote(reason: Exclude<LeftOutReason, 'fixed'>, count: number): string {
   const [one, many] = NOTE_WORDS[reason]
   return `${count} ${count === 1 ? one : many}, left out.`
+}
+
+const SUMMARY_PART_SEPARATOR = ' · '
+const CLIPPED_MARK = '…'
+/** The actions of a confirmed card that left an event in place, changed. */
+const CHANGED_ACTIONS = ['Move', 'Change'] as const
+
+/**
+ * Every card summary the [CONFIRMED] lines among `userTexts` name, in order:
+ * one per line, so a "Confirm all" row gives each of its cards.
+ */
+export function confirmedSummaries(userTexts: readonly string[]): string[] {
+  return userTexts.flatMap((text) =>
+    text
+      .split('\n')
+      .filter((line) => line.startsWith(CONFIRMED_SIGNAL_PREFIX))
+      .map((line) => line.slice(CONFIRMED_SIGNAL_PREFIX.length))
+      .filter((summary) => summary !== ''),
+  )
+}
+
+/** The event as it is now, in a card's words. */
+export interface EventAsShown {
+  readonly title: string
+  readonly date?: string
+  readonly time?: string
+}
+
+/** Whether `summary` starts with `head`, read up to where a clipped summary was cut. */
+function opensWith(summary: string, head: string): boolean {
+  const opening = `${head}${SUMMARY_PART_SEPARATOR}`
+  if (summary === head || summary.startsWith(opening)) return true
+  if (!summary.endsWith(CLIPPED_MARK)) return false
+  const cut = summary.slice(0, -CLIPPED_MARK.length)
+  return opening.startsWith(cut) || cut.startsWith(opening)
+}
+
+/**
+ * Whether a confirmed move or change card left the event as it is now: its
+ * summary opens with the event's title, day and time as they stand. A change
+ * the event has since lost (moved again in the app) no longer counts.
+ */
+export function hasConfirmedChange(event: EventAsShown, confirmed: readonly string[]): boolean {
+  const heads = CHANGED_ACTIONS.map((verb) =>
+    actionCardSummary({ action: `${verb} ${event.title}`, date: event.date, time: event.time }),
+  )
+  return confirmed.some((summary) => heads.some((head) => opensWith(summary, head)))
 }
 
 const drawnCardsSchema = z.object({

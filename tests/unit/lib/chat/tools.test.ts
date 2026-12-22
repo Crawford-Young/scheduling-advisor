@@ -101,7 +101,7 @@ import { MAX_PROPOSED_CHANGES } from '@/lib/chat/change-proposal'
 const REQUEST_STARTED_MS = Date.parse('2026-06-03T12:00:00Z')
 // The writes run only in a request whose latest user turn is an older card's
 // [CONFIRM] line; these suites test what happens once that gate is open.
-const CONFIRM = { legacyConfirm: true }
+const CONFIRM = { legacyConfirm: true, confirmed: [] }
 const FIXED_EVENT_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 // cybond-specs#52: the tools take the turn's short refs, never ids. Each test's
@@ -707,13 +707,32 @@ describe('buildChatTools (habits model)', () => {
         .inputSchema as z.ZodTypeAny
     }
 
-    it('takes refs to delete and groups of refs to move to one start', () => {
-      expect(schema().safeParse({ delete: ['e1'] }).success).toBe(true)
-      expect(schema().safeParse({ move: [{ to: '07:30', refs: ['e1', 'e3'] }] }).success).toBe(true)
+    // cybond-specs#51 for the bulk tool: each ref carries the title the model expects.
+    const WORKOUT = { ref: 'e1', title: 'Workout' }
+    const DENTIST = { ref: 'e2', title: 'Dentist' }
+
+    it('takes events to delete and groups of events to move to one start, each a ref and title', () => {
+      expect(schema().safeParse({ delete: [WORKOUT] }).success).toBe(true)
       expect(
-        schema().safeParse({ delete: ['e2'], move: [{ to: '2026-06-05 18:00', refs: ['e1'] }] })
-          .success,
+        schema().safeParse({
+          move: [{ to: '07:30', refs: [WORKOUT, { ref: 'e3', title: 'Run' }] }],
+        }).success,
       ).toBe(true)
+      expect(
+        schema().safeParse({
+          delete: [DENTIST],
+          move: [{ to: '2026-06-05 18:00', refs: [WORKOUT] }],
+        }).success,
+      ).toBe(true)
+    })
+
+    it('refuses a bare ref, or a ref with no title', () => {
+      expect(schema().safeParse({ delete: ['e1'] }).success).toBe(false)
+      expect(schema().safeParse({ delete: [{ ref: 'e1' }] }).success).toBe(false)
+      expect(schema().safeParse({ move: [{ to: '07:30', refs: ['e1'] }] }).success).toBe(false)
+      expect(
+        schema().safeParse({ move: [{ to: '07:30', refs: [{ title: 'Run' }] }] }).success,
+      ).toBe(false)
     })
 
     it('refuses no change, a move with no refs, a start that is no time, and too many refs', () => {
@@ -721,14 +740,15 @@ describe('buildChatTools (habits model)', () => {
       expect(schema().safeParse({ delete: [] }).success).toBe(false)
       expect(schema().safeParse({ move: [{ to: '07:30', refs: [] }] }).success).toBe(false)
       for (const to of ['7:30', 'tomorrow', '2026-06-05T18:00', '+1h']) {
-        expect(schema().safeParse({ move: [{ to, refs: ['e1'] }] }).success).toBe(false)
+        expect(schema().safeParse({ move: [{ to, refs: [WORKOUT] }] }).success).toBe(false)
       }
-      const refsOf = (n: number): string[] => Array.from({ length: n }, (_, i) => `e${i + 1}`)
+      const refsOf = (n: number): { ref: string; title: string }[] =>
+        Array.from({ length: n }, (_, i) => ({ ref: `e${i + 1}`, title: 'Run' }))
       expect(schema().safeParse({ delete: refsOf(MAX_PROPOSED_CHANGES) }).success).toBe(true)
       expect(
         schema().safeParse({
           delete: refsOf(MAX_PROPOSED_CHANGES),
-          move: [{ to: '07:00', refs: ['e999'] }],
+          move: [{ to: '07:00', refs: [{ ref: 'e999', title: 'Run' }] }],
         }).success,
       ).toBe(false)
     })
@@ -745,6 +765,12 @@ describe('buildChatTools (habits model)', () => {
       expect(description).toMatch(/card/i)
       expect(description).toMatch(/fixed/i)
       expect(description).toMatch(/keeping (its|their) length/i)
+      // Review of #1097: the title check, the dated form across midnight, and
+      // the guard that keeps "continue" from moving an event twice.
+      expect(description).toMatch(/title/i)
+      expect(description).toMatch(/midnight[^.]*`YYYY-MM-DD HH:mm`/)
+      expect(description).toMatch(/confirmed/i)
+      expect(description).toMatch(/before any change/i)
     })
 
     it("reads the caller's own rows and draws cards that carry each event's id", async () => {
@@ -753,7 +779,7 @@ describe('buildChatTools (habits model)', () => {
         { id: FIXED_EVENT_ID, ...STORED_TARGET, title: 'Dentist', fixed: true },
       ])
       const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)
-      const result = await execute(all, 'proposeChanges', { delete: ['e1', 'e2'] })
+      const result = await execute(all, 'proposeChanges', { delete: [WORKOUT, DENTIST] })
       expect(result).toEqual({
         cards: [
           {
@@ -767,7 +793,7 @@ describe('buildChatTools (habits model)', () => {
           },
         ],
         notes: ['Dentist · 2026-06-04 09:00 is fixed; you can change it yourself.'],
-        leftOut: { fixed: ['e2'], done: [], unknown: [], invalid: [] },
+        leftOut: { fixed: ['e2'], done: [], unknown: [], mismatch: [], conflict: [], invalid: [] },
       })
       expect(mockWhere).toHaveBeenCalledWith({
         op: 'and',
@@ -791,9 +817,9 @@ describe('buildChatTools (habits model)', () => {
       const output = {
         cards: [{ entityType: 'event', entityId: EVENT_ID, operation: 'delete', action: 'x' }],
         notes: [],
-        leftOut: { fixed: ['e2'], done: [], unknown: [], invalid: [] },
+        leftOut: { fixed: ['e2'], done: [], unknown: [], mismatch: [], conflict: [], invalid: [] },
       }
-      const out = toModelOutput?.({ toolCallId: 'c1', input: { delete: ['e1'] }, output })
+      const out = toModelOutput?.({ toolCallId: 'c1', input: { delete: [WORKOUT] }, output })
       expect(out).toEqual({ type: 'json', value: { proposed: 1, leftOut: { fixed: ['e2'] } } })
       expect(JSON.stringify(out)).not.toContain(EVENT_ID)
     })
@@ -802,8 +828,13 @@ describe('buildChatTools (habits model)', () => {
     // write, on the person's own confirm, never the model.
     it('proposes in a turn with no [CONFIRM] line, writing nothing', async () => {
       mockWhere.mockResolvedValueOnce([{ id: EVENT_ID, ...STORED_TARGET }])
-      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, { legacyConfirm: false })
-      const result = await execute(all, 'proposeChanges', { move: [{ to: '07:30', refs: ['e1'] }] })
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, {
+        legacyConfirm: false,
+        confirmed: [],
+      })
+      const result = await execute(all, 'proposeChanges', {
+        move: [{ to: '07:30', refs: [WORKOUT] }],
+      })
       expect(result).toMatchObject({
         cards: [
           { entityId: EVENT_ID, operation: 'update', changes: { startAt: expect.any(String) } },
@@ -811,6 +842,22 @@ describe('buildChatTools (habits model)', () => {
       })
       expect(updateChatEvent).not.toHaveBeenCalled()
       expect(deleteChatEvent).not.toHaveBeenCalled()
+    })
+
+    // Review of #1097: the turn hands the tool this chat's confirmed cards, so
+    // a move one of them already made is left out whatever time is sent.
+    it("leaves out a move the turn's confirmed cards already made", async () => {
+      mockWhere.mockResolvedValueOnce([{ id: EVENT_ID, ...STORED_TARGET }])
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, {
+        legacyConfirm: false,
+        confirmed: ['Move Workout · 2026-06-04 · 09:00 · Was 2026-06-04 08:00'],
+      })
+      const result = await execute(all, 'proposeChanges', {
+        move: [{ to: '09:30', refs: [WORKOUT] }],
+      })
+      expect(result).toEqual({
+        error: 'No change left to propose. 1 change already made, left out.',
+      })
     })
   })
 
@@ -1972,7 +2019,7 @@ describe('buildChatTools (habits model)', () => {
   // holds that, not the prompt: in any other request they refuse before any
   // read and write nothing, whatever the model sends.
   describe('updateEvent and deleteEvent run only for a [CONFIRM] line', () => {
-    const NO_CONFIRM = { legacyConfirm: false }
+    const NO_CONFIRM = { legacyConfirm: false, confirmed: [] }
     const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
     const CALLS = {
       updateEvent: { id: EVENT_REF, ...TARGET, title: 'Moved' },

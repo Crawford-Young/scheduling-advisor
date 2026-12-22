@@ -330,6 +330,11 @@ function refOf(id: string): string | undefined {
 
 const two = (n: number): string => String(n).padStart(2, '0')
 
+/** An event as the model names it: its ref in this request's context, and its title. */
+function named(id: string): { ref: string | undefined; title: string } {
+  return { ref: refOf(id), title: calendar.get(id)!.title }
+}
+
 /**
  * The whole plan as the model writes it from this request's context: every
  * event it still sees that the plan names, the fixed ones included.
@@ -338,11 +343,28 @@ function wholePlan(week: readonly PlannedEvent[]): unknown {
   const live = week.filter(({ id }) => refOf(id) !== undefined)
   const moveHours = [...new Set(live.map(({ hour }) => hour))].filter((h) => !DELETED_HOURS.has(h))
   return {
-    delete: live.filter(({ hour }) => DELETED_HOURS.has(hour)).map(({ id }) => refOf(id)),
+    delete: live.filter(({ hour }) => DELETED_HOURS.has(hour)).map(({ id }) => named(id)),
     move: moveHours.map((hour) => ({
       to: `${two(hour)}:${two(SHIFT_MINUTES)}`,
-      refs: live.filter((event) => event.hour === hour).map(({ id }) => refOf(id)),
+      refs: live.filter((event) => event.hour === hour).map(({ id }) => named(id)),
     })),
+  }
+}
+
+/**
+ * A relative shift as a careless model writes it: each event's start as the
+ * context shows it NOW, plus the shift. Sent again after some moves were
+ * confirmed, it names a second shift for those.
+ */
+function shiftedFromNow(ids: readonly string[]): unknown {
+  const groups = new Map<string, string[]>()
+  for (const id of ids) {
+    const start = new Date(calendar.get(id)!.startAt.getTime() + SHIFT_MINUTES * MINUTE_MS)
+    const to = `${two(start.getUTCHours())}:${two(start.getUTCMinutes())}`
+    groups.set(to, [...(groups.get(to) ?? []), id])
+  }
+  return {
+    move: [...groups].map(([to, group]) => ({ to, refs: group.map((id) => named(id)) })),
   }
 }
 
@@ -552,7 +574,7 @@ describe('POST /api/chat: a whole week of changes (cybond-specs#60)', () => {
   it('a card confirmed after its event changed is refused, not written over', async () => {
     const week = seedWeek()
     const target = week.find(({ day, hour }) => day === 0 && hour === 10)!
-    model.plan = [proposeStep({ move: [{ to: '10:30', refs: [refOf(target.id)] }] })]
+    model.plan = [proposeStep({ move: [{ to: '10:30', refs: [named(target.id)] }] })]
     const [card] = proposal((await send('Start Monday 10:00 half an hour later')).body).cards
     calendar.get(target.id)!.startAt = new Date(target.startMs + HOUR_MS)
     const made = await confirmChatActions(USER, [
@@ -565,5 +587,69 @@ describe('POST /api/chat: a whole week of changes (cybond-specs#60)', () => {
     ])
     expect(made).toEqual({ results: [{ refused: 'changed' }] })
     expect(updateChatEvent).not.toHaveBeenCalled()
+  })
+
+  // Review of #1097: "an hour later" names no start, so a model sending it
+  // again on "continue" computes it from the times it sees now, the moved
+  // ones included. The route hands the tool this chat's confirmed cards, and
+  // a move one of them already made is left out whatever time comes back.
+  it('a relative shift sent again on "continue" never moves an event twice', async () => {
+    const week = seedWeek()
+    const monday = week.filter(({ day }) => day === 0).map(({ id }) => id)
+    expect(monday).toHaveLength(12)
+
+    model.plan = [proposeStep(shiftedFromNow(monday))]
+    const first = proposal((await send('Start everything on Monday 30 minutes later')).body)
+    expect(first.cards).toHaveLength(12)
+    const CONFIRMED_FIRST = 5
+    await confirmAll(first.cards.slice(0, CONFIRMED_FIRST))
+    const movedFirst = first.cards.slice(0, CONFIRMED_FIRST).map(({ entityId }) => entityId)
+
+    // The model shifts every Monday event from where it is now: the five
+    // already moved would go another 30 minutes later.
+    model.plan.push(proposeStep(shiftedFromNow(monday)))
+    const second = proposal((await send('continue')).body)
+    expect(second.cards.map(({ entityId }) => entityId).sort()).toEqual(
+      monday.filter((id) => !movedFirst.includes(id)).sort(),
+    )
+    expect([...second.leftOut.done].sort()).toEqual(movedFirst.map((id) => refOf(id)!).sort())
+    expect(second.notes).toContain(`${CONFIRMED_FIRST} changes already made, left out.`)
+
+    await confirmAll(second.cards)
+    expect(updateChatEvent).toHaveBeenCalledTimes(monday.length)
+    for (const { id, startMs } of week.filter(({ day }) => day === 0)) {
+      expect(calendar.get(id)?.startAt).toEqual(new Date(startMs + SHIFT_MINUTES * MINUTE_MS))
+    }
+  })
+
+  // From @ai-sdk/anthropic 4.0.126 a call the output cap cut off is reported
+  // with the input it had so far; the SDK rejects that input, and
+  // stopAfterCappedStep keeps the rejection from starting another step.
+  it('a capped step ending in a cut-off call with part of its input fails cleanly', async () => {
+    seedWeek()
+    const partial = '{"delete":[{"ref":"e1","title":"Kite repair 1"},{"ref":"e2"'
+    model.plan = [
+      {
+        parts: [
+          { type: 'stream-start', warnings: [] },
+          { type: 'tool-input-start', id: 'c1', toolName: 'proposeChanges' },
+          { type: 'tool-input-delta', id: 'c1', delta: partial },
+          { type: 'tool-input-end', id: 'c1' },
+          { type: 'tool-call', toolCallId: 'c1', toolName: 'proposeChanges', input: partial },
+          { type: 'finish', finishReason: LENGTH, usage: USAGE },
+        ],
+      },
+      textStep('This step must never run.'),
+    ]
+    const answer = await send(PLAN_WEEK)
+    expect(model.calls).toBe(1)
+    expect(answer.body).toContain(
+      JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
+    )
+    expect(chunks(answer.body).some(({ type }) => type === 'tool-output-available')).toBe(false)
+    expect(charges).not.toHaveBeenCalled()
+    expect(updateChatEvent).not.toHaveBeenCalled()
+    expect(deleteChatEvent).not.toHaveBeenCalled()
+    expect(calendar.size).toBe(84)
   })
 })

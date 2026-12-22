@@ -111,6 +111,13 @@ const proposedChangesSchema = eventInputSchema
       .optional(),
   })
 
+// One event proposeChanges names (cybond-specs#51): its ref, and its title as
+// it is now, checked against the stored row as proposeAction checks its target.
+const namedEventSchema = z.object({
+  ref: z.string(),
+  title: z.string().describe('The title as it is now (before this change)'),
+})
+
 function changeCount(changes: object | undefined): number {
   return changes === undefined
     ? 0
@@ -233,15 +240,15 @@ export const CHAT_TOOL_DEFINITIONS = {
       }),
   },
   proposeChanges: {
-    description: `Propose moves and deletes of many existing events in one call, a card each: \`delete\` lists refs; each \`move\` starts its refs at \`to\` (\`HH:mm\` on each event's own day, or \`YYYY-MM-DD HH:mm\`), keeping their length. Writes nothing. Fixed events and moves already made are left out. An error means no card was shown.`,
+    description: `Propose moves and deletes of many existing events in one call, a card each. Name each event as \`{ref, title}\`: its ref and its title as the context shows it; an event whose title does not match is left out. \`delete\` lists events; each \`move\` starts its events at \`to\` (\`HH:mm\` on each event's own day, or \`YYYY-MM-DD HH:mm\`), keeping their length; when the new start falls on another day (a move across midnight), use \`YYYY-MM-DD HH:mm\`. Compute each \`to\` from the event's time before any change. Writes nothing. Fixed events and moves already made are left out, and so is a move of an event a confirmed card in this chat already moved or changed; to move one of those again, use proposeAction. An error means no card was shown.`,
     inputSchema: z
       .object({
-        delete: z.array(z.string()).optional(),
+        delete: z.array(namedEventSchema).optional(),
         move: z
           .array(
             z.object({
               to: z.string().regex(/^(\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}$/),
-              refs: z.array(z.string()).min(1),
+              refs: z.array(namedEventSchema).min(1),
             }),
           )
           .optional(),

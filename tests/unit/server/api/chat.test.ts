@@ -520,7 +520,7 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       expect.any(Number),
       expect.any(Object),
-      { legacyConfirm: false },
+      { legacyConfirm: false, confirmed: [] },
     )
   })
 
@@ -566,7 +566,7 @@ describe('POST /api/chat', () => {
       )
       expect(streamText).toHaveBeenCalledTimes(1)
       expect(buildChatTools).toHaveBeenCalledTimes(1)
-      expect(vi.mocked(buildChatTools).mock.calls[0]![4]).toEqual({ legacyConfirm: confirm })
+      expect(vi.mocked(buildChatTools).mock.calls[0]![4]).toMatchObject({ legacyConfirm: confirm })
     })
 
     it('sends the model the same tools either way, so the cached prefix holds', async () => {
@@ -589,6 +589,39 @@ describe('POST /api/chat', () => {
       // The schemas really are compared: updateEvent's target fields are in them.
       expect(typed).toContain('"expectedTitle"')
       expect(typed).toBe(await sentTools('[CONFIRM] Delete Standup'))
+    })
+  })
+
+  // Review of #1097: proposeChanges leaves out a move a confirmed card in this
+  // chat already made, so the tools get each card summary the replayed user
+  // rows confirm, a "Confirm all" row's each, and never a reply's words.
+  it("hands the tools the card summaries the history's [CONFIRMED] user rows name", async () => {
+    mockAuthed()
+    mockHistory.mockResolvedValueOnce([
+      { role: 'user', content: 'Push my swims back' },
+      { role: 'assistant', content: '[CONFIRMED] Move Reply · 2027-01-04 · 07:00–08:00' },
+      { role: 'user', content: '[CONFIRMED] Move Swim · 2027-01-04 · 07:00–08:00' },
+      {
+        role: 'user',
+        content:
+          '[CONFIRMED] Move Swim · 2027-01-05 · 07:00–08:00\n[CONFIRMED] Delete Swim · 2027-01-06 · 06:30–07:30',
+      },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '[CONFIRMED] Move Swim · 2027-01-07 · 07:00' }],
+      },
+    ])
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'continue' }], conversationId: CONVO_ID }),
+    )
+    expect(vi.mocked(buildChatTools).mock.calls[0]![4]).toEqual({
+      legacyConfirm: false,
+      confirmed: [
+        'Move Swim · 2027-01-04 · 07:00–08:00',
+        'Move Swim · 2027-01-05 · 07:00–08:00',
+        'Delete Swim · 2027-01-06 · 06:30–07:30',
+        'Move Swim · 2027-01-07 · 07:00',
+      ],
     })
   })
 
@@ -632,7 +665,7 @@ describe('POST /api/chat', () => {
       'Asia/Tokyo',
       REQUEST_START,
       expect.any(Object),
-      { legacyConfirm: false },
+      { legacyConfirm: false, confirmed: [] },
     )
   })
 

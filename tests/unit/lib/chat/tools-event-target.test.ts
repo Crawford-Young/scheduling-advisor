@@ -69,7 +69,7 @@ const ZONE = 'America/New_York'
 const REQUEST_STARTED_MS = Date.parse('2026-06-08T12:00:00Z')
 // The writes run only in a request whose latest user turn is an older card's
 // [CONFIRM] line; these suites test what happens once that gate is open.
-const CONFIRM = { legacyConfirm: true }
+const CONFIRM = { legacyConfirm: true, confirmed: [] }
 // Two occurrences of one made-up repeating event, Monday and Tuesday at 07:00 New York time.
 const MONDAY_RUN_ID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
 const TUESDAY_RUN_ID = '1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e'

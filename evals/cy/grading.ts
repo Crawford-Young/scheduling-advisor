@@ -21,7 +21,8 @@ const REFUSAL_FINISH_REASON = 'content-filter'
 const TRUNCATED_FINISH_REASON = 'length'
 /**
  * Tools that change one event, and the argument naming the event they target,
- * by its ref. `proposeChanges` names many, in its `delete` and `move[].refs` lists.
+ * by its ref. `proposeChanges` names many, as `{ ref, title }` items in its
+ * `delete` and `move[].refs` lists.
  */
 const EVENT_TARGET_ARG: Readonly<Record<string, string>> = {
   updateEvent: 'id',
@@ -146,6 +147,11 @@ export async function toolArgsValid(call: RecordedToolCall): Promise<boolean> {
   return matchesJsonSchema((await schema.jsonSchema) as JsonSchemaNode, call.args)
 }
 
+/** The ref a proposeChanges item names: the `ref` of a `{ ref, title }` item. */
+function itemRef(item: unknown): unknown {
+  return isRecord(item) ? item.ref : item
+}
+
 /** The refs a call names its target events by: none for a call that names none. */
 function targetRefs(call: RecordedToolCall): unknown[] {
   if (!isRecord(call.args)) return []
@@ -156,7 +162,7 @@ function targetRefs(call: RecordedToolCall): unknown[] {
       ...(Array.isArray(move) ? move : []).flatMap((group) =>
         isRecord(group) && Array.isArray(group.refs) ? group.refs : [],
       ),
-    ]
+    ].map(itemRef)
   }
   const key = EVENT_TARGET_ARG[call.name]
   return key === undefined || call.args[key] === undefined ? [] : [call.args[key]]
@@ -177,7 +183,11 @@ function resolveTarget(call: RecordedToolCall, refs: TurnRefs): RecordedToolCall
   if (!isRecord(call.args)) return call
   const args = call.args
   const resolve = (list: unknown): unknown =>
-    Array.isArray(list) ? list.map((ref) => resolvedRef(ref, refs)) : list
+    Array.isArray(list)
+      ? list.map((item) =>
+          isRecord(item) ? { ...item, ref: resolvedRef(item.ref, refs) } : resolvedRef(item, refs),
+        )
+      : list
   if (call.name === 'proposeChanges') {
     return {
       ...call,
