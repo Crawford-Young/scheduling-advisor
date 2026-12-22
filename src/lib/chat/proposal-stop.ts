@@ -90,16 +90,16 @@ function proposalSummary(toolName: string, output: unknown): string | null {
 }
 
 /**
- * cybond-specs#52: the reply a turn stores when it stopped at a card and that
- * step said nothing: one `Proposed: <summary>` line per proposal, built here
- * from the tool outputs, never by the model. Without it the stored reply is
- * empty, which replay drops, so a typed answer to the card ("make it 10") would
- * reach the model with no trace of what it proposed, and a reload would show
- * nothing under the question. The lines follow the order the cards show.
- * Empty when the step had text or did not stop.
+ * cybond-specs#52: the lines a turn stores, after any text, when it stopped at
+ * a card: one `Proposed: <summary>` line per proposal, built here from the tool
+ * outputs, never by the model. Without them the stored reply holds no trace of
+ * what was proposed (and is empty, which replay drops, when the step said
+ * nothing), so a typed answer to the card ("make it 10") would reach the model
+ * without the proposal, and a reload would show nothing where the card was.
+ * The lines follow the order the cards show. Empty when the step did not stop.
  */
 export function proposalTrace(step: ProposalStep): string {
-  if (step.text.trim() !== '' || !stopsAtProposal(step)) return ''
+  if (!stopsAtProposal(step)) return ''
   // Results land as their tools finish; the cards show in the order they were called.
   const callOrder = step.toolCalls.map((call) => call.toolCallId)
   return step.toolResults

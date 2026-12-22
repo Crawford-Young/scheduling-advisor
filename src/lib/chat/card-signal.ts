@@ -26,6 +26,16 @@ const DENY_REASON_MARKER = ' reason: '
 
 /** How a denial that names its proposal starts. */
 export const DENY_SIGNAL_PREFIX = `${DENY_SIGNAL} `
+
+/**
+ * How every line a card sends starts. The replayed history window never opens
+ * on one (cybond-specs#52): a card line answers the turn before it.
+ */
+export const CARD_LINE_PREFIXES = [
+  CONFIRM_SIGNAL_PREFIX,
+  CONFIRMED_SIGNAL_PREFIX,
+  DENY_SIGNAL,
+] as const
 const RECURRING_NOTE = ' (recurring)'
 const SUMMARY_PART_SEPARATOR = ' · '
 const CLIPPED_MARK = '…'
@@ -108,14 +118,14 @@ export function confirmedLine(summary: string): string {
   return `${CONFIRMED_SIGNAL_PREFIX}${clipped(summary)}`
 }
 
-/** How the reply of a turn that stopped at a card with no text names each proposal. */
+/** How the reply of a turn that stopped at a card names each proposal. */
 const PROPOSED_PREFIX = 'Proposed: '
 
 /**
- * One proposal a turn ended at, as the server stores it for a step that said
- * nothing (cybond-specs#52): the reply row is then the history's trace of what
- * the card showed, for the next request and for a reload. It is an assistant
- * row, so it is never a card line.
+ * One proposal a turn ended at, as the server stores it after any text of the
+ * reply (cybond-specs#52): the history's trace of what the card showed, for the
+ * next request and for a reload. It is an assistant row, so it is never a card
+ * line.
  */
 export function proposedLine(summary: string): string {
   return `${PROPOSED_PREFIX}${clipped(summary)}`
@@ -133,6 +143,28 @@ export function confirmLine(summary: string): string {
 export function denyLine(summary: string, reason: string): string {
   const named = summary ? `${DENY_SIGNAL_PREFIX}${clipped(summary)}` : DENY_SIGNAL
   return reason ? `${named}${DENY_REASON_MARKER}${reason}` : named
+}
+
+/** How a user row holding a deny line reads in its chat bubble. */
+const DECLINED_LABEL = 'Declined'
+const DECLINED_REASON_LABEL = 'Reason: '
+
+/**
+ * cybond-specs#52: the words a user row shows in its chat bubble. A stored
+ * deny line reads as plain words: `Declined: <summary>`, then the reason on its
+ * own line when one was given; the bare `[DENY]` older cards sent reads
+ * `Declined`. Display only: the stored row, and what the model reads, keep the
+ * line as it was sent. The reason comes last, so the split is at the last
+ * marker: a summary holding the marker text stays whole. Any other text shows
+ * as it was typed.
+ */
+export function userBubbleText(text: string): string {
+  if (text !== DENY_SIGNAL && !text.startsWith(DENY_SIGNAL_PREFIX)) return text
+  const marker = text.lastIndexOf(DENY_REASON_MARKER)
+  const summary = text.slice(DENY_SIGNAL.length, marker === -1 ? undefined : marker).trim()
+  const reason = marker === -1 ? '' : text.slice(marker + DENY_REASON_MARKER.length).trim()
+  const declined = summary ? `${DECLINED_LABEL}: ${summary}` : DECLINED_LABEL
+  return reason ? `${declined}\n${DECLINED_REASON_LABEL}${reason}` : declined
 }
 
 /**

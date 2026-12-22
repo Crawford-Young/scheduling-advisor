@@ -91,9 +91,9 @@ function casesDir(ids: readonly string[]): string {
   return dir
 }
 
-/** The null reply reaches the grader as no tool call and no text. */
+/** The null reply reaches the grader as no tool call and no text (a grader body is one string). */
 function isNull(request: ModelRequest): boolean {
-  return request.messages[0]!.content.endsWith('[]\nREPLY BY THE ASSISTANT:\n')
+  return String(request.messages[0]!.content).endsWith('[]\nREPLY BY THE ASSISTANT:\n')
 }
 
 function reply(text: string, servedModel?: string): ModelResponse {

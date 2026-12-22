@@ -217,11 +217,12 @@ describe('readResentTurn (#48)', () => {
   })
 })
 
-// #898: the route's history read. Neither a cut-off marker nor an empty reply
-// row takes a slot of the history limit; the json text read and the order on
-// a real Postgres are held in tests/integration/chat-turns.pg.test.ts.
-describe('readReplayHistory (#898)', () => {
-  const HISTORY_LIMIT = 20
+// #898, cybond-specs#52: the route's history read. Neither a cut-off marker
+// nor an empty reply row counts toward the window; the window rule, the json
+// text read and the order on a real Postgres are held in
+// tests/integration/chat-turns.pg.test.ts.
+describe('readReplayHistory (#898, cybond-specs#52)', () => {
+  const WINDOW = { rows: 6, block: 4 }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -229,29 +230,51 @@ describe('readReplayHistory (#898)', () => {
 
   const REPLAYABLE = '("messages"."conversation_id" = $1 and "messages"."role" <> $2)'
   const WITH_TEXT =
-    '(("messages"."conversation_id" = $3 and "messages"."role" <> $4) and ' +
+    '(("messages"."conversation_id" = $9 and "messages"."role" <> $10) and ' +
     `"messages"."content" #>> '{}' <> '')`
+  const TEXT_ROWS =
+    'select "messages"."created_at" as created_at, "messages"."role" as role, ' +
+    `"messages"."content" #>> '{}' as line, ` +
+    'row_number() over (order by "messages"."created_at") as idx, count(*) over () as total ' +
+    `from "messages" where ${WITH_TEXT}`
+  const BEFORE_CUT =
+    'text_rows.idx <= greatest(ceil((text_rows.total - $3)::numeric / $4), 0) * $5 + 1'
+  const QUESTION =
+    "text_rows.role = 'user' and not starts_with(text_rows.line, $6) and " +
+    'not starts_with(text_rows.line, $7) and not starts_with(text_rows.line, $8)'
 
-  it('reads every row from the oldest of the newest turns with text, past any cut-off marker', async () => {
+  it('reads every row from the window’s first question on, in one statement, past any cut-off marker', async () => {
     chain.ordered.mockResolvedValueOnce([])
-    await readReplayHistory(CONVO, HISTORY_LIMIT)
+    await readReplayHistory(CONVO, WINDOW)
+    expect(chain.select).toHaveBeenCalledTimes(1)
     expect(chain.select).toHaveBeenCalledWith()
     expect(chain.from).toHaveBeenCalledWith(messages)
     expect(chain.limit).not.toHaveBeenCalled()
     const where = query((chain.where.mock.calls[0] as unknown[])[0])
     expect(where.sql).toBe(
-      `(${REPLAYABLE} and "messages"."created_at" >= (select min(window_rows.created_at) from ` +
-        '(select "messages"."created_at" as created_at from "messages" where ' +
-        `${WITH_TEXT} order by "messages"."created_at" desc limit $5) as window_rows))`,
+      `(${REPLAYABLE} and "messages"."created_at" >= (select coalesce(` +
+        `max(text_rows.created_at) filter (where ${BEFORE_CUT} and ${QUESTION}), ` +
+        `min(text_rows.created_at)) from (${TEXT_ROWS}) as text_rows))`,
     )
-    expect(where.params).toEqual([CONVO, 'cut_off', CONVO, 'cut_off', HISTORY_LIMIT])
+    expect(where.params).toEqual([
+      CONVO,
+      'cut_off',
+      WINDOW.rows,
+      WINDOW.block,
+      WINDOW.block,
+      '[CONFIRM] ',
+      '[CONFIRMED] ',
+      '[DENY]',
+      CONVO,
+      'cut_off',
+    ])
     const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
     expect(order.sql).toBe('"messages"."created_at" asc')
   })
 
   it('answers the rows as read, oldest first', async () => {
     chain.ordered.mockResolvedValueOnce([{ role: 'user' }, { role: 'assistant' }])
-    expect(await readReplayHistory(CONVO, HISTORY_LIMIT)).toEqual([
+    expect(await readReplayHistory(CONVO, WINDOW)).toEqual([
       { role: 'user' },
       { role: 'assistant' },
     ])

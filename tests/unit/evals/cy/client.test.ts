@@ -84,7 +84,7 @@ async function caseRequest() {
 }
 
 describe('createEvalClient: the request the provider receives', () => {
-  it('carries the system prompt, the cache breakpoint, the tools and the output ceiling', async () => {
+  it('carries the system prompt, the cache breakpoint, the context, the tools and the output ceiling', async () => {
     const model = mockModel(generated([{ type: 'text', text: 'Sure.' }]))
     const resolved: string[] = []
     const client = createEvalClient((id) => {
@@ -97,16 +97,22 @@ describe('createEvalClient: the request the provider receives', () => {
     expect(resolved).toEqual([MODEL])
     expect(model.doGenerateCalls).toHaveLength(1)
     const call = model.doGenerateCalls[0]!
-    expect(call.prompt.slice(0, 2)).toEqual([
+    expect(call.prompt.slice(0, 1)).toEqual([
       {
         role: 'system',
         content: buildSystemPrompt(),
         providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
       },
-      { role: 'system', content: renderCaseContext(CASE.context) },
     ])
-    expect(call.prompt.slice(2)).toEqual([
-      { role: 'user', content: [{ type: 'text', text: CASE.userTurn }] },
+    // cybond-specs#52: as in the route, the context opens the newest user turn.
+    expect(call.prompt.slice(1)).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: renderCaseContext(CASE.context) },
+          { type: 'text', text: CASE.userTurn },
+        ],
+      },
     ])
     expect(call.maxOutputTokens).toBe(MAX_OUTPUT)
     expect(call.tools?.map((t) => t.name)).toEqual([...ADVISOR_TOOL_NAMES])
@@ -438,10 +444,17 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
     expect(wire.max_tokens).toBe(MAX_OUTPUT)
     expect(wire.system).toEqual([
       { type: 'text', text: buildSystemPrompt(), cache_control: { type: 'ephemeral' } },
-      { type: 'text', text: renderCaseContext(CASE.context) },
     ])
     expect(wire.tools.map((t) => t.name)).toEqual([...ADVISOR_TOOL_NAMES])
-    expect(wire.messages).toHaveLength(1)
+    expect(wire.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: renderCaseContext(CASE.context) },
+          { type: 'text', text: CASE.userTurn },
+        ],
+      },
+    ])
     expect(response).toMatchObject({
       text: 'Sure.',
       finishReason: 'stop',

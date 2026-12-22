@@ -201,11 +201,12 @@ describe('proposalTrace (cybond-specs#52)', () => {
     expect(trace).toHaveLength('Proposed: '.length + MAX_CARD_SUMMARY_LENGTH)
   })
 
-  it('is empty when the step said something itself', () => {
+  it('still names the proposal when the step said something too', () => {
+    const proposed = 'Proposed: Standup — 2027-01-05 09:00–10:00'
     expect(proposalTrace(step('How about 9?', { toolName: 'proposeEvent', output: EVENT }))).toBe(
-      '',
+      proposed,
     )
-    expect(proposalTrace(step(' ', { toolName: 'proposeEvent', output: EVENT }))).not.toBe('')
+    expect(proposalTrace(step(' ', { toolName: 'proposeEvent', output: EVENT }))).toBe(proposed)
   })
 
   it('is empty when the turn did not stop at a card', () => {

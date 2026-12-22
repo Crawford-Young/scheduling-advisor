@@ -51,8 +51,12 @@ const ABORT = 'ABORT'
 // conversation; every limited messages read returns the newest rows first, as
 // its `orderBy(desc(createdAt))` asks, with the projection's columns. The
 // history read (readReplayHistory, awaited with no limit) returns, oldest
-// first, every row from the oldest of the newest N rows with text on, N being
-// its SQL's last param, as its window subquery does (#898). A read whose
+// first, every row from its window's first question on, as its SQL does
+// (#898, cybond-specs#52): with N rows with text, R the window's rows and B
+// its block (its SQL's third and fourth params), the cut is the
+// max(0, ceil((N - R) / B)) * B-th of them, moved back to the nearest user
+// row that is no card line (its sixth to eighth params are the prefixes), or else
+// the first row with text. A read whose
 // condition names the cut-off role (#894) leaves those rows out, as its SQL
 // does; no other condition is applied. A row stored with no id
 // gets one, as the column's default does. An insert that skips a conflict
@@ -72,8 +76,17 @@ vi.mock('@/db', async () => {
     const rows = [...store.rows]
       .filter((row) => !skipCutOffs || row.role !== CUT_OFF_ROLE)
       .sort((a, b) => a.seq - b.seq)
-    const counted = rows.filter(hasText).slice(-(params.at(-1) as number))
-    const start = counted[0]?.seq ?? Infinity
+    const counted = rows.filter(hasText)
+    const [windowRows, block] = params.slice(2, 4) as [number, number]
+    const prefixes = params.slice(5, 8) as string[]
+    const cut = Math.max(0, Math.ceil((counted.length - windowRows) / block)) * block
+    const question = counted
+      .slice(0, cut + 1)
+      .findLast(
+        (row) =>
+          row.role === 'user' && !prefixes.some((prefix) => String(row.content).startsWith(prefix)),
+      )
+    const start = (question ?? counted[0])?.seq ?? Infinity
     return rows.filter((row) => row.seq >= start).map((row) => ({ ...row, seq: undefined }))
   }
   const newestFirst = (
@@ -386,9 +399,27 @@ function stored(): Array<{ role: string; content: unknown }> {
   return store.rows.map(({ role, content }) => ({ role, content }))
 }
 
-/** The turns the model was given on the newest provider call. */
+interface SentPart {
+  readonly type: string
+  readonly text: string
+}
+
+/**
+ * The turns the model was given on the newest provider call, as role and text:
+ * the context block (cybond-specs#52), which opens the newest user turn, is
+ * checked and left out, and so is each turn's cache mark.
+ */
 function lastModelTurns(): unknown {
-  return vi.mocked(streamText).mock.calls.at(-1)?.[0].messages
+  const sent = vi.mocked(streamText).mock.calls.at(-1)?.[0].messages as Array<{
+    readonly role: string
+    readonly content: string | SentPart[]
+  }>
+  return sent.map(({ role, content }) => {
+    if (typeof content === 'string') return { role, content }
+    const [context, ...words] = content
+    expect(context).toEqual({ type: 'text', text: 'test-context-block' })
+    return { role, content: words.map(({ text }) => text).join('\n') }
+  })
 }
 
 describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
