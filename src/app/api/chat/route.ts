@@ -97,9 +97,10 @@ const MAX_OUTPUT_TOKENS_PER_STEP = 4096
 // models'. Adaptive thinking counts toward MAX_OUTPUT_TOKENS_PER_STEP, so a
 // higher level eats more of the cap. Medium is also the 5.6 API default, the
 // level the eval harness (which sends no effort) measures a turn at. Effort is
-// the only thinking control sent: the 5.6 models think adaptively, always,
-// and a thinking parameter other than adaptive (disabled, between_tools, a
-// token budget) is a 400 there, as is a forced tool choice, so neither is set.
+// the only thinking control set here; the provider adds the adaptive thinking
+// field itself. The 5.6 models think adaptively, always, and any other thinking
+// parameter (disabled, between_tools, a token budget) is a 400 there, as is a
+// forced tool choice, so neither is set.
 const CHAT_PROVIDER_OPTIONS = {
   anthropic: { effort: 'medium' },
 } as const satisfies { anthropic: AnthropicLanguageModelOptions }
