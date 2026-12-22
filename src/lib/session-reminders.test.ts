@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_REMIND_MINUTES_BEFORE,
+  dueRemindersSchema,
   isReminderDue,
   toDueReminder,
   type ReminderCandidate,
@@ -89,5 +90,27 @@ describe('toDueReminder', () => {
   it('returns null for a row with no time', () => {
     expect(toDueReminder(candidate({ startAt: null }))).toBeNull()
     expect(toDueReminder(candidate({ endAt: null }))).toBeNull()
+  })
+})
+
+describe('dueRemindersSchema', () => {
+  const due = {
+    id: 'event-1',
+    title: 'Strength',
+    startAt: '2026-07-13T10:00:00.000Z',
+    endAt: '2026-07-13T11:00:00.000Z',
+  }
+
+  it('accepts the list the due route answers', () => {
+    expect(dueRemindersSchema.parse([due])).toEqual([due])
+  })
+
+  it.each([
+    ['a start that is not a date', [{ ...due, startAt: 'soon' }]],
+    ['an end that is not a date', [{ ...due, endAt: '' }]],
+    ['a missing title', [{ ...due, title: undefined }]],
+    ['an error body', { error: 'Unauthorized' }],
+  ])('refuses %s', (_, body) => {
+    expect(dueRemindersSchema.safeParse(body).success).toBe(false)
   })
 })

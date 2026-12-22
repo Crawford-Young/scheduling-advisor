@@ -7,9 +7,9 @@ import { usePathname } from 'next/navigation'
 import { BellRing, X } from 'lucide-react'
 import { Button, Card } from '@/lib/ui'
 import { dismissReminder, isReminderDismissed } from '@/lib/reminder-dismissals'
-import type { DueReminder } from '@/lib/session-reminders'
+import { dueRemindersSchema, type DueReminder } from '@/lib/session-reminders'
 import { noticeActionError } from '@/lib/action-error-notice'
-import { fetchDueReminders } from '@/server/actions/reminders'
+import { HTTP_UNAUTHORIZED, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
 const TIME_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
 
@@ -36,6 +36,18 @@ const EVENT_REFETCH_DEDUPE_MS = 1_000
 const NO_DOCK_SELECTOR = '[data-no-fab]'
 const DOCK_CLASS =
   '[:root:has([data-no-fab])_&]:hidden inset-x-4 max-md:bottom-[calc(var(--tab-bar-clearance)+var(--sticky-action-bar-height,0px)+--spacing(2))] md:right-6 md:bottom-[calc(var(--fab-clearance)+var(--sticky-action-bar-height,0px))] md:left-auto md:w-md'
+
+/**
+ * The due list from its route. A plain fetch, never a server action (#822):
+ * Next sends actions one at a time, so a save would wait behind this read.
+ * Throws on any failure; a 401 as the error the signed-out notice knows.
+ */
+async function fetchDueReminders(): Promise<readonly DueReminder[]> {
+  const response = await fetch('/api/reminders/due', { cache: 'no-store' })
+  if (response.status === HTTP_UNAUTHORIZED) throw new Error(SIGNED_OUT_ACTION_MESSAGE)
+  if (!response.ok) throw new Error(`The due reminders read answered ${response.status}`)
+  return dueRemindersSchema.parse(await response.json())
+}
 
 /** Which card shows for a due list: the earliest not dismissed on this device. */
 function shownKey(reminders: readonly DueReminder[]): string | undefined {

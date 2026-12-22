@@ -1,4 +1,4 @@
-import { test as base, expect } from '@playwright/test'
+import { test as base, expect, type Response } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import { coveredBy } from '../support/fab-overlap'
@@ -75,6 +75,11 @@ const CHROME = [
   '[role="group"][aria-label="Session actions"]',
 ] as const
 
+/** The app shell's due reminders read: a plain GET, off the server-action queue (#822). */
+function isDueRead(response: Response): boolean {
+  return new URL(response.url()).pathname === '/api/reminders/due'
+}
+
 for (const theme of THEMES) {
   for (const viewport of VIEWPORTS) {
     test(`a due reminder shows, passes axe and dismisses for good (${viewport.name}, ${theme})`, async ({
@@ -87,7 +92,7 @@ for (const theme of THEMES) {
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
 
       const reminders = page.getByRole('region', { name: 'Session reminders' })
-      // The first due read may wait on a cold dev compile of the action.
+      // The first due read may wait on a cold dev compile of its route.
       await expect(reminders.getByText(REMINDER_EVENT_TITLE)).toBeVisible({
         timeout: FIRST_FETCH_TIMEOUT_MS,
       })
@@ -127,12 +132,11 @@ for (const theme of THEMES) {
       await expect(page.locator('main')).toBeFocused()
 
       // Remembered on this device: after a reload, wait for the due read's
-      // answer (a server action POST still naming both events: dismissals
-      // never reach the server), let React render it, then nothing shows.
+      // answer (still naming both events: dismissals never reach the server),
+      // let React render it, then nothing shows.
       const answered = page.waitForResponse(
         async (response) =>
-          response.request().headers()['next-action'] !== undefined &&
-          (await response.text()).includes(REMINDER_SECOND_TITLE),
+          isDueRead(response) && (await response.text()).includes(REMINDER_SECOND_TITLE),
       )
       await page.reload()
       await answered
@@ -192,8 +196,7 @@ for (const viewport of VIEWPORTS) {
     const conversationId = await seedLongConversation(reminderUser.id)
     const answered = page.waitForResponse(
       async (response) =>
-        response.request().headers()['next-action'] !== undefined &&
-        (await response.text()).includes(REMINDER_EVENT_TITLE),
+        isDueRead(response) && (await response.text()).includes(REMINDER_EVENT_TITLE),
       { timeout: FIRST_FETCH_TIMEOUT_MS },
     )
     await page.goto(`/chat/${conversationId}`)
