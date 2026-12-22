@@ -11,6 +11,7 @@ import {
   readWholeEventCheckIn,
   saveDayCheckInSchema,
   sessionAnswer,
+  storedCheckInAnswer,
   toReflectionEvent,
   wholeEventResults,
   zonedDayBounds,
@@ -319,6 +320,38 @@ describe('toReflectionEvent', () => {
     expect(
       toReflectionEvent(row, { routeId: null, results: [{ itemId: 'x', status: 'done' }] }, zone),
     ).toEqual(unanswered)
+  })
+})
+
+describe('storedCheckInAnswer', () => {
+  it('is null with no check-in', () => {
+    expect(storedCheckInAnswer(null)).toBeNull()
+  })
+
+  it("reads a day check-in's answer", () => {
+    expect(storedCheckInAnswer({ routeId: null, results: wholeEventResults('did', 'ok') })).toBe(
+      'did',
+    )
+    expect(storedCheckInAnswer({ routeId: null, results: wholeEventResults('didnt', '') })).toBe(
+      'didnt',
+    )
+  })
+
+  it('answers a session check-in from its items', () => {
+    expect(
+      storedCheckInAnswer({ routeId: 'main', results: [{ itemId: 'squat', status: 'partial' }] }),
+    ).toBe('did')
+    expect(
+      storedCheckInAnswer({ routeId: 'main', results: [{ itemId: 'squat', status: 'skipped' }] }),
+    ).toBe('didnt')
+  })
+
+  it('is null for an unreadable row or a route-less row of another shape', () => {
+    expect(storedCheckInAnswer({ routeId: 'main', results: null })).toBeNull()
+    expect(storedCheckInAnswer({ routeId: null, results: null })).toBeNull()
+    expect(
+      storedCheckInAnswer({ routeId: null, results: [{ itemId: 'x', status: 'done' }] }),
+    ).toBeNull()
   })
 })
 
