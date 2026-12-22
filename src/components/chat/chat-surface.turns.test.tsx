@@ -1,9 +1,10 @@
 import * as React from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatSurface } from './chat-surface'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import type { ConversationMessage } from '@/server/queries/conversations'
 
@@ -31,6 +32,8 @@ vi.mock('@/components/chat/use-day-events', () => ({
 }))
 vi.mock('@/server/actions/tokens', () => ({ getTokenBalanceAction: vi.fn(async () => 50) }))
 vi.mock('@/server/actions/conversations', () => ({ setConversationTitle: vi.fn(async () => {}) }))
+const reportErrorMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
 type Ending = 'ok' | 'refused' | 'failed'
 
@@ -41,14 +44,20 @@ interface Turn {
 
 let turns: Turn[] = []
 let conflicts: string[] = []
+// Every POST, answered or not.
+let posts: string[] = []
 // A status here answers the next POST with that HTTP error instead of a stream.
 let nextStatus: number | undefined
+// The route's per-user turn lock. A test can hold it for a turn the server
+// runs on its own: one a reload waits for, or one the page stopped reading.
+let locked = false
 
 function stubRoute(): void {
-  let locked = false
+  locked = false
   vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
     const content = (JSON.parse(init.body) as { messages: { content: string }[] }).messages[0]!
       .content
+    posts.push(content)
     if (nextStatus !== undefined) {
       const status = nextStatus
       nextStatus = undefined
@@ -61,6 +70,8 @@ function stubRoute(): void {
     locked = true
     const encoder = new TextEncoder()
     let controller!: ReadableStreamDefaultController<Uint8Array>
+    // useChat cancels the body when the surface unmounts; the turn runs on.
+    let cancelled = false
     const send = (part: object): void =>
       controller.enqueue(encoder.encode(`data: ${JSON.stringify(part)}\n\n`))
     const body = new ReadableStream<Uint8Array>({
@@ -68,11 +79,15 @@ function stubRoute(): void {
         controller = c
         send({ type: 'start' })
       },
+      cancel() {
+        cancelled = true
+      },
     })
     turns.push({
       content,
       end: (ending = 'ok') => {
         locked = false
+        if (cancelled) return
         if (ending === 'failed') send({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
         else {
           send({ type: 'finish', finishReason: ending === 'ok' ? 'stop' : 'content-filter' })
@@ -150,6 +165,19 @@ async function type(text: string): Promise<void> {
 const retryButton = (): HTMLElement | null => screen.queryByRole('button', { name: 'Retry' })
 const DROPPED = "Cy didn't get your last card response."
 const WAITING = 'Your card response is waiting to send. Reloading drops it.'
+const WAITING_MANY = 'Your card responses are waiting to send. Reloading drops them.'
+
+/** Run the clock on: the surface is gone, so only its sends are left to watch. */
+async function elapse(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+}
+
+const question: ConversationMessage = { id: 'm1', role: 'user', content: 'Plan my week' }
+// The most a line held at unmount may ask the route: it must stay a few, not a flood.
+const MOST_POSTS_PER_LINE = 12
+const MINUTE_MS = 60_000
 
 describe('ChatSurface card lines against the real useChat', () => {
   const originalScrollIntoView = Element.prototype.scrollIntoView
@@ -157,13 +185,20 @@ describe('ChatSurface card lines against the real useChat', () => {
   beforeEach(() => {
     turns = []
     conflicts = []
+    posts = []
     nextStatus = undefined
     actionResolvers.length = 0
+    reportErrorMock.mockClear()
     Element.prototype.scrollIntoView = () => {}
     stubRoute()
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    // Unmount while the stub still answers: lines still held go out on unmount.
+    cleanup()
+    await settle()
     Element.prototype.scrollIntoView = originalScrollIntoView
     vi.unstubAllGlobals()
   })
@@ -351,5 +386,124 @@ describe('ChatSurface card lines against the real useChat', () => {
     expect(await axe(view.container)).toHaveNoViolations()
     await type('Again')
     await waitFor(() => expect(screen.queryByText(DROPPED)).not.toBeInTheDocument())
+  })
+  // useChat stops reading a reply on unmount; the route runs the turn on and
+  // keeps its lock, so the lines held behind it meet a 409 until it ends.
+  it('delivers lines held behind a reply in flight at unmount once the lock frees', async () => {
+    const view = render(surface())
+    await type('Hello')
+    await confirm('Gym')
+    await confirm('Run')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    view.unmount()
+    await elapse(0)
+    expect(conflicts).toEqual([signal('Gym')])
+    await elapse(MINUTE_MS)
+    expect(sent()).toEqual(['Hello'])
+    await act(async () => turns[0]!.end())
+    await elapse(MINUTE_MS)
+    expect(sent()).toEqual(['Hello', signal('Gym')])
+    await act(async () => turns[1]!.end())
+    await elapse(MINUTE_MS)
+    expect(sent()).toEqual(['Hello', signal('Gym'), signal('Run')])
+    await act(async () => turns[2]!.end())
+    await elapse(10 * MINUTE_MS)
+    expect(sent()).toEqual(['Hello', signal('Gym'), signal('Run')])
+    expect(conflicts.every((line) => line === signal('Gym'))).toBe(true)
+  })
+
+  it('delivers lines held behind a reload wait once the lock frees, in order', async () => {
+    locked = true
+    const view = render(surface({ history: [question], awaitingReply: true }))
+    await confirm('Gym')
+    await confirm('Run')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    view.unmount()
+    await elapse(2 * MINUTE_MS)
+    expect(sent()).toEqual([])
+    expect(conflicts.length).toBeGreaterThan(1)
+    locked = false
+    await elapse(MINUTE_MS)
+    expect(sent()).toEqual([signal('Gym')])
+    await act(async () => turns[0]!.end())
+    await elapse(MINUTE_MS)
+    await act(async () => turns[1]!.end())
+    await elapse(10 * MINUTE_MS)
+    expect(sent()).toEqual([signal('Gym'), signal('Run')])
+  })
+
+  it('still delivers a line when the lock frees late in the reply window', async () => {
+    locked = true
+    const view = render(surface({ history: [question], awaitingReply: true }))
+    await confirm('Gym')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    view.unmount()
+    await elapse(REPLY_PENDING_WINDOW_MS - 10_000)
+    locked = false
+    await elapse(MINUTE_MS)
+    expect(sent()).toEqual([signal('Gym')])
+  })
+
+  it('gives a line up, unsent, once its retries have covered the reply window', async () => {
+    locked = true
+    const view = render(surface({ history: [question], awaitingReply: true }))
+    await confirm('Gym')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    view.unmount()
+    await elapse(REPLY_PENDING_WINDOW_MS + MINUTE_MS)
+    const tries = conflicts.length
+    expect(tries).toBeGreaterThan(2)
+    expect(tries).toBeLessThanOrEqual(MOST_POSTS_PER_LINE)
+    locked = false
+    await elapse(10 * MINUTE_MS)
+    expect(sent()).toEqual([])
+    expect(conflicts).toHaveLength(tries)
+  })
+
+  it('retries only a 409 after unmount', async () => {
+    const view = render(surface())
+    await press('Gym')
+    view.unmount()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    nextStatus = 503
+    await act(async () => actionResolvers.shift()!())
+    await elapse(10 * MINUTE_MS)
+    expect(posts).toEqual([signal('Gym')])
+  })
+
+  it.each([400, 401, 402, 403])(
+    'drops a line answering after unmount behind a %s, as the mounted surface does',
+    async (status) => {
+      const view = render(surface())
+      await press('Gym')
+      nextStatus = status
+      await type('Hello')
+      view.unmount()
+      await resolveAction()
+      expect(posts).toEqual(['Hello'])
+    },
+  )
+
+  it('reports a line whose send throws after unmount instead of leaving it unhandled', async () => {
+    const view = render(surface())
+    await press('Gym')
+    view.unmount()
+    const failure = new Error('no id')
+    vi.spyOn(crypto, 'randomUUID').mockImplementation(() => {
+      throw failure
+    })
+    await resolveAction()
+    expect(posts).toEqual([])
+    expect(reportErrorMock).toHaveBeenCalledExactlyOnceWith(failure)
+  })
+
+  it('says the card responses are waiting when more than one is held', async () => {
+    render(surface())
+    await type('Hello')
+    await confirm('Gym')
+    await confirm('Run')
+    await endTurn(0, 'failed')
+    await waitFor(() => expect(screen.getByText(WAITING_MANY)).toBeInTheDocument())
+    expect(screen.queryByText(WAITING)).not.toBeInTheDocument()
   })
 })

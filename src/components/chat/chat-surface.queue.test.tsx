@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatSurface } from './chat-surface'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 
 // cybond-specs#50: the card-line queue's timing against the real useChat, with a
 // stand-in panel that can append or submit at an exact commit. React's act would
@@ -40,7 +41,7 @@ const wait = (ms = 60): Promise<void> => new Promise((resolve) => setTimeout(res
 
 interface Turn {
   readonly content: string
-  readonly end: () => void
+  readonly end: (failed?: boolean) => void
 }
 
 let turns: Turn[] = []
@@ -69,9 +70,10 @@ function stubRoute(): void {
     })
     turns.push({
       content,
-      end: () => {
+      end: (failed = false) => {
         locked = false
-        send({ type: 'finish', finishReason: 'stop' })
+        if (failed) send({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
+        else send({ type: 'finish', finishReason: 'stop' })
         controller.close()
       },
     })
@@ -107,8 +109,10 @@ describe('ChatSurface card-line queue timing', () => {
     await wait()
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // Unmount while the stub still answers: lines still held go out on unmount.
     root.unmount()
+    await wait()
     actEnvironment.IS_REACT_ACT_ENVIRONMENT = wasActEnvironment
     vi.unstubAllGlobals()
   })
@@ -143,5 +147,29 @@ describe('ChatSurface card-line queue timing', () => {
     expect(sent()).toEqual(['first'])
     expect(conflicts).toEqual([])
     expect(panel!.input).toBe('typed')
+  })
+  // The popup's first send creates its conversation before anything is on the
+  // wire, and nothing has rendered it yet: a line appended in that same frame
+  // was not pressed with nothing running, so it must not skip the turn's Retry.
+  it('keeps a line appended before the lazy create renders behind a failed turn', async () => {
+    root.render(
+      <ChatSurface
+        key="lazy"
+        conversation={null}
+        initialMessages={[]}
+        initialTokenBalance={50}
+        onEnsureConversation={async () => ({ id: 'conv-1' })}
+      />,
+    )
+    await wait()
+    panel!.setInput('typed')
+    await wait()
+    void panel!.handleSubmit()
+    line('first')
+    await wait(200)
+    expect(sent()).toEqual(['typed'])
+    turns[0]!.end(true)
+    await wait(200)
+    expect(sent()).toEqual(['typed'])
   })
 })

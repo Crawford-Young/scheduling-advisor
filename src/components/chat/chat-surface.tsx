@@ -15,6 +15,7 @@ import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
 import { isFinalError } from '@/lib/chat/final-error'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
+import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
 import { chatTurnIdSchema } from '@/lib/schemas/chat'
@@ -41,6 +42,22 @@ const CARD_LINE_DROPPED_NOTE = "Cy didn't get your last card response."
 // cybond-specs#50: card lines held behind a turn that did not end well. They
 // live in this page's memory, so a reload (the only way past some errors) loses them.
 const CARD_LINE_WAITING_NOTE = 'Your card response is waiting to send. Reloading drops it.'
+const CARD_LINES_WAITING_NOTE = 'Your card responses are waiting to send. Reloading drops them.'
+// cybond-specs#50: after the surface unmounts, a card line that meets the turn
+// lock's 409 is sent again. The turn holding the lock is one the route runs on
+// after useChat stopped reading it, or one a reload waited for; either ends
+// within the reply window (its deadline plus the settle). So the waits double
+// from the first up to the cap, and stop once they have covered that window:
+// ten tries after the first, each a 409 that stores and charges nothing.
+const CONFLICT_RETRY_FIRST_DELAY_MS = 5_000
+const CONFLICT_RETRY_MAX_DELAY_MS = 40_000
+const CONFLICT_RETRY_BACKOFF_FACTOR = 2
+const CONFLICT_RETRY_WINDOW_MS = REPLY_PENDING_WINDOW_MS
+
+const isConflict = (error: Error | undefined): boolean =>
+  APICallError.isInstance(error) && error.statusCode === HTTP_CONFLICT
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 export interface ChatSurfaceProps {
   readonly conversation: { readonly id: string; readonly title: string | null } | null
@@ -159,8 +176,12 @@ export function ChatSurface({
   // The newest send of ours, settled or not: a card line sent after the surface
   // unmounts goes once it has settled.
   const lastSendRef = React.useRef<Promise<void>>(Promise.resolve())
+  // The error the newest send ended with, if any: what a card line answering
+  // after unmount reads in place of the error row.
+  const lastErrorRef = React.useRef<Error | undefined>(undefined)
   const runTurn = React.useCallback((turn: () => Promise<void>): Promise<void> => {
     turnRef.current = true
+    lastErrorRef.current = undefined
     setTurnOpen(true)
     setLineDropped(false)
     const run = (async (): Promise<void> => {
@@ -196,10 +217,11 @@ export function ChatSurface({
     // lost before any reply streamed may or may not have stored it: the turn
     // stays and the error row offers a reload, but the text comes back too.
     onError: (err) => {
+      lastErrorRef.current = err
       const sent = unsentRef.current
       unsentRef.current = null
       if (sent === null) return
-      const conflict = APICallError.isInstance(err) && err.statusCode === HTTP_CONFLICT
+      const conflict = isConflict(err)
       if (!conflict && !isConnectionLost(err)) return
       if (conflict) {
         setMessages((current) => (current.at(-1)?.role === 'user' ? current.slice(0, -1) : current))
@@ -279,14 +301,35 @@ export function ChatSurface({
   const inFlightRef = React.useRef(false)
   const mountedRef = React.useRef(false)
 
-  // Once unmounted nothing shows an error row, so no line waits behind one: each
-  // goes once the send before it has settled (useChat stops a reply on unmount).
+  // Once unmounted nothing shows an error row, so no line waits behind a turn
+  // that did not end well: each goes once the send before it has settled. Behind
+  // an error no send gets past it is dropped, as on the mounted surface. useChat
+  // stops reading a reply on unmount, but the route runs that turn on with the
+  // lock held, so a 409 is sent again (see CONFLICT_RETRY_*); after the window
+  // the line is dropped unsaid, as nothing is left on screen to say it.
+  const deliverAfterUnmount = React.useCallback(
+    async (text: string): Promise<void> => {
+      let waited = 0
+      let wait = CONFLICT_RETRY_FIRST_DELAY_MS
+      const held = lastErrorRef.current
+      if (held !== undefined && isFinalError(held)) return
+      for (;;) {
+        lastErrorRef.current = undefined
+        await sendMessage({ text })
+        if (!isConflict(lastErrorRef.current) || waited >= CONFLICT_RETRY_WINDOW_MS) return
+        await delay(wait)
+        waited += wait
+        wait = Math.min(wait * CONFLICT_RETRY_BACKOFF_FACTOR, CONFLICT_RETRY_MAX_DELAY_MS)
+      }
+    },
+    [sendMessage],
+  )
   const sendAfterUnmount = React.useCallback((): void => {
     for (const text of heldRef.current.splice(0)) {
-      const send = (): Promise<void> => sendMessage({ text })
-      lastSendRef.current = lastSendRef.current.then(send, send)
+      const deliver = (): Promise<void> => deliverAfterUnmount(text)
+      lastSendRef.current = lastSendRef.current.then(deliver, deliver).catch(reportError)
     }
-  }, [sendMessage])
+  }, [deliverAfterUnmount])
   React.useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -299,7 +342,8 @@ export function ChatSurface({
     (message: ChatAppendMessage): void => {
       heldRef.current.push(message.content)
       if (!mountedRef.current) return sendAfterUnmount()
-      if (!turnRef.current && !inFlightRef.current) setPressedPast(true)
+      // sendingRef: a submit (its lazy create) that has not rendered yet.
+      if (!turnRef.current && !inFlightRef.current && !sendingRef.current) setPressedPast(true)
       setHeldCount(heldRef.current.length)
     },
     [sendAfterUnmount],
@@ -337,6 +381,7 @@ export function ChatSurface({
     void runTurn(() => sendMessage({ text: next }))
   }, [heldCount, inFlight, finalError, stopped, pressedPast, runTurn, sendMessage])
   const lineWaiting = heldCount > 0 && stopped && !inFlight && !finalError
+  const waitingNote = heldCount === 1 ? CARD_LINE_WAITING_NOTE : CARD_LINES_WAITING_NOTE
 
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
@@ -459,9 +504,7 @@ export function ChatSurface({
       isLoading={isLoading || isSending}
       loadingNote={awaitingReply ? STILL_REPLYING_NOTE : undefined}
       composerError={startFailed ? START_FAILED_NOTE : undefined}
-      notice={
-        lineDropped ? CARD_LINE_DROPPED_NOTE : lineWaiting ? CARD_LINE_WAITING_NOTE : undefined
-      }
+      notice={lineDropped ? CARD_LINE_DROPPED_NOTE : lineWaiting ? waitingNote : undefined}
       append={append}
       onScheduleUpdate={onScheduleUpdate}
       onItemConfirmed={onItemConfirmed}
