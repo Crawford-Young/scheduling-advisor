@@ -23,11 +23,14 @@ export interface TurnRefs {
 
 export const EVENT_REF_PREFIX = 'e'
 export const SERIES_REF_PREFIX = 's'
+/** Refs count from 1 (`e1`), not 0. */
+const FIRST_REF_NUMBER = 1
 
 /**
  * The tool error for an event ref this turn's table never gave: a raw id, a
- * series ref or a ref from another turn included. It echoes nothing the model
- * sent, and nothing is read or written.
+ * series ref or any other text. It echoes nothing the model sent, and nothing
+ * is read or written. A ref copied from an older turn that this turn also gave
+ * resolves to this turn's event; the title-and-start check catches a mismatch.
  */
 export const UNKNOWN_EVENT_REF =
   'Unknown event ref: name the event by the ref (e.g. e3) its context line or a tool result gave it this turn'
@@ -39,7 +42,7 @@ function createRefTable(prefix: string): RefTable {
     refFor(id) {
       const known = refs.get(id)
       if (known !== undefined) return known
-      const ref = `${prefix}${refs.size + 1}`
+      const ref = `${prefix}${refs.size + FIRST_REF_NUMBER}`
       refs.set(id, ref)
       ids.set(ref, id)
       return ref

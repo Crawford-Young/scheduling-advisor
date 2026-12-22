@@ -600,7 +600,7 @@ describe('buildChatTools (habits model)', () => {
       expect(mockSelect).not.toHaveBeenCalled()
     })
 
-    it("never resolves another request's ref: each table is its own", async () => {
+    it("resolves a ref through this request's table only, never another's", async () => {
       const other = createTurnRefs()
       other.events.refFor(NEW_ID)
       other.events.refFor(EVENT_ID)
