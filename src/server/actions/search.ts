@@ -60,6 +60,7 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
       )
       .limit(GROUP_RESULT_LIMIT),
     // Habits are tracked series; a result deep-links to /events?edit=<seriesId>.
+    // A series merged into another is found only as that one (cybond-specs#57).
     db
       .select({ id: eventSeries.id, title: eventSeries.title })
       .from(eventSeries)
@@ -67,6 +68,7 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
         and(
           eq(eventSeries.userId, userId),
           eq(eventSeries.tracked, true),
+          isNull(eventSeries.mergedIntoId),
           or(ilike(eventSeries.title, pattern), ilike(eventSeries.description, pattern)),
         ),
       )

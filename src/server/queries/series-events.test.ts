@@ -60,7 +60,7 @@ const isPastRows = (call: Call): boolean => call.sql.includes('"start_at" desc')
 
 function serve(data: FakeData): void {
   proxy.respond = (call) => {
-    if (call.sql.includes('from "event_series"')) {
+    if (call.sql.includes('from "event_series" where')) {
       return data.owned === false ? [] : [[SERIES_ID, SERIES_TITLE]]
     }
     if (call.sql.includes('count(*)')) {
@@ -93,6 +93,15 @@ function limitOf(call: Call): unknown {
 function boundTo(call: Call, column: string): unknown[] {
   const pattern = new RegExp(`${column} = \\$(\\d+)`, 'g')
   return [...call.sql.matchAll(pattern)].map((match) => call.params[Number(match[1]) - 1])
+}
+
+/** The series ids an events query reads the family of (cybond-specs#57). */
+function familyRoots(call: Call): unknown[] {
+  const match =
+    /"events"."series_id" in \(with recursive "family"\("id"\) as \(select "r"."id" from "event_series" as "r" where "r"."user_id" = \$\d+ and "r"."id" in \(\$(\d+)\) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = \$\d+\) select "family"."id" from "family"\)/.exec(
+      call.sql,
+    )
+  return match ? [call.params[Number(match[1]) - 1]] : []
 }
 
 async function signIn(id: string | null = USER_ID): Promise<void> {
@@ -158,14 +167,28 @@ describe('getSeriesEvents', () => {
       expect(users.length).toBeGreaterThan(0)
       expect(new Set(users)).toEqual(new Set([USER_ID]))
     }
-    const ownership = callWhere((call) => call.sql.includes('from "event_series"'), 'ownership')
+    const ownership = callWhere(
+      (call) => call.sql.includes('from "event_series" where'),
+      'ownership',
+    )
     expect(boundTo(ownership, '"event_series"."id"')).toEqual([SERIES_ID])
     for (const call of proxy.calls.filter((c) => c.sql.includes('from "events"'))) {
-      expect(boundTo(call, '"events"."series_id"')).toEqual([SERIES_ID])
+      expect(familyRoots(call)).toEqual([SERIES_ID])
     }
     const checkIns = callWhere((call) => call.sql.includes('from "check_ins"'), 'check-in')
     expect(checkIns.sql).toMatch(/"check_ins"."event_id" in \(\$\d+, \$\d+\)/)
     expect(checkIns.params).toEqual(expect.arrayContaining([EVENT_A, EVENT_B]))
+  })
+
+  it('lists the events kept by every series merged into this one, at any depth (cybond-specs#57)', async () => {
+    const { getSeriesEvents } = await import('./series-events')
+
+    await getSeriesEvents(OPEN, NOW)
+
+    const reads = proxy.calls.filter((call) => call.sql.includes('from "events"'))
+    // The counts and both directions.
+    expect(reads).toHaveLength(3)
+    for (const call of reads) expect(familyRoots(call)).toEqual([SERIES_ID])
   })
 
   it('reads upcoming events soonest first (no time last) and past ones latest first', async () => {

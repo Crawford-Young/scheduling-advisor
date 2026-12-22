@@ -5,13 +5,14 @@
 // progress | switch | actions) whose fixed tracking and actions columns line
 // up from row to row. Grid placement moves the parts; the DOM order (title,
 // switch, timing, progress, actions) keeps the focus order the same in both.
-// A series can open its own events in a full-width region under it
-// (cybond-specs#57).
+// A series can open its own events in a full-width region under it, and a
+// merged one offers "Undo merge" under its title while it can (cybond-specs#57).
 import * as React from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ForGoals } from '@/components/goals/for-goals'
 import type { EventListRowData, EventsListRowData, SeriesListRowData } from './event-table-rows'
+import { UndoMergeButton } from './merge-series'
 import {
   ColorDot,
   MUTED_LINE_CLASS,
@@ -173,7 +174,16 @@ function SeriesCard({
       title={series.title}
       color={series.color}
       suffix={<SeriesTitleSuffix fixed={series.fixed} />}
-      below={<ForGoals goals={row.goals} className="pl-5" />}
+      below={
+        <>
+          <ForGoals goals={row.goals} className="pl-5" />
+          {row.undoMergeId !== null && (
+            <div className="pt-1 pl-5">
+              <UndoMergeButton mergeId={row.undoMergeId} title={series.title} />
+            </div>
+          )}
+        </>
+      }
       trackSwitch={
         <TrackSwitch
           title={series.title}

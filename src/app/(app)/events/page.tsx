@@ -12,11 +12,13 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { importedTargets } from '@/server/google-import/links'
+import { getUndoableMerges } from '@/server/queries/series-merges'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
 import { NewSeriesButton } from '@/components/habits/new-series-button'
 import { EventsToolbar } from '@/components/events/events-toolbar'
 import { EventsList } from '@/components/events/events-list'
+import { MergeSeriesButton } from '@/components/events/merge-series'
 import { EditSeriesDeepLink } from '@/components/events/edit-series-deep-link'
 import { SeriesEventsPanel } from '@/components/events/series-events-panel'
 import { toEventGroups, toSeriesActionsRow } from '@/components/events/event-table-rows'
@@ -66,6 +68,16 @@ export default async function EventsPage({
     importedTargets(userId, now),
     view.open === null ? Promise.resolve(null) : getSeriesEvents(view.open, now),
   ])
+  const listed = [data.recurring, data.upcoming, data.past].flatMap((group) =>
+    group.entries.flatMap((entry) => (entry.kind === 'series' ? [entry.series] : [])),
+  )
+  // The listed series whose merge can still be undone (cybond-specs#57): each row
+  // gets the one merge id its Undo names.
+  const undoableMerges = await getUndoableMerges(listed.map((series) => series.id))
+  // Merging picks from the series that still repeat: the Recurring group's.
+  const mergeCandidates = data.recurring.entries.flatMap((entry) =>
+    entry.kind === 'series' ? [{ id: entry.series.id, title: entry.series.title }] : [],
+  )
   const use24h = prefs?.use24h ?? false
   // Seeds the Shared toggles of every dialog on the page (cybond-specs#8).
   const shareDetailsByDefault = prefs?.shareDetailsByDefault ?? false
@@ -78,6 +90,7 @@ export default async function EventsPage({
           <section className="space-y-4">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <h1 className="flex-1 text-lg font-semibold">Events</h1>
+              <MergeSeriesButton series={mergeCandidates} use24h={use24h} />
               <NewSeriesButton
                 use24h={use24h}
                 defaultVisibility={prefs?.defaultVisibility ?? 'private'}
@@ -86,7 +99,7 @@ export default async function EventsPage({
             </div>
             {(total > 0 || hasActiveFilters(view)) && <EventsToolbar view={view} />}
             <EventsList
-              groups={toEventGroups(data, now, goalLabels, imported)}
+              groups={toEventGroups(data, now, goalLabels, imported, undoableMerges)}
               view={view}
               use24h={use24h}
               shareDetailsByDefault={shareDetailsByDefault}

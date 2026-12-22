@@ -37,6 +37,9 @@ const USER_ID = 'user-1'
 const NOW = new Date('2026-01-07T12:00:00.000Z')
 const NEXT = new Date('2026-01-08T09:00:00.000Z')
 const ZONE = 'America/New_York'
+// A series and every series merged into it, at any depth, within the user
+// (cybond-specs#57): the occurrence subqueries read them all.
+const FAMILY = String.raw`\(with recursive "family"\("id"\) as \(select "event_series"."id" union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = \$\d+\) select "family"."id" from "family"\)`
 
 /** A row as the driver returns it: values in the table's column order. */
 function driverRow(table: PgTable, values: Record<string, unknown>): unknown[] {
@@ -271,10 +274,23 @@ describe('getEventTable', () => {
 
     const counts = callWith('as "recurring"')
     expect(counts.sql).toMatch(
-      /count\(\*\) filter \(where \("event_series"."until" is null or "event_series"."until" > \$\d+::timestamptz or exists \(select 1 from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+ and "e"."start_at" > \$\d+::timestamptz\)\)\) as "recurring"/,
+      new RegExp(
+        String.raw`count\(\*\) filter \(where \("event_series"."until" is null or "event_series"."until" > \$\d+::timestamptz or exists \(select 1 from "events" as "e" where "e"."user_id" = \$\d+ and "e"."series_id" in ${FAMILY} and "e"."start_at" > \$\d+::timestamptz\)\)\) as "recurring"`,
+      ),
     )
     expect(counts.sql).toMatch(/count\(\*\) filter \(where not \(.+\)\) as "past"/)
     expect(counts.params).toContain(NOW.toISOString())
+  })
+
+  it('never shows a series merged into another, in any group or count (cybond-specs#57)', async () => {
+    serve({ pastKeys: [['series', 's2']], pastSeries: [seriesRow('s2', 'Course')] })
+    const { getEventTable } = await import('./event-table')
+
+    await getEventTable(view({ past: true }), NOW, ZONE)
+
+    for (const marker of ['as "recurring"', '"next_start"', '"past_at"']) {
+      expect(callWith(marker).sql).toContain('"event_series"."merged_into_id" is null')
+    }
   })
 
   it('splits one-offs into Upcoming and Past: one not over yet, or a timeless to-do, is upcoming', async () => {
@@ -363,7 +379,9 @@ describe('getEventTable', () => {
     const result = await getEventTable(view(), NOW, ZONE)
 
     expect(callWith('"next_start"').sql).toMatch(
-      /\(select min\("e"."start_at"\) from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+ and "e"."start_at" > \$\d+::timestamptz\) as "next_start"/,
+      new RegExp(
+        String.raw`\(select min\("e"."start_at"\) from "events" as "e" where "e"."user_id" = \$\d+ and "e"."series_id" in ${FAMILY} and "e"."start_at" > \$\d+::timestamptz\) as "next_start"`,
+      ),
     )
     expect(result.recurring).toEqual({
       entries: [{ kind: 'series', series: expect.objectContaining({ id: 's1' }), nextStart: NEXT }],
@@ -408,7 +426,9 @@ describe('getEventTable', () => {
     ])
     // A past series has no start ahead; it is Past as of its latest occurrence.
     expect(callWith('"past_at"').sql).toMatch(
-      /\(select max\("e"."start_at"\) from "events" as "e" where "e"."series_id" = "event_series"."id" and "e"."user_id" = \$\d+\) as "past_at"/,
+      new RegExp(
+        String.raw`\(select max\("e"."start_at"\) from "events" as "e" where "e"."user_id" = \$\d+ and "e"."series_id" in ${FAMILY}\) as "past_at"`,
+      ),
     )
   })
 
@@ -450,7 +470,13 @@ describe('getEventTable', () => {
     expect(weeks.sql).toMatch(
       /to_char\(\("events"."start_at" at time zone \$\d+\)::date - extract\(dow from \("events"."start_at" at time zone \$\d+\)\)::int, \$\d+\)/,
     )
-    expect(weeks.sql).toMatch(/"events"."series_id" in \(\$\d+, \$\d+\)/)
+    // The shown series and every series merged into them, each counted as the one shown.
+    expect(weeks.sql).toMatch(
+      /"events"."series_id" in \(with recursive "family"\("id"\) as \(select "r"."id" from "event_series" as "r" where "r"."user_id" = \$\d+ and "r"."id" in \(\$\d+, \$\d+\) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = \$\d+\) select "family"."id" from "family"\)/,
+    )
+    expect(weeks.sql).toMatch(
+      /^select \(with recursive "up"\("id", "parent"\) as \(select "s"."id", "s"."merged_into_id" from "event_series" as "s" where "s"."id" = "events"."series_id" and "s"."user_id" = \$\d+ union select "s"."id", "s"."merged_into_id" from "event_series" as "s" join "up" on "s"."id" = "up"."parent" where "s"."user_id" = \$\d+\) select "up"."id" from "up" where "up"."parent" is null\), to_char/,
+    )
     expect(weeks.sql).toMatch(/"events"."status" = \$\d+/)
     expect(weeks.sql).toMatch(/"events"."start_at" is not null/)
     // Only a session done while tracked counts toward the streak; the week's fit takes them all.
@@ -508,7 +534,7 @@ describe('getEventTable', () => {
     const { getEventTable } = await import('./event-table')
 
     await expect(getEventTable(view(), NOW, 'UTC')).rejects.toThrow(
-      /Failed query: select "series_id", to_char/,
+      /Failed query: select \(with recursive "up".*\), to_char/,
     )
   })
 
@@ -521,7 +547,7 @@ describe('getEventTable', () => {
     const { getEventTable } = await import('./event-table')
 
     await expect(getEventTable(view(), NOW, ZONE)).rejects.toThrow(
-      /Failed query: select "series_id", to_char/,
+      /Failed query: select \(with recursive "up".*\), to_char/,
     )
     expect(proxy.calls.filter((c) => c.sql.includes('to_char('))).toHaveLength(1)
   })

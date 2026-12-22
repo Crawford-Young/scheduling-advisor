@@ -33,6 +33,7 @@ vi.mock('@/server/actions/events', () => ({
   updateEvent: vi.fn(),
   deleteEvent: vi.fn(),
 }))
+vi.mock('@/server/actions/series-merge', () => ({ undoSeriesMerge: vi.fn() }))
 
 function groups(patch: Partial<EventGroupsData> = {}): EventGroupsData {
   return {

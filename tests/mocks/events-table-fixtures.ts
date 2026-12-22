@@ -136,6 +136,7 @@ export function seriesTableRow(
     completedThisWeek: 2,
     streak: 4,
     goals: [],
+    undoMergeId: null,
     ...overrides,
   }
 }

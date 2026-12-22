@@ -259,7 +259,11 @@ interface LinkRow extends OwnerLink {
   readonly goalId: string
 }
 
-/** The goals' linked series; every join re-binds the series and prompt measure to the caller. */
+/**
+ * The goals' linked series; every join re-binds the series and prompt measure
+ * to the caller. A series merged into another is listed only as that one: the
+ * merge copied its links there (cybond-specs#57).
+ */
 function linksOf(userId: string, goalIds: string[]): Promise<LinkRow[]> {
   return db
     .select({
@@ -272,7 +276,11 @@ function linksOf(userId: string, goalIds: string[]): Promise<LinkRow[]> {
     .from(goalSeriesLinks)
     .innerJoin(
       eventSeries,
-      and(eq(eventSeries.id, goalSeriesLinks.seriesId), eq(eventSeries.userId, userId)),
+      and(
+        eq(eventSeries.id, goalSeriesLinks.seriesId),
+        eq(eventSeries.userId, userId),
+        isNull(eventSeries.mergedIntoId),
+      ),
     )
     .leftJoin(
       measures,
@@ -374,14 +382,14 @@ export interface SeriesOption {
   readonly title: string
 }
 
-/** The caller's series, id and title, for a goal's "link a habit" picker. */
+/** The caller's series, id and title, for a goal's "link a habit" picker; never one merged away. */
 export async function getLinkableSeries(): Promise<SeriesOption[]> {
   const userId = await sessionUserId()
   if (userId === null) return []
   return db
     .select({ id: eventSeries.id, title: eventSeries.title })
     .from(eventSeries)
-    .where(eq(eventSeries.userId, userId))
+    .where(and(eq(eventSeries.userId, userId), isNull(eventSeries.mergedIntoId)))
     .orderBy(asc(eventSeries.title))
 }
 
