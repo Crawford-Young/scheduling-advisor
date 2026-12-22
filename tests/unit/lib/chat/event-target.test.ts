@@ -43,6 +43,34 @@ describe('targetMismatch', () => {
     ).toBeNull()
   })
 
+  it('matches a title whatever its Unicode normal form (NFC or NFD)', () => {
+    const composed = 'Caf\u00e9 run'
+    const decomposed = 'Cafe\u0301 run'
+    for (const [storedTitle, expectedTitle] of [
+      [composed, decomposed],
+      [decomposed, composed],
+    ] as const) {
+      expect(
+        targetMismatch(
+          timed(storedTitle, MONDAY_7AM),
+          { expectedTitle, expectedStart: '2026-06-08 07:00' },
+          ZONE,
+        ),
+      ).toBeNull()
+    }
+  })
+
+  it('tells Cy to ask the user, retrying only once they confirm the event it names', () => {
+    const message = targetMismatch(
+      timed('Morning run', MONDAY_7AM),
+      { expectedTitle: 'Evening run', expectedStart: '2026-06-08 07:00' },
+      ZONE,
+    )
+    expect(message).toMatch(/tell the user which event this id is and ask/i)
+    expect(message).toMatch(/retry[^.]*only after the user confirms[^.]*this event/i)
+    expect(message).toMatch(/never[^.]*silently/i)
+  })
+
   it('refuses another day, another time or another title, naming the stored event', () => {
     const stored = timed('Morning run', MONDAY_7AM)
     for (const expected of [

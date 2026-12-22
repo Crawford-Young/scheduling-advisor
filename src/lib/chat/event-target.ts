@@ -7,7 +7,8 @@ import { ALL_DAY_LABEL, contextClock, formatContextStart } from '@/lib/chat/cont
  * therefore carry the event as the user identified it, before the change, and
  * the stored row the id points at must match it or nothing is written.
  *
- * The rule: the title matches ignoring case, outer spaces and runs of spaces;
+ * The rule: the title matches ignoring case, Unicode normal form (NFC), outer
+ * spaces and runs of spaces;
  * the start matches the stored start formatted exactly as the context line
  * shows it in the user's zone (`formatContextStart`): `YYYY-MM-DD HH:mm` for a
  * timed event (a `T` separator is accepted), `YYYY-MM-DD all day` or the bare
@@ -31,7 +32,7 @@ export interface StoredEventTarget {
 const DATE_THEN_T = /^(\d{4}-\d{2}-\d{2})t/
 
 function normalized(text: string): string {
-  return text.trim().replace(/\s+/g, ' ').toLowerCase()
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
 function normalizedStart(text: string): string {
@@ -78,5 +79,5 @@ export function targetMismatch(
   const titleMatches = normalized(stored.title) === normalized(expected.expectedTitle)
   if (titleMatches && startMatches(stored, expected.expectedStart, timeZone)) return null
   const named = `"${expected.expectedTitle.trim()}", ${expected.expectedStart?.trim() ?? 'no date'}`
-  return `That id is ${describeStored(stored, timeZone)}, not the event you named (${named}). Nothing was changed. Tell the user which event this id is and ask which one they mean; retry only with the id of the event they named.`
+  return `That id is ${describeStored(stored, timeZone)}, not the event you named (${named}). Nothing was changed. Tell the user which event this id is and ask which one they mean; retry with this id only after the user confirms this event, never silently, or with the id of the event they name instead.`
 }

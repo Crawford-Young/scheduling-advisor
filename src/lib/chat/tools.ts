@@ -32,6 +32,7 @@ export { CHAT_TOOL_NAMES, type ChatToolName }
 import { reportMessage } from '@/lib/report-error'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
+import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/context-format'
 import {
   targetMismatch,
   type EventTargetExpectation,
@@ -48,6 +49,12 @@ type EventRow = (typeof events)['$inferSelect']
 export interface WeekScheduleEvent {
   readonly id: string
   readonly title: string
+  /**
+   * The start in the user's zone as its context line shows it (`YYYY-MM-DD HH:mm`
+   * or `YYYY-MM-DD all day`), null when undated: what updateEvent and deleteEvent
+   * take as `expectedStart` (cybond-specs#51), so the model never converts `startAt`.
+   */
+  readonly start: string | null
   readonly startAt: string | null
   readonly endAt: string | null
   readonly allDay: boolean
@@ -64,10 +71,13 @@ export interface WeekScheduleEvent {
   readonly details: readonly string[]
 }
 
-function toWeekScheduleEvent(row: EventRow): WeekScheduleEvent {
+type EventClock = Pick<ContextClock, 'formatDate' | 'formatTime'>
+
+function toWeekScheduleEvent(row: EventRow, clock: EventClock): WeekScheduleEvent {
   return {
     id: row.id,
     title: row.title,
+    start: row.startAt === null ? null : formatContextStart(row.startAt, row.allDay, clock),
     startAt: row.startAt?.toISOString() ?? null,
     endAt: row.endAt?.toISOString() ?? null,
     allDay: row.allDay,
@@ -113,8 +123,9 @@ interface EventToolData {
 /** An event action's result with its row replaced by the built shape; an error passes through. */
 function toEventToolResult(
   result: EventActionResult,
+  clock: EventClock,
 ): EventToolData | Exclude<EventActionResult, { data: unknown }> {
-  return 'data' in result ? { data: toWeekScheduleEvent(result.data) } : result
+  return 'data' in result ? { data: toWeekScheduleEvent(result.data, clock) } : result
 }
 
 const NOT_FOUND: ToolError = { error: 'Not found' }
@@ -239,8 +250,9 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * src/server/chat-event-writes.ts with the fixed check in the statement's own
  * WHERE (#257). `timeZone` is the viewer's validated zone (the route's
  * `getViewerTimeZone`, #85): getWeekSchedule and getHabits count weeks in it,
- * proposeMeasureEntry reads "today" in it, and updateEvent and deleteEvent read
- * their target's start in it (cybond-specs#51). createEvent and createEvents go
+ * proposeMeasureEntry reads "today" in it, updateEvent and deleteEvent read
+ * their target's start in it, and every reported event's `start` is written in
+ * it (cybond-specs#51). createEvent and createEvents go
  * through a 'use server' action that re-derives identity from auth() itself;
  * the propose tools write nothing. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows. `requestStartedMs`
@@ -252,6 +264,9 @@ export function buildChatTools(
   timeZone: string,
   requestStartedMs: number,
 ): ChatToolSet {
+  // Formats each reported event's `start` in the viewer's zone; its `now` is unused.
+  const clock = contextClock(new Date(requestStartedMs), timeZone)
+  const reported = (row: EventRow): WeekScheduleEvent => toWeekScheduleEvent(row, clock)
   return {
     // ── Data tools ──────────────────────────────────────────────────────────
     getWeekSchedule: tool({
@@ -275,7 +290,7 @@ export function buildChatTools(
             and(eq(events.userId, userId), gte(events.startAt, start), lt(events.startAt, end)),
           )
           .orderBy(asc(events.startAt))
-        return { weekStart: start.toISOString(), events: weekEvents.map(toWeekScheduleEvent) }
+        return { weekStart: start.toISOString(), events: weekEvents.map(reported) }
       },
     }),
     getHabits: tool({
@@ -351,7 +366,7 @@ export function buildChatTools(
       execute: async (props) => {
         const sharedDefault = await sharedDefaultFor(userId, props.details !== undefined)
         const input = withCleanDetails(props, sharedDefault)
-        return isToolError(input) ? input : toEventToolResult(await createEvent(input))
+        return isToolError(input) ? input : toEventToolResult(await createEvent(input), clock)
       },
     }),
     createEvents: tool({
@@ -368,7 +383,7 @@ export function buildChatTools(
           cleaned.push(input)
         }
         const result = await createEvents({ ...props, events: cleaned })
-        return 'data' in result ? { data: result.data.map(toWeekScheduleEvent) } : result
+        return 'data' in result ? { data: result.data.map(reported) } : result
       },
     }),
     updateEvent: tool({
@@ -389,12 +404,14 @@ export function buildChatTools(
           timeZone,
         )
         if (isToolError(target)) return target
-        if (cleaned === undefined) return toEventToolResult(await updateChatEvent(userId, fields))
+        if (cleaned === undefined) {
+          return toEventToolResult(await updateChatEvent(userId, fields), clock)
+        }
         // A present raw list always cleans to a present list.
         const details = appendDetails(target.details, cleaned.details!)
         return isToolError(details)
           ? details
-          : toEventToolResult(await updateChatEvent(userId, { ...fields, details }))
+          : toEventToolResult(await updateChatEvent(userId, { ...fields, details }), clock)
       },
     }),
     deleteEvent: tool({

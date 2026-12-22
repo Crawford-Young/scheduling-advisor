@@ -426,9 +426,7 @@ describe('cy-eval measure: the sweep fit counts the smoke grading', () => {
     const sweep =
       dollars(open.output, 'Measured total:') + dollars(open.output, 'In-flight margin:')
     const between = (sweep + 19.8 / 2).toFixed(4)
-    // The two printed figures are each rounded to the nearest $0.0001, so their sum can fall
-    // short of the true one by up to $0.0001: one more unit is always enough.
-    const enough = (Math.ceil((sweep + 19.8 + 0.0001) * 10_000) / 10_000).toFixed(4)
+    const enough = (Math.ceil((sweep + 19.8) * 10_000) / 10_000).toFixed(4)
     const short = await dry('measure', [...shape, '--cap-usd', between])
     const roomy = await dry('measure', [...shape, '--cap-usd', enough])
     // The sweep on its own, after the smoke has run, still fits there: its forecast has no smoke in it.

@@ -481,6 +481,7 @@ describe('buildChatTools (habits model)', () => {
           {
             id: 'e1',
             title: 'Dentist',
+            start: '2026-06-04 09:00',
             startAt: '2026-06-04T09:00:00.000Z',
             endAt: '2026-06-04T10:00:00.000Z',
             allDay: false,
@@ -541,7 +542,12 @@ describe('buildChatTools (habits model)', () => {
         },
       )) as { events: Array<Record<string, unknown>> }
 
-      expect(result.events[0]).toMatchObject({ startAt: null, endAt: null, details: [] })
+      expect(result.events[0]).toMatchObject({
+        start: null,
+        startAt: null,
+        endAt: null,
+        details: [],
+      })
       expect(reportMessage).toHaveBeenCalledTimes(1)
     })
   })
@@ -754,6 +760,7 @@ describe('buildChatTools (habits model)', () => {
       return {
         id,
         title: 'Workout',
+        start: '2026-06-04 09:00',
         startAt: '2026-06-04T09:00:00.000Z',
         endAt: '2026-06-04T10:00:00.000Z',
         allDay: false,

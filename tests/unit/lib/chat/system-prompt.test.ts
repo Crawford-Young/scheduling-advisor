@@ -29,7 +29,12 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/`deleteEvent\(id, expectedTitle, expectedStart\)`/)
     expect(sys).toMatch(/`expectedStart`[^.]*exactly as its context line shows it/i)
     expect(sys).toMatch(/nothing was changed[^.]*tell the user which event[^.]*ask/i)
-    expect(sys).toMatch(/never retry with the values from the refusal/i)
+    // The refusal may name the very event the user meant: Cy asks, and retries only on a yes.
+    expect(sys).not.toMatch(/never retry with the values from the refusal/i)
+    expect(sys).toMatch(/tell the user which event the refusal named[^.]*ask/i)
+    expect(sys).toMatch(/retry[^.]*only after the user confirms that event[^.]*never silently/i)
+    // Outside the context week, the start to copy is a getWeekSchedule event's `start`.
+    expect(sys).toMatch(/`start`[^.]*`getWeekSchedule`/)
   })
 
   it('re-proposes a denied new event with proposeEvent, a denied update or delete with proposeAction', () => {

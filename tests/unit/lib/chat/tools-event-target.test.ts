@@ -9,7 +9,10 @@ import { type z } from 'zod'
 // answer names the event the id really is.
 
 const mockLimit = vi.hoisted(() => vi.fn())
-const mockWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockLimit }))
+const mockOrderBy = vi.hoisted(() => vi.fn())
+const mockWhere = vi.hoisted(() =>
+  vi.fn().mockReturnValue({ limit: mockLimit, orderBy: mockOrderBy }),
+)
 const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 
@@ -55,6 +58,7 @@ vi.mock('next/server', () => ({ after: vi.fn() }))
 vi.mock('@/server/google-import/runs', () => ({ syncIfStale: vi.fn() }))
 
 import { updateChatEvent, deleteChatEvent } from '@/server/chat-event-writes'
+import { createEvent } from '@/server/actions/events'
 import { buildChatTools, type ChatToolSet } from '@/lib/chat/tools'
 
 const USER = 'u1'
@@ -276,5 +280,158 @@ describe('deleteEvent checks its target before deleting', () => {
         expectedStart: '2026-06-08 07:00',
       }).success,
     ).toBe(true)
+  })
+})
+
+// The reviewer's case: an event outside the context week. getWeekSchedule and the
+// create/update results carry the instant as UTC ISO (`startAt`), which a non-UTC
+// user's check refuses; their `start` is the local form the check reads, so the
+// model copies it as it is, with no zone arithmetic (DST included).
+describe("an event's reported start round-trips into the target check", () => {
+  /** A whole stored row, as getWeekSchedule and the create action return it. */
+  function fullRow(id: string, title: string, startAt: Date | null): Record<string, unknown> {
+    return {
+      id,
+      userId: USER,
+      seriesId: null,
+      title,
+      description: null,
+      location: null,
+      startAt,
+      endAt: null,
+      allDay: false,
+      status: 'pending',
+      color: null,
+      visibility: 'private',
+      tracked: false,
+      weeklyTarget: null,
+      fixed: false,
+      details: [],
+    }
+  }
+
+  interface Reported {
+    readonly id: string
+    readonly title: string
+    readonly start: string | null
+  }
+
+  /** updateEvent named exactly as the tool reported the event, against that same stored row. */
+  async function updateAsReported(event: Reported, startAt: Date | null): Promise<void> {
+    stored({ title: event.title, startAt })
+    vi.mocked(updateChatEvent).mockResolvedValueOnce({ error: 'Not found' })
+    const result = await execute('updateEvent', {
+      id: event.id,
+      expectedTitle: event.title,
+      expectedStart: event.start,
+      title: 'Long run',
+    })
+    expect(result).toEqual({ error: 'Not found' })
+    expect(updateChatEvent).toHaveBeenCalledWith(USER, { id: event.id, title: 'Long run' })
+  }
+
+  // US daylight time in 2026 starts Sunday 8 March and ends Sunday 1 November.
+  const cases = [
+    {
+      label: 'a summer week',
+      weekStart: '2026-06-15',
+      iso: '2026-06-15T11:00:00Z',
+      local: '2026-06-15 07:00',
+    },
+    {
+      label: 'the night before spring-forward',
+      weekStart: '2026-03-08',
+      iso: '2026-03-08T06:30:00Z',
+      local: '2026-03-08 01:30',
+    },
+    {
+      label: 'the morning after spring-forward',
+      weekStart: '2026-03-08',
+      iso: '2026-03-08T11:00:00Z',
+      local: '2026-03-08 07:00',
+    },
+    {
+      label: 'the first 01:30 of fall-back',
+      weekStart: '2026-11-01',
+      iso: '2026-11-01T05:30:00Z',
+      local: '2026-11-01 01:30',
+    },
+    {
+      label: 'the day after fall-back',
+      weekStart: '2026-11-01',
+      iso: '2026-11-02T12:00:00Z',
+      local: '2026-11-02 07:00',
+    },
+  ]
+
+  it.each(cases)(
+    'getWeekSchedule, $label: its start passes updateEvent',
+    async ({ weekStart, iso, local }) => {
+      const startAt = new Date(iso)
+      mockOrderBy.mockResolvedValueOnce([fullRow(MONDAY_RUN_ID, 'Morning run', startAt)])
+
+      const week = (await execute('getWeekSchedule', { weekStart })) as {
+        events: readonly (Reported & { startAt: string })[]
+      }
+      const [event] = week.events
+      expect(event!.startAt).toBe(startAt.toISOString())
+      expect(event!.start).toBe(local)
+
+      await updateAsReported(event!, startAt)
+    },
+  )
+
+  it('reports an undated event with a null start, which passes as such', async () => {
+    mockOrderBy.mockResolvedValueOnce([fullRow(MONDAY_RUN_ID, 'Someday', null)])
+
+    const week = (await execute('getWeekSchedule', { weekStart: '2026-06-15' })) as {
+      events: readonly Reported[]
+    }
+    expect(week.events[0]!.start).toBeNull()
+
+    await updateAsReported(week.events[0]!, null)
+  })
+
+  it("createEvent's result carries the local start, and an edit named by it passes", async () => {
+    const startAt = new Date('2026-11-02T12:00:00Z')
+    vi.mocked(createEvent).mockResolvedValueOnce({
+      data: fullRow(MONDAY_RUN_ID, 'Morning run', startAt),
+    } as never)
+
+    const created = (await execute('createEvent', {
+      title: 'Morning run',
+      startAt: startAt.toISOString(),
+    })) as { data: Reported }
+    expect(created.data.start).toBe('2026-11-02 07:00')
+
+    await updateAsReported(created.data, startAt)
+  })
+
+  it("updateEvent's result carries the local start of the moved event", async () => {
+    const movedTo = new Date('2026-03-09T11:00:00Z')
+    stored(MONDAY_RUN)
+    vi.mocked(updateChatEvent).mockResolvedValueOnce({
+      data: fullRow(MONDAY_RUN_ID, 'Morning run', movedTo),
+    } as never)
+
+    const result = (await execute('updateEvent', {
+      id: MONDAY_RUN_ID,
+      expectedTitle: 'Morning run',
+      expectedStart: '2026-06-08 07:00',
+      startAt: movedTo.toISOString(),
+    })) as { data: Reported }
+
+    expect(result.data.start).toBe('2026-03-09 07:00')
+  })
+
+  it('points expectedStart at the reported start and the context line', () => {
+    for (const name of ['updateEvent', 'deleteEvent'] as const) {
+      const schema = buildChatTools(USER, ZONE, REQUEST_STARTED_MS)[name]
+        .inputSchema as z.ZodObject<Record<string, z.ZodTypeAny>>
+      const description = schema.shape.expectedStart!.description ?? ''
+      expect(description).toMatch(/context line/)
+      expect(description).toMatch(/`start`[^.]*getWeekSchedule/)
+      expect(description).toMatch(/never[^.]*`startAt`/i)
+    }
   })
 })

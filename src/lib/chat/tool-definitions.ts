@@ -66,7 +66,7 @@ const eventTargetFields = {
     .string()
     .nullable()
     .describe(
-      "When the event the user means starts now (before this change), in the user's timezone exactly as its context line shows it: `YYYY-MM-DD HH:mm`, or `YYYY-MM-DD all day`. null only for an event with no start.",
+      "When the event the user means starts now (before this change), in the user's timezone: copy it from the event's context line, or from the `start` field getWeekSchedule, createEvent and updateEvent report for it (`YYYY-MM-DD HH:mm`, or `YYYY-MM-DD all day`), never from the UTC `startAt`. null only for an event with no start.",
     ),
 }
 
