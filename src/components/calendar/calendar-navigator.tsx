@@ -352,8 +352,10 @@ export function CalendarNavigator({
     const written = urlKey(nextView, date)
     // Writing the URL already showing brings nothing back, and supersedes
     // whatever was still on its way.
+    // A repeat of a pending write moves to the end, since only the latest echoes.
     if (written === seenUrl.current) pendingWrites.current = []
-    else pendingWrites.current.push(written)
+    else
+      pendingWrites.current = [...pendingWrites.current.filter((key) => key !== written), written]
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)

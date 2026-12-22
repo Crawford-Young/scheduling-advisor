@@ -1878,6 +1878,36 @@ describe('CalendarNavigator — follows the URL', () => {
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
   })
 
+  it('follows a URL it wrote earlier once a later write has echoed', () => {
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    press('j')
+    const firstWrite = writtenUrl()
+    press('j')
+    visit(writtenUrl())
+    visit(firstWrite)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-10')
+  })
+
+  it('follows a URL it wrote once an outside visit has come between', () => {
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    press('j')
+    const ownWrite = writtenUrl()
+    visit({ view: 'day', date: '2027-03-18' })
+    visit(ownWrite)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-10')
+  })
+
+  it('follows a URL it wrote twice once the repeat has echoed', () => {
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    press('j')
+    press('j')
+    const passed = writtenUrl()
+    press('k')
+    visit(writtenUrl())
+    visit(passed)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
+  })
+
   it('still follows a URL it passed over before returning to where it was', () => {
     const start = { view: 'day', date: '2026-12-09' } as const
     const visit = renderNavigator(start)
