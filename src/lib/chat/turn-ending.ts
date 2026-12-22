@@ -20,7 +20,7 @@ const CALENDAR_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
 ])
 
 /** The finish reason of a step the output cap cut. */
-const CAPPED_FINISH_REASON = 'length'
+export const CAPPED_FINISH_REASON = 'length'
 
 /** The fields this reads of a stream part or a step's content part. */
 export interface TurnPart {

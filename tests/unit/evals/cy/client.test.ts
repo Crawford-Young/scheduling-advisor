@@ -509,16 +509,22 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
   // and a refusal or an error must stay with the model that produced it.
   // The 5.6 models (adaptive thinking always on) also return 400 for `disabled`,
   // `between_tools` and `budget_tokens` thinking and for a forced `any`/`tool` choice.
+  // The eval sets no thinking for any of them; for the 5.6 ids alone the provider
+  // client adds adaptive thinking with a block binding, as it does for the chat route.
+  const PROVIDER_THINKING = {
+    type: 'adaptive',
+    block_binding: { prefix_mismatch_behavior: 'drop_block' },
+  }
   it.each([
-    'claude-sonnet-4-6',
-    'claude-opus-4-8',
-    'claude-sonnet-5-5',
-    'claude-opus-5-5',
-    'claude-sonnet-5-6',
-    'claude-opus-5-6',
+    ['claude-sonnet-4-6', undefined],
+    ['claude-opus-4-8', undefined],
+    ['claude-sonnet-5-5', undefined],
+    ['claude-opus-5-5', undefined],
+    ['claude-sonnet-5-6', PROVIDER_THINKING],
+    ['claude-opus-5-6', PROVIDER_THINKING],
   ])(
-    'sends %s a turn with no fallback model, no thinking parameter and no forced tool choice',
-    async (model) => {
+    'sends %s a turn with no fallback model, no thinking of its own and no forced tool choice',
+    async (model, providerThinking) => {
       const { body, headers } = await wireOf(await buildEvalRequest(CASE, model, MAX_OUTPUT))
 
       expect(body.model).toBe(model)
@@ -528,15 +534,16 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
         'messages',
         'model',
         'system',
+        ...(providerThinking ? ['thinking'] : []),
         'tool_choice',
         'tools',
       ])
-      expect(body).not.toHaveProperty('thinking')
+      expect(body.thinking).toEqual(providerThinking)
       expect(body).not.toHaveProperty('fallback')
       expect(body).not.toHaveProperty('fallbacks')
       // The model chooses: never `any`, never a named tool, never `none`.
       expect(body.tool_choice).toEqual({ type: 'auto' })
-      expect(JSON.stringify(body)).not.toMatch(/fallback|thinking/i)
+      expect(JSON.stringify({ ...body, thinking: undefined })).not.toMatch(/fallback|thinking/i)
       expect([...headers.keys()].join(',')).not.toMatch(/fallback/i)
     },
   )
