@@ -76,6 +76,18 @@
           {
             "path": "entityId",
             "eventId": "59779ae9-b60a-4436-bc65-8adec89f08da"
+          },
+          {
+            "path": "operation",
+            "equals": "update"
+          },
+          {
+            "path": "changes.startAt",
+            "localDate": "2031-09-19"
+          },
+          {
+            "path": "changes.startAt",
+            "localTime": "18:00"
           }
         ]
       }

@@ -34,6 +34,7 @@ import { localDateKey } from '@/lib/check-in-prompt'
 import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
 import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/context-format'
 import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-target'
+import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
 export type ChatToolSet = Record<ChatToolName, Tool>
 
 type EventRow = (typeof events)['$inferSelect']
@@ -286,7 +287,16 @@ export function buildChatTools(
       // caller's own target and hands the card the change and the event's
       // version. Confirm on the card makes the change, and the server checks
       // the event again then (src/server/chat-action-writes.ts).
-      execute: async ({ expectedTitle, expectedStart, changes, ...card }) => {
+      // The card's words are built here from the change over the stored row, in
+      // the user's zone (action-card-view.ts): no free text from the model.
+      execute: async ({
+        entityType,
+        entityId,
+        operation,
+        expectedTitle,
+        expectedStart,
+        changes,
+      }) => {
         const addDetails = changes?.addDetails
         // An invalid addition fails before any read of the event.
         const cleaned =
@@ -294,21 +304,30 @@ export function buildChatTools(
             ? undefined
             : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
         if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
-        if (!eventIdSchema.safeParse(card.entityId).success) return NOT_FOUND
+        if (!eventIdSchema.safeParse(entityId).success) return NOT_FOUND
         const target = await checkedTarget(
           userId,
-          card.entityId,
+          entityId,
           { expectedTitle, expectedStart },
           timeZone,
         )
         if (isToolError(target)) return target
+        const card = { entityType, entityId, operation }
         const version = eventVersion(target)
-        if (changes === undefined) return { ...card, version }
-        if (cleaned === undefined) return { ...card, changes, version }
+        if (changes === undefined) return { ...card, ...deleteCardView(target, clock), version }
+        const invalid = invalidChange(target, changes)
+        if (invalid !== null) return { error: `Invalid change: ${invalid}` }
+        const view = updateCardView(target, changes, clock)
+        if (cleaned === undefined) return { ...card, ...view, changes, version }
         // A present raw list always cleans to a present list.
         const details = appendDetails(target.details, cleaned.details!)
         if (isToolError(details)) return details
-        return { ...card, changes: { ...changes, addDetails: cleaned.details }, version }
+        return {
+          ...card,
+          ...view,
+          changes: { ...changes, addDetails: cleaned.details },
+          version,
+        }
       },
     }),
     proposeEvent: tool({

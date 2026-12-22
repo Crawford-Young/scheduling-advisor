@@ -43,8 +43,11 @@ describe('buildSystemPrompt', () => {
     // A card drawn before this still sends the old line, and Cy still acts on it.
     expect(sys).toMatch(/`\[CONFIRM\] <summary>`[^.]*earlier card[^.]*make that change now/i)
     expect(sys).toMatch(
-      /`proposeAction\(action, entityId, operation, expectedTitle, expectedStart, changes\?\)`/,
+      /`proposeAction\(entityId, operation, expectedTitle, expectedStart, changes\?\)`/,
     )
+    // The card's words come from `changes`, never from text Cy writes for it.
+    expect(sys).toMatch(/`proposeAction\([^\n]*the card shows the change from `changes`/i)
+    expect(sys).not.toMatch(/Include entityType event, date, and time/)
     expect(sys).toMatch(/one event only, never a series/i)
     expect(sys).toMatch(/`proposeAction\([^\n]*if the tool answers an error, no card was shown/i)
   })

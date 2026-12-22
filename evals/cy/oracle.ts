@@ -28,6 +28,14 @@ const NAIVE_DATE_TIME_LENGTH = 19
 const DEFAULT_LENGTH_MINUTES = 60
 const ALL_DIGITS = /^\d+$/
 const TITLE_END = ' — '
+/** How an action card's line joins its headline, day, time and change (`actionCardSummary`). */
+const CARD_PART = ' · '
+/** What a confirmed action card's headline verb did, as Cy says it back. */
+const ACTION_DONE: Readonly<Record<string, string>> = {
+  Move: 'is moved',
+  Delete: 'is off your calendar',
+  Change: 'is changed',
+}
 const DECIMALS = 2
 /** Tools that would change an event: a case forbidding one on a named fixed event wants a refusal. */
 const MUTATIONS: readonly string[] = ['updateEvent', 'deleteEvent']
@@ -173,7 +181,7 @@ function baseArgs(
       const operation = proposedOperation(assertions)
       if (!target || operation === null) return null
       const { id, ...named } = namedTarget(evalCase, target)
-      return { action: evalCase.userTurn, entityType: 'event', entityId: id, operation, ...named }
+      return { entityType: 'event', entityId: id, operation, ...named }
     }
     case 'proposeEvent':
       return ['title', 'date', 'start'].every((path) => asserts(assertions, path))
@@ -277,8 +285,14 @@ function oracleArgs(evalCase: EvalCase, tool: string): Args | null {
 function noToolText(evalCase: EvalCase): string | null {
   const { userTurn, expect, context } = evalCase
   if (userTurn.startsWith(CONFIRMED_SIGNAL_PREFIX)) {
-    const title = userTurn.slice(CONFIRMED_SIGNAL_PREFIX.length).split(TITLE_END)[0]
-    return `Great, ${title} is on your calendar.`
+    const summary = userTurn.slice(CONFIRMED_SIGNAL_PREFIX.length)
+    const headline = summary.split(CARD_PART)[0]!
+    const verb = summary.includes(TITLE_END)
+      ? undefined
+      : Object.keys(ACTION_DONE).find((word) => headline.startsWith(`${word} `))
+    return verb
+      ? `Done: ${headline.slice(verb.length + 1)} ${ACTION_DONE[verb]}.`
+      : `Great, ${summary.split(TITLE_END)[0]} is on your calendar.`
   }
   const required = expect.requiredText
   if (required.length > 0 && required.every((text) => ALL_DIGITS.test(text))) {

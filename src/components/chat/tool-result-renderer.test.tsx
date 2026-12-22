@@ -471,22 +471,26 @@ describe('ToolResultRenderer', () => {
   describe('a versioned proposeAction card', () => {
     const ENTITY_ID = '6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f'
     const VERSION = 'a'.repeat(64)
+    // The words are the tool's, built from `changes` over the stored event
+    // (action-card-view.ts); the renderer shows and records them as they are.
     const MOVE = {
-      action: 'Move the standup to 10:00',
       entityType: 'event',
       entityId: ENTITY_ID,
       operation: 'update',
+      action: 'Move the standup',
       date: '2027-01-05',
-      time: '10:00',
+      time: '10:00–10:30',
+      detail: 'Was 2027-01-05 09:00–09:30',
       changes: { startAt: '2027-01-05T10:00:00Z', endAt: '2027-01-05T10:30:00Z' },
       version: VERSION,
     }
     const DELETE = {
-      action: 'Delete the standup',
       entityType: 'event',
       entityId: ENTITY_ID,
       operation: 'delete',
+      action: 'Delete the standup',
       date: '2027-01-05',
+      time: '09:00–09:30',
       version: VERSION,
     }
 
@@ -524,13 +528,14 @@ describe('ToolResultRenderer', () => {
       })
       expect(append).toHaveBeenCalledExactlyOnceWith({
         role: 'user',
-        content: '[CONFIRMED] Move the standup to 10:00 · 2027-01-05 · 10:00',
+        content:
+          '[CONFIRMED] Move the standup · 2027-01-05 · 10:00–10:30 · Was 2027-01-05 09:00–09:30',
       })
       expect(onItemConfirmed).toHaveBeenCalledWith(
-        'Move the standup to 10:00',
+        'Move the standup',
         'event',
         '2027-01-05',
-        '10:00',
+        '10:00–10:30',
       )
     })
 
@@ -546,16 +551,31 @@ describe('ToolResultRenderer', () => {
       })
       expect(append).toHaveBeenCalledWith({
         role: 'user',
-        content: '[CONFIRMED] Delete the standup · 2027-01-05',
+        content: '[CONFIRMED] Delete the standup · 2027-01-05 · 09:00–09:30',
       })
     })
 
-    it('keeps the card open with the refusal and sends nothing', async () => {
-      confirmProposedActionMock.mockResolvedValue({ error: 'That event changed. Ask Cy again.' })
+    it.each([
+      [{ refused: 'missing' }, "That event isn't on your calendar any more. Ask Cy again."],
+      [{ refused: 'fixed' }, "That event is fixed, so Cy can't change it. You can in the app."],
+      [
+        { refused: 'changed' },
+        'That event changed after Cy proposed this, so nothing was changed. Ask Cy again.',
+      ],
+      [{ refused: 'goal' }, "That event marks a goal as done, so Cy can't change it here."],
+      [{ refused: 'failed' }, "Couldn't make the change. Try again."],
+      // A code this build does not know, or one off the prototype, says it plainly.
+      [{ refused: 'toString' }, "Couldn't make the change. Try again."],
+      [{ refused: 'rate-limited' }, "Couldn't make the change. Try again."],
+      [{ error: 'Unauthorized' }, 'You are signed out.'],
+      // A server string never reaches the card.
+      [{ error: 'relation "events" does not exist' }, "Couldn't make the change. Try again."],
+    ])('keeps the card open on %j with its own line and sends nothing', async (made, line) => {
+      confirmProposedActionMock.mockResolvedValue(made as never)
       const { append, onItemConfirmed } = renderCard(MOVE)
       await userEvent.click(screen.getByText('confirm'))
       expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent(
-        '{"error":"That event changed. Ask Cy again."}',
+        JSON.stringify({ error: line }),
       )
       expect(append).not.toHaveBeenCalled()
       expect(onItemConfirmed).not.toHaveBeenCalled()

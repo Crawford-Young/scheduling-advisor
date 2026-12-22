@@ -42,7 +42,7 @@ describe('confirmProposedAction', () => {
 
   it("passes the recheck's refusal back to the card", async () => {
     mockAuth.mockResolvedValue({ user: { id: 'u1' } })
-    vi.mocked(confirmChatAction).mockResolvedValue({ error: 'That event changed.' })
-    await expect(confirmProposedAction(INPUT)).resolves.toEqual({ error: 'That event changed.' })
+    vi.mocked(confirmChatAction).mockResolvedValue({ refused: 'changed' })
+    await expect(confirmProposedAction(INPUT)).resolves.toEqual({ refused: 'changed' })
   })
 })

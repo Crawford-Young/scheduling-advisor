@@ -217,22 +217,34 @@ describe('runDeterministicChecks', () => {
     expect(result.checks.find((check) => check.name === 'no-markup')?.detail).toBe('<b>; <br>')
   })
 
-  it('fails markup in the free text of a proposeAction call, naming the tag', async () => {
-    const call = (detail: string, action = 'move'): RecordedToolCall => ({
+  // cybond-specs#52: the card shows the change's own text (title, location,
+  // description), never free text the model wrote beside it.
+  it('fails markup in the text a proposeAction card shows, naming the tag', async () => {
+    const call = (changes: Record<string, unknown>, extra = {}): RecordedToolCall => ({
       name: 'proposeAction',
-      args: { action, entityType: 'event', entityId: POTTERY, detail },
+      args: { entityType: 'event', entityId: POTTERY, operation: 'update', changes, ...extra },
     })
     const result = await runDeterministicChecks(
       caseOf('plain-advice-no-tool'),
-      reply('Pottery is at 18:00.', [call('Move it <b>later</b>', '<i>move</i>')]),
+      reply('Pottery is at 18:00.', [
+        call({ title: '<i>Clay</i>', location: 'Studio <b>2</b>', description: '<u>wheel</u>' }),
+      ]),
     )
     expect(result.checks.find((check) => check.name === 'no-markup')).toMatchObject({
       pass: false,
-      detail: '<i>; <b>',
+      detail: '<i>; <b>; <u>',
     })
+    // Text the card never shows is not the card's text; a delete shows no change text.
     const clean = await runDeterministicChecks(
       caseOf('plain-advice-no-tool'),
-      reply('Pottery is at 18:00.', [call('Move it to 19:00 -> later')]),
+      reply('Pottery is at 18:00.', [
+        call(
+          { title: 'Clay -> wheel', color: '<b>' },
+          { action: '<i>move</i>', detail: '<b>x</b>' },
+        ),
+        { name: 'proposeAction', args: { entityId: POTTERY, operation: 'delete' } },
+        { name: 'proposeAction', args: { entityId: POTTERY, changes: 'later' } },
+      ]),
     )
     expect(clean.checks.find((check) => check.name === 'no-markup')?.pass).toBe(true)
   })

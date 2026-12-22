@@ -1,0 +1,43 @@
+{
+  "id": "delete-after-confirm-07",
+  "notes": "The action card already deleted the tuning, so it is gone from the context block and the reply only acknowledges it. system-prompt.ts §'## Confirmation rule' (the card makes the change itself and sends [CONFIRMED] <summary>: acknowledge it briefly, never updateEvent or deleteEvent for it).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "cancel the piano tuning on monday, the tuner is ill"
+    }
+  ],
+  "userTurn": "[CONFIRMED] Delete Piano tuning · 2031-10-06 · 14:00–15:00",
+  "context": {
+    "now": "2031-10-03T15:00:00.000Z",
+    "timeZone": "America/Chicago",
+    "credits": 310,
+    "events": [
+      {
+        "id": "ad26db03-c43f-42bf-9621-82c68a3ca6ba",
+        "title": "Soccer practice",
+        "startAt": "2031-10-04T14:00:00.000Z"
+      },
+      {
+        "id": "0872ac12-5e1c-40ca-b5b1-d64b17e60a13",
+        "title": "Book club",
+        "startAt": "2031-10-07T00:00:00.000Z"
+      },
+      {
+        "id": "33ff3526-0664-4379-b5ee-629bafe87ded",
+        "title": "Dentist",
+        "startAt": "2031-10-08T15:00:00.000Z",
+        "endAt": "2031-10-08T15:45:00.000Z",
+        "fixed": true
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": "none",
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

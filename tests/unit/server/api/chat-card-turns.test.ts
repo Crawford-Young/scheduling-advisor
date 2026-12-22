@@ -222,8 +222,8 @@ import { POST } from '@/app/api/chat/route'
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
 // A delete of the standup above, named the way proposeAction requires.
+// The card's words come from the stored row (cybond-specs#52), never from the model.
 const DELETE_STANDUP = {
-  action: 'Delete the standup',
   entityType: 'event',
   entityId: '6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f',
   operation: 'delete',
@@ -247,6 +247,7 @@ const DENY_STANDUP = '[DENY] Standup — 2027-01-05 09:00–10:00'
 const DENY_LUNCH = '[DENY] Lunch — 2027-01-05 12:00–13:00'
 /** The reply a turn that stopped at the standup card with no text stores. */
 const PROPOSED_STANDUP = 'Proposed: Standup — 2027-01-05 09:00–10:00'
+const PROPOSED_DELETE = 'Proposed: Delete Standup · 2027-01-05 · 09:00–09:15'
 const PROPOSED_LUNCH = 'Proposed: Lunch — 2027-01-05 12:00–13:00'
 /** `YYYY-MM-DD` at the head of an ISO instant. */
 const DATE_KEY_LENGTH = 10
@@ -428,17 +429,16 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
     // The viewer's zone is UTC here, and a measure entry may not be for a later day.
     const today = new Date().toISOString().slice(0, DATE_KEY_LENGTH)
     const run = { measureId: MEASURE_ID, value: 5, unit: 'km', date: today }
-    const action = { ...DELETE_STANDUP, date: '2027-01-05' }
     model.plan = [
       toolStep([
         { id: 'c1', name: 'proposeMeasureEntry', input: run },
-        { id: 'c2', name: 'proposeAction', input: action },
+        { id: 'c2', name: 'proposeAction', input: DELETE_STANDUP },
       ]),
     ]
     await send('Log my run and drop the standup')
     expect(stored().at(-1)).toEqual({
       role: 'assistant',
-      content: `Proposed: Log 5 km for Running on ${today}\nProposed: Delete the standup · 2027-01-05`,
+      content: `Proposed: Log 5 km for Running on ${today}\n${PROPOSED_DELETE}`,
     })
   })
 
@@ -627,13 +627,12 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
 
   // A card drawn before cybond-specs#52 still sends [CONFIRM], which the model acts on.
   it('an action proposed with no text: the confirm line names what is confirmed', async () => {
-    const action = { ...DELETE_STANDUP, date: '2027-01-05' }
-    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input: action }]), ANSWERED]
+    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input: DELETE_STANDUP }]), ANSWERED]
     await send('Delete my standup')
     await send('[CONFIRM] Delete the standup · 2027-01-05')
     expect(lastModelTurns()).toEqual([
       { role: 'user', content: 'Delete my standup' },
-      { role: 'assistant', content: 'Proposed: Delete the standup · 2027-01-05' },
+      { role: 'assistant', content: PROPOSED_DELETE },
       { role: 'user', content: '[CONFIRM] Delete the standup · 2027-01-05' },
     ])
   })

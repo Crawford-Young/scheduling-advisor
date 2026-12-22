@@ -25,15 +25,13 @@ vi.mock('drizzle-orm', () => ({
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
+  CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
   updateChatEvent: vi.fn(),
   deleteChatEvent: vi.fn(),
 }))
 
 import { deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
 import {
-  CHAT_ACTION_CHANGED,
-  CHAT_ACTION_FAILED,
-  CHAT_ACTION_NOT_FOUND,
   appendDetails,
   confirmChatAction,
   eventVersion,
@@ -159,16 +157,14 @@ describe('confirmChatAction', () => {
 
   it('refuses blocks that would break the stored list, writing nothing', async () => {
     const clash = { ...update, changes: { addDetails: [{ ...NOTE, id: 'n1' }] } }
-    const result = await confirmChatAction('u1', clash)
-    expect(result).toEqual({ error: expect.stringMatching(/^Invalid details: /) })
+    // The card shows its own line for it; the validator's text never reaches it.
+    await expect(confirmChatAction('u1', clash)).resolves.toEqual({ refused: 'failed' })
     expect(updateChatEvent).not.toHaveBeenCalled()
   })
 
   it('reads the row as the caller: an event that is not theirs is not found', async () => {
     mockLimit.mockResolvedValue([])
-    await expect(confirmChatAction('u2', update)).resolves.toEqual({
-      error: CHAT_ACTION_NOT_FOUND,
-    })
+    await expect(confirmChatAction('u2', update)).resolves.toEqual({ refused: 'missing' })
     expect(mockWhere).toHaveBeenCalledWith({
       op: 'and',
       args: [
@@ -182,9 +178,7 @@ describe('confirmChatAction', () => {
   it('refuses a fixed event, whatever the proposal says', async () => {
     mockLimit.mockResolvedValue([{ ...ROW, fixed: true }])
     for (const input of [update, remove]) {
-      await expect(confirmChatAction('u1', input)).resolves.toEqual({
-        error: 'That event is fixed; you can change it yourself.',
-      })
+      await expect(confirmChatAction('u1', input)).resolves.toEqual({ refused: 'fixed' })
     }
     expect(updateChatEvent).not.toHaveBeenCalled()
     expect(deleteChatEvent).not.toHaveBeenCalled()
@@ -193,11 +187,8 @@ describe('confirmChatAction', () => {
   it('refuses when the event changed after Cy proposed, so the person asks again', async () => {
     mockLimit.mockResolvedValue([{ ...ROW, title: 'Pottery (moved)' }])
     for (const input of [update, remove]) {
-      await expect(confirmChatAction('u1', input)).resolves.toEqual({
-        error: CHAT_ACTION_CHANGED,
-      })
+      await expect(confirmChatAction('u1', input)).resolves.toEqual({ refused: 'changed' })
     }
-    expect(CHAT_ACTION_CHANGED).toMatch(/ask Cy again/i)
     expect(updateChatEvent).not.toHaveBeenCalled()
     expect(deleteChatEvent).not.toHaveBeenCalled()
   })
@@ -215,15 +206,25 @@ describe('confirmChatAction', () => {
     ['an extra key', { ...remove, userId: 'u2' }],
     ['a block that is not a block', { ...update, changes: { addDetails: [{ kind: 'note' }] } }],
   ])('refuses %s before any read', async (_label, input) => {
-    await expect(confirmChatAction('u1', input)).resolves.toEqual({ error: CHAT_ACTION_FAILED })
+    await expect(confirmChatAction('u1', input)).resolves.toEqual({ refused: 'failed' })
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it("passes a write's own refusal through, and puts a non-text one in plain words", async () => {
-    vi.mocked(updateChatEvent).mockResolvedValue({ error: 'Too many requests' })
-    await expect(confirmChatAction('u1', update)).resolves.toEqual({ error: 'Too many requests' })
-    vi.mocked(deleteChatEvent).mockResolvedValue({ error: { fieldErrors: {} } })
-    await expect(confirmChatAction('u1', remove)).resolves.toEqual({ error: CHAT_ACTION_FAILED })
+  it("answers a write's refusal as a code, never the write's own text", async () => {
+    const refusals = [
+      ['That event is fixed; you can change it yourself.', 'fixed'],
+      ['That event marks one of your goals as done.', 'goal'],
+      ['Not found', 'missing'],
+      ['Too many requests', 'failed'],
+      ['Database exploded at row 7', 'failed'],
+      [{ fieldErrors: { endAt: ['endAt must be after startAt'] } }, 'failed'],
+    ] as const
+    for (const [error, refused] of refusals) {
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({ error } as never)
+      await expect(confirmChatAction('u1', update)).resolves.toEqual({ refused })
+      vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error } as never)
+      await expect(confirmChatAction('u1', remove)).resolves.toEqual({ refused })
+    }
   })
 })
 

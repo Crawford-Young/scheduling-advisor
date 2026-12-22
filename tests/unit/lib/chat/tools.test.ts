@@ -60,6 +60,7 @@ vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 // statements); here it is mocked and its answers are relayed.
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
+  CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
   updateChatEvent: vi.fn(),
   deleteChatEvent: vi.fn(),
 }))
@@ -320,21 +321,24 @@ describe('buildChatTools (habits model)', () => {
     const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
     const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
     const DELETE = {
-      action: 'Delete Workout',
       entityType: 'event',
       entityId: EVENT_ID,
       operation: 'delete',
       ...TARGET,
     }
     const MOVE = {
-      action: 'Move Workout to Friday',
       entityType: 'event',
       entityId: EVENT_ID,
       operation: 'update',
       ...TARGET,
       changes: { startAt: '2026-06-05T09:00:00.000Z', endAt: '2026-06-05T10:00:00.000Z' },
+    }
+    // What the card shows for MOVE, built from its changes over the stored row.
+    const MOVE_VIEW = {
+      action: 'Move Workout',
       date: '2026-06-05',
-      time: '09:00',
+      time: '09:00–10:00',
+      detail: 'Was 2026-06-04 09:00',
     }
 
     function schema(): z.ZodTypeAny {
@@ -387,18 +391,36 @@ describe('buildChatTools (habits model)', () => {
       expect(description).toMatch(/fixed/i)
     })
 
+    // Every request carries this schema, so it points at updateEvent's target rule
+    // instead of repeating it, and keeps only the start's format.
+    it("names its target as updateEvent does, without repeating updateEvent's rule", () => {
+      const tools = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+      const { properties: target } = toJSONSchema(schema(), { io: 'input' }) as {
+        properties: Record<string, { description?: string }>
+      }
+      for (const field of ['expectedTitle', 'expectedStart']) {
+        expect(target[field]!.description, field).toMatch(/^As for updateEvent/)
+      }
+      expect(target.expectedStart!.description).toMatch(/`YYYY-MM-DD HH:mm`/)
+      expect(target.expectedStart!.description).toMatch(/never[^.]*`startAt`/i)
+      expect(tools.proposeAction.description).toMatch(/as for updateEvent/)
+      expect(tools.proposeAction.description).not.toContain(tools.updateEvent.description ?? '')
+    })
+
     it("hands the card the change and the version of the caller's event, writing nothing", async () => {
       const result = await execute(
         buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
         'proposeAction',
         MOVE,
       )
-      const card = Object.fromEntries(
-        Object.entries(MOVE).filter(
-          ([name]) => name !== 'expectedTitle' && name !== 'expectedStart',
-        ),
-      )
-      expect(result).toEqual({ ...card, version: eventVersion(STORED_TARGET) })
+      expect(result).toEqual({
+        entityType: 'event',
+        entityId: EVENT_ID,
+        operation: 'update',
+        ...MOVE_VIEW,
+        changes: MOVE.changes,
+        version: eventVersion(STORED_TARGET),
+      })
       expect(mockWhere).toHaveBeenLastCalledWith({
         op: 'and',
         args: [
@@ -417,12 +439,74 @@ describe('buildChatTools (habits model)', () => {
         DELETE,
       )
       expect(result).toEqual({
-        action: 'Delete Workout',
         entityType: 'event',
         entityId: EVENT_ID,
         operation: 'delete',
+        action: 'Delete Workout',
+        date: '2026-06-04',
+        time: '09:00',
         version: eventVersion(STORED_TARGET),
       })
+    })
+
+    it('takes no card words from the model: the card shows the changes, whatever text came with them', async () => {
+      // The free text says 09:00 and names another event; the change says 10:00.
+      const stray = {
+        ...MOVE,
+        action: 'Move yoga to 9:00',
+        date: '2026-06-05',
+        time: '09:00',
+        detail: 'Same as last week',
+        changes: { startAt: '2026-06-05T10:00:00.000Z', endAt: '2026-06-05T11:00:00.000Z' },
+      }
+      expect(schema().parse(stray)).not.toHaveProperty('action')
+      for (const key of ['action', 'date', 'time', 'detail']) {
+        expect(schema().safeParse({ ...MOVE, [key]: undefined }).success).toBe(true)
+      }
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        'proposeAction',
+        stray,
+      )
+      expect(result).toEqual({
+        entityType: 'event',
+        entityId: EVENT_ID,
+        operation: 'update',
+        action: 'Move Workout',
+        date: '2026-06-05',
+        time: '10:00–11:00',
+        detail: 'Was 2026-06-04 09:00',
+        changes: stray.changes,
+        version: eventVersion(STORED_TARGET),
+      })
+    })
+
+    it("shows the card's times in the user's zone", async () => {
+      const result = await execute(
+        buildChatTools('u1', 'America/New_York', REQUEST_STARTED_MS),
+        'proposeAction',
+        { ...MOVE, expectedStart: '2026-06-04 05:00' },
+      )
+      expect(result).toMatchObject({
+        date: '2026-06-05',
+        time: '05:00–06:00',
+        detail: 'Was 2026-06-04 05:00',
+      })
+    })
+
+    it('draws no card for a change the write would refuse', async () => {
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+      const naive = await execute(all, 'proposeAction', {
+        ...MOVE,
+        changes: { startAt: '2026-06-05T09:00' },
+      })
+      expect(naive).toEqual({ error: expect.stringMatching(/^Invalid change: [\s\S]*startAt/) })
+      const inverted = await execute(all, 'proposeAction', {
+        ...MOVE,
+        changes: { endAt: '2026-06-04T08:00:00.000Z' },
+      })
+      expect(inverted).toEqual({ error: expect.stringMatching(/endAt must be after startAt/) })
+      expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
     it("cleans proposed blocks with the user's sharing default and checks them against the stored list", async () => {

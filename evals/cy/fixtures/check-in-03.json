@@ -113,6 +113,18 @@
           {
             "path": "entityId",
             "eventId": "406bf0ac-cdb5-4aed-a56e-b343b1c6effe"
+          },
+          {
+            "path": "operation",
+            "equals": "update"
+          },
+          {
+            "path": "changes.startAt",
+            "localDate": "2031-08-16"
+          },
+          {
+            "path": "changes.startAt",
+            "localTime": "10:30"
           }
         ]
       }

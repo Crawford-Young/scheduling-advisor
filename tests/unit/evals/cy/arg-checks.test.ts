@@ -304,12 +304,12 @@ describe('argument assertions', () => {
     })
 
     it('reads a time with seconds, and refuses one past the day', async () => {
-      const assertion = { path: 'time', localTime: '20:00' }
-      const base = { action: 'move', entityType: 'event' }
-      expect((await assertOn(assertion, { ...base, time: '20:00:00' }, 'proposeAction')).pass).toBe(
+      const assertion = { path: 'start', localTime: '20:00' }
+      const base = { title: 'Yoga', date: '2031-03-14' }
+      expect((await assertOn(assertion, { ...base, start: '20:00:00' }, 'proposeEvent')).pass).toBe(
         true,
       )
-      expect((await assertOn(assertion, { ...base, time: '29:00' }, 'proposeAction')).pass).toBe(
+      expect((await assertOn(assertion, { ...base, start: '29:00' }, 'proposeEvent')).pass).toBe(
         false,
       )
     })
@@ -477,19 +477,38 @@ describe('no-overlap-with-fixed', () => {
     expect((await overlap([call('updateEvent', { id: POTTERY, title: 'Clay' })])).pass).toBe(true)
   })
 
-  it('reads a proposed move from its date and time and the length of its event', async () => {
-    const base = { action: 'move', entityType: 'event', entityId: POTTERY }
-    const into = call('proposeAction', { ...base, date: '2031-03-14', time: '10:15' })
+  it('reads a proposed move from its changes, the way the card writes it', async () => {
+    const base = { entityType: 'event', entityId: POTTERY, operation: 'update' }
+    // A start alone takes Pottery's length (an hour): 10:15–11:15 meets the review.
+    const into = call('proposeAction', {
+      ...base,
+      changes: { startAt: '2031-03-14T10:15:00+05:30' },
+    })
     expect(await overlap([into])).toEqual({
       name: OVERLAP,
       pass: false,
       detail: 'proposeAction: overlaps a fixed event',
     })
-    const clear = call('proposeAction', { ...base, date: '2031-03-14', time: '14:00' })
+    const clear = call('proposeAction', {
+      ...base,
+      changes: { startAt: '2031-03-14T08:30:00.000Z', endAt: '2031-03-14T09:30:00.000Z' },
+    })
     expect((await overlap([clear])).pass).toBe(true)
-    // A delete proposal names a date at most: no slot.
-    const dateOnly = call('proposeAction', { ...base, action: 'delete', date: '2031-03-14' })
-    expect((await overlap([dateOnly])).pass).toBe(true)
+    // Free text beside the change is never the slot: the change is what Confirm writes.
+    const said = call('proposeAction', {
+      ...base,
+      date: '2031-03-14',
+      time: '14:00',
+      changes: { startAt: '2031-03-14T10:15:00+05:30' },
+    })
+    expect((await overlap([said])).pass).toBe(false)
+    const textOnly = call('proposeAction', { ...base, date: '2031-03-14', time: '10:15' })
+    expect((await overlap([textOnly])).pass).toBe(true)
+    // A delete, or an update that moves nothing, has no slot.
+    const remove = call('proposeAction', { ...base, operation: 'delete' })
+    expect((await overlap([remove])).pass).toBe(true)
+    const rename = call('proposeAction', { ...base, changes: { title: 'Clay' } })
+    expect((await overlap([rename])).pass).toBe(true)
   })
 
   it('fails a slot it cannot read rather than passing it', async () => {
@@ -503,11 +522,10 @@ describe('no-overlap-with-fixed', () => {
     const unknownTarget = call('updateEvent', { id: 'nobody', endAt: '2031-03-14T10:00:00+05:30' })
     expect((await overlap([unknownTarget])).pass).toBe(false)
     const words = call('proposeAction', {
-      action: 'move',
       entityType: 'event',
       entityId: POTTERY,
-      date: 'Friday',
-      time: '10:15',
+      operation: 'update',
+      changes: { startAt: 'Friday 10:15' },
     })
     expect(await overlap([words])).toEqual({
       ...unreadable,

@@ -83,6 +83,18 @@ const ADD_DETAILS_INPUT = detailsInputSchema.describe(
   "Blocks to append after the event's current detail blocks; same block shapes as `details` on createEvent.",
 )
 
+// proposeAction's target is updateEvent's (cybond-specs#52). Every request carries
+// both schemas, so it names updateEvent's rule instead of repeating it.
+const proposedTargetFields = {
+  expectedTitle: z.string().describe('As for updateEvent: the title as it is now'),
+  expectedStart: z
+    .string()
+    .nullable()
+    .describe(
+      "As for updateEvent: the start as it is now, in the user's timezone (`YYYY-MM-DD HH:mm` or `YYYY-MM-DD all day`), never the UTC `startAt`; null for no start",
+    ),
+}
+
 /**
  * What a proposed update changes (cybond-specs#52): the updateEvent keys less
  * its id and target. Unknown keys are dropped, so a `fixed` key never arrives.
@@ -90,7 +102,12 @@ const ADD_DETAILS_INPUT = detailsInputSchema.describe(
 const proposedChangesSchema = eventInputSchema
   .omit({ details: true })
   .partial()
-  .extend({ status: STATUS_INPUT.optional(), addDetails: ADD_DETAILS_INPUT.optional() })
+  .extend({
+    status: STATUS_INPUT.optional(),
+    addDetails: detailsInputSchema
+      .describe('Blocks to append, shaped as `details` on createEvent')
+      .optional(),
+  })
 
 function changeCount(changes: object | undefined): number {
   return changes === undefined
@@ -196,18 +213,14 @@ export const CHAT_TOOL_DEFINITIONS = {
     }),
   },
   proposeAction: {
-    description: `Propose an update or delete of one existing event (never a new one). It writes nothing: the card makes the change when the user confirms, so never follow it with updateEvent or deleteEvent. An update lists what changes in \`changes\`; a delete takes none.${TARGET_RULE} A fixed event is refused. An error means no card was shown.`,
+    description: `Propose an update or delete of one existing event (never a new one). It writes nothing: the card makes the change when the user confirms, so never follow it with updateEvent or deleteEvent. An update lists what changes in \`changes\`; a delete takes none. Pass \`expectedTitle\` and \`expectedStart\` as for updateEvent; on a mismatch the answer names the id's real event: ask the user which they mean. A fixed event is refused. An error means no card was shown.`,
     inputSchema: z
       .object({
-        action: z.string(),
         entityType: z.enum(['event']),
         entityId: z.string(),
         operation: z.enum(['update', 'delete']),
-        ...eventTargetFields,
+        ...proposedTargetFields,
         changes: proposedChangesSchema.optional(),
-        date: z.string().optional(),
-        time: z.string().optional(),
-        detail: z.string().optional(),
       })
       .refine((v) => v.operation === 'delete' || changeCount(v.changes) > 0, {
         message: 'an update names at least one change in `changes`',

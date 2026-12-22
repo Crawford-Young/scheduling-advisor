@@ -9,8 +9,15 @@ import { confirmChatAction, type ConfirmChatActionResult } from '@/server/chat-a
 // the proposal against the caller's own row before it writes. The shared
 // limiter runs once, in chat-event-writes, on the write itself.
 
+/** The answer without a session; the card says the person is signed out. */
+interface ChatActionUnauthorized {
+  readonly error: 'Unauthorized'
+}
+
 /** Makes the update or delete the card shows, as the signed-in user. */
-export async function confirmProposedAction(input: unknown): Promise<ConfirmChatActionResult> {
+export async function confirmProposedAction(
+  input: unknown,
+): Promise<ConfirmChatActionResult | ChatActionUnauthorized> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
   return confirmChatAction(session.user.id, input)

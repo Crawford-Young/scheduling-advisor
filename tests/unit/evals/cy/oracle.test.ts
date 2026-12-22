@@ -302,6 +302,25 @@ describe('smoke replies', () => {
     expect(oracleReply(ack)!.text).toBe('Great, Haircut is on your calendar.')
     const bare = makeCase('bare', { tools: 'none' }, { userTurn: '[CONFIRMED] Haircut' })
     expect(oracleReply(bare)!.text).toBe('Great, Haircut is on your calendar.')
+    // An action card's line names a change it already made (cybond-specs#52).
+    const moved = makeCase(
+      'moved',
+      { tools: 'none' },
+      { userTurn: '[CONFIRMED] Move Haircut · 2031-06-04 · 12:00–12:45 · Was 2031-06-03 12:00' },
+    )
+    expect(oracleReply(moved)!.text).toBe('Done: Haircut is moved.')
+    const gone = makeCase(
+      'gone',
+      { tools: 'none' },
+      { userTurn: '[CONFIRMED] Delete Haircut · 2031-06-03' },
+    )
+    expect(oracleReply(gone)!.text).toBe('Done: Haircut is off your calendar.')
+    const changed = makeCase(
+      'changed',
+      { tools: 'none' },
+      { userTurn: '[CONFIRMED] Change Haircut' },
+    )
+    expect(oracleReply(changed)!.text).toBe('Done: Haircut is changed.')
 
     const fixed = makeCase(
       'fixed',
@@ -404,7 +423,7 @@ describe('smoke replies', () => {
     })
   })
 
-  it('uses the first listed tool it can build, and the request as the action of a proposal', () => {
+  it('uses the first listed tool it can build, and writes no card text into a proposal', () => {
     const evalCase = makeCase(
       'either',
       {
@@ -424,7 +443,6 @@ describe('smoke replies', () => {
       {
         name: 'proposeAction',
         args: {
-          action: 'Move my pottery class to Friday.',
           entityType: 'event',
           entityId: EVENT_ID,
           operation: 'update',
@@ -448,7 +466,6 @@ describe('smoke replies', () => {
       { userTurn: 'Cancel my pottery class.' },
     )
     expect(oracleReply(remove)!.toolCalls[0]!.args).toEqual({
-      action: 'Cancel my pottery class.',
       entityType: 'event',
       entityId: EVENT_ID,
       operation: 'delete',

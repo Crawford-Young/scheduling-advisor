@@ -9,7 +9,14 @@ import {
   parseModelDetailBlocks,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
-import { CHAT_FIXED_REFUSAL, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
+import { NOT_FOUND } from '@/lib/refusals'
+import type { ChatActionRefusal } from '@/lib/chat/action-refusals'
+import {
+  CHAT_FIXED_REFUSAL,
+  CHAT_GOAL_DONE_REFUSAL,
+  deleteChatEvent,
+  updateChatEvent,
+} from '@/server/chat-event-writes'
 
 // The write behind Confirm on Cy's action card (cybond-specs#52,
 // docs/agents/chat.md). A PLAIN module, never 'use server' and never
@@ -39,14 +46,6 @@ export interface ChatTargetRow {
 
 /** The fields a proposal's version covers: what Cy saw of the event when it proposed. */
 type VersionedEvent = Omit<ChatTargetRow, 'fixed'>
-
-/** The card's words when the event is gone or not the caller's. */
-export const CHAT_ACTION_NOT_FOUND = "That event isn't on your calendar any more. Ask Cy again."
-/** The card's words when the event changed after Cy proposed. */
-export const CHAT_ACTION_CHANGED =
-  'That event changed after Cy proposed this, so nothing was changed. Ask Cy again.'
-/** The card's words for a proposal it cannot read or a write that failed without a sentence. */
-export const CHAT_ACTION_FAILED = "Couldn't make the change. Try again."
 
 const SHA256_HEX = /^[0-9a-f]{64}$/
 
@@ -83,12 +82,28 @@ interface ChatActionDone {
   readonly done: true
 }
 
-/** A refusal or a failure, in words the card shows. */
+/** A refusal or a failure, as a code the card turns into its own line. */
+interface ChatActionRefused {
+  readonly refused: ChatActionRefusal
+}
+
+/** An error a check answers to the tool, in words for the model. */
 export interface ChatActionError {
   readonly error: string
 }
 
-export type ConfirmChatActionResult = ChatActionDone | ChatActionError
+export type ConfirmChatActionResult = ChatActionDone | ChatActionRefused
+
+/** A write's own refusals that have a line on the card; any other error is a failure. */
+const WRITE_REFUSALS: ReadonlyMap<unknown, ChatActionRefusal> = new Map([
+  [CHAT_FIXED_REFUSAL, 'fixed'],
+  [CHAT_GOAL_DONE_REFUSAL, 'goal'],
+  [NOT_FOUND, 'missing'],
+])
+
+function refused(code: ChatActionRefusal): ChatActionRefused {
+  return { refused: code }
+}
 
 const DONE: ConfirmChatActionResult = Object.freeze({ done: true })
 
@@ -159,10 +174,10 @@ export function appendDetails(
   return merged.data
 }
 
-/** A write's answer for the card: done, its own sentence, or plain words for anything else. */
+/** A write's answer for the card: done, or the code of its refusal; never its text. */
 function written(result: object): ConfirmChatActionResult {
   if (!('error' in result)) return DONE
-  return { error: typeof result.error === 'string' ? result.error : CHAT_ACTION_FAILED }
+  return refused(WRITE_REFUSALS.get(result.error) ?? 'failed')
 }
 
 /**
@@ -175,12 +190,12 @@ export async function confirmChatAction(
   input: unknown,
 ): Promise<ConfirmChatActionResult> {
   const parsed = confirmInputSchema.safeParse(input)
-  if (!parsed.success) return { error: CHAT_ACTION_FAILED }
+  if (!parsed.success) return refused('failed')
   const proposal = parsed.data
   const target = await readChatTarget(userId, proposal.entityId)
-  if (target === undefined) return { error: CHAT_ACTION_NOT_FOUND }
-  if (target.fixed) return { error: CHAT_FIXED_REFUSAL }
-  if (eventVersion(target) !== proposal.version) return { error: CHAT_ACTION_CHANGED }
+  if (target === undefined) return refused('missing')
+  if (target.fixed) return refused('fixed')
+  if (eventVersion(target) !== proposal.version) return refused('changed')
   if (proposal.operation === 'delete') {
     return written(await deleteChatEvent(userId, proposal.entityId))
   }
@@ -189,6 +204,6 @@ export async function confirmChatAction(
     return written(await updateChatEvent(userId, { id: proposal.entityId, ...fields }))
   }
   const details = appendDetails(target.details, addDetails)
-  if (!Array.isArray(details)) return details
+  if (!Array.isArray(details)) return refused('failed')
   return written(await updateChatEvent(userId, { id: proposal.entityId, ...fields, details }))
 }

@@ -20,6 +20,9 @@ import {
 import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { ACTION_REFUSAL_LINES, actionRefusalLine } from '@/lib/chat/action-refusals'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import { confirmProposedAction } from '@/server/actions/chat-action'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -297,9 +300,6 @@ export function ProposeEventResult({
   )
 }
 
-/** What a failed request to make a proposed change says on its card. */
-const ACTION_REQUEST_FAILED = "Couldn't make the change. Try again."
-
 /** The fields of a versioned `proposeAction` output the card sends back. */
 interface ProposedAction {
   readonly entityId: unknown
@@ -326,12 +326,18 @@ async function makeProposedAction({
       version,
       ...(operation === 'update' && changes !== undefined && { changes }),
     })
-    return 'error' in made ? { error: made.error } : 'done'
+    if ('done' in made) return 'done'
+    // The card shows its own line for the answer, never a server string.
+    if ('refused' in made) return { error: actionRefusalLine(made.refused) }
+    return {
+      error:
+        made.error === SIGNED_OUT_ACTION_MESSAGE ? SIGNED_OUT_NOTICE : ACTION_REFUSAL_LINES.failed,
+    }
   } catch (error) {
     // Signed out or an older build: the notice says what to do, and the card stays
     // open to confirm again once that is done.
     if (noticeActionError(error)) return 'open'
-    return { error: ACTION_REQUEST_FAILED }
+    return { error: ACTION_REFUSAL_LINES.failed }
   }
 }
 

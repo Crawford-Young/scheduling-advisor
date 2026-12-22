@@ -53,7 +53,7 @@ function operatorOf(assertion: ArgAssertion): Operator {
   return (Object.keys(ASSERTION_KINDS) as Operator[]).find((key) => key in assertion)!
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -282,10 +282,11 @@ const SLOT_READERS: Readonly<Record<string, (args: Record<string, unknown>) => S
     start: localDateTime(args.date, args.start),
     end: localDateTime(args.date, args.end),
   }),
-  proposeAction: (args) => ({
-    start: localDateTime(args.date, args.time),
-    target: args.entityId,
-  }),
+  // The card writes `changes` (cybond-specs#52), so its instants are the slot.
+  proposeAction: (args) => {
+    const changes = isRecord(args.changes) ? args.changes : {}
+    return { start: changes.startAt, end: changes.endAt, target: args.entityId }
+  },
   updateEvent: (args) => ({ start: args.startAt, end: args.endAt, target: args.id }),
 }
 
