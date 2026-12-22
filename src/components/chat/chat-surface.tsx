@@ -19,7 +19,7 @@ import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
 import { chatTurnIdSchema } from '@/lib/schemas/chat'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { reportError } from '@/lib/report-error'
-import { noticeSignedOut } from '@/lib/signed-out-notice'
+import { noticeActionError } from '@/lib/action-error-notice'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
 
@@ -195,7 +195,7 @@ export function ChatSurface({
         window.dispatchEvent(new CustomEvent('token-balance-changed'))
       } catch (error) {
         // Non-fatal, a stale balance is fine; an ended session is said once.
-        noticeSignedOut(error)
+        noticeActionError(error)
       }
     },
   })
@@ -315,7 +315,7 @@ export function ChatSurface({
           // typed, and say so. Handled here, as the panel drops this promise.
           // A session that has ended is the signed-out notice, not a fault.
           setInput((current) => (current === '' ? input : current))
-          if (noticeSignedOut(error)) return
+          if (noticeActionError(error)) return
           reportError(error)
           setStartFailed(true)
           return

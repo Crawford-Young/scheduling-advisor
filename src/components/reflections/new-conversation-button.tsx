@@ -5,6 +5,7 @@ import { MessageSquarePlus } from 'lucide-react'
 import { Button } from '@/lib/ui'
 import { reportError } from '@/lib/report-error'
 import { openNewConversation } from '@/server/actions/conversations'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const OPEN_FAILED = "Couldn't open a new chat. Try again."
 
@@ -40,6 +41,7 @@ export function NewConversationButton({
         onOpened?.()
       } catch (error) {
         reportError(error)
+        noticeActionError(error)
         setFailed(true)
       } finally {
         // isPending holds the button from here until the transition ends.

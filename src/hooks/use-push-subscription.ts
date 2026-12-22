@@ -1,5 +1,6 @@
 'use client'
 import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subscriptions'
+import { noticeActionError, noticeThen } from '@/lib/action-error-notice'
 
 /**
  * How turning push on ended: only `subscribed` means this device can be
@@ -127,7 +128,8 @@ export function usePushSubscription(): PushSubscriptionControls {
       const registration = await readyRegistration()
       if (!registration) return 'unavailable'
       return (await subscribeAndSave(registration, vapidPublicKey)) ? 'subscribed' : 'failed'
-    } catch {
+    } catch (error) {
+      noticeActionError(error)
       return 'failed'
     }
   }
@@ -156,9 +158,10 @@ export function usePushSubscription(): PushSubscriptionControls {
       // Removed before the save, so a reused endpoint keeps its new row. A
       // refused or rejected removal is left as an orphan row (the server prunes
       // 404/410 rows when it sends) and must not strand the device without push.
-      await unsubscribeFromPush(subscription.endpoint).catch(() => undefined)
+      await unsubscribeFromPush(subscription.endpoint).catch(noticeThen(undefined))
       return (await subscribeAndSave(registration, vapidPublicKey)) ? 'active' : 'inactive'
-    } catch {
+    } catch (error) {
+      noticeActionError(error)
       return 'inactive'
     }
   }

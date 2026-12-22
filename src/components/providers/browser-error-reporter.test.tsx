@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render } from '@testing-library/react'
 
-const { mockSend } = vi.hoisted(() => ({ mockSend: vi.fn() }))
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+
+const { mockSend, toastError } = vi.hoisted(() => ({ mockSend: vi.fn(), toastError: vi.fn() }))
+vi.mock('@/lib/ui', () => ({ toast: { error: toastError } }))
 
 vi.mock('@/lib/client-error', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/client-error')>()),
@@ -12,6 +16,7 @@ const { BrowserErrorReporter } = await import('@/components/providers/browser-er
 
 afterEach(() => {
   mockSend.mockReset()
+  toastError.mockReset()
 })
 
 describe('BrowserErrorReporter', () => {
@@ -37,6 +42,21 @@ describe('BrowserErrorReporter', () => {
     expect(mockSend).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'unhandledrejection', message: 'nope' }),
     )
+  })
+
+  it('says the app was updated when an older build’s action rejects uncaught (cybond-specs#49)', () => {
+    render(<BrowserErrorReporter />)
+    const reason = new UnrecognizedActionError('Server Action not found')
+    window.dispatchEvent(Object.assign(new Event('unhandledrejection'), { reason }))
+    expect(toastError).toHaveBeenCalledOnce()
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(mockSend).toHaveBeenCalledOnce()
+  })
+
+  it('shows no notice for any other window error', () => {
+    render(<BrowserErrorReporter />)
+    window.dispatchEvent(new ErrorEvent('error', { message: 'boom', error: new Error('boom') }))
+    expect(toastError).not.toHaveBeenCalled()
   })
 
   it('stops listening once unmounted', () => {

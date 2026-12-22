@@ -7,6 +7,7 @@ import { Row } from '@/components/ui-shims/row'
 import { setGoalShareLevel } from '@/server/actions/goals'
 import type { GoalShareChoice } from '@/lib/schemas/goals'
 import type { OwnerGoal } from '@/server/queries/goals'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const SAVE_ERROR = 'Could not save. Try again.'
 const HEADING_ID = 'goal-sharing-heading'
@@ -53,7 +54,8 @@ export function GoalSharing({ goalId, shareLevel }: GoalSharingProps): React.JSX
       let failed: boolean
       try {
         failed = 'error' in (await setGoalShareLevel({ id: goalId, shareLevel: next }))
-      } catch {
+      } catch (error) {
+        noticeActionError(error)
         failed = true
       }
       if (failed) {

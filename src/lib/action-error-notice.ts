@@ -1,0 +1,65 @@
+// The one way a page reports a server action that failed for a reason the
+// person can act on, so every save in the app says it alike (#49). Client
+// only: it shows a toast.
+//
+// A tab still running an older build posts action ids the new deployment does
+// not know; Next answers 409 "Server Action unavailable." and the client throws
+// an error `unstable_isUnrecognizedActionError` recognises. Nothing in that tab
+// can save until it is reloaded, so a retry is no help: the notice says the app
+// was updated and offers a reload, and reloads only when asked, so a draft on
+// the page is never thrown away.
+import { unstable_isUnrecognizedActionError } from 'next/navigation'
+
+import { noticeSignedOut } from '@/lib/signed-out-notice'
+import { toast } from '@/lib/ui'
+
+export const STALE_BUILD_NOTICE = 'Cybond has been updated. Reload the page to keep going.'
+export const RELOAD_LABEL = 'Reload'
+/** One id, so every save failing in a stale tab shows one notice, not a stack. */
+export const STALE_BUILD_TOAST_ID = 'stale-build'
+
+/** True when `error` is an action the server no longer knows: an older build. */
+export function isStaleBuildError(error: unknown): boolean {
+  return error instanceof Error && unstable_isUnrecognizedActionError(error)
+}
+
+/**
+ * Shows the updated notice when `error` comes from an older build, and says
+ * whether it did. Any other failure is left to the caller.
+ */
+export function noticeStaleBuild(error: unknown): boolean {
+  if (!isStaleBuildError(error)) return false
+  toast.error(STALE_BUILD_NOTICE, {
+    id: STALE_BUILD_TOAST_ID,
+    duration: Number.POSITIVE_INFINITY,
+    action: { label: RELOAD_LABEL, onClick: () => window.location.reload() },
+  })
+  return true
+}
+
+/**
+ * Shows the notice for a failure the person can act on (an ended session or an
+ * older build) and says whether it did. A caller showing its own failure
+ * message calls this first and returns when it is true, so the person sees the
+ * one notice that tells them what to do instead of a "Try again" that cannot
+ * work.
+ */
+export function noticeActionError(error: unknown): boolean {
+  return noticeSignedOut(error) || noticeStaleBuild(error)
+}
+
+/**
+ * A `.catch` handler for a call that settles its failure as a value: it shows
+ * the notice when there is one, then settles as `value` either way.
+ */
+export function noticeThen<T>(value: T): (error: unknown) => T {
+  return (error) => {
+    noticeActionError(error)
+    return value
+  }
+}
+
+/** For a window `error` or `unhandledrejection` listener: an action failure no caller caught. */
+export function noticeActionErrorEvent(event: ErrorEvent | PromiseRejectionEvent): void {
+  noticeActionError('reason' in event ? event.reason : event.error)
+}

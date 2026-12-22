@@ -17,6 +17,7 @@ import { DAY_RATING_LABELS, MAX_DAY_RATING, type DayRating } from '@/lib/day-rat
 import { longDayName } from '@/lib/day-rating-views'
 import { readDayNote } from '@/server/actions/day-ratings'
 import { DayRatingEditor } from './day-rating-editor'
+import { noticeThen } from '@/lib/action-error-notice'
 
 // The small sheet a tapped day in the Your days heatmap opens: set, change or
 // clear one earlier day's rating and its private note, up to RATING_EDIT_DAYS_BACK days back.
@@ -56,7 +57,7 @@ function DayReadout({ date, rating }: DayReadoutProps): React.JSX.Element {
     let showing = true
     // A thrown action (network) reads as a failed load, never a crash.
     void readDayNote({ date })
-      .catch(() => null)
+      .catch(noticeThen(null))
       .then((result) => {
         if (!showing) return
         setLoad(

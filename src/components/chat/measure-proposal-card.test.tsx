@@ -6,6 +6,10 @@ import { MeasureProposalCard } from './measure-proposal-card'
 import { logMeasureEntry } from '@/server/actions/measures'
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+
+const toastErrorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/ui', () => ({
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -17,6 +21,7 @@ vi.mock('@/lib/ui', () => ({
     <button {...rest}>{children}</button>
   ),
   Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
+  toast: { error: toastErrorMock },
 }))
 
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
@@ -49,6 +54,7 @@ describe('MeasureProposalCard', () => {
     logMeasureEntryMock.mockResolvedValue({ data: { id: 'entry-1' } })
     noticeSignedOutMock.mockReset()
     noticeSignedOutMock.mockImplementation((error) => isSignedOutActionError(error))
+    toastErrorMock.mockReset()
   })
 
   afterEach(() => {
@@ -109,6 +115,21 @@ describe('MeasureProposalCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't log the entry. Try again.")
     expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+  })
+
+  it('says the app was updated and keeps the proposal open when the tab runs an older build (cybond-specs#49)', async () => {
+    // A deploy since this tab loaded: the server no longer knows the action id.
+    logMeasureEntryMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    const append = vi.fn()
+    render(<MeasureProposalCard proposal={proposal()} append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledOnce())
+    expect(toastErrorMock.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    // No "Couldn't log the entry. Try again.": a retry in this tab fails again.
+    await waitFor(() => expect(screen.getByRole('button', { name: /confirm/i })).toBeEnabled())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(append).not.toHaveBeenCalled()
   })
 
   it('shows the signed-out notice and keeps the proposal open when the session has ended', async () => {

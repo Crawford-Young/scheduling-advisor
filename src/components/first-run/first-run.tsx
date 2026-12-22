@@ -23,6 +23,7 @@ import type { FirstRunProfile } from '@/server/queries/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { SignupDeal } from '@/lib/signup-deal'
 import { FirstRunStartStep } from './first-run-start-step'
+import { noticeActionError, noticeThen } from '@/lib/action-error-notice'
 
 const STEP_TITLES = ['Your name', 'Your day', 'Start'] as const
 const NAME_REQUIRED = 'Enter your name.'
@@ -105,7 +106,7 @@ export function FirstRun({
   // The action revalidates nothing, so `refresh: false` really keeps this page
   // mounted (Connect, until the redirect to Google).
   async function finish(options: { readonly refresh?: boolean } = {}): Promise<boolean> {
-    const result = await completeFirstRun().catch(() => null)
+    const result = await completeFirstRun().catch(noticeThen(null))
     if (result === null || 'error' in result) {
       fail(FINISH_ERROR)
       return false
@@ -122,7 +123,7 @@ export function FirstRun({
     }
     startTransition(async () => {
       if (username !== savedUsername) {
-        const result = await setUsername(username).catch(() => null)
+        const result = await setUsername(username).catch(noticeThen(null))
         if (result === null) return fail(USERNAME_ERROR_FALLBACK)
         if ('error' in result) return fail(mapUsernameError(result.error))
         setSavedUsername(username)
@@ -131,7 +132,8 @@ export function FirstRun({
       if (trimmedName !== savedName) {
         try {
           await updateProfile({ name: trimmedName, bio: profile.bio ?? '' })
-        } catch {
+        } catch (error) {
+          noticeActionError(error)
           return fail(NAME_ERROR)
         }
         setSavedName(trimmedName)
@@ -149,7 +151,7 @@ export function FirstRun({
     }
     startTransition(async () => {
       const result = await setCalendarWindow({ workingHoursStart, workingHoursEnd }).catch(
-        () => null,
+        noticeThen(null),
       )
       if (result === null || 'error' in result) return fail(HOURS_ERROR)
       goTo(2)

@@ -2,7 +2,12 @@ import { StrictMode } from 'react'
 import { render } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { CLIENT_ERROR_ENDPOINT } from '@/lib/client-error'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', () => ({ toast: { error: toastError } }))
 
 type BoundaryError = Error & { digest?: string }
 
@@ -25,6 +30,7 @@ beforeEach(async () => {
   ;({ useReportBoundaryError } = await import('./use-report-boundary-error'))
   fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
   vi.stubGlobal('fetch', fetchMock)
+  toastError.mockReset()
 })
 
 afterEach(() => {
@@ -70,6 +76,19 @@ describe('useReportBoundaryError', () => {
       expect.objectContaining({ message: 'first' }),
       expect.objectContaining({ message: 'second' }),
     ])
+  })
+
+  it('says the app was updated when an older build’s action reached the boundary (cybond-specs#49)', () => {
+    render(<Boundary error={new UnrecognizedActionError('Server Action not found')} />)
+    expect(toastError).toHaveBeenCalledOnce()
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    // Still reported: a stale tab after a deploy is worth counting.
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('shows no notice for any other caught error', () => {
+    render(<Boundary error={new Error('render failed')} />)
+    expect(toastError).not.toHaveBeenCalled()
   })
 
   it('never posts during render', () => {

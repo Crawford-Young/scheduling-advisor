@@ -14,6 +14,7 @@ import {
 import { useSplash } from '@/components/splash/splash-provider'
 import { answerSharingSetup, type SharingSetupErrorCode } from '@/server/actions/sharing-setup'
 import { isChatOpen, isChatOpenOnServer, subscribeToChatOpen } from '@/lib/chat/chat-open'
+import { noticeThen } from '@/lib/action-error-notice'
 
 const ERROR_TEXT = "Couldn't save your answer. Try again."
 const RATE_LIMITED_TEXT = 'Too many requests. Wait a moment and try again.'
@@ -44,7 +45,7 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
     if (isPending) return
     startTransition(async () => {
       // A thrown action (network) reads as a failed answer, never a crash.
-      const result = await answerSharingSetup({ accept }).catch(() => null)
+      const result = await answerSharingSetup({ accept }).catch(noticeThen(null))
       if (result !== null && 'data' in result) {
         onClose()
         return

@@ -4,6 +4,7 @@ import { setGoalDoneEvent } from '@/server/actions/goals'
 import { createSeries } from '@/server/actions/series'
 import { habitSeriesInput } from '@/lib/goals/compose'
 import type { HabitSuggestion } from '@/lib/goals/templates'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 // What a template goal adds after it is saved (cybond-specs#39 slice 3): the
 // race as a one-off event, set as the goal's done event, and the suggested
@@ -60,7 +61,8 @@ async function createdId(run: () => Promise<ActionResult>): Promise<string | nul
   try {
     const result = await run()
     return 'error' in result ? null : (result.data as Created).id
-  } catch {
+  } catch (error) {
+    noticeActionError(error)
     return null
   }
 }
@@ -68,7 +70,8 @@ async function createdId(run: () => Promise<ActionResult>): Promise<string | nul
 async function succeeded(run: () => Promise<ActionResult>): Promise<boolean> {
   try {
     return !('error' in (await run()))
-  } catch {
+  } catch (error) {
+    noticeActionError(error)
     return false
   }
 }

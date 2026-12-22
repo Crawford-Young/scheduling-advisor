@@ -10,7 +10,10 @@ const refreshMock = vi.hoisted(() => vi.fn())
 const logMock = vi.hoisted(() => vi.fn())
 const updateMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: refreshMock }),
+}))
 vi.mock('@/server/actions/measures', () => ({
   logMeasureEntry: (input: unknown) => logMock(input),
   updateMeasureEntry: (input: unknown) => updateMock(input),

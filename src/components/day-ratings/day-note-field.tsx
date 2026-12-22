@@ -5,6 +5,7 @@ import { Button, Label, Textarea, toast } from '@/lib/ui'
 import { MAX_DAY_NOTE_LENGTH, dayNoteSchema, type DayRating } from '@/lib/day-rating'
 import { longDayName } from '@/lib/day-rating-views'
 import { setDayRating } from '@/server/actions/day-ratings'
+import { noticeThen } from '@/lib/action-error-notice'
 
 // The optional private note beside a day's 1-5 rating: the field every surface
 // that rates a day shares (the Your days sheet, the yesterday card, the Today
@@ -397,7 +398,7 @@ export function DayNoteField({
           note: last.draft,
           expectedRating: withRating,
         })
-          .catch(() => null)
+          .catch(noticeThen(null))
           .then((result) => {
             if (result === null || 'error' in result) toast.error(leaveFailedText(last.date))
           })
@@ -504,7 +505,7 @@ export function DayNoteField({
     const write = setDayRating(
       expected === undefined ? input : { ...input, expectedRating: expected },
     )
-      .catch(() => null)
+      .catch(noticeThen(null))
       .then((result: { data: unknown } | { error: unknown } | null) => {
         writing.current = false
         setSaving(false)

@@ -12,6 +12,7 @@ import {
   detailSharingValue,
   isSharedDetailValue,
 } from '@/lib/visibility-options'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const SAVE_ERROR = 'Could not save. Try again.'
 const EVENTS_ID = 'friends-see-events'
@@ -50,7 +51,8 @@ export function FriendsSeeControls(props: SharingDefaults): React.JSX.Element {
       let failed: boolean
       try {
         failed = 'error' in (await setSharingDefaults(patch))
-      } catch {
+      } catch (error) {
+        noticeActionError(error)
         failed = true
       }
       if (failed) {

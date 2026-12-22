@@ -18,7 +18,9 @@ const SERIES_ID = '7d0d3a5e-6f0b-4d3c-9d55-0c5f3b2a1e10'
 const countMock = vi.fn()
 const sendClientErrorMock = vi.fn()
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+
   useRouter: () => ({ refresh: vi.fn() }),
 }))
 

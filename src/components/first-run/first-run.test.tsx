@@ -13,7 +13,9 @@ const updateProfileMock = vi.hoisted(() => vi.fn())
 const setCalendarWindowMock = vi.hoisted(() => vi.fn())
 const completeFirstRunMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+
   useRouter: () => ({ refresh: refreshMock }),
   unstable_rethrow: vi.fn(),
 }))

@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import type { CalendarEvent, EventSelectionContext, LockedChangeContext } from '@/lib/ui'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { SelectionToolbar } from './selection-toolbar'
 
 // cybond-specs#19: the multi-select toolbar. It calls the bulk server actions
@@ -315,6 +317,17 @@ describe('SelectionToolbar', () => {
         expect(toastErrorMock).toHaveBeenCalledWith('Could not delete events — calendar restored'),
       )
       expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(ctx.clear).not.toHaveBeenCalled()
+    })
+
+    it('says the app was updated instead of the failure when the tab runs an older build (cybond-specs#49)', async () => {
+      deleteEventsMock.mockRejectedValueOnce(new UnrecognizedActionError('Server Action not found'))
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup({ lockedIds: ['b'] })
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+      expect(toastErrorMock).toHaveBeenCalledTimes(1)
+      expect(toastErrorMock.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
       expect(ctx.clear).not.toHaveBeenCalled()
     })
   })

@@ -14,7 +14,10 @@ const connectMock = vi.hoisted(() => vi.fn())
 const rethrowMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ unstable_rethrow: rethrowMock }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  unstable_rethrow: rethrowMock,
+}))
 vi.mock('@/server/actions/events', () => ({ createEvent: createEventMock }))
 vi.mock('@/server/actions/series', () => ({ createSeries: createSeriesMock }))
 vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: connectMock }))

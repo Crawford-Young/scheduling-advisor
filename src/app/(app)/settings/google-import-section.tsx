@@ -22,6 +22,7 @@ import {
   syncGoogleImportNow,
 } from '@/server/actions/google-import'
 import { SettingsSection } from './settings-section'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 // Settings → Import from Google Calendar (cybond-specs#44 slice 3b). Shown
 // only while Google Calendar is connected. Every control saves on its own,
@@ -117,8 +118,8 @@ export function GoogleImportSection({
       try {
         const result = await action()
         next = 'error' in result ? result.error : success(result.data)
-      } catch {
-        next = GENERIC_ERROR
+      } catch (error) {
+        next = noticeActionError(error) ? '' : GENERIC_ERROR
       }
       setMessage(next)
       router.refresh()
@@ -133,7 +134,7 @@ export function GoogleImportSection({
         // Success is a redirect to Google, which arrives as a rejection that
         // Next must handle; only a real failure reaches the status line.
         unstable_rethrow(err)
-        setMessage(GENERIC_ERROR)
+        if (!noticeActionError(err)) setMessage(GENERIC_ERROR)
       }
     })
   }

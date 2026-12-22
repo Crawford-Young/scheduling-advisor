@@ -7,7 +7,9 @@ import { ConversationList } from './conversation-list'
 const pushMock = vi.fn()
 const openNewConversationMock = vi.fn()
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+
   useRouter: () => ({ push: pushMock }),
 }))
 

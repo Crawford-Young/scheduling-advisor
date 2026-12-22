@@ -25,6 +25,7 @@ import {
   toast,
 } from '@/lib/ui'
 import { MeasureLogForm, type LoggedMeasure } from './measure-log-form'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const DELETE_ERROR = 'Could not delete the entry. Try again.'
 
@@ -86,8 +87,8 @@ export function EntryList({
           toast.error(DELETE_ERROR)
           return
         }
-      } catch {
-        toast.error(DELETE_ERROR)
+      } catch (error) {
+        if (!noticeActionError(error)) toast.error(DELETE_ERROR)
         return
       }
       router.refresh()

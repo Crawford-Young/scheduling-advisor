@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PushDeviceState, PushSubscribeOutcome } from '@/hooks/use-push-subscription'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 const subscribe = vi.hoisted(() => vi.fn<(key: string) => Promise<PushSubscribeOutcome>>())
 const deviceState = vi.hoisted(() => vi.fn<(vapidPublicKey: string) => Promise<PushDeviceState>>())
@@ -14,6 +16,11 @@ const setRemindersEnabled = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/calendar-prefs', () => ({ setRemindersEnabled }))
 const reportError = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError }))
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastError },
+}))
 
 import { RemindersRow } from './reminders-row'
 
@@ -40,6 +47,7 @@ describe('RemindersRow', () => {
     unsubscribe.mockReset().mockResolvedValue(undefined)
     setRemindersEnabled.mockReset().mockResolvedValue({ data: { remindersEnabled: true } })
     reportError.mockReset()
+    toastError.mockReset()
   })
   afterEach(() => {
     document.documentElement.className = ''
@@ -243,6 +251,20 @@ describe('RemindersRow', () => {
 
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(ON_ERROR))
     expect(reportError).toHaveBeenCalledWith(failure)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('says the app was updated instead of "Try again" when the tab runs an older build (cybond-specs#49)', async () => {
+    const failure = new UnrecognizedActionError('Server Action not found')
+    setRemindersEnabled.mockRejectedValue(failure)
+    renderRow()
+    await userEvent.click(reminderSwitch())
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(reportError).toHaveBeenCalledWith(failure)
+    expect(screen.queryByText(ON_ERROR)).toBeNull()
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
   })
 
   it('clears an old message on the next try', async () => {

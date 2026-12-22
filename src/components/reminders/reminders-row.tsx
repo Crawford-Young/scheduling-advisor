@@ -11,6 +11,7 @@ import {
 } from '@/hooks/use-push-subscription'
 import { setRemindersEnabled } from '@/server/actions/calendar-prefs'
 import { reportError } from '@/lib/report-error'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const DENIED = 'Notifications are blocked for Cybond. Allow them in your settings, then try again.'
 const UNSUPPORTED =
@@ -103,7 +104,7 @@ export function RemindersRow({
       if (!on) await unsubscribe().catch(reportError)
     } catch (error) {
       reportError(error)
-      setMessage(failure)
+      if (!noticeActionError(error)) setMessage(failure)
     } finally {
       setPending(false)
     }

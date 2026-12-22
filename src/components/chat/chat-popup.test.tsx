@@ -140,7 +140,9 @@ vi.mock('@/components/chat/chat-options-menu', () => ({
 let mockPathname = '/dashboard'
 const pushMock = vi.fn()
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+
   usePathname: () => mockPathname,
   useRouter: () => ({ push: pushMock }),
 }))

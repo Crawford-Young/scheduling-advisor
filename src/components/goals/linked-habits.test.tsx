@@ -9,7 +9,10 @@ const refreshMock = vi.hoisted(() => vi.fn())
 const linkMock = vi.hoisted(() => vi.fn())
 const unlinkMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: refreshMock }),
+}))
 vi.mock('@/server/actions/goal-links', () => ({
   linkSeries: (input: unknown) => linkMock(input),
   unlinkSeries: (input: unknown) => unlinkMock(input),

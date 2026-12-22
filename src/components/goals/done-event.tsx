@@ -9,6 +9,7 @@ import { actionErrorText } from '@/lib/goals/builder'
 import { Button } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
 import { addDoneEvent } from './goal-follow-ups'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 // A milestone's done event on its goal page (cybond-specs#39 slice 3): the
 // event whose completion achieves the goal. Every write is an existing server
@@ -85,7 +86,8 @@ export function DoneEvent({
     try {
       const result = await setGoalDoneEvent({ goalId, eventId })
       return 'error' in result ? actionErrorText(result.error, SAVE_FAILED) : null
-    } catch {
+    } catch (error) {
+      noticeActionError(error)
       return SAVE_FAILED
     }
   }

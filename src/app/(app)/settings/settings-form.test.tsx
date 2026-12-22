@@ -14,7 +14,10 @@ vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
 vi.mock('@/server/actions/time-zone', () => ({ setTimeZone: vi.fn() }))
 
 const mockRefresh = vi.hoisted(() => vi.fn())
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mockRefresh }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: mockRefresh }),
+}))
 
 const mockToastSuccess = vi.hoisted(() => vi.fn())
 // StaggerReveal's motion animations reject with AbortError when happy-dom

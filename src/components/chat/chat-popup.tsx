@@ -37,7 +37,7 @@ import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib
 import type { SignupDeal } from '@/lib/signup-deal'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 import { isTabHidden } from '@/lib/chat/tab-hidden'
-import { noticeSignedOut } from '@/lib/signed-out-notice'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
@@ -174,7 +174,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
     } catch (error) {
       // Signed out: the notice says so over an empty panel. Anything else
       // stays a failure for the caller, as before.
-      if (!noticeSignedOut(error)) throw error
+      if (!noticeActionError(error)) throw error
     } finally {
       if (token === loadTokenRef.current) setIsLoading(false)
     }
@@ -220,7 +220,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
         if (!active || (pending && !last)) return
         await settle()
       } catch (error) {
-        noticeSignedOut(error)
+        noticeActionError(error)
         if (last && active) setAwaitingReply(false)
       }
     }

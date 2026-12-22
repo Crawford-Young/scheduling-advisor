@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import type { EntryView } from '@/lib/goals/view'
 import { EntryList } from './entry-list'
 
@@ -11,7 +13,10 @@ const deleteMock = vi.hoisted(() => vi.fn())
 const updateMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: refreshMock }),
+}))
 vi.mock('@/server/actions/measures', () => ({
   deleteMeasureEntry: (input: unknown) => deleteMock(input),
   updateMeasureEntry: (input: unknown) => updateMock(input),
@@ -119,6 +124,17 @@ describe('EntryList', () => {
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith('Could not delete the entry. Try again.'),
     )
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('says the app was updated instead of "Try again" when the tab runs an older build (cybond-specs#49)', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    await user.click(screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE))
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
     expect(refreshMock).not.toHaveBeenCalled()
   })
 

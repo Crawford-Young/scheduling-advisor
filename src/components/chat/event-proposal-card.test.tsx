@@ -12,6 +12,10 @@ import { generateSeriesSeeds } from '@/lib/series-generation'
 import type { DayEvent } from './day-proposal-preview'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+
+const toastErrorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/ui', () => ({
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -23,6 +27,7 @@ vi.mock('@/lib/ui', () => ({
     <button {...rest}>{children}</button>
   ),
   Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
+  toast: { error: toastErrorMock },
 }))
 
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
@@ -70,6 +75,7 @@ describe('EventProposalCard', () => {
     } as CreateSeriesResult)
     noticeSignedOutMock.mockReset()
     noticeSignedOutMock.mockImplementation((error) => isSignedOutActionError(error))
+    toastErrorMock.mockReset()
   })
 
   it('renders the title and a deterministic time label', () => {
@@ -464,6 +470,31 @@ describe('EventProposalCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     await waitFor(() => expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(SIGNED_OUT))
     // No "Try again": a retry signed out is refused again.
+    await waitFor(() => expect(screen.getByRole('button', { name: /confirm/i })).toBeEnabled())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
+    expect(append).not.toHaveBeenCalled()
+    expect(props.onConfirmed).not.toHaveBeenCalled()
+  })
+
+  it('says the app was updated and keeps the proposal open when the tab runs an older build (cybond-specs#49)', async () => {
+    // A deploy since this tab loaded: the server no longer knows the action id.
+    createSeriesMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    const props = baseProps()
+    const append = vi.fn()
+    render(
+      <EventProposalCard
+        {...props}
+        recurrence="weekly"
+        recurrenceDays={['Tue']}
+        recurrenceCount={4}
+        append={append}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledOnce())
+    expect(toastErrorMock.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    // No "Couldn't create the event. Try again.": a retry in this tab fails again.
     await waitFor(() => expect(screen.getByRole('button', { name: /confirm/i })).toBeEnabled())
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
