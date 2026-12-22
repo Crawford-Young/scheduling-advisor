@@ -1081,7 +1081,7 @@ describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
     })
 
     // The deadline passes while onEnd writes the charge. The turn has settled,
-    // so whatever the SDK does with the abort (ai 7.1.5 waits for onEnd and
+    // so whatever the SDK does with the abort (ai 7.1.17 waits for onEnd and
     // runs no onAbort), nothing marks it cut or ends it a second time, and the
     // write stays held by after().
     it('a deadline that passes mid-settle: after() holds it; charged once, no cut-off marker', async () => {

@@ -5,7 +5,9 @@
 // remembered on this device (keyed by group, so the order never mixes them
 // up); Upcoming shows its first rows and a "Show N more" button. Past is
 // closed by default and its open state is the URL (`?past=1`), so its rows are
-// read only on request and a row action's refresh keeps them current.
+// read only on request and a row action's refresh keeps them current. A
+// series opens its own events the same way (`?open=<id>`, cybond-specs#57):
+// one at a time, read by the page and handed in as `openSeries`.
 import * as React from 'react'
 import { flushSync } from 'react-dom'
 import Link from 'next/link'
@@ -18,12 +20,13 @@ import { OpenChatButton } from '@/components/chat/open-chat-button'
 import {
   DEFAULT_EVENTS_VIEW,
   EVENTS_PATH,
+  SERIES_EVENTS_FIRST,
   eventsViewHref,
   hasActiveFilters,
   type EventsView,
 } from '@/lib/events-view'
 import type { EventGroupsData, EventRowGroup, EventsListRowData } from './event-table-rows'
-import { EventCard } from './event-card'
+import { EventCard, type SeriesEventsSlot } from './event-card'
 import { latestView, replaceView, useViewLanded } from './sent-view'
 
 export interface EventsListProps {
@@ -33,7 +36,17 @@ export interface EventsListProps {
   readonly shareDetailsByDefault: boolean
   /** The viewer's IANA zone every entry prints its times in. */
   readonly timeZone: string
+  /** The events of the series the view opens, as the page read them; unset with none read. */
+  readonly openSeries?: OpenSeriesPanel
 }
+
+export interface OpenSeriesPanel {
+  readonly seriesId: string
+  readonly panel: React.ReactNode
+}
+
+/** What a series entry needs to open its own events, given its id. */
+type SeriesEventsFor = (seriesId: string) => SeriesEventsSlot
 
 type GroupKey = keyof EventGroupsData
 /** The groups that open and close in place, remembered on this device. */
@@ -158,7 +171,7 @@ function keyOf(row: EventsListRowData): string {
   return `${row.kind}-${row.kind === 'series' ? row.series.id : row.event.id}`
 }
 
-interface GroupSectionProps extends Omit<EventsListProps, 'groups' | 'view'> {
+interface GroupSectionProps extends Omit<EventsListProps, 'groups' | 'view' | 'openSeries'> {
   readonly group: GroupKey
   readonly data: EventRowGroup
   readonly open: boolean
@@ -167,6 +180,7 @@ interface GroupSectionProps extends Omit<EventsListProps, 'groups' | 'view'> {
   readonly loading?: boolean
   /** Rows shown before a "Show N more" button; every row when unset. */
   readonly firstRows?: number
+  readonly seriesEventsFor: SeriesEventsFor
 }
 
 function GroupSection({
@@ -176,6 +190,7 @@ function GroupSection({
   onToggle,
   loading = false,
   firstRows,
+  seriesEventsFor,
   use24h,
   shareDetailsByDefault,
   timeZone,
@@ -237,6 +252,7 @@ function GroupSection({
               <EventCard
                 key={keyOf(row)}
                 row={row}
+                seriesEvents={row.kind === 'series' ? seriesEventsFor(row.series.id) : undefined}
                 use24h={use24h}
                 shareDetailsByDefault={shareDetailsByDefault}
                 timeZone={timeZone}
@@ -348,6 +364,7 @@ export function EventsList({
   use24h,
   shareDetailsByDefault,
   timeZone,
+  openSeries,
 }: EventsListProps): React.JSX.Element {
   const router = useRouter()
   const closed: Readonly<Record<LocalGroup, boolean>> = {
@@ -355,6 +372,7 @@ export function EventsList({
     recurring: useGroupClosed('recurring'),
   }
   const [pastOpen, setPastOpen] = React.useOptimistic(view.past)
+  const [openSeriesId, setOpenSeriesId] = React.useOptimistic(view.open?.seriesId ?? null)
   const [, startTransition] = React.useTransition()
   // Set by the chip that opens Past, until its rows are scrolled to or given up on.
   const scrollToPastRows = React.useRef(false)
@@ -424,7 +442,24 @@ export function EventsList({
     section?.focus({ preventScroll: true })
     section?.scrollIntoView()
   }
-  const display = { use24h, shareDetailsByDefault, timeZone }
+  // From what the toggle shows, as Past's does; another series starts from its first events.
+  const toggleSeries = (seriesId: string): void => {
+    const next = openSeriesId === seriesId ? null : seriesId
+    startTransition(() => {
+      setOpenSeriesId(next)
+      const open =
+        next === null
+          ? null
+          : { seriesId: next, upcoming: SERIES_EVENTS_FIRST, past: SERIES_EVENTS_FIRST }
+      replaceView(router, { ...latestView(view), open })
+    })
+  }
+  const seriesEventsFor: SeriesEventsFor = (seriesId) => ({
+    open: openSeriesId === seriesId,
+    panel: openSeries?.seriesId === seriesId ? openSeries.panel : null,
+    onToggle: () => toggleSeries(seriesId),
+  })
+  const display = { use24h, shareDetailsByDefault, timeZone, seriesEventsFor }
 
   return (
     <div ref={listRef} className="space-y-6">

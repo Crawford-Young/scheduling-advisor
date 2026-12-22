@@ -161,6 +161,16 @@ export function sessionAnswer(results: CheckInResults): DayAnswer {
   return results.some((r) => r.status !== 'skipped') ? 'did' : 'didnt'
 }
 
+/**
+ * What a stored check-in answers, day or session (the Events page's series
+ * events, cybond-specs#57): null with none, or when it no longer reads.
+ */
+export function storedCheckInAnswer(checkIn: StoredCheckIn | null): DayAnswer | null {
+  if (checkIn === null || checkIn.results === null) return null
+  if (checkIn.routeId !== null) return sessionAnswer(checkIn.results)
+  return readWholeEventCheckIn(null, checkIn.results)?.answer ?? null
+}
+
 const UNANSWERED = { answer: null, note: '', checkedIn: false } as const
 
 /** One event of the day with what its stored check-in (if any) says. */

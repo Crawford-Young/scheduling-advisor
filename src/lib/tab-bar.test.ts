@@ -5,6 +5,7 @@ import {
   TAB_BAR_CLEARANCE_VAR,
   TAB_BAR_HEIGHT_REM,
   TAB_BAR_HEIGHT_VAR,
+  TOAST_DESKTOP_BOTTOM,
   TOAST_MOBILE_BOTTOM,
 } from './tab-bar'
 
@@ -38,6 +39,22 @@ function sourceFiles(dir: string): string[] {
     .filter((entry) => !/\.test\.tsx?$/.test(entry.name))
     .map((entry) => path.join(entry.parentPath, entry.name))
 }
+
+describe('desktop toasts and the reminder card', () => {
+  // The gap this makes is measured in a browser by session-reminders.spec.ts.
+  it('rests toasts 24px up, or 0.5rem above the card while it shows', () => {
+    expect(TOAST_DESKTOP_BOTTOM).toBe('max(24px, calc(var(--reminder-dock-top, 0px) + 0.5rem))')
+  })
+
+  it('keeps toasts above the card from 601px to 767px too, and above the bar without one', () => {
+    // There the card uses the phone dock and toasts take the offset below.
+    const block = /@media \(600px < width < 48rem\)\s*\{([^}]*\{[^}]*\}[^}]*)\}/.exec(GLOBALS_CSS)
+    const bottom = /\bbottom:\s*([^;}]+)/.exec(block?.[1] ?? '')?.[1] ?? ''
+    expect(bottom.trim()).toBe(
+      'max(var(--mobile-offset-bottom), calc(var(--reminder-dock-top, 0px) + 0.5rem))',
+    )
+  })
+})
 
 describe('the phone tab bar height', () => {
   it('names its two custom properties', () => {
@@ -109,7 +126,7 @@ describe('the phone tab bar height', () => {
     // than Sonner's own (0,2,0) rule so it wins whatever the stylesheet order.
     const block = /@media \(600px < width < 48rem\)\s*\{([^}]*\{[^}]*\}[^}]*)\}/.exec(GLOBALS_CSS)
     expect(block?.[1]).toMatch(
-      /\[data-sonner-toaster\]\[data-y-position=['"]?bottom['"]?\]\[data-x-position\]\s*\{\s*bottom:\s*var\(--mobile-offset-bottom\);?\s*\}/,
+      /\[data-sonner-toaster\]\[data-y-position=['"]?bottom['"]?\]\[data-x-position\]\s*\{\s*bottom:[^;}]*var\(--mobile-offset-bottom\)[^;}]*;?\s*\}/,
     )
   })
 
