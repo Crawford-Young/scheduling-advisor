@@ -17,6 +17,7 @@ import { EmptyPanel } from '@/components/common/empty-panel'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
 import {
   DEFAULT_EVENTS_VIEW,
+  EVENTS_PATH,
   eventsViewHref,
   hasActiveFilters,
   type EventsView,
@@ -61,16 +62,46 @@ function sectionId(group: GroupKey): string {
   return `events-${group}`
 }
 
+/** The history state key holding where the scroller stood when a chip left the entry. */
+const SCROLL_STATE_KEY = 'eventsScroll'
+
 /**
- * Adds a history entry for `hash` on the current URL. It carries the router's
- * own state, so Back and Forward can restore it, and the router passes such an
- * entry straight to the browser: one it read as a navigation would drop a
- * filter still on its way.
+ * Adds a history entry for `hash` on the current URL, first noting in the one
+ * left where `scroller` stood, for Back to put it there. Both carry the
+ * router's own state, so Back and Forward can restore it, and the router passes
+ * such an entry straight to the browser: one it read as a navigation would drop
+ * a filter still on its way.
  */
-function pushHash(hash: string): void {
+function pushHash(hash: string, scroller: Element | null): void {
   const { pathname, search, hash: current } = window.location
   if (current === hash) return
-  window.history.pushState(window.history.state, '', `${pathname}${search}${hash}`)
+  const state = { ...window.history.state }
+  delete state[SCROLL_STATE_KEY]
+  if (scroller !== null) {
+    window.history.replaceState({ ...state, [SCROLL_STATE_KEY]: scroller.scrollTop }, '')
+  }
+  window.history.pushState(state, '', `${pathname}${search}${hash}`)
+}
+
+/**
+ * Puts `scroller` where a Back or Forward to this page should show it: where a
+ * chip left the entry, or else at the group the entry's hash names.
+ */
+function restoreScroll(state: unknown, scroller: Element): void {
+  const { pathname, hash } = window.location
+  if (pathname !== EVENTS_PATH) return
+  const top = (state as Readonly<Record<string, unknown>> | null)?.[SCROLL_STATE_KEY]
+  if (typeof top === 'number') {
+    scroller.scrollTop = top
+    return
+  }
+  const group = GROUP_ORDER.find((name) => hash === `#${sectionId(name)}`)
+  if (group !== undefined) document.getElementById(sectionId(group))?.scrollIntoView()
+}
+
+/** A press the page handles itself: a new tab or window is the browser's to open. */
+function isPlainPress({ button, metaKey, ctrlKey, shiftKey, altKey }: React.MouseEvent): boolean {
+  return button === 0 && !metaKey && !ctrlKey && !shiftKey && !altKey
 }
 
 /** Choices made this page load; they win, since storage may have refused them. */
@@ -173,7 +204,7 @@ function GroupSection({
       id={sectionId(group)}
       aria-labelledby={headingId}
       tabIndex={-1}
-      className="scroll-mt-4 focus:outline-none"
+      className="focus-visible:ring-ring scroll-mt-4 rounded-md focus-visible:ring-2 focus-visible:outline-none"
     >
       <h2 id={headingId} className="text-sm font-semibold">
         <button
@@ -250,9 +281,7 @@ function JumpChips({ groups, view, pastOpen, onJump }: JumpChipsProps): React.JS
   }
 
   const press = (event: React.MouseEvent, group: GroupKey): void => {
-    // A new tab or window is the browser's to open.
-    const { button, metaKey, ctrlKey, shiftKey, altKey } = event
-    if (button !== 0 || metaKey || ctrlKey || shiftKey || altKey) return
+    if (!isPlainPress(event)) return
     event.preventDefault()
     onJump(group)
   }
@@ -279,11 +308,17 @@ interface NoResultsProps {
 }
 
 function NoResults({ view }: NoResultsProps): React.JSX.Element {
-  const cleared = {
-    ...view,
+  const router = useRouter()
+  const unfiltered = {
     q: DEFAULT_EVENTS_VIEW.q,
     type: DEFAULT_EVENTS_VIEW.type,
     tracking: DEFAULT_EVENTS_VIEW.tracking,
+  }
+  // Sent like every other change, so a sort still on its way is kept.
+  const clear = (event: React.MouseEvent): void => {
+    if (!isPlainPress(event)) return
+    event.preventDefault()
+    React.startTransition(() => replaceView(router, { ...latestView(view), ...unfiltered }))
   }
   return (
     <EmptyPanel
@@ -291,7 +326,12 @@ function NoResults({ view }: NoResultsProps): React.JSX.Element {
       title="No events match this search and filters."
       action={
         <Button asChild variant="outline" className="min-h-11">
-          <Link href={eventsViewHref(cleared)} replace scroll={false}>
+          <Link
+            href={eventsViewHref({ ...view, ...unfiltered })}
+            replace
+            scroll={false}
+            onClick={clear}
+          >
             Clear filters
           </Link>
         </Button>
@@ -315,16 +355,34 @@ export function EventsList({
   }
   const [pastOpen, setPastOpen] = React.useOptimistic(view.past)
   const [, startTransition] = React.useTransition()
-  // Set by the chip that opens Past, until its rows have been scrolled to.
+  // Set by the chip that opens Past, until its rows are scrolled to or given up on.
   const scrollToPastRows = React.useRef(false)
+  const listRef = React.useRef<HTMLDivElement>(null)
 
   useViewLanded(view)
 
   React.useEffect(() => {
-    if (!scrollToPastRows.current || groups.past.rows.length === 0) return
+    if (!scrollToPastRows.current) return
+    // With nothing in Past there are no rows to wait for.
+    if (groups.past.count === 0) {
+      scrollToPastRows.current = false
+      return
+    }
+    if (groups.past.rows.length === 0) return
     scrollToPastRows.current = false
     document.getElementById(sectionId('past'))?.scrollIntoView()
-  }, [groups.past.rows.length])
+  }, [groups.past.count, groups.past.rows.length])
+
+  React.useEffect(() => {
+    const travelled = (event: PopStateEvent): void => {
+      scrollToPastRows.current = false
+      // AppShell's <main> is the scroller, so the browser restores nothing itself.
+      const scroller = listRef.current?.closest('main')
+      if (scroller) restoreScroll(event.state, scroller)
+    }
+    window.addEventListener('popstate', travelled)
+    return () => window.removeEventListener('popstate', travelled)
+  }, [])
 
   if (groups.upcoming.count + groups.recurring.count + groups.past.count === 0) {
     return hasActiveFilters(view) ? (
@@ -346,10 +404,14 @@ export function EventsList({
     })
   }
   // From what the toggle shows: a second click before the URL lands undoes the first.
-  const togglePast = (): void => showPast(!pastOpen)
+  const togglePast = (): void => {
+    // Closing gives up on the rows a chip asked for.
+    if (pastOpen) scrollToPastRows.current = false
+    showPast(!pastOpen)
+  }
   const jumpTo = (group: GroupKey): void => {
     const hash = `#${sectionId(group)}`
-    pushHash(hash)
+    pushHash(hash, listRef.current?.closest('main') ?? null)
     if (group === 'past' && !pastOpen) {
       scrollToPastRows.current = true
       showPast(true, hash)
@@ -362,7 +424,7 @@ export function EventsList({
   const display = { use24h, shareDetailsByDefault, timeZone }
 
   return (
-    <div className="space-y-6">
+    <div ref={listRef} className="space-y-6">
       <JumpChips groups={groups} view={view} pastOpen={pastOpen} onJump={jumpTo} />
       {(['recurring', 'upcoming'] as const).map(
         (group) =>

@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -638,5 +638,211 @@ describe('EventsList — axe', () => {
       />,
     )
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+/** What Back or Forward does: the browser is already on the entry when it fires. */
+function travel(url: string, state: unknown = null): void {
+  window.history.replaceState(state, '', url)
+  act(() => {
+    window.dispatchEvent(new PopStateEvent('popstate', { state }))
+  })
+}
+
+describe('EventsList — Back and Forward', () => {
+  const chip = (name: RegExp): HTMLElement =>
+    within(screen.getByRole('navigation', { name: 'Event groups' })).getByRole('link', { name })
+  const main = (): HTMLElement => screen.getByRole('main')
+  const inMain = (element: React.ReactElement): React.ReactElement => <main>{element}</main>
+  const scrolled = (): ReturnType<typeof vi.spyOn> =>
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+
+  it('drops a view still on its way: the next change builds on the one shown', async () => {
+    const user = userEvent.setup()
+    render(<EventsList {...props()} />)
+    replaceView(router, { ...DEFAULT_EVENTS_VIEW, type: 'repeating' })
+
+    travel('/events')
+    await user.click(toggle(/^Past/))
+
+    expect(router.replace).toHaveBeenLastCalledWith('/events?past=1', { scroll: false })
+  })
+
+  it('writes where main stood into the entry a chip leaves, keeping the router’s state', async () => {
+    const user = userEvent.setup()
+    scrolled()
+    window.history.replaceState({ __NA: true }, '', '/events')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    const push = vi.spyOn(window.history, 'pushState')
+    render(inMain(<EventsList {...props()} />))
+    main().scrollTop = 120
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(replace).toHaveBeenCalledWith({ __NA: true, eventsScroll: 120 }, '')
+    // The new entry carries the router's state and no position of the old one.
+    expect(push.mock.calls[0]?.[0]).toStrictEqual({ __NA: true })
+  })
+
+  it('does not hand a restored position on to the next entry', async () => {
+    const user = userEvent.setup()
+    scrolled()
+    window.history.replaceState({ __NA: true, eventsScroll: 40 }, '', '/events')
+    const push = vi.spyOn(window.history, 'pushState')
+    render(inMain(<EventsList {...props()} />))
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(push.mock.calls[0]?.[0]).toStrictEqual({ __NA: true })
+  })
+
+  it('puts main back where it stood on Back to the entry a chip left', () => {
+    render(inMain(<EventsList {...props()} />))
+    main().scrollTop = 500
+
+    travel('/events', { __NA: true, eventsScroll: 120 })
+
+    expect(main().scrollTop).toBe(120)
+  })
+
+  it('scrolls to the group again on Forward to a chip’s entry', () => {
+    const scroll = scrolled()
+    render(inMain(<EventsList {...props()} />))
+
+    travel('/events#events-upcoming', { __NA: true })
+
+    expect(scroll.mock.contexts).toEqual([document.getElementById('events-upcoming')])
+  })
+
+  it.each([
+    ['another page', '/calendar', { eventsScroll: 120 }],
+    ['an entry no chip made', '/events?sort=name', null],
+    ['a hash that names no group', '/events#elsewhere', { __NA: true }],
+  ])('leaves the scroll alone on the way to %s', (_, url, state) => {
+    const scroll = scrolled()
+    render(inMain(<EventsList {...props()} />))
+    main().scrollTop = 500
+
+    travel(url, state)
+
+    expect(main().scrollTop).toBe(500)
+    expect(scroll).not.toHaveBeenCalled()
+  })
+
+  it('stops listening once the list is gone', () => {
+    const scroll = scrolled()
+    const { unmount } = render(inMain(<EventsList {...props()} />))
+    unmount()
+
+    travel('/events#events-upcoming', { __NA: true })
+
+    expect(scroll).not.toHaveBeenCalled()
+  })
+})
+
+describe('EventsList — giving up on Past rows a chip asked for', () => {
+  const pastChip = (): HTMLElement =>
+    within(screen.getByRole('navigation', { name: 'Event groups' })).getByRole('link', {
+      name: /^Past/,
+    })
+  const rows = [eventTableRow({ event: eventActionsRow({ id: 'evt-9', title: 'Course' }) })]
+  const open = (): EventsListProps =>
+    props({ groups: groups({ past: { rows, count: 4 } }) }, { past: true })
+  const pressPast = async (): Promise<{
+    readonly user: ReturnType<typeof userEvent.setup>
+    readonly scroll: ReturnType<typeof vi.spyOn>
+    readonly rerender: (element: React.ReactElement) => void
+  }> => {
+    const user = userEvent.setup()
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+    const { rerender } = render(<EventsList {...props()} />)
+    await user.click(pastChip())
+    return { user, scroll, rerender }
+  }
+
+  it('when Past is closed before they land', async () => {
+    const { user, scroll, rerender } = await pressPast()
+    rerender(<EventsList {...props({}, { past: true })} />)
+    await user.click(toggle(/^Past/))
+
+    rerender(<EventsList {...open()} />)
+
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('when Back leaves before they land', async () => {
+    const { scroll, rerender } = await pressPast()
+    travel('/events')
+
+    rerender(<EventsList {...open()} />)
+
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('when the view lands with no Past rows at all', async () => {
+    const { scroll, rerender } = await pressPast()
+    rerender(
+      <EventsList
+        {...props({ groups: groups({ past: { rows: [], count: 0 } }) }, { past: true })}
+      />,
+    )
+
+    rerender(<EventsList {...open()} />)
+
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('EventsList — a chip’s wait for Past rows', () => {
+  it('outlasts a view that changes the count before the rows land', async () => {
+    const user = userEvent.setup()
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+    const { rerender } = render(<EventsList {...props()} />)
+    await user.click(screen.getByRole('link', { name: 'Past 4' }))
+    rerender(<EventsList {...props({ groups: groups({ past: { rows: [], count: 2 } }) })} />)
+    const rows = [eventTableRow({ event: eventActionsRow({ id: 'evt-9', title: 'Course' }) })]
+
+    rerender(
+      <EventsList {...props({ groups: groups({ past: { rows, count: 2 } }) }, { past: true })} />,
+    )
+
+    expect(scroll).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('EventsList — Clear filters', () => {
+  const none = groups({
+    upcoming: { rows: [], count: 0 },
+    recurring: { rows: [], count: 0 },
+    past: { rows: [], count: 0 },
+  })
+  const link = (): HTMLElement => screen.getByRole('link', { name: 'Clear filters' })
+
+  it('builds on the view still on its way, keeping a sort chosen a moment ago', async () => {
+    const user = userEvent.setup()
+    render(<EventsList {...props({ groups: none }, { type: 'repeating' })} />)
+    replaceView(router, { ...DEFAULT_EVENTS_VIEW, type: 'repeating', sort: 'name' })
+
+    await user.click(link())
+
+    expect(router.replace).toHaveBeenLastCalledWith('/events?sort=name', { scroll: false })
+  })
+
+  it('leaves a modified press to the browser', () => {
+    render(<EventsList {...props({ groups: none }, { type: 'repeating' })} />)
+    fireEvent.click(link(), { ctrlKey: true })
+    expect(router.replace).not.toHaveBeenCalled()
+  })
+})
+
+describe('EventsList — a group a jump chip focused', () => {
+  it('shows a ring to a keyboard user', () => {
+    render(<EventsList {...props()} />)
+    for (const name of ['events-recurring', 'events-upcoming', 'events-past']) {
+      expect(document.getElementById(name)).toHaveClass(
+        'focus-visible:ring-2',
+        'focus-visible:ring-ring',
+      )
+    }
   })
 })

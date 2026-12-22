@@ -26,7 +26,16 @@ export function forgetSentView(): void {
   sent = null
 }
 
-/** Drops the sent view each time a view lands (or the page is left and reopened). */
+/**
+ * Drops the sent view each time a view lands (or the page is left and
+ * reopened), and on Back or Forward, which abandons the one on its way.
+ */
 export function useViewLanded(shown: EventsView): void {
   React.useEffect(forgetSentView, [shown])
+  React.useEffect(() => {
+    // Its own listener per caller, so one unmounting leaves the others'.
+    const travelled = (): void => forgetSentView()
+    window.addEventListener('popstate', travelled)
+    return () => window.removeEventListener('popstate', travelled)
+  }, [])
 }

@@ -414,23 +414,36 @@ test('a jump chip pressed by keyboard moves focus into its group', async ({ page
   for (const group of ['Upcoming', 'Past'] as const) {
     await chip(page, group).focus()
     await page.keyboard.press('Enter')
-    await expect(page.locator(`#events-${group.toLowerCase()}`)).toBeFocused()
+    const section = page.locator(`#events-${group.toLowerCase()}`)
+    await expect(section).toBeFocused()
+    // The keyboard user sees where focus went.
+    await expect(section).not.toHaveCSS('box-shadow', 'none')
     await page.keyboard.press('Tab')
     await expect(toggle(page, group)).toBeFocused()
   }
 })
 
 test('Back and Forward step through a jump with the query kept', async ({ page }) => {
+  // Instant scrolling, so each position is read where it ends up.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.setViewportSize(SHORT_DESKTOP)
   await openEvents(page, '/events?sort=name')
+  // AppShell's main is the scroller, not the window.
+  const scrollTop = (): Promise<number> => page.locator('main').evaluate((main) => main.scrollTop)
+  expect(await scrollTop()).toBe(0)
   await chip(page, 'Upcoming').click()
   await expect(page).toHaveURL(/\/events\?sort=name#events-upcoming$/)
+  const jumped = await scrollTop()
+  expect(jumped).toBeGreaterThan(0)
 
   await page.goBack()
   await expect(page).toHaveURL(/\/events\?sort=name$/)
   await expect(page.getByRole('combobox', { name: 'Sort' })).toHaveText('Sort: Name')
+  await expect.poll(scrollTop).toBe(0)
   await page.goForward()
   await expect(page).toHaveURL(/\/events\?sort=name#events-upcoming$/)
   await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_BY_NAME)
+  await expect.poll(scrollTop).toBe(jumped)
 })
 
 test('sorts each group by name from the toolbar, kept in the URL', async ({ page }) => {

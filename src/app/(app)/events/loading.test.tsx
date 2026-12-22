@@ -1,6 +1,12 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { EventsList } from '@/components/events/events-list'
+import { DEFAULT_EVENTS_VIEW } from '@/lib/events-view'
 import EventsLoading from './loading'
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }))
+vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn(), deleteSeries: vi.fn() }))
+vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn(), deleteEvent: vi.fn() }))
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -63,6 +69,37 @@ describe('EventsLoading', () => {
     expect(chips?.children).toHaveLength(3)
     for (const chip of chips?.children ?? []) expect(chip).toHaveClass('h-11', 'rounded-full')
     expect(chips?.nextElementSibling).toHaveAttribute('data-skeleton', 'groups')
+  })
+
+  it('makes its chip row the height of the real one, so nothing shifts as the list lands', () => {
+    const real = render(
+      <EventsList
+        groups={{
+          recurring: { rows: [], count: 1 },
+          upcoming: { rows: [], count: 1 },
+          past: { rows: [], count: 1 },
+        }}
+        view={DEFAULT_EVENTS_VIEW}
+        use24h={false}
+        shareDetailsByDefault={false}
+        timeZone="UTC"
+      />,
+    )
+    const realRow = screen.getByRole('navigation', { name: 'Event groups' })
+    const heights = Array.from(
+      realRow.children,
+      (chip) => /\bmin-h-(\d+)\b/.exec(chip.className)?.[1],
+    )
+    const rowClasses = realRow.className.split(' ')
+    real.unmount()
+
+    const { container } = render(<EventsLoading />)
+    const row = container.querySelector('[data-skeleton="chips"]')
+    expect(row).toHaveClass(...rowClasses)
+    expect(
+      Array.from(row?.children ?? [], (chip) => /\bh-(\d+)\b/.exec(chip.className)?.[1]),
+    ).toEqual(heights)
+    expect(heights).toEqual(['11', '11', '11'])
   })
 
   it('sits each group’s first entry right under its heading, as the list does', () => {
