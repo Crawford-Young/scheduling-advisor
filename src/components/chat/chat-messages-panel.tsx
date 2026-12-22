@@ -18,6 +18,7 @@ import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { isHiddenSignal, userBubbleText } from '@/lib/chat/card-signal'
 import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
+import { isStoppedEarlyMessage, STOPPED_EARLY_NOTE } from '@/lib/chat/turn-ending'
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_PAYMENT_REQUIRED } from '@/lib/chat/final-error'
@@ -421,7 +422,15 @@ export function ChatMessagesPanel({
             }
             const text = extractText(message.parts)
             if (message.role === 'user' && isHiddenSignal(text)) return null
-            if (message.role !== 'user' && !text && !message.parts.some(drawsSomething)) return null
+            // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
+            const stoppedEarly = message.role !== 'user' && isStoppedEarlyMessage(message)
+            if (
+              message.role !== 'user' &&
+              !text &&
+              !stoppedEarly &&
+              !message.parts.some(drawsSomething)
+            )
+              return null
             return message.role === 'user' ? (
               <div key={message.id} className="flex justify-end">
                 <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
@@ -438,6 +447,9 @@ export function ChatMessagesPanel({
                     <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
                       <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
                     </div>
+                  )}
+                  {stoppedEarly && (
+                    <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
                   )}
                   {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
                   <ActionCardBatch append={append} onItemConfirmed={onItemConfirmed}>
