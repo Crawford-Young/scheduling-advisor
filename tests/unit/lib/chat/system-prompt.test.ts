@@ -21,6 +21,22 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/do not call any creation tool/i)
   })
 
+  // An edit or delete names its target twice: by id, and by the title and start the user
+  // named. The server refuses when the two disagree, so Cy must say which event it hit and ask.
+  it('has an edit or delete name the event the user meant, and ask on a mismatch', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toMatch(/`updateEvent\(id, expectedTitle, expectedStart, fields\)`/)
+    expect(sys).toMatch(/`deleteEvent\(id, expectedTitle, expectedStart\)`/)
+    expect(sys).toMatch(/`expectedStart`[^.]*exactly as its context line shows it/i)
+    expect(sys).toMatch(/nothing was changed[^.]*tell the user which event[^.]*ask/i)
+    // The refusal may name the very event the user meant: Cy asks, and retries only on a yes.
+    expect(sys).not.toMatch(/never retry with the values from the refusal/i)
+    expect(sys).toMatch(/tell the user which event the refusal named[^.]*ask/i)
+    expect(sys).toMatch(/retry[^.]*only after the user confirms that event[^.]*never silently/i)
+    // Outside the context week, the start to copy is a getWeekSchedule event's `start`.
+    expect(sys).toMatch(/`start`[^.]*`getWeekSchedule`/)
+  })
+
   it('re-proposes a denied new event with proposeEvent, a denied update or delete with proposeAction', () => {
     const sys = buildSystemPrompt()
     expect(sys).toMatch(
