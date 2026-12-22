@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { toJSONSchema, type z } from 'zod'
 import {
   descendants,
@@ -85,6 +85,7 @@ import {
   buildChatTools,
   pickTools,
   CHAT_TOOL_NAMES,
+  CONFIRMED_WRITE_USED_REFUSAL,
   UNCONFIRMED_WRITE_REFUSAL,
   type ChatToolSet,
 } from '@/lib/chat/tools'
@@ -1923,6 +1924,147 @@ describe('buildChatTools (habits model)', () => {
       })
       expect(result).toMatchObject({ entityType: 'event', operation: 'delete' })
       expect(deleteChatEvent).not.toHaveBeenCalled()
+    })
+  })
+
+  // cybond-specs#52: a [CONFIRM] line answers one card, so it allows one
+  // change. The code counts it: any later call in the same request, in a later
+  // step or alongside the first, refuses before any read.
+  describe('one [CONFIRM] line allows one change', () => {
+    const CALLS = {
+      updateEvent: { id: EVENT_REF, ...TARGET, title: 'Moved' },
+      deleteEvent: { id: EVENT_REF, ...TARGET },
+    } as const
+    const WROTE = {
+      updateEvent: { data: { id: EVENT_ID } },
+      deleteEvent: { data: { success: true } },
+    } as const
+    const PAIRS = [
+      ['updateEvent', 'updateEvent'],
+      ['updateEvent', 'deleteEvent'],
+      ['deleteEvent', 'updateEvent'],
+      ['deleteEvent', 'deleteEvent'],
+    ] as const
+    type WriteTool = keyof typeof CALLS
+
+    function writeOf(name: WriteTool) {
+      return vi.mocked(name === 'updateEvent' ? updateChatEvent : deleteChatEvent)
+    }
+
+    function confirmed(): ChatToolSet {
+      return buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)
+    }
+
+    // A queued write the cap kept from running must not reach a later test.
+    afterEach(() => {
+      vi.mocked(updateChatEvent).mockReset()
+      vi.mocked(deleteChatEvent).mockReset()
+    })
+
+    it.each(PAIRS)('after %s wrote, %s refuses, reading and writing nothing', async (a, b) => {
+      writeOf(a).mockResolvedValueOnce(WROTE[a] as never)
+      const all = confirmed()
+      await execute(all, a, CALLS[a])
+      expect(writeOf(a)).toHaveBeenCalledTimes(1)
+      vi.clearAllMocks()
+
+      await expect(execute(all, b, CALLS[b])).resolves.toEqual({
+        error: CONFIRMED_WRITE_USED_REFUSAL,
+      })
+      expect(updateChatEvent).not.toHaveBeenCalled()
+      expect(deleteChatEvent).not.toHaveBeenCalled()
+      expect(mockSelect).not.toHaveBeenCalled()
+    })
+
+    it('a later updateEvent adding blocks refuses before reading the sharing default', async () => {
+      vi.mocked(deleteChatEvent).mockResolvedValueOnce(WROTE.deleteEvent)
+      const all = confirmed()
+      await execute(all, 'deleteEvent', CALLS.deleteEvent)
+      vi.clearAllMocks()
+
+      const adding = { id: EVENT_REF, ...TARGET, addDetails: [{ kind: 'note', text: 'Water' }] }
+      await expect(execute(all, 'updateEvent', adding)).resolves.toEqual({
+        error: CONFIRMED_WRITE_USED_REFUSAL,
+      })
+      expect(getSharingDefaults).not.toHaveBeenCalled()
+      expect(mockSelect).not.toHaveBeenCalled()
+    })
+
+    it.each(PAIRS)('%s and %s called together make exactly one write', async (a, b) => {
+      writeOf(a).mockResolvedValueOnce(WROTE[a] as never)
+      writeOf(b).mockResolvedValueOnce(WROTE[b] as never)
+      const all = confirmed()
+
+      const [first, second] = await Promise.all([
+        execute(all, a, CALLS[a]),
+        execute(all, b, CALLS[b]),
+      ])
+      expect(
+        vi.mocked(updateChatEvent).mock.calls.length + vi.mocked(deleteChatEvent).mock.calls.length,
+      ).toBe(1)
+      expect(first).toHaveProperty('data')
+      expect(second).toEqual({ error: CONFIRMED_WRITE_USED_REFUSAL })
+    })
+
+    it.each(['updateEvent', 'deleteEvent'] as const)(
+      'a %s write that failed leaves the change for a later call',
+      async (name) => {
+        writeOf(name)
+          .mockResolvedValueOnce({ error: 'Not found' })
+          .mockResolvedValueOnce(WROTE[name] as never)
+        const all = confirmed()
+
+        await expect(execute(all, name, CALLS[name])).resolves.toEqual({ error: 'Not found' })
+        await expect(execute(all, name, CALLS[name])).resolves.toHaveProperty('data')
+        await expect(execute(all, name, CALLS[name])).resolves.toEqual({
+          error: CONFIRMED_WRITE_USED_REFUSAL,
+        })
+        expect(writeOf(name)).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it('a call refused before its write leaves the change for a later call', async () => {
+      vi.mocked(deleteChatEvent).mockResolvedValueOnce(WROTE.deleteEvent)
+      const all = confirmed()
+
+      const wrongTarget = { ...CALLS.deleteEvent, expectedTitle: 'Standup' }
+      await expect(execute(all, 'deleteEvent', wrongTarget)).resolves.toHaveProperty('error')
+      expect(deleteChatEvent).not.toHaveBeenCalled()
+      await expect(execute(all, 'deleteEvent', CALLS.deleteEvent)).resolves.toEqual(
+        WROTE.deleteEvent,
+      )
+    })
+
+    it('a write that threw leaves the change for a later call', async () => {
+      vi.mocked(deleteChatEvent)
+        .mockRejectedValueOnce(new Error('connection reset'))
+        .mockResolvedValueOnce(WROTE.deleteEvent)
+      const all = confirmed()
+
+      await expect(execute(all, 'deleteEvent', CALLS.deleteEvent)).rejects.toThrow(
+        'connection reset',
+      )
+      await expect(execute(all, 'deleteEvent', CALLS.deleteEvent)).resolves.toEqual(
+        WROTE.deleteEvent,
+      )
+    })
+
+    it('counts per request: the next request has its own change', async () => {
+      vi.mocked(deleteChatEvent)
+        .mockResolvedValueOnce(WROTE.deleteEvent)
+        .mockResolvedValueOnce(WROTE.deleteEvent)
+
+      await execute(confirmed(), 'deleteEvent', CALLS.deleteEvent)
+      await expect(execute(confirmed(), 'deleteEvent', CALLS.deleteEvent)).resolves.toEqual(
+        WROTE.deleteEvent,
+      )
+      expect(deleteChatEvent).toHaveBeenCalledTimes(2)
+    })
+
+    it('tells the model nothing changed and that proposeAction makes another change', () => {
+      expect(CONFIRMED_WRITE_USED_REFUSAL).toMatch(/nothing was changed/i)
+      expect(CONFIRMED_WRITE_USED_REFUSAL).toContain('[CONFIRM]')
+      expect(CONFIRMED_WRITE_USED_REFUSAL).toContain('proposeAction')
     })
   })
 

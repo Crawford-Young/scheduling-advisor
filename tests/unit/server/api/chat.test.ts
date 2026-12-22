@@ -159,7 +159,7 @@ import { getTokenBalance, storeChargedReply, type ChargedReply } from '@/server/
 import { CHAT_ROUTE_MAX_DURATION_S, CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 import { buildChatTools } from '@/lib/chat/tools'
 import { ratelimit } from '@/lib/redis'
-import { streamText } from 'ai'
+import { asSchema, streamText } from 'ai'
 import { logger } from '@/lib/logger'
 import { POST, maxDuration } from '@/app/api/chat/route'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
@@ -543,11 +543,20 @@ describe('POST /api/chat', () => {
         mockAuthed()
         await POST(makeRequest({ messages: [{ role: 'user', content }], conversationId: CONVO_ID }))
         const { tools } = vi.mocked(streamText).mock.calls[0]![0]
-        return JSON.stringify(
-          Object.entries(tools!).map(([name, tool]) => [name, tool.description]),
+        // Each tool as the SDK sends it: name, description and the input's JSON Schema.
+        const sent = await Promise.all(
+          Object.entries(tools!).map(async ([name, tool]) => [
+            name,
+            tool.description,
+            await asSchema(tool.inputSchema).jsonSchema,
+          ]),
         )
+        return JSON.stringify(sent)
       }
-      expect(await sentTools('Delete my standup')).toBe(await sentTools('[CONFIRM] Delete Standup'))
+      const typed = await sentTools('Delete my standup')
+      // The schemas really are compared: updateEvent's target fields are in them.
+      expect(typed).toContain('"expectedTitle"')
+      expect(typed).toBe(await sentTools('[CONFIRM] Delete Standup'))
     })
   })
 

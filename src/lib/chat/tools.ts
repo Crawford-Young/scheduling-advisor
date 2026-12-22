@@ -141,6 +141,15 @@ export const UNCONFIRMED_WRITE_REFUSAL =
   'from an earlier card. To change or remove an event, call proposeAction.'
 const UNCONFIRMED_WRITE: ToolError = { error: UNCONFIRMED_WRITE_REFUSAL }
 
+/**
+ * What updateEvent and deleteEvent answer once the request's `[CONFIRM]` line
+ * has made its one change, or while a call is making it (cybond-specs#52).
+ */
+export const CONFIRMED_WRITE_USED_REFUSAL =
+  'Nothing was changed: a [CONFIRM] line allows one change, and this request has made it ' +
+  'or is making it. To change another event, call proposeAction.'
+const CONFIRMED_WRITE_USED: ToolError = { error: CONFIRMED_WRITE_USED_REFUSAL }
+
 /** What the chat request's own turn tells its tools (cybond-specs#52). */
 export interface ChatToolTurn {
   /**
@@ -279,6 +288,26 @@ export function buildChatTools(
   // Formats each reported event's `start` in the viewer's zone; its `now` is unused.
   const clock = contextClock(new Date(requestStartedMs), timeZone)
   const reported = (row: EventRow): WeekScheduleEvent => toWeekScheduleEvent(row, clock, refs)
+  // cybond-specs#52: updateEvent and deleteEvent run only in a [CONFIRM] turn,
+  // and that line allows one change. The slot is taken before the first await,
+  // so a parallel call finds it taken, and is given back only when nothing was
+  // written (a refusal, an error result or a throw).
+  let changeTaken = false
+  const confirmedWrite = async <T extends object>(
+    write: () => Promise<T>,
+  ): Promise<T | ToolError> => {
+    if (!turn.legacyConfirm) return UNCONFIRMED_WRITE
+    if (changeTaken) return CONFIRMED_WRITE_USED
+    changeTaken = true
+    let wrote = false
+    try {
+      const result = await write()
+      wrote = 'data' in result
+      return result
+    } finally {
+      changeTaken = wrote
+    }
+  }
   return {
     // ── Data tools ──────────────────────────────────────────────────────────
     getWeekSchedule: tool({
@@ -451,41 +480,41 @@ export function buildChatTools(
     updateEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.updateEvent,
       // The expectations check the target and never reach the write.
-      execute: async ({ id: ref, addDetails, expectedTitle, expectedStart, ...change }) => {
-        if (!turn.legacyConfirm) return UNCONFIRMED_WRITE
-        // An invalid addition fails before any read of the event.
-        const cleaned =
-          addDetails === undefined
-            ? undefined
-            : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
-        if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
-        const target = await checkedTarget(
-          userId,
-          refs,
-          ref,
-          { expectedTitle, expectedStart },
-          timeZone,
-        )
-        if (isToolError(target)) return target
-        const fields = { id: target.id, ...change }
-        if (cleaned === undefined) {
-          return toEventToolResult(await updateChatEvent(userId, fields), reported)
-        }
-        // A present raw list always cleans to a present list.
-        const details = appendDetails(target.row.details, cleaned.details!)
-        return isToolError(details)
-          ? details
-          : toEventToolResult(await updateChatEvent(userId, { ...fields, details }), reported)
-      },
+      execute: ({ id: ref, addDetails, expectedTitle, expectedStart, ...change }) =>
+        confirmedWrite(async () => {
+          // An invalid addition fails before any read of the event.
+          const cleaned =
+            addDetails === undefined
+              ? undefined
+              : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
+          if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
+          const target = await checkedTarget(
+            userId,
+            refs,
+            ref,
+            { expectedTitle, expectedStart },
+            timeZone,
+          )
+          if (isToolError(target)) return target
+          const fields = { id: target.id, ...change }
+          if (cleaned === undefined) {
+            return toEventToolResult(await updateChatEvent(userId, fields), reported)
+          }
+          // A present raw list always cleans to a present list.
+          const details = appendDetails(target.row.details, cleaned.details!)
+          return isToolError(details)
+            ? details
+            : toEventToolResult(await updateChatEvent(userId, { ...fields, details }), reported)
+        }),
     }),
     deleteEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.deleteEvent,
-      execute: async ({ id: ref, expectedTitle, expectedStart }) => {
-        if (!turn.legacyConfirm) return UNCONFIRMED_WRITE
-        const expected = { expectedTitle, expectedStart }
-        const target = await checkedTarget(userId, refs, ref, expected, timeZone)
-        return isToolError(target) ? target : deleteChatEvent(userId, target.id)
-      },
+      execute: ({ id: ref, expectedTitle, expectedStart }) =>
+        confirmedWrite(async () => {
+          const expected = { expectedTitle, expectedStart }
+          const target = await checkedTarget(userId, refs, ref, expected, timeZone)
+          return isToolError(target) ? target : deleteChatEvent(userId, target.id)
+        }),
     }),
   }
 }
