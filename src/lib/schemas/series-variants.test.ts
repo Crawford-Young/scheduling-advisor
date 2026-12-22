@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MAX_DAY_VARIANTS,
   MAX_SERIES_SLOTS,
-  MAX_SLOT,
+  MAX_SLOT_NUMBER,
   dayVariantSchema,
   dayVariantsSchema,
   seriesSlotSchema,
@@ -50,10 +50,10 @@ describe('dayVariantSchema', () => {
 
   it('takes a slot from 1 up: slot 0 is spelled by leaving it out', () => {
     expect(dayVariantSchema.parse({ weekday: 1, slot: 1 })).toEqual({ weekday: 1, slot: 1 })
-    expect(dayVariantSchema.safeParse({ weekday: 1, slot: MAX_SLOT }).success).toBe(true)
+    expect(dayVariantSchema.safeParse({ weekday: 1, slot: MAX_SLOT_NUMBER }).success).toBe(true)
   })
 
-  it.each([0, -1, 1.5, MAX_SLOT + 1, '1', null])('rejects slot %s', (slot) => {
+  it.each([0, -1, 1.5, MAX_SLOT_NUMBER + 1, '1', null])('rejects slot %s', (slot) => {
     expect(dayVariantSchema.safeParse({ weekday: 1, slot }).success).toBe(false)
   })
 
@@ -104,11 +104,30 @@ describe('dayVariantsSchema', () => {
     expect(dayVariantsSchema.parse(week)).toEqual(week)
   })
 
-  it('rejects more variants than there are weekdays', () => {
-    const tooMany = Array.from({ length: DAYS_PER_WEEK + 1 }, (_, weekday) => ({
-      weekday: weekday % DAYS_PER_WEEK,
+  it('rejects a weekday that comes round again after Saturday', () => {
+    const pastSaturday = Array.from({ length: DAYS_PER_WEEK + 1 }, (_, index) => ({
+      weekday: index % DAYS_PER_WEEK,
     }))
-    expect(dayVariantsSchema.safeParse(tooMany).success).toBe(false)
+    const result = dayVariantsSchema.safeParse(pastSaturday)
+    expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+      'Day variants go in weekday order, Sunday first',
+    ])
+  })
+
+  it('caps the list, even one in valid order', () => {
+    const saturdaySlots: DayVariant[] = Array.from(
+      { length: MAX_DAY_VARIANTS + 1 },
+      (_, index) => ({
+        weekday: 6,
+        slot: index + 1,
+      }),
+    )
+    const atCap = saturdaySlots.slice(0, MAX_DAY_VARIANTS)
+    expect(dayVariantsSchema.safeParse(atCap).success).toBe(true)
+    const result = dayVariantsSchema.safeParse(saturdaySlots)
+    expect(result.error?.issues).toEqual([
+      expect.objectContaining({ code: 'too_big', maximum: MAX_DAY_VARIANTS }),
+    ])
   })
 
   it('rejects two variants for one weekday', () => {
@@ -193,7 +212,7 @@ describe('seriesSlotSchema', () => {
     expect(seriesSlotSchema.safeParse(partial).success).toBe(false)
   })
 
-  it.each([0, -1, 1.5, MAX_SLOT + 1])('rejects slot %s', (slot) => {
+  it.each([0, -1, 1.5, MAX_SLOT_NUMBER + 1])('rejects slot %s', (slot) => {
     expect(seriesSlotSchema.safeParse({ ...EVENING, slot }).success).toBe(false)
   })
 

@@ -357,7 +357,8 @@ export const eventSeries = pgTable(
       .notNull()
       .default(sql`(now() at time zone 'utc')`),
     // Per-weekday overrides (cybond-specs#46, series-variants.ts): at most one
-    // entry per weekday and slot, Sunday first, no `slot` meaning the series' own; an absent key uses the series' own value.
+    // entry per weekday and slot, Sunday first, no `slot` meaning the series' own
+    // time; an absent key uses the series' own value.
     // Part of the row, so a change stamps `updated_at` like any rule edit.
     dayVariants: jsonb('day_variants').$type<readonly DayVariant[]>().notNull().default([]),
     // The series this one was merged into (cybond-specs#46); null = not merged.

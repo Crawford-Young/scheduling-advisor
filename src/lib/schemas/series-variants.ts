@@ -15,9 +15,9 @@ export const MAX_START_MINUTES = 1439
  * when it names none. Extra slots count from 1.
  */
 export const BASE_SLOT = 0
-const MIN_SLOT = BASE_SLOT + 1
+const MIN_SLOT_NUMBER = BASE_SLOT + 1
 /** `events.series_slot` is a smallint. */
-export const MAX_SLOT = 32767
+export const MAX_SLOT_NUMBER = 32767
 /** Extra slots a series may hold beside its own. */
 export const MAX_SERIES_SLOTS = 12
 
@@ -25,7 +25,7 @@ const DAYS_PER_WEEK = MAX_WEEKDAY - MIN_WEEKDAY + 1
 /** One variant per weekday and slot at most. */
 export const MAX_DAY_VARIANTS = DAYS_PER_WEEK * (MAX_SERIES_SLOTS + 1)
 
-const slotSchema = z.number().int().min(MIN_SLOT).max(MAX_SLOT)
+const slotSchema = z.number().int().min(MIN_SLOT_NUMBER).max(MAX_SLOT_NUMBER)
 const weekdaySchema = z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY)
 const titleSchema = z.string().min(1, 'Title required').max(MAX_TITLE_LENGTH)
 const startMinutesSchema = z.number().int().min(MIN_START_MINUTES).max(MAX_START_MINUTES)
@@ -35,7 +35,8 @@ const durationMinSchema = z.number().int().positive()
  * One weekday's overrides on a series (cybond-specs#46). Only `weekday` is
  * required; a key that is absent means "use the series' own value", and an
  * absent `slot` means the series' own slot (`BASE_SLOT`, never written out, so
- * a variant has one spelling). Strict, so a mistyped key is refused rather than silently dropped.
+ * a variant has one spelling). Strict, so a mistyped key is refused rather than
+ * silently dropped.
  */
 export const dayVariantSchema = z.strictObject({
   weekday: weekdaySchema,
