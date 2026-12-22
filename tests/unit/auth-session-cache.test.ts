@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // src/auth.ts's auth() is wrapped in React cache(), so the layout's read and
-// MemberAd's share one session lookup per server render. Outside a render
-// cache() passes through, so the memo here stands in for one render's cache.
+// every server component in one render shares one session lookup. Outside a
+// render cache() passes through, so the Map here stands in for one render's
+// cache; newRender() swaps in an empty one, as React does for the next request.
 
 const nextAuth = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -11,11 +12,19 @@ const nextAuth = vi.hoisted(() => ({
   signOut: vi.fn(),
 }))
 
+const render = vi.hoisted(() => ({ cache: new Map<() => unknown, unknown>() }))
+
+function newRender(): void {
+  render.cache = new Map()
+}
+
 vi.mock('react', () => ({
-  cache: <T>(fn: () => T): (() => T) => {
-    let memo: { readonly value: T } | undefined
-    return () => (memo ??= { value: fn() }).value
-  },
+  cache:
+    <T>(fn: () => T): (() => T) =>
+    () => {
+      if (!render.cache.has(fn)) render.cache.set(fn, fn())
+      return render.cache.get(fn) as T
+    },
 }))
 vi.mock('next-auth', () => ({ default: () => nextAuth }))
 vi.mock('next-auth/providers/google', () => ({ default: () => ({}) }))
@@ -26,6 +35,7 @@ vi.mock('@/env', () => ({ env: {} }))
 beforeEach(() => {
   vi.resetModules()
   nextAuth.auth.mockReset()
+  newRender()
 })
 
 describe('auth', () => {
@@ -37,6 +47,18 @@ describe('auth', () => {
     await expect(auth()).resolves.toBe(session)
     await expect(auth()).resolves.toBe(session)
     expect(nextAuth.auth).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the session again in the next render', async () => {
+    const first = { user: { id: 'user-1' } }
+    const second = { user: { id: 'user-2' } }
+    nextAuth.auth.mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    const { auth } = await import('@/auth')
+
+    await expect(auth()).resolves.toBe(first)
+    newRender()
+    await expect(auth()).resolves.toBe(second)
+    expect(nextAuth.auth).toHaveBeenCalledTimes(2)
   })
 
   it('passes a call with arguments straight to Auth.js every time', async () => {
