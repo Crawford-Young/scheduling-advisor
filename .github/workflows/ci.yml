@@ -6,7 +6,8 @@ on:
     branches: [main]
 
 jobs:
-  check:
+  # Lint, types and the audit: everything `check` gated before the unit suite was sharded.
+  static:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -23,8 +24,71 @@ jobs:
       - run: just typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-      - run: just test
       - run: pnpm audit --audit-level=high
+
+  # The unit suite, split with vitest's --shard. In one job it reached 12.6 minutes and
+  # then the old 15-minute limit (#1076). Each shard records its results and raw coverage
+  # in a blob report; `check` merges them and applies the coverage thresholds to the whole.
+  # Add a shard to the list when one job nears 10 minutes.
+  unit-shard:
+    name: unit-shard (${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      # Let every shard finish, so one failure does not hide another's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm version comes from package.json's packageManager field
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - uses: extractions/setup-just@v4
+      - run: pnpm install --frozen-lockfile
+      - run: just test-shard ${{ matrix.shard }} ${{ strategy.job-total }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unit-blob-${{ matrix.shard }}
+          path: vitest-blob/
+          retention-days: 1
+          # A re-run attempt reuses the run's artifact names.
+          overwrite: true
+          if-no-files-found: error
+
+  # Branch protection requires a check named exactly `check`, and every later job needs
+  # it. It runs even when a job it needs failed or was skipped (a skipped required check
+  # lets the merge through), passes only when `static` and every unit shard succeeded, and
+  # then merges the shards' reports: the full test summary and the coverage thresholds.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [static, unit-shard]
+    if: always()
+    steps:
+      - name: Require the static job and every unit shard
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+      - uses: actions/checkout@v7
+      # pnpm version comes from package.json's packageManager field
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - uses: extractions/setup-just@v4
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: unit-blob-*
+          path: vitest-blob/
+          merge-multiple: true
+      # One report per shard (the matrix lists four), or the merge would judge part of the suite.
+      - name: Require one blob report per shard
+        run: test "$(ls vitest-blob | wc -l)" -eq 4
+      - run: just test-merge
 
   # The production build (`next build`), which no other job runs: e2e serves
   # `pnpm dev`, so a break that only a production build shows would pass every
