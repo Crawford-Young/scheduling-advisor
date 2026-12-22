@@ -172,8 +172,9 @@ function reportFailed(seriesId: string, error: unknown): void {
  * on its own, so one bad series (a stored row a CHECK now refuses, say) costs
  * only itself while the rest still generate. Any other failure is the
  * database's, not a row's: it is thrown as it came, for the sweep's caller to
- * report. So is the shared statement's failure when every series fails alone
- * too, since no one row is then to blame.
+ * report, whether the shared statement or a series' own retry met it. A series
+ * whose own statement fails for a row-specific reason is reported and marked
+ * failed, even when every series of the run fails so, as a lone series is.
  */
 async function claimedIn(
   run: readonly GuardedWrite[],
@@ -188,18 +189,17 @@ async function claimedIn(
       return { claimed: [], failed: [run[0]!.series.id] }
     }
     const claimed: string[] = []
-    const failures: { readonly seriesId: string; readonly error: unknown }[] = []
+    const failed: string[] = []
     for (const write of run) {
       try {
         claimed.push(...(await claimedIds(build([write]))))
       } catch (single) {
         if (!isRowSpecific(single)) throw single
-        failures.push({ seriesId: write.series.id, error: single })
+        reportFailed(write.series.id, single)
+        failed.push(write.series.id)
       }
     }
-    if (failures.length === run.length) throw error
-    for (const failure of failures) reportFailed(failure.seriesId, failure.error)
-    return { claimed, failed: failures.map((failure) => failure.seriesId) }
+    return { claimed, failed }
   }
 }
 
