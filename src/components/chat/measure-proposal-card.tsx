@@ -10,7 +10,7 @@ import {
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
-import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
+import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL } from '@/lib/chat/card-signal'
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { formatLocalDate } from '@/lib/goals/view'
 import { noticeSignedOut } from '@/lib/signed-out-notice'
@@ -84,7 +84,7 @@ export function MeasureProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: reason ? `[DENY] reason: ${reason}` : '[DENY]' })
+    append?.({ role: 'user', content: reason ? `${DENY_SIGNAL} reason: ${reason}` : DENY_SIGNAL })
   }
 
   const summary = `Log ${amount} for ${measureName}`

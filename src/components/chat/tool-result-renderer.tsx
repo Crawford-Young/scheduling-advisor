@@ -17,6 +17,7 @@ import {
   rendersToolResult,
   type DrawnCardToolName,
 } from '@/components/chat/drawn-tool-results'
+import { DENY_SIGNAL } from '@/lib/chat/card-signal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -371,7 +372,10 @@ export function ToolResultRenderer({
           onItemConfirmed?.(result.action, result.entityType, result.date, result.time)
         }}
         onDeny={(reason: string) => {
-          append?.({ role: 'user', content: reason ? `[DENY] reason: ${reason}` : '[DENY]' })
+          append?.({
+            role: 'user',
+            content: reason ? `${DENY_SIGNAL} reason: ${reason}` : DENY_SIGNAL,
+          })
         }}
       />
     )

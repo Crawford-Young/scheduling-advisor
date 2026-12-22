@@ -9,6 +9,7 @@ import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/to
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
+import { isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_METADATA, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
@@ -285,7 +286,9 @@ export function ChatSurface({
     if (!wasAwaiting || awaitingReply) return
     setMessages(replayedMessages)
     const last = replayedMessages.at(-1)
-    setRefusedAfterId(last?.role === 'user' ? last.id : null)
+    // A recorded card line gets no reply by design (cybond-specs#52).
+    const unanswered = last?.role === 'user' && !isRecordOnlySignal(extractText(last.parts))
+    setRefusedAfterId(unanswered ? last.id : null)
     setTokenBalance(initialTokenBalance)
     window.dispatchEvent(new CustomEvent('token-balance-changed'))
   }, [awaitingReply, replayedMessages, setMessages, initialTokenBalance])

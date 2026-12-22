@@ -18,7 +18,10 @@ import {
   type StreamTextEndEvent,
   type TextStreamPart,
   type ToolSet,
+  type UIMessageChunk,
 } from 'ai'
+import { isRecordOnlySignal } from '@/lib/chat/card-signal'
+import { stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
@@ -148,6 +151,18 @@ interface TurnInputs {
   readonly tools: ReturnType<typeof pickTools>
 }
 
+// A recorded card line's whole answer: a turn that ends with nothing to show,
+// which the browser's useChat settles as a finished turn with no reply.
+function recordedLineStream(): ReadableStream<UIMessageChunk> {
+  return new ReadableStream<UIMessageChunk>({
+    start(controller) {
+      controller.enqueue({ type: 'start' })
+      controller.enqueue({ type: 'finish', finishReason: 'stop' })
+      controller.close()
+    },
+  })
+}
+
 export async function POST(req: NextRequest): Promise<Response> {
   // The turn deadline counts from here, as maxDuration does (#883).
   const requestStartedAt = Date.now()
@@ -226,6 +241,12 @@ export async function POST(req: NextRequest): Promise<Response> {
   // messages is guaranteed non-empty (schema `.min(1)`), so the last element is defined.
   // The schema admits user turns only; only that one user turn is stored.
   const lastMessage = incomingMessages[incomingMessages.length - 1]!
+  // cybond-specs#52: a card line that only records what its card already did
+  // (a confirmed write, a denial with no reason) is stored for the next turn's
+  // history and answered with no model call, so it reads no balance and is
+  // never charged. It still takes the limiter, the lock and the dedupe below,
+  // so the card-line queue's 409 retry and the one-row store hold for it too.
+  const recordOnly = isRecordOnlySignal(lastMessage.content)
   // A Retry after a refused or failed turn resends the user turn the first
   // request stored; storing it again doubles the question (#334, #353). A
   // Retry whose turn ended answered (a proxy's 502 after the route had the
@@ -246,7 +267,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // miss a turn that ended in between and spent the last credit. It still
     // runs before anything is stored or run. A read that throws refuses the
     // turn, like a store that fails below.
-    if ((await getTokenBalance(userId)) < MIN_CREDITS) {
+    if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
     }
@@ -310,6 +331,10 @@ export async function POST(req: NextRequest): Promise<Response> {
       await endTurn()
       throw err
     }
+  }
+  if (recordOnly) {
+    await endTurn()
+    return createUIMessageStreamResponse({ stream: recordedLineStream() })
   }
   const readTurnInputs = async (): Promise<TurnInputs> => {
     // Cut-off markers (#894) are left out in SQL. Empty reply rows are read
@@ -575,7 +600,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     streamText({
       model: tierConfig.model,
       // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
-      stopWhen: isStepCount(mode.maxSteps),
+      // cybond-specs#52: a drawn proposal card is the turn's answer.
+      stopWhen: [isStepCount(mode.maxSteps), stopAfterProposal],
       maxOutputTokens: MAX_OUTPUT_TOKENS_PER_STEP,
       providerOptions: CHAT_PROVIDER_OPTIONS,
       tools: inputs.tools,

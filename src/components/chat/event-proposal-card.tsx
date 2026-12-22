@@ -21,7 +21,7 @@ import {
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
-import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
+import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL } from '@/lib/chat/card-signal'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence type from the card.
@@ -372,7 +372,7 @@ export function EventProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: reason ? `[DENY] reason: ${reason}` : '[DENY]' })
+    append?.({ role: 'user', content: reason ? `${DENY_SIGNAL} reason: ${reason}` : DENY_SIGNAL })
     onDenied(reason)
   }
 

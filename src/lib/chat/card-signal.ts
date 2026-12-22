@@ -10,3 +10,18 @@ export const CONFIRMED_SIGNAL_PREFIX = '[CONFIRMED] '
 export function isHiddenSignal(text: string): boolean {
   return text.startsWith(CONFIRMED_SIGNAL_PREFIX)
 }
+
+/** The line a card sends when the person declines it and gives no reason. */
+export const DENY_SIGNAL = '[DENY]'
+
+/**
+ * cybond-specs#52: whether a card line only records an outcome. The card has
+ * already written (or the person declined with nothing to add), so the server
+ * stores the line for the next turn's history and asks the model nothing.
+ */
+export function isRecordOnlySignal(text: string): boolean {
+  return (
+    text === DENY_SIGNAL ||
+    (text.startsWith(CONFIRMED_SIGNAL_PREFIX) && text.length > CONFIRMED_SIGNAL_PREFIX.length)
+  )
+}
