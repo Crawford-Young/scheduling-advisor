@@ -7,7 +7,7 @@ import { computeInitials } from '@/components/profile/profile-header'
 import { friendPreviewHref, profileShareUrl } from '@/lib/profile-preview'
 import { CopyLinkButton } from './copy-link-button'
 
-const PROFILE_SETTINGS_HREF = '/settings#profile'
+const PROFILE_SETTINGS_HREF = '/settings?from=me#profile'
 const INLINE_LINK_CLASS =
   'text-foreground focus-visible:ring-ring inline-flex min-h-11 items-center rounded-md text-sm font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none'
 
