@@ -1289,6 +1289,22 @@ describe('ChatSurface', () => {
       expect(regenerateMock).toHaveBeenCalledTimes(1)
     })
 
+    // cybond-specs#52: a card line that only records (a confirmed write, a
+    // denial with no reason, named or bare) gets no reply by design, so a
+    // history ending on one is a turn that ended as it should, never the error row.
+    it.each([
+      '[CONFIRMED] Standup — 2027-01-05 09:00–10:00',
+      '[DENY] Standup — 2027-01-05 09:00–10:00',
+      '[DENY]',
+    ])('a turn that ended on the recorded line %j gets no error row', async (line) => {
+      const recorded: ConversationMessage[] = [{ id: 'line-1', role: 'user', content: line }]
+      useChatMessages = [uiMessage('line-1', 'user', line)]
+      const view = render(surface(true))
+      view.rerender(surface(false, recorded))
+      await vi.waitFor(() => expect(setMessagesMock).toHaveBeenCalledTimes(1))
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+    })
+
     // #894 ruling: a turn its deadline cut short stores a cut-off marker. It is
     // replayed as an assistant message with no parts and cut-off metadata (the
     // panel shows it as "Cy was cut off" with Retry), never as the error row,

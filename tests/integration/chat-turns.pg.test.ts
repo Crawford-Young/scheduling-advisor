@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
+import { confirmedLine, denyLine, MAX_CARD_SUMMARY_LENGTH } from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { toModelTurns } from '@/lib/chat/request-parts'
 import { readReplayHistory, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
@@ -263,6 +264,23 @@ describe('readReplayHistory on Postgres (#898)', () => {
     expect(toModelTurns(await readReplayHistory(conversationId, LIMIT))).toEqual([
       { role: 'user', content: `${TEXT}\n${TEXT}` },
     ])
+  })
+
+  // cybond-specs#52: a card line clips a long summary. A clip inside an emoji's
+  // surrogate pair would store a lone surrogate that Postgres refuses to read
+  // back out of the json column, so every later turn of the chat would fail.
+  it('reads back a clipped card line whose cut falls on an emoji', async () => {
+    const kept = MAX_CARD_SUMMARY_LENGTH - '…'.length
+    const summary = `Move gym · 2027-01-05 · 18:00 · ${'x'.repeat(kept - 33)}🏋️ then stretch`
+    const lines = [denyLine(summary, ''), confirmedLine(summary)]
+    await storeRows(conversationId, [
+      ['user', 'Move my gym session'],
+      ['assistant', ''],
+      ['user', lines[0]],
+      ['user', lines[1]],
+    ])
+    const contents = (await readReplayHistory(conversationId, LIMIT)).map((row) => row.content)
+    expect(contents.slice(-2)).toEqual(lines)
   })
 
   it('reads nothing when the conversation holds no turn with text', async () => {

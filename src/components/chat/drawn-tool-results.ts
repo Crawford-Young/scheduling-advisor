@@ -34,7 +34,7 @@ export const MEASURE_PROPOSAL_TOOL_NAME = 'proposeMeasureEntry'
 const EVENT_PROPOSAL_TOOL_NAME = 'proposeEvent'
 
 /** A tool's refusal (`{ error }`): an answer for the model, never a card. */
-function isToolError(result: unknown): boolean {
+export function isToolError(result: unknown): boolean {
   return typeof result === 'object' && result !== null && 'error' in result
 }
 

@@ -42,6 +42,26 @@ describe('dropAdjacentDuplicateUserTurns (#396)', () => {
     expect(dropAdjacentDuplicateUserTurns(rows)).toEqual(rows)
   })
 
+  // cybond-specs#52: two cards with the same proposal, both confirmed, send the
+  // same line twice. Each is its own write, so neither may hide the other.
+  it('keeps identical adjacent card lines that only record, while a doubled question still collapses', () => {
+    const logged = user('[CONFIRMED] Logged 5 km for Running on 2027-01-05')
+    const denied = user('[DENY] Standup — 2027-01-05 09:00–10:00')
+    const rows = [user('Log both runs'), user('Log both runs'), logged, logged, denied, denied]
+    expect(dropAdjacentDuplicateUserTurns(rows)).toEqual([
+      user('Log both runs'),
+      logged,
+      logged,
+      denied,
+      denied,
+    ])
+  })
+
+  it('still collapses a doubled line that gets a reply, such as a reasoned denial', () => {
+    const reasoned = user('[DENY] Standup — 2027-01-05 09:00–10:00 reason: too early')
+    expect(dropAdjacentDuplicateUserTurns([reasoned, reasoned])).toEqual([reasoned])
+  })
+
   it('returns an empty list for none', () => {
     expect(dropAdjacentDuplicateUserTurns([])).toEqual([])
   })

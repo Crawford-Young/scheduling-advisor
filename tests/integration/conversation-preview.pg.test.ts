@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 // The conversation list's preview filter is SQL over the json content column
-// (cybond-specs#48, #50), so it is read back from a real Postgres.
+// (cybond-specs#48, #50, #52), so it is read back from a real Postgres.
 
 const session = vi.hoisted(() => ({ user: { id: '5a000000-0000-4000-8000-00000000005a' } }))
 
@@ -51,6 +51,22 @@ describe('listConversations preview on Postgres', () => {
     expect(await previewOf([['user', 'Add a gym block'], ...hidden, ...hidden, ...hidden])).toBe(
       'Add a gym block',
     )
+  })
+
+  it('reads past denial lines, named, reasoned or bare (cybond-specs#52)', async () => {
+    expect(
+      await previewOf([
+        ['user', 'Add a gym block'],
+        ['assistant', ''],
+        ['user', '[DENY] Gym — 2026-12-02 07:00–08:00'],
+        ['user', '[DENY]'],
+        ['user', '[DENY] Gym — 2026-12-02 07:00–08:00 reason: too early'],
+      ]),
+    ).toBe('Add a gym block')
+  })
+
+  it('keeps a typed line that only mentions a denial', async () => {
+    expect(await previewOf([['user', '[DENY]ed twice already']])).toBe('[DENY]ed twice already')
   })
 
   it('keeps a reply that starts with the signal prefix', async () => {

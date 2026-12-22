@@ -168,16 +168,22 @@ describe('MeasureProposalCard', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(screen.getByText('Declined')).toBeInTheDocument()
-    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY] reason: it was 80.1' })
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[DENY] Log 79.4 kg for Body weight on 2027-02-14 reason: it was 80.1',
+    })
     expect(logMeasureEntryMock).not.toHaveBeenCalled()
   })
 
-  it('Deny with no reason sends a bare [DENY]', () => {
+  it('Deny with no reason names the declined entry (cybond-specs#52)', () => {
     const append = vi.fn()
     render(<MeasureProposalCard proposal={proposal()} append={append} />)
     fireEvent.click(screen.getByRole('button', { name: /deny/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY]' })
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[DENY] Log 79.4 kg for Body weight on 2027-02-14',
+    })
     expect(logMeasureEntryMock).not.toHaveBeenCalled()
   })
 

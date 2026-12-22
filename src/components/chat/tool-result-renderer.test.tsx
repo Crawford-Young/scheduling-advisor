@@ -380,7 +380,7 @@ describe('ToolResultRenderer', () => {
     expect(onItemConfirmed).toHaveBeenCalledWith('Run daily', 'habit', '2026-06-02', '07:00')
   })
 
-  it('sends [DENY] reason: text when deny has a reason', async () => {
+  it('sends [DENY], the action and the reason when deny has a reason', async () => {
     const user = userEvent.setup()
     const append = vi.fn()
     render(
@@ -393,23 +393,53 @@ describe('ToolResultRenderer', () => {
       />,
     )
     await user.click(screen.getByText('deny-with-reason'))
-    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY] reason: wrong time' })
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[DENY] Run daily reason: wrong time',
+    })
   })
 
-  it('sends a bare [DENY] when deny has no reason and append is provided', async () => {
+  it('names the declined action when deny has no reason (cybond-specs#52)', async () => {
     const user = userEvent.setup()
     const append = vi.fn()
     render(
       <ToolResultRenderer
         toolInvocation={makeInvocation('proposeAction', {
-          action: 'Run daily',
-          entityType: 'habit',
+          action: 'Move the standup',
+          entityType: 'event',
+          date: '2027-01-05',
+          time: '10:00',
+          detail: 'One hour later',
         })}
         append={append}
       />,
     )
     await user.click(screen.getByText('deny'))
-    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY]' })
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[DENY] Move the standup · 2027-01-05 · 10:00 · One hour later',
+    })
+  })
+
+  it('names what is being confirmed in the [CONFIRM] line (cybond-specs#52)', async () => {
+    const user = userEvent.setup()
+    const append = vi.fn()
+    render(
+      <ToolResultRenderer
+        toolInvocation={makeInvocation('proposeAction', {
+          action: 'Delete the standup',
+          entityType: 'event',
+          date: '2027-01-05',
+          time: '09:00',
+        })}
+        append={append}
+      />,
+    )
+    await user.click(screen.getByText('confirm'))
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[CONFIRM] Delete the standup · 2027-01-05 · 09:00',
+    })
   })
 
   it('renders showTaskCard as an ActivityCard with a next-slot detail', () => {
