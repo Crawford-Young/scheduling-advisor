@@ -150,6 +150,50 @@ describe('createTurnTally (a live stream)', () => {
     ).toBe('stopped-early')
   })
 
+  it.each(['createEvent', 'createEvents', 'updateEvent', 'deleteEvent'])(
+    '%s that the SDK rejected before running it wrote nothing',
+    (toolName) => {
+      expect(
+        streamEnding(
+          streamStep(TOOL_CALLS, [
+            { type: 'tool-call', toolName, toolCallId: 'call-1', invalid: true },
+            { type: 'tool-error', toolName, toolCallId: 'call-1' },
+          ]),
+          streamStep(LENGTH, []),
+        ),
+      ).toBe('failed')
+    },
+  )
+
+  it('a rejected call does not hide a later write that threw', () => {
+    expect(
+      streamEnding(
+        streamStep(TOOL_CALLS, [
+          { type: 'tool-call', toolName: 'updateEvent', toolCallId: 'call-1', invalid: true },
+          { type: 'tool-error', toolName: 'updateEvent', toolCallId: 'call-1' },
+          { type: 'tool-call', toolName: 'deleteEvent', toolCallId: 'call-2' },
+          { type: 'tool-error', toolName: 'deleteEvent', toolCallId: 'call-2' },
+        ]),
+        streamStep(LENGTH, []),
+      ),
+    ).toBe('stopped-early')
+  })
+
+  it('a rejected call is also seen through stepsEnding', () => {
+    expect(
+      stepsEnding([
+        {
+          finishReason: TOOL_CALLS,
+          content: [
+            { type: 'tool-call', toolName: 'createEvents', toolCallId: 'c', invalid: true },
+            { type: 'tool-error', toolName: 'createEvents', toolCallId: 'c' },
+          ],
+        },
+        { finishReason: STOP, content: [] },
+      ]),
+    ).toBe('failed')
+  })
+
   it('a read tool that threw wrote nothing', () => {
     expect(
       streamEnding(

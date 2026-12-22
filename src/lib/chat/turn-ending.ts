@@ -29,6 +29,9 @@ export interface TurnPart {
   readonly toolName?: unknown
   readonly output?: unknown
   readonly finishReason?: unknown
+  readonly toolCallId?: unknown
+  /** Set on a tool call the SDK could not run: bad input, or a tool outside the active set. */
+  readonly invalid?: unknown
 }
 
 /** One finished step, as the SDK hands it to onEnd. */
@@ -53,6 +56,8 @@ export function createTurnTally(): TurnTally {
   let lastFinish: unknown
   let drewCard = false
   let wrote = false
+  // Calls the SDK never ran; their tool-error part is not a write.
+  const neverRan = new Set<unknown>()
   const see = (part: TurnPart): void => {
     switch (part.type) {
       case 'start-step':
@@ -64,6 +69,7 @@ export function createTurnTally(): TurnTally {
         break
       case 'tool-call':
         lastStepSaid = true
+        if (part.invalid === true) neverRan.add(part.toolCallId)
         break
       case 'tool-result':
         drewCard ||= rendersToolResult(String(part.toolName), part.output)
@@ -71,8 +77,9 @@ export function createTurnTally(): TurnTally {
         wrote ||= isWriteTool(part.toolName) && !isToolError(part.output)
         break
       case 'tool-error':
-        // A write tool that threw may have written before it did.
-        wrote ||= isWriteTool(part.toolName)
+        // A write tool that threw may have written before it did; a call the
+        // SDK rejected before running it (invalid input, inactive tool) did not.
+        wrote ||= isWriteTool(part.toolName) && !neverRan.has(part.toolCallId)
         break
       case 'finish-step':
       case 'finish':

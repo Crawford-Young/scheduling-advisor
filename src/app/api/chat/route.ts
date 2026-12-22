@@ -82,7 +82,9 @@ const INTERRUPTED_FINISH_REASON = 'interrupted'
 // #894 owner ruling, "cap reply length": the output cap of each provider call
 // (one per step; adaptive thinking counts toward it). A scheduling reply runs
 // a few hundred tokens. A step that hits the cap finishes 'length', which ends
-// the turn (the SDK starts no step after it, and runs none of its tool calls).
+// the turn: the SDK runs none of its tool calls and starts no further step,
+// unless the capped step held a call it rejected (bad or cut-off input), whose
+// tool-error then feeds one more step.
 // cybond-specs#60: such a turn is failed and uncharged, whatever its earlier
 // steps said, unless it drew a card (answered) or wrote to the calendar
 // (charged, and Cy stopped early): see `turnEnding` below. Sized so a capped
