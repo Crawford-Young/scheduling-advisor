@@ -39,6 +39,14 @@ describe('floating app surfaces during a view transition', () => {
     expect(declarations(`::view-transition-new(${name})`)).toContain('animation: none;')
   })
 
+  // The splash handoff is a view transition too: a named surface would paint at
+  // full opacity over the fading splash.
+  it.each(SURFACES)('%s has no group of its own during the splash handoff', (name) => {
+    expect(declarations(`[data-brand-handoff] .vt-${name}`)).toContain(
+      'view-transition-name: none;',
+    )
+  })
+
   it('stacks the chat panel over the fab, the fab over the tab bar, all over pages', () => {
     const [tabBar, fab, panel] = SURFACES.map(groupZIndex)
     expect(tabBar).toBeGreaterThan(0)

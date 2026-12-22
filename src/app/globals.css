@@ -40,6 +40,13 @@
 .vt-cy-chat-panel {
   view-transition-name: cy-chat-panel;
 }
+/* The splash handoff is a view transition too: there the surfaces stay in the
+   root snapshot, under the fading splash (splash-animation-client.tsx). */
+[data-brand-handoff] .vt-cy-tab-bar,
+[data-brand-handoff] .vt-cy-chat-fab,
+[data-brand-handoff] .vt-cy-chat-panel {
+  view-transition-name: none;
+}
 @supports (view-transition-name: none) {
   ::view-transition-group(cy-tab-bar) {
     z-index: 1;

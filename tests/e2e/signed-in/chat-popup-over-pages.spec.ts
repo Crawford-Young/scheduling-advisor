@@ -12,6 +12,8 @@ const VIEWPORTS = [
 ] as const
 // How long one `open-chat` dispatch gets to open the panel before it is resent.
 const OPEN_ATTEMPT_MS = 1_000
+// Clears the panel's rounded corners, which show the page behind them.
+const CORNER_INSET_PX = 12
 
 // A separate layer resamples the avatars by a few levels of 255; a covered panel
 // differs by far more.
@@ -86,12 +88,19 @@ for (const viewport of VIEWPORTS) {
     ).toBeVisible()
     const box = await panel.boundingBox()
     if (box === null) throw new Error('popup not laid out')
-    // Inset past the rounded corners, which show the page behind them.
-    const clip = { x: box.x + 12, y: box.y + 12, width: box.width - 24, height: box.height - 24 }
+    const clip = {
+      x: box.x + CORNER_INSET_PX,
+      y: box.y + CORNER_INSET_PX,
+      width: box.width - 2 * CORNER_INSET_PX,
+      height: box.height - 2 * CORNER_INSET_PX,
+    }
     await page.mouse.move(0, 0)
     // Following the link takes focus from the composer, so rest without it too.
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
-    await page.waitForTimeout(1000)
+    // At rest once the panel's transitions (slide-in, focus ring) have finished.
+    await panel.evaluate((element) =>
+      Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)),
+    )
     const atRest = await page.screenshot({ clip })
 
     await holdNextViewTransition(page)

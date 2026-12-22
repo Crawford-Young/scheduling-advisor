@@ -1567,6 +1567,10 @@ describe('ChatPopup', () => {
     it('hides the fab wrapper below md so only the tab bar opens chat', () => {
       render(<ChatPopup />)
       expect(screen.getByTestId('chat-fab-wrapper')).toHaveClass('max-md:hidden')
+    })
+
+    it('gives the fab its own view-transition group, so no route skeleton paints over it', () => {
+      render(<ChatPopup />)
       expect(screen.getByRole('button', { name: 'Open Cy' })).toHaveClass('vt-cy-chat-fab')
     })
 
