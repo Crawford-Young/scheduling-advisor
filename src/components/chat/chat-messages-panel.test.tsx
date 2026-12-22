@@ -1,5 +1,5 @@
 import { isValidElement } from 'react'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
@@ -1113,6 +1113,31 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     view.rerender(<ChatMessagesPanel messages={grown} {...props} />)
     expect(scrollSpy).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+  })
+
+  it('names the log, which takes focus after a jump', () => {
+    renderAtBottom()
+    expect(screen.getByRole('region', { name: 'Chat messages' })).toBe(
+      screen.getByTestId('chat-scroll'),
+    )
+  })
+
+  // Content that shrinks can leave the person at the end with no scroll event.
+  it('drops the jump button once the content shrinks to the end', async () => {
+    const view = renderAtBottom()
+    scrollTo(100)
+    const log = screen.getByTestId('chat-scroll')
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, value: 500 })
+    view.rerender(<ChatMessagesPanel messages={[history[0]!]} {...props} />)
+    await waitFor(() => expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument())
+  })
+
+  it('keeps the jump button when content changes above a position still scrolled up', async () => {
+    const view = renderAtBottom()
+    scrollTo(100)
+    view.rerender(<ChatMessagesPanel messages={grown} {...props} />)
+    await act(async () => {})
+    expect(screen.getByRole('button', JUMP)).toBeInTheDocument()
   })
 
   it('keeps following within the near-bottom threshold', () => {

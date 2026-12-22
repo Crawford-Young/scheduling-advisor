@@ -372,7 +372,9 @@ describe('ChatSurface', () => {
 
   it('appends a card-driven transcript line as a user turn via sendMessage', () => {
     renderSurface()
-    capturedAppend?.({ role: 'user', content: '[CONFIRMED] Standup — 2026-06-02 09:00–10:00' })
+    act(() =>
+      capturedAppend?.({ role: 'user', content: '[CONFIRMED] Standup — 2026-06-02 09:00–10:00' }),
+    )
     expect(sendMessageMock).toHaveBeenCalledWith({
       text: '[CONFIRMED] Standup — 2026-06-02 09:00–10:00',
     })
@@ -1372,7 +1374,7 @@ describe('ChatSurface', () => {
       expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith({ text: FIRST })
     })
 
-    it('sends held lines one turn at a time, in order', () => {
+    it('sends held lines one turn at a time, in order', async () => {
       useChatStatus = 'streaming'
       const view = render(surface())
       press(FIRST)
@@ -1382,7 +1384,7 @@ describe('ChatSurface', () => {
         return Promise.resolve()
       })
       useChatStatus = 'ready'
-      view.rerender(surface())
+      await act(async () => view.rerender(surface()))
       expect(sendMessageMock.mock.calls).toEqual([[{ text: FIRST }]])
       useChatStatus = 'ready'
       view.rerender(surface())

@@ -9,10 +9,11 @@ import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/to
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { MIN_TOKEN_BALANCE } from '@/components/chat/min-token-balance'
 import type { ConversationMessage } from '@/server/queries/conversations'
-import { CUT_OFF_METADATA, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { CUT_OFF_METADATA, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { saveComposerDraft, takeComposerDraft } from '@/lib/chat/composer-draft'
+import { isFinalError } from '@/lib/chat/final-error'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
@@ -35,6 +36,8 @@ const STILL_REPLYING_NOTE = 'Cy is still replying…'
 // At the composer when the popup's lazy create fails: nothing was sent (#266).
 // It claims no restore: text typed during the create stays in place of it.
 const START_FAILED_NOTE = "Couldn't start the chat, so your message wasn't sent. Try again."
+// cybond-specs#50: card lines that no send on this page could deliver.
+const CARD_LINE_DROPPED_NOTE = "Cy didn't get your last card response."
 
 export interface ChatSurfaceProps {
   readonly conversation: { readonly id: string; readonly title: string | null } | null
@@ -144,6 +147,24 @@ export function ChatSurface({
     [initialMessages],
   )
 
+  // A send of ours that has not settled. useChat settles it only after its
+  // status, its error and onFinish's refusal are set; the ref closes the gap
+  // before the next render.
+  const turnRef = React.useRef(false)
+  const [turnOpen, setTurnOpen] = React.useState(false)
+  const [lineDropped, setLineDropped] = React.useState(false)
+  const runTurn = React.useCallback(async (turn: () => Promise<void>): Promise<void> => {
+    turnRef.current = true
+    setTurnOpen(true)
+    setLineDropped(false)
+    try {
+      await turn()
+    } finally {
+      turnRef.current = false
+      setTurnOpen(false)
+    }
+  }, [])
+
   // The id of the last message when a reply was refused. A refusal ends the
   // stream normally (no useChat error) and its reply is often empty, so the
   // panel would otherwise show nothing at all. Keyed to the last message, so a
@@ -217,9 +238,13 @@ export function ChatSurface({
   // failed stored no reply, so the history still ends on the user's question:
   // it gets the error row with Retry, as on the page that sent it (#883).
   const wasAwaitingRef = React.useRef(awaitingReply)
+  // Still true in the render where the wait ends, until the outcome below is in.
+  const [awaitUnsettled, setAwaitUnsettled] = React.useState(awaitingReply)
   React.useEffect(() => {
     const wasAwaiting = wasAwaitingRef.current
     wasAwaitingRef.current = awaitingReply
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAwaitUnsettled(awaitingReply)
     if (!wasAwaiting || awaitingReply) return
     setMessages(replayedMessages)
     const last = replayedMessages.at(-1)
@@ -229,44 +254,56 @@ export function ChatSurface({
   }, [awaitingReply, replayedMessages, setMessages, initialTokenBalance])
   const refused = !isLoading && refusedAfterId !== null && messages.at(-1)?.id === refusedAfterId
 
-  // Card-driven transcript lines ([CONFIRMED]/[DENY]/[CONFIRM]) are user turns;
-  // ai@7 has no `append`, so wrap `sendMessage`. The conversation already exists
-  // by the time a card resolves, so the transport body carries its id.
-  const sendCardLine = React.useCallback(
-    (content: string): void => {
-      unsentRef.current = { composerText: null }
-      void sendMessage({ text: content })
-    },
-    [sendMessage],
-  )
-
-  // cybond-specs#50: a card can be pressed while its reply still streams, and a
-  // second POST then meets the turn lock (409) and the line is lost. It waits.
+  // cybond-specs#50: card-driven transcript lines ([CONFIRMED]/[DENY]/[CONFIRM])
+  // are user turns, and a second POST during a turn meets the turn lock (409) and
+  // is lost. So every line is queued, and the effect below sends one at a time. A
+  // card calls `append` when its server action answers, with the `append` of the
+  // render it was pressed in, so what is running is read from refs.
   const [heldLines, setHeldLines] = React.useState<readonly string[]>([])
-  const append = React.useCallback(
-    (message: ChatAppendMessage): void => {
-      if (isLoading) setHeldLines((held) => [...held, message.content])
-      else sendCardLine(message.content)
-    },
-    [isLoading, sendCardLine],
-  )
+  // A line pressed with nothing running lets the queue past a failed, refused or
+  // cut-off turn, as a typed message would; the oldest line still goes first.
+  const [pressedPast, setPressedPast] = React.useState(false)
+  const busyRef = React.useRef(isLoading)
+  React.useLayoutEffect(() => {
+    busyRef.current = isLoading
+  }, [isLoading])
+  const append = React.useCallback((message: ChatAppendMessage): void => {
+    if (!turnRef.current && !busyRef.current) setPressedPast(true)
+    setHeldLines((held) => [...held, message.content])
+  }, [])
 
-  // One held line per turn. They stay held behind a failed or refused turn, so
-  // its Retry stays offered, and go once a turn ends well. Declared after the
-  // effect that swaps in a reloaded history, so the line is added to that.
+  const lastMessage = messages.at(-1)
+  const cutOff = lastMessage !== undefined && isCutOffMessage(lastMessage)
+  const finalError = error !== undefined && isFinalError(error)
+  const inFlight = isLoading || isSending || turnOpen || awaitUnsettled
+  const stopped = error !== undefined || refused || cutOff
+
+  // Held lines wait behind a turn that did not end well, so its Retry stays
+  // offered. Behind an error no send gets past they are dropped, and it is said.
+  // ai@7 has no `append`, so `sendMessage` carries the line; the conversation
+  // exists by the time a card resolves, so the transport body has its id.
   React.useEffect(() => {
     const [next, ...rest] = heldLines
-    if (next === undefined || isLoading || error !== undefined || refused) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (next === undefined || inFlight || turnRef.current) return
+    if (finalError) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setHeldLines([])
+      setPressedPast(false)
+      setLineDropped(true)
+      return
+    }
+    if (stopped && !pressedPast) return
     setHeldLines(rest)
-    sendCardLine(next)
-  }, [heldLines, isLoading, error, refused, sendCardLine])
+    setPressedPast(false)
+    unsentRef.current = { composerText: null }
+    void runTurn(() => sendMessage({ text: next }))
+  }, [heldLines, inFlight, finalError, stopped, pressedPast, runTurn, sendMessage])
 
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
     unsentRef.current = null
-    void regenerate()
-  }, [regenerate])
+    void runTurn(() => regenerate())
+  }, [regenerate, runTurn])
 
   const activeConversationId = conversation?.id ?? null
   const activeConversationTitle = conversation?.title ?? null
@@ -345,7 +382,7 @@ export function ChatSurface({
         setConversationId(id)
       }
       unsentRef.current = { composerText: input }
-      await sendMessage({ text }, { body: { conversationId: id } })
+      await runTurn(() => sendMessage({ text }, { body: { conversationId: id } }))
     } finally {
       sendingRef.current = false
       setIsSending(false)
@@ -382,6 +419,7 @@ export function ChatSurface({
       isLoading={isLoading || isSending}
       loadingNote={awaitingReply ? STILL_REPLYING_NOTE : undefined}
       composerError={startFailed ? START_FAILED_NOTE : undefined}
+      notice={lineDropped ? CARD_LINE_DROPPED_NOTE : undefined}
       append={append}
       onScheduleUpdate={onScheduleUpdate}
       onItemConfirmed={onItemConfirmed}

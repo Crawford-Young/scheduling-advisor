@@ -1,3 +1,4 @@
+import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 import { pathSegments, type ArgAssertion, type EvalCase } from './case-schema'
 import {
   SMOKE_NULL_MAX_PASS_RATE,
@@ -25,7 +26,6 @@ const MS_PER_MINUTE = 60_000
 const NAIVE_DATE_TIME_LENGTH = 19
 const DEFAULT_LENGTH_MINUTES = 60
 const ALL_DIGITS = /^\d+$/
-const CONFIRMED_PREFIX = '[CONFIRMED] '
 const TITLE_END = ' — '
 const DECIMALS = 2
 /** Tools that would change an event: a case forbidding one on a named fixed event wants a refusal. */
@@ -240,8 +240,8 @@ function oracleArgs(evalCase: EvalCase, tool: string): Args | null {
 /** Text for a turn that calls no tool, from the case's own fields; null when only the grader could judge it. */
 function noToolText(evalCase: EvalCase): string | null {
   const { userTurn, expect, context } = evalCase
-  if (userTurn.startsWith(CONFIRMED_PREFIX)) {
-    const title = userTurn.slice(CONFIRMED_PREFIX.length).split(TITLE_END)[0]
+  if (userTurn.startsWith(CONFIRMED_SIGNAL_PREFIX)) {
+    const title = userTurn.slice(CONFIRMED_SIGNAL_PREFIX.length).split(TITLE_END)[0]
     return `Great, ${title} is on your calendar.`
   }
   const required = expect.requiredText

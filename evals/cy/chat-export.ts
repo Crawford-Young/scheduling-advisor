@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
+import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 import { extractText } from '@/lib/chat/message-content'
 
 /**
@@ -497,7 +498,7 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
       counts.confirmedLine += 1
       const shifted = shiftIsoDate(date, shiftDays)
       if (shifted !== date) counts.date += 1
-      return `[CONFIRMED] ${scrubFreeText(title, shiftDays)} — ${shifted} ${start}–${end}${recurring ?? ''}`
+      return `${CONFIRMED_SIGNAL_PREFIX}${scrubFreeText(title, shiftDays)} — ${shifted} ${start}–${end}${recurring ?? ''}`
     }
     const confirm = CONFIRM_LINE.exec(line)
     if (confirm) {

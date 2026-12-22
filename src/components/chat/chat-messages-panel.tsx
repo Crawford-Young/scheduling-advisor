@@ -19,6 +19,7 @@ import { isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
+import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_PAYMENT_REQUIRED } from '@/lib/chat/final-error'
 import { SIGN_IN_AGAIN_LABEL, SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import { HTTP_CONFLICT, turnInFlightPlace } from '@/lib/chat/turn-in-flight'
 import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
@@ -55,6 +56,12 @@ function scrollBehavior(): ScrollBehavior {
 // cybond-specs#50: new content is followed only from this close to the end.
 const FOLLOW_THRESHOLD_PX = 80
 const JUMP_TO_LATEST_LABEL = 'Jump to latest message'
+// The log takes focus after a jump, so it is a named region.
+const LOG_LABEL = 'Chat messages'
+
+function isNearEnd({ scrollTop, scrollHeight, clientHeight }: HTMLElement): boolean {
+  return scrollHeight - scrollTop - clientHeight <= FOLLOW_THRESHOLD_PX
+}
 
 /** A user turn the person sees as their own send. */
 function isOwnLine(message: UIMessage): boolean {
@@ -62,12 +69,6 @@ function isOwnLine(message: UIMessage): boolean {
 }
 
 const RETRY_LABEL = 'Retry'
-// /api/chat refuses the request itself with these (bad body, conversation not
-// the caller's): a Retry resends the same request and fails the same way (#383).
-const HTTP_BAD_REQUEST = 400
-const HTTP_FORBIDDEN = 403
-// Out of tokens: the balance gate answers this until the balance changes (#464).
-const HTTP_PAYMENT_REQUIRED = 402
 
 /**
  * The one way on an error row offers in place of Retry: a click handler, a
@@ -233,6 +234,8 @@ export interface ChatMessagesPanelProps {
   readonly loadingNote?: string
   // Said at the composer when a send never left, e.g. a failed lazy create (#266).
   readonly composerError?: string
+  // Said above the composer, or above what replaces it (cybond-specs#50).
+  readonly notice?: string
   readonly append: (message: ChatAppendMessage) => void
   readonly onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
   readonly onItemConfirmed?: (
@@ -269,6 +272,7 @@ export function ChatMessagesPanel({
   isLoading,
   loadingNote,
   composerError,
+  notice,
   append,
   onScheduleUpdate,
   onItemConfirmed,
@@ -321,13 +325,26 @@ export function ChatMessagesPanel({
     if (sent.length > 0 || followingRef.current) scrollToLatest()
   }, [messages, scrollToLatest])
 
+  // Content that shrinks can bring the end into view with no scroll event, so
+  // the button is checked again when the log's content changes.
+  React.useEffect(() => {
+    const log = logRef.current!
+    const observer = new MutationObserver(() => {
+      if (followingRef.current || !isNearEnd(log)) return
+      followingRef.current = true
+      setScrolledUp(false)
+    })
+    observer.observe(log, { attributes: true, characterData: true, childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [])
+
   // Only an upward move stops following: a smooth scroll of our own reports
   // positions short of the end on its way down.
   function onScroll(e: React.UIEvent<HTMLDivElement>): void {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget
+    const { scrollTop } = e.currentTarget
     const movedUp = scrollTop < lastScrollTopRef.current
     lastScrollTopRef.current = scrollTop
-    const atEnd = scrollHeight - scrollTop - clientHeight <= FOLLOW_THRESHOLD_PX
+    const atEnd = isNearEnd(e.currentTarget)
     if (!atEnd && !movedUp) return
     followingRef.current = atEnd
     setScrolledUp(!atEnd)
@@ -355,6 +372,8 @@ export function ChatMessagesPanel({
         <div
           ref={logRef}
           tabIndex={-1}
+          role="region"
+          aria-label={LOG_LABEL}
           onScroll={onScroll}
           className="h-full space-y-4 overflow-y-auto p-4"
           data-testid="chat-scroll"
@@ -518,6 +537,12 @@ export function ChatMessagesPanel({
           </Button>
         )}
       </div>
+
+      {notice !== undefined && (
+        <div className="border-border border-t px-3 py-2">
+          <LiveNote text={notice} />
+        </div>
+      )}
 
       {inputReplacement ?? (
         <form onSubmit={handleSubmit} className="border-border border-t p-3">

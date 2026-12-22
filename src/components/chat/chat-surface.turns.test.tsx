@@ -1,0 +1,272 @@
+import * as React from 'react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { axe } from 'jest-axe'
+import { ChatSurface } from './chat-surface'
+import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import type { ConversationMessage } from '@/server/queries/conversations'
+
+// cybond-specs#50: card lines against the real useChat and the real panel. The
+// fetch stub holds the route's per-user turn lock and lets each test end a turn.
+
+const actionResolvers = vi.hoisted((): (() => void)[] => [])
+
+vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
+vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: vi.fn() }))
+vi.mock('@/server/actions/events', () => ({
+  createEvent: vi.fn(
+    () =>
+      new Promise((resolve) => {
+        actionResolvers.push(() => resolve({ data: { id: 'event-1' } }))
+      }),
+  ),
+}))
+vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
+vi.mock('@/components/chat/use-day-events', () => ({
+  useDayEvents: () => ({
+    range: { startHour: 6, endHour: 22 },
+    lookup: { status: 'ready', events: [] },
+  }),
+}))
+vi.mock('@/server/actions/tokens', () => ({ getTokenBalanceAction: vi.fn(async () => 50) }))
+vi.mock('@/server/actions/conversations', () => ({ setConversationTitle: vi.fn(async () => {}) }))
+
+type Ending = 'ok' | 'refused' | 'failed'
+
+interface Turn {
+  readonly content: string
+  readonly end: (ending?: Ending) => void
+}
+
+let turns: Turn[] = []
+let conflicts: string[] = []
+// A status here answers the next POST with that HTTP error instead of a stream.
+let nextStatus: number | undefined
+
+function stubRoute(): void {
+  let locked = false
+  vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+    const content = (JSON.parse(init.body) as { messages: { content: string }[] }).messages[0]!
+      .content
+    if (nextStatus !== undefined) {
+      const status = nextStatus
+      nextStatus = undefined
+      return new Response('{}', { status })
+    }
+    if (locked) {
+      conflicts.push(content)
+      return new Response('{"error":"turn_in_flight","here":true}', { status: 409 })
+    }
+    locked = true
+    const encoder = new TextEncoder()
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const send = (part: object): void =>
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(part)}\n\n`))
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c
+        send({ type: 'start' })
+      },
+    })
+    turns.push({
+      content,
+      end: (ending = 'ok') => {
+        locked = false
+        if (ending === 'failed') send({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
+        else {
+          send({ type: 'finish', finishReason: ending === 'ok' ? 'stop' : 'content-filter' })
+        }
+        controller.close()
+      },
+    })
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+  })
+}
+
+const sent = (): string[] => turns.map((t) => t.content)
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+}
+
+async function endTurn(index: number, ending?: Ending): Promise<void> {
+  await act(async () => turns[index]!.end(ending))
+  await settle()
+}
+
+const proposal = (id: string, title: string) => ({
+  toolCallId: id,
+  title,
+  date: '2027-01-05',
+  start: '09:00',
+  end: '10:00',
+})
+const CARDS = [proposal('a', 'Gym'), proposal('b', 'Run'), proposal('c', 'Swim')]
+const signal = (title: string): string => `[CONFIRMED] ${title} — 2027-01-05 09:00–10:00`
+
+interface Options {
+  readonly history?: readonly ConversationMessage[]
+  readonly awaitingReply?: boolean
+}
+
+function surface({ history = [], awaitingReply = false }: Options = {}): React.JSX.Element {
+  return (
+    <ChatSurface
+      conversation={{ id: 'conv-1', title: 'Plan' }}
+      initialMessages={history}
+      initialTokenBalance={50}
+      carriedProposals={CARDS}
+      awaitingReply={awaitingReply}
+    />
+  )
+}
+
+/** Press a card's confirm; its server action stays open. */
+async function press(title: string): Promise<void> {
+  fireEvent.click(screen.getByRole('button', { name: `Confirm: ${title}` }))
+  await settle()
+}
+
+/** Let the oldest open card action answer. */
+async function resolveAction(): Promise<void> {
+  await act(async () => actionResolvers.shift()!())
+  await settle()
+}
+
+async function confirm(title: string): Promise<void> {
+  await press(title)
+  await resolveAction()
+}
+
+async function type(text: string): Promise<void> {
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: text } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await settle()
+}
+
+const retryButton = (): HTMLElement | null => screen.queryByRole('button', { name: 'Retry' })
+const DROPPED = "Cy didn't get your last card response."
+
+describe('ChatSurface card lines against the real useChat', () => {
+  const originalScrollIntoView = Element.prototype.scrollIntoView
+
+  beforeEach(() => {
+    turns = []
+    conflicts = []
+    nextStatus = undefined
+    actionResolvers.length = 0
+    Element.prototype.scrollIntoView = () => {}
+    stubRoute()
+  })
+
+  afterEach(() => {
+    Element.prototype.scrollIntoView = originalScrollIntoView
+    vi.unstubAllGlobals()
+  })
+
+  it('sends two cards confirmed while idle one turn at a time', async () => {
+    render(surface())
+    await press('Gym')
+    await press('Run')
+    await resolveAction()
+    await resolveAction()
+    expect(sent()).toEqual([signal('Gym')])
+    await endTurn(0)
+    expect(sent()).toEqual([signal('Gym'), signal('Run')])
+    expect(conflicts).toEqual([])
+  })
+
+  it('holds a card whose action resolves after a typed send', async () => {
+    render(surface())
+    await press('Gym')
+    await type('Hello')
+    await resolveAction()
+    expect(sent()).toEqual(['Hello'])
+    await endTurn(0)
+    expect(sent()).toEqual(['Hello', signal('Gym')])
+    expect(conflicts).toEqual([])
+  })
+
+  it.each(['failed', 'refused'] as const)(
+    'keeps Retry offered when the turn ahead of a held line %s',
+    async (ending) => {
+      render(surface())
+      await type('Hello')
+      await confirm('Gym')
+      await endTurn(0, ending)
+      expect(sent()).toEqual(['Hello'])
+      expect(retryButton()).toBeInTheDocument()
+      fireEvent.click(retryButton()!)
+      await settle()
+      await endTurn(1)
+      expect(sent()).toEqual(['Hello', 'Hello', signal('Gym')])
+    },
+  )
+
+  it.each([
+    ['ends on the unanswered question', []],
+    ['ends on a cut-off marker', [{ id: 'm2', role: CUT_OFF_ROLE, content: '' }]],
+  ] as const)('offers Retry, not the held line, when a reload wait %s', async (_name, tail) => {
+    const question: ConversationMessage = { id: 'm1', role: 'user', content: 'Plan my week' }
+    const history = [question]
+    const view = render(surface({ history, awaitingReply: true }))
+    await confirm('Gym')
+    view.rerender(surface({ history: [...history, ...tail] }))
+    await settle()
+    expect(sent()).toEqual([])
+    expect(retryButton()).toBeInTheDocument()
+  })
+
+  it('sends the held line once the reply a reload waited for has landed', async () => {
+    const question: ConversationMessage = { id: 'm1', role: 'user', content: 'Plan my week' }
+    const view = render(surface({ history: [question], awaitingReply: true }))
+    await confirm('Gym')
+    expect(sent()).toEqual([])
+    view.rerender(
+      surface({ history: [question, { id: 'm2', role: 'assistant', content: 'Done.' }] }),
+    )
+    await settle()
+    expect(sent()).toEqual([signal('Gym')])
+  })
+
+  it('keeps first-in order for a card pressed beside an error row', async () => {
+    render(surface())
+    await type('Hello')
+    await confirm('Gym')
+    await endTurn(0, 'failed')
+    await confirm('Run')
+    expect(sent()).toEqual(['Hello', signal('Gym')])
+    await endTurn(1)
+    expect(sent()).toEqual(['Hello', signal('Gym'), signal('Run')])
+  })
+
+  it.each([400, 401, 402, 403])(
+    'drops held lines behind a %s with a notice instead of keeping them unsent',
+    async (status) => {
+      render(surface())
+      await press('Gym')
+      nextStatus = status
+      await type('Hello')
+      await resolveAction()
+      await waitFor(() => expect(screen.getByText(DROPPED)).toBeInTheDocument())
+      await confirm('Run')
+      expect(sent()).toEqual([])
+      expect(screen.getByText(DROPPED)).toBeInTheDocument()
+    },
+  )
+
+  it('clears the notice on the next send, with no accessibility violations beside it', async () => {
+    const view = render(surface())
+    await press('Gym')
+    nextStatus = 400
+    await type('Hello')
+    await resolveAction()
+    await waitFor(() => expect(screen.getByText(DROPPED)).toBeInTheDocument())
+    expect(await axe(view.container)).toHaveNoViolations()
+    await type('Again')
+    await waitFor(() => expect(screen.queryByText(DROPPED)).not.toBeInTheDocument())
+  })
+})
