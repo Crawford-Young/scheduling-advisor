@@ -51,6 +51,7 @@ describe('userBubbleText (cybond-specs#52)', () => {
     [denyLine('', ''), 'Declined'],
     ['[DENY] reason: too early', 'Declined\nReason: too early'],
     [`[DENY] ${SUMMARY} reason:  `, `Declined: ${SUMMARY}`],
+    ['[DENY] Pay reason: rent reason: too late', 'Declined: Pay reason: rent\nReason: too late'],
     ['[DENY]   ', 'Declined'],
   ])('reads the deny line %j as plain words', (stored, shown) => {
     expect(userBubbleText(stored)).toBe(shown)

@@ -154,11 +154,13 @@ const DECLINED_REASON_LABEL = 'Reason: '
  * deny line reads as plain words: `Declined: <summary>`, then the reason on its
  * own line when one was given; the bare `[DENY]` older cards sent reads
  * `Declined`. Display only: the stored row, and what the model reads, keep the
- * line as it was sent. Any other text shows as it was typed.
+ * line as it was sent. The reason comes last, so the split is at the last
+ * marker: a summary holding the marker text stays whole. Any other text shows
+ * as it was typed.
  */
 export function userBubbleText(text: string): string {
   if (text !== DENY_SIGNAL && !text.startsWith(DENY_SIGNAL_PREFIX)) return text
-  const marker = text.indexOf(DENY_REASON_MARKER)
+  const marker = text.lastIndexOf(DENY_REASON_MARKER)
   const summary = text.slice(DENY_SIGNAL.length, marker === -1 ? undefined : marker).trim()
   const reason = marker === -1 ? '' : text.slice(marker + DENY_REASON_MARKER.length).trim()
   const declined = summary ? `${DECLINED_LABEL}: ${summary}` : DECLINED_LABEL

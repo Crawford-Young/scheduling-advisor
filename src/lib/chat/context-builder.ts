@@ -47,9 +47,9 @@ function repeatingSeriesLines(seriesList: readonly SeriesRowDb[]): string {
 }
 
 /**
- * Volatile chat context block (dates + this-week user data). It travels OUTSIDE
- * the cached system prefix, so its churn never invalidates the prompt cache;
- * mode `buildSystem()` output stays byte-stable independently of this.
+ * Volatile chat context block (dates + this-week user data). It opens the newest
+ * user turn, after the history cache mark, so its churn never invalidates the
+ * cached prefix; mode `buildSystem()` output stays byte-stable independently.
  */
 export async function buildContextBlock(timezone: string, now: Date = new Date()): Promise<string> {
   const session = await auth()
