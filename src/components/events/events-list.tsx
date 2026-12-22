@@ -1,10 +1,13 @@
 'use client'
-// The Events list (#802): one scrolling list in three groups — Upcoming,
-// Recurring and Past — each under an h2 toggle naming its count. Upcoming and
-// Recurring open and close in place, remembered on this device; Past is
+// The Events list (#802): one scrolling list in three groups — Recurring,
+// Upcoming and Past — each under an h2 toggle naming its count, with a row of
+// jump chips above them. Recurring and Upcoming open and close in place,
+// remembered on this device (keyed by group, so the order never mixes them
+// up); Upcoming shows its first rows and a "Show N more" button. Past is
 // closed by default and its open state is the URL (`?past=1`), so its rows are
 // read only on request and a row action's refresh keeps them current.
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { CalendarRange, ChevronDown } from 'lucide-react'
@@ -42,6 +45,19 @@ const GROUP_LABELS: Readonly<Record<GroupKey, string>> = {
   upcoming: 'Upcoming',
   recurring: 'Recurring',
   past: 'Past',
+}
+
+/** The groups in the order they show (and their jump chips run). */
+const GROUP_ORDER: readonly GroupKey[] = ['recurring', 'upcoming', 'past']
+
+/** Upcoming's rows shown before its "Show N more" button. */
+export const FIRST_UPCOMING_ROWS = 10
+
+const FOCUSABLE = 'button, [href], input, [tabindex]:not([tabindex="-1"])'
+
+/** The id of a group's section, the target of its jump chip. */
+function sectionId(group: GroupKey): string {
+  return `events-${group}`
 }
 
 /** Choices made this page load; they win, since storage may have refused them. */
@@ -104,6 +120,8 @@ interface GroupSectionProps extends Omit<EventsListProps, 'groups' | 'view'> {
   readonly onToggle: () => void
   /** Shown in place of the rows while an opened group's rows are on their way. */
   readonly loading?: boolean
+  /** Rows shown before a "Show N more" button; every row when unset. */
+  readonly firstRows?: number
 }
 
 function GroupSection({
@@ -112,6 +130,7 @@ function GroupSection({
   open,
   onToggle,
   loading = false,
+  firstRows,
   use24h,
   shareDetailsByDefault,
   timeZone,
@@ -121,8 +140,22 @@ function GroupSection({
   const regionId = `${id}-rows`
   const toggleId = `${id}-toggle`
   const label = GROUP_LABELS[group]
+  const listRef = React.useRef<HTMLUListElement>(null)
+  const [showAll, setShowAll] = React.useState(false)
+  const shown = showAll || firstRows === undefined ? data.rows : data.rows.slice(0, firstRows)
+  const hidden = data.rows.length - shown.length
+
+  const showRest = (): void => {
+    // Rendered at once, so focus can move into the first row revealed, where
+    // the button was, instead of dropping to the page.
+    flushSync(() => setShowAll(true))
+    listRef.current?.children[shown.length]?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
+  }
+
   return (
-    <section aria-labelledby={headingId} className="space-y-2">
+    // No gap under the heading: its 44px toggle already leaves 12px under the label, the
+    // same as an entry's padding, so the first entry (no top padding) sits centred.
+    <section id={sectionId(group)} aria-labelledby={headingId} className="scroll-mt-4">
       <h2 id={headingId} className="text-sm font-semibold">
         <button
           id={toggleId}
@@ -148,8 +181,8 @@ function GroupSection({
             Loading past events…
           </p>
         ) : (
-          <ul aria-labelledby={toggleId}>
-            {data.rows.map((row) => (
+          <ul ref={listRef} aria-labelledby={toggleId}>
+            {shown.map((row) => (
               <EventCard
                 key={keyOf(row)}
                 row={row}
@@ -160,13 +193,40 @@ function GroupSection({
             ))}
           </ul>
         )}
-        {data.count > data.rows.length && data.rows.length > 0 && (
+        {hidden > 0 && (
+          <Button variant="outline" className="min-h-11" onClick={showRest}>
+            {`Show ${hidden} more`}
+          </Button>
+        )}
+        {hidden === 0 && data.count > data.rows.length && data.rows.length > 0 && (
           <p className="text-muted-foreground text-sm">
             {`Showing ${data.rows.length} of ${data.count}. Search to narrow the list.`}
           </p>
         )}
       </div>
     </section>
+  )
+}
+
+interface JumpChipsProps {
+  readonly groups: EventGroupsData
+}
+
+/** A link to each group shown, by name and count; scrolls with the page. */
+function JumpChips({ groups }: JumpChipsProps): React.JSX.Element {
+  return (
+    <nav aria-label="Event groups" className="flex flex-wrap gap-2">
+      {GROUP_ORDER.filter((group) => groups[group].count > 0).map((group) => (
+        <a
+          key={group}
+          href={`#${sectionId(group)}`}
+          className="border-border hover:bg-muted focus-visible:ring-ring inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-sm focus-visible:ring-2 focus-visible:outline-none"
+        >
+          {GROUP_LABELS[group]}{' '}
+          <span className="text-muted-foreground tabular-nums">{groups[group].count}</span>
+        </a>
+      ))}
+    </nav>
   )
 }
 
@@ -237,7 +297,8 @@ export function EventsList({
 
   return (
     <div className="space-y-6">
-      {(['upcoming', 'recurring'] as const).map(
+      <JumpChips groups={groups} />
+      {(['recurring', 'upcoming'] as const).map(
         (group) =>
           groups[group].count > 0 && (
             <GroupSection
@@ -246,6 +307,7 @@ export function EventsList({
               data={groups[group]}
               open={!closed[group]}
               onToggle={() => rememberClosed(group, !closed[group])}
+              firstRows={group === 'upcoming' ? FIRST_UPCOMING_ROWS : undefined}
               {...display}
             />
           ),

@@ -10,6 +10,7 @@ import {
   deleteSession,
   deleteUser,
   eventsTableOneOffTitle,
+  executeRaw,
   seedEventsTableUser,
   trackedFlags,
   type EventsTableUser,
@@ -21,11 +22,13 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 
-// cybond-specs#30, #802: /events lists every series and one-off in one
-// scrolling list of three groups (Upcoming, Recurring, Past), each under an h2
-// toggle naming its count, with search, Type and Tracking filters and a
-// per-entry track switch. Search, filters and an open Past live in the URL;
-// Upcoming and Recurring remember being closed on the device. Each test signs
+// cybond-specs#30, #53, #802: /events lists every series and one-off in one
+// scrolling list of three groups (Recurring, Upcoming, Past), each under an h2
+// toggle naming its count, reached from jump chips, with search, Type,
+// Tracking and Sort controls and a per-entry track switch. Upcoming shows its
+// first 10 entries and a button for the rest. Search, filters, the sort and
+// an open Past live in the URL; Recurring and Upcoming remember being closed
+// on the device. Each test signs
 // in as its OWN fresh user (`seedEventsTableUser`: 21 upcoming, 3 recurring,
 // 4 past), so a toggle never touches rows another spec reads and the counts
 // are exact. Every entry renders once, at every width.
@@ -60,6 +63,8 @@ const PHONE = { width: 375, height: PHONE_HEIGHT } as const
 // Narrow Android, iPhone mini/SE-class and Plus/Max-class widths, all below `sm`.
 const PHONE_WIDTHS = [320, 375, 414] as const
 const DESKTOP = { width: 1280, height: 800 } as const
+// The laptop width the uneven two-line rows were reported at (cybond-specs#53).
+const LAPTOP = { width: 1512, height: 749 } as const
 const MIN_TAP_PX = 44
 // A 44px box can measure 43.9999 after fractional layout; that is not a smaller target.
 const LAYOUT_ROUNDING_PX = 0.01
@@ -78,6 +83,25 @@ const PAST_TITLES = [
 // The three past one-offs: everything in Past but the ended series.
 const PAST_ONE_OFFS = PAST_TITLES.length - 1
 const SEARCH_MATCHES = ['One-off 20', 'One-off 21']
+// Upcoming's entries before its "Show N more" button.
+const FIRST_UPCOMING_ROWS = 10
+const RECURRING_BY_NAME = [
+  EVENTS_TABLE_TITLES.reading,
+  EVENTS_TABLE_TITLES.mobility,
+  EVENTS_TABLE_TITLES.standup,
+]
+const PAST_BY_NAME = [
+  EVENTS_TABLE_PAST_TITLES.checkup,
+  EVENTS_TABLE_PAST_TITLES.swap,
+  EVENTS_TABLE_PAST_TITLES.early,
+  EVENTS_TABLE_PAST_TITLES.course,
+]
+// Made-up titles that wrap to two lines on a laptop-width row, one led by an emoji.
+const LONG_EMOJI_TITLE = '🚲 Pick up the replacement bicycle parts from the shop before it closes'
+const LONG_TITLE = 'Return the borrowed camping stove and the folding chairs to the neighbours'
+// Whole-pixel layout can leave a line a pixel off centre; the fault measured 25px above, 16 below.
+const CENTRED_TOLERANCE_PX = 2
+const HOUR_MS = 3_600_000
 const GROUP_STORAGE_PREFIX = 'events-group-'
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
@@ -161,6 +185,54 @@ async function fitsWidth(page: Page): Promise<readonly boolean[]> {
   )
 }
 
+/** Adds one-offs to the user's Upcoming, an hour apart from an hour from now, so they lead it. */
+async function addUpcomingOneOffs(userId: string, titles: readonly string[]): Promise<void> {
+  const half = HOUR_MS / 2
+  const values = titles.map((title, index) => {
+    const start = Date.now() + (index + 1) * HOUR_MS
+    const quoted = title.replaceAll("'", "''")
+    return `('${userId}', '${quoted}', '${new Date(start).toISOString()}', '${new Date(start + half).toISOString()}')`
+  })
+  await executeRaw(
+    `insert into events (user_id, title, start_at, end_at) values ${values.join(', ')}`,
+  )
+}
+
+interface TitleGaps {
+  readonly lines: number
+  /** From what is above (the group heading's label, or the divider over the entry) to the title's text. */
+  readonly above: number
+  /** From the title's text to the entry's divider. */
+  readonly below: number
+}
+
+/** How far the entry `title`'s text sits from what is above and below it, by its line boxes. */
+async function titleGaps(page: Page, title: string): Promise<TitleGaps> {
+  return page.evaluate((text) => {
+    const textRects = (node: Node): DOMRect[] => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      return [...range.getClientRects()]
+    }
+    const heading = [...document.querySelectorAll('h3')].find((h) => h.textContent === text)!
+    const item = heading.closest('li')!
+    const lines = textRects(heading)
+    const label = [...item.closest('section')!.querySelector('h2 button')!.childNodes].find(
+      (node) => node.nodeType === Node.TEXT_NODE,
+    )!
+    const top = item.previousElementSibling
+      ? item.getBoundingClientRect().top
+      : Math.max(...textRects(label).map((rect) => rect.bottom))
+    const divider =
+      item.getBoundingClientRect().bottom - parseFloat(getComputedStyle(item).borderBottomWidth)
+    return {
+      lines: lines.length,
+      above: lines[0]!.top - top,
+      below: divider - lines.at(-1)!.bottom,
+    }
+  }, title)
+}
+
 /** Asserts `target` lies wholly inside the viewport's width and is at least 44px both ways. */
 async function expectTapTargetInView(page: Page, target: Locator): Promise<void> {
   const box = await target.boundingBox()
@@ -172,11 +244,11 @@ async function expectTapTargetInView(page: Page, target: Locator): Promise<void>
   expect(box!.height).toBeGreaterThanOrEqual(MIN_TAP_PX - LAYOUT_ROUNDING_PX)
 }
 
-test('lists Upcoming, Recurring and Past under toggles naming their counts', async ({ page }) => {
+test('lists Recurring, Upcoming and Past under toggles naming their counts', async ({ page }) => {
   await openEvents(page)
   await expectGroups(page, [
-    `Upcoming, ${EVENTS_TABLE_ONE_OFFS}`,
     `Recurring, ${RECURRING_TITLES.length}`,
+    `Upcoming, ${EVENTS_TABLE_ONE_OFFS}`,
     `Past, ${PAST_TITLES.length}`,
   ])
   await expect(toggle(page, 'Upcoming')).toHaveAccessibleName(`Upcoming, ${EVENTS_TABLE_ONE_OFFS}`)
@@ -192,20 +264,75 @@ test('lists Upcoming, Recurring and Past under toggles naming their counts', asy
   await expect(toggle(page, 'Recurring')).toHaveAttribute('aria-expanded', 'true')
   await expect(toggle(page, 'Past')).toHaveAttribute('aria-expanded', 'false')
 
-  // Upcoming soonest first; Recurring by next session (all next Monday:
-  // 07:00, 09:30, 21:00); Past's rows are not read while it is closed.
-  await expect(entries(page, 'Upcoming')).toHaveCount(EVENTS_TABLE_ONE_OFFS)
+  // Recurring by next session (all next Monday: 07:00, 09:30, 21:00);
+  // Upcoming soonest first, its first 10 only; Past's rows are not read while it is closed.
+  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
+  await expect(entries(page, 'Upcoming')).toHaveCount(FIRST_UPCOMING_ROWS)
   await expect(titlesOf(page, 'Upcoming').first()).toHaveText(eventsTableOneOffTitle(1))
   await expect(titlesOf(page, 'Upcoming').last()).toHaveText(
-    eventsTableOneOffTitle(EVENTS_TABLE_ONE_OFFS),
+    eventsTableOneOffTitle(FIRST_UPCOMING_ROWS),
   )
-  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
   await expect(entries(page, 'Past')).toHaveCount(0)
   for (const title of PAST_TITLES) await expect(entry(page, title)).toHaveCount(0)
   // Every entry once: no second layout hidden at this width.
   await expect(
     page.getByRole('heading', { level: 3, name: eventsTableOneOffTitle(1), exact: true }),
   ).toHaveCount(1)
+})
+
+test('Upcoming shows its first 10, and a button says how many more it holds', async ({ page }) => {
+  await openEvents(page)
+  const more = page.getByRole('button', {
+    name: `Show ${EVENTS_TABLE_ONE_OFFS - FIRST_UPCOMING_ROWS} more`,
+  })
+  await expect(async () => {
+    await more.click()
+    await expect(entries(page, 'Upcoming')).toHaveCount(EVENTS_TABLE_ONE_OFFS, {
+      timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
+    })
+  }).toPass()
+  await expect(more).toHaveCount(0)
+  await expect(titlesOf(page, 'Upcoming').last()).toHaveText(
+    eventsTableOneOffTitle(EVENTS_TABLE_ONE_OFFS),
+  )
+  // Focus lands on the first entry revealed, where the button was.
+  await expect(
+    entry(page, eventsTableOneOffTitle(FIRST_UPCOMING_ROWS + 1)).locator(':focus'),
+  ).toHaveCount(1)
+})
+
+test('the jump chips count each group and lead to it', async ({ page }) => {
+  await openEvents(page)
+  const chips = page.getByRole('navigation', { name: 'Event groups' }).getByRole('link')
+  await expect(chips).toHaveText([
+    `Recurring ${RECURRING_TITLES.length}`,
+    `Upcoming ${EVENTS_TABLE_ONE_OFFS}`,
+    `Past ${PAST_TITLES.length}`,
+  ])
+  await chips.filter({ hasText: 'Past' }).click()
+  await expect(page).toHaveURL(/\/events#events-past$/)
+  await expect(toggle(page, 'Past')).toBeInViewport()
+})
+
+test('sorts each group by name from the toolbar, kept in the URL', async ({ page }) => {
+  await openEvents(page, '/events?past=1')
+  await choose(page, 'Sort', 'Name', /[?&]sort=name&past=1$/)
+  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_BY_NAME)
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_BY_NAME)
+  // The groups keep their order; only the entries inside them move.
+  await expectGroups(page, [
+    `Recurring, ${RECURRING_TITLES.length}`,
+    `Upcoming, ${EVENTS_TABLE_ONE_OFFS}`,
+    `Past, ${PAST_TITLES.length}`,
+  ])
+
+  await page.reload()
+  await expect(page.getByRole('combobox', { name: 'Sort' })).toHaveText('Sort: Name')
+  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_BY_NAME)
+
+  await choose(page, 'Sort', 'Date', /\/events\?past=1$/)
+  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
 })
 
 test('a group closes and opens in place, remembered on this device', async ({ page }) => {
@@ -269,7 +396,7 @@ test('searches titles across the groups once typing pauses', async ({ page }) =>
   // Clearing keeps Past open.
   await expect(page).toHaveURL(/\/events\?past=1$/)
   await expect(search).toHaveValue('')
-  await expect(entries(page, 'Upcoming')).toHaveCount(EVENTS_TABLE_ONE_OFFS)
+  await expect(entries(page, 'Upcoming')).toHaveCount(FIRST_UPCOMING_ROWS)
   await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
 })
 
@@ -376,7 +503,7 @@ test('closing the ?edit= dialog drops the param, and following the link again re
 
 test('an ?edit= id that is not one of the viewer’s series is ignored', async ({ page }) => {
   await openEvents(page, '/events?edit=00000000-0000-4000-8000-000000000000')
-  await expect(entries(page, 'Upcoming')).toHaveCount(EVENTS_TABLE_ONE_OFFS)
+  await expect(entries(page, 'Upcoming')).toHaveCount(FIRST_UPCOMING_ROWS)
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
@@ -446,6 +573,28 @@ test.describe('on a 375px phone', () => {
     await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
     await expect(toggle(page, 'Upcoming')).toHaveCount(0)
     expect(await fitsWidth(page)).toEqual([true, true])
+  })
+})
+
+test.describe('at a 1512px laptop width', () => {
+  test.use({ viewport: LAPTOP, deviceScaleFactor: 2 })
+
+  test('a two-line title sits centred in its entry, emoji-led or not, first or not', async ({
+    page,
+    eventsUser,
+  }) => {
+    await addUpcomingOneOffs(eventsUser.id, [LONG_EMOJI_TITLE, LONG_TITLE])
+    await openEvents(page)
+    // The emoji-led title leads Upcoming, right under the group heading.
+    await expect(titlesOf(page, 'Upcoming').first()).toHaveText(LONG_EMOJI_TITLE)
+    for (const title of [LONG_EMOJI_TITLE, LONG_TITLE]) {
+      const gaps = await titleGaps(page, title)
+      expect(gaps.lines, title).toBe(2)
+      expect(
+        Math.abs(gaps.above - gaps.below),
+        `${title}: ${gaps.above}px above, ${gaps.below}px below`,
+      ).toBeLessThanOrEqual(CENTRED_TOLERANCE_PX)
+    }
   })
 })
 

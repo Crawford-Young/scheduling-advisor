@@ -318,6 +318,44 @@ describe('getEventTable', () => {
     }
   })
 
+  it('sorted by name: each group A–Z by title, case-insensitive, then its own date order', async () => {
+    serve({
+      counts: { recurring: 1, upcoming: 1, eventsPast: 1 },
+      upcoming: [eventRow('e1', 'Dentist')],
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      pastKeys: [['event', 'e2']],
+      pastEvents: [eventRow('e2', 'Checkup')],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    await getEventTable(view({ sort: 'name', past: true }), NOW, ZONE)
+
+    expect(upcomingCall().sql).toMatch(
+      /order by lower\("events"."title"\) asc, "events"."start_at" asc nulls last, "events"."id" asc limit \$\d+/,
+    )
+    expect(callWith('"next_start"').sql).toMatch(
+      /order by lower\("event_series"."title"\) asc, "next_start" asc nulls last, "event_series"."id" asc limit \$\d+/,
+    )
+    expect(callWith('"past_at"').sql).toMatch(
+      /order by "sort_title" asc, "past_at" desc nulls last, "id" asc\s+limit \$\d+/,
+    )
+    // Sorted before the cap, so the rows past the first ones go on in the same order.
+    for (const call of [upcomingCall(), callWith('"next_start"'), callWith('"past_at"')]) {
+      expect(limitOf(call)).toBe(EVENTS_GROUP_LIMIT)
+    }
+  })
+
+  it('sorted by name with one kind filtered out: Past keys still go A–Z', async () => {
+    serve({ counts: { seriesPast: 1 }, pastKeys: [['series', 's1']], pastSeries: [] })
+    const { getEventTable } = await import('./event-table')
+
+    await getEventTable(view({ sort: 'name', type: 'repeating', past: true }), NOW, ZONE)
+
+    expect(callWith('"past_at"').sql).toMatch(
+      /order by "sort_title" asc, "past_at" desc nulls last/,
+    )
+  })
+
   it('a series comes next at its earliest occurrence after now', async () => {
     serve({ counts: { recurring: 1 }, recurring: [[seriesRow('s1', 'Run'), NEXT]] })
     const { getEventTable } = await import('./event-table')

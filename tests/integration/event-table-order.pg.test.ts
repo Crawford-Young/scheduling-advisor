@@ -305,6 +305,28 @@ describe('the Events list, in groups', () => {
     })
   })
 
+  it('sorted by name: every group A–Z by title, case aside, with the same counts', async () => {
+    expect(await groups(OWNER, { sort: 'name', past: true })).toEqual({
+      upcoming: {
+        titles: ['All day today', 'alpha', 'Beta', 'Dentist', 'In progress', 'No time'],
+        count: 6,
+      },
+      recurring: { titles: ['empty series', 'Late end', 'Run', 'Swim', 'Yoga'], count: 5 },
+      past: {
+        titles: [
+          'Completed call',
+          'Course',
+          'Done to-do',
+          'Ended',
+          'Ends now',
+          'No end',
+          'Past lunch',
+        ],
+        count: 7,
+      },
+    })
+  })
+
   it('Past closed: its count, but none of its rows', async () => {
     const { past } = await groups(OWNER)
 

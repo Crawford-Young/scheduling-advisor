@@ -11,7 +11,7 @@ import {
   seriesActionsRow,
   seriesTableRow,
 } from '../../../tests/mocks/events-table-fixtures'
-import type { EventGroupsData } from './event-table-rows'
+import type { EventGroupsData, EventListRowData } from './event-table-rows'
 import {
   EVENT_GROUP_STORAGE_PREFIX,
   EventsList,
@@ -61,6 +61,24 @@ function props(
   }
 }
 
+const FIRST_UPCOMING_ROWS = 10
+
+/** `n` Upcoming one-offs titled `Errand 01`, `Errand 02`, … in that order. */
+function errands(n: number): EventListRowData[] {
+  return Array.from({ length: n }, (_, index) => {
+    const number = String(index + 1).padStart(2, '0')
+    return eventTableRow({
+      event: eventActionsRow({ id: `evt-e${number}`, title: `Errand ${number}` }),
+    })
+  })
+}
+
+function titlesIn(list: HTMLElement): string[] {
+  return within(list)
+    .getAllByRole('heading', { level: 3 })
+    .map((heading) => heading.textContent ?? '')
+}
+
 function toggle(name: RegExp): HTMLElement {
   return screen.getByRole('button', { name })
 }
@@ -83,14 +101,14 @@ afterEach(() => {
 })
 
 describe('EventsList — groups', () => {
-  it('lists Upcoming, Recurring and Past in that order, each an h2 toggle naming its count', () => {
+  it('lists Recurring, Upcoming and Past in that order, each an h2 toggle naming its count', () => {
     render(<EventsList {...props()} />)
     const headings = screen.getAllByRole('heading', { level: 2 })
     // Each heading holds one toggle, named by its own label.
     const names = headings.map((heading) =>
       within(heading).getByRole('button').getAttribute('aria-label'),
     )
-    expect(names).toEqual(['Upcoming, 2', 'Recurring, 1', 'Past, 4'])
+    expect(names).toEqual(['Recurring, 1', 'Upcoming, 2', 'Past, 4'])
     for (const name of names) expect(toggle(new RegExp(`^${name}$`))).toBeInTheDocument()
     expect(toggle(/^Upcoming, 2$/)).toHaveAttribute('aria-expanded', 'true')
     expect(toggle(/^Recurring, 1$/)).toHaveAttribute('aria-expanded', 'true')
@@ -167,6 +185,13 @@ describe('EventsList — collapsing Upcoming and Recurring', () => {
     expect(window.localStorage.getItem(`${EVENT_GROUP_STORAGE_PREFIX}recurring`)).toBeNull()
   })
 
+  it('keeps a state stored before the reorder: each group is keyed by name, not place', () => {
+    window.localStorage.setItem(`${EVENT_GROUP_STORAGE_PREFIX}upcoming`, 'closed')
+    render(<EventsList {...props()} />)
+    expect(toggle(/^Recurring/)).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('reads a group stored closed in its first render, with no open-then-closed flash', () => {
     window.localStorage.setItem(`${EVENT_GROUP_STORAGE_PREFIX}upcoming`, 'closed')
     // Upcoming's state as each commit painted it.
@@ -196,8 +221,8 @@ describe('EventsList — collapsing Upcoming and Recurring', () => {
       button.getAttribute('aria-expanded'),
     ])
     expect(expanded).toEqual([
-      ['Upcoming, 2', 'true'],
       ['Recurring, 1', 'true'],
+      ['Upcoming, 2', 'true'],
       ['Past, 4', 'false'],
     ])
   })
@@ -297,6 +322,119 @@ describe('EventsList — Past', () => {
   })
 })
 
+describe('EventsList — jump chips', () => {
+  it('links to each group by name and count, in the order the groups show', () => {
+    render(<EventsList {...props()} />)
+    const nav = screen.getByRole('navigation', { name: 'Event groups' })
+    const links = within(nav).getAllByRole('link')
+    expect(links.map((link) => link.textContent)).toEqual(['Recurring 1', 'Upcoming 2', 'Past 4'])
+    for (const [link, name] of [
+      [links[0], /^Recurring/],
+      [links[1], /^Upcoming/],
+      [links[2], /^Past/],
+    ] as const) {
+      const target = link?.getAttribute('href')?.replace(/^#/, '') ?? ''
+      const section = document.getElementById(target)
+      expect(section?.tagName).toBe('SECTION')
+      expect(within(section as HTMLElement).getByRole('button', { name })).toBeInTheDocument()
+    }
+    // Scrolls with the page: no sticky bar over the list.
+    expect(nav).not.toHaveClass('sticky')
+  })
+
+  it('leaves out a chip for a group that is not shown', () => {
+    render(<EventsList {...props({ groups: groups({ past: { rows: [], count: 0 } }) })} />)
+    const nav = screen.getByRole('navigation', { name: 'Event groups' })
+    expect(
+      within(nav)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['Recurring 1', 'Upcoming 2'])
+  })
+
+  it('keeps every chip a 44px target', () => {
+    render(<EventsList {...props()} />)
+    const nav = screen.getByRole('navigation', { name: 'Event groups' })
+    for (const link of within(nav).getAllByRole('link')) expect(link).toHaveClass('min-h-11')
+  })
+})
+
+describe('EventsList — Upcoming shows its first rows', () => {
+  it(`shows the first ${FIRST_UPCOMING_ROWS}, then a button naming how many more`, () => {
+    render(
+      <EventsList {...props({ groups: groups({ upcoming: { rows: errands(17), count: 17 } }) })} />,
+    )
+    const list = screen.getByRole('list', { name: 'Upcoming, 17' })
+    expect(titlesIn(list)).toEqual(errands(FIRST_UPCOMING_ROWS).map((row) => row.event.title))
+    expect(screen.getByRole('button', { name: 'Show 7 more' })).toHaveClass('min-h-11')
+  })
+
+  it('reveals the rest in the same order and moves focus into the first revealed row', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventsList {...props({ groups: groups({ upcoming: { rows: errands(17), count: 17 } }) })} />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Show 7 more' }))
+
+    const list = screen.getByRole('list', { name: 'Upcoming, 17' })
+    expect(titlesIn(list)).toEqual(errands(17).map((row) => row.event.title))
+    expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull()
+    const eleventh = within(list).getAllByRole('listitem')[FIRST_UPCOMING_ROWS]
+    expect(eleventh?.contains(document.activeElement)).toBe(true)
+  })
+
+  it(`shows no button for ${FIRST_UPCOMING_ROWS} rows or fewer`, () => {
+    render(
+      <EventsList
+        {...props({
+          groups: groups({
+            upcoming: { rows: errands(FIRST_UPCOMING_ROWS), count: FIRST_UPCOMING_ROWS },
+          }),
+        })}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull()
+  })
+
+  it('names the hidden matches of a search, never hiding them silently', () => {
+    render(
+      <EventsList
+        {...props(
+          { groups: groups({ upcoming: { rows: errands(12), count: 12 } }) },
+          { q: 'errand', tracking: 'untracked' },
+        )}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Show 2 more' })).toBeVisible()
+  })
+
+  it('cuts only Upcoming: Recurring and Past show every row they were given', () => {
+    const many = Array.from({ length: 12 }, (_, index) =>
+      seriesTableRow({ series: seriesActionsRow({ id: `ser-${index}`, title: `Habit ${index}` }) }),
+    )
+    render(
+      <EventsList
+        {...props(
+          {
+            groups: groups({
+              recurring: { rows: many, count: 12 },
+              past: { rows: many, count: 12 },
+            }),
+          },
+          { past: true },
+        )}
+      />,
+    )
+    expect(
+      within(screen.getByRole('list', { name: 'Recurring, 12' })).getAllByRole('listitem'),
+    ).toHaveLength(12)
+    expect(
+      within(screen.getByRole('list', { name: 'Past, 12' })).getAllByRole('listitem'),
+    ).toHaveLength(12)
+  })
+})
+
 describe('EventsList — a group longer than it shows', () => {
   it('names how many it shows of how many, and points to search', () => {
     render(
@@ -309,6 +447,19 @@ describe('EventsList — a group longer than it shows', () => {
     const region = listOf(/^Upcoming/)
     expect(region).toHaveTextContent('Showing 2 of 340. Search to narrow the list.')
     expect(listOf(/^Recurring/)).not.toHaveTextContent('Showing')
+  })
+
+  it('over the cap, names the rows it can show first, and the full count once they are shown', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventsList
+        {...props({ groups: groups({ upcoming: { rows: errands(30), count: 340 } }) })}
+      />,
+    )
+    expect(listOf(/^Upcoming/)).not.toHaveTextContent('Showing')
+
+    await user.click(screen.getByRole('button', { name: 'Show 20 more' }))
+    expect(listOf(/^Upcoming/)).toHaveTextContent('Showing 30 of 340. Search to narrow the list.')
   })
 
   it('says nothing of a count for a closed Past, whose rows were never read', () => {
@@ -352,6 +503,13 @@ describe('EventsList — axe', () => {
       <EventsList
         {...props({ groups: groups({ upcoming: { rows: groups().upcoming.rows, count: 340 } }) })}
       />,
+    )
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('has no violations with Upcoming cut to its first rows', async () => {
+    const { container } = render(
+      <EventsList {...props({ groups: groups({ upcoming: { rows: errands(12), count: 12 } }) })} />,
     )
     expect(await axe(container)).toHaveNoViolations()
   })
