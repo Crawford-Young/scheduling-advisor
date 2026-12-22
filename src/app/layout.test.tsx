@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { INTRO_GATE_SCRIPT } from '@/lib/intro-preference'
+import { TOAST_DESKTOP_BOTTOM } from '@/lib/tab-bar'
 import RootLayout from './layout'
 import NotFound from './not-found'
 
@@ -14,9 +15,10 @@ vi.mock('@vercel/speed-insights/next', () => ({
 }))
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
-  Toaster: (props: { readonly mobileOffset?: { readonly bottom?: string } }) => (
-    <i data-toaster={props.mobileOffset?.bottom} />
-  ),
+  Toaster: (props: {
+    readonly offset?: { readonly bottom?: string }
+    readonly mobileOffset?: { readonly bottom?: string }
+  }) => <i data-toaster={props.mobileOffset?.bottom} data-offset={props.offset?.bottom} />,
 }))
 
 async function renderRoot(children: React.ReactNode): Promise<string> {
@@ -74,5 +76,10 @@ describe('RootLayout — toasts', () => {
     const html = await renderRoot(<p>page</p>)
     expect(html.match(/data-toaster/g)).toHaveLength(1)
     expect(html).toContain('data-toaster="calc(var(--tab-bar-clearance) + 0.5rem)"')
+  })
+
+  it('lifts desktop toasts by the offset that clears the reminder card', async () => {
+    const html = await renderRoot(<p>page</p>)
+    expect(html).toContain(`data-offset="${TOAST_DESKTOP_BOTTOM}"`)
   })
 })

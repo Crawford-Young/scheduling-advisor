@@ -1,4 +1,4 @@
-import { test as base, expect, type Response } from '@playwright/test'
+import { test as base, expect, type Locator, type Page, type Response } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import { coveredBy } from '../support/fab-overlap'
@@ -236,3 +236,122 @@ test('opening a reminder goes to its session and hides it', async ({ page, remin
   }).toPass()
   await expect(reminders.getByText(REMINDER_EVENT_TITLE)).toBeHidden()
 })
+
+const TOAST = '[data-sonner-toast]'
+// The 0.5rem between the card and a toast, less a pixel of layout rounding.
+const MIN_TOAST_GAP_PX = 7
+
+interface Edges {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+function readEdges(locator: Locator): Promise<Edges[]> {
+  return locator.evaluateAll((elements) =>
+    elements.map((element) => {
+      const box = element.getBoundingClientRect()
+      return {
+        left: Math.round(box.left),
+        top: Math.round(box.top),
+        right: Math.round(box.right),
+        bottom: Math.round(box.bottom),
+      }
+    }),
+  )
+}
+
+/** The toasts' boxes once two reads a transition apart agree (they slide in and fan out). */
+async function restingToasts(page: Page): Promise<Edges[]> {
+  let previous = ''
+  let toasts: Edges[] = []
+  await expect(async () => {
+    const before = previous
+    toasts = await readEdges(page.locator(TOAST))
+    previous = JSON.stringify(toasts)
+    expect(previous).toBe(before)
+  }).toPass({ intervals: [500], timeout: SETTLE_TIMEOUT_MS })
+  return toasts
+}
+
+/**
+ * Sonner stops its 4 s toast timers while the document is hidden, so a page that
+ * reports itself hidden keeps every toast up however slow the run is.
+ */
+async function holdToasts(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+}
+
+const show = (box: Edges): string => `[${box.left},${box.top},${box.right},${box.bottom}]`
+
+/** Soft, so one run reports every moment a toast meets the card, with both boxes. */
+async function expectToastsClearOfCard(page: Page, count: number, when: string): Promise<void> {
+  const toasts = await restingToasts(page)
+  const [card] = await readEdges(page.locator(CARD))
+  expect(toasts, `${when}: toasts on screen`).toHaveLength(count)
+  if (!card) throw new Error(`${when}: no reminder card`)
+  const overlaps = toasts
+    .filter(
+      (toast) =>
+        toast.left < card.right &&
+        toast.right > card.left &&
+        toast.top < card.bottom &&
+        toast.bottom > card.top,
+    )
+    .map((toast) => `toast ${show(toast)} over card ${show(card)}`)
+  expect.soft(overlaps, `${when}: overlapping boxes`).toEqual([])
+  const lowest = Math.max(...toasts.map((toast) => toast.bottom))
+  expect
+    .soft(
+      card.top - lowest,
+      `${when}: gap under the toasts (card ${show(card)}, toasts ${toasts.map(show).join(' ')})`,
+    )
+    .toBeGreaterThanOrEqual(MIN_TOAST_GAP_PX)
+}
+
+// Saving Settings is a toast on demand, on a page that also has a sticky action
+// bar (up while there are unsaved changes) lifting the card. 700px is past
+// Sonner's 600px phone switch but still under the card's md dock.
+for (const viewport of [VIEWPORTS[1], { name: 'narrow window', width: 700, height: 800 }]) {
+  test(`toasts rise above the reminder card (${viewport.name})`, async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize({ width: viewport.width, height: viewport.height })
+    await page.goto('/settings')
+    await expect(page.locator(CARD).getByText(REMINDER_EVENT_TITLE)).toBeVisible({
+      timeout: FIRST_FETCH_TIMEOUT_MS,
+    })
+    const bio = page.getByLabel('Bio')
+    const save = page.getByRole('group', { name: 'Unsaved changes' }).getByRole('button', {
+      name: 'Save',
+    })
+    const edit = async (text: string): Promise<void> => {
+      // Retried: a fill before hydration is overwritten by the client render.
+      await expect(async () => {
+        await bio.fill(text)
+        await expect(save).toBeEnabled({ timeout: 1_000 })
+      }).toPass()
+    }
+    const saved = page.locator(TOAST).filter({ hasText: 'Settings saved.' })
+
+    await holdToasts(page)
+    await edit('First edit')
+    await save.click()
+    await expect(saved).toHaveCount(1)
+    await expect(save).toBeHidden()
+    await expectToastsClearOfCard(page, 1, 'one toast')
+
+    // The second toast stacks on the first; the pointer over them fans them out.
+    await edit('Second edit')
+    await save.click()
+    await expect(saved).toHaveCount(2)
+    await expect(save).toBeHidden()
+    // Sonner lists the newest first: it is the front one, so it takes the pointer.
+    await saved.first().hover()
+    await expect(page.locator(`${TOAST}[data-expanded="true"]`)).toHaveCount(2)
+    await expectToastsClearOfCard(page, 2, 'two toasts, expanded')
+  })
+}

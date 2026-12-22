@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
@@ -5,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DueReminder } from '@/lib/session-reminders'
 import { REMINDER_DISMISSALS_KEY } from '@/lib/reminder-dismissals'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import {
+  STICKY_ACTION_BAR_HEIGHT_VAR,
+  StickyActionBar,
+} from '@/components/ui-shims/sticky-action-bar'
 
 const noticeSignedOut = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
 vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut }))
@@ -738,5 +743,260 @@ describe('SessionReminders', () => {
     const dismiss = await screen.findByRole('button', { name: 'Dismiss reminder: Strength' })
     expect(dismiss.className).toMatch(/\bsize-11\b/)
     expect(region()).toContainElement(dismiss)
+  })
+})
+
+// Toasts rise above the card: it publishes how far up from the viewport's
+// bottom its top edge reaches. happy-dom has no layout, so the rects below
+// model the dock (its bottom inset, the sticky bar under it, display: none).
+describe('SessionReminders — publishes its top edge for the toasts', () => {
+  const DOCK_TOP_VAR = '--reminder-dock-top'
+  const VIEWPORT_HEIGHT = 800
+  // A horizontal scrollbar: `position: fixed` insets start above it.
+  const SCROLLBAR_HEIGHT = 15
+  const DOCK_BOTTOM = 96
+  const PHONE_DOCK_BOTTOM = 72
+  const CARD_HEIGHT = 54
+  const TALLER_CARD_HEIGHT = 70
+  const BAR_HEIGHT = 68
+
+  class MockResizeObserver {
+    static instances: MockResizeObserver[] = []
+    targets: Element[] = []
+    private readonly callback: ResizeObserverCallback
+
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback
+      MockResizeObserver.instances.push(this)
+    }
+
+    observe(target: Element): void {
+      this.targets.push(target)
+    }
+
+    unobserve(target: Element): void {
+      this.targets = this.targets.filter((each) => each !== target)
+    }
+
+    disconnect(): void {
+      this.targets = []
+    }
+
+    trigger(): void {
+      this.callback([], this as unknown as ResizeObserver)
+    }
+  }
+
+  const originalResizeObserver = globalThis.ResizeObserver
+  const originalInnerHeight = window.innerHeight
+  let cardHeight = CARD_HEIGHT
+  let dockBottom = DOCK_BOTTOM
+
+  function published(): string {
+    return document.documentElement.style.getPropertyValue(DOCK_TOP_VAR)
+  }
+
+  function px(barHeight = 0, height = CARD_HEIGHT): string {
+    return `${DOCK_BOTTOM + barHeight + height}px`
+  }
+
+  function rect(top: number, height: number): DOMRect {
+    return {
+      x: 0,
+      y: top,
+      left: 0,
+      right: 0,
+      width: 0,
+      top,
+      height,
+      bottom: top + height,
+    } as DOMRect
+  }
+
+  /** Fires the observers that watch something in the card's dock, as a resize there would. */
+  function resizeDock(): void {
+    act(() => {
+      for (const observer of MockResizeObserver.instances) {
+        const inDock = observer.targets.some(
+          (target) => target.isConnected && target.closest('[aria-live="polite"]') !== null,
+        )
+        if (inDock) observer.trigger()
+      }
+    })
+  }
+
+  beforeEach(() => {
+    MockResizeObserver.instances = []
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    cardHeight = CARD_HEIGHT
+    dockBottom = DOCK_BOTTOM
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: VIEWPORT_HEIGHT + SCROLLBAR_HEIGHT,
+    })
+    Object.defineProperty(document.documentElement, 'clientHeight', {
+      configurable: true,
+      value: VIEWPORT_HEIGHT,
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const dock = this.closest('[aria-live="polite"]')
+      if (dock === null) {
+        return rect(0, this.getAttribute('role') === 'group' ? BAR_HEIGHT : 0)
+      }
+      // display: none measures all zeros.
+      if (document.querySelector('[data-no-fab]') !== null) return rect(0, 0)
+      const bar = parseFloat(
+        document.documentElement.style.getPropertyValue(STICKY_ACTION_BAR_HEIGHT_VAR) || '0',
+      )
+      const height = dock.querySelector('section') === null ? 0 : cardHeight
+      return rect(VIEWPORT_HEIGHT - dockBottom - bar - height, height)
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    globalThis.ResizeObserver = originalResizeObserver
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: originalInnerHeight,
+    })
+    delete (document.documentElement as { clientHeight?: number }).clientHeight
+    document.documentElement.style.removeProperty(DOCK_TOP_VAR)
+    document.documentElement.style.removeProperty(STICKY_ACTION_BAR_HEIGHT_VAR)
+  })
+
+  it('sets the variable on <html> to the distance from the viewport bottom to the card top', async () => {
+    render(<SessionReminders />)
+    await screen.findByText('Strength')
+    await waitFor(() => expect(published()).toBe(px()))
+  })
+
+  it('follows the card as it grows', async () => {
+    render(<SessionReminders />)
+    await screen.findByText('Strength')
+    await waitFor(() => expect(published()).toBe(px()))
+    cardHeight = TALLER_CARD_HEIGHT
+    resizeDock()
+    await waitFor(() => expect(published()).toBe(px(0, TALLER_CARD_HEIGHT)))
+  })
+
+  it('follows the card on a window resize that moves it without resizing it', async () => {
+    render(<SessionReminders />)
+    await screen.findByText('Strength')
+    await waitFor(() => expect(published()).toBe(px()))
+    dockBottom = PHONE_DOCK_BOTTOM
+    act(() => void window.dispatchEvent(new Event('resize')))
+    expect(published()).toBe(`${PHONE_DOCK_BOTTOM + CARD_HEIGHT}px`)
+  })
+
+  it('follows the card up over a sticky action bar and back down', async () => {
+    const page = (withBar: boolean): React.JSX.Element => (
+      <>
+        <SessionReminders />
+        {withBar && (
+          <StickyActionBar label="Unsaved changes">
+            <span>Save</span>
+          </StickyActionBar>
+        )}
+      </>
+    )
+    const { rerender } = render(page(false))
+    await screen.findByText('Strength')
+    await waitFor(() => expect(published()).toBe(px()))
+    // The bar moves the card without resizing it.
+    rerender(page(true))
+    await waitFor(() => expect(published()).toBe(px(BAR_HEIGHT)))
+    rerender(page(false))
+    await waitFor(() => expect(published()).toBe(px()))
+  })
+
+  it('follows the next card on dismiss, and unsets once the last one is dismissed', async () => {
+    dueRead.mockResolvedValue([reminder(), reminder({ id: 'event-2', title: 'Mobility' })])
+    render(<SessionReminders />)
+    await screen.findByText('Strength')
+    await waitFor(() => expect(published()).toBe(px()))
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss reminder: Strength' }))
+    cardHeight = TALLER_CARD_HEIGHT
+    // The next card is a new element: its resizes must still be seen.
+    resizeDock()
+    await waitFor(() => expect(published()).toBe(px(0, TALLER_CARD_HEIGHT)))
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss reminder: Mobility' }))
+    await waitFor(() => expect(published()).toBe(''))
+  })
+
+  it('unsets the variable when a refetch leaves nothing due', async () => {
+    const { rerender } = render(<SessionReminders />)
+    await screen.findByText('Strength')
+    await waitFor(() => expect(published()).toBe(px()))
+    dueRead.mockResolvedValue([])
+    pathname = '/events'
+    rerender(<SessionReminders />)
+    await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
+    await waitFor(() => expect(published()).toBe(''))
+  })
+
+  it('unsets the variable while data-no-fab hides the card, and sets it again after', async () => {
+    const chat = document.createElement('div')
+    try {
+      const { rerender } = render(<SessionReminders />)
+      await screen.findByText('Strength')
+      await waitFor(() => expect(published()).toBe(px()))
+
+      chat.setAttribute('data-no-fab', '')
+      document.body.appendChild(chat)
+      pathname = '/chat/conversation-1'
+      rerender(<SessionReminders />)
+      resizeDock()
+      await waitFor(() => expect(published()).toBe(''))
+
+      chat.remove()
+      pathname = '/calendar'
+      rerender(<SessionReminders />)
+      resizeDock()
+      await waitFor(() => expect(published()).toBe(px()))
+    } finally {
+      chat.remove()
+    }
+  })
+
+  it('unsets the variable and stops observing on unmount', async () => {
+    const { unmount } = render(<SessionReminders />)
+    await screen.findByText('Strength')
+    await waitFor(() => expect(published()).toBe(px()))
+    unmount()
+    expect(published()).toBe('')
+    expect(MockResizeObserver.instances.flatMap((observer) => observer.targets)).toEqual([])
+  })
+
+  // React detaches the ref in the commit and runs passive cleanups later; a resize
+  // reported in between would measure a missing dock.
+  it('has stopped observing before the passive cleanups run', async () => {
+    let stillObserved: Element[] | undefined
+    function Shell(): React.JSX.Element {
+      // A parent's passive cleanup runs before its children's.
+      useEffect(
+        () => () => {
+          stillObserved = MockResizeObserver.instances.flatMap((observer) => observer.targets)
+        },
+        [],
+      )
+      return <SessionReminders />
+    }
+    const { unmount } = render(<Shell />)
+    await screen.findByText('Strength')
+    unmount()
+    expect(stillObserved).toEqual([])
+  })
+
+  it('still publishes where ResizeObserver is missing', async () => {
+    // @ts-expect-error -- simulating a browser without ResizeObserver
+    delete globalThis.ResizeObserver
+    const { unmount } = render(<SessionReminders />)
+    await screen.findByText('Strength')
+    await waitFor(() => expect(published()).toBe(px()))
+    unmount()
+    expect(published()).toBe('')
   })
 })
