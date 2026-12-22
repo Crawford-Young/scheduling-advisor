@@ -28,15 +28,22 @@ vi.mock('@/server/chat-event-writes', () => ({
   CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
   updateChatEvent: vi.fn(),
   deleteChatEvent: vi.fn(),
+  countChatConfirm: vi.fn(),
 }))
 
-import { deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
+import { countChatConfirm, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
 import {
   appendDetails,
   confirmChatAction,
   eventVersion,
   readChatTarget,
 } from '@/server/chat-action-writes'
+import {
+  MAX_COLOR_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_LOCATION_LENGTH,
+  MAX_TITLE_LENGTH,
+} from '@/lib/schemas/event'
 
 const EVENT_ID = '0b6f2a4e-1c3d-4e5f-8a7b-9c0d1e2f3a4b'
 const ROW = {
@@ -55,6 +62,7 @@ const NOTE = { id: 'n2', kind: 'note', text: 'Bring clay', shared: false }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(countChatConfirm).mockResolvedValue(true)
   mockLimit.mockResolvedValue([ROW])
   vi.mocked(updateChatEvent).mockResolvedValue({ data: { id: EVENT_ID } } as never)
   vi.mocked(deleteChatEvent).mockResolvedValue({ data: { success: true } })
@@ -130,29 +138,49 @@ describe('confirmChatAction', () => {
   }
   const remove = { entityId: EVENT_ID, operation: 'delete', version: eventVersion(ROW) }
 
+  it('counts a confirm against the limiter once, before any read', async () => {
+    await confirmChatAction('u1', remove)
+    expect(countChatConfirm).toHaveBeenCalledTimes(1)
+    expect(countChatConfirm).toHaveBeenCalledWith('u1')
+    expect(vi.mocked(countChatConfirm).mock.invocationCallOrder[0]).toBeLessThan(
+      mockSelect.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('reads and writes nothing when the limiter refuses the confirm', async () => {
+    vi.mocked(countChatConfirm).mockResolvedValue(false)
+    for (const input of [update, remove]) {
+      await expect(confirmChatAction('u1', input)).resolves.toEqual({ refused: 'failed' })
+    }
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(updateChatEvent).not.toHaveBeenCalled()
+    expect(deleteChatEvent).not.toHaveBeenCalled()
+  })
+
   it("updates the caller's event with the proposed changes when it is unchanged", async () => {
     await expect(confirmChatAction('u1', update)).resolves.toEqual({ done: true })
-    expect(updateChatEvent).toHaveBeenCalledWith('u1', {
-      id: EVENT_ID,
-      startAt: '2031-05-09T17:00:00.000Z',
-      endAt: '2031-05-09T18:00:00.000Z',
-    })
+    expect(updateChatEvent).toHaveBeenCalledWith(
+      'u1',
+      { id: EVENT_ID, startAt: '2031-05-09T17:00:00.000Z', endAt: '2031-05-09T18:00:00.000Z' },
+      'counted',
+    )
     expect(deleteChatEvent).not.toHaveBeenCalled()
   })
 
   it('deletes the event when the proposal was a delete', async () => {
     await expect(confirmChatAction('u1', remove)).resolves.toEqual({ done: true })
-    expect(deleteChatEvent).toHaveBeenCalledWith('u1', EVENT_ID)
+    expect(deleteChatEvent).toHaveBeenCalledWith('u1', EVENT_ID, 'counted')
     expect(updateChatEvent).not.toHaveBeenCalled()
   })
 
   it('appends proposed blocks to the stored list read at confirm time', async () => {
     const adding = { ...update, changes: { addDetails: [NOTE] } }
     await expect(confirmChatAction('u1', adding)).resolves.toEqual({ done: true })
-    expect(updateChatEvent).toHaveBeenCalledWith('u1', {
-      id: EVENT_ID,
-      details: [ROW.details[0], NOTE],
-    })
+    expect(updateChatEvent).toHaveBeenCalledWith(
+      'u1',
+      { id: EVENT_ID, details: [ROW.details[0], NOTE] },
+      'counted',
+    )
   })
 
   it('refuses blocks that would break the stored list, writing nothing', async () => {
@@ -205,6 +233,17 @@ describe('confirmChatAction', () => {
     ['a change the card may not make', { ...update, changes: { fixed: false } }],
     ['an extra key', { ...remove, userId: 'u2' }],
     ['a block that is not a block', { ...update, changes: { addDetails: [{ kind: 'note' }] } }],
+    ['an empty title', { ...update, changes: { title: '' } }],
+    ['a title over its cap', { ...update, changes: { title: 'x'.repeat(MAX_TITLE_LENGTH + 1) } }],
+    ['a colour over its cap', { ...update, changes: { color: 'x'.repeat(MAX_COLOR_LENGTH + 1) } }],
+    [
+      'a location over its cap',
+      { ...update, changes: { location: 'x'.repeat(MAX_LOCATION_LENGTH + 1) } },
+    ],
+    [
+      'a description over its cap',
+      { ...update, changes: { description: 'x'.repeat(MAX_DESCRIPTION_LENGTH + 1) } },
+    ],
   ])('refuses %s before any read', async (_label, input) => {
     await expect(confirmChatAction('u1', input)).resolves.toEqual({ refused: 'failed' })
     expect(mockSelect).not.toHaveBeenCalled()

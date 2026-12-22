@@ -58,6 +58,7 @@ import {
   CHAT_EVENT_UPDATE_KEYS,
   CHAT_FIXED_REFUSAL,
   CHAT_GOAL_DONE_REFUSAL,
+  countChatConfirm,
   deleteChatEvent,
   updateChatEvent,
 } from '@/server/chat-event-writes'
@@ -259,6 +260,34 @@ describe('the keys updateChatEvent forwards', () => {
     )
     expect(schemaKeys).toEqual(expect.arrayContaining(['id', 'addDetails', ...EVENT_TARGET_KEYS]))
     expect(CHAT_EVENT_UPDATE_KEYS).toContain('details')
+  })
+})
+
+describe('countChatConfirm', () => {
+  it.each([
+    ['ok', true],
+    ['limited', false],
+    ['unavailable', false],
+  ])('failing closed, answers a limiter that says %s with %s', async (outcome, allowed) => {
+    mockCheckRateLimit.mockResolvedValueOnce(outcome)
+
+    await expect(countChatConfirm(USER)).resolves.toBe(allowed)
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(USER, { failClosed: true })
+  })
+})
+
+describe('a write the caller already counted', () => {
+  it('does not run the limiter a second time', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow()])
+    mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+    await updateChatEvent(USER, { id: EVENT_ID, title: 'x' }, 'counted')
+    await deleteChatEvent(USER, EVENT_ID, 'counted')
+
+    expect(mockCheckRateLimit).not.toHaveBeenCalled()
+    expect(mockUpdateWhere).toHaveBeenCalledTimes(1)
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
   })
 })
 

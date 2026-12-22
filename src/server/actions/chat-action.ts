@@ -7,7 +7,7 @@ import { confirmChatAction, type ConfirmChatActionResult } from '@/server/chat-a
 // export here is a client-callable POST: identity comes only from auth()
 // inside the function, never from the input, and the plain module rechecks
 // the proposal against the caller's own row before it writes. The shared
-// limiter runs once, in chat-event-writes, on the write itself.
+// limiter runs once per confirm, in the plain module, before that read.
 
 /** The answer without a session; the card says the person is signed out. */
 interface ChatActionUnauthorized {

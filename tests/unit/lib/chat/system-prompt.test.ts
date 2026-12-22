@@ -42,14 +42,14 @@ describe('buildSystemPrompt', () => {
     )
     // A card drawn before this still sends the old line, and Cy still acts on it.
     expect(sys).toMatch(/`\[CONFIRM\] <summary>`[^.]*earlier card[^.]*make that change now/i)
-    expect(sys).toMatch(
-      /`proposeAction\(entityId, operation, expectedTitle, expectedStart, changes\?\)`/,
-    )
-    // The card's words come from `changes`, never from text Cy writes for it.
-    expect(sys).toMatch(/`proposeAction\([^\n]*the card shows the change from `changes`/i)
     expect(sys).not.toMatch(/Include entityType event, date, and time/)
-    expect(sys).toMatch(/one event only, never a series/i)
-    expect(sys).toMatch(/`proposeAction\([^\n]*if the tool answers an error, no card was shown/i)
+    expect(sys).toMatch(/`proposeAction` — the ONLY way to update or delete an existing event/)
+  })
+
+  // Sent on every turn: what the proposeAction description and schema say is not said again.
+  it("leaves proposeAction's arguments and card to the tool's own description", () => {
+    const sys = buildSystemPrompt()
+    expect(sys).not.toContain('proposeAction(')
   })
 
   // An edit or delete names its target twice: by id, and by the title and start the user

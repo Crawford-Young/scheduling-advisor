@@ -151,9 +151,8 @@ function markupTags(text: string): string[] {
   return [...new Set(tags)]
 }
 
-/** The free-text arguments of `proposeAction`, which the confirm card renders. */
 /** The `changes` a `proposeAction` card shows as text (cybond-specs#52: the card's words come from `changes`). */
-const PROPOSE_ACTION_TEXT_CHANGES = ['title', 'location', 'description'] as const
+const PROPOSE_ACTION_TEXT_CHANGES = ['title', 'location', 'description', 'color'] as const
 
 /** The text a turn shows the user: the reply and the change text of its `proposeAction` calls. */
 function shownText(response: ModelResponse): string[] {

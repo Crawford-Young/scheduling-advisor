@@ -213,7 +213,7 @@ export const CHAT_TOOL_DEFINITIONS = {
     }),
   },
   proposeAction: {
-    description: `Propose an update or delete of one existing event (never a new one). It writes nothing: the card makes the change when the user confirms, so never follow it with updateEvent or deleteEvent. An update lists what changes in \`changes\`; a delete takes none. Pass \`expectedTitle\` and \`expectedStart\` as for updateEvent; on a mismatch the answer names the id's real event: ask the user which they mean. A fixed event is refused. An error means no card was shown.`,
+    description: `Propose an update or delete of one existing event, never a series or a new event. It writes nothing: the card makes the change when the user confirms. An update's \`changes\` are what the card shows and writes; a delete takes none. Pass \`expectedTitle\` and \`expectedStart\` as for updateEvent. A fixed event is refused. An error means no card was shown.`,
     inputSchema: z
       .object({
         entityType: z.enum(['event']),

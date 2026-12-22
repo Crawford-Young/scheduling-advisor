@@ -62,6 +62,9 @@ export const updateEventSchema = eventBaseShape.partial().extend({
 
 export type UpdateEvent = z.infer<typeof updateEventSchema>
 
+/** The caps and formats an update holds each sent field to, before it merges them (updateEventFor). */
+export const eventChangeSchema = updateEventSchema.omit({ id: true })
+
 export const deleteEventSchema = z.object({
   id: z.uuid(),
 })

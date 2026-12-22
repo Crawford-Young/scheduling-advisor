@@ -389,6 +389,24 @@ describe('buildChatTools (habits model)', () => {
       expect(description).toMatch(/card makes the change/i)
       expect(description).toMatch(/expectedTitle/)
       expect(description).toMatch(/fixed/i)
+      expect(description).toMatch(/one existing event, never a series/i)
+      // The card's words come from `changes`, never from text Cy writes for it.
+      expect(description).toMatch(/`changes` are what the card shows and writes/i)
+      expect(description).toMatch(/error means no card was shown/i)
+    })
+
+    it('takes the target and the change, and no text of its own for the card', () => {
+      const { properties } = toJSONSchema(schema(), { io: 'input' }) as {
+        properties: Record<string, unknown>
+      }
+      expect(Object.keys(properties).sort()).toEqual([
+        'changes',
+        'entityId',
+        'entityType',
+        'expectedStart',
+        'expectedTitle',
+        'operation',
+      ])
     })
 
     // Every request carries this schema, so it points at updateEvent's target rule

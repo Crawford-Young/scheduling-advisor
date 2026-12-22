@@ -218,7 +218,7 @@ describe('runDeterministicChecks', () => {
   })
 
   // cybond-specs#52: the card shows the change's own text (title, location,
-  // description), never free text the model wrote beside it.
+  // description, colour), never free text the model wrote beside it.
   it('fails markup in the text a proposeAction card shows, naming the tag', async () => {
     const call = (changes: Record<string, unknown>, extra = {}): RecordedToolCall => ({
       name: 'proposeAction',
@@ -228,20 +228,18 @@ describe('runDeterministicChecks', () => {
       caseOf('plain-advice-no-tool'),
       reply('Pottery is at 18:00.', [
         call({ title: '<i>Clay</i>', location: 'Studio <b>2</b>', description: '<u>wheel</u>' }),
+        call({ color: '<s>teal</s>' }),
       ]),
     )
     expect(result.checks.find((check) => check.name === 'no-markup')).toMatchObject({
       pass: false,
-      detail: '<i>; <b>; <u>',
+      detail: '<i>; <b>; <u>; <s>',
     })
     // Text the card never shows is not the card's text; a delete shows no change text.
     const clean = await runDeterministicChecks(
       caseOf('plain-advice-no-tool'),
       reply('Pottery is at 18:00.', [
-        call(
-          { title: 'Clay -> wheel', color: '<b>' },
-          { action: '<i>move</i>', detail: '<b>x</b>' },
-        ),
+        call({ title: 'Clay -> wheel' }, { action: '<i>move</i>', detail: '<b>x</b>' }),
         { name: 'proposeAction', args: { entityId: POTTERY, operation: 'delete' } },
         { name: 'proposeAction', args: { entityId: POTTERY, changes: 'later' } },
       ]),

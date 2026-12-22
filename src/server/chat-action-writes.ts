@@ -9,11 +9,13 @@ import {
   parseModelDetailBlocks,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
+import { eventChangeSchema } from '@/lib/schemas/event'
 import { NOT_FOUND } from '@/lib/refusals'
 import type { ChatActionRefusal } from '@/lib/chat/action-refusals'
 import {
   CHAT_FIXED_REFUSAL,
   CHAT_GOAL_DONE_REFUSAL,
+  countChatConfirm,
   deleteChatEvent,
   updateChatEvent,
 } from '@/server/chat-event-writes'
@@ -63,6 +65,8 @@ const confirmedChangesSchema = z
     addDetails: detailBlocksSchema.optional(),
   })
   .refine((changes) => Object.values(changes).some((value) => value !== undefined))
+  // The write's own caps and formats, so an over-long value stops before any read.
+  .refine((changes) => eventChangeSchema.safeParse(changes).success)
 
 const proposalFields = {
   entityId: z.guid(),
@@ -182,8 +186,10 @@ function written(result: object): ConfirmChatActionResult {
 
 /**
  * Makes the update or delete Cy proposed, as `userId`, once the checks pass:
- * the proposal parses, the event is the caller's, it is not fixed, and it is
- * the event Cy proposed against (same version). Writes nothing otherwise.
+ * the proposal parses, the limiter allows it, the event is the caller's, it is
+ * not fixed, and it is the event Cy proposed against (same version). Writes
+ * nothing otherwise. The limiter runs once, before the read, and fails closed;
+ * the write is told it is already counted.
  */
 export async function confirmChatAction(
   userId: string,
@@ -192,18 +198,18 @@ export async function confirmChatAction(
   const parsed = confirmInputSchema.safeParse(input)
   if (!parsed.success) return refused('failed')
   const proposal = parsed.data
+  if (!(await countChatConfirm(userId))) return refused('failed')
   const target = await readChatTarget(userId, proposal.entityId)
   if (target === undefined) return refused('missing')
   if (target.fixed) return refused('fixed')
   if (eventVersion(target) !== proposal.version) return refused('changed')
   if (proposal.operation === 'delete') {
-    return written(await deleteChatEvent(userId, proposal.entityId))
+    return written(await deleteChatEvent(userId, proposal.entityId, 'counted'))
   }
   const { addDetails, ...fields } = proposal.changes
-  if (addDetails === undefined) {
-    return written(await updateChatEvent(userId, { id: proposal.entityId, ...fields }))
-  }
+  const update = { id: proposal.entityId, ...fields }
+  if (addDetails === undefined) return written(await updateChatEvent(userId, update, 'counted'))
   const details = appendDetails(target.details, addDetails)
   if (!Array.isArray(details)) return refused('failed')
-  return written(await updateChatEvent(userId, { id: proposal.entityId, ...fields, details }))
+  return written(await updateChatEvent(userId, { ...update, details }, 'counted'))
 }

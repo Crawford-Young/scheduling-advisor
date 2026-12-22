@@ -218,6 +218,7 @@ import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import { getCyMeasure } from '@/server/queries/cy-goals'
 import { ratelimit } from '@/lib/redis'
+import { actionCardSummary, confirmedLine, type ActionCardFields } from '@/lib/chat/card-signal'
 import { POST } from '@/app/api/chat/route'
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
@@ -229,6 +230,11 @@ const DELETE_STANDUP = {
   operation: 'delete',
   expectedTitle: 'Standup',
   expectedStart: '2027-01-05 09:00',
+}
+const LONG_UPDATE_STANDUP = {
+  ...DELETE_STANDUP,
+  operation: 'update',
+  changes: { description: 'Agenda\n'.repeat(200) },
 }
 const USAGE = {
   inputTokens: { total: 1000, noCache: 1000, cacheRead: 0, cacheWrite: 0 },
@@ -356,12 +362,28 @@ function seed(rows: ReadonlyArray<readonly [string, unknown]>): void {
   }
 }
 
-/** The UI stream chunks of a response body, by type. */
-function chunkTypes(body: string): string[] {
+interface Chunk {
+  readonly type: string
+  readonly output?: unknown
+}
+
+function chunks(body: string): Chunk[] {
   return body
     .split('\n')
     .filter((line) => line.startsWith('data: {'))
-    .map((line) => (JSON.parse(line.slice('data: '.length)) as { type: string }).type)
+    .map((line) => JSON.parse(line.slice('data: '.length)) as Chunk)
+}
+
+/** The UI stream chunks of a response body, by type. */
+function chunkTypes(body: string): string[] {
+  return chunks(body).map(({ type }) => type)
+}
+
+/** What the response's one tool answered: the fields the action card draws from. */
+function cardOutput(body: string): ActionCardFields {
+  const answered = chunks(body).find(({ type }) => type === 'tool-output-available')
+  expect(answered?.output).toHaveProperty('version')
+  return answered!.output as ActionCardFields
 }
 
 beforeEach(() => {
@@ -578,6 +600,23 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
       expect(model.calls).toBe(0)
     },
   )
+
+  // The line is built as the action card builds it, from the output the route
+  // streamed for it (tool-result-renderer.tsx): no model call follows a confirm.
+  it.each([
+    ['a delete', DELETE_STANDUP],
+    ['an update whose line is cut to fit', LONG_UPDATE_STANDUP],
+  ])("an action card's [CONFIRMED] line for %s asks no model", async (_, input) => {
+    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input }])]
+    const proposed = await send('Change my standup')
+    const line = confirmedLine(actionCardSummary(cardOutput(proposed.body)))
+    const answer = await send(line)
+    expect(model.calls).toBe(1)
+    expect(streamText).toHaveBeenCalledOnce()
+    expect(charges).toHaveBeenCalledOnce()
+    expect(stored().at(-1)).toEqual({ role: 'user', content: line })
+    expect(chunkTypes(answer.body)).toEqual(['start', 'finish'])
+  })
 
   it('a [CONFIRM] line still asks the model, which does the write', async () => {
     model.plan = [ANSWERED]

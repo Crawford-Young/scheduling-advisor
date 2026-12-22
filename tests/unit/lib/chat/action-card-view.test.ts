@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
 import { contextClock } from '@/lib/chat/context-format'
-import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import {
+  MAX_COLOR_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_LOCATION_LENGTH,
+  MAX_TITLE_LENGTH,
+} from '@/lib/schemas/event'
 
 // cybond-specs#52: the card shows what Confirm writes. Its words are built from
 // the structured change merged over the stored event, in the user's zone, never
@@ -107,5 +112,15 @@ describe('invalidChange', () => {
       /endAt must be after startAt/,
     )
     expect(invalidChange(TARGET, { title: '' })).toMatch(/Title required/)
+  })
+
+  it.each([
+    ['title', MAX_TITLE_LENGTH],
+    ['color', MAX_COLOR_LENGTH],
+    ['location', MAX_LOCATION_LENGTH],
+    ['description', MAX_DESCRIPTION_LENGTH],
+  ])('takes a proposed %s at the write cap and refuses one over it', (field, cap) => {
+    expect(invalidChange(TARGET, { [field]: 'x'.repeat(cap) })).toBeNull()
+    expect(invalidChange(TARGET, { [field]: 'x'.repeat(cap + 1) })).toContain(field)
   })
 })

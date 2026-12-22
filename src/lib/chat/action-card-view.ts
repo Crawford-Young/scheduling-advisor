@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_TITLE_LENGTH, createEventSchema } from '@/lib/schemas/event'
+import { MAX_TITLE_LENGTH, createEventSchema, eventChangeSchema } from '@/lib/schemas/event'
 import { ALL_DAY_LABEL, type ContextClock } from '@/lib/chat/context-format'
 import type { ActionCardFields } from '@/lib/chat/card-signal'
 
@@ -66,6 +66,10 @@ function merged(target: ActionCardTarget, changes: ActionCardChanges): MergedEve
 
 /** Why the write would refuse this change, or null when it would take it. */
 export function invalidChange(target: ActionCardTarget, changes: ActionCardChanges): string | null {
+  // The write's two checks in its order: what was sent, then the merged event.
+  // Only a stored title is ever cut to its cap (see `merged`), never a sent one.
+  const sent = eventChangeSchema.safeParse(changes)
+  if (!sent.success) return z.prettifyError(sent.error)
   const parsed = createEventSchema.safeParse(merged(target, changes))
   return parsed.success ? null : z.prettifyError(parsed.error)
 }
