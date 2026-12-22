@@ -20,7 +20,7 @@ const CATEGORY_TARGETS: Readonly<Record<string, number>> = {
   'schedule-suggestion': 6,
   'life-balance': 6,
   'propose-action-update': 3,
-  'propose-action-delete': 3,
+  'propose-action-delete': 4,
   'propose-action-target': 2,
   'propose-event-single': 4,
   'propose-event-daily': 3,
@@ -50,7 +50,7 @@ const LEGACY_CATEGORIES: Readonly<Record<string, string>> = {
   'fixed-event-left-alone': 'plain-advice',
 }
 
-const TOTAL_CASES = 120
+const TOTAL_CASES = 121
 const MIN_CASES_PER_TOOL = 6
 const MAX_HISTORY_TURNS = 4
 const MIN_TIME_ZONES = 6

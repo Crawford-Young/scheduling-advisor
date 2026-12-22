@@ -289,6 +289,22 @@ describe('a write the caller already counted', () => {
     expect(mockUpdateWhere).toHaveBeenCalledTimes(1)
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
   })
+
+  // cybond-specs#50: every "Confirm all" item writes `counted`; it keeps the fixed check.
+  it('keeps the fixed check in the write’s own WHERE', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow()])
+    mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+    await updateChatEvent(USER, { id: EVENT_ID, title: 'x' }, 'counted')
+    await deleteChatEvent(USER, EVENT_ID, 'counted')
+
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWNED_AND_NOT_FIXED)
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [OWNED_AND_NOT_FIXED, NOT_A_GOALS_DONE_EVENT],
+    })
+  })
 })
 
 describe('deleteChatEvent', () => {

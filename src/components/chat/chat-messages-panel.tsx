@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
 import { ArrowDown, Send } from 'lucide-react'
+import { ActionCardBatch } from '@/components/chat/action-card-batch'
 import { ProposeEventResult, ToolResultRenderer } from '@/components/chat/tool-result-renderer'
 import type {
   AppEvent,
@@ -438,22 +439,25 @@ export function ChatMessagesPanel({
                       <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
                     </div>
                   )}
-                  {message.parts.map((part) => {
-                    const toolResult = toToolResultPart(part)
-                    if (!toolResult) return null
-                    return (
-                      <ToolResultRenderer
-                        key={toolResult.toolCallId}
-                        toolInvocation={toolResult}
-                        append={append}
-                        onScheduleUpdate={onScheduleUpdate}
-                        onItemConfirmed={onItemConfirmed}
-                        onEventProposed={onEventProposed}
-                        onEventResolved={onEventResolved}
-                        inlineDayPreview={inlineDayPreview}
-                      />
-                    )
-                  })}
+                  {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
+                  <ActionCardBatch append={append} onItemConfirmed={onItemConfirmed}>
+                    {message.parts.map((part) => {
+                      const toolResult = toToolResultPart(part)
+                      if (!toolResult) return null
+                      return (
+                        <ToolResultRenderer
+                          key={toolResult.toolCallId}
+                          toolInvocation={toolResult}
+                          append={append}
+                          onScheduleUpdate={onScheduleUpdate}
+                          onItemConfirmed={onItemConfirmed}
+                          onEventProposed={onEventProposed}
+                          onEventResolved={onEventResolved}
+                          inlineDayPreview={inlineDayPreview}
+                        />
+                      )
+                    })}
+                  </ActionCardBatch>
                 </div>
               </div>
             )

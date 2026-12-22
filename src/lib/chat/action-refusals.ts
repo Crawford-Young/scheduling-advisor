@@ -3,6 +3,9 @@
 // into its own short line. No text from a write or a validator ever reaches
 // the card. Client-safe: no server imports.
 
+/** The most action cards one "Confirm all" sends (cybond-specs#50). */
+export const MAX_BULK_ACTIONS = 20
+
 /** Why a confirmed action card changed nothing. */
 export type ChatActionRefusal = 'missing' | 'fixed' | 'changed' | 'goal' | 'failed'
 

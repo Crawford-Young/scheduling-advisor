@@ -218,7 +218,13 @@ import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import { getCyMeasure } from '@/server/queries/cy-goals'
 import { ratelimit } from '@/lib/redis'
-import { actionCardSummary, confirmedLine, type ActionCardFields } from '@/lib/chat/card-signal'
+import {
+  actionCardSummary,
+  confirmedLine,
+  confirmedLines,
+  type ActionCardFields,
+} from '@/lib/chat/card-signal'
+import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
 import { POST } from '@/app/api/chat/route'
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
@@ -616,6 +622,40 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     expect(charges).toHaveBeenCalledOnce()
     expect(stored().at(-1)).toEqual({ role: 'user', content: line })
     expect(chunkTypes(answer.body)).toEqual(['start', 'finish'])
+  })
+
+  // cybond-specs#50: "Confirm all" sends one line naming every card it wrote,
+  // built from the outputs the route streamed, as the batch control builds it.
+  it('a "Confirm all" line for cards proposed in one step asks no model', async () => {
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeAction', input: DELETE_STANDUP },
+        { id: 'c2', name: 'proposeAction', input: LONG_UPDATE_STANDUP },
+      ]),
+    ]
+    const proposed = await send('Clear out my standups')
+    const outputs = chunks(proposed.body)
+      .filter(({ type }) => type === 'tool-output-available')
+      .map(({ output }) => actionCardSummary(output as ActionCardFields))
+    expect(outputs).toHaveLength(2)
+    const line = confirmedLines(outputs)
+    const answer = await send(line)
+    expect(answer.status).toBe(200)
+    expect(model.calls).toBe(1)
+    expect(streamText).toHaveBeenCalledOnce()
+    expect(charges).toHaveBeenCalledOnce()
+    expect(stored().at(-1)).toEqual({ role: 'user', content: line })
+    expect(stored().filter(({ role }) => role === 'user')).toHaveLength(2)
+    expect(chunkTypes(answer.body)).toEqual(['start', 'finish'])
+  })
+
+  it('a confirmed line naming more cards than one batch takes the paid path', async () => {
+    vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
+    const line = confirmedLines(Array.from({ length: MAX_BULK_ACTIONS + 1 }, () => 'Delete x'))
+    const answer = await send(line)
+    expect(answer.status).toBe(402)
+    expect(stored()).toEqual([])
+    expect(model.calls).toBe(0)
   })
 
   it('a [CONFIRM] line still asks the model, which does the write', async () => {

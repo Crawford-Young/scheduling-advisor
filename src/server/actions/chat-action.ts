@@ -1,13 +1,19 @@
 'use server'
 
 import { auth } from '@/auth'
-import { confirmChatAction, type ConfirmChatActionResult } from '@/server/chat-action-writes'
+import {
+  confirmChatAction,
+  confirmChatActions,
+  type ConfirmChatActionResult,
+  type ConfirmChatActionsResult,
+} from '@/server/chat-action-writes'
 
 // Confirm on Cy's action card (cybond-specs#52, docs/agents/chat.md). Every
 // export here is a client-callable POST: identity comes only from auth()
 // inside the function, never from the input, and the plain module rechecks
 // the proposal against the caller's own row before it writes. The shared
-// limiter runs once per confirm, in the plain module, before that read.
+// limiter runs once per confirm, or once per "Confirm all" batch, in the plain
+// module, before any read.
 
 /** The answer without a session; the card says the person is signed out. */
 interface ChatActionUnauthorized {
@@ -21,4 +27,13 @@ export async function confirmProposedAction(
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
   return confirmChatAction(session.user.id, input)
+}
+
+/** "Confirm all": makes each change the cards show, as the signed-in user. */
+export async function confirmProposedActions(
+  items: unknown,
+): Promise<ConfirmChatActionsResult | ChatActionUnauthorized> {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+  return confirmChatActions(session.user.id, items)
 }

@@ -22,6 +22,19 @@ export interface ActionConfirmCardProps {
   /** Makes the change (cybond-specs#52), or sends a legacy card's line. */
   readonly onConfirm: () => Promise<ActionConfirmOutcome>
   readonly onDeny: (reason: string) => void
+  /** The message's "Confirm all" batch, when this card can join one (cybond-specs#50). */
+  readonly bulk?: ActionCardBulk
+}
+
+/**
+ * cybond-specs#50: how a card takes part in its message's "Confirm all". An
+ * open, unanswered card joins with how to settle it, and leaves (the returned
+ * function) once it is answered, declining or confirming on its own. No card
+ * takes a click while the batch runs.
+ */
+export interface ActionCardBulk {
+  readonly join: (settle: (outcome: ActionConfirmOutcome) => void) => () => void
+  readonly busy: boolean
 }
 
 /** A refusal or a failure: the plain message the card shows while it stays open. */
@@ -46,19 +59,31 @@ export function ActionConfirmCard({
   detail,
   onConfirm,
   onDeny,
+  bulk,
 }: ActionConfirmCardProps): React.JSX.Element {
   const [state, setState] = React.useState<CardState>('pending')
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [refusal, setRefusal] = React.useState<string | null>(null)
 
+  const settle = React.useCallback((outcome: ActionConfirmOutcome): void => {
+    if (outcome === 'done') setState('confirmed')
+    else if (outcome !== 'open') setRefusal(outcome.error)
+  }, [])
+
+  const unanswered = state === 'pending' && !submitting && refusal === null
+  const join = bulk?.join
+  React.useEffect(() => {
+    if (!unanswered || join === undefined) return
+    return join(settle)
+  }, [unanswered, join, settle])
+
   async function handleConfirm(): Promise<void> {
     setSubmitting(true)
     setRefusal(null)
     const outcome = await onConfirm()
     setSubmitting(false)
-    if (outcome === 'done') setState('confirmed')
-    else if (outcome !== 'open') setRefusal(outcome.error)
+    settle(outcome)
   }
 
   function handleDenyClick(): void {
@@ -108,7 +133,7 @@ export function ActionConfirmCard({
                 size="icon"
                 aria-label={`Confirm: ${action}`}
                 onClick={handleConfirm}
-                disabled={submitting}
+                disabled={submitting || bulk?.busy === true}
                 className={CONFIRM_BUTTON_CLASS}
               >
                 <Check className="h-4 w-4" />
@@ -118,7 +143,7 @@ export function ActionConfirmCard({
                 size="icon"
                 aria-label={`Deny: ${action}`}
                 onClick={handleDenyClick}
-                disabled={submitting}
+                disabled={submitting || bulk?.busy === true}
                 className={DENY_BUTTON_CLASS}
               >
                 <X className="h-4 w-4" />

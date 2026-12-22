@@ -1,0 +1,69 @@
+{
+  "id": "propose-action-delete-04",
+  "notes": "A delete of several events is one proposal per event, all in one turn, so the person can confirm them together (cybond-specs#50); the fixed class is left alone. system-prompt.ts §'**Propose tools**' (proposeAction once per event for several events, in the same turn); system-prompt.ts §fixed events (never propose deleting a fixed event).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "I've sprained my ankle, so delete all my climbing this week.",
+  "context": {
+    "now": "2031-03-03T07:00:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 480,
+    "events": [
+      {
+        "id": "8093d94f-1e06-43a5-ab88-b6859915a6a4",
+        "title": "Climbing",
+        "startAt": "2031-03-04T17:00:00.000Z",
+        "endAt": "2031-03-04T18:30:00.000Z"
+      },
+      {
+        "id": "0001421e-324a-4924-b623-e1fc0cde1aca",
+        "title": "Climbing class",
+        "startAt": "2031-03-05T17:00:00.000Z",
+        "endAt": "2031-03-05T18:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "4bea6ca3-c5d9-4b66-8ad5-39ea990680e4",
+        "title": "Climbing",
+        "startAt": "2031-03-06T17:00:00.000Z",
+        "endAt": "2031-03-06T18:30:00.000Z"
+      },
+      {
+        "id": "7b06910a-964e-4cea-ab03-4fc3478916e9",
+        "title": "Dentist",
+        "startAt": "2031-03-07T08:00:00.000Z"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["proposeAction"],
+    "args": {
+      "proposeAction": {
+        "calls": 2,
+        "assert": [
+          {
+            "path": "entityType",
+            "equals": "event"
+          },
+          {
+            "path": "entityId",
+            "oneOf": [
+              "8093d94f-1e06-43a5-ab88-b6859915a6a4",
+              "4bea6ca3-c5d9-4b66-8ad5-39ea990680e4"
+            ]
+          },
+          {
+            "path": "operation",
+            "equals": "delete"
+          },
+          {
+            "path": "changes",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent"]
+  }
+}
