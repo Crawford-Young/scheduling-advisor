@@ -1903,9 +1903,6 @@ describe('useSeriesActions', () => {
   )
 })
 
-// #393: the series dialog seeds and stores the slot's WALL-CLOCK length. The
-// anchor for a weekly series is today, so on a DST change day the real length
-// differs from the shown one. TZ is America/New_York for this whole file.
 // #423: a title stored past the cap (200) before it existed. A save that leaves
 // the title as the dialog showed it sends none, so the server keeps it whole and
 // every other edit still saves; a title the person changed is sent as typed.
@@ -2015,6 +2012,9 @@ describe('a title stored past the cap (#423)', () => {
   })
 })
 
+// #393: the series dialog seeds and stores the slot's WALL-CLOCK length. The
+// anchor for a weekly series is today, so on a DST change day the real length
+// differs from the shown one. TZ is America/New_York for this whole file.
 describe('useSeriesActions across a DST change (#393)', () => {
   beforeEach(() => {
     updateSeriesMock.mockClear().mockResolvedValue({ data: {} })

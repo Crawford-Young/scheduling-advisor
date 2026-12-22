@@ -244,12 +244,10 @@ describe('updateEventFor', () => {
   it('still refuses a sent title past the cap, on a row stored past it too', async () => {
     mockSelectLimit.mockResolvedValue([storedRow({ title: LEGACY_TITLE })])
 
-    expect(await updateEventFor(USER_B, { id: EVENT_ID, title: 'y'.repeat(201) })).toHaveProperty(
-      'error',
-    )
-    expect(await updateEventFor(USER_B, { id: EVENT_ID, title: LEGACY_TITLE })).toHaveProperty(
-      'error',
-    )
+    for (const title of ['y'.repeat(201), LEGACY_TITLE]) {
+      const result = await updateEventFor(USER_B, { id: EVENT_ID, title })
+      expect(result).toHaveProperty('error.fieldErrors.title')
+    }
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
