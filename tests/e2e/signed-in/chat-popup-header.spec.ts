@@ -13,8 +13,8 @@ const VIEWPORTS = [
   { name: 'phone', width: 375, height: 812, phone: true },
   { name: 'desktop', width: 1280, height: 800, phone: false },
 ] as const
-// Enough for a few letters: never squeezed to nothing.
-const MIN_TITLE_PX = 40
+// Enough to read a title by, not just a few letters of it (#141).
+const MIN_TITLE_PX = 120
 // line-clamp-2: a long title wraps between words, then stops.
 const MAX_TITLE_LINES = 2
 // Sub-pixel rounding between the box and the computed line height.
