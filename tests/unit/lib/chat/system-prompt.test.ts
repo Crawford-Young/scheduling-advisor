@@ -100,6 +100,12 @@ describe('buildSystemPrompt', () => {
     expect(sys).not.toContain('createEvents(events[])')
   })
 
+  it('limits the mutation tools to a legacy [CONFIRM] line', () => {
+    expect(buildSystemPrompt()).toContain(
+      '**Mutation tools** — call ONLY for a `[CONFIRM] <summary>` line:',
+    )
+  })
+
   it('lists proposeEvent among the propose tools', () => {
     const sys = buildSystemPrompt()
     expect(sys).toMatch(/proposeEvent/)
