@@ -3,7 +3,7 @@ import { ViewTransition } from 'react'
 import { StaggerReveal } from '@/lib/ui'
 import { BackLink } from '@/components/layout/back-link'
 import { TemplateList } from '@/components/templates/template-list'
-import { BACK_TO_ME, backTargetFor } from '@/lib/back-link'
+import { backTargetFor } from '@/lib/back-link'
 import { getMyTemplates } from '@/server/queries/event-templates'
 import {
   createTemplate,
@@ -27,15 +27,17 @@ interface TemplatesPageProps {
 export default async function TemplatesPage({
   searchParams,
 }: TemplatesPageProps): Promise<React.JSX.Element> {
-  const back = backTargetFor((await searchParams).from, BACK_TO_ME)
+  const back = backTargetFor((await searchParams).from)
   const templates = await getMyTemplates()
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
       <StaggerReveal className="mx-auto max-w-2xl space-y-4">
-        <div>
-          <BackLink href={back.href} label={back.label} />
-        </div>
+        {back && (
+          <div>
+            <BackLink href={back.href} label={back.label} />
+          </div>
+        )}
         <h1 className="text-foreground text-2xl font-bold tracking-tight">Templates</h1>
         <TemplateList
           templates={templates}

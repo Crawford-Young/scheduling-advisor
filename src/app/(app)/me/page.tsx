@@ -77,17 +77,17 @@ export default async function MePage(): Promise<React.JSX.Element> {
               <ListRowLink href="/goals" icon={<Goal className={ICON_CLASS} />} label="Goals" />
               {/* Templates is sidebar-only too (#828). */}
               <ListRowLink
-                href="/templates"
+                href="/templates?from=me"
                 icon={<LayoutTemplate className={ICON_CLASS} />}
                 label="Templates"
               />
               <ListRowLink
-                href="/settings"
+                href="/settings?from=me"
                 icon={<Settings className={ICON_CLASS} />}
                 label="Settings"
               />
               <ListRowLink
-                href="/settings#integrations"
+                href="/settings?from=me#integrations"
                 icon={<Plug className={ICON_CLASS} />}
                 label="Integrations"
               />
