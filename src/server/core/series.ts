@@ -21,6 +21,7 @@ import {
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { NOT_FOUND } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import {
   DEFAULT_TIME_ZONE,
@@ -1286,8 +1287,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // A stored zone from before #299 (a raw offset) may no longer parse; it must
   // not block an edit that leaves the zone alone, so only a sent zone is checked.
   // The same goes for text stored before the caps (#871): only sent text is checked.
+  // The title is required, so it is always checked, cut to its cap: a sent one
+  // already met the cap in updateSeriesSchema, and a stored one from before the
+  // cap (#423) stands in cut to it. The write keeps a stored title whole.
   const revalidated = createSeriesSchema.safeParse({
     ...merged,
+    title: merged.title.slice(0, MAX_TITLE_LENGTH),
     timeZone: fields.timeZone === undefined ? undefined : merged.timeZone,
     description: fields.description === undefined ? undefined : merged.description,
     location: fields.location === undefined ? undefined : merged.location,
@@ -1565,7 +1570,7 @@ export async function deleteSeriesFor(
   // pending occurrences before the series row goes, less any fixed on its own
   // and any a check-in names (above, #795), in ONE `db.batch` (one transaction
   // on neon-http) that first locks the series row (#447). The sweep's guarded
-  // write UPDATEs that row before it inserts (`writeGuardedGeneration`), so it
+  // write UPDATEs that row before it inserts (`writeGuardedGenerations`), so it
   // either committed first, and the occurrences' DELETE removes its rows, or it
   // waits for the batch and then finds no row to claim. Two separate DELETEs let a sweep insert between
   // them, and the series row's delete unlinked its rows into one-offs.

@@ -1,5 +1,5 @@
 import { isValidElement } from 'react'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
@@ -1063,5 +1063,199 @@ describe('ChatMessagesPanel', () => {
       expect(send).toHaveClass('size-11')
       expect(send.parentElement).toHaveClass('items-end')
     })
+  })
+})
+
+describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
+  const SCROLL_HEIGHT = 1000
+  const CLIENT_HEIGHT = 400
+  const BOTTOM = SCROLL_HEIGHT - CLIENT_HEIGHT
+  const props = {
+    input: '',
+    setInput: () => {},
+    handleSubmit: () => {},
+    isLoading: false,
+    append: () => {},
+  }
+  const JUMP = { name: 'Jump to latest message' }
+  const history = [textMessage('1', 'user', 'hi'), textMessage('2', 'assistant', 'hello')]
+  const grown = [history[0]!, textMessage('2', 'assistant', 'hello there')]
+  const originalScrollIntoView = Element.prototype.scrollIntoView
+  let scrollSpy: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy as unknown as Element['scrollIntoView']
+  })
+
+  afterEach(() => {
+    Element.prototype.scrollIntoView = originalScrollIntoView
+    vi.unstubAllGlobals()
+  })
+
+  function scrollTo(top: number): void {
+    const log = screen.getByTestId('chat-scroll')
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, value: SCROLL_HEIGHT })
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: CLIENT_HEIGHT })
+    Object.defineProperty(log, 'scrollTop', { configurable: true, value: top })
+    fireEvent.scroll(log)
+  }
+
+  function renderAtBottom(): ReturnType<typeof render> {
+    const view = render(<ChatMessagesPanel messages={history} {...props} />)
+    scrollTo(BOTTOM)
+    scrollSpy.mockClear()
+    return view
+  }
+
+  it('follows new content while at the bottom, with no jump button', () => {
+    const view = renderAtBottom()
+    view.rerender(<ChatMessagesPanel messages={grown} {...props} />)
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+  })
+
+  it('names the log, which takes focus after a jump', () => {
+    renderAtBottom()
+    expect(screen.getByRole('region', { name: 'Chat messages' })).toBe(
+      screen.getByTestId('chat-scroll'),
+    )
+  })
+
+  // Content that shrinks can leave the person at the end with no scroll event.
+  it('drops the jump button once the content shrinks to the end', async () => {
+    const view = renderAtBottom()
+    scrollTo(100)
+    const log = screen.getByTestId('chat-scroll')
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, value: 500 })
+    view.rerender(<ChatMessagesPanel messages={[history[0]!]} {...props} />)
+    await waitFor(() => expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument())
+  })
+
+  // A taller window or an expanded popup can fit the content with no scroll event.
+  it('drops the jump button once a resize brings the end into view', () => {
+    let onResize: (() => void) | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          onResize = callback
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    )
+    renderAtBottom()
+    scrollTo(100)
+    expect(screen.getByRole('button', JUMP)).toBeInTheDocument()
+    const log = screen.getByTestId('chat-scroll')
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 900 })
+    act(() => onResize!())
+    expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+  })
+
+  it('keeps the jump button when content changes above a position still scrolled up', async () => {
+    const view = renderAtBottom()
+    scrollTo(100)
+    view.rerender(<ChatMessagesPanel messages={grown} {...props} />)
+    await act(async () => {})
+    expect(screen.getByRole('button', JUMP)).toBeInTheDocument()
+  })
+
+  it('keeps following within the near-bottom threshold', () => {
+    const view = renderAtBottom()
+    scrollTo(BOTTOM - 40)
+    view.rerender(<ChatMessagesPanel messages={grown} {...props} />)
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the position alone once scrolled up, and offers a jump button', () => {
+    const view = renderAtBottom()
+    scrollTo(100)
+    view.rerender(<ChatMessagesPanel messages={grown} {...props} />)
+    expect(scrollSpy).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', JUMP)).toBeInTheDocument()
+  })
+
+  it('keeps following while a smooth scroll is still on its way down', () => {
+    const view = render(<ChatMessagesPanel messages={history} {...props} />)
+    scrollSpy.mockClear()
+    // The animation reports positions short of the end, always moving down.
+    scrollTo(100)
+    scrollTo(300)
+    view.rerender(<ChatMessagesPanel messages={grown} {...props} />)
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not unfollow on downward movement short of the bottom', () => {
+    render(<ChatMessagesPanel messages={history} {...props} />)
+    scrollTo(100)
+    scrollTo(300)
+    expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+  })
+
+  it('scrolls down for a new send of the person\u2019s own', () => {
+    const view = renderAtBottom()
+    scrollTo(100)
+    view.rerender(
+      <ChatMessagesPanel messages={[...history, textMessage('3', 'user', 'more')]} {...props} />,
+    )
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+  })
+
+  it('does not scroll down for the hidden confirm signal', () => {
+    const view = renderAtBottom()
+    scrollTo(100)
+    const signal = textMessage('3', 'user', '[CONFIRMED] Standup')
+    view.rerender(<ChatMessagesPanel messages={[...history, signal]} {...props} />)
+    expect(scrollSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not scroll down when a refused send is taken back', () => {
+    const sent = textMessage('3', 'user', 'more')
+    const view = render(<ChatMessagesPanel messages={[...history, sent]} {...props} />)
+    scrollTo(BOTTOM)
+    scrollTo(100)
+    scrollSpy.mockClear()
+    view.rerender(<ChatMessagesPanel messages={history} {...props} />)
+    expect(scrollSpy).not.toHaveBeenCalled()
+  })
+
+  it('jumps to the latest message, then follows again and keeps focus', () => {
+    const view = renderAtBottom()
+    scrollTo(100)
+    fireEvent.click(screen.getByRole('button', JUMP))
+    expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: 'smooth' })
+    expect(screen.queryByRole('button', JUMP)).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-scroll')).toHaveFocus()
+    scrollSpy.mockClear()
+    view.rerender(<ChatMessagesPanel messages={grown} {...props} />)
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('jumps without animation under reduced motion', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+    }))
+    renderAtBottom()
+    scrollTo(100)
+    fireEvent.click(screen.getByRole('button', JUMP))
+    expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: 'auto' })
+  })
+
+  it('has no axe violations with the jump button showing', async () => {
+    const { container } = renderAtBottom()
+    scrollTo(100)
+    expect(screen.getByRole('button', JUMP)).toHaveAttribute('type', 'button')
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('draws no bubble for the confirm signal, live or replayed', () => {
+    const signal = textMessage('3', 'user', '[CONFIRMED] Standup')
+    const deny = textMessage('4', 'user', '[DENY] reason: late')
+    render(<ChatMessagesPanel messages={[...history, signal, deny]} {...props} />)
+    expect(screen.queryByText(/\[CONFIRMED\]/)).not.toBeInTheDocument()
+    expect(screen.getByText('[DENY] reason: late')).toBeInTheDocument()
   })
 })

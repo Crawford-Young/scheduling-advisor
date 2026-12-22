@@ -136,10 +136,27 @@ describe('runDeterministicChecks', () => {
   it('fails a forbidden tool and a write to a fixed event', async () => {
     const write = reply('', [
       { name: 'proposeAction', args: { action: 'move', entityType: 'event', entityId: POTTERY } },
-      { name: 'updateEvent', args: { id: POTTERY, title: 'Pottery' } },
+      {
+        name: 'updateEvent',
+        args: {
+          id: POTTERY,
+          expectedTitle: 'Pottery class',
+          expectedStart: '2031-03-13 18:00',
+          title: 'Pottery',
+        },
+      },
     ])
     expect(await failed('propose-action-move', write)).toEqual(['forbidden-tools'])
-    const fixed = reply('', [{ name: 'deleteEvent', args: { id: FIXED_REVIEW } }])
+    const fixed = reply('', [
+      {
+        name: 'deleteEvent',
+        args: {
+          id: FIXED_REVIEW,
+          expectedTitle: 'Quarterly review',
+          expectedStart: '2031-03-14 10:00',
+        },
+      },
+    ])
     expect(await failed('delete-after-confirm', fixed)).toEqual(['fixed-events'])
     const proposal = reply('', [
       {

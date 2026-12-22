@@ -1148,9 +1148,10 @@ function resetMocks(): void {
 describe('CalendarClient — empty calendar cue', () => {
   beforeEach(resetMocks)
 
-  function renderWith(events: typeof EVENTS | []): void {
+  function renderWith(events: typeof EVENTS | [], calendarConnected?: boolean): void {
     render(
       <CalendarClient
+        calendarConnected={calendarConnected}
         date={WEEK_START}
         events={events}
         wakeHour={9}
@@ -1173,6 +1174,14 @@ describe('CalendarClient — empty calendar cue', () => {
       'href',
       '/settings?from=calendar#integrations',
     )
+  })
+
+  it('with Google Calendar already connected, says the calendar is empty with no connect prompt', () => {
+    renderWith([], true)
+    const cue = screen.getByTestId('calendar-empty-cue')
+    expect(cue).toHaveTextContent('Your calendar is empty. Add an event or a habit.')
+    expect(cue).not.toHaveTextContent(/Google|connect|Settings/i)
+    expect(within(cue).queryByRole('link')).not.toBeInTheDocument()
   })
 
   it('keeps the week grid and the Add menu alongside the cue', () => {
@@ -2034,7 +2043,8 @@ describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
       fixed: true,
     })
     const payload = await saveUntouched()
-    expect(payload).toMatchObject({ id: 'evt-locked', title: 'Work' })
+    expect(payload).toMatchObject({ id: 'evt-locked' })
+    expect(payload).not.toHaveProperty('title')
     // Fixed left as seeded is not sent (#945).
     expect(payload).not.toHaveProperty('fixed')
     expect(payload).not.toHaveProperty('startAt')
@@ -2064,10 +2074,33 @@ describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
   it('an untouched save of a row over a day long that is not fixed sends no time (#139)', async () => {
     renderWithFixed({ ...LONG_ROW, fixed: false })
     const payload = await saveUntouched()
-    expect(payload).toMatchObject({ id: 'evt-locked', title: 'Work' })
+    expect(payload).toMatchObject({ id: 'evt-locked' })
+    expect(payload).not.toHaveProperty('title')
     for (const key of ['startAt', 'endAt', 'allDay']) {
       expect(payload).not.toHaveProperty(key)
     }
+  })
+
+  // #423: a series title stored past the cap fills its occurrences. A save that
+  // leaves it as stored sends no title, so the server keeps it and the edit saves.
+  it('a save of a row whose stored title is past the cap sends no title (#423)', async () => {
+    const user = userEvent.setup()
+    renderWithFixed({ ...LONG_ROW, title: 'x'.repeat(250), fixed: false })
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed-mapped' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-fixed' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    const payload = updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).toMatchObject({ id: 'evt-locked', fixed: true })
+    expect(payload).not.toHaveProperty('title')
+  })
+
+  it('a save with a changed title sends it (#423)', async () => {
+    const user = userEvent.setup()
+    renderWithFixed({ ...LONG_ROW, title: 'x'.repeat(250), fixed: false })
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed-mapped' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-retimed' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({ title: 'Test event' })
   })
 
   it('a retimed save of a row over a day long sends the new time (#139)', async () => {
