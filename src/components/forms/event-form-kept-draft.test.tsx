@@ -175,4 +175,29 @@ describe('EventFormDialog: a kept edit draft over its stored event (#49)', () =>
       endAt: STORED_END,
     })
   })
+  it('resubmits a cleared stored reminder as null', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    const stored: Partial<EventFormValues> = {
+      title: 'A',
+      startAt: '2025-06-16T09:00:00.000Z',
+      endAt: '2025-06-16T10:00:00.000Z',
+      fixed: false,
+      remindMinutesBefore: 10,
+    }
+    render(
+      <EventFormDialog
+        open
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+        mode="edit"
+        use24h
+        initialValues={{ ...stored, remindMinutesBefore: null }}
+        baselineValues={stored}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /^save$/i }))
+    const payload = onSubmit.mock.calls[0]![0] as EventFormValues
+    expect(payload).toHaveProperty('remindMinutesBefore', null)
+  })
 })
