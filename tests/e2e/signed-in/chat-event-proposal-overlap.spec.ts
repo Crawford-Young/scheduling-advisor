@@ -62,7 +62,10 @@ const WIDTHS = [
 const THEMES = ['light', 'dark'] as const
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
-const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
+/** 22:00 to 06:00. */
+const OVERNIGHT_MS = 8 * HOUR_MS
 const FIXED_TITLE = 'Warehouse shift'
 const PROPOSED_TITLE = 'Lunch swim'
 const WARNING = `This overlaps a fixed event: ${FIXED_TITLE}.`
@@ -80,6 +83,13 @@ interface Slot {
   readonly date: string
   readonly start: string
   readonly end: string
+}
+
+/** Around a 12:00-13:00 slot: a fixed event touching each edge, and a flexible one under it. */
+async function seedHarmless(userId: string, date: string): Promise<void> {
+  await seedTimedEvent(userId, 'Morning class', at(date, '09:00'), at(date, '12:00'), true)
+  await seedTimedEvent(userId, 'Reading hour', at(date, '12:00'), at(date, '13:00'))
+  await seedTimedEvent(userId, 'Choir practice', at(date, '13:00'), at(date, '14:00'), true)
 }
 
 const confirmButton = (page: Page): Locator =>
@@ -143,26 +153,41 @@ test.describe('Cy proposes an event over a fixed one', () => {
 
   test('warns about a fixed event that began the evening before', async ({ page, owner }) => {
     const date = day(2)
-    await seedTimedEvent(owner.id, FIXED_TITLE, at(day(1), '22:00'), at(date, '06:00'), true)
+    const end = at(date, '06:00')
+    const start = new Date(end.getTime() - OVERNIGHT_MS)
+    await seedTimedEvent(owner.id, FIXED_TITLE, start, end, true)
     await propose(page, owner, { date, start: '05:30', end: '06:30' })
 
     await expect(status(page)).toHaveText(WARNING)
     await expect(confirmButton(page)).toHaveCount(0)
   })
 
-  test('stays quiet for a fixed event that only touches it, or a flexible one under it', async ({
+  test('stays quiet for fixed events that only touch it, or a flexible one under it', async ({
     page,
     owner,
   }) => {
     const date = day(1)
-    await seedTimedEvent(owner.id, FIXED_TITLE, at(date, '09:00'), at(date, '12:00'), true)
-    await seedTimedEvent(owner.id, 'Reading hour', at(date, '12:00'), at(date, '13:00'))
+    await seedHarmless(owner.id, date)
     await propose(page, owner, { date, start: '12:00', end: '13:00' })
 
     // Confirm appears only once the day's lookup has answered.
     await expect(confirmButton(page)).toBeVisible()
     await expect(status(page)).toHaveText('')
     await expect(addAnyway(page)).toHaveCount(0)
+  })
+
+  // The quiet test's control: a lookup that failed or found nothing is quiet too.
+  test('names only the fixed event that overlaps, among ones that do not', async ({
+    page,
+    owner,
+  }) => {
+    const date = day(1)
+    await seedHarmless(owner.id, date)
+    await seedTimedEvent(owner.id, FIXED_TITLE, at(date, '12:30'), at(date, '12:45'), true)
+    await propose(page, owner, { date, start: '12:00', end: '13:00' })
+
+    await expect(status(page)).toHaveText(WARNING)
+    await expect(confirmButton(page)).toHaveCount(0)
   })
 
   for (const [width, viewport] of WIDTHS) {
@@ -176,10 +201,11 @@ test.describe('Cy proposes an event over a fixed one', () => {
         await seedTimedEvent(owner.id, FIXED_TITLE, at(date, '09:00'), at(date, '17:00'), true)
         await propose(page, owner, { date, start: '12:00', end: '13:00' }, theme)
         await expect(status(page)).toHaveText(WARNING)
-        await expect(addAnyway(page)).toBeInViewport()
-        const overflow = await page.evaluate(
-          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        )
+        await expect(addAnyway(page)).toBeInViewport({ ratio: 1 })
+        // The chat log is its own scroll container: the page around it never overflows.
+        const overflow = await page
+          .getByTestId('chat-scroll')
+          .evaluate((log) => log.scrollWidth - log.clientWidth)
         expect(overflow).toBe(0)
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
