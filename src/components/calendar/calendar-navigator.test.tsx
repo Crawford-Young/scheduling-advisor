@@ -61,8 +61,8 @@ const ADD_MENU = (
   </button>
 )
 
-function renderNavigator(options: Options = {}): void {
-  render(
+function navigatorElement(options: Options): React.JSX.Element {
+  return (
     <CalendarNavigator
       initialView={options.view}
       initialDate={options.date}
@@ -73,8 +73,14 @@ function renderNavigator(options: Options = {}): void {
       addMenu={ADD_MENU}
     >
       {options.grid ?? renderGrid}
-    </CalendarNavigator>,
+    </CalendarNavigator>
   )
+}
+
+/** Renders, returning `visit`: the server page handing a new URL's view and date. */
+function renderNavigator(options: Options = {}): (next: Options) => void {
+  const { rerender } = render(navigatorElement(options))
+  return (next) => rerender(navigatorElement(next))
 }
 
 function grid(): HTMLElement {
@@ -1783,5 +1789,143 @@ describe('CalendarNavigator — date range picker', () => {
       expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument(),
     )
     expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
+  })
+})
+
+/** The view and date the last URL write named, as the server page would hand them back. */
+function writtenUrl(): Options {
+  const params = new URLSearchParams(String(replaceMock.mock.lastCall![0]))
+  return {
+    view: params.get('view') as NonNullable<Options['view']>,
+    date: params.get('date')!,
+  }
+}
+
+// cybond-specs#59: a search result, a link or Back changes the URL while the
+// calendar stays mounted; the grid must follow it.
+describe('CalendarNavigator — follows the URL', () => {
+  it('moves to a date the URL changes to, keeping the view and storing nothing', () => {
+    stubPhone(false)
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    visit({ date: '2027-03-18' })
+    expect(grid()).toHaveAttribute('data-view', 'day')
+    expect(grid()).toHaveAttribute('data-anchor', '2027-3-18')
+    expect(replaceMock).not.toHaveBeenCalled()
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBeNull()
+  })
+
+  it("takes the URL's view, reading a Week date as the window's first day", () => {
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    visit({ view: 'week', date: '2027-03-18' })
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-anchor', '2027-3-19')
+  })
+
+  it('returns to the same search result picked again after paging away', () => {
+    stubPhone(false)
+    const visit = renderNavigator()
+    const result = { date: '2027-03-18' }
+    visit(result)
+    press('j')
+    expect(grid()).toHaveAttribute('data-anchor', '2027-3-25')
+    visit(writtenUrl())
+    expect(grid()).toHaveAttribute('data-anchor', '2027-3-25')
+    visit(result)
+    expect(grid()).toHaveAttribute('data-anchor', '2027-3-18')
+  })
+
+  it('follows Back and Forward between two URLs', () => {
+    const first = { view: 'day', date: '2026-12-14' } as const
+    const second = { date: '2027-03-18' }
+    const visit = renderNavigator(first)
+    for (const [url, anchor] of [
+      [second, '2027-3-18'],
+      [first, '2026-12-14'],
+      [second, '2027-3-18'],
+    ] as const) {
+      visit(url)
+      expect(grid()).toHaveAttribute('data-anchor', anchor)
+    }
+  })
+
+  it('shows today when the URL changes to one naming no date', () => {
+    const visit = renderNavigator({ view: 'day', date: '2027-03-18' })
+    visit({})
+    expect(grid()).toHaveAttribute('data-view', 'day')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+  })
+
+  it('clears the widened Today column when it moves', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const visit = renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(screen.getByRole('button', { name: 'Today' }))
+    expect(grid()).toHaveAttribute('data-expanded', '2026-12-09')
+    visit(writtenUrl())
+    expect(grid()).toHaveAttribute('data-expanded', '2026-12-09')
+    visit({ date: '2027-03-18' })
+    expect(grid()).toHaveAttribute('data-expanded', 'none')
+  })
+
+  it('stays put when an earlier write of its own arrives after a later move', () => {
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    press('j')
+    const firstWrite = writtenUrl()
+    press('j')
+    const secondWrite = writtenUrl()
+    visit(firstWrite)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
+    visit(secondWrite)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
+  })
+
+  it('follows a URL it wrote earlier once a later write has echoed', () => {
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    press('j')
+    const firstWrite = writtenUrl()
+    press('j')
+    visit(writtenUrl())
+    visit(firstWrite)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-10')
+  })
+
+  it('follows a URL it wrote once an outside visit has come between', () => {
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    press('j')
+    const ownWrite = writtenUrl()
+    visit({ view: 'day', date: '2027-03-18' })
+    visit(ownWrite)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-10')
+  })
+
+  it('follows a URL it wrote twice once the repeat has echoed', () => {
+    const visit = renderNavigator({ view: 'day', date: '2026-12-09' })
+    press('j')
+    press('j')
+    const passed = writtenUrl()
+    press('k')
+    visit(writtenUrl())
+    visit(passed)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
+  })
+
+  it('still follows a URL it passed over before returning to where it was', () => {
+    const start = { view: 'day', date: '2026-12-09' } as const
+    const visit = renderNavigator(start)
+    press('j')
+    const passed = writtenUrl()
+    press('k')
+    visit(passed)
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-10')
+  })
+
+  it("moves a phone's 3 days to centre on the date", () => {
+    stubPhone(true)
+    const visit = renderNavigator()
+    visit({ date: '2027-03-18' })
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(grid()).toHaveAttribute('data-anchor', '2027-3-18')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Mar 17 – 19, 2027',
+    )
   })
 })
