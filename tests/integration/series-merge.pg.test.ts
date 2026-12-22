@@ -25,7 +25,10 @@ import {
   seriesMerges,
   users,
 } from '@/db/schema'
-import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { SERIES_MERGED } from '@/lib/refusals'
+import { listSeriesFor } from '@/server/core/reads'
+import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
   mergeSeriesFor,
   previewSeriesMergeFor,
@@ -410,6 +413,55 @@ describe('undoSeriesMergeFor on Postgres (cybond-specs#57)', () => {
     expect((await seriesRow(push))!.mergedIntoId).toBe(second.id)
   })
 
+  it('carries the goal links the merged series gained back to every source, and drops lost ones', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const pull = await seedSeries('Pull', { weekdays: [TUESDAY] })
+    const [strength, mobility, cardio] = await db
+      .insert(goals)
+      .values(
+        ['Strength', 'Mobility', 'Cardio'].map((title) => ({
+          userId: OWNER,
+          title,
+          kind: 'ongoing' as const,
+          startedOn: '2026-01-01',
+        })),
+      )
+      .returning({ id: goals.id })
+    const [strangerGoal] = await db
+      .insert(goals)
+      .values({ userId: STRANGER, title: 'Theirs', kind: 'ongoing', startedOn: '2026-01-01' })
+      .returning({ id: goals.id })
+    await db.insert(goalSeriesLinks).values([
+      { goalId: strength!.id, userId: OWNER, seriesId: push },
+      { goalId: mobility!.id, userId: OWNER, seriesId: pull },
+    ])
+    const { id, mergeId } = await merged([push, pull])
+    // After the merge: Mobility unlinked from the merged series, Cardio linked to it.
+    await db
+      .delete(goalSeriesLinks)
+      .where(and(eq(goalSeriesLinks.goalId, mobility!.id), eq(goalSeriesLinks.seriesId, id)))
+    await db.insert(goalSeriesLinks).values({ goalId: cardio!.id, userId: OWNER, seriesId: id })
+
+    expect(await undoSeriesMergeFor(OWNER, { mergeId })).toHaveProperty('data')
+
+    const links = await db
+      .select({ goalId: goalSeriesLinks.goalId, seriesId: goalSeriesLinks.seriesId })
+      .from(goalSeriesLinks)
+      .where(eq(goalSeriesLinks.userId, OWNER))
+    const linked = (seriesId: string): string[] =>
+      links
+        .filter((link) => link.seriesId === seriesId)
+        .map((link) => link.goalId)
+        .sort()
+    expect(linked(push)).toEqual([strength!.id, cardio!.id].sort())
+    expect(linked(pull)).toEqual([cardio!.id])
+    expect(linked(id)).toEqual([])
+    expect(strangerGoal).toBeDefined()
+    expect(
+      await db.select().from(goalSeriesLinks).where(eq(goalSeriesLinks.userId, STRANGER)),
+    ).toEqual([])
+  })
+
   it("answers Not found for another person's merge", async () => {
     const push = await seedSeries('Push', { weekdays: [MONDAY] })
     const pull = await seedSeries('Pull', { weekdays: [TUESDAY] })
@@ -417,6 +469,70 @@ describe('undoSeriesMergeFor on Postgres (cybond-specs#57)', () => {
 
     expect(await undoSeriesMergeFor(STRANGER, { mergeId })).toEqual({ error: 'Not found' })
     expect((await seriesRow(push))!.mergedIntoId).toBe(id)
+  })
+})
+
+describe('a merged-away series on Postgres (cybond-specs#57)', () => {
+  it('refuses every series write, in the app and through MCP, and changes nothing', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const pull = await seedSeries('Pull', { weekdays: [TUESDAY] })
+    const [done] = await eventsOf(push)
+    await db.update(events).set({ status: 'completed' }).where(eq(events.id, done!.id))
+    await merged([push, pull])
+    const before = await seriesRow(push)
+    const eventsBefore = await eventsOf(push)
+
+    for (const write of [
+      () => updateSeriesFor(OWNER, { id: push, title: 'Renamed' }),
+      () => updateSeriesFor(OWNER, { id: push, durationMin: LONGER_MIN }),
+      () => deleteSeriesFor(OWNER, { id: push, mode: 'keep' }),
+      () => deleteSeriesFor(OWNER, { id: push, mode: 'deleteFuture' }),
+      () => deleteSeriesFor(OWNER, { id: push, mode: 'deleteFuture' }, { unlessFixed: true }),
+      () => updateSeriesOccurrencesFor(OWNER, { eventId: done!.id, fields: { title: 'Renamed' } }),
+      () => updateSeriesDayFor(OWNER, { eventId: done!.id, title: 'Renamed' }),
+    ]) {
+      expect(await write()).toEqual({ error: SERIES_MERGED })
+    }
+    expect(await seriesRow(push)).toEqual(before)
+    expect(await eventsOf(push)).toEqual(eventsBefore)
+    // Another person's series id answers Not found, as before.
+    expect(await deleteSeriesFor(STRANGER, { id: push, mode: 'keep' })).toEqual({
+      error: 'Not found',
+    })
+  })
+
+  it('keeps a done or checked-in source event the only one on its day through a rebuild', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const pull = await seedSeries('Pull', { weekdays: [TUESDAY] })
+    const [done] = await eventsOf(push)
+    const [, checkedIn] = await eventsOf(pull)
+    await db.update(events).set({ status: 'completed' }).where(eq(events.id, done!.id))
+    await db.insert(checkIns).values({
+      userId: OWNER,
+      eventId: checkedIn!.id,
+      seriesId: pull,
+      occurredAt: checkedIn!.startAt!,
+      results: [],
+    })
+    const { id } = await merged([push, pull])
+    const staying = [done!, checkedIn!]
+
+    // A rule edit rebuilds every upcoming row of the merged series from its
+    // rule, at the same times; the sweep runs after it.
+    expect(await updateSeriesFor(OWNER, { id, durationMin: LONGER_MIN })).toHaveProperty('data')
+    expect(
+      await updateSeriesFor(OWNER, { id, weekdays: [MONDAY, TUESDAY, FRIDAY] }),
+    ).toHaveProperty('data')
+    await generateEvents(OWNER)
+
+    expect((await eventsOf(id)).length).toBeGreaterThan(0)
+    const family = [...(await eventsOf(id)), ...(await eventsOf(push)), ...(await eventsOf(pull))]
+    for (const row of staying) {
+      const sameInstant = family.filter(
+        (event) => event.startAt!.getTime() === row.startAt!.getTime(),
+      )
+      expect(sameInstant.map((event) => event.id)).toEqual([row.id])
+    }
   })
 })
 
@@ -462,5 +578,49 @@ describe('reads of a merged series on Postgres (cybond-specs#57)', () => {
     expect(series?.upcoming.count).toBe(upcoming.length)
     // Another person's series is no part of the family, nor its events.
     expect((await seriesRow(stranger))!.mergedIntoId).toBeNull()
+  })
+
+  it('count every event of the family for MCP, and its next start, at any depth', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const pull = await seedSeries('Pull', { weekdays: [TUESDAY] })
+    const legs = await seedSeries('Legs', { weekdays: [FRIDAY] })
+    // The earliest upcoming event of all, done, stays on its source.
+    const [done] = (await Promise.all([push, pull, legs].map(eventsOf)))
+      .flat()
+      .sort((a, b) => a.startAt!.getTime() - b.startAt!.getTime())
+    await db.update(events).set({ status: 'completed' }).where(eq(events.id, done!.id))
+    await seedPast(pull, 'Pull')
+    await seedSeries('Push', { weekdays: [MONDAY], userId: STRANGER })
+    const first = await merged([push, pull], 'Upper')
+    const second = await merged([first.id, legs], 'Gym')
+    const family = [
+      ...(await eventsOf(second.id)),
+      ...(await eventsOf(first.id)),
+      ...(await eventsOf(push)),
+      ...(await eventsOf(pull)),
+      ...(await eventsOf(legs)),
+    ]
+    const now = Date.now()
+    const next = Math.min(
+      ...family.map((row) => row.startAt!.getTime()).filter((start) => start >= now),
+    )
+
+    const listed = await listSeriesFor(OWNER, {})
+
+    expect(listed).toEqual({
+      data: expect.objectContaining({
+        series: [
+          expect.objectContaining({
+            id: second.id,
+            occurrenceCount: family.length,
+            nextOccurrence: new Date(next).toISOString(),
+            mergedFrom: [first.id, legs]
+              .sort()
+              .map((sourceId) => ({ id: sourceId, name: expect.any(String) })),
+          }),
+        ],
+      }),
+    })
+    expect(next).toBe(done!.startAt!.getTime())
   })
 })

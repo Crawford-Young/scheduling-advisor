@@ -401,10 +401,22 @@ describe('undoSeriesMergeFor', () => {
       'delete from "events" where (("events"."u',
       'update "event_series" set "until" = ?, "',
       'update "event_series" set "until" = ?, "',
+      'delete from "goal_series_links" where ("',
+      'insert into "goal_series_links" ("goal_i',
       'delete from "event_series" where ("event',
     ])
     for (const call of statements) expect(call.params).toContain(USER)
     const [guard, toPull, toPush, , orphans, removed, restorePush, restorePull] = statements
+    // The goal links follow what the merged series holds now: one it lost
+    // leaves every source, one it gained goes to each in ONE statement (a
+    // later statement of the batch would see the first source's new link),
+    // all the caller's own.
+    const [lost, gained] = statements.slice(-3, -1)
+    expect(shape(lost!.sql)).toContain('not exists')
+    expect(lost!.params).toEqual([USER, PUSH, PULL, USER, TARGET])
+    expect(shape(gained!.sql)).toContain('not exists')
+    expect(shape(gained!.sql)).toMatch(/on conflict do nothing$/)
+    expect(gained!.params).toEqual([USER, PUSH, PULL, USER, TARGET, USER, PUSH, PULL])
     expect(guard!.sql).toContain(`'series_merge_undo_stale'`)
     expect(guard!.params).toEqual(expect.arrayContaining([MERGE, USER, TARGET]))
     expect(toPull!.params).toEqual([PULL, USER, TARGET, MOVED])

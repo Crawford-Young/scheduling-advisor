@@ -23,7 +23,9 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn(),
   gte: vi.fn(),
   lt: vi.fn(),
+  inArray: vi.fn(),
 }))
+vi.mock('@/server/queries/series-family', () => ({ seriesFamilyOf: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 // The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))

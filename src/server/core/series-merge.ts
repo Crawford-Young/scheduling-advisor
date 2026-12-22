@@ -1,9 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, count, eq, exists, gt, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  count,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNull,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
-import type { PgColumn } from 'drizzle-orm/pg-core'
+import { alias, type PgColumn } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import {
   checkIns,
@@ -403,6 +415,80 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
 
 type MergeRow = (typeof seriesMerges)['$inferSelect']
 
+/** A second name for the goal links table, for a subquery on the same table. */
+const otherLink = alias(goalSeriesLinks, 'other_link')
+
+/**
+ * Undo's goal links: the merged series' links follow the sources back, so a
+ * goal linked or unlinked on it since the merge is not lost when it is
+ * deleted. A goal no longer linked to it leaves every source; a goal linked
+ * to it and to no source goes to each, with its prompt measure. A goal on a
+ * source and still on it stays as it was, its measure included. Every row
+ * read or written is the caller's own.
+ */
+function goalLinksBack(
+  userId: string,
+  targetId: string,
+  sourceIds: readonly string[],
+): BatchItem<'pg'>[] {
+  const lost = db.delete(goalSeriesLinks).where(
+    and(
+      eq(goalSeriesLinks.userId, userId),
+      inArray(goalSeriesLinks.seriesId, [...sourceIds]),
+      notExists(
+        db
+          .select({ goalId: otherLink.goalId })
+          .from(otherLink)
+          .where(
+            and(
+              eq(otherLink.userId, userId),
+              eq(otherLink.seriesId, targetId),
+              eq(otherLink.goalId, goalSeriesLinks.goalId),
+            ),
+          ),
+      ),
+    ),
+  )
+  // ONE statement for every source: a second one would see the first's links.
+  const gained = db
+    .insert(goalSeriesLinks)
+    .select(
+      db
+        .select({
+          goalId: goalSeriesLinks.goalId,
+          userId: goalSeriesLinks.userId,
+          seriesId: eventSeries.id,
+          promptMeasureId: goalSeriesLinks.promptMeasureId,
+          createdAt: sql<Date>`now()`.as('created_at'),
+        })
+        .from(goalSeriesLinks)
+        .innerJoin(
+          eventSeries,
+          and(eq(eventSeries.userId, userId), inArray(eventSeries.id, [...sourceIds])),
+        )
+        .where(
+          and(
+            eq(goalSeriesLinks.userId, userId),
+            eq(goalSeriesLinks.seriesId, targetId),
+            notExists(
+              db
+                .select({ goalId: otherLink.goalId })
+                .from(otherLink)
+                .where(
+                  and(
+                    eq(otherLink.userId, userId),
+                    inArray(otherLink.seriesId, [...sourceIds]),
+                    eq(otherLink.goalId, goalSeriesLinks.goalId),
+                  ),
+                ),
+            ),
+          ),
+        ),
+    )
+    .onConflictDoNothing()
+  return [lost, gained]
+}
+
 /** What Undo restores: the sources as they were, and the plan of their merge. */
 interface UndoPlan {
   readonly restored: readonly SeriesRow[]
@@ -499,8 +585,9 @@ export async function undoableMergesFor(
  * (the merge record marked undone, only while it was not and the merged
  * series still has the stamp read here); the events moved back; their
  * check-ins after them; the merged series' untouched upcoming rows deleted;
- * the sources restored; the merged series deleted, which takes the merge
- * record, its event records and the copied goal links with it.
+ * the sources restored; their goal links brought in line with the merged
+ * series' (`goalLinksBack`); the merged series deleted, which takes the merge
+ * record, its event records and its own goal links with it.
  */
 export async function undoSeriesMergeFor(
   userId: string,
@@ -637,6 +724,7 @@ export async function undoSeriesMergeFor(
           ),
         ),
     ),
+    ...goalLinksBack(userId, target.id, sourceIds),
     db
       .delete(eventSeries)
       .where(and(eq(eventSeries.id, target.id), eq(eventSeries.userId, userId))),

@@ -82,6 +82,8 @@ const NOT_LINKED = 'not linked'
 const NO_CHECK_IN =
   'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
 const OWN_SERIES_ROW = '("event_series"."id" = ? and "event_series"."user_id" = ?)'
+/** The caller's series row while it stands on its own, never merged into another (cybond-specs#57). */
+const STANDING_SERIES_ROW = `(${OWN_SERIES_ROW} and "event_series"."merged_into_id" is null)`
 const FIXED_SERIES_ROW = `select "id" from "event_series" where (${OWN_SERIES_ROW} and "event_series"."fixed" = ?)`
 const NO_FIXED_OCCURRENCE = [
   'not exists (select "id" from "events" where (',
@@ -480,7 +482,7 @@ describe('a fixed or reminder save is one batch (#387)', () => {
       'update "events"',
     ])
     expect(shape(proxy.calls[2]!.sql)).toMatch(
-      /^update "event_series" set .* where \("event_series"\."id" = \? and "event_series"\."user_id" = \?\) returning /,
+      /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and "event_series"\."merged_into_id" is null\) returning /,
     )
     expect(occurrenceUpdates()).toEqual([
       {
@@ -587,7 +589,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
         params: [...UPCOMING_PENDING_PARAMS, false, SERIES, USER, true],
       },
       {
-        sql: `delete from "event_series" where ${OWN_SERIES_ROW} returning "id"`,
+        sql: `delete from "event_series" where ${STANDING_SERIES_ROW} returning "id"`,
         params: [SERIES, USER],
       },
     ])
@@ -604,7 +606,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
         params: [...UPCOMING_PENDING_PARAMS, false, SERIES, USER, true, SERIES, USER, true],
       },
       {
-        sql: `delete from "event_series" where (${OWN_SERIES_ROW} and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
+        sql: `delete from "event_series" where (${STANDING_SERIES_ROW} and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
         params: [SERIES, USER, false, SERIES, USER, true],
       },
     ])
@@ -656,7 +658,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
     expect(proxy.calls).toHaveLength(1)
     expect(deletes()).toEqual([
       {
-        sql: `delete from "event_series" where ${OWN_SERIES_ROW} returning "id"`,
+        sql: `delete from "event_series" where ${STANDING_SERIES_ROW} returning "id"`,
         params: [SERIES, USER],
       },
     ])

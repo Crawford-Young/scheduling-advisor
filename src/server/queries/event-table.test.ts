@@ -40,6 +40,8 @@ const ZONE = 'America/New_York'
 // A series and every series merged into it, at any depth, within the user
 // (cybond-specs#57): the occurrence subqueries read them all.
 const FAMILY = String.raw`\(with recursive "family"\("id"\) as \(select "event_series"."id" union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = \$\d+\) select "family"."id" from "family"\)`
+/** Each series of a family probed on its own, so each read takes one index row (#208). */
+const MEMBER = String.raw`from "events" as "e" where "e"."user_id" = \$\d+ and "e"."series_id" = "f"."id"`
 
 /** A row as the driver returns it: values in the table's column order. */
 function driverRow(table: PgTable, values: Record<string, unknown>): unknown[] {
@@ -275,7 +277,7 @@ describe('getEventTable', () => {
     const counts = callWith('as "recurring"')
     expect(counts.sql).toMatch(
       new RegExp(
-        String.raw`count\(\*\) filter \(where \("event_series"."until" is null or "event_series"."until" > \$\d+::timestamptz or exists \(select 1 from "events" as "e" where "e"."user_id" = \$\d+ and "e"."series_id" in ${FAMILY} and "e"."start_at" > \$\d+::timestamptz\)\)\) as "recurring"`,
+        String.raw`count\(\*\) filter \(where \("event_series"."until" is null or "event_series"."until" > \$\d+::timestamptz or exists \(select 1 from ${FAMILY} as "f"\("id"\) where exists \(select 1 ${MEMBER} and "e"."start_at" > \$\d+::timestamptz\)\)\)\) as "recurring"`,
       ),
     )
     expect(counts.sql).toMatch(/count\(\*\) filter \(where not \(.+\)\) as "past"/)
@@ -380,7 +382,7 @@ describe('getEventTable', () => {
 
     expect(callWith('"next_start"').sql).toMatch(
       new RegExp(
-        String.raw`\(select min\("e"."start_at"\) from "events" as "e" where "e"."user_id" = \$\d+ and "e"."series_id" in ${FAMILY} and "e"."start_at" > \$\d+::timestamptz\) as "next_start"`,
+        String.raw`\(select min\(\(select min\("e"."start_at"\) ${MEMBER} and "e"."start_at" > \$\d+::timestamptz\)\) from ${FAMILY} as "f"\("id"\)\) as "next_start"`,
       ),
     )
     expect(result.recurring).toEqual({
@@ -427,7 +429,7 @@ describe('getEventTable', () => {
     // A past series has no start ahead; it is Past as of its latest occurrence.
     expect(callWith('"past_at"').sql).toMatch(
       new RegExp(
-        String.raw`\(select max\("e"."start_at"\) from "events" as "e" where "e"."user_id" = \$\d+ and "e"."series_id" in ${FAMILY}\) as "past_at"`,
+        String.raw`\(select max\(\(select max\("e"."start_at"\) ${MEMBER}\)\) from ${FAMILY} as "f"\("id"\)\) as "past_at"`,
       ),
     )
   })

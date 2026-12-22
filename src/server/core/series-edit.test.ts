@@ -68,6 +68,7 @@ import { events, eventSeries } from '@/db/schema'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { revalidatePath } from 'next/cache'
 import {
@@ -148,6 +149,32 @@ describe('updateSeriesOccurrencesFor', () => {
 
     expect(result).toEqual({ error: 'Not found' })
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  // cybond-specs#57: every change goes to the series it was merged into.
+  it('refuses an event of a series merged into another, and writes nothing', async () => {
+    mockSelectLimit
+      .mockResolvedValueOnce([
+        {
+          seriesId: SERIES_ID,
+          startAt: new Date('2026-01-05T14:00:00.000Z'),
+          endAt: new Date('2026-01-05T15:00:00.000Z'),
+          allDay: false,
+          fixed: false,
+        },
+      ])
+      .mockResolvedValueOnce([
+        { freq: 'weekly', timeZone: 'UTC', dayVariants: [], mergedIntoId: 'merged-series' },
+      ])
+
+    const result = await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: { title: 'Renamed' },
+    })
+
+    expect(result).toEqual({ error: SERIES_MERGED })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
   })
 
   it('validates the input itself: a malformed payload reads nothing', async () => {

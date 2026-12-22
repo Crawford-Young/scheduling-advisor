@@ -195,19 +195,22 @@ export async function getEventTable(
   const nowAt = sql`${now.toISOString()}::timestamptz`
   // Written with an explicit alias: drizzle renders a column inside a select
   // field unqualified, which would read `id` off `events`, not the series.
-  // A series' occurrences include those kept by the series merged into it.
-  const occurrenceOf = sql`from "events" as "e" where "e"."user_id" = ${userId} and "e"."series_id" in ${outerSeriesFamily(userId)}`
+  // A series' occurrences include those kept by the series merged into it
+  // (cybond-specs#57): each series of the family ("f") is probed on its own,
+  // so every read is one (user_id, series_id, start_at) index row (#208).
+  const family = sql`${outerSeriesFamily(userId)} as "f"("id")`
+  const memberOccurrence = sql`from "events" as "e" where "e"."user_id" = ${userId} and "e"."series_id" = "f"."id"`
   // A series is still running with no end, an end ahead, or an occurrence
   // after now (a series whose `until` passed may still have one generated).
-  const recurring = sql`(${eventSeries.until} is null or ${eventSeries.until} > ${nowAt} or exists (select 1 ${occurrenceOf} and "e"."start_at" > ${nowAt}))`
+  const recurring = sql`(${eventSeries.until} is null or ${eventSeries.until} > ${nowAt} or exists (select 1 from ${family} where exists (select 1 ${memberOccurrence} and "e"."start_at" > ${nowAt})))`
   // A one-off is ahead while it is not done and not over: until it ends (its
   // start when it has no end), so a meeting under way, or an all-day to-do with
   // its end stored (the dialog stores one), stays until it ends. A timeless
   // to-do has no "past", so it stays here too.
   const upcoming = sql`(${events.status} <> ${COMPLETED} and (${events.startAt} is null or coalesce(${events.endAt}, ${events.startAt}) > ${nowAt}))`
-  const nextStart = sql<Date | null>`(select min("e"."start_at") ${occurrenceOf} and "e"."start_at" > ${nowAt})`
+  const nextStart = sql<Date | null>`(select min((select min("e"."start_at") ${memberOccurrence} and "e"."start_at" > ${nowAt})) from ${family})`
   // A past series has nothing ahead, so its latest occurrence is its last one.
-  const lastStart = sql<Date | null>`(select max("e"."start_at") ${occurrenceOf})`
+  const lastStart = sql<Date | null>`(select max((select max("e"."start_at") ${memberOccurrence})) from ${family})`
 
   const seriesCounts = (): Promise<{ recurring: number; past: number }[]> =>
     db

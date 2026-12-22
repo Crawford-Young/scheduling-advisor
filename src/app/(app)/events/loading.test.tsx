@@ -42,11 +42,14 @@ describe('EventsLoading', () => {
     expect(busy?.firstElementChild).toHaveClass('space-y-4')
   })
 
-  it('shapes the header as one 44px row: the title and New habit', () => {
+  it('shapes the header as one 44px row: the title, Merge series and New habit', () => {
     const { container } = render(<EventsLoading />)
     const header = container.querySelector('[data-skeleton="header"]')
     expect(header).toHaveClass('flex', 'min-h-11', 'items-center')
-    expect(header?.children).toHaveLength(2)
+    expect(header?.children).toHaveLength(3)
+    // Merge series (cybond-specs#57): a 44px outline button between the two.
+    expect(header?.children[1]).toHaveAttribute('data-skeleton', 'merge')
+    expect(header?.children[1]).toHaveClass('h-11', 'w-36')
   })
 
   it('shapes the toolbar as 44px controls: search, then the Type, Tracking and Sort filters', () => {
