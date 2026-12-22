@@ -62,6 +62,16 @@ async function expectStaleNotice(): Promise<void> {
   expect(refreshMock).not.toHaveBeenCalled()
 }
 
+/**
+ * The event dialog, open again after a save from an older build: nothing was
+ * stored, so what the person typed is still theirs to copy before a reload.
+ */
+async function findKeptDraft(mode: 'edit' | 'create'): Promise<HTMLElement> {
+  const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+  expect(dialog.dataset.mode).toBe(mode)
+  return dialog
+}
+
 vi.mock('@/server/actions/events', () => ({
   createEvent: (input: unknown) => createEventMock(input),
   updateEvent: (input: unknown) => updateEventMock(input),
@@ -3978,6 +3988,26 @@ describe('CalendarClient — This event / All in series', () => {
     await waitFor(() => expect(token()).toBe('1'))
   })
 
+  it.each([
+    ['This event', updateEventMock],
+    ['All in series', updateSeriesOccurrencesMock],
+  ])('keeps the typed edit open when an older build saves it as "%s"', async (choice, mock) => {
+    mock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: choice }))
+
+    await expectStaleNotice()
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialTitle).toBe('Edited title')
+    expect(dialog.dataset.initialStart).toBe(STUB_EDIT_VALUES.startAt)
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(STUB_EDIT_VALUES.details)
+  })
+
   it('shows only the update notice when an older build saves "All in series"', async () => {
     updateSeriesOccurrencesMock.mockRejectedValueOnce(staleBuild())
     const user = userEvent.setup()
@@ -4287,6 +4317,25 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await expectStaleNotice()
   })
 
+  it('keeps the typed rename open when an older build saves it for "Every Tuesday"', async () => {
+    updateSeriesDayMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await expectStaleNotice()
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialTitle).toBe('Long run')
+    // What the rename left alone still reads as the dialog first showed it.
+    expect(dialog.dataset.initialStart).toBe('2026-01-06T09:00:00.000Z')
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual([
+      { id: 'n1', kind: 'note', text: 'Bring chalk', shared: false },
+    ])
+  })
+
   it('toasts the generic failure for any other weekday refusal', async () => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
     const user = userEvent.setup()
@@ -4511,26 +4560,81 @@ describe('CalendarClient — a save from an older build', () => {
     await expectStaleNotice()
   })
 
-  it('shows only the update notice for an edit', async () => {
+  it('shows only the update notice for an edit, and keeps the typed edit open', async () => {
     updateEventMock.mockRejectedValueOnce(staleBuild())
     const user = userEvent.setup()
     renderClient()
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
     await expectStaleNotice()
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialTitle).toBe('Edited title')
+    expect(dialog.dataset.initialStart).toBe(STUB_EDIT_VALUES.startAt)
+    expect(dialog.dataset.initialLocation).toBe('Office')
+    expect(dialog.dataset.initialDescription).toBe('notes')
+    expect(dialog.dataset.initialColor).toBe('violet')
+    expect(dialog.dataset.initialRemind).toBe('30')
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(STUB_EDIT_VALUES.details)
+  })
+
+  it('re-seeds once the kept edit is closed, and a later edit opens from the stored event', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    await findKeptDraft('edit')
+
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('2')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialTitle).toBe('Test event')
+    expect(dialog.dataset.initialDescription).toBe('leg day')
   })
 
   it.each([
-    ['an event', createEventMock, 'event-form-save'],
-    ['repeated events', createEventsMock, 'event-form-save-repeat-on'],
-    ['a series', createSeriesMock, 'event-form-save-recurring'],
-  ])('shows only the update notice when the Add menu creates %s', async (_, mock, save) => {
-    mock.mockRejectedValueOnce(staleBuild())
+    ['an event', createEventMock, 'event-form-save', STUB_EDIT_VALUES],
+    ['repeated events', createEventsMock, 'event-form-save-repeat-on', STUB_REPEAT_ON_VALUES],
+    ['a series', createSeriesMock, 'event-form-save-recurring', STUB_RECURRING_VALUES],
+  ])(
+    'shows only the update notice when the Add menu creates %s, and keeps what was typed',
+    async (_, mock, save, typed) => {
+      mock.mockRejectedValueOnce(staleBuild())
+      const user = userEvent.setup()
+      renderClient()
+      await user.click(screen.getByRole('button', { name: 'Add' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+      await user.click(screen.getByRole('button', { name: save }))
+      await expectStaleNotice()
+      const dialog = await findKeptDraft('create')
+      expect(dialog.dataset.initialTitle).toBe(typed.title)
+      expect(dialog.dataset.initialStart).toBe(typed.startAt)
+      expect(dialog.dataset.initialDescription).toBe(typed.description ?? '')
+      expect(dialog.dataset.initialFreq).toBe(typed.recurrence?.freq ?? '')
+      expect(dialog.dataset.initialWeekdays).toBe((typed.recurrence?.weekdays ?? []).join(','))
+      expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(typed.details ?? null)
+    },
+  )
+
+  it('hands focus back to Add when the kept Add draft closes', async () => {
+    createEventMock.mockRejectedValueOnce(staleBuild())
     const user = userEvent.setup()
     renderClient()
-    await user.click(screen.getByRole('button', { name: 'Add' }))
+    const add = screen.getByRole('button', { name: 'Add' })
+    await user.click(add)
     await user.click(screen.getByRole('menuitem', { name: 'Event' }))
-    await user.click(screen.getByRole('button', { name: save }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
     await expectStaleNotice()
+    await findKeptDraft('create')
+
+    const close = screen.getByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(add).toHaveFocus()
   })
 })

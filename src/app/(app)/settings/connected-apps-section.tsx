@@ -186,7 +186,10 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
         const result = await revokeConnection(connection.grantId)
         if ('error' in result) toast.error(failure)
       } catch (error) {
-        if (!noticeActionError(error)) toast.error(failure)
+        // The notice alone, no refresh: nothing ran, and from an older build's
+        // tab a refresh reloads the page, dropping the notice and any draft.
+        if (noticeActionError(error)) return
+        toast.error(failure)
       }
       // Refresh either way: a refusal can mean the grant was already gone.
       router.refresh()

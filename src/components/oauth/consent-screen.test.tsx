@@ -1,3 +1,4 @@
+import * as React from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
@@ -42,6 +43,23 @@ afterEach(() => {
 
 function renderScreen(overrides: Partial<ConsentScreenProps> = {}) {
   return render(<ConsentScreen {...PROPS} {...overrides} />)
+}
+
+interface BoundaryState {
+  readonly caught: boolean
+}
+
+// Stands in for the route's error boundary, which replaces the whole page.
+class Boundary extends React.Component<React.PropsWithChildren, BoundaryState> {
+  override state: BoundaryState = { caught: false }
+
+  static getDerivedStateFromError(): BoundaryState {
+    return { caught: true }
+  }
+
+  override render(): React.ReactNode {
+    return this.state.caught ? <p>Page replaced</p> : this.props.children
+  }
 }
 
 describe('ConsentScreen copy (§5)', () => {
@@ -208,6 +226,23 @@ describe('ConsentScreen decisions', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(assign).not.toHaveBeenCalled()
+  })
+
+  // The consent flow keeps its own handling of an ended session: the decision
+  // throws to the route's boundary, as it did before the update notice (#49).
+  it('lets an ended session throw to the route boundary, with no toast', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockDecide.mockRejectedValue(new Error('Unauthorized'))
+    render(
+      <Boundary>
+        <ConsentScreen {...PROPS} />
+      </Boundary>,
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    expect(await screen.findByText('Page replaced')).toBeInTheDocument()
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(assign).not.toHaveBeenCalled()
+    error.mockRestore()
   })
 })
 

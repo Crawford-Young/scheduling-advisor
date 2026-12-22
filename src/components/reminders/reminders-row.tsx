@@ -39,7 +39,10 @@ const SUBSCRIBE_MESSAGES: Readonly<
   failed: ON_ERROR,
 }
 
-/** Reports `error`, as the row reports every failure, and shows the shared notice when it has one. */
+/**
+ * Reports `error`, as the row reports every failure, and shows the shared
+ * notice when it has one.
+ */
 function reportAndNotice(error: unknown): void {
   reportError(error)
   noticeActionError(error)
@@ -110,7 +113,9 @@ export function RemindersRow({
       }
       setEnabled(on)
       if (on) setDevice('active')
-      // The flag is already off, so nothing is sent; a failed unsubscribe (a throw, or the hook rejecting on an `{ error }` answer) is only reported, with the update notice when the tab runs an older build.
+      // The flag is already off, so nothing is sent; a failed unsubscribe (a throw, or
+      // the hook rejecting on an `{ error }` answer) is only reported, with the update
+      // notice when the tab runs an older build.
       if (!on) await unsubscribe().catch(reportAndNotice)
     } catch (error) {
       reportError(error)

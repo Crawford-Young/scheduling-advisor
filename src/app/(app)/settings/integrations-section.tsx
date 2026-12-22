@@ -76,7 +76,10 @@ export function IntegrationsSection({
       try {
         await (imported ? disconnectGoogleCalendar({ imported }) : disconnectGoogleCalendar())
       } catch (error) {
-        if (!noticeActionError(error)) toast.error(DISCONNECT_ERROR)
+        // The notice alone, no refresh: nothing ran, and from an older build's
+        // tab a refresh reloads the page, dropping the notice and any draft.
+        if (noticeActionError(error)) return
+        toast.error(DISCONNECT_ERROR)
       }
       // Refresh either way: a failure can land after the tokens were cleared.
       router.refresh()

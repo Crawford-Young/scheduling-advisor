@@ -427,6 +427,9 @@ export function CalendarClient({
   // `fixed` only when the person changed it, so a stale `fixed: false` never
   // lifts updateEvent's fixed guard on an event fixed since then (#945).
   const [editSeededFixed, setEditSeededFixed] = useState(false)
+  // What a save from an older build left unsaved (#49): the edit dialog opens
+  // again over it, so the typed edit is not lost. null = seed from the event.
+  const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
   // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
   // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
   // on and a weekly rule on that day.
@@ -510,12 +513,19 @@ export function CalendarClient({
 
   // Every save runs here: `settle` reads the result, then refreshAndResync().
   // A tab on an older build shows the shared update notice instead and only
-  // re-seeds the grid (resyncNow()), since a refresh from that tab would fail.
-  function persist<T>(save: () => Promise<T>, settle: (result: T) => void): void {
+  // re-seeds the grid (resyncNow()), since a refresh from that tab would fail;
+  // `keepDraft` then opens the dialog the save came from again over what was
+  // typed, since nothing was stored.
+  function persist<T>(
+    save: () => Promise<T>,
+    settle: (result: T) => void,
+    keepDraft?: () => void,
+  ): void {
     startTransition(async () => {
       const result = await save().catch(noticeOrThrow)
       if (result === NOTICED) {
         resyncNow()
+        keepDraft?.()
         return
       }
       settle(result)
@@ -524,7 +534,7 @@ export function CalendarClient({
   }
 
   // One-off creates: several in ONE createEvents call, a single one via createEvent.
-  function createOneOffs(inputs: readonly unknown[]): void {
+  function createOneOffs(inputs: readonly unknown[], keepDraft?: () => void): void {
     const several = inputs.length > 1
     persist(
       async () => (several ? await createEvents({ events: inputs }) : await createEvent(inputs[0])),
@@ -537,6 +547,7 @@ export function CalendarClient({
           )
         }
       },
+      keepDraft,
     )
   }
 
@@ -553,6 +564,7 @@ export function CalendarClient({
     }
     editSavedRef.current = false
     setEditSeededFixed(events.find((e) => e.id === libEvent.id)?.fixed ?? false)
+    setEditDraft(null)
     setEditTarget(libEvent)
   }
 
@@ -583,7 +595,11 @@ export function CalendarClient({
   // occurrence is fixed, a monthly or yearly series would change day, the
   // occurrences changed but the series did not, or the write failed whole
   // (`SERIES_EDIT_FAILED`: nothing changed, save again).
-  function saveAllInSeries(input: Readonly<Record<string, unknown>>, failure: string): void {
+  function saveAllInSeries(
+    input: Readonly<Record<string, unknown>>,
+    failure: string,
+    keepDraft?: () => void,
+  ): void {
     persist(
       () => updateSeriesOccurrences(input),
       (result) => {
@@ -594,13 +610,18 @@ export function CalendarClient({
           )
         }
       },
+      keepDraft,
     )
   }
 
   // "Every <Weekday>" (cybond-specs#46): the edited occurrence and its series'
   // upcoming ones on that weekday in ONE updateSeriesDay call, which also
   // writes the weekday's own title or time. Ends in refreshAndResync() too.
-  function saveSeriesDay(input: Readonly<Record<string, unknown>>, failure: string): void {
+  function saveSeriesDay(
+    input: Readonly<Record<string, unknown>>,
+    failure: string,
+    keepDraft?: () => void,
+  ): void {
     persist(
       () => updateSeriesDay(input),
       (result) => {
@@ -611,6 +632,7 @@ export function CalendarClient({
           )
         }
       },
+      keepDraft,
     )
   }
 
@@ -640,15 +662,22 @@ export function CalendarClient({
   // spring-forward gap (#616) is only the series' to store, as its rule's slot:
   // "This event" would store instants up to an hour off, so it is refused like
   // a one-off's gap time (#615) and re-seeded as a Cancel is, nothing stored.
+  // A save from an older build (#49) opens the dialog again over the edit as
+  // typed (`keepDraft`): what the dialog left out, it seeds as before.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
     const seededFixed = editSeededFixed
     const persisted = events.find((e) => e.id === target.id)
+    const keepDraft = (): void => {
+      editSavedRef.current = false
+      setEditDraft({ ...toEventFormValues(target, persisted, seededFixed), ...values })
+      setEditTarget(target)
+    }
     const seriesEdit =
       persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seededFixed)
     if (seriesEdit === null) {
-      saveEdit(target, values, seededFixed, persisted)
+      saveEdit(target, values, seededFixed, persisted, keepDraft)
       return
     }
     const weekday = variantWeekday(target.id, persisted!.start, (zone) =>
@@ -661,13 +690,14 @@ export function CalendarClient({
       else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
         toast.error(TIME_GAP_ERROR)
         resyncNow()
-      } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted)
+      } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted, keepDraft)
       else if (scope === 'day') {
         // No allDay: the weekday's write keeps the timed row timed.
         const { startAt, endAt, wallClockSlot, fields } = seriesEdit
         saveSeriesDay(
           { eventId: target.id, ...fields, startAt, endAt, wallClockSlot, ...allowFixed },
           EDIT_FAILED,
+          keepDraft,
         )
       } else {
         const { fields, ...time } = seriesEdit
@@ -679,6 +709,7 @@ export function CalendarClient({
             ...allowFixed,
           },
           EDIT_FAILED,
+          keepDraft,
         )
       }
     })
@@ -694,6 +725,7 @@ export function CalendarClient({
     values: EventFormValues,
     seededFixed: boolean,
     persisted: (StoredTime & { readonly title: string }) | undefined,
+    keepDraft: () => void,
   ): void {
     const save = (): ReturnType<typeof updateEvent> =>
       updateEvent({
@@ -727,9 +759,13 @@ export function CalendarClient({
           ? { remindMinutesBefore: values.remindMinutesBefore }
           : {}),
       })
-    persist(save, (result) => {
-      if ('error' in result) toast.error(EDIT_FAILED)
-    })
+    persist(
+      save,
+      (result) => {
+        if ('error' in result) toast.error(EDIT_FAILED)
+      },
+      keepDraft,
+    )
   }
 
   // Closing without saving re-seeds the grid (resyncToken interaction: an
@@ -909,8 +945,15 @@ export function CalendarClient({
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
   // along on either. "Repeat on…" days (cybond-specs#19) make one independent
   // event per day in ONE createEvents call. resyncToken: every path ends in
-  // refreshAndResync(), so the new rows appear once the refresh lands.
+  // refreshAndResync(), so the new rows appear once the refresh lands. A save
+  // from an older build (#49) opens the dialog again over what was typed, with
+  // the same element to hand focus back to on close.
   function handleNewEventSubmit(values: EventFormValues): void {
+    const returnFocus = dialogReturnFocus.current
+    const keepDraft = (): void => {
+      dialogReturnFocus.current = returnFocus
+      setNewEventDefaults(values)
+    }
     setNewEventDefaults(null)
     if (values.recurrence) {
       persist(
@@ -918,11 +961,12 @@ export function CalendarClient({
         (result) => {
           if ('error' in result) toast.error('Could not create series — calendar restored')
         },
+        keepDraft,
       )
       return
     }
     const inputs = toRepeatOnCreateInputs(values)
-    createOneOffs(inputs)
+    createOneOffs(inputs, keepDraft)
   }
 
   function newEventValues(): Partial<EventFormValues> {
@@ -1219,7 +1263,7 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={toEventFormValues(editTarget, editedEvent, editSeededFixed)}
+          initialValues={editDraft ?? toEventFormValues(editTarget, editedEvent, editSeededFixed)}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}

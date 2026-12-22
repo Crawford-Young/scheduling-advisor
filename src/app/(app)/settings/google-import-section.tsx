@@ -108,7 +108,12 @@ export function GoogleImportSection({
   const [message, setMessage] = useState('')
   const clock: Clock = { timeZone, use24h }
 
-  /** Runs one action, shows what it says, and refreshes the page either way. */
+  /**
+   * Runs one action, shows what it says, and refreshes the page either way.
+   * A failure with a notice of its own (an older build, an ended session) shows
+   * only that: nothing ran, the status line keeps what it said, and nothing
+   * refreshes, since from an older build's tab a refresh reloads the page.
+   */
   function run<T>(
     action: () => Promise<GoogleImportDone<T> | GoogleImportRefusal>,
     success: (data: T) => string,
@@ -119,7 +124,8 @@ export function GoogleImportSection({
         const result = await action()
         next = 'error' in result ? result.error : success(result.data)
       } catch (error) {
-        next = noticeActionError(error) ? '' : GENERIC_ERROR
+        if (noticeActionError(error)) return
+        next = GENERIC_ERROR
       }
       setMessage(next)
       router.refresh()

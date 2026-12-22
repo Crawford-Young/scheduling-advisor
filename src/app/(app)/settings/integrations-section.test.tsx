@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 
 const mockConnect = vi.hoisted(() => vi.fn())
 const mockDisconnect = vi.hoisted(() => vi.fn())
@@ -68,6 +71,23 @@ describe('IntegrationsSection', () => {
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(DISCONNECT_ERROR))
     expect(mockRefresh).toHaveBeenCalled()
   })
+
+  // Nothing was disconnected, and a refresh from an older build's tab
+  // hard-reloads it, which would drop the notice and any unsaved Settings edits (#49).
+  it.each([
+    ['an older build', new UnrecognizedActionError('Server Action not found'), STALE_BUILD_NOTICE],
+    ['an ended session', new Error('Unauthorized'), SIGNED_OUT_NOTICE],
+  ])(
+    'shows only the notice when %s disconnects, and does not refresh',
+    async (_, error, notice) => {
+      mockDisconnect.mockRejectedValue(error)
+      render(<IntegrationsSection {...PROPS} status="connected" />)
+      await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(notice, expect.anything()))
+      expect(mockToastError).toHaveBeenCalledTimes(1)
+      expect(mockRefresh).not.toHaveBeenCalled()
+    },
+  )
 
   it('does not toast after a successful disconnect', async () => {
     mockDisconnect.mockResolvedValue(undefined)
