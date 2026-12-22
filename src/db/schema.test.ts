@@ -1,6 +1,7 @@
 import { getTableName } from 'drizzle-orm'
-import { getTableConfig } from 'drizzle-orm/pg-core'
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core'
 import * as schema from '@/db/schema'
+import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import {
   events,
   checkIns,
@@ -80,6 +81,21 @@ it('eventSeries has the recurrence-rule columns', () => {
 
 it('events carries the seriesId column', () => {
   expect(events.seriesId).toBeDefined()
+})
+
+it('events and eventSeries hold weeklyTarget to the range the write schema allows (#208, migration 0062)', () => {
+  const dialect = new PgDialect()
+  for (const [table, name] of [
+    [events, 'events_weekly_target_range'],
+    [eventSeries, 'event_series_weekly_target_range'],
+  ] as const) {
+    const check = getTableConfig(table).checks.find((c) => c.name === name)
+    expect(check?.name).toBe(name)
+    expect(dialect.sqlToQuery(check!.value)).toEqual({
+      sql: `"${getTableName(table)}"."weekly_target" BETWEEN ${MIN_WEEKLY_TARGET} AND ${MAX_WEEKLY_TARGET}`,
+      params: [],
+    })
+  }
 })
 
 it('events carries a visibility column with the enum values and a private default', () => {

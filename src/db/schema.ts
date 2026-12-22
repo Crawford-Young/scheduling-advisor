@@ -33,6 +33,7 @@ import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
+import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { McpScope } from '@/server/mcp/actor'
 
 // ── Auth.js v5 required tables ────────────────────────────────────────────────
@@ -288,6 +289,10 @@ export const promotionGrants = pgTable(
 // A habit is a series with `tracked = true` (never a standalone event); the old
 // `activities` template table was dropped in migration 0028 (habits slice 2).
 
+// The range the write schema allows a weekly target (src/lib/schemas/tracking.ts),
+// held on both tables that store one.
+const WEEKLY_TARGET_RANGE = sql.raw(`BETWEEN ${MIN_WEEKLY_TARGET} AND ${MAX_WEEKLY_TARGET}`)
+
 export const eventSeries = pgTable(
   'event_series',
   {
@@ -363,6 +368,8 @@ export const eventSeries = pgTable(
   },
   (t) => [
     check('event_series_day_variants_array', sql`jsonb_typeof(${t.dayVariants}) = 'array'`),
+    // NULL passes. Added NOT VALID by migration 0062 (#208).
+    check('event_series_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('event_series_merged_into_id_idx').on(t.mergedIntoId),
   ],
 )
@@ -420,8 +427,10 @@ export const events = pgTable(
   // (user_id, end_at) serves the due-reminder read, which runs on every
   // navigation: its `end_at > now` is the index range, so it reads only rows
   // not yet ended, where (user_id, start_at) walked every past row (#657).
-  // Migration 0059.
+  // Migration 0059. The weekly target holds the write schema's range or NULL;
+  // added NOT VALID by migration 0062 (#208), like the series' own.
   (t) => [
+    check('events_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('events_user_start_idx').on(t.userId, t.startAt),
     index('events_user_series_start_idx').on(t.userId, t.seriesId, t.startAt),
     index('events_series_id_idx').on(t.seriesId),
