@@ -99,7 +99,7 @@ describe('setDayRating', () => {
       set: { rating: 4, updatedAt: NOW },
     })
     expect(revalidatePath).toHaveBeenCalledWith('/check-in')
-    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).not.toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
@@ -213,7 +213,7 @@ describe('clearDayRating', () => {
       ],
     })
     expect(revalidatePath).toHaveBeenCalledWith('/check-in')
-    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).not.toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
@@ -321,7 +321,8 @@ describe('setBirthYear', () => {
     expect(mockUpdate).toHaveBeenCalledWith(users)
     expect(mockUpdateSet).toHaveBeenCalledWith({ birthYear: 1990 })
     expect(mockUpdateWhere).toHaveBeenCalledWith({ op: 'eq', col: users.id, val: USER_ID })
-    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).toHaveBeenCalledWith('/check-in')
+    expect(revalidatePath).not.toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/settings')
   })
 

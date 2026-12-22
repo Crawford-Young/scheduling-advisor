@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,13 +11,15 @@ import {
   seriesActionsRow,
   seriesTableRow,
 } from '../../../tests/mocks/events-table-fixtures'
-import type { EventGroupsData } from './event-table-rows'
+import type { EventGroupsData, EventListRowData } from './event-table-rows'
 import {
   EVENT_GROUP_STORAGE_PREFIX,
   EventsList,
+  FIRST_UPCOMING_ROWS,
   resetEventGroupsForTests,
   type EventsListProps,
 } from './events-list'
+import { forgetSentView, replaceView } from './sent-view'
 
 const router = vi.hoisted(() => ({ replace: vi.fn(), refresh: vi.fn() }))
 vi.mock('next/navigation', () => ({
@@ -61,6 +63,22 @@ function props(
   }
 }
 
+/** `n` Upcoming one-offs titled `Errand 01`, `Errand 02`, … in that order. */
+function errands(n: number): EventListRowData[] {
+  return Array.from({ length: n }, (_, index) => {
+    const number = String(index + 1).padStart(2, '0')
+    return eventTableRow({
+      event: eventActionsRow({ id: `evt-e${number}`, title: `Errand ${number}` }),
+    })
+  })
+}
+
+function titlesIn(list: HTMLElement): string[] {
+  return within(list)
+    .getAllByRole('heading', { level: 3 })
+    .map((heading) => heading.textContent ?? '')
+}
+
 function toggle(name: RegExp): HTMLElement {
   return screen.getByRole('button', { name })
 }
@@ -76,6 +94,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   window.localStorage.clear()
   resetEventGroupsForTests()
+  forgetSentView()
+  window.history.replaceState(null, '', '/events')
 })
 
 afterEach(() => {
@@ -83,14 +103,14 @@ afterEach(() => {
 })
 
 describe('EventsList — groups', () => {
-  it('lists Upcoming, Recurring and Past in that order, each an h2 toggle naming its count', () => {
+  it('lists Recurring, Upcoming and Past in that order, each an h2 toggle naming its count', () => {
     render(<EventsList {...props()} />)
     const headings = screen.getAllByRole('heading', { level: 2 })
     // Each heading holds one toggle, named by its own label.
     const names = headings.map((heading) =>
       within(heading).getByRole('button').getAttribute('aria-label'),
     )
-    expect(names).toEqual(['Upcoming, 2', 'Recurring, 1', 'Past, 4'])
+    expect(names).toEqual(['Recurring, 1', 'Upcoming, 2', 'Past, 4'])
     for (const name of names) expect(toggle(new RegExp(`^${name}$`))).toBeInTheDocument()
     expect(toggle(/^Upcoming, 2$/)).toHaveAttribute('aria-expanded', 'true')
     expect(toggle(/^Recurring, 1$/)).toHaveAttribute('aria-expanded', 'true')
@@ -167,6 +187,13 @@ describe('EventsList — collapsing Upcoming and Recurring', () => {
     expect(window.localStorage.getItem(`${EVENT_GROUP_STORAGE_PREFIX}recurring`)).toBeNull()
   })
 
+  it('keeps a state stored before the reorder: each group is keyed by name, not place', () => {
+    window.localStorage.setItem(`${EVENT_GROUP_STORAGE_PREFIX}upcoming`, 'closed')
+    render(<EventsList {...props()} />)
+    expect(toggle(/^Recurring/)).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('reads a group stored closed in its first render, with no open-then-closed flash', () => {
     window.localStorage.setItem(`${EVENT_GROUP_STORAGE_PREFIX}upcoming`, 'closed')
     // Upcoming's state as each commit painted it.
@@ -196,8 +223,8 @@ describe('EventsList — collapsing Upcoming and Recurring', () => {
       button.getAttribute('aria-expanded'),
     ])
     expect(expanded).toEqual([
-      ['Upcoming, 2', 'true'],
       ['Recurring, 1', 'true'],
+      ['Upcoming, 2', 'true'],
       ['Past, 4', 'false'],
     ])
   })
@@ -297,6 +324,232 @@ describe('EventsList — Past', () => {
   })
 })
 
+describe('EventsList — jump chips', () => {
+  it('links to each group by name and count, in the order the groups show', () => {
+    render(<EventsList {...props()} />)
+    const nav = screen.getByRole('navigation', { name: 'Event groups' })
+    const links = within(nav).getAllByRole('link')
+    expect(links.map((link) => link.textContent)).toEqual(['Recurring 1', 'Upcoming 2', 'Past 4'])
+    for (const [link, name] of [
+      [links[0], /^Recurring/],
+      [links[1], /^Upcoming/],
+      [links[2], /^Past/],
+    ] as const) {
+      const target = link?.getAttribute('href')?.replace(/^.*#/, '') ?? ''
+      const section = document.getElementById(target)
+      expect(section?.tagName).toBe('SECTION')
+      expect(within(section as HTMLElement).getByRole('button', { name })).toBeInTheDocument()
+    }
+    // Scrolls with the page: no sticky bar over the list.
+    expect(nav).not.toHaveClass('sticky')
+  })
+
+  it('leaves out a chip for a group that is not shown', () => {
+    render(<EventsList {...props({ groups: groups({ past: { rows: [], count: 0 } }) })} />)
+    const nav = screen.getByRole('navigation', { name: 'Event groups' })
+    expect(
+      within(nav)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['Recurring 1', 'Upcoming 2'])
+  })
+
+  it('opens a closed Past on the way to it, keeping the rest of the view', () => {
+    render(<EventsList {...props({}, { sort: 'name' })} />)
+    const nav = screen.getByRole('navigation', { name: 'Event groups' })
+    expect(within(nav).getByRole('link', { name: 'Past 4' })).toHaveAttribute(
+      'href',
+      '/events?sort=name&past=1#events-past',
+    )
+    expect(within(nav).getByRole('link', { name: 'Upcoming 2' })).toHaveAttribute(
+      'href',
+      '#events-upcoming',
+    )
+  })
+
+  it('only jumps to a Past that is already open', () => {
+    render(<EventsList {...props({}, { past: true })} />)
+    expect(screen.getByRole('link', { name: 'Past 4' })).toHaveAttribute('href', '#events-past')
+  })
+
+  it('keeps every chip a 44px target', () => {
+    render(<EventsList {...props()} />)
+    const nav = screen.getByRole('navigation', { name: 'Event groups' })
+    for (const link of within(nav).getAllByRole('link')) expect(link).toHaveClass('min-h-11')
+  })
+})
+
+describe('EventsList — a jump chip press', () => {
+  const chip = (name: RegExp): HTMLElement =>
+    within(screen.getByRole('navigation', { name: 'Event groups' })).getByRole('link', { name })
+  const section = (id: string): HTMLElement => document.getElementById(id) as HTMLElement
+  const pastRows = [eventTableRow({ event: eventActionsRow({ id: 'evt-9', title: 'Course' }) })]
+  const scrolled = (): ReturnType<typeof vi.spyOn> =>
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+
+  it('jumps without the router: an entry with its state, the query kept, focus in the group', async () => {
+    const user = userEvent.setup()
+    const state = { marker: 'router state' }
+    window.history.replaceState(state, '', '/events?sort=name')
+    const push = vi.spyOn(window.history, 'pushState')
+    const scroll = scrolled()
+    render(<EventsList {...props({}, { sort: 'name' })} />)
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(push).toHaveBeenCalledWith(state, '', '/events?sort=name#events-upcoming')
+    expect(section('events-upcoming')).toHaveFocus()
+    expect(scroll.mock.contexts).toEqual([section('events-upcoming')])
+    expect(router.replace).not.toHaveBeenCalled()
+  })
+
+  it('scrolls again on a second press, without a second history entry', async () => {
+    const user = userEvent.setup()
+    const scroll = scrolled()
+    render(<EventsList {...props()} />)
+    await user.click(chip(/^Upcoming/))
+    const push = vi.spyOn(window.history, 'pushState')
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(scroll).toHaveBeenCalledTimes(2)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['metaKey', { metaKey: true }],
+    ['ctrlKey', { ctrlKey: true }],
+    ['shiftKey', { shiftKey: true }],
+    ['altKey', { altKey: true }],
+    ['the middle button', { button: 1 }],
+  ])('leaves a press with %s to the browser', (_, init) => {
+    render(<EventsList {...props()} />)
+    expect(fireEvent.click(chip(/^Upcoming/), init)).toBe(true)
+  })
+
+  it('opens a closed Past in the URL as its toggle does, then scrolls to it again with its rows', async () => {
+    const user = userEvent.setup()
+    const scroll = scrolled()
+    const { rerender } = render(<EventsList {...props()} />)
+
+    await user.click(chip(/^Past/))
+
+    expect(router.replace).toHaveBeenCalledWith('/events?past=1#events-past', { scroll: false })
+    expect(window.location.hash).toBe('#events-past')
+    expect(section('events-past')).toHaveFocus()
+    expect(scroll).toHaveBeenCalledTimes(1)
+
+    const landed = props({ groups: groups({ past: { rows: pastRows, count: 4 } }) }, { past: true })
+    rerender(<EventsList {...landed} />)
+    expect(scroll.mock.contexts).toEqual([section('events-past'), section('events-past')])
+
+    // Only the once: a later refresh leaves the page where the reader is.
+    rerender(<EventsList {...props(landed, { past: true })} />)
+    expect(scroll).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a filter still on its way when it opens Past', async () => {
+    const user = userEvent.setup()
+    scrolled()
+    render(<EventsList {...props()} />)
+    replaceView(router, { ...DEFAULT_EVENTS_VIEW, type: 'repeating' })
+
+    await user.click(chip(/^Past/))
+
+    expect(router.replace).toHaveBeenLastCalledWith('/events?type=repeating&past=1#events-past', {
+      scroll: false,
+    })
+  })
+
+  it('forgets what was sent once a view lands', async () => {
+    const user = userEvent.setup()
+    scrolled()
+    const { rerender } = render(<EventsList {...props()} />)
+    replaceView(router, { ...DEFAULT_EVENTS_VIEW, type: 'repeating' })
+    rerender(<EventsList {...props()} />)
+
+    await user.click(toggle(/^Past/))
+
+    expect(router.replace).toHaveBeenLastCalledWith('/events?past=1', { scroll: false })
+  })
+})
+
+describe('EventsList — Upcoming shows its first rows', () => {
+  it(`shows the first ${FIRST_UPCOMING_ROWS}, then a button naming how many more`, () => {
+    render(
+      <EventsList {...props({ groups: groups({ upcoming: { rows: errands(17), count: 17 } }) })} />,
+    )
+    const list = screen.getByRole('list', { name: 'Upcoming, 17' })
+    expect(titlesIn(list)).toEqual(errands(FIRST_UPCOMING_ROWS).map((row) => row.event.title))
+    expect(screen.getByRole('button', { name: 'Show 7 more' })).toHaveClass('min-h-11')
+  })
+
+  it('reveals the rest in the same order and moves focus into the first revealed row', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventsList {...props({ groups: groups({ upcoming: { rows: errands(17), count: 17 } }) })} />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Show 7 more' }))
+
+    const list = screen.getByRole('list', { name: 'Upcoming, 17' })
+    expect(titlesIn(list)).toEqual(errands(17).map((row) => row.event.title))
+    expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull()
+    const eleventh = within(list).getAllByRole('listitem')[FIRST_UPCOMING_ROWS]
+    expect(eleventh?.contains(document.activeElement)).toBe(true)
+  })
+
+  it(`shows no button for ${FIRST_UPCOMING_ROWS} rows or fewer`, () => {
+    render(
+      <EventsList
+        {...props({
+          groups: groups({
+            upcoming: { rows: errands(FIRST_UPCOMING_ROWS), count: FIRST_UPCOMING_ROWS },
+          }),
+        })}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull()
+  })
+
+  it('names the hidden matches of a search, never hiding them silently', () => {
+    render(
+      <EventsList
+        {...props(
+          { groups: groups({ upcoming: { rows: errands(12), count: 12 } }) },
+          { q: 'errand', tracking: 'untracked' },
+        )}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Show 2 more' })).toBeVisible()
+  })
+
+  it('cuts only Upcoming: Recurring and Past show every row they were given', () => {
+    const many = Array.from({ length: 12 }, (_, index) =>
+      seriesTableRow({ series: seriesActionsRow({ id: `ser-${index}`, title: `Habit ${index}` }) }),
+    )
+    render(
+      <EventsList
+        {...props(
+          {
+            groups: groups({
+              recurring: { rows: many, count: 12 },
+              past: { rows: many, count: 12 },
+            }),
+          },
+          { past: true },
+        )}
+      />,
+    )
+    expect(
+      within(screen.getByRole('list', { name: 'Recurring, 12' })).getAllByRole('listitem'),
+    ).toHaveLength(12)
+    expect(
+      within(screen.getByRole('list', { name: 'Past, 12' })).getAllByRole('listitem'),
+    ).toHaveLength(12)
+  })
+})
+
 describe('EventsList — a group longer than it shows', () => {
   it('names how many it shows of how many, and points to search', () => {
     render(
@@ -309,6 +562,20 @@ describe('EventsList — a group longer than it shows', () => {
     const region = listOf(/^Upcoming/)
     expect(region).toHaveTextContent('Showing 2 of 340. Search to narrow the list.')
     expect(listOf(/^Recurring/)).not.toHaveTextContent('Showing')
+  })
+
+  it('over the cap, says how many there really are before and after showing the rest', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventsList
+        {...props({ groups: groups({ upcoming: { rows: errands(30), count: 340 } }) })}
+      />,
+    )
+    // The button's 20 is not all that is left: the note says so before the press.
+    expect(listOf(/^Upcoming/)).toHaveTextContent('Showing 10 of 340. Search to narrow the list.')
+
+    await user.click(screen.getByRole('button', { name: 'Show 20 more' }))
+    expect(listOf(/^Upcoming/)).toHaveTextContent('Showing 30 of 340. Search to narrow the list.')
   })
 
   it('says nothing of a count for a closed Past, whose rows were never read', () => {
@@ -356,6 +623,13 @@ describe('EventsList — axe', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 
+  it('has no violations with Upcoming cut to its first rows', async () => {
+    const { container } = render(
+      <EventsList {...props({ groups: groups({ upcoming: { rows: errands(12), count: 12 } }) })} />,
+    )
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
   it('has no violations when empty', async () => {
     const none = { rows: [], count: 0 }
     const { container } = render(
@@ -364,5 +638,240 @@ describe('EventsList — axe', () => {
       />,
     )
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+/** What Back or Forward does: the browser is already on the entry when it fires. */
+function travel(url: string, state: unknown = null): void {
+  window.history.replaceState(state, '', url)
+  act(() => {
+    window.dispatchEvent(new PopStateEvent('popstate', { state }))
+  })
+}
+
+describe('EventsList — Back and Forward', () => {
+  const chip = (name: RegExp): HTMLElement =>
+    within(screen.getByRole('navigation', { name: 'Event groups' })).getByRole('link', { name })
+  const main = (): HTMLElement => screen.getByRole('main')
+  const inMain = (element: React.ReactElement): React.ReactElement => <main>{element}</main>
+  const scrolled = (): ReturnType<typeof vi.spyOn> =>
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+
+  it('drops a view still on its way: the next change builds on the one shown', async () => {
+    const user = userEvent.setup()
+    render(<EventsList {...props()} />)
+    replaceView(router, { ...DEFAULT_EVENTS_VIEW, type: 'repeating' })
+
+    travel('/events')
+    await user.click(toggle(/^Past/))
+
+    expect(router.replace).toHaveBeenLastCalledWith('/events?past=1', { scroll: false })
+  })
+
+  it('writes where main stood into the entry a chip leaves, keeping the router’s state', async () => {
+    const user = userEvent.setup()
+    scrolled()
+    window.history.replaceState({ __NA: true }, '', '/events')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    const push = vi.spyOn(window.history, 'pushState')
+    render(inMain(<EventsList {...props()} />))
+    main().scrollTop = 120
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(replace).toHaveBeenCalledWith({ __NA: true, eventsScroll: 120 }, '')
+    // The new entry carries the router's state and no position of the old one.
+    expect(push.mock.calls[0]?.[0]).toStrictEqual({ __NA: true })
+  })
+
+  it('does not hand a restored position on to the next entry', async () => {
+    const user = userEvent.setup()
+    scrolled()
+    window.history.replaceState({ __NA: true, eventsScroll: 40 }, '', '/events')
+    const push = vi.spyOn(window.history, 'pushState')
+    render(inMain(<EventsList {...props()} />))
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(push.mock.calls[0]?.[0]).toStrictEqual({ __NA: true })
+  })
+
+  it.each([
+    ['no state', null],
+    ['a state the router did not write', { marker: 'other state' }],
+  ])('writes nothing into the entry a chip leaves when it holds %s', async (_, state) => {
+    const user = userEvent.setup()
+    scrolled()
+    window.history.replaceState(state, '', '/events')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    render(inMain(<EventsList {...props()} />))
+    main().scrollTop = 120
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(replace).not.toHaveBeenCalled()
+    expect(window.location.hash).toBe('#events-upcoming')
+  })
+
+  it('puts main back where it stood on Back to the entry a chip left', () => {
+    render(inMain(<EventsList {...props()} />))
+    main().scrollTop = 500
+
+    travel('/events', { __NA: true, eventsScroll: 120 })
+
+    expect(main().scrollTop).toBe(120)
+  })
+
+  it('scrolls to the group again on Forward to a chip’s entry', () => {
+    const scroll = scrolled()
+    render(inMain(<EventsList {...props()} />))
+
+    travel('/events#events-upcoming', { __NA: true })
+
+    expect(scroll.mock.contexts).toEqual([document.getElementById('events-upcoming')])
+  })
+
+  it.each([
+    ['another page', '/calendar', { eventsScroll: 120 }],
+    ['an entry no chip made', '/events?sort=name', null],
+    ['a hash that names no group', '/events#elsewhere', { __NA: true }],
+  ])('leaves the scroll alone on the way to %s', (_, url, state) => {
+    const scroll = scrolled()
+    render(inMain(<EventsList {...props()} />))
+    main().scrollTop = 500
+
+    travel(url, state)
+
+    expect(main().scrollTop).toBe(500)
+    expect(scroll).not.toHaveBeenCalled()
+  })
+
+  it('stops listening once the list is gone', () => {
+    const scroll = scrolled()
+    const { unmount } = render(inMain(<EventsList {...props()} />))
+    unmount()
+
+    travel('/events#events-upcoming', { __NA: true })
+
+    expect(scroll).not.toHaveBeenCalled()
+  })
+})
+
+describe('EventsList — giving up on Past rows a chip asked for', () => {
+  const pastChip = (): HTMLElement =>
+    within(screen.getByRole('navigation', { name: 'Event groups' })).getByRole('link', {
+      name: /^Past/,
+    })
+  const rows = [eventTableRow({ event: eventActionsRow({ id: 'evt-9', title: 'Course' }) })]
+  const open = (): EventsListProps =>
+    props({ groups: groups({ past: { rows, count: 4 } }) }, { past: true })
+  const pressPast = async (): Promise<{
+    readonly user: ReturnType<typeof userEvent.setup>
+    readonly scroll: ReturnType<typeof vi.spyOn>
+    readonly rerender: (element: React.ReactElement) => void
+  }> => {
+    const user = userEvent.setup()
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+    const { rerender } = render(<EventsList {...props()} />)
+    await user.click(pastChip())
+    return { user, scroll, rerender }
+  }
+
+  it('when Past is closed before they land', async () => {
+    const { user, scroll, rerender } = await pressPast()
+    rerender(<EventsList {...props({}, { past: true })} />)
+    await user.click(toggle(/^Past/))
+
+    rerender(<EventsList {...open()} />)
+
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('when Back leaves before they land', async () => {
+    const { scroll, rerender } = await pressPast()
+    travel('/events')
+
+    rerender(<EventsList {...open()} />)
+
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('when another chip is pressed before they land', async () => {
+    const { user, scroll, rerender } = await pressPast()
+    await user.click(screen.getByRole('link', { name: /^Recurring/ }))
+
+    rerender(<EventsList {...open()} />)
+
+    expect(scroll.mock.contexts).toEqual([
+      document.getElementById('events-past'),
+      document.getElementById('events-recurring'),
+    ])
+  })
+
+  it('when the view lands with no Past rows at all', async () => {
+    const { scroll, rerender } = await pressPast()
+    rerender(
+      <EventsList
+        {...props({ groups: groups({ past: { rows: [], count: 0 } }) }, { past: true })}
+      />,
+    )
+
+    rerender(<EventsList {...open()} />)
+
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('EventsList — a chip’s wait for Past rows', () => {
+  it('outlasts a view that changes the count before the rows land', async () => {
+    const user = userEvent.setup()
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+    const { rerender } = render(<EventsList {...props()} />)
+    await user.click(screen.getByRole('link', { name: 'Past 4' }))
+    rerender(<EventsList {...props({ groups: groups({ past: { rows: [], count: 2 } }) })} />)
+    const rows = [eventTableRow({ event: eventActionsRow({ id: 'evt-9', title: 'Course' }) })]
+
+    rerender(
+      <EventsList {...props({ groups: groups({ past: { rows, count: 2 } }) }, { past: true })} />,
+    )
+
+    expect(scroll).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('EventsList — Clear filters', () => {
+  const none = groups({
+    upcoming: { rows: [], count: 0 },
+    recurring: { rows: [], count: 0 },
+    past: { rows: [], count: 0 },
+  })
+  const link = (): HTMLElement => screen.getByRole('link', { name: 'Clear filters' })
+
+  it('builds on the view still on its way, keeping a sort chosen a moment ago', async () => {
+    const user = userEvent.setup()
+    render(<EventsList {...props({ groups: none }, { type: 'repeating' })} />)
+    replaceView(router, { ...DEFAULT_EVENTS_VIEW, type: 'repeating', sort: 'name' })
+
+    await user.click(link())
+
+    expect(router.replace).toHaveBeenLastCalledWith('/events?sort=name', { scroll: false })
+  })
+
+  it('leaves a modified press to the browser', () => {
+    render(<EventsList {...props({ groups: none }, { type: 'repeating' })} />)
+    fireEvent.click(link(), { ctrlKey: true })
+    expect(router.replace).not.toHaveBeenCalled()
+  })
+})
+
+describe('EventsList — a group a jump chip focused', () => {
+  it('shows a ring to a keyboard user', () => {
+    render(<EventsList {...props()} />)
+    for (const name of ['events-recurring', 'events-upcoming', 'events-past']) {
+      expect(document.getElementById(name)).toHaveClass(
+        'focus-visible:ring-2',
+        'focus-visible:ring-ring',
+      )
+    }
   })
 })

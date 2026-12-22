@@ -4,6 +4,7 @@ import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_EVENTS_VIEW, type EventsView } from '@/lib/events-view'
 import { EventsToolbar } from './events-toolbar'
+import { forgetSentView } from './sent-view'
 
 const replaceMock = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: replaceMock }) }))
@@ -31,6 +32,7 @@ async function choose(
 
 beforeEach(() => {
   replaceMock.mockClear()
+  forgetSentView()
 })
 
 afterEach(() => {
@@ -43,6 +45,23 @@ describe('EventsToolbar', () => {
     expect(search()).toHaveValue('run')
     expect(screen.getByRole('combobox', { name: 'Type' })).toHaveTextContent('Repeating')
     expect(screen.getByRole('combobox', { name: 'Tracking' })).toHaveTextContent('Not tracked')
+    // The values alone ("Date", "Name") would not say what they choose.
+    expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveTextContent('Sort: Date')
+  })
+
+  it('keeps a change still on its way when another is made', async () => {
+    const user = userEvent.setup()
+    render(<EventsToolbar view={view()} />)
+    await choose(user, 'Type', 'Repeating')
+    await choose(user, 'Sort', 'Name')
+    expect(replaceMock).toHaveBeenLastCalledWith('/events?type=repeating&sort=name', {
+      scroll: false,
+    })
+  })
+
+  it('shows a name sort the URL holds', () => {
+    render(<EventsToolbar view={view({ sort: 'name' })} />)
+    expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveTextContent('Sort: Name')
   })
 
   it('searches once typing pauses, keeping an open Past and the scroll', () => {
@@ -162,6 +181,29 @@ describe('EventsToolbar', () => {
     expect(replaceMock).toHaveBeenLastCalledWith('/events', { scroll: false })
   })
 
+  it('sorts by name, keeping the search, the filters and an open Past', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <EventsToolbar view={view({ q: 'run', tracking: 'tracked', past: true })} />,
+    )
+    await choose(user, 'Sort', 'Name')
+    expect(replaceMock).toHaveBeenLastCalledWith(
+      '/events?q=run&tracking=tracked&sort=name&past=1',
+      { scroll: false },
+    )
+    rerender(<EventsToolbar view={view({ sort: 'name' })} />)
+    await choose(user, 'Sort', 'Date')
+    expect(replaceMock).toHaveBeenLastCalledWith('/events', { scroll: false })
+  })
+
+  it('offers only the two sorts, date first', async () => {
+    const user = userEvent.setup()
+    render(<EventsToolbar view={view()} />)
+    await user.click(screen.getByRole('combobox', { name: 'Sort' }))
+    const options = within(await screen.findByRole('listbox')).getAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual(['Date', 'Name'])
+  })
+
   it('offers every type option', async () => {
     const user = userEvent.setup()
     render(<EventsToolbar view={view()} />)
@@ -179,15 +221,22 @@ describe('EventsToolbar', () => {
     expect(search()).toHaveClass('h-11')
     expect(screen.getByRole('combobox', { name: 'Type' })).toHaveClass('h-11')
     expect(screen.getByRole('combobox', { name: 'Tracking' })).toHaveClass('h-11')
+    expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveClass('h-11')
   })
 
-  it('wraps on phones: the search takes its own row and the filters share the next', () => {
+  it('wraps on phones: the search takes its own row, the filters a two-column grid', () => {
     render(<EventsToolbar view={view()} />)
     expect(search().parentElement).toHaveClass('flex', 'flex-wrap')
     expect(search()).toHaveClass('w-full', 'sm:w-auto', 'sm:flex-1')
-    for (const name of ['Type', 'Tracking']) {
-      expect(screen.getByRole('combobox', { name })).toHaveClass('flex-1', 'sm:flex-none')
+    const grid = screen.getByRole('combobox', { name: 'Type' }).parentElement
+    // From sm the wrapper drops out of layout: the filters join the search's row.
+    expect(grid).toHaveClass('grid', 'w-full', 'grid-cols-2', 'gap-2', 'sm:contents')
+    for (const name of ['Type', 'Tracking', 'Sort']) {
+      const filter = screen.getByRole('combobox', { name })
+      expect(filter.parentElement).toBe(grid)
+      expect(filter).toHaveClass('sm:flex-none')
     }
+    expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveClass('col-span-2')
   })
 
   it('has no axe violations', async () => {

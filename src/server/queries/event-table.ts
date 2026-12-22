@@ -144,6 +144,8 @@ async function readWeekCounts(
  * Recurring series, and Past — each searched by title, filtered by type and
  * tracking, ordered and capped (`EVENTS_GROUP_LIMIT`) in SQL, with every
  * group's full count. Past's rows are read only when `view.past` is set.
+ * `view.sort` = `name` puts each group A–Z by title first, ignoring case and
+ * any leading emoji, punctuation or spaces.
  * Identity comes only from `auth()`, and every query carries the user's own
  * `user_id` predicate, each subquery over occurrences included, so no other
  * user's row can reach the page. `timeZone` buckets the series' completed
@@ -173,6 +175,19 @@ export async function getEventTable(
     titleFilter(events.title),
     trackingCondition(events.tracked, view.tracking),
   )
+
+  // Each group's own date order with title breaking ties, or (sorted by name)
+  // title first with that date order breaking ties. Sorted in SQL before the
+  // cap, so every row the page shows past its first ones follows the same order.
+  // By name, a leading emoji, punctuation or space does not count. The ICU
+  // collation makes that, the case folding and the order the same whatever the
+  // database's own locale: accented initials sort with their base letter.
+  const titleKey = (column: typeof events.title | typeof eventSeries.title): SQL =>
+    view.sort === 'name'
+      ? sql`lower(regexp_replace(${column} collate "und-x-icu", '^[^[:alnum:]]+', ''))`
+      : sql`lower(${column})`
+  const byDateOrName = (date: SQL, title: SQL): readonly SQL[] =>
+    view.sort === 'name' ? [title, date] : [date, title]
 
   const nowAt = sql`${now.toISOString()}::timestamptz`
   // Written with an explicit alias: drizzle renders a column inside a select
@@ -214,8 +229,7 @@ export async function getEventTable(
       .from(events)
       .where(and(eventWhere, upcoming))
       .orderBy(
-        sql`${events.startAt} asc nulls last`,
-        sql`lower(${events.title}) asc`,
+        ...byDateOrName(sql`${events.startAt} asc nulls last`, sql`${titleKey(events.title)} asc`),
         sql`${events.id} asc`,
       )
       .limit(EVENTS_GROUP_LIMIT)
@@ -228,8 +242,7 @@ export async function getEventTable(
       .from(eventSeries)
       .where(and(seriesWhere, recurring))
       .orderBy(
-        sql`"next_start" asc nulls last`,
-        sql`lower(${eventSeries.title}) asc`,
+        ...byDateOrName(sql`"next_start" asc nulls last`, sql`${titleKey(eventSeries.title)} asc`),
         sql`${eventSeries.id} asc`,
       )
       .limit(EVENTS_GROUP_LIMIT)
@@ -239,7 +252,7 @@ export async function getEventTable(
       .select({
         kind: sql<EventTableEntry['kind']>`'series'`.as('kind'),
         id: sql<string>`${eventSeries.id}`.as('id'),
-        sortTitle: sql<string>`lower(${eventSeries.title})`.as('sort_title'),
+        sortTitle: sql<string>`${titleKey(eventSeries.title)}`.as('sort_title'),
         pastAt: lastStart.as('past_at'),
       })
       .from(eventSeries)
@@ -249,14 +262,17 @@ export async function getEventTable(
       .select({
         kind: sql<EventTableEntry['kind']>`'event'`.as('kind'),
         id: sql<string>`${events.id}`.as('id'),
-        sortTitle: sql<string>`lower(${events.title})`.as('sort_title'),
+        sortTitle: sql<string>`${titleKey(events.title)}`.as('sort_title'),
         pastAt: sql<Date | null>`${events.startAt}`.as('past_at'),
       })
       .from(events)
       .where(and(eventWhere, not(upcoming)))
   // Most recent first, then those with no time; over output columns only,
   // which is all a union's ORDER BY takes. `id` keeps the order total.
-  const pastOrder = [sql`"past_at" desc nulls last`, sql`"sort_title" asc`, sql`"id" asc`]
+  const pastOrder = [
+    ...byDateOrName(sql`"past_at" desc nulls last`, sql`"sort_title" asc`),
+    sql`"id" asc`,
+  ]
   const pastKeys = (): Promise<{ kind: EventTableEntry['kind']; id: string }[]> => {
     if (!includeEvents)
       return seriesKeys()

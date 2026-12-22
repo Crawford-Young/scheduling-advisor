@@ -23,29 +23,12 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/server/queries/conversations', () => ({
   listConversations: () => listConversationsMock(),
 }))
-// Only `getYourDays`: the page reads its ratings in one round trip (#231).
+// Spied on only to prove the page reads no day ratings (cybond-specs#55).
 vi.mock('@/server/queries/day-ratings', () => ({
   getYourDays: () => getYourDaysMock(),
 }))
 vi.mock('@/components/reflections/check-in-hash-redirect', () => ({
   CheckInHashRedirect: () => <span data-testid="hash-redirect" />,
-}))
-vi.mock('@/components/day-ratings/your-days', () => ({
-  YourDays: ({
-    today,
-    birthYear,
-    ratings,
-    notes,
-  }: {
-    readonly today: string
-    readonly birthYear: number | null
-    readonly ratings: readonly { readonly date: string; readonly rating: number }[]
-    readonly notes?: Readonly<Record<string, string>>
-  }) => (
-    <section data-testid="your-days" data-notes={JSON.stringify(notes)}>
-      {today}, born {String(birthYear)}: {ratings.map((r) => `${r.date}=${r.rating}`).join(' ')}
-    </section>
-  ),
 }))
 vi.mock('@/components/reflections/conversation-table', () => ({
   ConversationTable: ({
@@ -88,13 +71,7 @@ describe('ReflectionsPage', () => {
   beforeEach(() => {
     authMock.mockReset().mockResolvedValue({ user: { id: 'user-1' } })
     listConversationsMock.mockReset().mockResolvedValue([])
-    getYourDaysMock.mockReset().mockResolvedValue({
-      today: '2026-12-07',
-      from: '2025-12-09',
-      ratings: [{ date: '2026-12-06', rating: 4 }],
-      notes: {},
-      birthYear: null,
-    })
+    getYourDaysMock.mockReset()
   })
 
   it('redirects to /login when unauthenticated', async () => {
@@ -117,16 +94,14 @@ describe('ReflectionsPage', () => {
     expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-5xl')
   })
 
-  // Sections sit 24px apart; within the list section the filter row sits
-  // 16px over the table it filters (data surface).
-  it('spaces the sections 24px apart and keeps the filter row tight to the table', async () => {
+  // Data surface: the control row sits 16px over the table it filters.
+  it('keeps the filter row tight to the table', async () => {
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
     const stagger = screen.getByTestId('stagger-reveal')
-    expect(stagger).toHaveClass('space-y-6')
-    const list = screen.getByText('filters').closest('.space-y-4')
-    expect(list).not.toBeNull()
-    expect(list).toHaveTextContent('0 conversations')
-    expect(stagger).toContainElement(list as HTMLElement)
+    expect(stagger).toHaveClass('space-y-4')
+    expect(stagger.children).toHaveLength(2)
+    expect(stagger.firstElementChild).toContainElement(screen.getByText('filters'))
+    expect(stagger.lastElementChild).toHaveTextContent('0 conversations')
   })
 
   // #804: the daily check-in is its own page (/check-in); Reflections opens
@@ -150,54 +125,11 @@ describe('ReflectionsPage', () => {
     expect(screen.getByTestId('hash-redirect')).toBeInTheDocument()
   })
 
-  // cybond-specs#34: "Your days" closes the page's stagger, under the table.
-  it('ends the stagger with Your days: the year of ratings without a birth year', async () => {
+  // cybond-specs#55: "Your days" lives on /check-in; this page is just the chat.
+  it('shows no Your days and reads no day ratings', async () => {
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    const yourDays = screen.getByTestId('your-days')
-    expect(yourDays).toHaveTextContent('2026-12-07, born null: 2026-12-06=4')
-    expect(screen.getByTestId('stagger-reveal').lastElementChild).toContainElement(yourDays)
-  })
-
-  // With a birth year `getYourDays` already holds every rating (the life in
-  // weeks), read in the same select: the page makes no second read.
-  it('with a birth year, hands Your days the ratings it read, every one, in one read', async () => {
-    getYourDaysMock.mockResolvedValueOnce({
-      today: '2026-12-07',
-      from: '2025-12-09',
-      ratings: [
-        { date: '2019-03-02', rating: 2 },
-        { date: '2026-12-06', rating: 4 },
-      ],
-      notes: {},
-      birthYear: 1990,
-    })
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(getYourDaysMock).toHaveBeenCalledTimes(1)
-    expect(screen.getByTestId('your-days')).toHaveTextContent(
-      '2026-12-07, born 1990: 2019-03-02=2 2026-12-06=4',
-    )
-  })
-
-  it('hands Your days the owner’s day notes', async () => {
-    getYourDaysMock.mockResolvedValueOnce({
-      today: '2026-12-07',
-      from: '2025-12-09',
-      ratings: [{ date: '2026-12-06', rating: 4 }],
-      notes: { '2026-12-06': 'slept well' },
-      birthYear: null,
-    })
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('your-days')).toHaveAttribute(
-      'data-notes',
-      JSON.stringify({ '2026-12-06': 'slept well' }),
-    )
-  })
-
-  it('leaves Your days out when the ratings cannot be read', async () => {
-    getYourDaysMock.mockResolvedValueOnce(null)
-    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.queryByTestId('your-days')).toBeNull()
-    expect(screen.getByText('filters')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Your days' })).toBeNull()
+    expect(getYourDaysMock).not.toHaveBeenCalled()
   })
 
   // F-02: the table tells "nothing yet" apart from "nothing matches".

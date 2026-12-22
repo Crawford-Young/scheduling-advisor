@@ -6,7 +6,7 @@ import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 const authMock = vi.hoisted(() => vi.fn())
 const getDayReflectionMock = vi.hoisted(() => vi.fn())
 const getTokenBalanceMock = vi.hoisted(() => vi.fn())
-const getDayNoteMock = vi.hoisted(() => vi.fn())
+const getYourDaysMock = vi.hoisted(() => vi.fn())
 const getCheckInMeasuresMock = vi.hoisted(() => vi.fn())
 const loggerErrorMock = vi.hoisted(() => vi.fn())
 
@@ -31,7 +31,7 @@ vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: (userId: string) => getTokenBalanceMock(userId),
 }))
 vi.mock('@/server/queries/day-ratings', () => ({
-  getDayNote: (date: string) => getDayNoteMock(date),
+  getYourDays: () => getYourDaysMock(),
 }))
 vi.mock('@/server/queries/goals', () => ({
   getCheckInMeasures: (ids: readonly string[]) => getCheckInMeasuresMock(ids),
@@ -62,6 +62,30 @@ vi.mock('@/components/reflections/day-check-in', () => ({
     </section>
   ),
 }))
+vi.mock('@/components/day-ratings/your-days', () => ({
+  YourDays: ({
+    today,
+    birthYear,
+    ratings,
+    notes,
+    joined,
+  }: {
+    readonly today: string
+    readonly birthYear: number | null
+    readonly ratings: readonly { readonly date: string; readonly rating: number }[]
+    readonly notes?: Readonly<Record<string, string>>
+    readonly joined?: string | null
+  }) => (
+    <section
+      id="your-days"
+      data-testid="your-days"
+      data-notes={JSON.stringify(notes)}
+      data-joined={joined}
+    >
+      {today}, born {String(birthYear)}: {ratings.map((r) => `${r.date}=${r.rating}`).join(' ')}
+    </section>
+  ),
+}))
 vi.mock('@/lib/ui', () => ({
   StaggerReveal: ({
     children,
@@ -76,6 +100,15 @@ vi.mock('@/lib/ui', () => ({
   ),
   Button: ({ children }: { readonly children: React.ReactNode }) => <>{children}</>,
 }))
+
+const YOUR_DAYS = {
+  today: '2026-12-07',
+  from: '2025-12-09',
+  ratings: [{ date: '2026-12-06', rating: 4 }],
+  notes: {},
+  birthYear: null,
+  joined: '2026-01-02',
+}
 
 function open(from?: string): ReturnType<typeof CheckInPage> {
   return CheckInPage({ searchParams: Promise.resolve(from === undefined ? {} : { from }) })
@@ -92,11 +125,29 @@ describe('CheckInPage (#804)', () => {
     getCheckInMeasuresMock.mockReset().mockResolvedValue({ prefs: DEFAULT_UNIT_PREFS, byEvent: {} })
     loggerErrorMock.mockReset()
     getTokenBalanceMock.mockReset().mockResolvedValue(3)
-    getDayNoteMock.mockReset().mockResolvedValue(null)
+    getYourDaysMock.mockReset().mockResolvedValue(YOUR_DAYS)
   })
 
   it('names the browser tab after the page', () => {
     expect(metadata.title).toBe('Daily check-in | Cybond')
+  })
+
+  // Next drops the hash while loading.tsx is up, so the page scrolls to it itself.
+  it('scrolls Your days into view when the hash asks for it (cybond-specs#55)', async () => {
+    const scrolled: string[] = []
+    const scrollIntoView = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: HTMLElement) {
+        scrolled.push(this.id)
+      })
+    window.location.hash = '#your-days'
+    try {
+      render(await open())
+      expect(scrolled).toEqual(['your-days'])
+    } finally {
+      window.location.hash = ''
+      scrollIntoView.mockRestore()
+    }
   })
 
   it('redirects to /login when unauthenticated', async () => {
@@ -126,10 +177,17 @@ describe('CheckInPage (#804)', () => {
     expect(getTokenBalanceMock).toHaveBeenCalledWith('user-1')
   })
 
-  // A form page, as Settings and Me: one column, sections 24px apart.
-  it('is one max-w-2xl column with its sections 24px apart', async () => {
-    render(await open())
-    expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
+  // The card keeps a form's width; Your days takes the wider data column.
+  it('is a max-w-5xl page with the title and card in a max-w-2xl column', async () => {
+    render(await open('calendar'))
+    const page = screen.getByTestId('stagger-reveal')
+    expect(page).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    const column = page.firstElementChild!
+    expect(column).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
+    expect(column).toContainElement(screen.getByRole('heading', { level: 1 }))
+    expect(column).toContainElement(screen.getByTestId('day-check-in'))
+    expect(column).not.toContainElement(screen.getByTestId('your-days'))
+    expect(page.lastElementChild).toBe(screen.getByTestId('your-days'))
   })
 
   it('goes back to Me when Me sent the person here', async () => {
@@ -192,10 +250,13 @@ describe('CheckInPage (#804)', () => {
     expect(loggerErrorMock).toHaveBeenCalled()
   })
 
-  it('hands the check-in today’s own note', async () => {
-    getDayNoteMock.mockResolvedValueOnce('long walk')
+  it('hands the check-in today’s own note, from the one ratings read', async () => {
+    getYourDaysMock.mockResolvedValueOnce({
+      ...YOUR_DAYS,
+      notes: { '2026-12-06': 'slept well', '2026-12-07': 'long walk' },
+    })
     render(await open())
-    expect(getDayNoteMock).toHaveBeenCalledWith('2026-12-07')
+    expect(getYourDaysMock).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('day-check-in')).toHaveAttribute(
       'data-note',
       JSON.stringify('long walk'),
@@ -205,5 +266,43 @@ describe('CheckInPage (#804)', () => {
   it('hands the check-in no note when today has none', async () => {
     render(await open())
     expect(screen.getByTestId('day-check-in')).toHaveAttribute('data-note', 'null')
+  })
+
+  // "Your days" (cybond-specs#55): past check-in days sit under today's card.
+  it('ends the stagger with Your days, under the Today check-in', async () => {
+    render(await open())
+    const yourDays = screen.getByTestId('your-days')
+    expect(yourDays).toHaveTextContent('2026-12-07, born null: 2026-12-06=4')
+    expect(yourDays).toHaveAttribute('data-joined', '2026-01-02')
+    expect(screen.getByTestId('stagger-reveal').lastElementChild).toBe(yourDays)
+    expect(
+      screen.getByTestId('day-check-in').compareDocumentPosition(yourDays) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
+  // With a birth year `getYourDays` already holds every rating (the life in
+  // weeks), read in the same select: the page makes no second read.
+  it('with a birth year, hands Your days every rating and the owner’s notes', async () => {
+    getYourDaysMock.mockResolvedValueOnce({
+      ...YOUR_DAYS,
+      ratings: [
+        { date: '2019-03-02', rating: 2 },
+        { date: '2026-12-06', rating: 4 },
+      ],
+      notes: { '2026-12-06': 'slept well' },
+      birthYear: 1990,
+    })
+    render(await open())
+    const yourDays = screen.getByTestId('your-days')
+    expect(yourDays).toHaveTextContent('2026-12-07, born 1990: 2019-03-02=2 2026-12-06=4')
+    expect(yourDays).toHaveAttribute('data-notes', JSON.stringify({ '2026-12-06': 'slept well' }))
+  })
+
+  it('redirects to /login when the ratings read as signed out', async () => {
+    getYourDaysMock.mockResolvedValueOnce(null)
+    await expect(open()).rejects.toThrow('REDIRECT')
+    const { redirect } = await import('next/navigation')
+    expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fcheck-in')
   })
 })

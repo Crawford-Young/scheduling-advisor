@@ -35,16 +35,17 @@ vi.mock('drizzle-orm', () => ({
   or: vi.fn((...conds: unknown[]) => ({ op: 'or', conds })),
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
   lt: vi.fn((col: unknown, val: unknown) => ({ op: 'lt', col, val })),
+  isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 
-// The sweep's one conditional write (#386); its SQL is pinned in
-// src/server/guarded-generation.sql.test.ts. Here it claims every series
-// unless a test says the series changed since the sweep read it.
+// The sweep's one conditional write for all its series (#386, cybond-specs#53);
+// its SQL is pinned in src/server/guarded-generation.sql.test.ts. Here it claims
+// every series unless a test says the series changed since the sweep read it.
 const mockWriteGuarded = vi.hoisted(() => vi.fn())
-vi.mock('@/server/guarded-generation', () => ({ writeGuardedGeneration: mockWriteGuarded }))
+vi.mock('@/server/guarded-generation', () => ({ writeGuardedGenerations: mockWriteGuarded }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
@@ -61,7 +62,7 @@ import { localDayKeys, resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, lt, or } from 'drizzle-orm'
+import { and, eq, gte, isNotNull, lt, or } from 'drizzle-orm'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
@@ -218,6 +219,32 @@ describe('planSeriesGeneration — rows and mark', () => {
     for (const row of plannedRows) expect(row.details).toEqual([])
     expect(reportMessage).toHaveBeenCalledTimes(1)
     expect(reportMessage).toHaveBeenCalledWith(expect.stringContaining('series'))
+  })
+
+  it('stamps a day variant’s own details on its weekday, else the series’', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const own: DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Legs day', shared: false }]
+    // Unlike any other test's list: a stored list is reported once per content.
+    const invalid = [{ id: 'v', kind: 'variant-mystery' }] as unknown as DetailBlock[]
+    const series = makeSeriesRow({
+      weekdays: [1, 3], // Monday, Wednesday
+      details: own,
+      // Monday's variant has no list of its own: it takes the series'.
+      dayVariants: [
+        { weekday: 1, title: 'Gym, Monday' },
+        { weekday: 3, details: invalid },
+      ],
+    })
+
+    const plan = await planSeriesGeneration(series, now)
+
+    const byWeekday = (weekday: number) =>
+      plan.rows.filter((row) => row.startAt!.getUTCDay() === weekday)
+    expect(byWeekday(1).length).toBeGreaterThan(0)
+    expect(byWeekday(3).length).toBeGreaterThan(1)
+    for (const row of byWeekday(1)) expect(row.details).toEqual(own)
+    for (const row of byWeekday(3)) expect(row.details).toEqual([])
+    expect(reportMessage).toHaveBeenCalledTimes(1)
   })
 
   it('stamps [] for a pre-migration series with null details, reporting nothing', async () => {
@@ -843,17 +870,26 @@ interface GuardedPlan {
   readonly generatedThrough: Date
 }
 
-/** The plan the sweep handed the guarded write on its `call`-th series. */
-function guardedPlan(call: number): GuardedPlan {
-  return mockWriteGuarded.mock.calls[call]![1] as GuardedPlan
+interface GuardedWrite {
+  readonly series: SeriesRow
+  readonly plan: GuardedPlan
 }
 
-/** The guarded write taking the series row: every planned row is inserted. */
+/** What the sweep handed its one guarded write, in the order the series were read. */
+function guardedWrites(sweep = 0): readonly GuardedWrite[] {
+  return mockWriteGuarded.mock.calls[sweep]![0] as GuardedWrite[]
+}
+
+/** The plan the sweep handed the guarded write for its `index`-th written series. */
+function guardedPlan(index: number): GuardedPlan {
+  return guardedWrites()[index]!.plan
+}
+
+/** The guarded write taking every series row: every planned row is inserted. */
 function claimEverySeries(): void {
-  mockWriteGuarded.mockImplementation(async (_series: unknown, plan: GuardedPlan) => ({
-    claimed: true,
-    inserted: plan.rows.length,
-  }))
+  mockWriteGuarded.mockImplementation(async (writes: readonly GuardedWrite[]) =>
+    writes.map(({ plan }) => ({ claimed: true, inserted: plan.rows.length, failed: false })),
+  )
 }
 
 describe('generateEvents', () => {
@@ -891,7 +927,8 @@ describe('generateEvents', () => {
     await generateEvents('user-123')
 
     expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
-    expect(mockWriteGuarded.mock.calls[0]![0]).toBe(series)
+    expect(guardedWrites()).toHaveLength(1)
+    expect(guardedWrites()[0]!.series).toBe(series)
     const plan = guardedPlan(0)
     expect(plan.rows.length).toBeGreaterThan(0)
     expect(plan.rows.every((row) => row.seriesId === 's1')).toBe(true)
@@ -909,11 +946,18 @@ describe('generateEvents', () => {
       makeSeriesRow({ id: 'edited' }),
       makeSeriesRow({ id: 'steady' }),
     ])
-    mockWriteGuarded.mockResolvedValueOnce({ claimed: false, inserted: 0 })
+    mockWriteGuarded.mockImplementationOnce(async (writes: readonly GuardedWrite[]) =>
+      writes.map(({ series, plan }) =>
+        series.id === 'edited'
+          ? { claimed: false, inserted: 0, failed: false }
+          : { claimed: true, inserted: plan.rows.length, failed: false },
+      ),
+    )
 
     const total = await generateEvents('user-123')
 
-    expect(mockWriteGuarded).toHaveBeenCalledTimes(2)
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
+    expect(guardedWrites().map((write) => write.series.id)).toEqual(['edited', 'steady'])
     expect(total).toBe(guardedPlan(1).rows.length)
     expect(total).toBeGreaterThan(0)
     expect(logger.info).toHaveBeenCalledWith(
@@ -922,6 +966,27 @@ describe('generateEvents', () => {
     )
     expect(mockInsert).not.toHaveBeenCalled()
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('does not log a series whose write failed as changed: the writer reported it', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow({ id: 'broken' }),
+      makeSeriesRow({ id: 'steady' }),
+    ])
+    mockWriteGuarded.mockImplementationOnce(async (writes: readonly GuardedWrite[]) =>
+      writes.map(({ series, plan }) =>
+        series.id === 'broken'
+          ? { claimed: false, inserted: 0, failed: true }
+          : { claimed: true, inserted: plan.rows.length, failed: false },
+      ),
+    )
+
+    const total = await generateEvents('user-123')
+
+    expect(total).toBe(guardedPlan(1).rows.length)
+    expect(vi.mocked(logger.info).mock.calls.map(([, message]) => message)).not.toContain(
+      'Series generation skipped: the series changed since the sweep read it',
+    )
   })
 
   it('second sweep at the same instant inserts zero (idempotent)', async () => {
@@ -941,7 +1006,7 @@ describe('generateEvents', () => {
 
     expect(second).toBe(0)
     // Same instant, same mark, no row: the second sweep has nothing to write (#442).
-    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
+    expect(guardedWrites(1)).toEqual([])
 
     vi.useRealTimers()
   })
@@ -962,13 +1027,68 @@ describe('generateEvents', () => {
     const total = await generateEvents('user-123')
 
     // The sweep's only write to a series is this seam: neither unchanged one reaches it.
-    const written = mockWriteGuarded.mock.calls.map((call) => (call[0] as SeriesRow).id)
+    const written = guardedWrites().map((write) => write.series.id)
     expect(written).toEqual(['due'])
     expect(total).toBe(guardedPlan(0).rows.length)
     expect(logger.info).not.toHaveBeenCalledWith(
       expect.anything(),
       'Series generation skipped: the series changed since the sweep read it',
     )
+    vi.useRealTimers()
+  })
+
+  // cybond-specs#53: one read of every series' rows in the window, not one per
+  // series, each series planned against its own rows alone.
+  it('reads every series’ window rows once and dedupes each series against its own', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    const slot = new Date('2026-01-12T10:00:00.000Z')
+    const nextSlot = new Date('2026-02-02T10:00:00.000Z')
+    const window = resolveGenerationWindow(new Date('2026-01-05T00:00:00.000Z'))
+    mockSelectWhere
+      .mockResolvedValueOnce([
+        makeSeriesRow({ id: 's1' }),
+        makeSeriesRow({ id: 's2' }),
+        makeSeriesRow({ id: 's3' }),
+      ])
+      .mockResolvedValueOnce([
+        { seriesId: 's1', startAt: slot, endAt: null, allDay: false, fixed: false },
+        { seriesId: 's1', startAt: nextSlot, endAt: null, allDay: false, fixed: false },
+        { seriesId: null, startAt: new Date('2026-01-19T10:00:00.000Z') },
+        { seriesId: 'gone', startAt: new Date('2026-01-26T10:00:00.000Z') },
+      ])
+
+    await generateEvents('user-123')
+
+    // The series, then their rows: two reads, whatever the series count.
+    expect(mockSelectWhere).toHaveBeenCalledTimes(2)
+    expect(mockSelectFrom).toHaveBeenNthCalledWith(2, events)
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(
+      2,
+      and(
+        eq(events.userId, 'user-123'),
+        gte(events.startAt, window.from),
+        lt(events.startAt, window.to),
+        isNotNull(events.seriesId),
+      ),
+    )
+    expect(mockSelect.mock.calls[1]![0]).toEqual({
+      seriesId: events.seriesId,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      fixed: events.fixed,
+      status: events.status,
+      checkedIn: 'hasCheckIn',
+    })
+    const starts = guardedWrites().map((write) => write.plan.rows.map((row) => row.startAt))
+    expect(starts[0]).not.toContainEqual(slot)
+    expect(starts[0]).not.toContainEqual(nextSlot)
+    expect(starts[1]).toContainEqual(slot)
+    expect(starts[1]).toContainEqual(nextSlot)
+    expect(starts[2]).toContainEqual(new Date('2026-01-19T10:00:00.000Z'))
+    expect(starts[2]).toContainEqual(new Date('2026-01-26T10:00:00.000Z'))
+    expect(starts[0]).toHaveLength(starts[1]!.length - 2)
     vi.useRealTimers()
   })
 
@@ -981,7 +1101,7 @@ describe('generateEvents', () => {
 
     await generateEvents('user-123')
 
-    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
+    expect(guardedWrites()).toHaveLength(1)
     expect(guardedPlan(0).rows).toEqual([])
     expect(guardedPlan(0).generatedThrough.getTime()).toBeGreaterThan(
       swept.generatedThrough!.getTime(),
