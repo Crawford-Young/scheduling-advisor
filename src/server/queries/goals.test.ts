@@ -98,6 +98,8 @@ vi.mock('drizzle-orm', () => ({
   sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({ sql: [...strings], values }),
 }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+// The predicate itself runs on Postgres in tests/integration/measure-delete.pg.test.ts.
+vi.mock('@/server/goal-writes', () => ({ unusedMeasure: () => 'unused' }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 
 import { auth } from '@/auth'
@@ -113,6 +115,7 @@ import {
   getGoals,
   getLinkableSeries,
   getMeasureList,
+  getUnusedMeasures,
   getUnitPrefs,
 } from './goals'
 
@@ -505,6 +508,24 @@ describe('getMeasureList', () => {
     queue('measures', [MEASURE])
     expect(await getMeasureList()).toEqual([MEASURE])
     expectOwnerScoped()
+  })
+})
+
+describe('getUnusedMeasures', () => {
+  it('returns [] when signed out', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getUnusedMeasures()).toEqual([])
+    expect(state.chains).toEqual([])
+  })
+
+  it('lists the caller’s own unused measures by name', async () => {
+    queue('measures', [MEASURE])
+    expect(await getUnusedMeasures()).toEqual([MEASURE])
+    expect(state.chains[0]).toMatchObject({
+      table: 'measures',
+      where: { and: [{ eq: ['measures.userId', USER] }, 'unused'] },
+      orderBy: ['measures.name'],
+    })
   })
 })
 

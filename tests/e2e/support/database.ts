@@ -1710,6 +1710,11 @@ export async function deleteMeasure(userId: string, measureId: string): Promise<
     .where(and(eq(schema.measures.id, measureId), eq(schema.measures.userId, userId)))
 }
 
+/** Gives a user a measure that no goal and no entry refers to. */
+export async function seedUnusedMeasure(userId: string, name: string): Promise<void> {
+  await db.insert(schema.measures).values({ userId, name, dimension: 'distance' })
+}
+
 /** How many measure entries a user has. */
 export async function measureEntryCount(userId: string): Promise<number> {
   return db.$count(schema.measureEntries, eq(schema.measureEntries.userId, userId))
