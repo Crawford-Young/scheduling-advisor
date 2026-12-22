@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isToolAnswer, stopAfterCappedStep } from './step-cap'
+import { stopAfterCappedStep } from './step-cap'
 
 function stepsFinishing(...reasons: readonly string[]) {
   return { steps: reasons.map((finishReason) => ({ finishReason })) } as unknown as Parameters<
@@ -18,15 +18,4 @@ describe('stopAfterCappedStep', () => {
       expect(stopAfterCappedStep(stepsFinishing(...reasons))).toBe(false)
     },
   )
-})
-
-describe('isToolAnswer', () => {
-  it.each([
-    ['tool-result', true],
-    ['tool-error', true],
-    ['tool-call', false],
-    ['text', false],
-  ])('%s: %s', (type, expected) => {
-    expect(isToolAnswer({ type })).toBe(expected)
-  })
 })
