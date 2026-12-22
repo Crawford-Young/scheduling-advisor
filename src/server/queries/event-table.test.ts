@@ -331,10 +331,10 @@ describe('getEventTable', () => {
     await getEventTable(view({ sort: 'name', past: true }), NOW, ZONE)
 
     expect(upcomingCall().sql).toMatch(
-      /order by lower\(regexp_replace\("events"."title", '\^\[\^\[:alnum:\]\]\+', ''\)\) asc, "events"."start_at" asc nulls last, "events"."id" asc limit \$\d+/,
+      /order by lower\(regexp_replace\("events"."title" collate "und-x-icu", '\^\[\^\[:alnum:\]\]\+', ''\)\) asc, "events"."start_at" asc nulls last, "events"."id" asc limit \$\d+/,
     )
     expect(callWith('"next_start"').sql).toMatch(
-      /order by lower\(regexp_replace\("event_series"."title", '\^\[\^\[:alnum:\]\]\+', ''\)\) asc, "next_start" asc nulls last, "event_series"."id" asc limit \$\d+/,
+      /order by lower\(regexp_replace\("event_series"."title" collate "und-x-icu", '\^\[\^\[:alnum:\]\]\+', ''\)\) asc, "next_start" asc nulls last, "event_series"."id" asc limit \$\d+/,
     )
     expect(callWith('"past_at"').sql).toMatch(
       /order by "sort_title" asc, "past_at" desc nulls last, "id" asc\s+limit \$\d+/,

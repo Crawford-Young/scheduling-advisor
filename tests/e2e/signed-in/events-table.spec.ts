@@ -109,6 +109,10 @@ const SETTLE_TIMEOUT_MS = 10_000
 const PAGE_READY_TIMEOUT_MS = 30_000
 // Each hydration probe waits this long for the URL before retrying.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 2_000
+// Holds a filter's server render long enough for a chip press to land first.
+const SLOW_NAVIGATION_MS = 2_000
+// Short enough that Upcoming's heading can be scrolled out of sight.
+const SHORT_DESKTOP = { width: 1280, height: 360 } as const
 
 type GroupName = 'Upcoming' | 'Recurring' | 'Past'
 
@@ -345,6 +349,88 @@ test('the jump chips count each group and lead to it', async ({ page }) => {
   await expect(page).toHaveURL(/\/events\?past=1#events-past$/)
   await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
   await expect(toggle(page, 'Past')).toBeInViewport()
+})
+
+/** A jump chip, by its group. */
+function chip(page: Page, group: GroupName): Locator {
+  return page
+    .getByRole('navigation', { name: 'Event groups' })
+    .getByRole('link', { name: new RegExp(`^${group} \\d+$`) })
+}
+
+/** Holds every re-render of the list from here on, as a slow server would. */
+async function slowNavigations(page: Page): Promise<void> {
+  await page.route(/\/events\?/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, SLOW_NAVIGATION_MS))
+    await route.continue()
+  })
+}
+
+/** Picks a Type while its navigation is held, returning once the request is out. */
+async function chooseSlowType(page: Page, option: string): Promise<void> {
+  await slowNavigations(page)
+  const sent = page.waitForRequest(/\/events\?.*type=/)
+  await page.getByRole('combobox', { name: 'Type' }).click()
+  await page.getByRole('option', { name: option, exact: true }).click()
+  await sent
+}
+
+test('a jump chip pressed while a filter is still on its way keeps the filter', async ({
+  page,
+}) => {
+  await openEvents(page)
+  await chooseSlowType(page, 'Repeating')
+  await chip(page, 'Recurring').click()
+  await expect(page).toHaveURL(/[?&]type=repeating/)
+  await expect(page.getByRole('combobox', { name: 'Type' })).toHaveText('Repeating')
+  await expectGroups(page, [`Recurring, ${RECURRING_TITLES.length}`, 'Past, 1'])
+})
+
+test('the chip for a closed Past keeps a filter still on its way', async ({ page }) => {
+  await openEvents(page)
+  await chooseSlowType(page, 'Repeating')
+  await chip(page, 'Past').click()
+  await expect(page).toHaveURL(/\/events\?type=repeating&past=1#events-past$/)
+  await expect(page.getByRole('combobox', { name: 'Type' })).toHaveText('Repeating')
+  await expect(titlesOf(page, 'Past')).toHaveText([EVENTS_TABLE_PAST_TITLES.course])
+  await expect(toggle(page, 'Past')).toBeInViewport()
+})
+
+test('pressing the same jump chip again scrolls back to its group', async ({ page }) => {
+  await page.setViewportSize(SHORT_DESKTOP)
+  await openEvents(page)
+  await chip(page, 'Upcoming').click()
+  await expect(page).toHaveURL(/#events-upcoming$/)
+  await expect(toggle(page, 'Upcoming')).toBeInViewport()
+
+  await page.getByRole('heading', { level: 1, name: 'Events' }).scrollIntoViewIfNeeded()
+  await expect(toggle(page, 'Upcoming')).not.toBeInViewport()
+  await chip(page, 'Upcoming').click()
+  await expect(toggle(page, 'Upcoming')).toBeInViewport()
+})
+
+test('a jump chip pressed by keyboard moves focus into its group', async ({ page }) => {
+  await openEvents(page)
+  for (const group of ['Upcoming', 'Past'] as const) {
+    await chip(page, group).focus()
+    await page.keyboard.press('Enter')
+    await expect(page.locator(`#events-${group.toLowerCase()}`)).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(toggle(page, group)).toBeFocused()
+  }
+})
+
+test('Back and Forward step through a jump with the query kept', async ({ page }) => {
+  await openEvents(page, '/events?sort=name')
+  await chip(page, 'Upcoming').click()
+  await expect(page).toHaveURL(/\/events\?sort=name#events-upcoming$/)
+
+  await page.goBack()
+  await expect(page).toHaveURL(/\/events\?sort=name$/)
+  await expect(page.getByRole('combobox', { name: 'Sort' })).toHaveText('Sort: Name')
+  await page.goForward()
+  await expect(page).toHaveURL(/\/events\?sort=name#events-upcoming$/)
+  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_BY_NAME)
 })
 
 test('sorts each group by name from the toolbar, kept in the URL', async ({ page }) => {

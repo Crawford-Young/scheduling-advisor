@@ -30,7 +30,7 @@ export default function EventsLoading(): React.JSX.Element {
           <div className="space-y-6">
             <div data-skeleton="chips" className="flex flex-wrap gap-2">
               {CHIP_KEYS.map((chip) => (
-                <Skeleton key={chip} className="h-11 w-28 rounded-full" />
+                <Skeleton key={chip} className="h-11 w-24 rounded-full" />
               ))}
             </div>
             {/* The groups: a 44px heading toggle over entries laid out like the entry card. */}

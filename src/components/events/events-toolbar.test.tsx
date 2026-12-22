@@ -4,6 +4,7 @@ import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_EVENTS_VIEW, type EventsView } from '@/lib/events-view'
 import { EventsToolbar } from './events-toolbar'
+import { forgetSentView } from './sent-view'
 
 const replaceMock = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: replaceMock }) }))
@@ -31,6 +32,7 @@ async function choose(
 
 beforeEach(() => {
   replaceMock.mockClear()
+  forgetSentView()
 })
 
 afterEach(() => {
@@ -45,6 +47,16 @@ describe('EventsToolbar', () => {
     expect(screen.getByRole('combobox', { name: 'Tracking' })).toHaveTextContent('Not tracked')
     // The values alone ("Date", "Name") would not say what they choose.
     expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveTextContent('Sort: Date')
+  })
+
+  it('keeps a change still on its way when another is made', async () => {
+    const user = userEvent.setup()
+    render(<EventsToolbar view={view()} />)
+    await choose(user, 'Type', 'Repeating')
+    await choose(user, 'Sort', 'Name')
+    expect(replaceMock).toHaveBeenLastCalledWith('/events?type=repeating&sort=name', {
+      scroll: false,
+    })
   })
 
   it('shows a name sort the URL holds', () => {

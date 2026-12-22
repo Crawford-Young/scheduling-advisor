@@ -272,6 +272,8 @@ beforeAll(async () => {
     'Dentist',
     '...Bakery run',
     '🎉',
+    'Zoo trip',
+    '🇬🇷 Ελλάδα',
   ]
   for (const [index, title] of upcomingTitles.entries()) {
     await event({ userId: DECORATED, title, startAt: at((index + 1) * HOUR_MS) })
@@ -281,6 +283,7 @@ beforeAll(async () => {
   await event({ userId: DECORATED, title: '~ Yard sale', startAt: at(-DAY_MS) })
   await event({ userId: DECORATED, title: '🎨 Art class', startAt: at(-2 * DAY_MS) })
   await series(DECORATED, '# Museum', at(-DAY_MS))
+  await event({ userId: DECORATED, title: '« Émile visit', startAt: at(-3 * DAY_MS) })
 })
 
 beforeEach(() => {
@@ -362,9 +365,23 @@ describe('the Events list, in groups', () => {
       'Dentist',
       '(draft) Zumba',
       '  "Éclair" tasting',
+      'Zoo trip',
+      '🇬🇷 Ελλάδα',
     ])
     expect(sorted.recurring.titles).toEqual(['Aquafit', '🧘 Stretch'])
-    expect(sorted.past.titles).toEqual(['🎨 Art class', '# Museum', '~ Yard sale'])
+    expect(sorted.past.titles).toEqual(['🎨 Art class', '« Émile visit', '# Museum', '~ Yard sale'])
+  })
+
+  // An accented initial sorts with its base letter whatever the database's
+  // ctype, and a title with no Latin letter keeps its letters (so it is not
+  // an empty key, which would lead the list).
+  it('sorted by name: accented and non-Latin initials do not depend on the database locale', async () => {
+    const { titles } = (await groups(DECORATED, { sort: 'name' })).upcoming
+    const place = (title: string): number => titles.indexOf(title)
+
+    expect(place('  "Éclair" tasting')).toBeGreaterThan(place('Dentist'))
+    expect(place('  "Éclair" tasting')).toBeLessThan(place('Zoo trip'))
+    expect(place('🇬🇷 Ελλάδα')).toBe(titles.length - 1)
   })
 
   it('Past closed: its count, but none of its rows', async () => {

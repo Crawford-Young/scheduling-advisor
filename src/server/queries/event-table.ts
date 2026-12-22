@@ -179,10 +179,12 @@ export async function getEventTable(
   // Each group's own date order with title breaking ties, or (sorted by name)
   // title first with that date order breaking ties. Sorted in SQL before the
   // cap, so every row the page shows past its first ones follows the same order.
-  // By name, a leading emoji, punctuation or space does not count.
+  // By name, a leading emoji, punctuation or space does not count. The ICU
+  // collation makes that, the case folding and the order the same whatever the
+  // database's own locale: accented initials sort with their base letter.
   const titleKey = (column: typeof events.title | typeof eventSeries.title): SQL =>
     view.sort === 'name'
-      ? sql`lower(regexp_replace(${column}, '^[^[:alnum:]]+', ''))`
+      ? sql`lower(regexp_replace(${column} collate "und-x-icu", '^[^[:alnum:]]+', ''))`
       : sql`lower(${column})`
   const byDateOrName = (date: SQL, title: SQL): readonly SQL[] =>
     view.sort === 'name' ? [title, date] : [date, title]

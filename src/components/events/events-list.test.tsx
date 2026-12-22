@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,6 +19,7 @@ import {
   resetEventGroupsForTests,
   type EventsListProps,
 } from './events-list'
+import { forgetSentView, replaceView } from './sent-view'
 
 const router = vi.hoisted(() => ({ replace: vi.fn(), refresh: vi.fn() }))
 vi.mock('next/navigation', () => ({
@@ -93,6 +94,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   window.localStorage.clear()
   resetEventGroupsForTests()
+  forgetSentView()
+  window.history.replaceState(null, '', '/events')
 })
 
 afterEach(() => {
@@ -373,6 +376,101 @@ describe('EventsList — jump chips', () => {
     render(<EventsList {...props()} />)
     const nav = screen.getByRole('navigation', { name: 'Event groups' })
     for (const link of within(nav).getAllByRole('link')) expect(link).toHaveClass('min-h-11')
+  })
+})
+
+describe('EventsList — a jump chip press', () => {
+  const chip = (name: RegExp): HTMLElement =>
+    within(screen.getByRole('navigation', { name: 'Event groups' })).getByRole('link', { name })
+  const section = (id: string): HTMLElement => document.getElementById(id) as HTMLElement
+  const pastRows = [eventTableRow({ event: eventActionsRow({ id: 'evt-9', title: 'Course' }) })]
+  const scrolled = (): ReturnType<typeof vi.spyOn> =>
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+
+  it('jumps without the router: an entry with its state, the query kept, focus in the group', async () => {
+    const user = userEvent.setup()
+    const state = { marker: 'router state' }
+    window.history.replaceState(state, '', '/events?sort=name')
+    const push = vi.spyOn(window.history, 'pushState')
+    const scroll = scrolled()
+    render(<EventsList {...props({}, { sort: 'name' })} />)
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(push).toHaveBeenCalledWith(state, '', '/events?sort=name#events-upcoming')
+    expect(section('events-upcoming')).toHaveFocus()
+    expect(scroll.mock.contexts).toEqual([section('events-upcoming')])
+    expect(router.replace).not.toHaveBeenCalled()
+  })
+
+  it('scrolls again on a second press, without a second history entry', async () => {
+    const user = userEvent.setup()
+    const scroll = scrolled()
+    render(<EventsList {...props()} />)
+    await user.click(chip(/^Upcoming/))
+    const push = vi.spyOn(window.history, 'pushState')
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(scroll).toHaveBeenCalledTimes(2)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['metaKey', { metaKey: true }],
+    ['ctrlKey', { ctrlKey: true }],
+    ['shiftKey', { shiftKey: true }],
+    ['altKey', { altKey: true }],
+    ['the middle button', { button: 1 }],
+  ])('leaves a press with %s to the browser', (_, init) => {
+    render(<EventsList {...props()} />)
+    expect(fireEvent.click(chip(/^Upcoming/), init)).toBe(true)
+  })
+
+  it('opens a closed Past in the URL as its toggle does, then scrolls to it again with its rows', async () => {
+    const user = userEvent.setup()
+    const scroll = scrolled()
+    const { rerender } = render(<EventsList {...props()} />)
+
+    await user.click(chip(/^Past/))
+
+    expect(router.replace).toHaveBeenCalledWith('/events?past=1#events-past', { scroll: false })
+    expect(window.location.hash).toBe('#events-past')
+    expect(section('events-past')).toHaveFocus()
+    expect(scroll).toHaveBeenCalledTimes(1)
+
+    const landed = props({ groups: groups({ past: { rows: pastRows, count: 4 } }) }, { past: true })
+    rerender(<EventsList {...landed} />)
+    expect(scroll.mock.contexts).toEqual([section('events-past'), section('events-past')])
+
+    // Only the once: a later refresh leaves the page where the reader is.
+    rerender(<EventsList {...props(landed, { past: true })} />)
+    expect(scroll).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a filter still on its way when it opens Past', async () => {
+    const user = userEvent.setup()
+    scrolled()
+    render(<EventsList {...props()} />)
+    replaceView(router, { ...DEFAULT_EVENTS_VIEW, type: 'repeating' })
+
+    await user.click(chip(/^Past/))
+
+    expect(router.replace).toHaveBeenLastCalledWith('/events?type=repeating&past=1#events-past', {
+      scroll: false,
+    })
+  })
+
+  it('forgets what was sent once a view lands', async () => {
+    const user = userEvent.setup()
+    scrolled()
+    const { rerender } = render(<EventsList {...props()} />)
+    replaceView(router, { ...DEFAULT_EVENTS_VIEW, type: 'repeating' })
+    rerender(<EventsList {...props()} />)
+
+    await user.click(toggle(/^Past/))
+
+    expect(router.replace).toHaveBeenLastCalledWith('/events?past=1', { scroll: false })
   })
 })
 

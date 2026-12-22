@@ -4,12 +4,12 @@ import { useRouter } from 'next/navigation'
 import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/lib/ui'
 import {
   MAX_EVENTS_SEARCH_LENGTH,
-  eventsViewHref,
   type EventSort,
   type EventTypeFilter,
   type EventsView,
   type TrackingFilter,
 } from '@/lib/events-view'
+import { latestView, replaceView, useViewLanded } from './sent-view'
 
 const SEARCH_DEBOUNCE_MS = 300
 // Past this a sent search the URL never echoed counts as failed, so the same text can go again.
@@ -51,6 +51,7 @@ export interface EventsToolbarProps {
  */
 export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
   const router = useRouter()
+  useViewLanded(view)
   const [text, setText] = React.useState(view.q)
   const [seenQ, setSeenQ] = React.useState(view.q)
   // The searches this box sent that the URL has not echoed back yet, oldest first.
@@ -73,7 +74,7 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
   const navigate = React.useCallback(
     (patch: Partial<EventsView>): void => {
       React.startTransition(() => {
-        router.replace(eventsViewHref({ ...view, ...patch }), { scroll: false })
+        replaceView(router, { ...latestView(view), ...patch })
       })
     },
     [router, view],
