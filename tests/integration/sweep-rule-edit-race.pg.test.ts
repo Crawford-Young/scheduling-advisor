@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // The sweep's write against a real Postgres (#386, docs/agents/testing-and-qa.md,
 // "Postgres integration tests"). `generateEvents` reads a series, plans its
 // occurrences, then writes them in ONE statement conditional on the series row
-// it read (`writeGuardedGeneration`). Here that statement runs as SQL: a rule
+// it read (`writeGuardedGenerations`). Here that statement runs as SQL: a rule
 // edit, through the app's own `updateSeriesFor`, is committed between the
 // sweep's read and its write, and the rows are read back. The "All in series"
 // move (`updateSeriesOccurrencesFor`, #446) meets the sweep the same way. Only
@@ -18,9 +18,23 @@ import { events, eventSeries, users } from '@/db/schema'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { generateEvents } from '@/server/generation'
-import { writeGuardedGeneration } from '@/server/guarded-generation'
+import {
+  writeGuardedGenerations,
+  type GuardedGeneration,
+  type GuardedGenerationResult,
+  type SeriesVersion,
+} from '@/server/guarded-generation'
 import { resetDatabase } from '../e2e/support/database'
 import { justBefore, recordSql, restoreFetch } from './support/race'
+
+/** The sweep's guarded write for one series alone. */
+async function writeGuardedOne(
+  series: SeriesVersion,
+  plan: GuardedGeneration,
+): Promise<GuardedGenerationResult | undefined> {
+  const [result] = await writeGuardedGenerations([{ series, plan }])
+  return result
+}
 
 const OWNER = '38600000-0000-4000-8000-000000000386'
 const MINUTES_PER_HOUR = 60
@@ -270,9 +284,9 @@ describe('a sweep that changes nothing', () => {
     const first = new Date(mark + MS_PER_HOUR)
     const second = new Date(mark + 2 * MS_PER_HOUR)
 
-    const won = await writeGuardedGeneration(read, { rows: [], generatedThrough: first })
+    const won = await writeGuardedOne(read, { rows: [], generatedThrough: first })
     // The second compares the mark it read, which the first has moved.
-    const lost = await writeGuardedGeneration(read, { rows: [], generatedThrough: second })
+    const lost = await writeGuardedOne(read, { rows: [], generatedThrough: second })
 
     expect(won).toEqual({ claimed: true, inserted: 0 })
     expect(lost).toEqual({ claimed: false, inserted: 0 })
@@ -294,7 +308,7 @@ describe('a sweep that changes nothing', () => {
 
     expect(result).toHaveProperty('data')
     const saved = await seriesOf(id)
-    const claim = await writeGuardedGeneration(read, {
+    const claim = await writeGuardedOne(read, {
       rows: [],
       generatedThrough: new Date(read.generatedThrough!.getTime() + MS_PER_HOUR),
     })
@@ -400,8 +414,8 @@ describe('two sweeps that read the same row', () => {
     })
     const plan = { rows: slots, generatedThrough: new Date(Date.UTC(SLOT_YEAR, FEBRUARY, 1)) }
 
-    const first = await writeGuardedGeneration(read, plan)
-    const second = await writeGuardedGeneration(read, plan)
+    const first = await writeGuardedOne(read, plan)
+    const second = await writeGuardedOne(read, plan)
 
     expect(first).toEqual({ claimed: true, inserted: SLOT_COUNT })
     expect(second).toEqual({ claimed: false, inserted: 0 })

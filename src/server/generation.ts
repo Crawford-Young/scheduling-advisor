@@ -10,12 +10,12 @@
 // plain and import-only for the same reason.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, lt, or } from 'drizzle-orm'
+import { and, eq, gte, isNotNull, lt, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { hasCheckIn } from '@/server/check-in-kept'
 import { importedSkipSlots, keptInstanceStarts } from '@/server/google-import/skip-slots'
-import { writeGuardedGeneration } from '@/server/guarded-generation'
+import { writeGuardedGenerations, type GuardedWrite } from '@/server/guarded-generation'
 import {
   generateSeriesSeeds,
   localDayStart,
@@ -28,6 +28,40 @@ import {
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
+/**
+ * The series a plan is worked out for. The stamps are never read: the import
+ * plans a new series without them (#545).
+ */
+type PlannedSeries = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
+
+/** One of the series' rows in the window, as the plan dedupes against it. */
+interface WindowRow {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+  readonly fixed: boolean
+  readonly status: (typeof events)['$inferSelect']['status']
+  /** The `hasCheckIn` column: `true` when a check-in names the row, as the driver reads it. */
+  readonly checkedIn: unknown
+}
+
+/** The rows that started before the window, and the window's first local day (#291, #301). */
+interface StartedRows {
+  readonly dayStart: Date
+  readonly rows: readonly { readonly startAt: Date | null; readonly endAt: Date | null }[]
+}
+
+/** The columns a window row is read with. */
+function windowColumns() {
+  return {
+    startAt: events.startAt,
+    endAt: events.endAt,
+    allDay: events.allDay,
+    fixed: events.fixed,
+    status: events.status,
+    checkedIn: hasCheckIn(),
+  }
+}
 
 /** The rows a generation inserts and the mark it leaves, worked out before any write. */
 export interface GenerationPlan {
@@ -112,8 +146,9 @@ export interface GenerationOptions {
  * nothing). The callers write it themselves, each in its own statement or
  * batch: a create (src/server/core/series.ts) inserts the row already marked
  * and its occurrences in one batch (#375), a rule edit sends both with its own
- * series UPDATE and DELETE (#295), and the sweep below writes through
- * `writeGuardedGeneration` (#386).
+ * series UPDATE and DELETE (#295), and the sweep below plans from one read of
+ * every series' rows (`planFromRows`) and writes through
+ * `writeGuardedGenerations` (#386, cybond-specs#53).
  *
  * Dedupe guard: an existing event within the window, of any status, counts
  * as "already generated" when it carries this series' `seriesId` (#797: a
@@ -128,21 +163,13 @@ export interface GenerationOptions {
  * or past the 8-week horizon, still generate.
  */
 export async function planSeriesGeneration(
-  // The stamps are never read: the import plans a new series without them (#545).
-  series: Omit<SeriesRow, 'createdAt' | 'updatedAt'>,
+  series: PlannedSeries,
   now: Date,
   window: GenerationWindow = resolveGenerationWindow(now),
   options: GenerationOptions = {},
 ): Promise<GenerationPlan> {
   const existingRows = await db
-    .select({
-      startAt: events.startAt,
-      endAt: events.endAt,
-      allDay: events.allDay,
-      fixed: events.fixed,
-      status: events.status,
-      checkedIn: hasCheckIn(),
-    })
+    .select(windowColumns())
     .from(events)
     .where(
       and(
@@ -152,6 +179,56 @@ export async function planSeriesGeneration(
         eq(events.seriesId, series.id),
       ),
     )
+  const started =
+    options.skipStartedDay === true ? await readStartedRows(series, window) : undefined
+  return planFromRows(series, window, options, existingRows, started)
+}
+
+/**
+ * The series' rows that started before the window and still hold its first
+ * local day (#291) or, all-day, are still under way when it opens (#301).
+ *
+ * An all-day occurrence saved in another zone can start before the series'
+ * local midnight and still be under way when the window opens (#301): it
+ * is read too, and holds its own span rather than a local day. The all-day
+ * arm has no lower bound on `startAt`: an event's length is not capped, so
+ * any bound would drop a span still under way and change which slots it holds.
+ */
+async function readStartedRows(
+  series: PlannedSeries,
+  window: GenerationWindow,
+): Promise<StartedRows> {
+  const dayStart = localDayStart(series.timeZone, window.from)
+  const rows = await db
+    .select({ startAt: events.startAt, endAt: events.endAt })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, series.userId),
+        eq(events.seriesId, series.id),
+        lt(events.startAt, window.from),
+        or(
+          gte(events.startAt, dayStart),
+          and(eq(events.allDay, true), gte(events.endAt, window.from)),
+        ),
+      ),
+    )
+  return { dayStart, rows }
+}
+
+/**
+ * One series' plan from its rows already read: `existingRows`, its rows in
+ * the window, and `started`, its rows from before the window when the caller
+ * asked for `skipStartedDay`. No read and no write: the sweep reads every
+ * series' rows at once and plans each from its own (cybond-specs#53).
+ */
+function planFromRows(
+  series: PlannedSeries,
+  window: GenerationWindow,
+  options: GenerationOptions,
+  existingRows: readonly WindowRow[],
+  started: StartedRows | undefined,
+): GenerationPlan {
   const replacing = options.replacing
   const existingStartAtMs = new Set<number>(options.skipStartAtMs)
   for (const ms of replacing?.keptStartAtMs ?? []) existingStartAtMs.add(ms)
@@ -182,33 +259,13 @@ export async function planSeriesGeneration(
       keptStartAts.push(row.startAt)
     }
   }
-  if (options.skipStartedDay === true) {
-    // An all-day occurrence saved in another zone can start before the series'
-    // local midnight and still be under way when the window opens (#301): it
-    // is read too, and holds its own span rather than a local day.
-    //
+  if (started !== undefined) {
     // How all-day rows are held here (#373): a row that started on the window's
     // first local day holds only that day (`keptStartAts`), like a timed one. A
     // row that started before that day holds its whole stored span
-    // (`keptAllDaySpans`), by instants, never by day. The all-day arm has no
-    // lower bound on `startAt`: an event's length is not capped, so any bound
-    // would drop a span still under way and change which slots it holds.
-    const dayStart = localDayStart(series.timeZone, window.from)
-    const startedRows = await db
-      .select({ startAt: events.startAt, endAt: events.endAt })
-      .from(events)
-      .where(
-        and(
-          eq(events.userId, series.userId),
-          eq(events.seriesId, series.id),
-          lt(events.startAt, window.from),
-          or(
-            gte(events.startAt, dayStart),
-            and(eq(events.allDay, true), gte(events.endAt, window.from)),
-          ),
-        ),
-      )
-    for (const row of startedRows) {
+    // (`keptAllDaySpans`), by instants, never by day.
+    const { dayStart } = started
+    for (const row of started.rows) {
       if (row.startAt === null) continue
       if (row.startAt.getTime() < dayStart.getTime() && row.endAt !== null) {
         keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
@@ -262,6 +319,36 @@ export async function planSeriesGeneration(
   }
 }
 
+/**
+ * Every one of `userId`'s series' rows in the window, in one read, by series
+ * (cybond-specs#53): each series plans from its own, as its own read would
+ * have returned them.
+ */
+async function seriesWindowRows(
+  userId: string,
+  window: GenerationWindow,
+): Promise<Map<string, WindowRow[]>> {
+  const rows = await db
+    .select({ seriesId: events.seriesId, ...windowColumns() })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        gte(events.startAt, window.from),
+        lt(events.startAt, window.to),
+        isNotNull(events.seriesId),
+      ),
+    )
+  const bySeries = new Map<string, WindowRow[]>()
+  for (const { seriesId, ...row } of rows) {
+    if (seriesId === null) continue
+    const own = bySeries.get(seriesId)
+    if (own === undefined) bySeries.set(seriesId, [row])
+    else own.push(row)
+  }
+  return bySeries
+}
+
 /** The plan inserts no row and leaves the mark where the row read has it (#442). */
 function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
   return (
@@ -277,7 +364,7 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
  * only client-reachable caller.
  *
  * Each series is written by ONE statement conditional on the row read here
- * (`writeGuardedGeneration`, #386). A rule edit that lands after this read
+ * (`writeGuardedGenerations`, #386). A rule edit that lands after this read
  * replaces the rule, the mark and the future occurrences in its own batch; an
  * unconditional write planned from the old row would then put old-rule
  * occurrences beside the new ones. A series that changed gets nothing from
@@ -296,34 +383,46 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
  * written at all (#442), so its `updated_at` is left alone: an elapsed
  * bounded series or one generated ahead of the window. With nothing to
  * insert there is nothing for the guard to keep out.
+ *
+ * The sweep's statement count does not grow with its series
+ * (cybond-specs#53): one read of the series, one of all their rows in the
+ * window (after the series read, so an edit in between stamps the row the
+ * guard compares), and one guarded statement of each kind for all of them.
  */
 export async function generateEvents(userId: string): Promise<number> {
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
-  const [skipSlots, kept] = await Promise.all([
+  const [windowRows, skipSlots, kept] = await Promise.all([
+    seriesWindowRows(userId, window),
     importedSkipSlots(userId),
     keptInstanceStarts(userId),
   ])
 
-  let total = 0
+  const writes: GuardedWrite[] = []
   for (const series of rows) {
     const slots = skipSlots.get(series.id)
     const keptStarts = kept.get(series.id)
-    const plan = await planSeriesGeneration(series, now, window, {
+    const options: GenerationOptions = {
       skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
       skipLocalDays: skippedDays(series.timeZone, slots),
-    })
+    }
+    const plan = planFromRows(series, window, options, windowRows.get(series.id) ?? [], undefined)
     if (changesNothing(series, plan)) continue
-    const written = await writeGuardedGeneration(series, plan)
+    writes.push({ series, plan })
+  }
+
+  const results = await writeGuardedGenerations(writes)
+  let total = 0
+  results.forEach((written, index) => {
     if (!written.claimed) {
       logger.info(
-        { userId, seriesId: series.id },
+        { userId, seriesId: writes[index]!.series.id },
         'Series generation skipped: the series changed since the sweep read it',
       )
     }
     total += written.inserted
-  }
+  })
 
   logger.info({ userId, series: rows.length, generated: total }, 'Events generation swept')
   return total

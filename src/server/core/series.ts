@@ -1565,7 +1565,7 @@ export async function deleteSeriesFor(
   // pending occurrences before the series row goes, less any fixed on its own
   // and any a check-in names (above, #795), in ONE `db.batch` (one transaction
   // on neon-http) that first locks the series row (#447). The sweep's guarded
-  // write UPDATEs that row before it inserts (`writeGuardedGeneration`), so it
+  // write UPDATEs that row before it inserts (`writeGuardedGenerations`), so it
   // either committed first, and the occurrences' DELETE removes its rows, or it
   // waits for the batch and then finds no row to claim. Two separate DELETEs let a sweep insert between
   // them, and the series row's delete unlinked its rows into one-offs.
