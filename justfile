@@ -10,13 +10,14 @@ dev:
 test:
     pnpm exec vitest run --coverage
 
-# One shard of the unit suite (CI): results and raw coverage go to a blob report in
-# vitest-blob/. Thresholds are off here, since a shard covers only part of the code.
-test-shard index total:
-    pnpm exec vitest run --shard={{index}}/{{total}} --coverage --coverage.reporter=text-summary \
+# One shard of the unit suite (CI), e.g. `just test-shard 1 4`: results and raw coverage go to a
+# blob report in vitest-blob/. Thresholds are off here, since a shard covers only part of the code.
+test-shard $index $total:
+    pnpm exec vitest run --shard="$index/$total" --coverage --coverage.reporter=text-summary \
       --coverage.thresholds.statements=0 --coverage.thresholds.branches=0 \
       --coverage.thresholds.functions=0 --coverage.thresholds.lines=0 \
-      --reporter=default --reporter=blob --outputFile.blob=vitest-blob/blob-{{index}}-{{total}}.json
+      --reporter=default --reporter=github-actions --reporter=blob \
+      --outputFile.blob="vitest-blob/blob-$index-$total.json"
 
 # Merge the shards' blob reports: the whole suite's summary and the coverage thresholds
 test-merge:

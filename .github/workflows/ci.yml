@@ -29,7 +29,7 @@ jobs:
   # The unit suite, split with vitest's --shard. In one job it reached 12.6 minutes and
   # then the old 15-minute limit (#1076). Each shard records its results and raw coverage
   # in a blob report; `check` merges them and applies the coverage thresholds to the whole.
-  # Add a shard to the list when one job nears 10 minutes.
+  # Add a shard to the list (and to the blob count in `check`) when one job nears 10 minutes.
   unit-shard:
     name: unit-shard (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
@@ -52,7 +52,7 @@ jobs:
         with:
           name: unit-blob-${{ matrix.shard }}
           path: vitest-blob/
-          retention-days: 1
+          retention-days: 3
           # A re-run attempt reuses the run's artifact names.
           overwrite: true
           if-no-files-found: error
