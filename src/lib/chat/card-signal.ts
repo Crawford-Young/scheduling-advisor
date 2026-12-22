@@ -149,6 +149,18 @@ export function confirmLine(summary: string): string {
 }
 
 /**
+ * Whether a user turn is the `[CONFIRM] <summary>` line an older action card
+ * sends (cybond-specs#52): the one turn whose request may run Cy's
+ * updateEvent and deleteEvent. The summary is not matched against the call:
+ * an older card's words were the model's own, so they name no event reliably.
+ */
+export function isConfirmSignal(text: string): boolean {
+  return (
+    text.startsWith(CONFIRM_SIGNAL_PREFIX) && text.slice(CONFIRM_SIGNAL_PREFIX.length).trim() !== ''
+  )
+}
+
+/**
  * The line a card sends on Deny. It names the proposal, since a turn that
  * ended at the card left the model no other trace of it, then the reason.
  */

@@ -10,6 +10,7 @@ import {
   denyLine,
   DENY_SIGNAL,
   eventCardSummary,
+  isConfirmSignal,
   isHiddenSignal,
   isRecordOnlySignal,
   MAX_CARD_SUMMARY_LENGTH,
@@ -102,6 +103,37 @@ describe('isRecordOnlySignal (cybond-specs#52)', () => {
 
   it('builds a denial from the one signal word', () => {
     expect(DENY_SIGNAL).toBe('[DENY]')
+  })
+})
+
+// An older card's confirm line is the one turn whose request may run Cy's
+// updateEvent and deleteEvent: the tools refuse every other turn.
+describe('isConfirmSignal', () => {
+  it.each([
+    confirmLine('Delete the standup'),
+    confirmLine(actionCardSummary({ action: 'Move Standup', date: 'Tue 5 Jan', time: '10:00' })),
+    '[CONFIRM] Delete the standup\nand nothing else',
+  ])('reads %j as a confirm line', (text) => {
+    expect(isConfirmSignal(text)).toBe(true)
+  })
+
+  it.each([
+    '',
+    'Plan my week',
+    'Yes, delete it',
+    '[CONFIRM]',
+    '[CONFIRM] ',
+    '[CONFIRM]    ',
+    ' [CONFIRM] Delete the standup',
+    '[confirm] Delete the standup',
+    confirmedLine('Delete the standup'),
+    confirmedLines(['Delete the standup', 'Delete the review']),
+    DENY_SIGNAL,
+    denyLine('Delete the standup', ''),
+    denyLine('Delete the standup', 'keep it'),
+    'Please [CONFIRM] Delete the standup',
+  ])('does not read %j as a confirm line', (text) => {
+    expect(isConfirmSignal(text)).toBe(false)
   })
 })
 
