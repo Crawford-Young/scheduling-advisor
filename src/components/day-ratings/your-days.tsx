@@ -5,7 +5,7 @@ import type { RatedDay } from '@/lib/day-rating-views'
 import { YesterdayPrompt } from './yesterday-prompt'
 import { YourDaysViews } from './your-days-views'
 
-// "Your days" on /reflections (cybond-specs#34): the owner's own ratings as a
+// "Your days" on /check-in (cybond-specs#34): the owner's own ratings as a
 // year heatmap and, once a birth year is set, a life in weeks, led by the
 // yesterday catch-up while yesterday is unrated. Owner-only data: rendered
 // from getYourDays on the owner's page only.
@@ -54,7 +54,7 @@ export function YourDays({
         <p className="text-muted-foreground text-sm">
           Add your birth year in{' '}
           <Link
-            href="/settings?from=reflections#profile"
+            href="/settings?from=check-in#profile"
             className="text-foreground underline underline-offset-4"
           >
             Settings

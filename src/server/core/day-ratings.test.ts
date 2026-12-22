@@ -78,7 +78,7 @@ describe('setDayRatingFor', () => {
       expect.objectContaining({ target: [dayRatings.userId, dayRatings.date] }),
     )
     expect(revalidatePath).toHaveBeenCalledWith('/check-in')
-    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).not.toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
@@ -265,7 +265,7 @@ describe('setDayRatingFor with an expected rating', () => {
     })
     // Only the date comes back: never the note.
     expect(mockReturning).toHaveBeenCalledWith({ date: dayRatings.date })
-    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).not.toHaveBeenCalledWith('/reflections')
   })
 
   it('leaves the note out of the update when the input has none', async () => {
@@ -287,7 +287,7 @@ describe('setDayRatingFor with an expected rating', () => {
     expect(mockInsert).not.toHaveBeenCalled()
     // The tab that sent it gets the rating the server holds now.
     expect(revalidatePath).toHaveBeenCalledWith('/check-in')
-    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).not.toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 

@@ -218,7 +218,7 @@ interface BirthYearFieldProps {
 
 /**
  * Optional, private birth year (cybond-specs#34): it only draws the
- * life-in-weeks view on /reflections. Digits only; the page's one Save checks
+ * life-in-weeks view on /check-in. Digits only; the page's one Save checks
  * the range and sends it. Clear empties it and keeps focus on the field, since
  * the button goes away with the value.
  */

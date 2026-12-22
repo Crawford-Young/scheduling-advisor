@@ -72,7 +72,6 @@ async function viewerToday(): Promise<string> {
 
 function revalidateRatingViews(): void {
   revalidatePath('/check-in')
-  revalidatePath('/reflections')
   revalidatePath('/calendar')
 }
 
@@ -146,7 +145,7 @@ export async function setBirthYear(input: unknown): Promise<SetBirthYearResult> 
     logger.error({ error }, 'setBirthYear failed')
     return { error: 'Failed to save birth year' }
   }
-  revalidatePath('/reflections')
+  revalidatePath('/check-in')
   revalidatePath('/settings')
   return { data: { birthYear } }
 }
