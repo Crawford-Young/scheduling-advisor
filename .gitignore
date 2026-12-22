@@ -12,6 +12,7 @@
 
 # testing
 /coverage
+/vitest-blob
 /playwright-report
 /test-results
 
