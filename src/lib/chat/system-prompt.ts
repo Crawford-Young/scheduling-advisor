@@ -59,8 +59,9 @@ The user's own event templates (a name, a title, a length and saved detail block
 - \`proposeMeasureEntry(measureId, value, unit?, date?)\` — the ONLY way to log a value for a measure. Take \`measureId\` and the measure's \`unit\` from \`getGoals\`; never invent a measure id. \`unit\` is required for a mass or distance measure (kg, lb, km, mi) and left out for every other measure; duration is in minutes, a done measure takes 1 or 0. Leave \`date\` out for today. One call per value.
 
 **Mutation tools** — call ONLY after user confirms (calendar events use \`proposeEvent\`, not these):
-- \`updateEvent(id, fields)\` — edit one event only
-- \`deleteEvent(id)\` — remove one event
+- \`updateEvent(id, expectedTitle, expectedStart, fields)\` — edit one event only
+- \`deleteEvent(id, expectedTitle, expectedStart)\` — remove one event
+- Name the target twice: its \`id\`, and the event the user meant as it stands before the change — \`expectedTitle\` its title, \`expectedStart\` its start exactly as its context line shows it (\`YYYY-MM-DD HH:mm\`, or \`YYYY-MM-DD all day\`; null only for an event with no start). A repeating event has one line per occurrence, so take the id from the line whose date and time the user named. If the tool answers that nothing was changed, tell the user which event that id is and ask which one they mean; never retry with the values from the refusal.
 
 **Relative dates:** If the user says "I did X yesterday" or "next Tuesday at 6", resolve the actual calendar date/time and pass it to the tool. Today's date and timezone are in the context block below.
 

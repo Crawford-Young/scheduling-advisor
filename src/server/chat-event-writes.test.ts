@@ -53,7 +53,7 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { revalidatePath } from 'next/cache'
-import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
+import { CHAT_TOOL_DEFINITIONS, EVENT_TARGET_KEYS } from '@/lib/chat/tool-definitions'
 import {
   CHAT_EVENT_UPDATE_KEYS,
   CHAT_FIXED_REFUSAL,
@@ -250,12 +250,14 @@ describe('updateChatEvent', () => {
 describe('the keys updateChatEvent forwards', () => {
   it('are the updateEvent tool schema keys, with addDetails arriving as details', () => {
     const schemaKeys = Object.keys(CHAT_TOOL_DEFINITIONS.updateEvent.inputSchema.shape)
-    const toolKeys = schemaKeys.filter((key) => key !== 'addDetails' && key !== 'id')
+    // The target expectations (cybond-specs#51) are the tool's own check, never written.
+    const notForwarded: readonly string[] = ['addDetails', 'id', ...EVENT_TARGET_KEYS]
+    const toolKeys = schemaKeys.filter((key) => !notForwarded.includes(key))
 
     expect(CHAT_EVENT_UPDATE_KEYS.filter((key) => key !== 'details').sort()).toEqual(
       toolKeys.sort(),
     )
-    expect(schemaKeys).toEqual(expect.arrayContaining(['id', 'addDetails']))
+    expect(schemaKeys).toEqual(expect.arrayContaining(['id', 'addDetails', ...EVENT_TARGET_KEYS]))
     expect(CHAT_EVENT_UPDATE_KEYS).toContain('details')
   })
 })

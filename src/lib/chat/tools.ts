@@ -32,6 +32,11 @@ export { CHAT_TOOL_NAMES, type ChatToolName }
 import { reportMessage } from '@/lib/report-error'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
+import {
+  targetMismatch,
+  type EventTargetExpectation,
+  type StoredEventTarget,
+} from '@/lib/chat/event-target'
 export type ChatToolSet = Record<ChatToolName, Tool>
 
 type EventRow = (typeof events)['$inferSelect']
@@ -153,40 +158,66 @@ function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
   return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)
 }
 
+/** The caller's own row an updateEvent or deleteEvent call targets, as the check reads it. */
+interface TargetRow extends StoredEventTarget {
+  readonly fixed: boolean
+  readonly details: unknown
+}
+
 /**
- * The caller's stored list with `added` appended, re-validated whole (caps,
- * unique ids, one exercise block), or a tool error. Cy sees only summaries,
- * so it may only append: a stored list that no longer parses is refused
- * rather than overwritten. A fixed event is refused here, before the merge;
- * the write still carries the fixed check itself. Read and write are two
- * requests (neon-http has no transactions), so a concurrent edit between them
- * can be overwritten.
+ * The caller's row the id points at, checked against the event the model
+ * named (cybond-specs#51, `event-target.ts`), or a tool error: Not found when
+ * the id is not the caller's, the mismatch naming the stored event, or the
+ * fixed refusal. Nothing is written on any error. The write still carries the
+ * fixed check in its own WHERE: read and write are two requests (neon-http has
+ * no transactions), so an event fixed or edited in the app between them is
+ * caught by that WHERE, not by this read.
  */
-async function appendDetails(
+async function checkedTarget(
   userId: string,
   eventId: string,
-  added: readonly DetailBlock[],
-): Promise<DetailBlock[] | ToolError> {
+  expected: EventTargetExpectation,
+  timeZone: string,
+): Promise<TargetRow | ToolError> {
   // `eventId` is a guid already: the tool validated it before this read.
   const [row] = await db
-    .select({ details: events.details, fixed: events.fixed })
+    .select({
+      title: events.title,
+      startAt: events.startAt,
+      allDay: events.allDay,
+      fixed: events.fixed,
+      details: events.details,
+    })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
   if (row === undefined) return NOT_FOUND
+  const mismatch = targetMismatch(row, expected, timeZone)
+  if (mismatch !== null) return { error: mismatch }
   if (row.fixed) return { error: CHAT_FIXED_REFUSAL }
+  return row
+}
+
+/**
+ * The target's stored list with `added` appended, re-validated whole (caps,
+ * unique ids, one exercise block), or a tool error. Cy sees only summaries,
+ * so it may only append: a stored list that no longer parses is refused
+ * rather than overwritten. A concurrent edit between the read and the write
+ * can be overwritten (no transactions).
+ */
+function appendDetails(stored: unknown, added: readonly DetailBlock[]): DetailBlock[] | ToolError {
   // The same diagram repair stored reads apply (#96), so a plan whose only fault is a
   // now-invalid diagram still accepts an append, and the write stores the repaired list.
   const dropped: string[] = []
-  const stored = parseModelDetailBlocks(row.details ?? [], (path) => dropped.push(path))
-  if (!stored.success) {
+  const parsed = parseModelDetailBlocks(stored ?? [], (path) => dropped.push(path))
+  if (!parsed.success) {
     return { error: "This event's stored details are invalid, so nothing can be added to them" }
   }
   // Reported like a stored read's drop (parseStoredDetails), so a repair leaves a trace.
   for (const path of dropped) {
     reportMessage(`Dropped an invalid diagram from stored details on event at ${path}`)
   }
-  const merged = detailBlocksSchema.safeParse([...stored.data, ...added])
+  const merged = detailBlocksSchema.safeParse([...parsed.data, ...added])
   if (!merged.success) return { error: `Invalid details: ${z.prettifyError(merged.error)}` }
   return merged.data
 }
@@ -202,13 +233,14 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
 /**
  * Chat tool factory. `userId` is the route's already-authenticated session id
  * (never client-supplied). It scopes the reads (getWeekSchedule, getHabits,
- * updateEvent's read of the stored details it appends to, and the user's
+ * updateEvent's and deleteEvent's read of their target, and the user's
  * sharing default for model-written blocks) and is the identity of
  * updateEvent's and deleteEvent's writes, which go through
  * src/server/chat-event-writes.ts with the fixed check in the statement's own
  * WHERE (#257). `timeZone` is the viewer's validated zone (the route's
  * `getViewerTimeZone`, #85): getWeekSchedule and getHabits count weeks in it,
- * and proposeMeasureEntry reads "today" in it. createEvent and createEvents go
+ * proposeMeasureEntry reads "today" in it, and updateEvent and deleteEvent read
+ * their target's start in it (cybond-specs#51). createEvent and createEvents go
  * through a 'use server' action that re-derives identity from auth() itself;
  * the propose tools write nothing. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows. `requestStartedMs`
@@ -341,7 +373,8 @@ export function buildChatTools(
     }),
     updateEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.updateEvent,
-      execute: async ({ addDetails, ...fields }) => {
+      // The expectations check the target and never reach the write.
+      execute: async ({ addDetails, expectedTitle, expectedStart, ...fields }) => {
         // An invalid addition fails before any read of the event.
         const cleaned =
           addDetails === undefined
@@ -349,9 +382,16 @@ export function buildChatTools(
             : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
         if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
         if (!eventIdSchema.safeParse(fields.id).success) return NOT_FOUND
+        const target = await checkedTarget(
+          userId,
+          fields.id,
+          { expectedTitle, expectedStart },
+          timeZone,
+        )
+        if (isToolError(target)) return target
         if (cleaned === undefined) return toEventToolResult(await updateChatEvent(userId, fields))
         // A present raw list always cleans to a present list.
-        const details = await appendDetails(userId, fields.id, cleaned.details!)
+        const details = appendDetails(target.details, cleaned.details!)
         return isToolError(details)
           ? details
           : toEventToolResult(await updateChatEvent(userId, { ...fields, details }))
@@ -359,9 +399,10 @@ export function buildChatTools(
     }),
     deleteEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.deleteEvent,
-      execute: async ({ id }) => {
+      execute: async ({ id, expectedTitle, expectedStart }) => {
         if (!eventIdSchema.safeParse(id).success) return NOT_FOUND
-        return deleteChatEvent(userId, id)
+        const target = await checkedTarget(userId, id, { expectedTitle, expectedStart }, timeZone)
+        return isToolError(target) ? target : deleteChatEvent(userId, id)
       },
     }),
   }
