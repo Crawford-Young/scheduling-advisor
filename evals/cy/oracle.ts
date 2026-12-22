@@ -7,6 +7,7 @@ import {
   SMOKE_ORACLE_MIN_PASS_RATE,
   SMOKE_ORACLE_MIN_SCORE,
 } from './config'
+import { caseTurnRefs } from './request'
 import type { ModelResponse, RecordedToolCall } from './runner'
 import type { PassCount } from './stats'
 
@@ -128,14 +129,23 @@ function targetEvent(evalCase: EvalCase, assertions: readonly ArgAssertion[]) {
 type CaseEvent = EvalCase['context']['events'][number]
 
 /**
- * The target an update or delete names beside its id (cybond-specs#51): the
- * event's title and its start as its context line shows it.
+ * The ref the case's context line names an event by (cybond-specs#52). An
+ * event the block does not show gets a ref no line gave it, which grading's
+ * `event-refs` check fails, as the server would refuse it.
+ */
+function eventRef(evalCase: EvalCase, eventId: string): string {
+  return caseTurnRefs(evalCase.context).events.refFor(eventId)
+}
+
+/**
+ * The target an update or delete names by its ref, and the event as the user
+ * named it (cybond-specs#51): its title and its start as its context line shows it.
  */
 function namedTarget(evalCase: EvalCase, event: CaseEvent): Args {
   const startAt = new Date(event.startAt)
   const clock = contextClock(startAt, evalCase.context.timeZone)
   return {
-    id: event.id,
+    id: eventRef(evalCase, event.id),
     expectedTitle: event.title,
     expectedStart: formatContextStart(startAt, event.allDay, clock),
   }
@@ -181,7 +191,7 @@ function baseArgs(
       const operation = proposedOperation(assertions)
       if (!target || operation === null) return null
       const { id, ...named } = namedTarget(evalCase, target)
-      return { entityType: 'event', entityId: id, operation, ...named }
+      return { entityId: id, operation, ...named }
     }
     case 'proposeEvent':
       return ['title', 'date', 'start'].every((path) => asserts(assertions, path))
@@ -258,7 +268,7 @@ function oracleArgs(evalCase: EvalCase, tool: string): Args | null {
       } else deleteAt(args, path)
     } else if ('length' in assertion) return null
     else if ('sameMembers' in assertion) setAt(args, path, [...assertion.sameMembers])
-    else if ('eventId' in assertion) setAt(args, path, assertion.eventId)
+    else if ('eventId' in assertion) setAt(args, path, eventRef(evalCase, assertion.eventId))
     else if ('instant' in assertion) setAt(args, path, assertion.instant)
     else if ('localDate' in assertion) dates.set(path, assertion.localDate)
     else if ('localDateBetween' in assertion) dates.set(path, assertion.localDateBetween[0])

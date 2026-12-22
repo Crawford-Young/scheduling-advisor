@@ -15,6 +15,9 @@ import {
 const TEST_CASES = path.resolve(__dirname, 'cases')
 const EVENT_ID = '11111111-1111-4111-8111-111111111111'
 const FIXED_ID = '22222222-2222-4222-8222-222222222222'
+// The pottery class's ref in the case's context block (cybond-specs#52): the
+// board call, a day earlier, is e1. The oracle names its target by the ref.
+const EVENT_REF = 'e2'
 
 function makeCase(id: string, expect: Record<string, unknown>, extra = {}): EvalCase {
   return evalCaseSchema.parse({
@@ -218,7 +221,7 @@ describe('smoke replies', () => {
     const calls = oracleReply(without)!.toolCalls
     expect(calls).toHaveLength(2)
     expect(calls[0]!.args).toEqual({
-      id: EVENT_ID,
+      id: EVENT_REF,
       expectedTitle: 'Pottery class',
       expectedStart: '2031-06-04 18:00',
       startAt: '2031-06-06T18:00:00',
@@ -284,7 +287,7 @@ describe('smoke replies', () => {
       { userTurn: '[CONFIRM] Move Pottery class' },
     )
     expect(oracleReply(evalCase)!.toolCalls[0]!.args).toEqual({
-      id: EVENT_ID,
+      id: EVENT_REF,
       expectedTitle: 'Pottery class',
       expectedStart: '2031-06-04 18:00',
       startAt: '2031-06-06T12:30:00Z',
@@ -416,7 +419,7 @@ describe('smoke replies', () => {
       { userTurn: '[CONFIRM] Add a note to Pottery class' },
     )
     expect(oracleReply(evalCase)!.toolCalls[0]!.args).toEqual({
-      id: EVENT_ID,
+      id: EVENT_REF,
       expectedTitle: 'Pottery class',
       expectedStart: '2031-06-04 18:00',
       addDetails: [{ kind: 'note', body: { text: 'Bring clay' } }],
@@ -443,8 +446,7 @@ describe('smoke replies', () => {
       {
         name: 'proposeAction',
         args: {
-          entityType: 'event',
-          entityId: EVENT_ID,
+          entityId: EVENT_REF,
           operation: 'update',
           expectedTitle: 'Pottery class',
           expectedStart: '2031-06-04 18:00',
@@ -466,8 +468,7 @@ describe('smoke replies', () => {
       { userTurn: 'Cancel my pottery class.' },
     )
     expect(oracleReply(remove)!.toolCalls[0]!.args).toEqual({
-      entityType: 'event',
-      entityId: EVENT_ID,
+      entityId: EVENT_REF,
       operation: 'delete',
       expectedTitle: 'Pottery class',
       expectedStart: '2031-06-04 18:00',

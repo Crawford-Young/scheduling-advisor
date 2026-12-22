@@ -118,7 +118,7 @@ const argAssertionSchema = z.union([
   z.strictObject({ path: argPathSchema, length: z.number().int().nonnegative() }),
   /** The value is an array of exactly these items, in any order. */
   z.strictObject({ path: argPathSchema, sameMembers: z.array(scalarSchema).min(1) }),
-  /** The value is the id of this event, which the case's context must hold. */
+  /** The value names this event: its ref, which grading resolves to this id (the context must hold it). */
   z.strictObject({ path: argPathSchema, eventId: z.string().min(1) }),
   /** The value is a date-time naming this instant. */
   z.strictObject({ path: argPathSchema, instant: z.iso.datetime({ offset: true }) }),

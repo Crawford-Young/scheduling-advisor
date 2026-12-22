@@ -56,7 +56,7 @@ const eventInputSchema = z.object({
 })
 
 // The event as the user named it, before the change (cybond-specs#51): the
-// tools refuse, writing nothing, when the id's stored row does not match it.
+// tools refuse, writing nothing, when the ref's stored row does not match it.
 // The match rule is in `event-target.ts`.
 const eventTargetFields = {
   expectedTitle: z
@@ -76,7 +76,7 @@ export const EVENT_TARGET_KEYS = Object.keys(
 ) as readonly (keyof typeof eventTargetFields)[]
 
 const TARGET_RULE =
-  " Pass `expectedTitle` and `expectedStart`: the event the user named, as it is now. If the id's event does not match them, nothing is written and the answer names the event the id really is: tell the user and ask which one they mean."
+  " Pass `expectedTitle` and `expectedStart`: the event the user named, as it is now. If the ref's event does not match them, nothing is written and the answer names the event the ref really is: tell the user and ask which one they mean."
 
 const STATUS_INPUT = z.enum(['pending', 'completed'])
 const ADD_DETAILS_INPUT = detailsInputSchema.describe(
@@ -91,7 +91,7 @@ const proposedTargetFields = {
     .string()
     .nullable()
     .describe(
-      "As for updateEvent: the start as it is now, in the user's timezone (`YYYY-MM-DD HH:mm` or `YYYY-MM-DD all day`), never the UTC `startAt`; null for no start",
+      'As for updateEvent: the start as it is now (`YYYY-MM-DD HH:mm` or `YYYY-MM-DD all day`, never `startAt`); null for none',
     ),
 }
 
@@ -213,10 +213,9 @@ export const CHAT_TOOL_DEFINITIONS = {
     }),
   },
   proposeAction: {
-    description: `Propose an update or delete of one existing event, never a series or a new event. It writes nothing: the card makes the change when the user confirms. An update's \`changes\` are what the card shows and writes; a delete takes none. Pass \`expectedTitle\` and \`expectedStart\` as for updateEvent. A fixed event is refused. An error means no card was shown.`,
+    description: `Propose an update or delete of one existing event, never a series or a new event; \`entityId\` is its ref. Writes nothing: the card makes the change when the user confirms. An update's \`changes\` are what the card shows and writes; a delete takes none. A fixed event is refused. An error means no card was shown.`,
     inputSchema: z
       .object({
-        entityType: z.enum(['event']),
         entityId: z.string(),
         operation: z.enum(['update', 'delete']),
         ...proposedTargetFields,

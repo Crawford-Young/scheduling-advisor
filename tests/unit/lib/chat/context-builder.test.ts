@@ -13,6 +13,7 @@ import { getUserEvents } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser } from '@/server/queries/series'
 import { buildContextBlock } from '@/lib/chat/context-builder'
+import { createTurnRefs, type TurnRefs } from '@/lib/chat/turn-refs'
 
 // Local-constructed dates so the local-wall-clock week math in computeWeeklyFit
 // resolves identically on any host timezone (CI runs UTC).
@@ -54,9 +55,17 @@ function series(overrides: Record<string, unknown> = {}): Record<string, unknown
   }
 }
 
+// One table per test, as the route builds one per request (cybond-specs#52).
+let refs: TurnRefs = createTurnRefs()
+
+function build(timezone: string, now: Date): Promise<string> {
+  return buildContextBlock(timezone, refs, now)
+}
+
 describe('buildContextBlock (habits model)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    refs = createTurnRefs()
     vi.mocked(getUserEvents).mockResolvedValue([] as never)
     vi.mocked(getTokenBalance).mockResolvedValue(847)
     vi.mocked(getSeriesForUser).mockResolvedValue([] as never)
@@ -67,17 +76,61 @@ describe('buildContextBlock (habits model)', () => {
       event({ id: 'work', title: 'Work shift', fixed: true }),
       event({ id: 'flex', title: 'Dentist', fixed: false }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
+    const ctx = await build('UTC', NOW)
     const lines = ctx.split('\n')
-    const work = lines.find((l) => l.includes('[work]'))
-    const flex = lines.find((l) => l.includes('[flex]'))
+    const work = lines.find((l) => l.includes('[e1]'))
+    const flex = lines.find((l) => l.includes('[e2]'))
     expect(work).toContain('[fixed]')
     expect(flex).toBeDefined()
     expect(flex).not.toContain('[fixed]')
   })
 
+  // cybond-specs#52: the block names each event by a short ref, never its id.
+  describe('short refs', () => {
+    const EARLY_ID = '0b4e6f2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b'
+    const LATE_ID = '7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a'
+    const LATER_ID = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f'
+
+    it('names the week events e1, e2… in line order and resolves them through the table', async () => {
+      vi.mocked(getUserEvents).mockResolvedValueOnce([
+        event({ id: LATE_ID, title: 'Late', startAt: new Date(IN_WEEK.getTime() + 3_600_000) }),
+        event({ id: EARLY_ID, title: 'Early', startAt: IN_WEEK }),
+      ] as never)
+      const ctx = await build('UTC', NOW)
+      expect(ctx).toMatch(/ {2}\[e1\] Early[^\n]*\n {2}\[e2\] Late/)
+      expect(refs.events.idFor('e1')).toBe(EARLY_ID)
+      expect(refs.events.idFor('e2')).toBe(LATE_ID)
+      expect(ctx).not.toContain(EARLY_ID)
+      expect(ctx).not.toContain(LATE_ID)
+    })
+
+    it('gives no ref to an event outside the week', async () => {
+      vi.mocked(getUserEvents).mockResolvedValueOnce([
+        event({ id: EARLY_ID, startAt: IN_WEEK }),
+        event({ id: LATER_ID, startAt: OUT_OF_WEEK }),
+      ] as never)
+      await build('UTC', NOW)
+      expect(refs.events.idFor('e1')).toBe(EARLY_ID)
+      expect(refs.events.idFor('e2')).toBeUndefined()
+    })
+
+    it('names habits, then repeating series, by series refs that never resolve as events', async () => {
+      vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+        series({ id: LATER_ID, title: 'Book club' }),
+        series({ id: EARLY_ID, tracked: true, weeklyTarget: 2 }),
+      ] as never)
+      const ctx = await build('UTC', NOW)
+      expect(ctx).toContain('[s1] Morning Run')
+      expect(ctx).toContain('[s2] Book club')
+      expect(refs.series.idFor('s1')).toBe(EARLY_ID)
+      expect(refs.series.idFor('s2')).toBe(LATER_ID)
+      expect(refs.events.idFor('s1')).toBeUndefined()
+      expect(ctx).not.toContain(EARLY_ID)
+    })
+  })
+
   it('includes date, timezone, and credit balance', async () => {
-    const ctx = await buildContextBlock('America/New_York', NOW)
+    const ctx = await build('America/New_York', NOW)
     expect(ctx).toContain('Timezone: America/New_York')
     expect(ctx).toContain('847')
     expect(ctx).toMatch(/Date: \d{4}-\d{2}-\d{2}/)
@@ -90,8 +143,8 @@ describe('buildContextBlock (habits model)', () => {
     vi.mocked(getUserEvents).mockResolvedValueOnce([
       event({ id: 'done-1', seriesId: 'run', status: 'completed', startAt: IN_WEEK }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('[run] Morning Run — Mon · 7:00 · 30m · target 3/wk · this week 1/3')
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('[s1] Morning Run — Mon · 7:00 · 30m · target 3/wk · this week 1/3')
   })
 
   it('never lists a tracked event with no series as a habit', async () => {
@@ -104,9 +157,9 @@ describe('buildContextBlock (habits model)', () => {
         startAt: OUT_OF_WEEK,
       }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
+    const ctx = await build('UTC', NOW)
     const habits = ctx.split("This week's events")[0]!
-    expect(habits).not.toContain('[kept]')
+    expect(habits).not.toContain('[e1]')
     expect(habits).toMatch(/Habits[^\n]*\n {2}\(none\)/)
   })
 
@@ -114,8 +167,8 @@ describe('buildContextBlock (habits model)', () => {
     vi.mocked(getSeriesForUser).mockResolvedValueOnce([
       series({ id: 'read', title: 'Read', tracked: true, weeklyTarget: null }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('[read] Read — Mon · 7:00 · 30m · no weekly target · this week 0')
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('[s1] Read — Mon · 7:00 · 30m · no weekly target · this week 0')
   })
 
   it('caps the habits block at 20 lines', async () => {
@@ -128,10 +181,10 @@ describe('buildContextBlock (habits model)', () => {
       }),
     )
     vi.mocked(getSeriesForUser).mockResolvedValueOnce(many as never)
-    const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('[h-00]')
-    expect(ctx).toContain('[h-19]')
-    expect(ctx).not.toContain('[h-20]')
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('[s1]')
+    expect(ctx).toContain('[s20]')
+    expect(ctx).not.toContain('[s21]')
   })
 
   it('lists untracked series in the repeating block, never in the habits block', async () => {
@@ -139,12 +192,12 @@ describe('buildContextBlock (habits model)', () => {
       series({ id: 'club', title: 'Book club', weekdays: [2] }),
       series({ id: 'run', tracked: true, weeklyTarget: 2 }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
+    const ctx = await build('UTC', NOW)
     const [habits, repeating] = ctx.split('Repeating series')
-    expect(habits).toContain('[run]')
-    expect(habits).not.toContain('[club]')
-    expect(repeating).toContain('[club] Book club — Tue · 7:00 · 30m')
-    expect(repeating).not.toContain('[run]')
+    expect(habits).toContain('[s1]')
+    expect(habits).not.toContain('[s2]')
+    expect(repeating).toContain('[s2] Book club — Tue · 7:00 · 30m')
+    expect(repeating).not.toContain('[s1]')
   })
 
   it('caps the standalone series block at 20 lines', async () => {
@@ -152,17 +205,17 @@ describe('buildContextBlock (habits model)', () => {
       series({ id: `s-${i}`, title: `Series ${i}` }),
     )
     vi.mocked(getSeriesForUser).mockResolvedValueOnce(many as never)
-    const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('[s-0]')
-    expect(ctx).toContain('[s-19]')
-    expect(ctx).not.toContain('[s-20]')
+    const ctx = await build('UTC', NOW)
+    expect(ctx).toContain('[s1]')
+    expect(ctx).toContain('[s20]')
+    expect(ctx).not.toContain('[s21]')
   })
 
   it('renders an all-day event without a wall-clock time', async () => {
     vi.mocked(getUserEvents).mockResolvedValueOnce([
       event({ id: 'ad', title: 'Conference', allDay: true, startAt: IN_WEEK }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
+    const ctx = await build('UTC', NOW)
     expect(ctx).toMatch(/Conference.*all day/)
   })
 
@@ -171,7 +224,7 @@ describe('buildContextBlock (habits model)', () => {
       event({ id: 'this', title: 'This week thing', startAt: IN_WEEK }),
       event({ id: 'later', title: 'Later thing', startAt: OUT_OF_WEEK }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
+    const ctx = await build('UTC', NOW)
     expect(ctx).toContain('This week thing')
     expect(ctx).not.toContain('Later thing')
   })
@@ -181,13 +234,13 @@ describe('buildContextBlock (habits model)', () => {
       event({ id: 'a', title: 'Finished', status: 'completed' }),
       event({ id: 'b', title: 'Upcoming', status: 'pending' }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
+    const ctx = await build('UTC', NOW)
     expect(ctx).toMatch(/Finished.*done/)
     expect(ctx).toMatch(/Upcoming.*pending/)
   })
 
   it('shows (none) for all three blocks when there is no data', async () => {
-    const ctx = await buildContextBlock('UTC', NOW)
+    const ctx = await build('UTC', NOW)
     expect(ctx).toContain('Habits')
     expect(ctx).not.toContain('Activities')
     expect(ctx).toContain("This week's events")
@@ -223,9 +276,9 @@ describe('buildContextBlock (habits model)', () => {
           ],
         }),
       ] as never)
-      const ctx = await buildContextBlock('UTC', NOW)
+      const ctx = await build('UTC', NOW)
       expect(ctx).toMatch(
-        /\[dent\] Dentist[^\n]*\n {4}· Bring: 0 of 1 done\n {4}· Forms \(clinic\.example\.com\)/,
+        /\[e1\] Dentist[^\n]*\n {4}· Bring: 0 of 1 done\n {4}· Forms \(clinic\.example\.com\)/,
       )
       expect(ctx).not.toContain('t0k3n')
       expect(ctx).not.toContain('"kind"')
@@ -234,7 +287,7 @@ describe('buildContextBlock (habits model)', () => {
     it('caps each event at the per-event limit and says how many were left out', async () => {
       const count = MAX_DETAIL_LINES_PER_EVENT + 2
       vi.mocked(getUserEvents).mockResolvedValueOnce([event({ details: notes(count) })] as never)
-      const lines = blockLines(await buildContextBlock('UTC', NOW))
+      const lines = blockLines(await build('UTC', NOW))
       expect(lines).toHaveLength(MAX_DETAIL_LINES_PER_EVENT + 1)
       expect(lines.at(-1)).toBe('    · +2 more')
     })
@@ -250,7 +303,7 @@ describe('buildContextBlock (habits model)', () => {
           }),
         ) as never,
       )
-      const lines = blockLines(await buildContextBlock('UTC', NOW))
+      const lines = blockLines(await build('UTC', NOW))
       const summaries = lines.filter((line) => !/^ {4}· \+\d+ more$/.test(line))
       expect(summaries).toHaveLength(MAX_DETAIL_LINES)
       expect(lines.at(-1)).toBe(`    · +${MAX_DETAIL_LINES_PER_EVENT} more`)
@@ -260,22 +313,22 @@ describe('buildContextBlock (habits model)', () => {
       vi.mocked(getUserEvents).mockResolvedValueOnce([
         event({ details: [{ id: 'x', kind: 'mystery' }] }),
       ] as never)
-      const ctx = await buildContextBlock('UTC', NOW)
+      const ctx = await build('UTC', NOW)
       expect(blockLines(ctx)).toEqual([])
-      expect(ctx).toContain('[evt-1] Dentist')
+      expect(ctx).toContain('[e1] Dentist')
       expect(reportMessage).toHaveBeenCalledTimes(1)
     })
 
     it('adds no lines for an event without blocks', async () => {
       vi.mocked(getUserEvents).mockResolvedValueOnce([event({ details: [] })] as never)
-      expect(blockLines(await buildContextBlock('UTC', NOW))).toEqual([])
+      expect(blockLines(await build('UTC', NOW))).toEqual([])
     })
   })
 
   it('uses an empty userId when unauthenticated and still renders the header', async () => {
     const { auth } = await import('@/auth')
     vi.mocked(auth).mockResolvedValueOnce(null as never)
-    const ctx = await buildContextBlock('UTC', NOW)
+    const ctx = await build('UTC', NOW)
     expect(ctx).toContain('--- Current Context ---')
     expect(getTokenBalance).toHaveBeenCalledWith('')
     expect(getSeriesForUser).toHaveBeenCalledWith('')
@@ -300,20 +353,20 @@ describe('buildContextBlock (habits model)', () => {
     })
 
     it("counts the habit and lists the event in the viewer's week", async () => {
-      const ctx = await buildContextBlock(LA, SAT_NOON_LA)
+      const ctx = await build(LA, SAT_NOON_LA)
       expect(ctx).toContain('this week 1/3')
-      expect(ctx).toContain('[done-1] Dentist · 2026-01-03 17:00 — done')
+      expect(ctx).toContain('[e1] Dentist · 2026-01-03 17:00 — done')
     })
 
     it("leaves the same session out of a UTC viewer's week", async () => {
-      const ctx = await buildContextBlock('UTC', SAT_NOON_LA)
+      const ctx = await build('UTC', SAT_NOON_LA)
       expect(ctx).toContain('this week 0/3')
-      expect(ctx).not.toContain('[done-1]')
+      expect(ctx).not.toContain('[e1]')
     })
 
     it("heads the block with the viewer's date and Sunday–Saturday week", async () => {
       // Saturday 2026-01-03 22:30 in LA; Sunday 2026-01-04 in UTC.
-      const ctx = await buildContextBlock(LA, new Date('2026-01-04T06:30:00.000Z'))
+      const ctx = await build(LA, new Date('2026-01-04T06:30:00.000Z'))
       expect(ctx).toContain('Date: 2026-01-03')
       expect(ctx).toContain('Week: 2025-12-28 – 2026-01-03')
     })

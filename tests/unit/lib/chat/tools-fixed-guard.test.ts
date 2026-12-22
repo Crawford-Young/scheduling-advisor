@@ -88,9 +88,12 @@ vi.mock('next/server', () => ({ after: vi.fn() }))
 vi.mock('@/server/google-import/runs', () => ({ syncIfStale: vi.fn() }))
 
 import { buildChatTools, type ChatToolSet } from '@/lib/chat/tools'
+import { createTurnRefs } from '@/lib/chat/turn-refs'
 
 const USER = 'user-robin'
 const EVENT_ID = '550e8400-e29b-41d4-a716-446655440000'
+// The event's ref in the turn's table (cybond-specs#52): the model names it by this.
+const EVENT_REF = 'e1'
 const REQUEST_STARTED_MS = Date.parse('2026-06-03T12:00:00Z')
 const REFUSAL = 'That event is fixed; you can change it yourself.'
 // cybond-specs#51: each call names its target, which the tool reads before the write.
@@ -106,6 +109,13 @@ const OWNED = {
 const NOT_FIXED = { op: 'eq', col: 'events.fixed', val: false }
 
 type ToolExecute = (params: unknown, options: unknown) => Promise<unknown>
+
+/** The tools for one request whose context showed the event as e1. */
+function tools(): ChatToolSet {
+  const refs = createTurnRefs()
+  refs.events.refFor(EVENT_ID)
+  return buildChatTools(USER, 'UTC', REQUEST_STARTED_MS, refs)
+}
 
 function execute(all: ChatToolSet, name: keyof ChatToolSet, params: unknown): Promise<unknown> {
   return (all[name].execute as ToolExecute)(params, {})
@@ -131,10 +141,10 @@ beforeEach(() => {
 describe('Cy fixed-event guard through the tools registry', () => {
   it('updateEvent refuses a fixed event and never writes', async () => {
     mockSelectLimit.mockResolvedValueOnce([storedRow({ fixed: true })])
-    const all = buildChatTools(USER, 'UTC', REQUEST_STARTED_MS)
+    const all = tools()
 
     const result = await execute(all, 'updateEvent', {
-      id: EVENT_ID,
+      id: EVENT_REF,
       ...TARGET,
       startAt: '2026-01-05T19:00:00.000Z',
       endAt: '2026-01-05T20:00:00.000Z',
@@ -151,10 +161,10 @@ describe('Cy fixed-event guard through the tools registry', () => {
     mockSelectLimit.mockResolvedValueOnce([storedRow()])
     mockUpdateReturning.mockResolvedValueOnce([])
     mockSelectLimit.mockResolvedValueOnce([{ id: EVENT_ID }])
-    const all = buildChatTools(USER, 'UTC', REQUEST_STARTED_MS)
+    const all = tools()
 
     const result = await execute(all, 'updateEvent', {
-      id: EVENT_ID,
+      id: EVENT_REF,
       ...TARGET,
       title: 'Moved',
       fixed: false,
@@ -175,10 +185,10 @@ describe('Cy fixed-event guard through the tools registry', () => {
     mockSelectLimit.mockResolvedValueOnce([storedRow()])
     mockDeleteReturning.mockResolvedValueOnce([])
     mockSelectLimit.mockResolvedValueOnce([{ fixed: true }])
-    const all = buildChatTools(USER, 'UTC', REQUEST_STARTED_MS)
+    const all = tools()
 
     const result = await execute(all, 'deleteEvent', {
-      id: EVENT_ID,
+      id: EVENT_REF,
       ...TARGET,
       allowFixed: true,
     })
@@ -191,18 +201,18 @@ describe('Cy fixed-event guard through the tools registry', () => {
   it('no tool call reaches a bulk event action', async () => {
     // Each target read passes, so both calls reach the core, which sees a fixed row.
     mockSelectLimit.mockResolvedValue([storedRow({ fixed: true })])
-    const all = buildChatTools(USER, 'UTC', REQUEST_STARTED_MS)
+    const all = tools()
 
     mockDeleteReturning.mockResolvedValue([])
     mockSelectLimit.mockResolvedValueOnce([storedRow()])
     await execute(all, 'updateEvent', {
-      id: EVENT_ID,
+      id: EVENT_REF,
       ...TARGET,
       startAt: '2026-01-05T19:00:00.000Z',
       endAt: '2026-01-05T20:00:00.000Z',
     })
     mockSelectLimit.mockResolvedValueOnce([storedRow()])
-    await execute(all, 'deleteEvent', { id: EVENT_ID, ...TARGET })
+    await execute(all, 'deleteEvent', { id: EVENT_REF, ...TARGET })
 
     for (const action of Object.values(bulk)) expect(action).not.toHaveBeenCalled()
   })

@@ -3,6 +3,7 @@ import { readdirSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
+import { caseTurnRefs } from '../../../../evals/cy/request'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 
 const FIXTURES = path.resolve(__dirname, '../../../../evals/cy/fixtures')
@@ -271,6 +272,27 @@ describe('the hand-written case set', () => {
           paths.some((path) => path.startsWith('changes.')),
           c.id,
         ).toBe(true)
+      }
+    }
+  })
+
+  // cybond-specs#52: the model names an event by the ref its context line
+  // shows, so a target the block does not show has no ref to name it by, and
+  // proposeAction no longer takes an entity type.
+  it('names only targets the context block shows, and never an entity type', () => {
+    for (const c of cases) {
+      const refs = caseTurnRefs(c.context)
+      const shown = new Set<string>()
+      for (let n = 1; refs.events.idFor(`e${n}`) !== undefined; n++) {
+        shown.add(refs.events.idFor(`e${n}`)!)
+      }
+      for (const [tool, expected] of Object.entries(c.expect.args)) {
+        for (const assertion of expected.assert) {
+          expect(assertion.path, `${c.id} ${tool}`).not.toBe('entityType')
+          if ('eventId' in assertion) {
+            expect(shown, `${c.id} ${tool}.${assertion.path}`).toContain(assertion.eventId)
+          }
+        }
       }
     }
   })

@@ -63,7 +63,8 @@ export function contextClock(now: Date, timezone: string): ContextClock {
 }
 
 export interface ContextEvent {
-  readonly id: string
+  /** The event's short ref for this turn (`turn-refs.ts`), never its id. */
+  readonly ref: string
   readonly title: string
   readonly startAt: Date
   readonly allDay: boolean
@@ -92,7 +93,7 @@ export function formatContextEventLine(event: ContextEvent, clock: ContextClock)
   const start = formatContextStart(event.startAt, event.allDay, clock)
   const status = event.completed ? 'done' : 'pending'
   const fixed = event.fixed ? ' [fixed]' : ''
-  return `  [${event.id}] ${contextData(event.title)} · ${start} — ${status}${fixed}`
+  return `  [${event.ref}] ${contextData(event.title)} · ${start} — ${status}${fixed}`
 }
 
 /** A detail-block summary, indented under its event line. */
@@ -101,7 +102,8 @@ export function formatContextDetailLine(summary: string): string {
 }
 
 export interface ContextHabit {
-  readonly id: string
+  /** The habit's series ref for this turn, never its id. */
+  readonly ref: string
   readonly title: string
   /** The series pattern label, e.g. from `formatSeriesLabel`. */
   readonly label: string
@@ -118,17 +120,18 @@ function fitLabel(completed: number, target: number | null): string {
 
 export function formatContextHabitLine(habit: ContextHabit): string {
   const fit = fitLabel(habit.completed, habit.target)
-  return `  [${habit.id}] ${contextData(habit.title)} — ${contextData(habit.label)} · ${fit}`
+  return `  [${habit.ref}] ${contextData(habit.title)} — ${contextData(habit.label)} · ${fit}`
 }
 
 export interface ContextSeries {
-  readonly id: string
+  /** The series' ref for this turn, never its id. */
+  readonly ref: string
   readonly title: string
   readonly label: string
 }
 
 export function formatContextSeriesLine(series: ContextSeries): string {
-  return `  [${series.id}] ${contextData(series.title)} — ${contextData(series.label)}`
+  return `  [${series.ref}] ${contextData(series.title)} — ${contextData(series.label)}`
 }
 
 export interface ContextBlockParts {

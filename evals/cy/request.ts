@@ -19,6 +19,7 @@ import {
   formatContextSeriesLine,
   renderContextBlock,
 } from '@/lib/chat/context-format'
+import { createTurnRefs, type TurnRefs } from '@/lib/chat/turn-refs'
 import type { EvalCase, EvalCaseContext } from './case-schema'
 import type { GraderEffort } from './config'
 
@@ -50,8 +51,16 @@ export interface ModelRequest {
   readonly outputSchema?: FlexibleSchema<unknown>
 }
 
-/** The case's context as the route's volatile context block. */
-export function renderCaseContext(context: EvalCaseContext): string {
+/**
+ * The case's context as the route's volatile context block, each line named by
+ * its short ref as the route names it (cybond-specs#52): events in line order,
+ * then habits and series. `refs` is filled as the lines are drawn; the same
+ * case always gets the same refs.
+ */
+export function renderCaseContext(
+  context: EvalCaseContext,
+  refs: TurnRefs = createTurnRefs(),
+): string {
   const clock = contextClock(new Date(context.now), context.timeZone)
   const eventLines = context.events
     .map((event) => ({ ...event, startAt: new Date(event.startAt) }))
@@ -62,7 +71,7 @@ export function renderCaseContext(context: EvalCaseContext): string {
     )
     .sort((a, b) => a.startAt.getTime() - b.startAt.getTime())
     .flatMap((event) => [
-      formatContextEventLine(event, clock),
+      formatContextEventLine({ ...event, ref: refs.events.refFor(event.id) }, clock),
       ...event.details.map(formatContextDetailLine),
     ])
     .join('\n')
@@ -72,13 +81,36 @@ export function renderCaseContext(context: EvalCaseContext): string {
     timezone: context.timeZone,
     balance: context.credits,
     habitLines: context.habits
-      .map((habit) => formatContextHabitLine({ ...habit, label: habit.pattern }))
+      .map((habit) =>
+        formatContextHabitLine({
+          ...habit,
+          ref: refs.series.refFor(habit.id),
+          label: habit.pattern,
+        }),
+      )
       .join('\n'),
     eventLines,
     seriesLines: context.series
-      .map((series) => formatContextSeriesLine({ ...series, label: series.pattern }))
+      .map((series) =>
+        formatContextSeriesLine({
+          ...series,
+          ref: refs.series.refFor(series.id),
+          label: series.pattern,
+        }),
+      )
       .join('\n'),
   })
+}
+
+/**
+ * The refs the case's context block names its lines by: what the route's one
+ * table for the turn would hold, so grading can resolve a call's ref to the
+ * case's event as the server does.
+ */
+export function caseTurnRefs(context: EvalCaseContext): TurnRefs {
+  const refs = createTurnRefs()
+  renderCaseContext(context, refs)
+  return refs
 }
 
 /**

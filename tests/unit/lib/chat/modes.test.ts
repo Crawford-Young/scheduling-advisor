@@ -43,6 +43,8 @@ vi.mock('@/server/chat-event-writes', () => ({
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 
 import { getMode } from '@/lib/chat/modes'
+import { buildContextBlock } from '@/lib/chat/context-builder'
+import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { CHAT_TOOL_NAMES } from '@/lib/chat/tools'
 
 describe('mode registry (habits model)', () => {
@@ -107,7 +109,9 @@ describe('mode registry (habits model)', () => {
     }
   })
 
-  it('advisor context delegates to buildContextBlock', async () => {
-    await expect(getMode('advisor').buildContext('UTC')).resolves.toBe('CTX')
+  it("advisor context delegates to buildContextBlock with the request's ref table", async () => {
+    const refs = createTurnRefs()
+    await expect(getMode('advisor').buildContext('UTC', refs)).resolves.toBe('CTX')
+    expect(buildContextBlock).toHaveBeenCalledWith('UTC', refs)
   })
 })

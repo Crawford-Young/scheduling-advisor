@@ -1,5 +1,4 @@
 import { tool, type JSONValue, type Tool } from 'ai'
-import { z } from 'zod'
 import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
@@ -35,13 +34,15 @@ import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
 import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/context-format'
 import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-target'
 import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
+import { UNKNOWN_EVENT_REF, type TurnRefs } from '@/lib/chat/turn-refs'
 export type ChatToolSet = Record<ChatToolName, Tool>
 
 type EventRow = (typeof events)['$inferSelect']
 
 /**
  * One event as getWeekSchedule and the event mutation tools report it: built
- * field by field, never a row spread.
+ * field by field, never a row spread. `id` and `seriesId` are the turn's short
+ * refs (cybond-specs#52), never the row's ids.
  */
 export interface WeekScheduleEvent {
   readonly id: string
@@ -70,9 +71,9 @@ export interface WeekScheduleEvent {
 
 type EventClock = Pick<ContextClock, 'formatDate' | 'formatTime'>
 
-function toWeekScheduleEvent(row: EventRow, clock: EventClock): WeekScheduleEvent {
+function toWeekScheduleEvent(row: EventRow, clock: EventClock, refs: TurnRefs): WeekScheduleEvent {
   return {
-    id: row.id,
+    id: refs.events.refFor(row.id),
     title: row.title,
     start: row.startAt === null ? null : formatContextStart(row.startAt, row.allDay, clock),
     startAt: row.startAt?.toISOString() ?? null,
@@ -84,7 +85,7 @@ function toWeekScheduleEvent(row: EventRow, clock: EventClock): WeekScheduleEven
     color: row.color,
     visibility: row.visibility,
     tracked: row.tracked,
-    seriesId: row.seriesId,
+    seriesId: row.seriesId === null ? null : refs.series.refFor(row.seriesId),
     fixed: row.fixed,
     details: summarizeStoredDetails(row.details, MAX_DETAIL_LINES_PER_EVENT),
   }
@@ -120,9 +121,9 @@ interface EventToolData {
 /** An event action's result with its row replaced by the built shape; an error passes through. */
 function toEventToolResult(
   result: EventActionResult,
-  clock: EventClock,
+  reported: (row: EventRow) => WeekScheduleEvent,
 ): EventToolData | Exclude<EventActionResult, { data: unknown }> {
-  return 'data' in result ? { data: toWeekScheduleEvent(result.data, clock) } : result
+  return 'data' in result ? { data: reported(result.data) } : result
 }
 
 const NOT_FOUND: ToolError = { error: 'Not found' }
@@ -143,7 +144,18 @@ function slimProposalForModel(output: unknown): JSONValue {
   return { ...(Object.fromEntries(kept) as Record<string, JSONValue>), blockCount }
 }
 
-const eventIdSchema = z.guid()
+/**
+ * What the model reads of a `proposeAction` card (cybond-specs#52): the ref it
+ * named in place of the event's id, and no version. The card keeps both, for
+ * its confirm. An error passes through.
+ */
+function cardForModel(output: unknown, ref: string): JSONValue {
+  if (typeof output !== 'object' || output === null || !('version' in output)) {
+    return output as JSONValue
+  }
+  const kept = Object.entries(output).filter(([key]) => key !== 'version')
+  return { ...(Object.fromEntries(kept) as Record<string, JSONValue>), entityId: ref }
+}
 
 const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -166,28 +178,40 @@ function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
   return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)
 }
 
+/** The caller's target: the event's id and its stored row. */
+interface CheckedTarget {
+  readonly id: string
+  readonly row: ChatTargetRow
+}
+
 /**
- * The caller's row the id points at, checked against the event the model
- * named (cybond-specs#51, `event-target.ts`), or a tool error: Not found when
- * the id is not the caller's, the mismatch naming the stored event, or the
- * fixed refusal. Nothing is written on any error. The write still carries the
- * fixed check in its own WHERE: read and write are two requests (neon-http has
- * no transactions), so an event fixed or edited in the app between them is
- * caught by that WHERE, not by this read.
+ * The caller's row the ref names, checked against the event the model named
+ * (cybond-specs#51, `event-target.ts`), or a tool error. A ref resolves only
+ * through this turn's table (cybond-specs#52): any other text, a raw id
+ * included, is refused before any read. Then Not found when the id is not the
+ * caller's, the mismatch naming the stored event, or the fixed refusal.
+ * Nothing is written on any error. The write still carries the fixed check in
+ * its own WHERE: read and write are two requests (neon-http has no
+ * transactions), so an event fixed or edited in the app between them is caught
+ * by that WHERE, not by this read.
  */
 async function checkedTarget(
   userId: string,
-  eventId: string,
+  refs: TurnRefs,
+  ref: string,
   expected: EventTargetExpectation,
   timeZone: string,
-): Promise<ChatTargetRow | ToolError> {
-  // `eventId` is a guid already: the tool validated it before this read.
-  const row = await readChatTarget(userId, eventId)
+): Promise<CheckedTarget | ToolError> {
+  const id = refs.events.idFor(ref)
+  if (id === undefined) return { error: UNKNOWN_EVENT_REF }
+  // Still read as the caller's own: the table holds only ids shown to this
+  // caller, and the read binds the user too.
+  const row = await readChatTarget(userId, id)
   if (row === undefined) return NOT_FOUND
   const mismatch = targetMismatch(row, expected, timeZone)
   if (mismatch !== null) return { error: mismatch }
   if (row.fixed) return { error: CHAT_FIXED_REFUSAL }
-  return row
+  return { id, row }
 }
 
 /**
@@ -214,16 +238,20 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * the propose tools write nothing. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows. `requestStartedMs`
  * is when the chat request began: getWeekSchedule's Google sync ends its leases
- * at that request's deadline.
+ * at that request's deadline. `refs` is the request's one ref table, the one
+ * its context block was built with (cybond-specs#52): every reported event and
+ * habit is named by its ref, and updateEvent, deleteEvent and proposeAction
+ * take a ref and resolve it through the table, never an id.
  */
 export function buildChatTools(
   userId: string,
   timeZone: string,
   requestStartedMs: number,
+  refs: TurnRefs,
 ): ChatToolSet {
   // Formats each reported event's `start` in the viewer's zone; its `now` is unused.
   const clock = contextClock(new Date(requestStartedMs), timeZone)
-  const reported = (row: EventRow): WeekScheduleEvent => toWeekScheduleEvent(row, clock)
+  const reported = (row: EventRow): WeekScheduleEvent => toWeekScheduleEvent(row, clock, refs)
   return {
     // ── Data tools ──────────────────────────────────────────────────────────
     getWeekSchedule: tool({
@@ -254,7 +282,10 @@ export function buildChatTools(
       ...CHAT_TOOL_DEFINITIONS.getHabits,
       execute: async () => {
         const [series, allEvents] = await Promise.all([getSeriesForUser(userId), getUserEvents()])
-        return listTrackedSeries(series, allEvents, new Date(), timeZone).map(toHabitToolSummary)
+        return listTrackedSeries(series, allEvents, new Date(), timeZone).map((habit) => ({
+          ...toHabitToolSummary(habit),
+          id: refs.series.refFor(habit.id),
+        }))
       },
     }),
     getGoals: tool({
@@ -289,14 +320,9 @@ export function buildChatTools(
       // the event again then (src/server/chat-action-writes.ts).
       // The card's words are built here from the change over the stored row, in
       // the user's zone (action-card-view.ts): no free text from the model.
-      execute: async ({
-        entityType,
-        entityId,
-        operation,
-        expectedTitle,
-        expectedStart,
-        changes,
-      }) => {
+      // `entityId` is a ref; the card gets the event's id, so its confirm never
+      // sees a ref (cybond-specs#52).
+      execute: async ({ entityId, operation, expectedTitle, expectedStart, changes }) => {
         const addDetails = changes?.addDetails
         // An invalid addition fails before any read of the event.
         const cleaned =
@@ -304,15 +330,16 @@ export function buildChatTools(
             ? undefined
             : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
         if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
-        if (!eventIdSchema.safeParse(entityId).success) return NOT_FOUND
-        const target = await checkedTarget(
+        const checked = await checkedTarget(
           userId,
+          refs,
           entityId,
           { expectedTitle, expectedStart },
           timeZone,
         )
-        if (isToolError(target)) return target
-        const card = { entityType, entityId, operation }
+        if (isToolError(checked)) return checked
+        const target = checked.row
+        const card = { entityType: 'event', entityId: checked.id, operation }
         const version = eventVersion(target)
         if (changes === undefined) return { ...card, ...deleteCardView(target, clock), version }
         const invalid = invalidChange(target, changes)
@@ -329,6 +356,10 @@ export function buildChatTools(
           version,
         }
       },
+      toModelOutput: ({ input, output }) => ({
+        type: 'json',
+        value: cardForModel(output, input.entityId),
+      }),
     }),
     proposeEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.proposeEvent,
@@ -368,7 +399,7 @@ export function buildChatTools(
       execute: async (props) => {
         const sharedDefault = await sharedDefaultFor(userId, props.details !== undefined)
         const input = withCleanDetails(props, sharedDefault)
-        return isToolError(input) ? input : toEventToolResult(await createEvent(input), clock)
+        return isToolError(input) ? input : toEventToolResult(await createEvent(input), reported)
       },
     }),
     createEvents: tool({
@@ -391,37 +422,38 @@ export function buildChatTools(
     updateEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.updateEvent,
       // The expectations check the target and never reach the write.
-      execute: async ({ addDetails, expectedTitle, expectedStart, ...fields }) => {
+      execute: async ({ id: ref, addDetails, expectedTitle, expectedStart, ...change }) => {
         // An invalid addition fails before any read of the event.
         const cleaned =
           addDetails === undefined
             ? undefined
             : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
         if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
-        if (!eventIdSchema.safeParse(fields.id).success) return NOT_FOUND
         const target = await checkedTarget(
           userId,
-          fields.id,
+          refs,
+          ref,
           { expectedTitle, expectedStart },
           timeZone,
         )
         if (isToolError(target)) return target
+        const fields = { id: target.id, ...change }
         if (cleaned === undefined) {
-          return toEventToolResult(await updateChatEvent(userId, fields), clock)
+          return toEventToolResult(await updateChatEvent(userId, fields), reported)
         }
         // A present raw list always cleans to a present list.
-        const details = appendDetails(target.details, cleaned.details!)
+        const details = appendDetails(target.row.details, cleaned.details!)
         return isToolError(details)
           ? details
-          : toEventToolResult(await updateChatEvent(userId, { ...fields, details }), clock)
+          : toEventToolResult(await updateChatEvent(userId, { ...fields, details }), reported)
       },
     }),
     deleteEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.deleteEvent,
-      execute: async ({ id, expectedTitle, expectedStart }) => {
-        if (!eventIdSchema.safeParse(id).success) return NOT_FOUND
-        const target = await checkedTarget(userId, id, { expectedTitle, expectedStart }, timeZone)
-        return isToolError(target) ? target : deleteChatEvent(userId, id)
+      execute: async ({ id: ref, expectedTitle, expectedStart }) => {
+        const expected = { expectedTitle, expectedStart }
+        const target = await checkedTarget(userId, refs, ref, expected, timeZone)
+        return isToolError(target) ? target : deleteChatEvent(userId, target.id)
       },
     }),
   }
