@@ -1,3 +1,4 @@
+import { cache } from 'react'
 import NextAuth from 'next-auth'
 import Google from 'next-auth/providers/google'
 import { DrizzleAdapter } from '@auth/drizzle-adapter'
@@ -22,7 +23,7 @@ const baseAdapter = DrizzleAdapter(db, {
   verificationTokensTable: verificationTokens,
 })
 
-export const { auth, handlers, signIn, signOut } = NextAuth({
+const nextAuth = NextAuth({
   adapter: {
     ...baseAdapter,
     linkAccount: (account) => baseAdapter.linkAccount!(encryptAccountTokenFields(account)),
@@ -75,3 +76,18 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
     signIn: '/login',
   },
 })
+
+export const { handlers, signIn, signOut } = nextAuth
+
+const readSession = cache(() => nextAuth.auth())
+
+/**
+ * Auth.js's `auth`, with the no-argument form read once per server render: the
+ * layout, page, queries and ad all ask who is signed in, and each read is two
+ * queries. React keeps the answer for that one render only, so it is never
+ * shared across requests or users. A route handler, or an action the client
+ * calls, reads on every call, and the render after an action reads afresh. Any
+ * form with arguments (the proxy's `auth(handler)`) goes straight to Auth.js.
+ */
+export const auth = ((...args: Parameters<typeof nextAuth.auth> | []) =>
+  args.length === 0 ? readSession() : nextAuth.auth(...args)) as typeof nextAuth.auth

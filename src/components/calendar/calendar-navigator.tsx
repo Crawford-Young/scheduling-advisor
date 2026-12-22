@@ -312,8 +312,8 @@ export function CalendarNavigator({
     params.delete('week')
     params.set('view', nextView)
     params.set('date', weekParamFromDate(urlDate(nextView, nextAnchor)))
-    // Programmatic nav under experimental.viewTransition must run inside a
-    // React transition or the browser aborts it (InvalidStateError).
+    // Programmatic nav under view transitions must run inside a React
+    // transition or the browser aborts it (InvalidStateError).
     React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
   }
 
