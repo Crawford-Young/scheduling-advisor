@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, not, or, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events, eventSeries } from '@/db/schema'
@@ -33,9 +33,9 @@ export interface SeriesEventsData {
   readonly seriesId: string
   /** The series' own title: an event still carrying it needs no title of its own on the page. */
   readonly title: string
-  /** Starting after now (or with no time), soonest first, those with no time last. */
+  /** Not over yet (or with no time), soonest first, those with no time last. */
   readonly upcoming: SeriesEventsDirection
-  /** Started by now, latest first. */
+  /** Over by now, latest start first. */
   readonly past: SeriesEventsDirection
 }
 
@@ -68,10 +68,15 @@ export async function getSeriesEvents(
     eq(events.userId, userId),
     sql`${events.seriesId} in ${seriesFamilyOf([open.seriesId], userId)}`,
   )
-  // Upcoming starts after now, or has no time (a to-do kept in the series);
-  // everything else has started.
-  const upcoming = or(gt(events.startAt, now), isNull(events.startAt))
-  const started = lte(events.startAt, now)
+  // Upcoming is not over yet (it ends after now, or starts after now with no
+  // end, so one under way counts), or has no time (a to-do kept in the
+  // series); everything else is past. Unlike the page's Upcoming group, a
+  // completed event that is not over yet stays upcoming here.
+  const upcoming = or(
+    sql`coalesce(${events.endAt}, ${events.startAt}) > ${now.toISOString()}::timestamptz`,
+    isNull(events.startAt),
+  )!
+  const over = not(upcoming)
   const fields = {
     id: events.id,
     title: events.title,
@@ -89,7 +94,7 @@ export async function getSeriesEvents(
     db
       .select({
         upcoming: sql<number>`count(*) filter (where ${upcoming})`.mapWith(Number),
-        past: sql<number>`count(*) filter (where ${started})`.mapWith(Number),
+        past: sql<number>`count(*) filter (where ${over})`.mapWith(Number),
       })
       .from(events)
       .where(ofSeries),
@@ -103,7 +108,7 @@ export async function getSeriesEvents(
     db
       .select(fields)
       .from(events)
-      .where(and(ofSeries, started))
+      .where(and(ofSeries, over))
       .orderBy(desc(events.startAt), desc(events.id))
       .limit(bounded(open.past)),
   ])

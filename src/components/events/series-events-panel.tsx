@@ -27,6 +27,8 @@ export interface SeriesEventsPanelProps {
   readonly use24h: boolean
   /** The viewer's IANA zone every start is printed in. */
   readonly timeZone: string
+  /** A start outside this moment's year, in that zone, prints its own. */
+  readonly now: Date
 }
 
 type Direction = 'upcoming' | 'past'
@@ -50,10 +52,24 @@ function plainSpaces(text: string): string {
   return text.replace(/\s/g, ' ')
 }
 
-/** "Thu, Mar 5, 1:30 PM", "Sun, Mar 1 · All day" or "No time set", in `timeZone`. */
-function startLabel(event: SeriesEventItem, use24h: boolean, timeZone: string): string {
+function yearIn(date: Date, timeZone: string): string {
+  return date.toLocaleDateString('en-US', { year: 'numeric', timeZone })
+}
+
+/**
+ * "Thu, Mar 5, 1:30 PM", "Sun, Mar 1 · All day" or "No time set", in
+ * `timeZone`; with the year ("Sat, Mar 1, 2025") when it is not `now`'s.
+ */
+function startLabel(event: SeriesEventItem, use24h: boolean, timeZone: string, now: Date): string {
   if (event.startAt === null) return NO_TIME_SET
-  const day = { weekday: 'short', month: 'short', day: 'numeric', timeZone } as const
+  const otherYear = yearIn(event.startAt, timeZone) !== yearIn(now, timeZone)
+  const day = {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: otherYear ? 'numeric' : undefined,
+    timeZone,
+  } as const
   if (event.allDay) return `${event.startAt.toLocaleDateString('en-US', day)} · ${ALL_DAY}`
   return plainSpaces(
     event.startAt.toLocaleString('en-US', {
@@ -70,16 +86,23 @@ interface EventLineProps {
   readonly seriesTitle: string
   readonly use24h: boolean
   readonly timeZone: string
+  readonly now: Date
 }
 
-function EventLine({ event, seriesTitle, use24h, timeZone }: EventLineProps): React.JSX.Element {
+function EventLine({
+  event,
+  seriesTitle,
+  use24h,
+  timeZone,
+  now,
+}: EventLineProps): React.JSX.Element {
   return (
     <li className="flex flex-wrap items-center gap-x-3">
       <Link
         href={`/sessions/${event.id}`}
         className="focus-visible:ring-ring inline-flex min-h-11 items-center rounded-sm text-sm font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
       >
-        {startLabel(event, use24h, timeZone)}
+        {startLabel(event, use24h, timeZone, now)}
       </Link>
       {/* Every event carries its series' title at first; only one renamed since says its own. */}
       {event.title !== seriesTitle && <span className="text-sm">{event.title}</span>}
@@ -106,6 +129,7 @@ function DirectionList({
   view,
   use24h,
   timeZone,
+  now,
 }: DirectionListProps): React.JSX.Element {
   const headingId = React.useId()
   const label = DIRECTION_LABELS[direction]
@@ -134,6 +158,7 @@ function DirectionList({
               seriesTitle={seriesTitle}
               use24h={use24h}
               timeZone={timeZone}
+              now={now}
             />
           ))}
         </ul>

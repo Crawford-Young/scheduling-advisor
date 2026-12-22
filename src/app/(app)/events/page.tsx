@@ -115,6 +115,7 @@ export default async function EventsPage({
                           view={view}
                           use24h={use24h}
                           timeZone={timeZone}
+                          now={now}
                         />
                       ),
                     }

@@ -65,6 +65,7 @@ function props(
     view: { ...DEFAULT_EVENTS_VIEW, open: OPEN, ...view },
     use24h: false,
     timeZone: 'America/New_York',
+    now: new Date('2026-03-04T12:00:00.000Z'),
     ...patch,
   }
 }
@@ -163,6 +164,41 @@ describe('SeriesEventsPanel', () => {
         .map((link) => link.textContent),
     ).toEqual(['Thu, Mar 5, 13:30', 'No time set'])
     expect(within(listNamed('Past')).getByRole('link')).toHaveTextContent('Sun, Mar 1 · All day')
+  })
+
+  it("adds the year to a start outside the current one, in the viewer's zone", () => {
+    render(
+      <SeriesEventsPanel
+        {...props({
+          // Already 2027 in UTC, still Dec 31, 2026 for this viewer.
+          now: new Date('2027-01-01T02:00:00.000Z'),
+          data: data({
+            upcoming: {
+              count: 2,
+              events: [
+                item({ id: 'up-1', startAt: new Date('2027-01-01T04:00:00.000Z') }),
+                item({ id: 'up-2', startAt: new Date('2027-01-01T18:30:00.000Z') }),
+              ],
+            },
+            past: {
+              count: 1,
+              events: [
+                item({ id: 'past-1', startAt: new Date('2025-03-01T05:00:00.000Z'), allDay: true }),
+              ],
+            },
+          }),
+        })}
+      />,
+    )
+
+    expect(
+      within(listNamed('Upcoming'))
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['Thu, Dec 31, 11:00 PM', 'Fri, Jan 1, 2027, 1:30 PM'])
+    expect(within(listNamed('Past')).getByRole('link')).toHaveTextContent(
+      'Sat, Mar 1, 2025 · All day',
+    )
   })
 
   it('says so when the series has no events at all', () => {

@@ -1,0 +1,77 @@
+{
+  "id": "week-schedule-07",
+  "notes": "One long request asking for six kinds of change on every day of next week (cybond-specs#60). Wednesday 2031-06-04, so next week is 2031-06-08 to 2031-06-14, outside the context block: the first call reads it. tool-definitions.ts §'getWeekSchedule: {' (getWeekSchedule: call only for other weeks). In the app the cut came in the step after this read, which spent the whole output cap; this single-request case reaches only the first step, so it holds the read-first shape and its not-truncated check, and no write before a card.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "For every day next week, please: move my Morning run to 6:30, add a 15 minute Stretch right after it, push Team sync to 10:30, cut Lunch down to 30 minutes, add a Focus block from 14:00 to 16:00, and move the Evening walk to 19:00.",
+  "context": {
+    "now": "2031-06-04T07:30:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 300,
+    "events": [
+      {
+        "id": "a1b2c3d4-1111-4111-8111-111111111111",
+        "title": "Morning run",
+        "startAt": "2031-06-05T05:00:00.000Z"
+      },
+      {
+        "id": "a1b2c3d4-2222-4222-8222-222222222222",
+        "title": "Team sync",
+        "startAt": "2031-06-05T08:00:00.000Z"
+      },
+      {
+        "id": "a1b2c3d4-3333-4333-8333-333333333333",
+        "title": "Lunch",
+        "startAt": "2031-06-05T10:00:00.000Z"
+      },
+      {
+        "id": "a1b2c3d4-4444-4444-8444-444444444444",
+        "title": "Evening walk",
+        "startAt": "2031-06-05T16:00:00.000Z"
+      },
+      {
+        "id": "a1b2c3d4-5555-4555-8555-555555555555",
+        "title": "Dentist",
+        "startAt": "2031-06-06T13:00:00.000Z",
+        "endAt": "2031-06-06T14:00:00.000Z",
+        "fixed": true
+      }
+    ],
+    "habits": [
+      {
+        "id": "a1b2c3d4-6666-4666-8666-666666666666",
+        "title": "Evening walk",
+        "pattern": "Mon, Wed, Fri 18:00",
+        "completed": 1,
+        "target": 3
+      }
+    ],
+    "series": [
+      {
+        "id": "a1b2c3d4-7777-4777-8777-777777777777",
+        "title": "Morning run",
+        "pattern": "Weekdays 07:00"
+      },
+      {
+        "id": "a1b2c3d4-8888-4888-8888-888888888888",
+        "title": "Team sync",
+        "pattern": "Weekdays 10:00"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["getWeekSchedule"],
+    "args": {
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-06-08", "2031-06-14"]
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent"]
+  }
+}

@@ -35,7 +35,7 @@ import {
 export interface SeriesEventsSlot {
   readonly open: boolean
   /** The events read for this series; null while they are on their way. */
-  readonly panel: React.ReactNode | null
+  readonly panel: React.ReactNode
   readonly onToggle: () => void
 }
 
@@ -144,26 +144,30 @@ function SeriesEventsRegion({
   regionId,
   slot,
 }: Omit<SeriesEventsToggleProps, 'title'>): React.JSX.Element {
+  const loading = slot.open && slot.panel === null
   return (
-    <div id={regionId} hidden={!slot.open} className="col-span-full pt-2 pl-5">
-      {slot.open &&
-        (slot.panel ?? (
-          <p role="status" className="text-muted-foreground text-sm">
-            Loading events…
-          </p>
-        ))}
-    </div>
+    <>
+      {/* Outside the hidden region and always mounted, so filling it is announced. Empty, it
+          is out of the grid's flow and adds no row. */}
+      <p
+        role="status"
+        className="text-muted-foreground col-span-full pt-2 pl-5 text-sm empty:absolute empty:p-0"
+      >
+        {loading ? 'Loading events…' : null}
+      </p>
+      <div id={regionId} hidden={!slot.open} className="col-span-full pt-2 pl-5">
+        {slot.open && slot.panel}
+      </div>
+    </>
   )
 }
 
-function SeriesCard({
-  row,
-  seriesEvents,
-  ...display
-}: EntryDisplayProps & {
+interface SeriesCardProps extends EntryDisplayProps {
   readonly row: SeriesListRowData
   readonly seriesEvents?: SeriesEventsSlot
-}): React.JSX.Element {
+}
+
+function SeriesCard({ row, seriesEvents, ...display }: SeriesCardProps): React.JSX.Element {
   const { series } = row
   const entry = useSeriesEntry(row, display)
   const next = nextStartLabel(row.nextStartIso, display.use24h, display.timeZone)

@@ -562,6 +562,7 @@ describe('EventsPage', () => {
         view: { ...view, q: 'swim', open },
         use24h: true,
         timeZone: 'America/Chicago',
+        now: tableNow.toISOString(),
       })
     })
 

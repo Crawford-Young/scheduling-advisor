@@ -93,7 +93,8 @@ function parseSeriesOpen(params: EventsSearchParams): SeriesOpen | null {
   const seriesId = openSeriesSchema.safeParse(params.open)
   if (!seriesId.success) return null
   return {
-    seriesId: seriesId.data,
+    // Postgres returns a uuid in lowercase; the list matches on that.
+    seriesId: seriesId.data.toLowerCase(),
     upcoming: shownCountSchema.parse(params.openUpcoming),
     past: shownCountSchema.parse(params.openPast),
   }

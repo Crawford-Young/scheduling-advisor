@@ -84,6 +84,11 @@ function toggle(name: RegExp): HTMLElement {
   return screen.getByRole('button', { name })
 }
 
+/** What the live regions say; each series keeps an empty one mounted. */
+function announced(): (string | null)[] {
+  return screen.queryAllByRole('status').flatMap((node) => node.textContent || [])
+}
+
 function listOf(name: RegExp): HTMLElement {
   const controls = toggle(name).getAttribute('aria-controls')
   const region = controls === null ? null : document.getElementById(controls)
@@ -321,7 +326,7 @@ describe('EventsList — Past', () => {
 
   it('says it is loading while its rows are on their way', () => {
     render(<EventsList {...props({}, { past: true })} />)
-    expect(screen.getByRole('status')).toHaveTextContent('Loading past events…')
+    expect(announced()).toEqual(['Loading past events…'])
   })
 })
 
@@ -634,7 +639,7 @@ describe("EventsList — a series' events (cybond-specs#57)", () => {
       expect(toggle(name)).toHaveAttribute('aria-expanded', 'false')
       expect(listOf(name)).not.toBeVisible()
     }
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(announced()).toEqual([])
   })
 
   it('opens through the URL, keeping the search and an open Past', async () => {
@@ -721,10 +726,14 @@ describe("EventsList — a series' events (cybond-specs#57)", () => {
       )
     }
     render(<Page />)
+    // Mounted before there is anything to say, so filling it is announced.
+    const before = screen.getAllByRole('status')
+    expect(before).toHaveLength(2)
 
     await user.click(toggle(/^Events, Morning run$/))
     expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('status')).toHaveTextContent('Loading events…')
+    expect(announced()).toEqual(['Loading events…'])
+    expect(before[0]).toHaveTextContent('Loading events…')
 
     await user.click(toggle(/^Events, Morning run$/))
     expect(router.replace).toHaveBeenLastCalledWith('/events', { scroll: false })
@@ -737,7 +746,7 @@ describe("EventsList — a series' events (cybond-specs#57)", () => {
 
     expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'false')
     expect(toggle(/^Events, Evening swim$/)).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(announced()).toEqual([])
   })
 
   it('keeps each Events toggle a 44px target', () => {

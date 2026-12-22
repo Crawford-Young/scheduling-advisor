@@ -1619,16 +1619,17 @@ export interface StoredEventTimes {
   readonly reminderSentAt: Date | null
 }
 
-/** Seeds one timed event for `userId`, its reminder already sent. */
+/** Seeds one timed event for `userId`, its reminder already sent; `fixed` can't be moved. */
 export async function seedTimedEvent(
   userId: string,
   title: string,
   startAt: Date,
   endAt: Date,
+  fixed = false,
 ): Promise<string> {
   const [row] = await db
     .insert(schema.events)
-    .values({ userId, title, startAt, endAt, reminderSentAt: startAt })
+    .values({ userId, title, startAt, endAt, fixed, reminderSentAt: startAt })
     .returning({ id: schema.events.id })
   return row!.id
 }
