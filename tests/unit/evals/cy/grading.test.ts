@@ -368,8 +368,11 @@ describe('reply-quality grading', () => {
 
   it('gives the grader the earlier turns in order, each under its role', () => {
     const withHistory = caseOf('update-after-confirm')
-    const body = buildGraderRequest(withHistory, response, RUBRIC, 'grader-model', 500, 'high')
-      .messages[0]!.content
+    // A grader body is one string.
+    const body = String(
+      buildGraderRequest(withHistory, response, RUBRIC, 'grader-model', 500, 'high').messages[0]!
+        .content,
+    )
     const [first, second] = withHistory.history
     expect(withHistory.history).toHaveLength(2)
     const asked = body.indexOf(`user: ${first!.content}`)

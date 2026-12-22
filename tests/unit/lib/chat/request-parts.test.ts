@@ -1,7 +1,14 @@
 import { describe, it, expect, vi } from 'vitest'
-import { buildChatInstructions, endsUnanswered, toModelTurns } from '@/lib/chat/request-parts'
+import type { ModelMessage } from 'ai'
 import {
-  ADVISOR_HISTORY_LIMIT,
+  buildChatInstructions,
+  buildChatMessages,
+  endsUnanswered,
+  toModelTurns,
+  withNewestToolResultBreakpoint,
+} from '@/lib/chat/request-parts'
+import {
+  ADVISOR_HISTORY_WINDOW,
   ADVISOR_MAX_STEPS,
   ADVISOR_TOOL_NAMES,
 } from '@/lib/chat/modes/advisor-core'
@@ -94,16 +101,144 @@ describe('toModelTurns', () => {
   })
 })
 
+const CACHED = { anthropic: { cacheControl: { type: 'ephemeral' } } }
+
 describe('buildChatInstructions', () => {
-  it('puts the cache breakpoint on the stable prefix only', () => {
-    expect(buildChatInstructions('STABLE', 'VOLATILE')).toEqual([
-      {
-        role: 'system',
-        content: 'STABLE',
-        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
-      },
-      { role: 'system', content: 'VOLATILE' },
+  it('is the stable prefix alone, carrying the cache breakpoint', () => {
+    expect(buildChatInstructions('STABLE')).toEqual([
+      { role: 'system', content: 'STABLE', providerOptions: CACHED },
     ])
+  })
+})
+
+describe('buildChatMessages', () => {
+  it('opens the newest user turn with the context and marks the message before it', () => {
+    expect(
+      buildChatMessages(
+        [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'hi there' },
+          { role: 'user', content: 'plan my week' },
+        ],
+        'CONTEXT',
+      ),
+    ).toEqual([
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'hi there', providerOptions: CACHED },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'CONTEXT' },
+          { type: 'text', text: 'plan my week' },
+        ],
+      },
+    ])
+  })
+
+  it('leaves a first turn with no history breakpoint', () => {
+    expect(buildChatMessages([{ role: 'user', content: 'hello' }], 'CONTEXT')).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'CONTEXT' },
+          { type: 'text', text: 'hello' },
+        ],
+      },
+    ])
+  })
+
+  it('sends the context alone when there is no turn at all', () => {
+    expect(buildChatMessages([], 'CONTEXT')).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'CONTEXT' }] },
+    ])
+  })
+
+  it('keeps every older turn exactly as it was replayed', () => {
+    const turns = [
+      { role: 'user', content: 'one' },
+      { role: 'assistant', content: 'two' },
+      { role: 'user', content: 'three' },
+      { role: 'assistant', content: 'four' },
+      { role: 'user', content: 'five' },
+    ] as const
+    const messages = buildChatMessages(turns, 'CONTEXT')
+    expect(messages.slice(0, 3)).toEqual(turns.slice(0, 3))
+    expect(messages.filter((message) => 'providerOptions' in message)).toHaveLength(1)
+  })
+})
+
+describe('withNewestToolResultBreakpoint', () => {
+  const toolResult = (id: string): ModelMessage => ({
+    role: 'tool',
+    content: [
+      {
+        type: 'tool-result',
+        toolCallId: id,
+        toolName: 'getGoals',
+        output: { type: 'json', value: [] },
+      },
+    ],
+  })
+  const toolCall = (id: string): ModelMessage => ({
+    role: 'assistant',
+    content: [{ type: 'tool-call', toolCallId: id, toolName: 'getGoals', input: {} }],
+  })
+  const opening = buildChatMessages(
+    [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'hi there' },
+      { role: 'user', content: 'what are my goals?' },
+    ],
+    'CONTEXT',
+  )
+
+  it('leaves a first step, with no tool result yet, untouched', () => {
+    expect(withNewestToolResultBreakpoint(opening)).toEqual(opening)
+  })
+
+  it('marks the newest tool result and clears the mark from an older one', () => {
+    const marked = withNewestToolResultBreakpoint([
+      ...opening,
+      toolCall('a'),
+      { ...toolResult('a'), providerOptions: CACHED },
+      toolCall('b'),
+      toolResult('b'),
+    ])
+    expect(marked.slice(0, opening.length)).toEqual(opening)
+    expect(marked[opening.length + 1]).toEqual(toolResult('a'))
+    expect(marked.at(-1)).toEqual({ ...toolResult('b'), providerOptions: CACHED })
+    expect(marked.at(-2)).toEqual(toolCall('b'))
+  })
+
+  it('keeps any other provider option a tool message carries', () => {
+    const other = { other: { flag: true } }
+    const marked = withNewestToolResultBreakpoint([
+      ...opening,
+      toolCall('a'),
+      {
+        ...toolResult('a'),
+        providerOptions: { ...other, anthropic: { cacheControl: { type: 'ephemeral' }, x: 1 } },
+      },
+      toolCall('b'),
+      { ...toolResult('b'), providerOptions: other },
+    ])
+    expect(marked[opening.length + 1]).toEqual({
+      ...toolResult('a'),
+      providerOptions: { ...other, anthropic: { x: 1 } },
+    })
+    expect(marked.at(-1)).toEqual({ ...toolResult('b'), providerOptions: { ...other, ...CACHED } })
+  })
+
+  it('leaves an older tool result with no Anthropic option as it was', () => {
+    const other = { other: { flag: true } }
+    const marked = withNewestToolResultBreakpoint([
+      ...opening,
+      toolCall('a'),
+      { ...toolResult('a'), providerOptions: other },
+      toolCall('b'),
+      toolResult('b'),
+    ])
+    expect(marked[opening.length + 1]).toEqual({ ...toolResult('a'), providerOptions: other })
   })
 })
 
@@ -111,7 +246,11 @@ describe('advisor core', () => {
   it('is what the advisor mode runs with', () => {
     expect(advisorMode.toolNames).toBe(ADVISOR_TOOL_NAMES)
     expect(advisorMode.maxSteps).toBe(ADVISOR_MAX_STEPS)
-    expect(advisorMode.historyLimit).toBe(ADVISOR_HISTORY_LIMIT)
+    expect(advisorMode.historyWindow).toBe(ADVISOR_HISTORY_WINDOW)
+  })
+
+  it('keeps the last 30 text rows, cut in blocks of 15', () => {
+    expect(ADVISOR_HISTORY_WINDOW).toEqual({ rows: 30, block: 15 })
   })
 
   it('never sends the direct creation tools', () => {

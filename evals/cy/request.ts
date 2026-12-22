@@ -1,8 +1,15 @@
 import { createHash } from 'node:crypto'
-import { asSchema, tool, type FlexibleSchema, type SystemModelMessage, type Tool } from 'ai'
+import {
+  asSchema,
+  tool,
+  type FlexibleSchema,
+  type ModelMessage,
+  type SystemModelMessage,
+  type Tool,
+} from 'ai'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
-import { buildChatInstructions, toModelTurns, type Turn } from '@/lib/chat/request-parts'
+import { buildChatInstructions, buildChatMessages, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 import {
   contextClock,
@@ -26,7 +33,7 @@ const RESERVE_OVERHEAD_TOKENS = 1000
 export interface ModelRequest {
   readonly model: string
   readonly instructions: SystemModelMessage[]
-  readonly messages: Turn[]
+  readonly messages: ModelMessage[]
   readonly tools: Record<string, Tool>
   readonly maxOutputTokens: number
   /** One token per UTF-8 byte sent plus a framing allowance; used only to reserve spend before sending. */
@@ -111,19 +118,20 @@ async function toolBytes(tools: Record<string, Tool>): Promise<number> {
 
 /**
  * The request the chat route would send for this case: the route's own system
- * prompt, system-message pair (cache breakpoint on the stable prefix), history
- * transform and tool definitions. No tool choice is set, as in the route.
+ * prompt (one cached system message), history transform, context block opening
+ * the newest user turn, cache breakpoint on the reply before it, and tool
+ * definitions (cybond-specs#52). No tool choice is set, as in the route.
  */
 export async function buildEvalRequest(
   evalCase: EvalCase,
   model: string,
   maxOutputTokens: number,
 ): Promise<ModelRequest> {
-  const instructions = buildChatInstructions(
-    buildSystemPrompt(),
+  const instructions = buildChatInstructions(buildSystemPrompt())
+  const messages = buildChatMessages(
+    toModelTurns([...evalCase.history, { role: 'user', content: evalCase.userTurn }]),
     renderCaseContext(evalCase.context),
   )
-  const messages = toModelTurns([...evalCase.history, { role: 'user', content: evalCase.userTurn }])
   const tools = buildRecordOnlyTools()
   const bytes = utf8Bytes(JSON.stringify({ instructions, messages })) + (await toolBytes(tools))
   return {
@@ -136,14 +144,41 @@ export async function buildEvalRequest(
   }
 }
 
+/** Where a request puts its parts and cache marks, shown on placeholder text. */
+export interface RequestLayout {
+  readonly instructions: SystemModelMessage[]
+  readonly messages: ModelMessage[]
+}
+
 /**
- * A sha-256 of what every turn request shares before the case: the system prompt, and each tool's
- * name, description and input schema, in the order they are sent. A measurement records it so a
- * later run can tell the request shape it was taken on from the one that would be sent now.
+ * The route's request layout (cybond-specs#52): placeholder text run through
+ * the route's own builders, so where the context block and the cache marks sit
+ * is part of the fingerprint without any case's text in it.
+ */
+export function requestLayout(): RequestLayout {
+  return {
+    instructions: buildChatInstructions('<system>'),
+    messages: buildChatMessages(
+      [
+        { role: 'user', content: '<earlier turn>' },
+        { role: 'assistant', content: '<reply>' },
+        { role: 'user', content: '<turn>' },
+      ],
+      '<context>',
+    ),
+  }
+}
+
+/**
+ * A sha-256 of what every turn request shares before the case: the system prompt, the request
+ * layout, and each tool's name, description and input schema, in the order they are sent. A
+ * measurement records it so a later run can tell the request shape it was taken on from the one
+ * that would be sent now.
  */
 export async function fingerprintPrefix(
   systemPrompt: string,
   tools: Record<string, Tool>,
+  layout: RequestLayout = requestLayout(),
 ): Promise<string> {
   const described = []
   for (const [name, definition] of Object.entries(tools)) {
@@ -151,7 +186,7 @@ export async function fingerprintPrefix(
     described.push({ name, description: definition.description, schema })
   }
   return createHash('sha256')
-    .update(JSON.stringify({ systemPrompt, tools: described }))
+    .update(JSON.stringify({ systemPrompt, layout, tools: described }))
     .digest('hex')
 }
 

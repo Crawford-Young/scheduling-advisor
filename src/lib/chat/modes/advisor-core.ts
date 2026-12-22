@@ -1,11 +1,17 @@
 import type { ChatToolName } from '@/lib/chat/tool-definitions'
+import type { HistoryWindow } from '@/lib/chat/request-parts'
 
 /**
  * The advisor mode's plain settings, kept apart from `advisor.ts` (which
  * value-imports the model instances and so the server-only API key) so code
  * that only describes the request can read them.
  */
-export const ADVISOR_HISTORY_LIMIT = 50
+/**
+ * The replayed history (cybond-specs#52): the newest 30 rows with text, cut
+ * in whole blocks of 15 from the front, so the replayed prefix, and the
+ * prompt cache over it, holds while a block fills (`readReplayHistory`).
+ */
+export const ADVISOR_HISTORY_WINDOW: HistoryWindow = { rows: 30, block: 15 }
 export const ADVISOR_MAX_STEPS = 5
 
 // Explicit literal allowlist — NOT an alias of CHAT_TOOL_NAMES. Advisor drops

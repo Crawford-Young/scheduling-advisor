@@ -29,7 +29,13 @@ import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/mo
 import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
-import { buildChatInstructions, endsUnanswered, toModelTurns } from '@/lib/chat/request-parts'
+import {
+  buildChatInstructions,
+  buildChatMessages,
+  endsUnanswered,
+  toModelTurns,
+  withNewestToolResultBreakpoint,
+} from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
@@ -146,7 +152,7 @@ interface TurnReply {
 
 // What the model call is built from, read after the user turn is stored.
 interface TurnInputs {
-  readonly turns: ReturnType<typeof toModelTurns>
+  readonly messages: ReturnType<typeof buildChatMessages>
   readonly instructions: ReturnType<typeof buildChatInstructions>
   readonly tools: ReturnType<typeof pickTools>
 }
@@ -271,7 +277,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // turn, like a store that fails below.
     recordOnly =
       isRecordOnlySignal(lastMessage.content) &&
-      !endsUnanswered(await readReplayHistory(conversationId, mode.historyLimit))
+      !endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
     if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
@@ -343,16 +349,19 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   const readTurnInputs = async (): Promise<TurnInputs> => {
     // Cut-off markers (#894) are left out in SQL. Empty reply rows are read
-    // inside the window but take no slot of the history limit (#898).
-    const history = await readReplayHistory(conversationId, mode.historyLimit)
+    // inside the window but take no slot of it (#898, cybond-specs#52).
+    const history = await readReplayHistory(conversationId, mode.historyWindow)
     // The viewer's zone (tz cookie, UTC fallback) dates the context block and
     // sets the week getHabits/getWeekSchedule count in (#85).
     const timeZone = await getViewerTimeZone()
     return {
       // Text only, empty rows dropped, same-role turns joined, user turn first.
-      turns: toModelTurns(history),
-      // Stable cached prefix, then the volatile context block.
-      instructions: buildChatInstructions(mode.buildSystem(), await mode.buildContext(timeZone)),
+      // cybond-specs#52: the context block, built for this request only and
+      // never stored, opens the newest user turn; the reply before that turn
+      // carries the history's cache breakpoint.
+      messages: buildChatMessages(toModelTurns(history), await mode.buildContext(timeZone)),
+      // The stable, cached system prompt.
+      instructions: buildChatInstructions(mode.buildSystem()),
       tools: pickTools(buildChatTools(userId, timeZone, requestStartedAt), mode.toolNames),
     }
   }
@@ -525,8 +534,8 @@ export async function POST(req: NextRequest): Promise<Response> {
         return null
       }
     }
-    // cybond-specs#52: a turn that stopped at a card with no text in that step
-    // stores a server-built line naming each proposal after any earlier text,
+    // cybond-specs#52: a turn that stopped at a card stores a server-built
+    // line naming each proposal after any text the turn had,
     // so the next request and a reload keep what the card showed. It is not
     // streamed: live, the card shows it already. A trace that cannot be built
     // costs only the trace, never the reply.
@@ -628,7 +637,10 @@ export async function POST(req: NextRequest): Promise<Response> {
       providerOptions: CHAT_PROVIDER_OPTIONS,
       tools: inputs.tools,
       instructions: inputs.instructions,
-      messages: inputs.turns,
+      messages: inputs.messages,
+      // cybond-specs#52: from step 2 on, a cache breakpoint on the newest tool
+      // result, so each step reads the one before it from the cache.
+      prepareStep: ({ messages }) => ({ messages: withNewestToolResultBreakpoint(messages) }),
       // #48: the request's abort signal is NOT passed. A reload, a closed tab or
       // a dropped connection leaves the turn running, so the reply is stored
       // and charged once, through onEnd, for the page to pick up. The deadline

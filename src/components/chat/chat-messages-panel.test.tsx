@@ -257,6 +257,29 @@ describe('ChatMessagesPanel', () => {
     expect(screen.getByText('Hello AI')).toBeInTheDocument()
   })
 
+  it('shows a stored denial as plain words, with its reason, never the raw line', () => {
+    const messages = [
+      textMessage('1', 'user', '[DENY] Lunch — 2027-01-05 12:00–13:00 reason: too late'),
+      textMessage('2', 'user', '[DENY]'),
+    ]
+    render(<ChatMessagesPanel messages={messages} {...noopFns} />)
+    expect(
+      screen.getByText(
+        (_, node) =>
+          node?.textContent === 'Declined: Lunch — 2027-01-05 12:00–13:00\nReason: too late' &&
+          node.tagName === 'P',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Declined')).toBeInTheDocument()
+    expect(screen.queryByText(/\[DENY\]/)).not.toBeInTheDocument()
+  })
+
+  it('leaves an assistant row that quotes a deny line as it was written', () => {
+    const messages = [textMessage('1', 'assistant', '[DENY] Lunch')]
+    render(<ChatMessagesPanel messages={messages} {...noopFns} />)
+    expect(screen.getByText('[DENY] Lunch')).toBeInTheDocument()
+  })
+
   it('renders assistant message', () => {
     const messages = [textMessage('1', 'assistant', 'Hello user')]
     render(<ChatMessagesPanel messages={messages} {...noopFns} />)
@@ -1256,6 +1279,7 @@ describe('ChatMessagesPanel scroll position (cybond-specs#50)', () => {
     const deny = textMessage('4', 'user', '[DENY] reason: late')
     render(<ChatMessagesPanel messages={[...history, signal, deny]} {...props} />)
     expect(screen.queryByText(/\[CONFIRMED\]/)).not.toBeInTheDocument()
-    expect(screen.getByText('[DENY] reason: late')).toBeInTheDocument()
+    // A denial keeps its bubble, read as plain words (cybond-specs#52).
+    expect(screen.getByText(/^Declined\s+Reason: late$/)).toBeInTheDocument()
   })
 })

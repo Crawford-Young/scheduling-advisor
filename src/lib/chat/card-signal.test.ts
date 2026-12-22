@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
   actionCardSummary,
+  CARD_LINE_PREFIXES,
   confirmedLine,
   confirmLine,
   denyLine,
@@ -13,6 +14,7 @@ import {
   MAX_RECORD_ONLY_LINE_LENGTH,
   measureCardSummary,
   proposedLine,
+  userBubbleText,
 } from './card-signal'
 
 const STANDUP = { title: 'Standup', date: '2027-01-05', start: '09:00', end: '10:00' }
@@ -37,6 +39,33 @@ describe('isHiddenSignal', () => {
     'What does [CONFIRMED] mean?',
   ])('keeps %j', (text) => {
     expect(isHiddenSignal(text)).toBe(false)
+  })
+})
+
+describe('userBubbleText (cybond-specs#52)', () => {
+  const SUMMARY = 'Standup — 2027-01-05 09:00–10:00'
+
+  it.each([
+    [denyLine(SUMMARY, ''), `Declined: ${SUMMARY}`],
+    [denyLine(SUMMARY, 'too early'), `Declined: ${SUMMARY}\nReason: too early`],
+    [denyLine('', ''), 'Declined'],
+    ['[DENY] reason: too early', 'Declined\nReason: too early'],
+    [`[DENY] ${SUMMARY} reason:  `, `Declined: ${SUMMARY}`],
+    ['[DENY] Pay reason: rent reason: too late', 'Declined: Pay reason: rent\nReason: too late'],
+    ['[DENY]   ', 'Declined'],
+  ])('reads the deny line %j as plain words', (stored, shown) => {
+    expect(userBubbleText(stored)).toBe(shown)
+  })
+
+  it.each([
+    '',
+    'Plan my week',
+    '[DENY]x',
+    'Why did you [DENY] it?',
+    '[CONFIRM] Delete the standup',
+    'Proposed: Standup',
+  ])('leaves %j as it was typed', (text) => {
+    expect(userBubbleText(text)).toBe(text)
   })
 })
 
@@ -210,5 +239,23 @@ describe('card lines (cybond-specs#52)', () => {
       expect(isRecordOnlySignal(`${atCap(prefix)}w`)).toBe(false)
     }
     expect(isRecordOnlySignal(`[CONFIRMED] ${'w'.repeat(50_000)}`)).toBe(false)
+  })
+})
+
+// cybond-specs#52: the replay window never opens on a card line, and finds one by these.
+describe('CARD_LINE_PREFIXES', () => {
+  it('starts every line a card sends, and no proposal trace', () => {
+    const lines = [
+      confirmedLine('Standup — 2027-01-05 09:00–10:00'),
+      confirmLine('Move Standup to 2027-01-06'),
+      denyLine('Standup — 2027-01-05 09:00–10:00', ''),
+      denyLine('Standup — 2027-01-05 09:00–10:00', 'too early'),
+      denyLine('', ''),
+    ]
+    for (const line of lines) {
+      expect(CARD_LINE_PREFIXES.some((prefix) => line.startsWith(prefix))).toBe(true)
+    }
+    expect(CARD_LINE_PREFIXES).toEqual(['[CONFIRM] ', '[CONFIRMED] ', '[DENY]'])
+    expect(CARD_LINE_PREFIXES.some((prefix) => proposedLine('x').startsWith(prefix))).toBe(false)
   })
 })
