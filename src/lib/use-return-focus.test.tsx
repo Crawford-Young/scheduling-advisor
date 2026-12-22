@@ -40,6 +40,34 @@ describe('useReturnFocus', () => {
     expect(close(result.current).defaultPrevented).toBe(false)
   })
 
+  // A dialog whose content takes no onCloseAutoFocus (the library FormDialog)
+  // is refocused from code once it has closed.
+  it('restores focus to the remembered opener without a close event, once', () => {
+    render(<button type="button">restored</button>)
+    const opener = screen.getByRole('button', { name: 'restored' })
+    const { result } = renderHook(() => useReturnFocus())
+    opener.focus()
+    act(() => result.current.remember())
+    opener.blur()
+
+    act(() => result.current.restore())
+    expect(opener).toHaveFocus()
+    opener.blur()
+    act(() => result.current.restore())
+    expect(opener).not.toHaveFocus()
+  })
+
+  it('restores nothing when the opener has left the page', () => {
+    const { unmount } = render(<button type="button">left</button>)
+    const opener = screen.getByRole('button', { name: 'left' })
+    const { result } = renderHook(() => useReturnFocus())
+    opener.focus()
+    act(() => result.current.remember())
+    unmount()
+    act(() => result.current.restore())
+    expect(document.body).toHaveFocus()
+  })
+
   it('forgets the opener once used', () => {
     render(<button type="button">once</button>)
     const opener = screen.getByRole('button', { name: 'once' })

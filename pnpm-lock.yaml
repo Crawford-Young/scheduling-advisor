@@ -37,8 +37,8 @@ importers:
         specifier: ^1.11.2
         version: 1.11.3
       '@crawfordyoung/ui':
-        specifier: ^0.50.12
-        version: 0.50.12(@tanstack/react-table@8.21.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(cmdk@1.1.1(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(date-fns@4.1.0)(framer-motion@15.0.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@1.91.0(@types/react@19.3.3)(react@19.3.1))(react-day-picker@9.14.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1)(sonner@2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(tailwindcss-animate@1.0.7(tailwindcss@4.3.5))(tailwindcss@4.3.5)
+        specifier: ^0.56.0
+        version: 0.56.0(@tanstack/react-table@8.21.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(cmdk@1.1.1(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(date-fns@4.1.0)(framer-motion@15.0.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@1.91.0(@types/react@19.3.3)(react@19.3.1))(react-day-picker@9.14.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1)(sonner@2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(tailwindcss-animate@1.0.7(tailwindcss@4.3.5))(tailwindcss@4.3.5)
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0
@@ -464,8 +464,8 @@ packages:
     resolution: {integrity: sha512-mHyyEL0eIEqJ6+aF24+AdZRo4bu4W5GdUiCiCx5X7kfDY51ye8GQJ264uOINObrRSKxtSRCOWPpl9hbOy4UzxQ==}
     engines: {node: '>=22'}
 
-  '@crawfordyoung/ui@0.50.12':
-    resolution: {integrity: sha512-prIjUgBkrA8Pdlcu/Uzwle5meeyXp6EpL0c/XI948j21wa2RRS5rkLDWNx74sK1gVdipmFsRbsVKbhYQW9YsDw==}
+  '@crawfordyoung/ui@0.56.0':
+    resolution: {integrity: sha512-68EDrYBKzw9NfQHChaYhQQhZ8GBHohmD/qyvsdbWBlgCNj6QC6gJQA9HN3rO2418SSLNo1nExIz8+ZFMIo5YQQ==}
     peerDependencies:
       '@tanstack/react-table': ^8
       cmdk: '>=1'
@@ -476,7 +476,7 @@ packages:
       react-day-picker: '>=9'
       react-dom: ^18 || ^19
       sonner: '>=1'
-      tailwindcss: ^3 || ^4
+      tailwindcss: ^4
       tailwindcss-animate: ^1.0.0
 
   '@date-fns/tz@1.5.0':
@@ -4883,9 +4883,6 @@ packages:
     resolution: {integrity: sha512-yEFYrVhod+hdNyx7g5Bnkkb0G6si8HJurOoOEgC8B/O0uXLHlaey/65KRv6cuWBNhBgHKAROVpc7QyYqE5gFng==}
     engines: {node: '>=20'}
 
-  tailwind-merge@2.6.1:
-    resolution: {integrity: sha512-Oo6tHdpZsGpkKG88HJ8RR1rg/RdnEkQEfMoEk2x1XRI3F1AxeU+ijRXpiVUF4UbLfcxxRGw6TbUINKYdWVsQTQ==}
-
   tailwind-merge@3.7.3:
     resolution: {integrity: sha512-mso1nJGehpi+6B8vjy21KqSBRiH07O2gTohSaf7TjbNTYRtT8CHqKJ+6IykDEhfE8e1UpKX7Cx5WjL3QI7jbrQ==}
 
@@ -5569,7 +5566,7 @@ snapshots:
 
   '@conventional-changelog/template@1.4.1': {}
 
-  '@crawfordyoung/ui@0.50.12(@tanstack/react-table@8.21.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(cmdk@1.1.1(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(date-fns@4.1.0)(framer-motion@15.0.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@1.91.0(@types/react@19.3.3)(react@19.3.1))(react-day-picker@9.14.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1)(sonner@2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(tailwindcss-animate@1.0.7(tailwindcss@4.3.5))(tailwindcss@4.3.5)':
+  '@crawfordyoung/ui@0.56.0(@tanstack/react-table@8.21.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(cmdk@1.1.1(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(date-fns@4.1.0)(framer-motion@15.0.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@1.91.0(@types/react@19.3.3)(react@19.3.1))(react-day-picker@9.14.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1)(sonner@2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(tailwindcss-animate@1.0.7(tailwindcss@4.3.5))(tailwindcss@4.3.5)':
     dependencies:
       '@radix-ui/react-accordion': 1.2.13(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-alert-dialog': 1.1.16(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -5610,7 +5607,7 @@ snapshots:
       react-resizable-panels: 4.27.3(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       recharts: 3.11.3(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1)
       sonner: 2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      tailwind-merge: 2.6.1
+      tailwind-merge: 3.7.3
       tailwindcss: 4.3.5
       tailwindcss-animate: 1.0.7(tailwindcss@4.3.5)
     transitivePeerDependencies:
@@ -9791,8 +9788,6 @@ snapshots:
       use-sync-external-store: 1.7.0(react@19.3.1)
 
   tagged-tag@1.0.0: {}
-
-  tailwind-merge@2.6.1: {}
 
   tailwind-merge@3.7.3: {}
 

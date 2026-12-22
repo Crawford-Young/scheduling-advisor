@@ -5,11 +5,6 @@ const config: Config = {
   content: ['./src/**/*.{ts,tsx}', './node_modules/@crawfordyoung/ui/src/**/*.{ts,tsx}'],
   theme: {
     extend: {
-      // The library's FOCUS_BANDS shadow (not exported): a 1px ring band and a
-      // 3px currentColor band inside the control, built from the ring token.
-      boxShadow: {
-        'focus-bands': 'inset 0 0 0 1px rgb(var(--ring)), inset 0 0 0 3px currentColor',
-      },
       // Mirrors the library preset's colours: its components (TokenChip's
       // low/zero states) and this app's status text use the tone-as-text
       // shades (`text-success-text`), tuned to clear 4.5:1 in both themes.

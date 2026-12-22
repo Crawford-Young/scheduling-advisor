@@ -32,7 +32,7 @@ Next.js App Router (Server Components first), TypeScript strict, Tailwind with t
 
 Each file holds the original bullets for its area, word for word. Read the one that matches before changing code there; read several when a change crosses areas.
 
-- Before touching the calendar page, its Day / 3-day / Week / Month views, the first run (`src/components/first-run/`), `CalendarNavigator` (header, the date picker `CalendarDatePicker` in `calendar-date-picker.tsx`, shortcuts, `?view=&date=`, legacy `?week=`), `WeekCalendarView`/`ClientWeekCalendar`, fixed events (chip lock), `EventFormDialog`, wake/sleep windows, calendar prefs or TTL: read `docs/agents/calendar.md`.
+- Before touching the calendar page, its Day / 3-day / Week / Month views, the first run (`src/components/first-run/`), `CalendarNavigator` (header, the library's `MiniMonth` date picker, shortcuts, `?view=&date=`, legacy `?week=`), `WeekCalendarView`/`ClientWeekCalendar`, fixed events (chip lock), `EventFormDialog`, wake/sleep windows, calendar prefs or TTL: read `docs/agents/calendar.md`.
 - Before touching event series, generation, weekly fit, series CRUD, the Events page (`/events`, was `/habits`), detail blocks, or the `tracked`/`weeklyTarget`/`details`/`check_ins` model: read `docs/agents/series-and-habits.md`.
 - Before touching `/sessions/[eventId]`, session plans, timers and audio, check-ins, exercise diagrams, or in-app session reminders (`SessionReminders`, the due read): read `docs/agents/sessions-and-check-ins.md`.
 - Before touching Cy chat: popup, `ChatSurface`, tools and context, modes, model tiers, persisted history, `proposeEvent`, `proposeMeasureEntry` and its confirm card, the fab, `/chat` panels, prompt caching or token spend: read `docs/agents/chat.md`.

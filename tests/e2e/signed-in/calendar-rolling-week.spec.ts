@@ -19,8 +19,9 @@ const DAYS_PER_WEEK = 7
 const PICKED_COLUMN = 1
 // Today (Sat 12) is the opened window's second column.
 const TODAY_COLUMN = 1
-// The library shades today's column header with this class, and only that one.
-const TODAY_HEADER_CLASS = /(^|\s)bg-item-hover(\s|$)/
+// The library shades today's column header with this class, and only that one
+// (`bg-border dark:bg-item-hover` from @crawfordyoung/ui 0.50.18, #457).
+const TODAY_HEADER_CLASS = /(^|\s)bg-border(\s|$)/
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
 

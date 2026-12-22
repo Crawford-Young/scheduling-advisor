@@ -13,6 +13,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Label,
+  MiniMonth,
+  MiniMonthSelectHeader,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -42,7 +44,6 @@ import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
-import { CalendarDatePicker } from '@/components/calendar/calendar-date-picker'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
@@ -524,11 +525,13 @@ export function CalendarNavigator({
                 onFocusCapture={keepPickerOpen}
               >
                 {/* 44px controls: this picker is the phone's way in. */}
-                <CalendarDatePicker
+                <MiniMonth
+                  size="touch"
                   value={anchor}
                   onValueChange={pick}
                   highlightRange={range}
                   markedDates={markedDates}
+                  renderHeader={(header) => <MiniMonthSelectHeader {...header} />}
                 />
               </PopoverContent>
             </Popover>

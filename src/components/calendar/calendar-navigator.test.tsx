@@ -1,7 +1,9 @@
 import * as React from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FOCUS_BANDS } from '@/lib/ui'
 import {
   CalendarNavigator,
   HOVER_CLOSE_DELAY_MS,
@@ -1571,6 +1573,56 @@ describe('CalendarNavigator — date range picker', () => {
       expect(trigger()).toHaveFocus()
     },
   )
+
+  // #871: the picker is the library's MiniMonth (touch size, select header), so
+  // its controls carry the library's own focus bands, which forced colours keep.
+  it("draws the library's FOCUS_BANDS on its days and month arrows", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    for (const control of [
+      within(picker).getByRole('button', { name: /December 9, 2026/ }),
+      within(picker).getByRole('button', { name: 'Previous month' }),
+      within(picker).getByRole('button', { name: 'Next month' }),
+    ]) {
+      expect(control).toHaveClass(...FOCUS_BANDS.split(' '))
+    }
+  })
+
+  it('has 44px days, arrows and month and year selects', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    expect(within(picker).getByRole('button', { name: /December 9, 2026/ })).toHaveClass('size-11')
+    expect(within(picker).getByRole('button', { name: 'Next month' })).toHaveClass('size-11')
+    expect(within(picker).getByRole('combobox', { name: 'Month' })).toHaveClass('h-11')
+    expect(within(picker).getByRole('combobox', { name: 'Year' })).toHaveClass('h-11')
+  })
+
+  it('announces the shown month politely as the arrows change it, and picks nothing', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    const live = within(picker).getByText('December 2026')
+    expect(live).toHaveAttribute('aria-live', 'polite')
+    replaceMock.mockClear()
+    await user.click(within(picker).getByRole('button', { name: 'Next month' }))
+    expect(live).toHaveTextContent('January 2027')
+    expect(within(picker).getByRole('combobox', { name: 'Month' })).toHaveTextContent('January')
+    expect(within(picker).getByRole('combobox', { name: 'Year' })).toHaveTextContent('2027')
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  it('has no axe violations while open', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(trigger())
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    expect(await axe(picker)).toHaveNoViolations()
+  })
 
   it('closes on an outside click', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })

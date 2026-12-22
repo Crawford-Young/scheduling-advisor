@@ -153,16 +153,21 @@ async function settle(page: Page): Promise<void> {
 }
 
 /** The day view of the source event's day, settled. */
-async function openSourceDay(page: Page): Promise<void> {
+async function openSourceDay(page: Page, target: Locator = chip(page)): Promise<void> {
   const date = new Date(sourceDay()).toISOString().slice(0, 10)
   await page.goto(`/calendar?view=day&date=${date}`)
-  await expect(chip(page)).toBeVisible()
+  await expect(target).toBeVisible()
   await settle(page)
 }
 
-/** The source event's chip (its name is the title, a space, then the start time). */
+/** The source event's chip (its name is the title, then a comma and the time range). */
 function chip(page: Page): Locator {
-  return page.getByRole('button', { name: new RegExp(`^${SOURCE_TITLE} \\d`) })
+  return page.getByRole('button', { name: new RegExp(`^${SOURCE_TITLE}\\s*, \\d`) })
+}
+
+/** The source event's chip in the all-day row: a button named by the title alone. */
+function allDayChip(page: Page): Locator {
+  return page.getByRole('button', { name: SOURCE_TITLE, exact: true })
 }
 
 /** Opens the app's full edit dialog: the chip's popover, its Edit, then its short form's Save. */
@@ -364,17 +369,19 @@ test.describe('at 1280px', () => {
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
     const sourceId = await seedSourceEvent()
-    await openSourceDay(page)
-
-    // The grid draws an all-day event in its all-day row, whose chips open no
-    // dialog, so the edit dialog opens on the timed chip and the stored row then
-    // turns all-day: Save as template re-reads the event from that row by id.
-    const edit = await openEditDialog(page)
     const day = sourceDay()
     await setEventAllDay(sourceId, {
       startAt: new Date(day),
       endAt: new Date(day + ALL_DAY_END_MINUTES * MINUTE_MS),
     })
+    const source = allDayChip(page)
+    await openSourceDay(page, source)
+
+    // The all-day row's chip is a button (#871) that opens the edit dialog itself.
+    await source.click()
+    const edit = page.getByRole('dialog', { name: 'Edit event' })
+    await expect(edit).toBeVisible()
+    await expect(edit.getByRole('switch', { name: 'All day' })).toBeChecked()
     await edit.getByRole('button', { name: 'Save as template' }).click()
     const name = edit.getByRole('textbox', { name: 'Template name' })
     await name.fill(ALL_DAY_TEMPLATE_NAME)
@@ -397,6 +404,8 @@ test.describe('at 1280px', () => {
       ])
     await page.keyboard.press('Escape')
     await expect(edit).toBeHidden()
+    // The dialog opened from code, so the app hands focus back to the chip (WCAG 2.4.3).
+    await expect(source).toBeFocused()
 
     // Applying it turns All day on in the new-event dialog, and Save stores an all-day event.
     const dialog = await openNewEventDialog(page)
