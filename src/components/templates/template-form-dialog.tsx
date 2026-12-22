@@ -10,6 +10,7 @@ import {
   type CalendarEventColor,
 } from '@/lib/ui'
 import { DetailsEditor, type DetailsEditorError } from '@/components/forms/details-editor'
+import { noticeActionError } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { dropBlankChecklistItems, findDetailsProblem } from '@/lib/detail-blocks-draft'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -107,8 +108,9 @@ export function TemplateFormDialog({
     session.current += 1
   }, [open])
 
-  function refuse(text: string, started: number): void {
-    if (session.current === started) setFormError(text)
+  /** Ends a failed save; `text` is null when a notice already said what happened. */
+  function refuse(text: string | null, started: number): void {
+    if (text !== null && session.current === started) setFormError(text)
     pendingRef.current = false
     setPending(false)
   }
@@ -158,8 +160,8 @@ export function TemplateFormDialog({
         return
       }
       refuse(SHOWN_CODES.has(result.code) ? result.error : SAVE_FAILURE, started)
-    } catch {
-      refuse(SAVE_FAILURE, started)
+    } catch (error) {
+      refuse(noticeActionError(error) ? null : SAVE_FAILURE, started)
     }
   }
 

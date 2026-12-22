@@ -45,7 +45,7 @@ import { useDayEventsOpen } from '@/hooks/use-day-events-open'
 import { saveDayCheckIn, startReflectionChat } from '@/server/actions/day-reflection'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
 import { logCheckInMeasures } from '@/server/actions/check-in-measures'
-import { noticeThen } from '@/lib/action-error-notice'
+import { NOTICED, noticeElse, noticeThen } from '@/lib/action-error-notice'
 
 // The "Today" check-in on /check-in (cybond-specs#29): did / didn't and an
 // optional note per event, the day's 1-5 rating (cybond-specs#34), ONE save for
@@ -625,7 +625,9 @@ export function DayCheckIn({
   function talkToCy(): void {
     run(async () => {
       if (dirty && !(await persist())) return
-      const result = await startReflectionChat().catch(noticeThen(null))
+      const result = await startReflectionChat().catch(noticeElse(null))
+      // An older build's start says so itself; the chat line would only repeat it.
+      if (result === NOTICED) return
       if (result === null) {
         showError(START_FAILED)
         return

@@ -5,7 +5,7 @@ import { Button, Label, Textarea, toast } from '@/lib/ui'
 import { MAX_DAY_NOTE_LENGTH, dayNoteSchema, type DayRating } from '@/lib/day-rating'
 import { longDayName } from '@/lib/day-rating-views'
 import { setDayRating } from '@/server/actions/day-ratings'
-import { noticeThen } from '@/lib/action-error-notice'
+import { noticeElse, noticeThen, NOTICED } from '@/lib/action-error-notice'
 
 // The optional private note beside a day's 1-5 rating: the field every surface
 // that rates a day shares (the Your days sheet, the yesterday card, the Today
@@ -398,8 +398,9 @@ export function DayNoteField({
           note: last.draft,
           expectedRating: withRating,
         })
-          .catch(noticeThen(null))
+          .catch(noticeElse(null))
           .then((result) => {
+            if (result === NOTICED) return
             if (result === null || 'error' in result) toast.error(leaveFailedText(last.date))
           })
       }
@@ -462,8 +463,8 @@ export function DayNoteField({
         if (took && moves) settled.current = { rating: carried }
         return took
       },
-      // A write that throws was not taken.
-      () => false,
+      // A write that throws was not taken; an older build's says so itself.
+      noticeThen(false),
     )
     trackDayWrite(date, carried, before, landed)
     const flight: Flight = { note: sent }

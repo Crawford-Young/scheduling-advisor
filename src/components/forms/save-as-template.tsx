@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { noticeActionError } from '@/lib/action-error-notice'
 import { Button, Input, Label } from '@/lib/ui'
 import {
   MAX_TEMPLATE_NAME_LENGTH,
@@ -80,8 +81,8 @@ export function SaveAsTemplate({ onSave, defaultName }: SaveAsTemplateProps): Re
       } else {
         setAlert({ text: SHOWN_CODES.has(result.code) ? result.error : GENERIC_FAILURE, id })
       }
-    } catch {
-      setAlert({ text: GENERIC_FAILURE, id })
+    } catch (error) {
+      if (!noticeActionError(error)) setAlert({ text: GENERIC_FAILURE, id })
     } finally {
       setPending(false)
     }

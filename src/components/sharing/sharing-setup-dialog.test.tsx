@@ -5,8 +5,16 @@ import { axe } from 'jest-axe'
 import { SharingSetupDialog } from './sharing-setup-dialog'
 import { answerSharingSetup } from '@/server/actions/sharing-setup'
 import { setChatOpen } from '@/lib/chat/chat-open'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 vi.mock('@/server/actions/sharing-setup', () => ({ answerSharingSetup: vi.fn() }))
+const toastErrorMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastErrorMock },
+}))
 
 // The splash context is driven per test: the step must wait until the splash
 // is settled (ended, or not playing this session) and not active.
@@ -182,6 +190,19 @@ describe('SharingSetupDialog', () => {
     render(<SharingSetupDialog />)
     await user.click(screen.getByRole('button', { name: 'Keep private' }))
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save your answer. Try again.")
+  })
+
+  it('shows only the reload notice for an answer from an older build (cybond-specs#49)', async () => {
+    const user = userEvent.setup()
+    toastErrorMock.mockReset()
+    vi.mocked(answerSharingSetup).mockRejectedValueOnce(
+      new UnrecognizedActionError('Server Action not found'),
+    )
+    render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Keep private' }))
+    expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything())
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
   it('marks both answers aria-disabled while one is saving (never natively disabled)', async () => {

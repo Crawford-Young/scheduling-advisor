@@ -142,7 +142,6 @@ const pushMock = vi.fn()
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
-
   usePathname: () => mockPathname,
   useRouter: () => ({ push: pushMock }),
 }))

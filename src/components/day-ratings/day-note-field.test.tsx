@@ -4,6 +4,9 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_DAY_NOTE_LENGTH, type DayRating } from '@/lib/day-rating'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 const setRatingMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/day-ratings', () => ({
@@ -294,6 +297,15 @@ describe('DayNoteField', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false)
   })
 
+  it('shows the reload notice when a carried write rejects from an older build (cybond-specs#49)', async () => {
+    const handle = React.createRef<DayNoteFieldHandle>()
+    render(field({ ref: handle }))
+    const stale = Promise.reject(new UnrecognizedActionError('Server Action not found'))
+    act(() => handle.current!.carry(5, stale))
+    await settle()
+    expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE)
+  })
+
   describe('when it goes away', () => {
     it('treats a stored note of only zero-width characters as no note: clean, and no write', () => {
       const onDirtyChange = vi.fn()
@@ -351,6 +363,17 @@ describe('DayNoteField', () => {
       await act(async () => undefined)
       expect(toastErrorMock).toHaveBeenCalledTimes(2)
       expect(toastErrorMock).toHaveBeenLastCalledWith(failed)
+    })
+
+    it('says only the reload notice when that save is from an older build (cybond-specs#49)', async () => {
+      const user = userEvent.setup()
+      setRatingMock.mockRejectedValueOnce(new UnrecognizedActionError('Server Action not found'))
+      const { unmount } = render(field())
+      await user.type(textbox(), 'Stale')
+      unmount()
+      await act(async () => undefined)
+      expect(toastErrorMock).toHaveBeenCalledTimes(1)
+      expect(toastErrorMock).toHaveBeenLastCalledWith(STALE_BUILD_NOTICE)
     })
 
     it('says nothing when that save lands', async () => {

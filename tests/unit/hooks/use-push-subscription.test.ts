@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { SERVICE_WORKER_READY_TIMEOUT_MS, usePushSubscription } from '@/hooks/use-push-subscription'
 
 const { mockSubscribeToPush, mockUnsubscribeFromPush } = vi.hoisted(() => ({
@@ -7,6 +10,12 @@ const { mockSubscribeToPush, mockUnsubscribeFromPush } = vi.hoisted(() => ({
     .fn()
     .mockResolvedValue({ data: { endpoint: 'https://push.example.com' } }),
   mockUnsubscribeFromPush: vi.fn().mockResolvedValue({ data: { success: true } }),
+}))
+
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastError },
 }))
 
 vi.mock('@/server/actions/push-subscriptions', () => ({
@@ -439,6 +448,17 @@ describe('usePushSubscription', () => {
       },
     )
 
+    it('reports inactive with the reload notice when the renewal save is from an older build', async () => {
+      const { fresh } = statefulBrowser(makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer))
+      mockSubscribeToPush.mockRejectedValueOnce(
+        new UnrecognizedActionError('Server Action not found'),
+      )
+
+      expect(await readState()).toBe('inactive')
+      expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+      expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+    })
+
     it('stops after one retry when the drop keeps failing', async () => {
       const { fresh } = statefulBrowser(makePushSubscription(OLD_ENDPOINT, OLD_KEY_BYTES.buffer))
       vi.mocked(fresh.unsubscribe).mockRejectedValue(new Error('unsubscribe failed'))
@@ -557,6 +577,28 @@ describe('usePushSubscription', () => {
         expect(await readState()).toBe('inactive')
       },
     )
+
+    it('reports noticed, shows the reload notice and drops the subscription when the save is from an older build', async () => {
+      const { fresh } = statefulBrowser(null)
+      mockSubscribeToPush.mockRejectedValueOnce(
+        new UnrecognizedActionError('Server Action not found'),
+      )
+
+      expect(await tap()).toBe('noticed')
+      expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+      expect(fresh.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(await readState()).toBe('inactive')
+    })
+
+    it('reports noticed when an older build fails anywhere in the tap', async () => {
+      const mocks = setupPushManager({ permission: 'granted' })!
+      mocks.mockSubscribe.mockRejectedValueOnce(
+        new UnrecognizedActionError('Server Action not found'),
+      )
+
+      expect(await tap()).toBe('noticed')
+      expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    })
 
     it('still reports failed when dropping the new subscription also fails', async () => {
       const { fresh } = statefulBrowser(null)

@@ -3,11 +3,19 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_LINKS_PER_GOAL } from '@/lib/schemas/goals'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { LinkedHabits, type LinkedHabitsProps } from './linked-habits'
 
 const refreshMock = vi.hoisted(() => vi.fn())
 const linkMock = vi.hoisted(() => vi.fn())
 const unlinkMock = vi.hoisted(() => vi.fn())
+const toastErrorMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastErrorMock },
+}))
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -139,6 +147,18 @@ describe('LinkedHabits — the list', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Linked habits' })).toHaveFocus(),
     )
+  })
+
+  it('shows only the reload notice for an unlink from an older build (cybond-specs#49)', async () => {
+    unlinkMock.mockRejectedValueOnce(new UnrecognizedActionError('Server Action not found'))
+    const user = userEvent.setup()
+    render(<LinkedHabits {...props()} />)
+    await user.click(screen.getByRole('button', { name: 'Unlink Run' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(refreshMock).not.toHaveBeenCalled()
   })
 
   it('shows a thrown unlink or re-link as a failure, not a crash', async () => {

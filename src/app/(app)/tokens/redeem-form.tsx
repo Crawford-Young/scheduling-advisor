@@ -5,7 +5,7 @@ import { useId, useState, useTransition } from 'react'
 import { Button, Input, Label, toast } from '@/lib/ui'
 import { PROMOTION_CODE_MAX_LENGTH } from '@/lib/schemas/promotion-code'
 import { redeemPromotion } from '@/server/actions/promotions'
-import { noticeThen } from '@/lib/action-error-notice'
+import { NOTICED, noticeElse } from '@/lib/action-error-notice'
 
 // The action's own copy for a grant that failed; also covers a call that never
 // reached it (network, a server error).
@@ -30,7 +30,9 @@ export function RedeemForm(): React.JSX.Element {
     if (trimmed === '') return
     setError(null)
     startTransition(async () => {
-      const result = await redeemPromotion({ code: trimmed }).catch(noticeThen(null))
+      const result = await redeemPromotion({ code: trimmed }).catch(noticeElse(null))
+      // An older build's redeem says so itself; the field's line would only repeat it.
+      if (result === NOTICED) return
       if (result === null) {
         setError(FAILED_MESSAGE)
         return

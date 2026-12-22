@@ -29,7 +29,10 @@ const DEVICE_MESSAGES: Readonly<Record<Exclude<PushDeviceState, 'active'>, strin
   unavailable: UNAVAILABLE,
 }
 
-const SUBSCRIBE_MESSAGES: Readonly<Record<Exclude<PushSubscribeOutcome, 'subscribed'>, string>> = {
+/** `noticed` has none: its notice already told the person what to do. */
+const SUBSCRIBE_MESSAGES: Readonly<
+  Record<Exclude<PushSubscribeOutcome, 'subscribed' | 'noticed'>, string>
+> = {
   denied: DENIED,
   unsupported: UNSUPPORTED,
   unavailable: UNAVAILABLE,
@@ -88,6 +91,7 @@ export function RemindersRow({
       if (on) {
         // The first call in the tap: it opens the permission prompt.
         const outcome = await subscribe(vapidPublicKey)
+        if (outcome === 'noticed') return
         if (outcome !== 'subscribed') {
           setMessage(SUBSCRIBE_MESSAGES[outcome])
           return

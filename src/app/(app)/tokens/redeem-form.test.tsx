@@ -3,17 +3,21 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockRedeem, mockToastSuccess } = vi.hoisted(() => ({
+const { mockRedeem, mockToastSuccess, mockToastError } = vi.hoisted(() => ({
   mockRedeem: vi.fn(),
   mockToastSuccess: vi.fn(),
+  mockToastError: vi.fn(),
 }))
 
 vi.mock('@/server/actions/promotions', () => ({ redeemPromotion: mockRedeem }))
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
-  toast: { success: mockToastSuccess },
+  toast: { success: mockToastSuccess, error: mockToastError },
 }))
 
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { RedeemForm } from './redeem-form'
 
 beforeEach(() => {
@@ -63,6 +67,19 @@ describe('RedeemForm', () => {
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('Could not redeem the code, try again'),
     )
+  })
+
+  it('shows only the reload notice for a redeem from an older build (cybond-specs#49)', async () => {
+    mockRedeem.mockRejectedValueOnce(new UnrecognizedActionError('Server Action not found'))
+    render(<RedeemForm />)
+    await submit('LAUNCH')
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    const field = screen.getByLabelText('Promotion code')
+    expect(field).toHaveValue('LAUNCH')
+    expect(field).toHaveAttribute('aria-invalid', 'false')
   })
 
   it('does not send a blank code', async () => {

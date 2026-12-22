@@ -15,7 +15,12 @@ import { ROOT, SRC, allFiles, descendants, parse } from './support/source-scan'
 const ACTIONS = /^@\/server\/actions(?:\/|$)/
 const HELPER_MODULE = path.join(SRC, 'lib', 'action-error-notice.ts')
 /** The helpers that notice an older build (and, for the first, an ended session). */
-const NOTICE_HELPERS = new Set(['noticeActionError', 'noticeStaleBuild', 'noticeThen'])
+const NOTICE_HELPERS = new Set([
+  'noticeActionError',
+  'noticeElse',
+  'noticeStaleBuild',
+  'noticeThen',
+])
 /**
  * Catches the scan reaches by a shared name that do not settle an action's
  * failure, keyed by file and the catch's own text so a moved line keeps its
@@ -28,7 +33,20 @@ const NOT_AN_ACTION_FAILURE: Readonly<Record<string, string>> = {
 const CLIENT_DIRS = [path.join(SRC, 'components'), path.join(SRC, 'hooks')]
 const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/
 
-const PROMISE_TYPE = /\bPromise</
+/** A promise, or a function returning one; a fetch `Response` is never an action's answer. */
+const PROMISE_TYPE = /\bPromise<(?!Response>)/
+/** A component's props type, by the repo's naming: `TemplateListProps`. */
+const PROPS_TYPE = /Props$/
+
+/** True when `node` lists a component's props: a `...Props` type, or a parameter's own type. */
+function isPropsType(node: ts.Node): boolean {
+  if (ts.isInterfaceDeclaration(node)) return PROPS_TYPE.test(node.name.text)
+  if (!ts.isTypeLiteralNode(node)) return false
+  const owner = node.parent
+  return (
+    ts.isParameter(owner) || (ts.isTypeAliasDeclaration(owner) && PROPS_TYPE.test(owner.name.text))
+  )
+}
 
 /** A named function in the file (declaration or `const f = () => ...`) and its body. */
 function localFunction(node: ts.Node): { name: string; body: ts.Node } | null {
@@ -74,11 +92,14 @@ function actionNames(tree: ts.SourceFile): { calls: Set<string>; namespaces: Set
   return { calls, namespaces }
 }
 
-/** Every catch in `source` around a server-action call that never reaches a notice helper. */
+/**
+ * Every catch in `source` around a server-action call that never reaches a
+ * notice helper. An action also arrives as a prop (`onSave`, `deleteTemplate`)
+ * typed to return a promise, so a file with no action import is scanned too.
+ */
 export function unnoticedCatches(file: string, source: string): number[] {
   const tree = parse(file, source)
   const { calls, namespaces } = actionNames(tree)
-  if (calls.size === 0 && namespaces.size === 0) return []
 
   const isActionCall = (node: ts.Node): boolean => {
     if (!ts.isCallExpression(node)) return false
@@ -110,9 +131,20 @@ export function unnoticedCatches(file: string, source: string): number[] {
   // `const save = createThing(...)` then `save.catch(...)`: the variable holds
   // the action's promise. A runner's parameter typed as a promise or a function
   // returning one (`run(action: () => Promise<Result>)`) is how a file hands an
-  // action to its shared try/catch.
+  // action to its shared try/catch. A prop typed the same way
+  // (`readonly onSave: (fields) => Promise<Result>`) is how a page hands one to
+  // a client component, read destructured or as `props.onSave`.
   const promiseNames = new Set<string>()
   for (const node of descendants(tree)) {
+    if (
+      ts.isPropertySignature(node) &&
+      isPropsType(node.parent) &&
+      ts.isIdentifier(node.name) &&
+      node.type !== undefined &&
+      PROMISE_TYPE.test(node.type.getText(tree))
+    ) {
+      promiseNames.add(node.name.text)
+    }
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
@@ -149,6 +181,9 @@ export function unnoticedCatches(file: string, source: string): number[] {
   const line = (node: ts.Node): number =>
     tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1
 
+  const unnoticedHandler = (handler: ts.Node | undefined): boolean =>
+    handler === undefined || !(notices(handler) || noticingHandlers.has(handler.getText(tree)))
+
   const offenders: number[] = []
   for (const node of descendants(tree)) {
     if (ts.isTryStatement(node) && node.catchClause !== undefined) {
@@ -164,19 +199,20 @@ export function unnoticedCatches(file: string, source: string): number[] {
       }
     }
     if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === 'catch' &&
-      reachesAction(node.expression.expression)
+      !ts.isCallExpression(node) ||
+      !ts.isPropertyAccessExpression(node.expression) ||
+      !reachesAction(node.expression.expression)
     ) {
-      const handler = node.arguments[0]
-      if (
-        handler === undefined ||
-        !(notices(handler) || noticingHandlers.has(handler.getText(tree)))
-      ) {
-        offenders.push(line(node.expression.name))
-      }
+      continue
     }
+    const method = node.expression.name
+    // `.catch(onRejected)`, and `.then(onFulfilled, onRejected)`: its second
+    // handler settles the failure the same way. A one-handler `.then` passes the
+    // rejection on to whatever awaits it.
+    const settles =
+      (method.text === 'catch' && unnoticedHandler(node.arguments[0])) ||
+      (method.text === 'then' && node.arguments.length > 1 && unnoticedHandler(node.arguments[1]))
+    if (settles) offenders.push(line(method))
   }
   return offenders
 }
@@ -245,6 +281,48 @@ describe('the catch scan itself', () => {
     const named = 'function report(e: unknown) { noticeActionError(e) }\nsave().catch(report)'
     expect(scan(named)).toEqual([])
     expect(scan('function report(e: unknown) { log(e) }\nsave().catch(report)')).toEqual([3])
+  })
+
+  it('flags a .then rejection handler that settles an action without a notice', () => {
+    expect(scan('save().then((r) => r, () => null)')).toEqual([2])
+    expect(scan('const p = save()\np.then(ok, function () { return false })')).toEqual([3])
+    expect(scan('save().then(ok, noticeThen(false))')).toEqual([])
+    expect(scan('save().then(ok, noticeElse(false))')).toEqual([])
+    expect(scan('save().then(ok)')).toEqual([])
+    expect(scan('fetch(url).then(ok, () => null)')).toEqual([])
+  })
+
+  it('flags a catch around a Promise-returning prop, with or without an action import', () => {
+    const props = 'interface Props { readonly onSave: (name: string) => Promise<Result> }\n'
+    const destructured =
+      props + 'async function F({ onSave }: Props) {\n  try { await onSave(n) } catch { show() }\n}'
+    expect(unnoticedCatches(file, destructured)).toEqual([3])
+    const member =
+      props + 'async function F(p: Props) {\n  try { await p.onSave(n) } catch { show() }\n}'
+    expect(unnoticedCatches(file, member)).toEqual([3])
+    const literal =
+      'async function F(p: { remove: () => Promise<void> }) {\n  p.remove().catch(() => 1)\n}'
+    expect(unnoticedCatches(file, literal)).toEqual([2])
+    const noticed =
+      props +
+      'async function F({ onSave }: Props) {\n  try { await onSave(n) } catch (e) { noticeActionError(e) }\n}'
+    expect(unnoticedCatches(file, noticed)).toEqual([])
+    const inline =
+      'async function F({ remove }: { remove: () => Promise<void> }) {\n  remove().catch(() => 1)\n}'
+    expect(unnoticedCatches(file, inline)).toEqual([2])
+    const alias = 'type RowProps = { readonly remove: () => Promise<void> }\n'
+    expect(unnoticedCatches(file, alias + 'remove().catch(() => 1)')).toEqual([2])
+    const plain = 'interface Props { readonly onPick: (name: string) => void }\n'
+    const sync = plain + 'function F({ onPick }: Props) {\n  try { onPick(n) } catch { show() }\n}'
+    expect(unnoticedCatches(file, sync)).toEqual([])
+  })
+
+  it('ignores a promise that is not a prop: a hook result, a browser API, a fetch', () => {
+    const controls = 'interface Controls { readonly unsubscribe: () => Promise<boolean> }\n'
+    expect(unnoticedCatches(file, controls + 'sub.unsubscribe().catch(() => false)')).toEqual([])
+    const fetcher =
+      'async function go(request: () => Promise<Response>) {\n  try { await request() } catch {}\n}'
+    expect(unnoticedCatches(file, fetcher)).toEqual([])
   })
 
   it('ignores catches that do not wrap an action, and type-only imports', () => {

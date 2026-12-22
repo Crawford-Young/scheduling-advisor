@@ -59,6 +59,18 @@ export function noticeThen<T>(value: T): (error: unknown) => T {
   }
 }
 
+/** What a `noticeElse` handler settles as when the notice showed. */
+export const NOTICED: unique symbol = Symbol('action-error-notice')
+
+/**
+ * A `.catch` handler for a call whose failure leads to a message of its own: it
+ * settles as `NOTICED` when the notice showed, so the caller returns without a
+ * second message, and as `value` for any other failure.
+ */
+export function noticeElse<T>(value: T): (error: unknown) => T | typeof NOTICED {
+  return (error) => (noticeActionError(error) ? NOTICED : value)
+}
+
 /** For a window `error` or `unhandledrejection` listener: an action failure no caller caught. */
 export function noticeActionErrorEvent(event: ErrorEvent | PromiseRejectionEvent): void {
   noticeActionError('reason' in event ? event.reason : event.error)

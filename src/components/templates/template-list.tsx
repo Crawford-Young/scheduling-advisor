@@ -17,6 +17,7 @@ import {
   type CalendarEventColor,
 } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
+import { noticeActionError } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/units'
@@ -158,8 +159,8 @@ export function TemplateList({
         raise(DELETE_FAILURE)
         return
       }
-    } catch {
-      raise(DELETE_FAILURE)
+    } catch (error) {
+      if (!noticeActionError(error)) raise(DELETE_FAILURE)
       return
     }
     const index = list.findIndex((t) => t.id === template.id)
@@ -361,8 +362,8 @@ function RenameRow({
         return
       }
       onRefused(SHOWN_CODES.has(result.code) ? result.error : RENAME_FAILURE)
-    } catch {
-      onRefused(RENAME_FAILURE)
+    } catch (error) {
+      if (!noticeActionError(error)) onRefused(RENAME_FAILURE)
     }
     pendingRef.current = false
     setPending(false)

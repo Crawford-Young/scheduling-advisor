@@ -4,6 +4,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { axe } from 'jest-axe'
 import { MAX_TEMPLATE_NAME_LENGTH, type EventTemplate } from '@/lib/event-templates'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 // cybond-specs#31 slice 1 (My templates), written from the Done-when: the
 // "Add from template" menu lists My templates above the built-in four; picking
@@ -13,6 +16,11 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 // server action.
 
 const saveEventAsTemplate = vi.fn()
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastError },
+}))
 
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
@@ -26,6 +34,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   saveEventAsTemplate.mockReset()
+  toastError.mockReset()
 })
 
 afterEach(() => {
@@ -337,6 +346,21 @@ describe('Save as template', () => {
         'Could not save. Try again.',
       ),
     )
+  })
+
+  it('shows only the reload notice for a save from an older build, keeping the name (cybond-specs#49)', async () => {
+    saveEventAsTemplate.mockRejectedValueOnce(
+      new UnrecognizedActionError('Server Action not found'),
+    )
+    const user = userEvent.setup()
+    renderDialog({ mode: 'edit', onSaveAsTemplate: saveEventAsTemplate })
+    await user.click(screen.getByRole('button', { name: 'Save as template' }))
+    await user.click(screen.getByRole('button', { name: 'Save template' }))
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(screen.getByTestId('save-template-alert')).toBeEmptyDOMElement()
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(TIMED.title)
   })
 
   it('shows the generic message, not the server text, for a failed save', async () => {

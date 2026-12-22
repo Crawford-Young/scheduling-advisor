@@ -3,6 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EventFormValues } from '@/components/forms/event-form-dialog'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { FirstRunStartStep, type FirstRunStartStepProps } from './first-run-start-step'
 
 // cybond-specs#16 step 3: one first action. Every path stamps the first run
@@ -213,6 +216,17 @@ describe('FirstRunStartStep: add a habit', () => {
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith('Could not create the habit. Try again.'),
     )
+    expect(finishMock).not.toHaveBeenCalled()
+  })
+
+  it('a save from an older build shows only the reload notice and keeps the dialog (cybond-specs#49)', async () => {
+    createEventMock.mockRejectedValueOnce(new UnrecognizedActionError('Server Action not found'))
+    const { user } = renderStep()
+    await openSuggestion(user, 'Read')
+    await user.click(screen.getByRole('button', { name: 'submit event' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+    expect(toastErrorMock.mock.calls.map(([text]) => text)).toEqual([STALE_BUILD_NOTICE])
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(finishMock).not.toHaveBeenCalled()
   })
 
