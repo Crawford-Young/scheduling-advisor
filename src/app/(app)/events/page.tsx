@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { getEventTable } from '@/server/queries/event-table'
 import { getSeriesByIdForUser } from '@/server/queries/series'
+import { getSeriesEvents } from '@/server/queries/series-events'
 import { getGoalLabelsBySeries } from '@/server/queries/goals'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -17,6 +18,7 @@ import { NewSeriesButton } from '@/components/habits/new-series-button'
 import { EventsToolbar } from '@/components/events/events-toolbar'
 import { EventsList } from '@/components/events/events-list'
 import { EditSeriesDeepLink } from '@/components/events/edit-series-deep-link'
+import { SeriesEventsPanel } from '@/components/events/series-events-panel'
 import { toEventGroups, toSeriesActionsRow } from '@/components/events/event-table-rows'
 import { hasActiveFilters, parseEventsView, type EventsSearchParams } from '@/lib/events-view'
 
@@ -54,12 +56,15 @@ export default async function EventsPage({
   const timeZone = await getViewerTimeZone()
   // The session user's import links (#444) stay on the server: each row gets
   // one boolean from them.
-  const [prefs, data, editSeries, goalLabels, imported] = await Promise.all([
+  // ?open=<seriesId> (cybond-specs#57): that series' own events, read only
+  // when it is one of the user's (null otherwise, so nothing opens).
+  const [prefs, data, editSeries, goalLabels, imported, seriesEvents] = await Promise.all([
     getCalendarPrefs(),
     getEventTable(view, now, timeZone),
     parsedEdit.success ? getSeriesByIdForUser(userId, parsedEdit.data) : Promise.resolve(null),
     getGoalLabelsBySeries(),
     importedTargets(userId, now),
+    view.open === null ? Promise.resolve(null) : getSeriesEvents(view.open, now),
   ])
   const use24h = prefs?.use24h ?? false
   // Seeds the Shared toggles of every dialog on the page (cybond-specs#8).
@@ -86,6 +91,21 @@ export default async function EventsPage({
               use24h={use24h}
               shareDetailsByDefault={shareDetailsByDefault}
               timeZone={timeZone}
+              openSeries={
+                seriesEvents === null
+                  ? undefined
+                  : {
+                      seriesId: seriesEvents.seriesId,
+                      panel: (
+                        <SeriesEventsPanel
+                          data={seriesEvents}
+                          view={view}
+                          use24h={use24h}
+                          timeZone={timeZone}
+                        />
+                      ),
+                    }
+              }
             />
           </section>
         </StaggerReveal>

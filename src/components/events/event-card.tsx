@@ -5,7 +5,11 @@
 // progress | switch | actions) whose fixed tracking and actions columns line
 // up from row to row. Grid placement moves the parts; the DOM order (title,
 // switch, timing, progress, actions) keeps the focus order the same in both.
+// A series can open its own events in a full-width region under it
+// (cybond-specs#57).
 import * as React from 'react'
+import { ChevronDown } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { ForGoals } from '@/components/goals/for-goals'
 import type { EventListRowData, EventsListRowData, SeriesListRowData } from './event-table-rows'
 import {
@@ -26,8 +30,18 @@ import {
   type EntryDisplayProps,
 } from './event-row-parts'
 
+/** A series entry's own events: whether they are open, what shows, and the toggle's press. */
+export interface SeriesEventsSlot {
+  readonly open: boolean
+  /** The events read for this series; null while they are on their way. */
+  readonly panel: React.ReactNode | null
+  readonly onToggle: () => void
+}
+
 export interface EventCardProps extends EntryDisplayProps {
   readonly row: EventsListRowData
+  /** A series' own events, when the list offers them. */
+  readonly seriesEvents?: SeriesEventsSlot
 }
 
 const META_LINE_CLASS = 'text-muted-foreground text-sm'
@@ -43,6 +57,8 @@ interface CardShellProps {
   readonly meta: React.ReactNode
   readonly tracking: React.ReactNode
   readonly actions: React.ReactNode
+  /** A full-width region under the rest (a series' events). */
+  readonly expansion?: React.ReactNode
 }
 
 function CardShell({
@@ -54,6 +70,7 @@ function CardShell({
   meta,
   tracking,
   actions,
+  expansion,
 }: CardShellProps): React.JSX.Element {
   return (
     // The first entry drops its top padding: the group heading's 44px toggle
@@ -91,17 +108,65 @@ function CardShell({
       >
         {actions}
       </div>
+      {expansion}
     </li>
+  )
+}
+
+interface SeriesEventsToggleProps {
+  readonly title: string
+  readonly regionId: string
+  readonly slot: SeriesEventsSlot
+}
+
+function SeriesEventsToggle({ title, regionId, slot }: SeriesEventsToggleProps): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      aria-expanded={slot.open}
+      aria-controls={regionId}
+      // Spelled out: a list of series would otherwise read "Events" many times over.
+      aria-label={`Events, ${title}`}
+      onClick={slot.onToggle}
+      className="hover:bg-muted focus-visible:ring-ring -mx-2 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm focus-visible:ring-2 focus-visible:outline-none"
+    >
+      <ChevronDown
+        className={cn('size-4 transition-transform', !slot.open && '-rotate-90')}
+        aria-hidden
+      />
+      Events
+    </button>
+  )
+}
+
+function SeriesEventsRegion({
+  regionId,
+  slot,
+}: Omit<SeriesEventsToggleProps, 'title'>): React.JSX.Element {
+  return (
+    <div id={regionId} hidden={!slot.open} className="col-span-full pt-2 pl-5">
+      {slot.open &&
+        (slot.panel ?? (
+          <p role="status" className="text-muted-foreground text-sm">
+            Loading events…
+          </p>
+        ))}
+    </div>
   )
 }
 
 function SeriesCard({
   row,
+  seriesEvents,
   ...display
-}: EntryDisplayProps & { readonly row: SeriesListRowData }): React.JSX.Element {
+}: EntryDisplayProps & {
+  readonly row: SeriesListRowData
+  readonly seriesEvents?: SeriesEventsSlot
+}): React.JSX.Element {
   const { series } = row
   const entry = useSeriesEntry(row, display)
   const next = nextStartLabel(row.nextStartIso, display.use24h, display.timeZone)
+  const regionId = `${React.useId()}-events`
 
   return (
     <CardShell
@@ -120,10 +185,14 @@ function SeriesCard({
         <>
           <SeriesPatternLine title={series.title} entry={entry} className={META_LINE_CLASS} />
           {next !== null && <p className={MUTED_LINE_CLASS}>{next}</p>}
+          {seriesEvents && (
+            <SeriesEventsToggle title={series.title} regionId={regionId} slot={seriesEvents} />
+          )}
         </>
       }
       tracking={<SeriesTracking row={row} tracked={entry.tracked} className="max-w-48 sm:w-32" />}
       actions={<SeriesActions title={series.title} entry={entry} className="shrink-0" />}
+      expansion={seriesEvents && <SeriesEventsRegion regionId={regionId} slot={seriesEvents} />}
     />
   )
 }
@@ -155,9 +224,9 @@ function OneOffCard({
 }
 
 /** One entry of the Events list: a series or a one-off, a card on phones and a row from `sm`. */
-export function EventCard({ row, ...display }: EventCardProps): React.JSX.Element {
+export function EventCard({ row, seriesEvents, ...display }: EventCardProps): React.JSX.Element {
   return row.kind === 'series' ? (
-    <SeriesCard row={row} {...display} />
+    <SeriesCard row={row} seriesEvents={seriesEvents} {...display} />
   ) : (
     <OneOffCard row={row} {...display} />
   )

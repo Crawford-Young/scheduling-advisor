@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_EVENTS_VIEW, type EventsView } from '@/lib/events-view'
+import { DEFAULT_EVENTS_VIEW, SERIES_EVENTS_FIRST, type EventsView } from '@/lib/events-view'
 import {
   eventActionsRow,
   eventTableRow,
@@ -610,6 +610,158 @@ describe('EventsList — empty', () => {
       'href',
       '/events?past=1',
     )
+  })
+})
+
+describe("EventsList — a series' events (cybond-specs#57)", () => {
+  const RUN_ID = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b'
+  const SWIM_ID = '9e8d7c6b-5a49-4382-9716-a5b4c3d2e1f0'
+  const recurring = {
+    rows: [
+      seriesTableRow({ series: seriesActionsRow({ id: RUN_ID, title: 'Morning run' }) }),
+      seriesTableRow({ series: seriesActionsRow({ id: SWIM_ID, title: 'Evening swim' }) }),
+    ],
+    count: 2,
+  }
+  const openRun = { seriesId: RUN_ID, upcoming: SERIES_EVENTS_FIRST, past: SERIES_EVENTS_FIRST }
+  const panel = <p>The run&apos;s events</p>
+
+  it('is collapsed by default: each series has its own Events toggle and nothing under it', () => {
+    render(<EventsList {...props({ groups: groups({ recurring }) })} />)
+
+    for (const name of [/^Events, Morning run$/, /^Events, Evening swim$/]) {
+      expect(toggle(name)).toHaveAttribute('aria-expanded', 'false')
+      expect(listOf(name)).not.toBeVisible()
+    }
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('opens through the URL, keeping the search and an open Past', async () => {
+    const user = userEvent.setup()
+    render(<EventsList {...props({ groups: groups({ recurring }) }, { q: 'run', past: true })} />)
+
+    await user.click(toggle(/^Events, Morning run$/))
+    expect(router.replace).toHaveBeenCalledWith(`/events?q=run&past=1&open=${RUN_ID}`, {
+      scroll: false,
+    })
+  })
+
+  it('open, shows the panel it is given under its own entry, and closes through the URL', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventsList
+        {...props(
+          { groups: groups({ recurring }), openSeries: { seriesId: RUN_ID, panel } },
+          { open: openRun },
+        )}
+      />,
+    )
+
+    expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'true')
+    expect(listOf(/^Events, Morning run$/)).toBeVisible()
+    expect(listOf(/^Events, Morning run$/)).toHaveTextContent("The run's events")
+    expect(toggle(/^Events, Evening swim$/)).toHaveAttribute('aria-expanded', 'false')
+    expect(listOf(/^Events, Evening swim$/)).toBeEmptyDOMElement()
+
+    await user.click(toggle(/^Events, Morning run$/))
+    expect(router.replace).toHaveBeenCalledWith('/events', { scroll: false })
+  })
+
+  it('opening another series closes the first and starts it from its first events', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventsList
+        {...props(
+          { groups: groups({ recurring }), openSeries: { seriesId: RUN_ID, panel } },
+          { open: { seriesId: RUN_ID, upcoming: 45, past: 25 } },
+        )}
+      />,
+    )
+
+    await user.click(toggle(/^Events, Evening swim$/))
+    expect(router.replace).toHaveBeenCalledWith(`/events?open=${SWIM_ID}`, { scroll: false })
+  })
+
+  it('stays open when Past opens', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventsList
+        {...props(
+          { groups: groups({ recurring }), openSeries: { seriesId: RUN_ID, panel } },
+          { open: openRun },
+        )}
+      />,
+    )
+
+    await user.click(toggle(/^Past/))
+    expect(router.replace).toHaveBeenCalledWith(`/events?past=1&open=${RUN_ID}`, {
+      scroll: false,
+    })
+  })
+
+  it('shows it open at once and says it is loading while its events are on their way', async () => {
+    const user = userEvent.setup()
+    // The URL change suspends while the events load, holding the transition pending.
+    const never = new Promise<never>(() => undefined)
+    function Loading({ past }: LoadingProps): null {
+      if (past) React.use(never)
+      return null
+    }
+    function Page(): React.JSX.Element {
+      const [open, setOpen] = React.useState(false)
+      router.replace.mockImplementation((href: string) => setOpen(href.includes('open=')))
+      return (
+        <React.Suspense>
+          <EventsList
+            {...props({ groups: groups({ recurring }) }, { open: open ? openRun : null })}
+          />
+          <Loading past={open} />
+        </React.Suspense>
+      )
+    }
+    render(<Page />)
+
+    await user.click(toggle(/^Events, Morning run$/))
+    expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('status')).toHaveTextContent('Loading events…')
+
+    await user.click(toggle(/^Events, Morning run$/))
+    expect(router.replace).toHaveBeenLastCalledWith('/events', { scroll: false })
+    expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('opens nothing for a series id that names none of the entries', () => {
+    const foreign = { seriesId: '0a0b0c0d-1e1f-4a2b-8c3d-4e5f6a7b8c9d', upcoming: 5, past: 5 }
+    render(<EventsList {...props({ groups: groups({ recurring }) }, { open: foreign })} />)
+
+    expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle(/^Events, Evening swim$/)).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('keeps each Events toggle a 44px target', () => {
+    render(<EventsList {...props({ groups: groups({ recurring }) })} />)
+
+    expect(toggle(/^Events, Morning run$/)).toHaveClass('min-h-11')
+  })
+
+  it('has no violations with one series open and one closed, in both themes', async () => {
+    const { container } = render(
+      <EventsList
+        {...props(
+          { groups: groups({ recurring }), openSeries: { seriesId: RUN_ID, panel } },
+          { open: openRun },
+        )}
+      />,
+    )
+
+    expect(await axe(container)).toHaveNoViolations()
+    document.documentElement.className = 'dark'
+    try {
+      expect(await axe(container)).toHaveNoViolations()
+    } finally {
+      document.documentElement.className = ''
+    }
   })
 })
 

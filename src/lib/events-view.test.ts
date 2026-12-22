@@ -4,6 +4,9 @@ import {
   EVENTS_GROUP_LIMIT,
   EVENTS_PATH,
   MAX_EVENTS_SEARCH_LENGTH,
+  SERIES_EVENTS_FIRST,
+  SERIES_EVENTS_MAX,
+  SERIES_EVENTS_STEP,
   eventsViewHref,
   hasActiveFilters,
   parseEventsView,
@@ -18,7 +21,11 @@ const DEFAULTS: EventsView = {
   sort: 'date',
   // Past opens on request only (#802): its rows are read then.
   past: false,
+  // No series shows its events until one is opened (cybond-specs#57).
+  open: null,
 }
+
+const SERIES_ID = '4f7a2c1e-8b3d-4e5f-9a6b-1c2d3e4f5a6b'
 
 describe('parseEventsView', () => {
   it('is every default for an empty query', () => {
@@ -35,6 +42,7 @@ describe('parseEventsView', () => {
       tracking: 'tracked',
       sort: 'name',
       past: true,
+      open: null,
     })
     expect(parseEventsView({ type: 'repeating', tracking: 'untracked' })).toEqual({
       ...DEFAULTS,
@@ -95,11 +103,84 @@ describe('eventsViewHref', () => {
       tracking: 'untracked',
       sort: 'name',
       past: true,
+      open: { seriesId: SERIES_ID, upcoming: 25, past: 45 },
     }
     const href = eventsViewHref(view)
-    expect(href).toBe('/events?q=a%26b+c&type=repeating&tracking=untracked&sort=name&past=1')
+    expect(href).toBe(
+      `/events?q=a%26b+c&type=repeating&tracking=untracked&sort=name&past=1&open=${SERIES_ID}&openUpcoming=25&openPast=45`,
+    )
     const params = Object.fromEntries(new URL(href, 'https://x.test').searchParams)
     expect(parseEventsView(params)).toEqual(view)
+  })
+})
+
+describe('the open series (cybond-specs#57)', () => {
+  it('opens a series by its uuid, its first events in each direction', () => {
+    expect(parseEventsView({ open: SERIES_ID }).open).toEqual({
+      seriesId: SERIES_ID,
+      upcoming: SERIES_EVENTS_FIRST,
+      past: SERIES_EVENTS_FIRST,
+    })
+  })
+
+  it('keeps the rest of the view, an open Past included', () => {
+    expect(parseEventsView({ open: SERIES_ID, past: '1', q: 'run' })).toEqual({
+      ...DEFAULTS,
+      q: 'run',
+      past: true,
+      open: { seriesId: SERIES_ID, upcoming: SERIES_EVENTS_FIRST, past: SERIES_EVENTS_FIRST },
+    })
+  })
+
+  it('ignores anything but one uuid, and the counts without a series', () => {
+    expect(parseEventsView({ open: 'not-a-uuid' }).open).toBeNull()
+    expect(parseEventsView({ open: `${SERIES_ID}' or 1=1` }).open).toBeNull()
+    expect(parseEventsView({ open: [SERIES_ID, SERIES_ID] }).open).toBeNull()
+    expect(parseEventsView({ openUpcoming: '25', openPast: '25' }).open).toBeNull()
+  })
+
+  it('reads how many events each direction shows', () => {
+    expect(parseEventsView({ open: SERIES_ID, openUpcoming: '25', openPast: '45' }).open).toEqual({
+      seriesId: SERIES_ID,
+      upcoming: 25,
+      past: 45,
+    })
+  })
+
+  it('bounds each count between the first few and the named max', () => {
+    const open = (count: string): unknown =>
+      parseEventsView({ open: SERIES_ID, openUpcoming: count, openPast: count }).open
+    const both = (count: number): unknown => ({ seriesId: SERIES_ID, upcoming: count, past: count })
+    expect(open('0')).toEqual(both(SERIES_EVENTS_FIRST))
+    expect(open('1')).toEqual(both(SERIES_EVENTS_FIRST))
+    expect(open(String(SERIES_EVENTS_MAX + 1))).toEqual(both(SERIES_EVENTS_MAX))
+    expect(open('99999999999999999999')).toEqual(both(SERIES_EVENTS_FIRST))
+    expect(open('-5')).toEqual(both(SERIES_EVENTS_FIRST))
+    expect(open('2.5')).toEqual(both(SERIES_EVENTS_FIRST))
+    expect(open('ten')).toEqual(both(SERIES_EVENTS_FIRST))
+  })
+
+  it('names the open series, and a count only when it is not the first few', () => {
+    const open = { seriesId: SERIES_ID, upcoming: SERIES_EVENTS_FIRST, past: SERIES_EVENTS_FIRST }
+    expect(eventsViewHref({ ...DEFAULTS, open })).toBe(`/events?open=${SERIES_ID}`)
+    expect(eventsViewHref({ ...DEFAULTS, open: { ...open, past: 25 } })).toBe(
+      `/events?open=${SERIES_ID}&openPast=25`,
+    )
+  })
+
+  it('is neither a filter nor a narrowing of the list', () => {
+    expect(
+      hasActiveFilters({
+        ...DEFAULTS,
+        open: { seriesId: SERIES_ID, upcoming: 5, past: 5 },
+      }),
+    ).toBe(false)
+  })
+
+  it('shows five at first, twenty more a press, two hundred at most', () => {
+    expect(SERIES_EVENTS_FIRST).toBe(5)
+    expect(SERIES_EVENTS_STEP).toBe(20)
+    expect(SERIES_EVENTS_MAX).toBe(200)
   })
 })
 
