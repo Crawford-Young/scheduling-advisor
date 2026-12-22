@@ -22,6 +22,7 @@ import {
 } from 'ai'
 import { isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
+import { stopAfterCappedStep } from '@/lib/chat/step-cap'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
@@ -82,9 +83,8 @@ const INTERRUPTED_FINISH_REASON = 'interrupted'
 // #894 owner ruling, "cap reply length": the output cap of each provider call
 // (one per step; adaptive thinking counts toward it). A scheduling reply runs
 // a few hundred tokens. A step that hits the cap finishes 'length', which ends
-// the turn: the SDK runs none of its tool calls and starts no further step,
-// unless the capped step held a call it rejected (bad or cut-off input), whose
-// tool-error then feeds one more step.
+// the turn: the SDK runs none of its tool calls, and stopAfterCappedStep keeps
+// a call it rejected there (bad or cut-off input) from feeding another step.
 // cybond-specs#60: such a turn is failed and uncharged, whatever its earlier
 // steps said, unless it drew a card (answered) or wrote to the calendar
 // (charged, and Cy stopped early): see `turnEnding` below. Sized so a capped
@@ -97,9 +97,10 @@ const MAX_OUTPUT_TOKENS_PER_STEP = 4096
 // models'. Adaptive thinking counts toward MAX_OUTPUT_TOKENS_PER_STEP, so a
 // higher level eats more of the cap. Medium is also the 5.6 API default, the
 // level the eval harness (which sends no effort) measures a turn at. Effort is
-// the only thinking control sent: the 5.6 models think adaptively, always,
-// and a thinking parameter other than adaptive (disabled, between_tools, a
-// token budget) is a 400 there, as is a forced tool choice, so neither is set.
+// the only thinking control set here; the provider adds the adaptive thinking
+// field itself. The 5.6 models think adaptively, always, and any other thinking
+// parameter (disabled, between_tools, a token budget) is a 400 there, as is a
+// forced tool choice, so neither is set.
 const CHAT_PROVIDER_OPTIONS = {
   anthropic: { effort: 'medium' },
 } as const satisfies { anthropic: AnthropicLanguageModelOptions }
@@ -647,7 +648,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       model: tierConfig.model,
       // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
       // cybond-specs#52: a drawn proposal card is the turn's answer.
-      stopWhen: [isStepCount(mode.maxSteps), stopAfterProposal],
+      stopWhen: [isStepCount(mode.maxSteps), stopAfterProposal, stopAfterCappedStep],
       maxOutputTokens: MAX_OUTPUT_TOKENS_PER_STEP,
       providerOptions: CHAT_PROVIDER_OPTIONS,
       tools: inputs.tools,

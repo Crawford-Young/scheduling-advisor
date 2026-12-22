@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { eventRowDb, seriesRowDb } from '../../../../tests/mocks/events-table-fixtures'
 import type { EventTableData } from '@/server/queries/event-table'
-import type { EventsView } from '@/lib/events-view'
+import type { EventsView, SeriesOpen } from '@/lib/events-view'
 import EventsPage from './page'
 
 const authMock = vi.fn()
@@ -11,6 +11,7 @@ const getSeriesByIdForUserMock = vi.fn()
 const sweepOrder: string[] = []
 const getCalendarPrefsMock = vi.fn()
 const getViewerTimeZoneMock = vi.fn()
+const getSeriesEventsMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -43,6 +44,14 @@ vi.mock('@/server/queries/event-table', () => ({
     sweepOrder.push('read')
     return getEventTableMock(view, now, timeZone)
   },
+}))
+vi.mock('@/server/queries/series-events', () => ({
+  getSeriesEvents: (open: SeriesOpen, now: Date) => getSeriesEventsMock(open, now),
+}))
+vi.mock('@/components/events/series-events-panel', () => ({
+  SeriesEventsPanel: (props: Record<string, unknown>) => (
+    <div data-testid="series-panel" data-props={JSON.stringify(props)} />
+  ),
 }))
 vi.mock('@/server/queries/series', () => ({
   getSeriesByIdForUser: (userId: string, id: string) => getSeriesByIdForUserMock(userId, id),
@@ -87,12 +96,19 @@ vi.mock('@/components/events/events-list', () => ({
   EventsList: ({
     groups,
     view,
+    openSeries,
     ...rest
   }: {
     groups: Readonly<Record<string, { rows: readonly MockRow[]; count: number }>>
     view: EventsView
+    openSeries?: { seriesId: string; panel: React.ReactNode }
   }) => (
     <div data-testid="list" data-view={JSON.stringify(view)} data-rest={JSON.stringify(rest)}>
+      {openSeries !== undefined && (
+        <div data-testid="open-series" data-id={openSeries.seriesId}>
+          {openSeries.panel}
+        </div>
+      )}
       {Object.entries(groups).map(([key, group]) => (
         <section key={key} data-testid={`group-${key}`} data-count={group.count}>
           {group.rows.map((row) => (
@@ -183,6 +199,7 @@ beforeEach(() => {
   getSeriesByIdForUserMock.mockReset().mockResolvedValue(null)
   getCalendarPrefsMock.mockReset().mockResolvedValue(null)
   getViewerTimeZoneMock.mockReset().mockResolvedValue('UTC')
+  getSeriesEventsMock.mockReset().mockResolvedValue(null)
   getGoalLabelsBySeriesMock.mockReset().mockResolvedValue({})
   importedTargetsMock.mockReset().mockResolvedValue({
     eventIds: new Set(),
@@ -305,7 +322,14 @@ describe('EventsPage', () => {
     getViewerTimeZoneMock.mockResolvedValue('America/Chicago')
     await renderPage({ q: 'run', type: 'repeating', past: '1', sort: 'when', page: '2' })
     const [view, now, timeZone] = getEventTableMock.mock.calls[0] as [EventsView, Date, string]
-    expect(view).toEqual({ q: 'run', type: 'repeating', tracking: 'all', sort: 'date', past: true })
+    expect(view).toEqual({
+      q: 'run',
+      type: 'repeating',
+      tracking: 'all',
+      sort: 'date',
+      past: true,
+      open: null,
+    })
     expect(now).toBeInstanceOf(Date)
     expect(timeZone).toBe('America/Chicago')
     expect(dataOf('toolbar', 'data-view')).toEqual(view)
@@ -440,6 +464,53 @@ describe('EventsPage', () => {
     await renderPage({ edit: [VALID_UUID, VALID_UUID] })
     expect(getSeriesByIdForUserMock).not.toHaveBeenCalled()
     expect(screen.queryByTestId('deep-link')).toBeNull()
+  })
+
+  describe("?open=: a series' own events (cybond-specs#57)", () => {
+    const seriesEvents = {
+      seriesId: VALID_UUID,
+      title: 'Swim',
+      upcoming: { count: 0, events: [] },
+      past: { count: 0, events: [] },
+    }
+
+    it('reads nothing more without it', async () => {
+      await renderPage()
+      expect(getSeriesEventsMock).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('open-series')).toBeNull()
+    })
+
+    it("hands the list the panel of a series the user owns, read at the table's now", async () => {
+      getSeriesEventsMock.mockResolvedValue(seriesEvents)
+      getCalendarPrefsMock.mockResolvedValue({ use24h: true })
+      getViewerTimeZoneMock.mockResolvedValue('America/Chicago')
+      await renderPage({ q: 'swim', open: VALID_UUID, openPast: '25' })
+
+      const open = { seriesId: VALID_UUID, upcoming: 5, past: 25 }
+      const [view, tableNow] = getEventTableMock.mock.calls[0] as [EventsView, Date]
+      expect(getSeriesEventsMock).toHaveBeenCalledWith(open, tableNow)
+      expect(screen.getByTestId('open-series')).toHaveAttribute('data-id', VALID_UUID)
+      expect(dataOf('series-panel', 'data-props')).toEqual({
+        data: seriesEvents,
+        view: { ...view, q: 'swim', open },
+        use24h: true,
+        timeZone: 'America/Chicago',
+        now: tableNow.toISOString(),
+      })
+    })
+
+    it('shows nothing for a series that is not theirs', async () => {
+      await renderPage({ open: VALID_UUID })
+      expect(getSeriesEventsMock).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTestId('open-series')).toBeNull()
+      expect(screen.queryByTestId('series-panel')).toBeNull()
+    })
+
+    it('ignores a non-uuid or repeated ?open= without a read', async () => {
+      await renderPage({ open: 'not-a-uuid' })
+      await renderPage({ open: [VALID_UUID, VALID_UUID] })
+      expect(getSeriesEventsMock).not.toHaveBeenCalled()
+    })
   })
 
   it('wraps the page in a reveal ViewTransition with a StaggerReveal container', async () => {
