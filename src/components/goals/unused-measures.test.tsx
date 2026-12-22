@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { UnusedMeasures } from './unused-measures'
@@ -47,6 +47,26 @@ async function confirmDelete(name: string): Promise<void> {
 async function dialogClosed(): Promise<void> {
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
 }
+
+/** happy-dom animates nothing: a changed animation name makes Radix keep a closing dialog mounted. */
+function holdExitAnimation(): void {
+  const real = window.getComputedStyle.bind(window)
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+    const style = real(element, pseudo)
+    if (element.getAttribute('data-state') !== 'closed') return style
+    return new Proxy(style, {
+      get: (target, key) => {
+        if (key === 'animationName') return 'exit'
+        const value: unknown = Reflect.get(target, key, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  })
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('UnusedMeasures', () => {
   it('lists each measure under a heading that says why it is there', () => {
@@ -186,6 +206,75 @@ describe('UnusedMeasures', () => {
     rerender(<UnusedMeasures measures={[MEASURES[1]]} />)
     expect(cancel).toHaveFocus()
     await user.click(cancel)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Delete Pages read' })).toHaveFocus(),
+    )
+  })
+
+  it('finds the row again after a refresh handed over new objects while its dialog was open', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockResolvedValue({ data: { id: 'm1' } })
+    const { rerender } = render(<UnusedMeasures measures={[...MEASURES, THIRD]} />)
+    await user.click(screen.getByRole('button', { name: 'Delete Old weight' }))
+    const dialog = await screen.findByRole('alertdialog')
+    rerender(<UnusedMeasures measures={[...MEASURES, THIRD].map((m) => ({ ...m }))} />)
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await dialogClosed()
+    rerender(<UnusedMeasures measures={[{ ...MEASURES[1] }, { ...THIRD }]} />)
+    expect(screen.getByRole('button', { name: 'Delete Pages read' })).toHaveFocus()
+  })
+
+  it('a second click while the dialog animates out does nothing', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockResolvedValue({ data: { id: 'm1' } })
+    render(<UnusedMeasures measures={MEASURES} />)
+    await user.click(screen.getByRole('button', { name: 'Delete Old weight' }))
+    const dialog = await screen.findByRole('alertdialog')
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' })
+    holdExitAnimation()
+    fireEvent.click(confirm)
+    expect(confirm).toBeInTheDocument()
+    fireEvent.click(confirm)
+    // A throw in the handler would be an unhandled rejection, which fails the run.
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    expect(deleteMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a delete that was lost leaves no claim on focus', async () => {
+    deleteMock.mockRejectedValue(new Error('network'))
+    const { rerender } = render(<UnusedMeasures measures={MEASURES} />)
+    await confirmDelete('Old weight')
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+    await dialogClosed()
+    screen.getByRole('button', { name: 'Delete Old weight' }).blur()
+    rerender(<UnusedMeasures measures={[MEASURES[1]]} />)
+    expect(document.body).toHaveFocus()
+  })
+
+  it('a lost delete keeps the claim of one confirmed after it', async () => {
+    let lose: (error: Error) => void = () => undefined
+    deleteMock
+      .mockReturnValueOnce(new Promise((_, reject) => (lose = reject)))
+      .mockResolvedValue({ data: { id: 'm2' } })
+    const { rerender } = render(<UnusedMeasures measures={MEASURES} />)
+    for (const { name } of MEASURES) {
+      await confirmDelete(name)
+      await dialogClosed()
+    }
+    lose(new Error('network'))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+    rerender(<UnusedMeasures measures={[MEASURES[0]]} />)
+    expect(screen.getByRole('button', { name: 'Delete Old weight' })).toHaveFocus()
+  })
+
+  it('lands on the first row when the measure left the list before it was confirmed', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockResolvedValue({ error: 'Measure not found' })
+    const { rerender } = render(<UnusedMeasures measures={[...MEASURES, THIRD]} />)
+    await user.click(screen.getByRole('button', { name: 'Delete Old weight' }))
+    const dialog = await screen.findByRole('alertdialog')
+    rerender(<UnusedMeasures measures={[MEASURES[1], THIRD]} />)
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Delete Pages read' })).toHaveFocus(),
     )

@@ -54,8 +54,8 @@ export function UnusedMeasures({ measures }: UnusedMeasuresProps): React.JSX.Ele
   const [status, setStatus] = React.useState('')
   // True from the first confirmed delete, so the emptied section stays to hold focus.
   const [confirmed, setConfirmed] = React.useState(false)
-  // Sent and not failed: a second confirm of one of these sends nothing.
-  const sentIds = React.useRef(new Set<string>())
+  // Deletes still running: a second confirm of one of these sends nothing.
+  const runningIds = React.useRef(new Set<string>())
   const leaving = React.useRef<LeavingRow | null>(null)
   const sectionRef = React.useRef<HTMLElement>(null)
   // The dialog has no Trigger, so it hands focus back to its row's button itself.
@@ -89,24 +89,31 @@ export function UnusedMeasures({ measures }: UnusedMeasuresProps): React.JSX.Ele
     landFocus()
   }
 
-  async function remove(measure: UnusedMeasure): Promise<void> {
-    if (sentIds.current.has(measure.id)) return
-    sentIds.current.add(measure.id)
-    leaving.current = { id: measure.id, index: measures.indexOf(measure) }
+  async function confirmDelete(): Promise<void> {
+    const measure = pendingDelete
+    // Null for a second click on the button while the dialog animates out.
+    if (measure === null || runningIds.current.has(measure.id)) return
+    runningIds.current.add(measure.id)
+    // By id: a refresh while the dialog was open hands over new objects.
+    const index = measures.findIndex((listed) => listed.id === measure.id)
+    // Already off the list (-1): the first row then.
+    leaving.current = { id: measure.id, index: Math.max(index, 0) }
     setConfirmed(true)
     setStatus('')
     try {
       const result = await deleteMeasure({ id: measure.id })
       if ('error' in result) {
-        sentIds.current.delete(measure.id)
         toast.error(actionErrorText(result.error, DELETE_ERROR))
       } else {
         setStatus(`Deleted ${measure.name}`)
       }
     } catch (error) {
-      sentIds.current.delete(measure.id)
+      // Nothing refreshes, so the row stays: drop its claim on focus.
+      if (leaving.current?.id === measure.id) leaving.current = null
       if (!noticeActionError(error)) toast.error(DELETE_ERROR)
       return
+    } finally {
+      runningIds.current.delete(measure.id)
     }
     React.startTransition(() => router.refresh())
   }
@@ -169,9 +176,7 @@ export function UnusedMeasures({ measures }: UnusedMeasuresProps): React.JSX.Ele
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void remove(pendingDelete as UnusedMeasure)}>
-              Delete
-            </AlertDialogAction>
+            <AlertDialogAction onClick={() => void confirmDelete()}>Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
