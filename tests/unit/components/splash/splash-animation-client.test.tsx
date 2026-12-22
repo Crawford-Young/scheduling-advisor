@@ -312,4 +312,27 @@ describe('SplashAnimationClient — handoff', () => {
     })
     expect(root).not.toHaveAttribute('data-brand-handoff')
   })
+
+  it('clears the mark when the handoff throws', async () => {
+    let chain: Promise<void> = Promise.resolve()
+    startBrandHandoffMock.mockImplementationOnce(() => {
+      const failed = Promise.reject<void>(new Error('update threw'))
+      const onSettled = failed.finally.bind(failed)
+      // Holds what the component chains on, so the test takes the rejection.
+      failed.finally = (callback) => {
+        chain = onSettled(callback)
+        // Handled at once: the assertion below only comes after the render settles.
+        chain.catch(() => undefined)
+        return chain
+      }
+      return failed
+    })
+    loadPage()
+    await renderClient()
+    await act(async () => {
+      screen.getByText('complete').click()
+    })
+    await expect(chain).rejects.toThrow('update threw')
+    expect(document.documentElement).not.toHaveAttribute('data-brand-handoff')
+  })
 })

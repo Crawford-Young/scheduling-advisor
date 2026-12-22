@@ -13,8 +13,8 @@ import {
   subscribeIntroWithdraw,
 } from '@/lib/intro-preference'
 
-// On <html> while the handoff runs; globals.css reads it to keep the floating
-// surfaces from painting over the fading splash.
+// On <html> while the handoff runs. With the cover and the splash's own mark,
+// globals.css reads it to keep the floating surfaces from painting over them.
 const HANDOFF_ATTRIBUTE = 'data-brand-handoff'
 
 /**

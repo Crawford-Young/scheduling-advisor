@@ -18,11 +18,16 @@ const CORNER_INSET_PX = 12
 // A separate layer resamples the avatars by a few levels of 255; a covered panel
 // differs by far more.
 const CHANNEL_TOLERANCE = 8
+// Canvas pixel data is four bytes a pixel; alpha is not compared.
+const BYTES_PER_PIXEL = 4
+const COLOUR_CHANNELS = [0, 1, 2] as const
+// Just short of its end an arriving group is opaque and its animation not over.
+const BEFORE_END_MS = 1
 
 /** How many pixels of two same-sized screenshots differ beyond the tolerance. */
 async function changedPixels(page: Page, before: Buffer, after: Buffer): Promise<number> {
   return page.evaluate(
-    async ({ images, tolerance }) => {
+    async ({ images, tolerance, bytesPerPixel, channels }) => {
       const [a, b] = await Promise.all(
         images.map(async (data) => {
           const image = new Image()
@@ -34,8 +39,8 @@ async function changedPixels(page: Page, before: Buffer, after: Buffer): Promise
         }),
       )
       let changed = 0
-      for (let i = 0; i < a!.length; i += 4) {
-        const delta = Math.max(...[0, 1, 2].map((k) => Math.abs(a![i + k]! - b![i + k]!)))
+      for (let i = 0; i < a!.length; i += bytesPerPixel) {
+        const delta = Math.max(...channels.map((k) => Math.abs(a![i + k]! - b![i + k]!)))
         if (delta > tolerance) changed += 1
       }
       return changed
@@ -43,13 +48,15 @@ async function changedPixels(page: Page, before: Buffer, after: Buffer): Promise
     {
       images: [before.toString('base64'), after.toString('base64')],
       tolerance: CHANNEL_TOLERANCE,
+      bytesPerPixel: BYTES_PER_PIXEL,
+      channels: COLOUR_CHANNELS,
     },
   )
 }
 
 /** Pauses the next view transition with every group fully painted. */
 async function holdNextViewTransition(page: Page): Promise<void> {
-  await page.evaluate(() => {
+  await page.evaluate((beforeEndMs) => {
     const start = document.startViewTransition.bind(document)
     document.startViewTransition = ((update: ViewTransitionUpdateCallback) => {
       const transition = start(update)
@@ -60,13 +67,15 @@ async function holdNextViewTransition(page: Page): Promise<void> {
           animation.pause()
           // Arriving content at its end (opaque), leaving content at its start.
           const arriving = effect.pseudoElement.startsWith('::view-transition-new')
-          animation.currentTime = arriving ? Number(effect.getComputedTiming().endTime) - 1 : 0
+          animation.currentTime = arriving
+            ? Number(effect.getComputedTiming().endTime) - beforeEndMs
+            : 0
         }
         document.documentElement.dataset.vtHeld = 'true'
       })
       return transition
     }) as Document['startViewTransition']
-  })
+  }, BEFORE_END_MS)
 }
 
 for (const viewport of VIEWPORTS) {

@@ -40,11 +40,13 @@
 .vt-cy-chat-panel {
   view-transition-name: cy-chat-panel;
 }
-/* The splash handoff is a view transition too: there the surfaces stay in the
-   root snapshot, under the fading splash (splash-animation-client.tsx). */
-[data-brand-handoff] .vt-cy-tab-bar,
-[data-brand-handoff] .vt-cy-chat-fab,
-[data-brand-handoff] .vt-cy-chat-panel {
+/* Not under the intro splash, where a named surface would paint over it: while
+   its cover is visible (the pending mark), while the splash itself is up, and
+   through the handoff, a view transition too (splash-animation-client.tsx).
+   There the surfaces stay in the root snapshot, under the splash. */
+html[data-intro='pending']:has([data-intro-cover]) [class*='vt-cy-'],
+html:has([data-intro-splash]) [class*='vt-cy-'],
+[data-brand-handoff] [class*='vt-cy-'] {
   view-transition-name: none;
 }
 @supports (view-transition-name: none) {

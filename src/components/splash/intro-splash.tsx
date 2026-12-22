@@ -42,6 +42,7 @@ export function IntroSplash({ onComplete }: IntroSplashProps): React.JSX.Element
 
   return (
     <div
+      data-intro-splash=""
       role="status"
       aria-label={`Opening ${BRAND_WORDMARK}`}
       onClick={complete}
