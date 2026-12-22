@@ -2,7 +2,7 @@ import { auth, signOut } from '@/auth'
 import { headers } from 'next/headers'
 import { PATHNAME_HEADER } from '@/lib/login-callback'
 import { redirectToLoginAt } from '@/server/login-redirect'
-import { AppShell, Avatar, AvatarFallback, AvatarImage, Toaster } from '@/lib/ui'
+import { AppShell, Avatar, AvatarFallback, AvatarImage } from '@/lib/ui'
 import { ActiveSidebarItem } from '@/components/layout/active-sidebar-item'
 import { ResponsiveSidebar } from '@/components/layout/responsive-sidebar'
 import { NavProgressProvider } from '@/components/layout/nav-progress'
@@ -30,7 +30,6 @@ import React from 'react'
 import { navItemsFor, sidebarNavFor } from '@/lib/app-nav'
 import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
 import { SHELL_BOTTOM_PADDING_CLASS } from '@/lib/shell-padding'
-import { TOAST_MOBILE_BOTTOM } from '@/lib/tab-bar'
 import { FeedbackSlot } from '@/components/feedback/feedback-slot'
 
 // Lets app pages run under the iOS home indicator, so the tab bar's
@@ -214,7 +213,6 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <PwaBootstrap vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY} />
       {/* In-app session reminders, fetched on navigation and focus (cybond-specs#5). */}
       <SessionReminders />
-      <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />
     </SplashProvider>
   )
 }

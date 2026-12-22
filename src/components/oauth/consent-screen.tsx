@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useId, useState, useTransition } from 'react'
 
+import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { Button, Checkbox, Label } from '@/lib/ui'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import type { McpScope } from '@/server/mcp/actor'
@@ -55,7 +56,10 @@ export function ConsentScreen({
     setError(null)
     startTransition(async () => {
       const chosen = decision === 'allow' ? scopes.filter((scope) => ticked.has(scope)) : []
-      const result = await decideAuthorization({ decision, nonce, scopes: chosen })
+      const result = await decideAuthorization({ decision, nonce, scopes: chosen }).catch(
+        noticeOrThrow,
+      )
+      if (result === NOTICED) return
       if ('error' in result) {
         setError(result.error)
         return

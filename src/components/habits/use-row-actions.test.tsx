@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { describe, expect, it, vi, beforeEach, beforeAll, afterAll, afterEach } from 'vitest'
 import {
   useEventActions,
@@ -12,6 +13,7 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 
 const refreshMock = vi.fn()
 const updateEventMock = vi.fn().mockResolvedValue({ data: {} })
@@ -30,9 +32,12 @@ afterAll(() => {
   else process.env.TZ = ORIGINAL_TZ
 })
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
 }))
+
+const STALE = (): UnrecognizedActionError => new UnrecognizedActionError('Server Action not found')
 
 vi.mock('@/server/actions/events', () => ({
   updateEvent: (input: unknown) => updateEventMock(input),
@@ -826,6 +831,33 @@ describe('useEventActions (one-off events)', () => {
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete event'))
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the edit', updateEventMock, ['edit-event', 'event-save']],
+    ['the complete toggle', updateEventMock, ['Mark complete']],
+    ['the delete', deleteEventMock, ['delete-event', 'Confirm delete']],
+  ])('shows only the update notice when an older build runs %s', async (_, mock, clicks) => {
+    mock.mockRejectedValueOnce(STALE())
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent()} />)
+    for (const name of clicks) await user.click(screen.getByRole('button', { name }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Mark complete' })).toBeInTheDocument()
+  })
+
+  it('keeps the edit dialog open when an older build saves it', async () => {
+    updateEventMock.mockRejectedValueOnce(STALE())
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledOnce())
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
   })
 })
 
@@ -1901,6 +1933,34 @@ describe('useSeriesActions', () => {
       expect(refreshMock).not.toHaveBeenCalled()
     },
   )
+
+  it('keeps the edit dialog and shows only the update notice when an older build saves', async () => {
+    updateSeriesMock.mockRejectedValueOnce(STALE())
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('shows only the update notice when an older build deletes the series', async () => {
+    deleteSeriesMock.mockRejectedValueOnce(STALE())
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'delete-series' }))
+    await user.click(screen.getByRole('button', { name: 'Keep events' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'edit-series' })).toBeInTheDocument()
+  })
 })
 
 // #423: a title stored past the cap (200) before it existed. A save that leaves

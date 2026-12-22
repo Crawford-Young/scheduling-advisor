@@ -1,7 +1,9 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { GoalActions } from './goal-actions'
 
@@ -11,7 +13,8 @@ const archiveMock = vi.hoisted(() => vi.fn())
 const deleteMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock, push: pushMock }),
 }))
 vi.mock('@/server/actions/goals', () => ({
@@ -100,6 +103,23 @@ describe('GoalActions', () => {
     )
     expect(pushMock).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['Archive', 'Archive “Run more”?', archiveMock],
+    ['Delete', 'Delete “Run more”?', deleteMock],
+  ])(
+    'shows only the update notice when an older build tries to %s',
+    async (button, title, mock) => {
+      mock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+      render(<GoalActions goalId={GOAL_ID} title="Run more" archived={false} />)
+      await confirm(button, title, button)
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE))
+      expect(toastErrorMock).toHaveBeenCalledOnce()
+      await waitFor(() => expect(screen.getByRole('button', { name: button })).toBeEnabled())
+      expect(refreshMock).not.toHaveBeenCalled()
+      expect(pushMock).not.toHaveBeenCalled()
+    },
+  )
 
   it('does nothing when the dialog is cancelled', async () => {
     const user = userEvent.setup()

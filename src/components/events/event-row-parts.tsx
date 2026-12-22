@@ -17,6 +17,7 @@ import { knownColor } from '@/components/templates/template-color'
 import { formatSeriesTiming } from '@/lib/pattern-label'
 import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
+import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
 import type { EventListRowData, SeriesListRowData } from './event-table-rows'
@@ -76,7 +77,8 @@ type ActionResult = ActionFailure | object
 /**
  * The track switch's state: flips at once (optimistic) while the save runs,
  * refreshes the page on success, and on a refusal toasts and falls back to
- * the server value (the optimistic state ends with the transition).
+ * the server value (the optimistic state ends with the transition). A tab on
+ * an older build shows the shared update notice and falls back the same way.
  */
 function useTrackToggle(
   title: string,
@@ -89,7 +91,8 @@ function useTrackToggle(
   function toggle(next: boolean): void {
     React.startTransition(async () => {
       setOptimisticTracked(next)
-      const result = await save(next)
+      const result = await save(next).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         toast.error(`Could not update tracking for ${title}`)
         return

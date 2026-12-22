@@ -1,8 +1,10 @@
 import * as React from 'react'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   NOT_ON_SERIES_DAY,
@@ -35,9 +37,30 @@ const onOpenChangeSpy = vi.fn<(open: boolean) => void>()
 
 // ── module mocks ───────────────────────────────────────────────────────────
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock, replace: replaceMock, push: pushMock }),
 }))
+
+/** What an action call rejects with in a tab still running an older build. */
+function staleBuild(): UnrecognizedActionError {
+  return new UnrecognizedActionError('Server Action not found')
+}
+
+/**
+ * A save from an older build: the shared notice alone, the grid still mounted
+ * and only re-seeded from the props it holds (no refresh from that tab).
+ */
+async function expectStaleNotice(): Promise<void> {
+  await waitFor(() =>
+    expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+  )
+  expect(toastErrorMock).toHaveBeenCalledTimes(1)
+  await waitFor(() =>
+    expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('1'),
+  )
+  expect(refreshMock).not.toHaveBeenCalled()
+}
 
 vi.mock('@/server/actions/events', () => ({
   createEvent: (input: unknown) => createEventMock(input),
@@ -3954,6 +3977,18 @@ describe('CalendarClient — This event / All in series', () => {
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(token()).toBe('1'))
   })
+
+  it('shows only the update notice when an older build saves "All in series"', async () => {
+    updateSeriesOccurrencesMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await expectStaleNotice()
+  })
 })
 
 // ── Every <Weekday> (cybond-specs#46) ────────────────────────────────────────
@@ -4241,6 +4276,17 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await waitFor(() => expect(token()).toBe('1'))
   })
 
+  it('shows only the update notice when an older build saves "Every Tuesday"', async () => {
+    updateSeriesDayMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await expectStaleNotice()
+  })
+
   it('toasts the generic failure for any other weekday refusal', async () => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
     const user = userEvent.setup()
@@ -4432,5 +4478,59 @@ describe('CalendarClient — My templates', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     const dialog = await screen.findByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.hasSaveAsTemplate).toBe('false')
+  })
+})
+
+// ── a tab on an older build (cybond-specs#49) ────────────────────────────────
+
+describe('CalendarClient — a save from an older build', () => {
+  beforeEach(resetMocks)
+
+  it.each([
+    ['a drag-create', createEventMock, ['trigger-create']],
+    ['a Shift drag as one day series', createDaySeriesMock, ['trigger-create-span']],
+    ['a span of differing days', createEventsMock, ['trigger-create-span-mismatched']],
+    ['a move', moveEventsMock, ['trigger-move']],
+    ['a complete toggle', updateEventMock, ['trigger-toggle-complete']],
+    ['a lock toggle', updateEventMock, ['trigger-toggle-lock']],
+    ['a fixed delete', deleteEventMock, ['trigger-delete-fixed']],
+  ])('shows only the update notice for %s', async (_, mock, clicks) => {
+    mock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    for (const name of clicks) await user.click(screen.getByRole('button', { name }))
+    await expectStaleNotice()
+  })
+
+  it('shows only the update notice for a confirmed delete', async () => {
+    deleteEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-delete' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await expectStaleNotice()
+  })
+
+  it('shows only the update notice for an edit', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+  })
+
+  it.each([
+    ['an event', createEventMock, 'event-form-save'],
+    ['repeated events', createEventsMock, 'event-form-save-repeat-on'],
+    ['a series', createSeriesMock, 'event-form-save-recurring'],
+  ])('shows only the update notice when the Add menu creates %s', async (_, mock, save) => {
+    mock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    await user.click(screen.getByRole('button', { name: save }))
+    await expectStaleNotice()
   })
 })

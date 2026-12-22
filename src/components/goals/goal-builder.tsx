@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Plus, Trash2 } from 'lucide-react'
 import { createGoal, updateGoal } from '@/server/actions/goals'
+import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import {
   NEW_MEASURE,
   actionErrorText,
@@ -277,7 +278,8 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
     const found = 'errors' in built ? explainShiftedDue(built.errors, drafts, sent) : null
     if (refused(found) || 'errors' in built) return
     startTransition(async () => {
-      const result = await updateGoal(built.input)
+      const result = await updateGoal(built.input).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         setFormError(actionErrorText(result.error, SAVE_FAILED))
         return
@@ -307,7 +309,8 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
         : null
     const picked = composed.habits.filter((habit) => !skippedHabits.has(habit.title))
     startTransition(async () => {
-      const result = await createGoal(built.input)
+      const result = await createGoal(built.input).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         setFormError(actionErrorText(result.error, SAVE_FAILED))
         return

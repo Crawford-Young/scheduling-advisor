@@ -1,7 +1,9 @@
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { NewSeriesButton } from './new-series-button'
 
 const refreshMock = vi.fn()
@@ -9,7 +11,10 @@ const createEventMock = vi.fn()
 const createSeriesMock = vi.fn()
 const toastErrorMock = vi.fn()
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: refreshMock }),
+}))
 vi.mock('@/server/actions/events', () => ({
   createEvent: (input: unknown) => createEventMock(input),
 }))
@@ -208,6 +213,27 @@ describe('NewSeriesButton', () => {
     expect(refreshMock).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
+
+  it.each([
+    ['save-series', createSeriesMock],
+    ['save-one-off', createEventMock],
+  ])(
+    'keeps the dialog and shows only the update notice when an older build does %s',
+    async (button, mock) => {
+      mock.mockRejectedValueOnce(new UnrecognizedActionError('Server Action not found'))
+      const user = userEvent.setup()
+      render(<NewSeriesButton />)
+      await user.click(screen.getByRole('button', { name: 'New habit' }))
+      await user.click(screen.getByRole('button', { name: button }))
+
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+      )
+      expect(toastErrorMock).toHaveBeenCalledOnce()
+      expect(refreshMock).not.toHaveBeenCalled()
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+    },
+  )
 
   it('stays open on an onOpenChange(true) no-op', async () => {
     const user = userEvent.setup()

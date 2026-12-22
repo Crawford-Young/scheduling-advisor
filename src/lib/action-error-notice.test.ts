@@ -15,6 +15,7 @@ import {
   noticeStaleBuild,
   noticeActionErrorEvent,
   noticeElse,
+  noticeOrThrow,
   noticeThen,
   NOTICED,
   RELOAD_LABEL,
@@ -136,6 +137,25 @@ describe('noticeElse', () => {
   it('settles any other failure as the given value, with no notice', async () => {
     const failed = { error: null }
     await expect(Promise.reject(new Error('net')).catch(noticeElse(failed))).resolves.toBe(failed)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+})
+
+describe('noticeOrThrow', () => {
+  it('settles an older build as NOTICED once the notice shows', async () => {
+    await expect(Promise.reject(staleBuild()).catch(noticeOrThrow)).resolves.toBe(NOTICED)
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+  })
+
+  it('settles an ended session as NOTICED too', async () => {
+    const signedOut = Promise.reject(new Error(SIGNED_OUT_ACTION_MESSAGE))
+    await expect(signedOut.catch(noticeOrThrow)).resolves.toBe(NOTICED)
+    expect(toastError.mock.calls[0]?.[0]).toBe(SIGNED_OUT_NOTICE)
+  })
+
+  it('rethrows any other failure unchanged, with no notice', async () => {
+    const failure = new Error('net')
+    await expect(Promise.reject(failure).catch(noticeOrThrow)).rejects.toBe(failure)
     expect(toastError).not.toHaveBeenCalled()
   })
 })

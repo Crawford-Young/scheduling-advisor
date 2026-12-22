@@ -12,6 +12,12 @@ vi.mock('@vercel/analytics/next', () => ({ Analytics: () => <i data-analytics />
 vi.mock('@vercel/speed-insights/next', () => ({
   SpeedInsights: () => <i data-speed-insights />,
 }))
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  Toaster: (props: { readonly mobileOffset?: { readonly bottom?: string } }) => (
+    <i data-toaster={props.mobileOffset?.bottom} />
+  ),
+}))
 
 async function renderRoot(children: React.ReactNode): Promise<string> {
   return renderToStaticMarkup(await RootLayout({ children }))
@@ -60,5 +66,13 @@ describe('RootLayout — Analytics and Speed Insights', () => {
     const html = await renderRoot(<p>page</p>)
     expect(html).not.toContain('data-analytics')
     expect(html).not.toContain('data-speed-insights')
+  })
+})
+
+describe('RootLayout — toasts', () => {
+  it('mounts the one Toaster for every page, lifting phone toasts above the tab bar', async () => {
+    const html = await renderRoot(<p>page</p>)
+    expect(html.match(/data-toaster/g)).toHaveLength(1)
+    expect(html).toContain('data-toaster="calc(var(--tab-bar-clearance) + 0.5rem)"')
   })
 })

@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import type { ExistingMeasure } from '@/lib/goals/builder'
 import type { StoredGoal, StoredTarget } from '@/lib/goals/builder-form'
 import { KM_PER_MILE, type UnitPrefs } from '@/lib/units'
@@ -12,8 +14,16 @@ import { GoalBuilder } from './goal-builder'
 const pushMock = vi.hoisted(() => vi.fn())
 const createGoalMock = vi.hoisted(() => vi.fn())
 const updateGoalMock = vi.hoisted(() => vi.fn())
+const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastErrorMock },
+}))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: pushMock }),
+}))
 vi.mock('@/server/actions/goals', () => ({
   createGoal: (input: unknown) => createGoalMock(input),
   updateGoal: (input: unknown) => updateGoalMock(input),
@@ -89,6 +99,7 @@ beforeEach(() => {
   createGoalMock.mockReset()
   updateGoalMock.mockReset()
   updateGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
+  toastErrorMock.mockReset()
 })
 
 const MOVE_NAME = 'Move checkpoints by the same number of days'
@@ -173,6 +184,24 @@ describe('GoalBuilder editing a goal', () => {
     expect(input.targets[2]).toMatchObject({ value: -5, baseline: 82 })
     expect(createGoalMock).not.toHaveBeenCalled()
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith(`/goals/${GOAL_ID}`))
+  })
+
+  it('keeps the edits and shows only the update notice when an older build saves', async () => {
+    const user = userEvent.setup()
+    updateGoalMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    renderEdit()
+    await user.clear(screen.getByLabelText('Title'))
+    await user.type(screen.getByLabelText('Title'), 'Berlin marathon')
+    await save()
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled())
+    expect(screen.getByLabelText('Title')).toHaveValue('Berlin marathon')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(pushMock).not.toHaveBeenCalled()
   })
 
   it('shows a stored starting value read-only: an edit never re-captures it', async () => {

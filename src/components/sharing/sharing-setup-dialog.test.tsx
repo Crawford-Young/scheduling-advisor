@@ -203,6 +203,10 @@ describe('SharingSetupDialog', () => {
     expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything())
     expect(screen.getByRole('alert')).toBeEmptyDOMElement()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
+    // Never trapped: the exit is offered beside the notice and closes it unanswered.
+    await user.click(screen.getByRole('button', { name: 'Not now' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(answerSharingSetup).toHaveBeenCalledTimes(1)
   })
 
   it('marks both answers aria-disabled while one is saving (never natively disabled)', async () => {

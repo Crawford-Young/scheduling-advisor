@@ -18,6 +18,7 @@ const HELPER_MODULE = path.join(SRC, 'lib', 'action-error-notice.ts')
 const NOTICE_HELPERS = new Set([
   'noticeActionError',
   'noticeElse',
+  'noticeOrThrow',
   'noticeStaleBuild',
   'noticeThen',
 ])
@@ -113,6 +114,8 @@ export function unnoticedCatches(file: string, source: string): number[] {
   }
   const callsAction = (node: ts.Node): boolean =>
     isActionCall(node) || descendants(node).some(isActionCall)
+  // The imported actions alone, before local callers join them below.
+  const imported = new Set(calls)
 
   // A local function that calls an action (`async function subscribeAndSave`)
   // fails the way the action does, and so does every caller up the chain.
@@ -213,6 +216,58 @@ export function unnoticedCatches(file: string, source: string): number[] {
       (method.text === 'catch' && unnoticedHandler(node.arguments[0])) ||
       (method.text === 'then' && node.arguments.length > 1 && unnoticedHandler(node.arguments[1]))
     if (settles) offenders.push(line(method))
+  }
+
+  // An action awaited in a transition with no catch at all: its rejection
+  // throws out of the transition into the route's error boundary, which
+  // unmounts the page and any draft on it. Each such await settles through a
+  // helper (`.catch(noticeOrThrow)`) or sits in a try whose catch the scan above
+  // holds. Only a direct call to an imported action counts here: props, runner
+  // parameters and local functions often settle their own failures
+  // (`finish()` resolves false), so they are left to review.
+  const isSaveCall = (node: ts.Node): boolean => {
+    if (!ts.isCallExpression(node)) return false
+    const callee = node.expression
+    if (ts.isIdentifier(callee)) return imported.has(callee.text)
+    return (
+      ts.isPropertyAccessExpression(callee) &&
+      ts.isIdentifier(callee.expression) &&
+      namespaces.has(callee.expression.text)
+    )
+  }
+  // `await (save() as T)!` still awaits the call: look through brackets and `as`, `satisfies`, `!`.
+  const bare = (node: ts.Expression): ts.Expression =>
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node)
+      ? bare(node.expression)
+      : node
+  const inTry = (node: ts.Node, boundary: ts.Node): boolean => {
+    for (let at = node.parent; at !== boundary; at = at.parent) {
+      if (ts.isTryStatement(at.parent) && at.parent.tryBlock === at && at.parent.catchClause) {
+        return true
+      }
+    }
+    return false
+  }
+  for (const node of descendants(tree)) {
+    if (
+      !ts.isCallExpression(node) ||
+      !/(?:^|\.)startTransition$/.test(node.expression.getText(tree))
+    ) {
+      continue
+    }
+    const callback = node.arguments[0]
+    if (callback === undefined || !ts.isFunctionLike(callback)) continue
+    for (const inner of descendants(callback)) {
+      if (!ts.isAwaitExpression(inner)) continue
+      const awaited = bare(inner.expression)
+      const owner = ts.findAncestor(inner.parent, ts.isFunctionLike)
+      if (owner === callback && isSaveCall(awaited) && !inTry(inner, callback)) {
+        offenders.push(line(inner))
+      }
+    }
   }
   return offenders
 }
@@ -315,6 +370,38 @@ describe('the catch scan itself', () => {
     const plain = 'interface Props { readonly onPick: (name: string) => void }\n'
     const sync = plain + 'function F({ onPick }: Props) {\n  try { onPick(n) } catch { show() }\n}'
     expect(unnoticedCatches(file, sync)).toEqual([])
+  })
+
+  it('flags a save awaited in a transition with no catch at all', () => {
+    const transition = (body: string): string =>
+      'function f() {\n  startTransition(async () => {\n' + body + '\n  })\n}'
+    expect(scan(transition('    const r = await save()'))).toEqual([4])
+    expect(scan(transition('    await save(); await save()'))).toEqual([4, 4])
+    expect(scan(transition('    await (save() as Promise<R>)!'))).toEqual([4])
+    expect(scan(transition('    await (save() satisfies Promise<R>)'))).toEqual([4])
+    const react = 'React.startTransition(async () => {\n  await save()\n})'
+    expect(scan(react)).toEqual([3])
+    const ns = "import * as actions from '@/server/actions/things'\n"
+    expect(unnoticedCatches(file, ns + transition('    await actions.save()'))).toEqual([4])
+    expect(scan(transition('    const r = await save().catch(noticeOrThrow)'))).toEqual([])
+    expect(scan(transition('    try { await save() } catch (e) { noticeActionError(e) }'))).toEqual(
+      [],
+    )
+    expect(scan(transition('    await load()'))).toEqual([])
+    expect(scan(transition('    const later = async () => { await save() }'))).toEqual([])
+    expect(scan('async function g() {\n  await save()\n}')).toEqual([])
+  })
+
+  it('leaves a transition awaiting a prop, a runner parameter or a local function to review', () => {
+    const transition = (body: string): string =>
+      'function f() {\n  startTransition(async () => {\n' + body + '\n  })\n}'
+    const param =
+      'function run(action: () => Promise<R>) {\n  startTransition(async () => {\n    await action()\n  })\n}'
+    expect(unnoticedCatches(file, param)).toEqual([])
+    const props = 'interface Props { readonly finish: () => Promise<boolean> }\n'
+    expect(unnoticedCatches(file, props + transition('    await finish()'))).toEqual([])
+    const local = 'async function keep() {\n  await save().catch(noticeOrThrow)\n}\n'
+    expect(scan(local + transition('    await keep()'))).toEqual([])
   })
 
   it('ignores a promise that is not a prop: a hook result, a browser API, a fetch', () => {

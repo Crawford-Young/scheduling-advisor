@@ -258,6 +258,20 @@ describe('RemindersRow', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/^$/)
   })
 
+  it('shows only the reload notice when the device removal is from an older build (cybond-specs#49)', async () => {
+    const failure = new UnrecognizedActionError('Server Action not found')
+    setRemindersEnabled.mockResolvedValue({ data: { remindersEnabled: false } })
+    unsubscribe.mockRejectedValue(failure)
+    renderRow(true)
+    await userEvent.click(reminderSwitch())
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(reportError).toHaveBeenCalledWith(failure)
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+  })
+
   it('reports a thrown action and shows the error instead of crashing', async () => {
     const failure = new Error('network')
     setRemindersEnabled.mockRejectedValue(failure)

@@ -71,6 +71,16 @@ export function noticeElse<T>(value: T): (error: unknown) => T | typeof NOTICED 
   return (error) => (noticeActionError(error) ? NOTICED : value)
 }
 
+/**
+ * A `.catch` handler for a save with no failure path of its own: it settles as
+ * `NOTICED` when the notice showed, so the caller returns with the page (and any
+ * draft on it) left as it was, and rethrows any other failure unchanged.
+ */
+export function noticeOrThrow(error: unknown): typeof NOTICED {
+  if (noticeActionError(error)) return NOTICED
+  throw error
+}
+
 /** For a window `error` or `unhandledrejection` listener: an action failure no caller caught. */
 export function noticeActionErrorEvent(event: ErrorEvent | PromiseRejectionEvent): void {
   noticeActionError('reason' in event ? event.reason : event.error)

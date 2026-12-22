@@ -39,20 +39,26 @@ function errorText(result: { readonly code: SharingSetupErrorCode } | null): str
 
 function SharingSetupContent({ onClose }: { readonly onClose: () => void }): React.JSX.Element {
   const [error, setError] = useState<SetupError | null>(null)
+  // Set by a failure or by the update notice: either way "Not now" is offered.
+  const [failed, setFailed] = useState(false)
   const [isPending, startTransition] = useTransition()
 
   function answer(accept: boolean): void {
     if (isPending) return
     startTransition(async () => {
       // A thrown action (network) reads as a failed answer, never a crash; one from an
-      // older build shows only the reload notice (Escape still closes it unanswered).
+      // older build shows only the reload notice, with "Not now" still offered.
       const result = await answerSharingSetup({ accept }).catch(noticeElse(null))
-      if (result === NOTICED) return
+      if (result === NOTICED) {
+        setFailed(true)
+        return
+      }
       if (result !== null && 'data' in result) {
         onClose()
         return
       }
       const text = errorText(result)
+      setFailed(true)
       setError((current) => ({ id: (current?.id ?? 0) + 1, text }))
     })
   }
@@ -73,7 +79,7 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
         </p>
         <DialogFooter className="gap-2">
           {/* After a failure the user is never trapped: close it unanswered, it shows next visit. */}
-          {error !== null && (
+          {failed && (
             <Button type="button" variant="ghost" onClick={onClose}>
               Not now
             </Button>
