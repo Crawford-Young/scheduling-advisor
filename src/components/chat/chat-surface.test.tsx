@@ -583,21 +583,39 @@ describe('ChatSurface', () => {
       )
     })
 
-    it('lets the next message through after a send that threw', async () => {
+    it('reports a send that threw, and lets the next message through', async () => {
       const failure = new Error('send failed')
       sendMessageMock.mockRejectedValueOnce(failure)
       renderSurface()
       type('first')
-      let thrown: unknown
       await act(async () => {
-        thrown = await submitNow().catch((error: unknown) => error)
+        await expect(submitNow()).resolves.toBeUndefined()
       })
-      expect(thrown).toBe(failure)
+      expect(reportErrorMock).toHaveBeenCalledExactlyOnceWith(failure)
       type('second')
       await act(async () => {
         await submitNow()
       })
       expect(sendMessageMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('reports a card line whose send threw instead of leaving it unhandled', async () => {
+      const failure = new Error('send failed')
+      sendMessageMock.mockRejectedValueOnce(failure)
+      renderSurface()
+      await act(async () => capturedAppend?.({ role: 'user', content: '[CONFIRMED] Gym' }))
+      expect(reportErrorMock).toHaveBeenCalledExactlyOnceWith(failure)
+    })
+
+    it('reports a Retry that threw instead of leaving it unhandled', async () => {
+      const failure = new Error('retry failed')
+      regenerateMock.mockRejectedValueOnce(failure)
+      useChatError = new Error('boom')
+      renderSurface()
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
+      })
+      expect(reportErrorMock).toHaveBeenCalledExactlyOnceWith(failure)
     })
   })
 

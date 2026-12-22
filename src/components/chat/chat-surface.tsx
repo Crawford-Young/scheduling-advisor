@@ -231,8 +231,12 @@ export function ChatSurface({
     },
     onFinish: async ({ messages: finished, finishReason, isError }) => {
       const refusedNow = !isError && finishReason === REFUSED_FINISH_REASON
+      // A 409 stored and charged nothing: no reply of its own to drop (onError
+      // has taken its turn off, so the last reply is an earlier one) and no new
+      // balance to read.
+      const conflict = isError && isConflict(lastErrorRef.current)
       let kept = finished
-      if (isError || refusedNow) {
+      if ((isError && !conflict) || refusedNow) {
         // The server stores neither a failed turn (#335) nor a refused one, so
         // drop any partial text that streamed before it; Retry then resends the
         // same user turn. A failure shows useChat's own error row.
@@ -242,6 +246,7 @@ export function ChatSurface({
         }
       }
       setRefusedAfterId(refusedNow ? (kept.at(-1)?.id ?? null) : null)
+      if (conflict) return
       try {
         const balance = await getTokenBalanceAction()
         setTokenBalance(balance)
@@ -378,7 +383,7 @@ export function ChatSurface({
     setHeldCount(heldRef.current.length)
     setPressedPast(false)
     unsentRef.current = { composerText: null }
-    void runTurn(() => sendMessage({ text: next }))
+    void runTurn(() => sendMessage({ text: next })).catch(reportError)
   }, [heldCount, inFlight, finalError, stopped, pressedPast, runTurn, sendMessage])
   const lineWaiting = heldCount > 0 && stopped && !inFlight && !finalError
   const waitingNote = heldCount === 1 ? CARD_LINE_WAITING_NOTE : CARD_LINES_WAITING_NOTE
@@ -386,7 +391,7 @@ export function ChatSurface({
   // Called bare, so the click event never reaches regenerate (#486).
   const retry = React.useCallback((): void => {
     unsentRef.current = null
-    void runTurn(() => regenerate())
+    void runTurn(() => regenerate()).catch(reportError)
   }, [regenerate, runTurn])
 
   const activeConversationId = conversation?.id ?? null
@@ -468,6 +473,9 @@ export function ChatSurface({
       }
       unsentRef.current = { composerText: input }
       await runTurn(() => sendMessage({ text }, { body: { conversationId: id } }))
+    } catch (error) {
+      // The panel drops this promise too.
+      reportError(error)
     } finally {
       sendingRef.current = false
       setIsSending(false)

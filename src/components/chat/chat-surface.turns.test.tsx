@@ -6,6 +6,7 @@ import { ChatSurface } from './chat-surface'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { getTokenBalanceAction } from '@/server/actions/tokens'
 import type { ConversationMessage } from '@/server/queries/conversations'
 
 // cybond-specs#50: card lines against the real useChat and the real panel. The
@@ -176,7 +177,7 @@ async function elapse(ms: number): Promise<void> {
 
 const question: ConversationMessage = { id: 'm1', role: 'user', content: 'Plan my week' }
 // The most a line held at unmount may ask the route: it must stay a few, not a flood.
-const MOST_POSTS_PER_LINE = 12
+const MOST_POSTS_PER_LINE = 11
 const MINUTE_MS = 60_000
 
 describe('ChatSurface card lines against the real useChat', () => {
@@ -495,6 +496,21 @@ describe('ChatSurface card lines against the real useChat', () => {
     await resolveAction()
     expect(posts).toEqual([])
     expect(reportErrorMock).toHaveBeenCalledExactlyOnceWith(failure)
+  })
+
+  it('leaves the balance alone after a 409, and keeps the reply before it', async () => {
+    const reply: ConversationMessage = { id: 'm2', role: 'assistant', content: 'Here is a plan' }
+    render(surface({ history: [question, reply] }))
+    vi.mocked(getTokenBalanceAction).mockClear()
+    const dispatch = vi.spyOn(window, 'dispatchEvent')
+    nextStatus = 409
+    await type('Hello')
+    expect(screen.getByRole('textbox')).toHaveValue('Hello')
+    expect(screen.getByText('Here is a plan')).toBeInTheDocument()
+    expect(getTokenBalanceAction).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'token-balance-changed' }),
+    )
   })
 
   it('says the card responses are waiting when more than one is held', async () => {
