@@ -1464,6 +1464,47 @@ describe('showRepeatOn prop (cybond-specs#19)', () => {
     expect('recurrence' in payload).toBe(false)
   })
 
+  // A draft kept after a failed save (#49) reopens with the days it had picked.
+  it('seeds the picked days from initialValues.repeatOn and submits them untouched', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          showRepeatOn: true,
+          onSubmit,
+          initialValues: { ...createValues, repeatOn: [5, 1] },
+        })}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Monday' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Friday' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Tuesday' })).toHaveAttribute('aria-pressed', 'false')
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect((onSubmit.mock.calls[0]![0] as EventFormValues).repeatOn).toEqual([1, 5])
+  })
+
+  it('lets a seeded day be unpicked before the save', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          showRepeatOn: true,
+          onSubmit,
+          initialValues: { ...createValues, repeatOn: [1, 5] },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Monday' }))
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect((onSubmit.mock.calls[0]![0] as EventFormValues).repeatOn).toEqual([5])
+  })
+
   it('omits repeatOn when no day is picked', async () => {
     const onSubmit = vi.fn()
     const user = userEvent.setup()

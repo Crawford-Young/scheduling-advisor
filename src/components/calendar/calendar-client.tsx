@@ -671,6 +671,9 @@ export function CalendarClient({
     const persisted = events.find((e) => e.id === target.id)
     const keepDraft = (): void => {
       editSavedRef.current = false
+      // The save's close already handed focus back to the opener and forgot it:
+      // remember it again, so closing the kept draft returns there too.
+      rememberEditOpener()
       setEditDraft({ ...toEventFormValues(target, persisted, seededFixed), ...values })
       setEditTarget(target)
     }

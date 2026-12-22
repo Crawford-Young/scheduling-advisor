@@ -140,6 +140,7 @@ export interface EventFormValues {
    * "Repeat on…" (cybond-specs#19): extra Sunday-first weekdays of the event's
    * own week, each saved as a separate one-off copy. Emitted only where
    * `showRepeatOn` is set, the event does not repeat, and a day is picked.
+   * In `initialValues` it seeds the picked days.
    */
   readonly repeatOn?: readonly number[]
   /**
@@ -794,7 +795,10 @@ export function EventFormDialog({
   const seededVariants = initialValues?.dayVariants ?? []
   const [dayVariants, setDayVariants] = React.useState<readonly DayVariant[]>(seededVariants)
   // "Repeat on…" extra weekdays (cybond-specs#19); kept while hidden, sent only while shown.
-  const [repeatOn, setRepeatOn] = React.useState<number[]>([])
+  // Seeded from `initialValues`, so a draft kept after a failed save (#49) keeps its days.
+  const [repeatOn, setRepeatOn] = React.useState<number[]>(() =>
+    [...(initialValues?.repeatOn ?? [])].sort((a, b) => a - b),
+  )
 
   // ── Habit tracking ──────────────────────────────────────────────────────
   // #798: until the person flips the switch (or the dialog is seeded with a value), tracking

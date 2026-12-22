@@ -236,6 +236,7 @@ interface WeekCalendarViewProps {
   readonly onEventResize?: (e: MockLibEvent) => void
   readonly onEventDelete?: (e: MockLibEvent) => void
   readonly onEventEdit?: (e: MockLibEvent) => void
+  readonly onEventClick?: (piece: MockLibEvent, ctx: { readonly source: MockLibEvent }) => void
   readonly onEventDuplicate?: (e: MockLibEvent) => void
   readonly onEventCreate?: (e: MockCreatePayload) => void
   readonly hoverShrinkCreate?: boolean
@@ -724,6 +725,31 @@ vi.mock('@/lib/ui', () => {
         <button type="button" onClick={() => props.onEventEdit?.(STUB_EDIT_LIB_EVENT)}>
           trigger-edit
         </button>
+        {/* An all-day chip's press (#871): the client opens the edit dialog itself. */}
+        <button
+          type="button"
+          onClick={() => props.onEventClick?.(STUB_EDIT_LIB_EVENT, { source: STUB_EDIT_LIB_EVENT })}
+        >
+          trigger-all-day-chip
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const chip = { ...STUB_EDIT_LIB_EVENT, id: 'evt-locked', locked: true }
+            props.onEventClick?.(chip, { source: chip })
+          }}
+        >
+          trigger-all-day-chip-fixed
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const chip = { ...STUB_EDIT_LIB_EVENT, allDay: false }
+            props.onEventClick?.(chip, { source: chip })
+          }}
+        >
+          trigger-timed-chip
+        </button>
         {/* The library's Shift-press "recurrence select" release (cybond-specs#26). */}
         <button
           type="button"
@@ -1003,6 +1029,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-initial-remind={String(props.initialValues?.remindMinutesBefore ?? '')}
         data-initial-freq={props.initialValues?.recurrence?.freq ?? ''}
         data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
+        data-initial-repeat-on={(props.initialValues?.repeatOn ?? []).join(',')}
         data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
         data-show-repeat-on={String(props.showRepeatOn ?? '')}
         data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
@@ -4596,6 +4623,68 @@ describe('CalendarClient — a save from an older build', () => {
     expect(dialog.dataset.initialDescription).toBe('leg day')
   })
 
+  it('hands focus back to the all-day chip when its edit dialog closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const chip = screen.getByRole('button', { name: 'trigger-all-day-chip' })
+    await user.click(chip)
+    await findKeptDraft('edit')
+
+    const close = screen.getByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(chip).toHaveFocus()
+  })
+
+  // A timed chip's press opens the library's own popover, so the client opens nothing.
+  it('opens no edit dialog for a timed chip', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-timed-chip' }))
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+  })
+
+  it('asks before a fixed all-day chip opens its edit, and opens it on Edit anyway', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-all-day-chip-fixed' }))
+    const confirm = await screen.findByRole('alertdialog')
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    await user.click(within(confirm).getByRole('button', { name: 'Edit anyway' }))
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialFixed).toBe('true')
+  })
+
+  it('leaves a fixed all-day chip closed on Cancel, with focus back on the chip', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const chip = screen.getByRole('button', { name: 'trigger-all-day-chip-fixed' })
+    await user.click(chip)
+    const confirm = await screen.findByRole('alertdialog')
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    await waitFor(() => expect(chip).toHaveFocus())
+  })
+
+  it('hands focus back to the all-day chip when its kept edit closes', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    const chip = screen.getByRole('button', { name: 'trigger-all-day-chip' })
+    await user.click(chip)
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    await findKeptDraft('edit')
+
+    const close = screen.getByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(chip).toHaveFocus()
+  })
+
   it.each([
     ['an event', createEventMock, 'event-form-save', STUB_EDIT_VALUES],
     ['repeated events', createEventsMock, 'event-form-save-repeat-on', STUB_REPEAT_ON_VALUES],
@@ -4616,6 +4705,7 @@ describe('CalendarClient — a save from an older build', () => {
       expect(dialog.dataset.initialDescription).toBe(typed.description ?? '')
       expect(dialog.dataset.initialFreq).toBe(typed.recurrence?.freq ?? '')
       expect(dialog.dataset.initialWeekdays).toBe((typed.recurrence?.weekdays ?? []).join(','))
+      expect(dialog.dataset.initialRepeatOn).toBe((typed.repeatOn ?? []).join(','))
       expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(typed.details ?? null)
     },
   )
