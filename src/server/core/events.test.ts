@@ -215,6 +215,57 @@ describe('updateEventFor', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
+  // #423: a title stored past MAX_TITLE_LENGTH before the cap (a long series
+  // title filled into its occurrences) must not block an edit that leaves it alone.
+  const LEGACY_TITLE = 'x'.repeat(250)
+
+  it('saves a move of an event whose stored title is past the cap, and keeps that title', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow({ title: LEGACY_TITLE })])
+    const moved = storedRow({
+      title: LEGACY_TITLE,
+      startAt: new Date('2026-01-05T20:00:00.000Z'),
+      endAt: new Date('2026-01-05T21:00:00.000Z'),
+    })
+    mockUpdateReturning.mockResolvedValueOnce([moved])
+
+    const result = await updateEventFor(USER_B, {
+      id: EVENT_ID,
+      startAt: '2026-01-05T20:00:00.000Z',
+      endAt: '2026-01-05T21:00:00.000Z',
+    })
+
+    expect(result).toEqual({ data: moved })
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect('title' in written).toBe(false)
+    expect(written.startAt).toEqual(new Date('2026-01-05T20:00:00.000Z'))
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWNED_BY_B)
+  })
+
+  it('still refuses a sent title past the cap, on a row stored past it too', async () => {
+    mockSelectLimit.mockResolvedValue([storedRow({ title: LEGACY_TITLE })])
+
+    expect(await updateEventFor(USER_B, { id: EVENT_ID, title: 'y'.repeat(201) })).toHaveProperty(
+      'error',
+    )
+    expect(await updateEventFor(USER_B, { id: EVENT_ID, title: LEGACY_TITLE })).toHaveProperty(
+      'error',
+    )
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('still refuses to move a fixed event whose stored title is past the cap', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow({ title: LEGACY_TITLE, fixed: true })])
+
+    const result = await updateEventFor(USER_B, {
+      id: EVENT_ID,
+      startAt: '2026-01-05T20:00:00.000Z',
+      endAt: '2026-01-05T21:00:00.000Z',
+    })
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
   it('merges over the stored row and re-validates before writing', async () => {
     mockSelectLimit.mockResolvedValueOnce([storedRow()])
 

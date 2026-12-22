@@ -653,12 +653,14 @@ export function CalendarClient({
     target: LibraryCalendarEvent,
     values: EventFormValues,
     seededFixed: boolean,
-    persisted: StoredTime | undefined,
+    persisted: (StoredTime & { readonly title: string }) | undefined,
   ): void {
     startTransition(async () => {
       const result = await updateEvent({
         id: target.id,
-        title: values.title,
+        // Only a title the person changed: one stored past the cap before it
+        // existed (#423) is never sent back, so the rest of the edit saves.
+        ...(values.title === persisted?.title ? {} : { title: values.title }),
         // No time while the event stays fixed as the dialog showed it (its time
         // read-only), nor while it reads as stored; the new time otherwise.
         ...editTimeFields(values, seededFixed, persisted),

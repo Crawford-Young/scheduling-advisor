@@ -6,7 +6,12 @@ import { events, goals } from '@/db/schema'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
-import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
+import {
+  MAX_TITLE_LENGTH,
+  createEventSchema,
+  updateEventSchema,
+  deleteEventSchema,
+} from '@/lib/schemas/event'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
@@ -217,9 +222,11 @@ export async function updateEventFor(
   // endAt>startAt cross-field invariant it can't see — e.g. an endAt-only
   // edit could otherwise invert a previously-valid row. Merge the input over
   // the stored row and re-validate the WHOLE object against the full create
-  // schema BEFORE writing.
+  // schema BEFORE writing. A sent title already met its cap in updateEventSchema;
+  // a stored one from before the cap (#423) stands in cut to it, so it never
+  // blocks an edit that leaves it alone, and the write keeps it whole.
   const merged = {
-    title: fields.title !== undefined ? fields.title : current.title,
+    title: (fields.title ?? current.title).slice(0, MAX_TITLE_LENGTH),
     startAt:
       fields.startAt !== undefined ? fields.startAt : (current.startAt?.toISOString() ?? null),
     endAt: fields.endAt !== undefined ? fields.endAt : (current.endAt?.toISOString() ?? null),

@@ -874,7 +874,8 @@ describe('useEventActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
     const payload = updateEventMock.mock.calls[0]![0]
-    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist' })
+    expect(payload).toMatchObject({ id: 'evt-1' })
+    expect(payload).not.toHaveProperty('title')
     // Fixed was left as seeded, so the save sends no `fixed` either (#943).
     expect(payload).not.toHaveProperty('fixed')
     expect(payload).not.toHaveProperty('startAt')
@@ -916,7 +917,8 @@ describe('useEventActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
     const payload = updateEventMock.mock.calls[0]![0] as Record<string, unknown>
-    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist' })
+    expect(payload).toMatchObject({ id: 'evt-1' })
+    expect(payload).not.toHaveProperty('title')
     for (const key of ['startAt', 'endAt', 'allDay']) {
       expect(payload).not.toHaveProperty(key)
     }
@@ -988,7 +990,8 @@ describe('useEventActions — Fixed from a stale dialog (#943)', () => {
   // Fixed it left on does not fix the event again.
   it('an untouched save from a dialog opened before the event was unfixed sends no fixed or time', async () => {
     const payload = await saveAfterFixedElsewhere(true, false, 'event-save-untouched')
-    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist' })
+    expect(payload).toMatchObject({ id: 'evt-1' })
+    expect(payload).not.toHaveProperty('title')
     expect(payload).not.toHaveProperty('fixed')
     expect(payload).not.toHaveProperty('startAt')
     expect(payload).not.toHaveProperty('endAt')
@@ -1044,7 +1047,8 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     const payload = updateSeriesMock.mock.calls[0]![0]
-    expect(payload).toMatchObject({ id: 'series-1', title: 'Stretch' })
+    expect(payload).toMatchObject({ id: 'series-1' })
+    expect(payload).not.toHaveProperty('title')
     // Fixed was left as seeded, so the save sends no `fixed` either (#933).
     expect(payload).not.toHaveProperty('fixed')
     for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
@@ -1071,7 +1075,8 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     const payload = updateSeriesMock.mock.calls[0]![0]
-    expect(payload).toMatchObject({ id: 'series-1', title: 'Stretch' })
+    expect(payload).toMatchObject({ id: 'series-1' })
+    expect(payload).not.toHaveProperty('title')
     expect(payload).not.toHaveProperty('fixed')
     for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
   })
@@ -1901,6 +1906,115 @@ describe('useSeriesActions', () => {
 // #393: the series dialog seeds and stores the slot's WALL-CLOCK length. The
 // anchor for a weekly series is today, so on a DST change day the real length
 // differs from the shown one. TZ is America/New_York for this whole file.
+// #423: a title stored past the cap (200) before it existed. A save that leaves
+// the title as the dialog showed it sends none, so the server keeps it whole and
+// every other edit still saves; a title the person changed is sent as typed.
+describe('a title stored past the cap (#423)', () => {
+  const LEGACY_TITLE = 'x'.repeat(250)
+  const TITLE_REFUSED = {
+    error: {
+      formErrors: [],
+      fieldErrors: { title: ['Too big: expected string to have <=200 characters'] },
+    },
+  }
+
+  beforeEach(() => {
+    refreshMock.mockClear()
+    updateEventMock.mockClear().mockResolvedValue({ data: {} })
+    updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
+    toastErrorMock.mockClear()
+  })
+
+  it('a series save that leaves the title alone sends no title', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ title: LEGACY_TITLE })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-new-target' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).toMatchObject({ id: 'series-1', weeklyTarget: 5 })
+    expect(payload).not.toHaveProperty('title')
+    expect(refreshMock).toHaveBeenCalled()
+  })
+
+  it('a series save compares the title with the one the dialog opened with', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    // Renamed elsewhere while the dialog showed the old title.
+    rerender(<SeriesHarness series={makeSeries({ title: 'Renamed' })} />)
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('title')
+  })
+
+  it('a series save with a changed title sends it', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ title: LEGACY_TITLE })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ title: 'Edited stretch' })
+  })
+
+  it('a refused title says so, and keeps the dialog open', async () => {
+    updateSeriesMock.mockResolvedValueOnce(TITLE_REFUSED)
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('A title can be up to 200 characters'),
+    )
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('another field refusal keeps the plain message', async () => {
+    updateSeriesMock.mockResolvedValueOnce({
+      error: { formErrors: [], fieldErrors: { location: ['Too big'] } },
+    })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not save series'))
+  })
+
+  it('an event save that leaves the title alone sends no title', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ title: LEGACY_TITLE })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    const payload = updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).toMatchObject({ id: 'evt-1' })
+    expect(payload).not.toHaveProperty('title')
+  })
+
+  it('an event save with a changed title sends it', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ title: LEGACY_TITLE })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({ title: 'Edited event' })
+  })
+
+  it('a refused event title says so, and keeps the dialog open', async () => {
+    updateEventMock.mockResolvedValueOnce(TITLE_REFUSED)
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('A title can be up to 200 characters'),
+    )
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+  })
+})
+
 describe('useSeriesActions across a DST change (#393)', () => {
   beforeEach(() => {
     updateSeriesMock.mockClear().mockResolvedValue({ data: {} })

@@ -1287,11 +1287,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // A stored zone from before #299 (a raw offset) may no longer parse; it must
   // not block an edit that leaves the zone alone, so only a sent zone is checked.
   // The same goes for text stored before the caps (#871): only sent text is checked.
-  // The title is required, so a stored one stands in cut to its cap (#423); the
-  // write keeps it whole.
+  // The title is required, so it is always checked, cut to its cap: a sent one
+  // already met the cap in updateSeriesSchema, and a stored one from before the
+  // cap (#423) stands in cut to it. The write keeps a stored title whole.
   const revalidated = createSeriesSchema.safeParse({
     ...merged,
-    title: fields.title === undefined ? merged.title.slice(0, MAX_TITLE_LENGTH) : merged.title,
+    title: merged.title.slice(0, MAX_TITLE_LENGTH),
     timeZone: fields.timeZone === undefined ? undefined : merged.timeZone,
     description: fields.description === undefined ? undefined : merged.description,
     location: fields.location === undefined ? undefined : merged.location,
