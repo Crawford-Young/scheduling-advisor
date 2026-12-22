@@ -29,6 +29,8 @@ export const DENY_SIGNAL_PREFIX = `${DENY_SIGNAL} `
 const RECURRING_NOTE = ' (recurring)'
 const SUMMARY_PART_SEPARATOR = ' · '
 const CLIPPED_MARK = '…'
+/** The first half of a surrogate pair, left at the end of a cut that split the pair. */
+const TRAILING_HIGH_SURROGATE = /[\uD800-\uDBFF]$/
 
 /** The day and times an event line ends with, at their longest. */
 const LONGEST_EVENT_TAIL = ` — 2000-01-01 00:00–00:00${RECURRING_NOTE}`
@@ -89,11 +91,16 @@ export function actionCardSummary({ action, date, time, detail }: ActionCardFiel
   return [action, date, time, detail].filter(Boolean).join(SUMMARY_PART_SEPARATOR)
 }
 
-/** A summary cut to what a record-only line has room for. */
+/**
+ * A summary cut to what a record-only line has room for, by code point: a cut
+ * that falls between the two halves of a surrogate pair (an emoji) drops the
+ * pair whole. A lone half is no text, and Postgres refuses to read it back out
+ * of the json column, which would break every later turn of the chat.
+ */
 function clipped(summary: string): string {
-  return summary.length > MAX_CARD_SUMMARY_LENGTH
-    ? `${summary.slice(0, MAX_CARD_SUMMARY_LENGTH - CLIPPED_MARK.length)}${CLIPPED_MARK}`
-    : summary
+  if (summary.length <= MAX_CARD_SUMMARY_LENGTH) return summary
+  const cut = summary.slice(0, MAX_CARD_SUMMARY_LENGTH - CLIPPED_MARK.length)
+  return `${cut.replace(TRAILING_HIGH_SURROGATE, '')}${CLIPPED_MARK}`
 }
 
 /** The line a card sends once its write has happened. */

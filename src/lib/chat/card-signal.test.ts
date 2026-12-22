@@ -155,6 +155,28 @@ describe('card lines (cybond-specs#52)', () => {
     }
   })
 
+  // A cut inside a surrogate pair leaves a lone surrogate, which Postgres
+  // refuses to read back out of the json column, breaking every later turn.
+  it('never splits an emoji at the clip: the line stays well-formed and within the cap', () => {
+    const kept = MAX_CARD_SUMMARY_LENGTH - '…'.length
+    const across = `${'y'.repeat(kept - 1)}🏋️ then stretch for ten minutes`
+    const before = `${'y'.repeat(kept - 2)}😀 then stretch for ten minutes`
+    for (const [summary, clip] of [
+      [across, `${'y'.repeat(kept - 1)}…`],
+      [before, `${'y'.repeat(kept - 2)}😀…`],
+    ] as const) {
+      for (const [line, prefix] of [
+        [denyLine(summary, ''), '[DENY] '],
+        [confirmedLine(summary), '[CONFIRMED] '],
+      ] as const) {
+        expect(line).toBe(`${prefix}${clip}`)
+        expect(line.isWellFormed()).toBe(true)
+        expect(line.length).toBeLessThanOrEqual(prefix.length + MAX_CARD_SUMMARY_LENGTH)
+        expect(isRecordOnlySignal(line)).toBe(true)
+      }
+    }
+  })
+
   it('keeps the whole action in a confirm line, which always gets a reply', () => {
     const long = 'z'.repeat(MAX_CARD_SUMMARY_LENGTH * 2)
     expect(confirmLine(long)).toBe(`[CONFIRM] ${long}`)

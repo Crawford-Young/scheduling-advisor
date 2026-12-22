@@ -1,4 +1,5 @@
 import type { SystemModelMessage } from 'ai'
+import { isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
 import { extractText } from '@/lib/chat/message-content'
 
@@ -66,6 +67,24 @@ export function toModelTurns(rows: readonly StoredTurn[]): Turn[] {
     turns.pop()
   }
   return turns
+}
+
+/**
+ * Whether stored rows (oldest first) end on a user question no reply has
+ * answered: a turn that failed or was cut off (cybond-specs#52). Reading back
+ * from the newest row, cut-off markers, empty rows and card lines that only
+ * record are passed over; any assistant row, an empty tool-only one included,
+ * is a reply. A card line sent past such a question takes the paid path, so
+ * its reply answers the question too instead of leaving it stranded.
+ */
+export function endsUnanswered(rows: readonly StoredTurn[]): boolean {
+  for (const row of [...rows].reverse()) {
+    if (row.role === 'assistant') return false
+    if (row.role !== 'user') continue
+    const text = extractText(row.content)
+    if (text !== '' && !isRecordOnlySignal(text)) return true
+  }
+  return false
 }
 
 /**

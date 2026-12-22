@@ -289,6 +289,13 @@ function lastModelTurns(): unknown {
   return vi.mocked(streamText).mock.calls.at(-1)?.[0].messages
 }
 
+/** Rows already in the conversation, oldest first, as an earlier session left them. */
+function seed(rows: ReadonlyArray<readonly [string, unknown]>): void {
+  for (const [role, content] of rows) {
+    store.rows.push({ id: randomUUID(), conversationId: CONVO_ID, role, content, seq: ++store.seq })
+  }
+}
+
 /** The UI stream chunks of a response body, by type. */
 function chunkTypes(body: string): string[] {
   return body
@@ -517,6 +524,26 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     ])
   })
 
+  it('two identical cards confirmed in a row both reach the model', async () => {
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeEvent', input: STANDUP },
+        { id: 'c2', name: 'proposeEvent', input: STANDUP },
+      ]),
+      ANSWERED,
+    ]
+    await send('Book two standups')
+    await send(CONFIRMED_STANDUP)
+    await send(CONFIRMED_STANDUP)
+    await send('Thanks')
+    expect(lastModelTurns()).toEqual([
+      {
+        role: 'user',
+        content: `Book two standups\n${CONFIRMED_STANDUP}\n${CONFIRMED_STANDUP}\nThanks`,
+      },
+    ])
+  })
+
   it('the next turn carries an older bare denial to the model', async () => {
     model.plan = [
       toolStep([{ id: 'c1', name: 'proposeEvent', input: STANDUP }], 'How about 9?'),
@@ -577,5 +604,86 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     expect(answer.status).toBe(409)
     expect(stored()).toEqual([])
     expect(model.calls).toBe(0)
+  })
+})
+
+// A card line can be sent past a turn that failed or was cut off (the client
+// lets it by once its Retry is passed over). Recorded with no model call, it
+// would strand that question: never answered, and its Retry gone. So a line
+// records only when no unanswered question comes before it; otherwise it takes
+// the normal paid path, and that one reply answers the question too.
+describe('POST /api/chat: a card line behind an unanswered question (cybond-specs#52)', () => {
+  const QUESTION = 'What is on Tuesday?'
+
+  it('after a failed turn, the line gets a reply that answers the stranded question', async () => {
+    await send(QUESTION)
+    expect(stored()).toEqual([{ role: 'user', content: QUESTION }])
+    model.plan = [ANSWERED]
+    model.calls = 0
+    const answer = await send(CONFIRMED_STANDUP)
+    expect(answer.status).toBe(200)
+    expect(model.calls).toBe(1)
+    expect(charges).toHaveBeenCalledOnce()
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: `${QUESTION}\n${CONFIRMED_STANDUP}` },
+    ])
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Done.' })
+  })
+
+  it.each([
+    [
+      'a turn cut off',
+      [
+        ['user', QUESTION],
+        ['cut_off', ''],
+      ],
+    ],
+    [
+      'an earlier card line',
+      [
+        ['user', QUESTION],
+        ['user', DENY_LUNCH],
+      ],
+    ],
+  ] as const)('looks past %s to the stranded question', async (_, rows) => {
+    seed(rows)
+    model.plan = [ANSWERED]
+    await send(CONFIRMED_STANDUP)
+    expect(model.calls).toBe(1)
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Done.' })
+  })
+
+  it.each([
+    [
+      'a reply',
+      [
+        ['user', QUESTION],
+        ['assistant', 'Nothing yet.'],
+      ],
+    ],
+    [
+      'a card alone (its empty reply row)',
+      [
+        ['user', 'Book a standup'],
+        ['assistant', ''],
+      ],
+    ],
+    ['nothing at all', []],
+  ] as const)('still records with no model call after %s', async (_, rows) => {
+    seed(rows)
+    const answer = await send(CONFIRMED_STANDUP)
+    expect(answer.status).toBe(200)
+    expect(model.calls).toBe(0)
+    expect(charges).not.toHaveBeenCalled()
+    expect(stored().at(-1)).toEqual({ role: 'user', content: CONFIRMED_STANDUP })
+  })
+
+  it('takes the paid path at zero balance too: a 402, and the line is not stored', async () => {
+    seed([['user', QUESTION]])
+    vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
+    const answer = await send(DENY_STANDUP)
+    expect(answer.status).toBe(402)
+    expect(model.calls).toBe(0)
+    expect(stored()).toEqual([{ role: 'user', content: QUESTION }])
   })
 })

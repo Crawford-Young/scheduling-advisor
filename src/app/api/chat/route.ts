@@ -29,7 +29,7 @@ import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/mo
 import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
-import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
+import { buildChatInstructions, endsUnanswered, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
@@ -246,7 +246,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   // history and answered with no model call, so it reads no balance and is
   // never charged. It still takes the limiter, the lock and the dedupe below,
   // so the card-line queue's 409 retry and the one-row store hold for it too.
-  const recordOnly = isRecordOnlySignal(lastMessage.content)
+  // Set under the lock, below: a line sent past a question that failed or was
+  // cut off takes the paid path, so its reply answers that question too.
+  let recordOnly = false
   // A Retry after a refused or failed turn resends the user turn the first
   // request stored; storing it again doubles the question (#334, #353). A
   // Retry whose turn ended answered (a proxy's 502 after the route had the
@@ -267,6 +269,9 @@ export async function POST(req: NextRequest): Promise<Response> {
     // miss a turn that ended in between and spent the last credit. It still
     // runs before anything is stored or run. A read that throws refuses the
     // turn, like a store that fails below.
+    recordOnly =
+      isRecordOnlySignal(lastMessage.content) &&
+      !endsUnanswered(await readReplayHistory(conversationId, mode.historyLimit))
     if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })

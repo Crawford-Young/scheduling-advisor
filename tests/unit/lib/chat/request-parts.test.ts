@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
+import { buildChatInstructions, endsUnanswered, toModelTurns } from '@/lib/chat/request-parts'
 import {
   ADVISOR_HISTORY_LIMIT,
   ADVISOR_MAX_STEPS,
@@ -154,6 +154,19 @@ describe('toModelTurns, a doubled stored user turn (#396)', () => {
     ])
   })
 
+  it('replays both of two identical confirmed card lines (cybond-specs#52)', () => {
+    const logged = '[CONFIRMED] Logged 5 km for Running on 2027-01-05'
+    expect(
+      toModelTurns([
+        { role: 'user', content: 'Log both runs' },
+        { role: 'assistant', content: '' },
+        { role: 'user', content: logged },
+        { role: 'user', content: logged },
+        { role: 'user', content: 'Thanks' },
+      ]),
+    ).toEqual([{ role: 'user', content: `Log both runs\n${logged}\n${logged}\nThanks` }])
+  })
+
   it('treats an empty tool-only reply row as a reply between the two', () => {
     expect(
       toModelTurns([
@@ -162,5 +175,48 @@ describe('toModelTurns, a doubled stored user turn (#396)', () => {
         { role: 'user', content: 'Hi' },
       ]),
     ).toEqual([{ role: 'user', content: 'Hi\nHi' }])
+  })
+})
+
+describe('endsUnanswered (cybond-specs#52)', () => {
+  const QUESTION = { role: 'user', content: 'What is on Tuesday?' }
+  const CARD_LINE = { role: 'user', content: '[CONFIRMED] Standup — 2027-01-05 09:00–10:00' }
+
+  it('is true when a question is the newest turn', () => {
+    expect(endsUnanswered([{ role: 'assistant', content: 'Hi' }, QUESTION])).toBe(true)
+  })
+
+  it('looks past cut-off markers, empty rows and card lines that only record', () => {
+    expect(
+      endsUnanswered([
+        QUESTION,
+        { role: 'cut_off', content: '' },
+        { role: 'user', content: '' },
+        CARD_LINE,
+        { role: 'user', content: '[DENY]' },
+      ]),
+    ).toBe(true)
+  })
+
+  it('reads a structured legacy question by its text', () => {
+    expect(endsUnanswered([{ role: 'user', content: [{ type: 'text', text: 'Plan it' }] }])).toBe(
+      true,
+    )
+  })
+
+  it('is false once any reply follows, an empty tool-only one included', () => {
+    expect(endsUnanswered([QUESTION, { role: 'assistant', content: 'Nothing yet.' }])).toBe(false)
+    expect(endsUnanswered([QUESTION, { role: 'assistant', content: '' }, CARD_LINE])).toBe(false)
+  })
+
+  it('is false for no history, or card lines alone', () => {
+    expect(endsUnanswered([])).toBe(false)
+    expect(endsUnanswered([CARD_LINE])).toBe(false)
+  })
+
+  it('treats a line that gets a reply as a question', () => {
+    expect(
+      endsUnanswered([{ role: 'user', content: '[DENY] Standup — 2027-01-05 reason: too early' }]),
+    ).toBe(true)
   })
 })
