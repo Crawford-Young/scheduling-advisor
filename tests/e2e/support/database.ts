@@ -1990,8 +1990,6 @@ export async function seedGear(userId: string, rows: readonly GearSeed[]): Promi
         userId,
         name: row.name,
         nameKey: row.name.toLowerCase(),
-        // Redundant since 0060 (the column defaults to 'other'); the step-2 drop removes this key.
-        activityGroup: 'other' as const,
         seriesId: row.seriesId ?? null,
         createdAt: new Date(first + index),
       })),

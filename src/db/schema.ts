@@ -20,7 +20,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
 import { MAX_TEMPLATE_NAME_LENGTH, MAX_TEMPLATE_TITLE_LENGTH } from '@/lib/event-templates'
-import { GEAR_GROUPS, MAX_GEAR_NAME_LENGTH, type GearGroup } from '@/lib/gear'
+import { MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import {
   GOOGLE_CALENDAR_ACCESS_ROLES,
   GOOGLE_LINK_KINDS,
@@ -33,6 +33,7 @@ import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
+import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { McpScope } from '@/server/mcp/actor'
 
 // ── Auth.js v5 required tables ────────────────────────────────────────────────
@@ -288,6 +289,10 @@ export const promotionGrants = pgTable(
 // A habit is a series with `tracked = true` (never a standalone event); the old
 // `activities` template table was dropped in migration 0028 (habits slice 2).
 
+// The range the write schema allows a weekly target (src/lib/schemas/tracking.ts),
+// held on both tables that store one.
+const WEEKLY_TARGET_RANGE = sql.raw(`BETWEEN ${MIN_WEEKLY_TARGET} AND ${MAX_WEEKLY_TARGET}`)
+
 export const eventSeries = pgTable(
   'event_series',
   {
@@ -363,6 +368,8 @@ export const eventSeries = pgTable(
   },
   (t) => [
     check('event_series_day_variants_array', sql`jsonb_typeof(${t.dayVariants}) = 'array'`),
+    // NULL passes. Added NOT VALID by migration 0062 (#208).
+    check('event_series_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('event_series_merged_into_id_idx').on(t.mergedIntoId),
   ],
 )
@@ -420,8 +427,10 @@ export const events = pgTable(
   // (user_id, end_at) serves the due-reminder read, which runs on every
   // navigation: its `end_at > now` is the index range, so it reads only rows
   // not yet ended, where (user_id, start_at) walked every past row (#657).
-  // Migration 0059.
+  // Migration 0059. The weekly target holds the write schema's range or NULL;
+  // added NOT VALID by migration 0062 (#208), like the series' own.
   (t) => [
+    check('events_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('events_user_start_idx').on(t.userId, t.startAt),
     index('events_user_series_start_idx').on(t.userId, t.seriesId, t.startAt),
     index('events_series_id_idx').on(t.seriesId),
@@ -775,9 +784,6 @@ export const seriesMergeEvents = pgTable(
 // the item is shown. OWNER-ONLY: never in a friend, profile, search, Cy or MCP
 // shape (tests/unit/gear-privacy.test.ts, docs/agents/gear.md). Account
 // deletion cascades.
-// What an insert that leaves out the old group column stores (migration 0060, #786).
-const GEAR_DEFAULT_GROUP: GearGroup = 'other'
-const GEAR_GROUP_LITERALS = sql.raw(GEAR_GROUPS.map((group) => `'${group}'`).join(','))
 const GEAR_NAME_LENGTH_RANGE = sql.raw(`BETWEEN 1 AND ${MAX_GEAR_NAME_LENGTH}`)
 
 export const userGear = pgTable(
@@ -789,11 +795,6 @@ export const userGear = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     nameKey: text('name_key').notNull(),
-    // On its way out (#786): an insert that leaves it out stores 'other'
-    // (migration 0060) until the contract migration drops it and its CHECK.
-    activityGroup: text('activity_group', { enum: GEAR_GROUPS })
-      .notNull()
-      .default(GEAR_DEFAULT_GROUP),
     // The series this item is shown under (#758). Null, an unmarked series or a
     // deleted one (the FK nulls it) all mean Other: no item is ever lost.
     seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),
@@ -802,7 +803,6 @@ export const userGear = pgTable(
   (t) => [
     unique('user_gear_user_name_key_unique').on(t.userId, t.nameKey),
     index('user_gear_series_id_idx').on(t.seriesId),
-    check('user_gear_activity_group_valid', sql`${t.activityGroup} IN (${GEAR_GROUP_LITERALS})`),
     check('user_gear_name_length', sql`char_length(${t.name}) ${GEAR_NAME_LENGTH_RANGE}`),
     check('user_gear_name_key_length', sql`char_length(${t.nameKey}) ${GEAR_NAME_LENGTH_RANGE}`),
   ],

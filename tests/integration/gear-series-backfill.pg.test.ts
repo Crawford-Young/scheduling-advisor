@@ -14,6 +14,7 @@ import { sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { userGear } from '@/db/schema'
 import { resetDatabase } from '../e2e/support/database'
+import { restoreActivityGroup } from './support/gear-activity-group'
 import {
   GEAR,
   MAPPED_SERIES,
@@ -37,6 +38,8 @@ async function runBackfill(): Promise<void> {
 
 beforeAll(async () => {
   await resetDatabase()
+  // Back to before 0061, which dropped the old group column this migration reads.
+  await restoreActivityGroup()
 })
 
 beforeEach(async () => {
