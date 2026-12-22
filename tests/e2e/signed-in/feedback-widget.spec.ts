@@ -1,4 +1,4 @@
-import { test as plain, expect as plainExpect } from '@playwright/test'
+import { test as plain, expect as plainExpect, type Locator } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { FEEDBACK_SEND_FAILED } from '@/lib/feedback-submit'
 import { axeViolations } from '../support/axe'
@@ -29,6 +29,18 @@ const SETTLE_TIMEOUT_MS = 10_000
 const THEMES = ['light', 'dark'] as const
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const MIN_TAP_TARGET_PX = 44
+
+/**
+ * The dialog opens at once and the capture runs behind it, for seconds on a dense week or a
+ * loaded runner. So wait on the dialog's own "Capturing screenshot…" line, then look at the
+ * result: a capture that failed fails here at once, not at the end of a long wait.
+ */
+async function expectScreenshotCaptured(dialog: Locator): Promise<void> {
+  await plainExpect(dialog.getByText('Capturing screenshot…')).toHaveCount(0, {
+    timeout: SUBMIT_TIMEOUT_MS,
+  })
+  await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+}
 
 test('a signed-in non-admin gets no Report button and a bare 404 from the route', async ({
   page,
@@ -77,15 +89,17 @@ for (const theme of THEMES) {
         // second click while the capture runs finds no "Report" button (it is renamed, then
         // the open dialog hides the page) and used to hang until the retry window ended.
         const capturing = page.getByRole('button', { name: 'Capturing…' })
+        // So a try that ended before a slow page showed either looks again before it clicks.
         await plainExpect(async () => {
-          await page
-            .getByRole('button', { name: 'Report', exact: true })
-            .click({ timeout: CLICK_TIMEOUT_MS })
+          if (!(await capturing.or(dialog).isVisible())) {
+            await page
+              .getByRole('button', { name: 'Report', exact: true })
+              .click({ timeout: CLICK_TIMEOUT_MS })
+          }
           await plainExpect(capturing.or(dialog)).toBeVisible({ timeout: CLICK_TIMEOUT_MS })
         }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
-        // The dialog opens once the capture of the dense week ends (#935).
-        await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS })
-        await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+        await plainExpect(dialog).toBeVisible()
+        await expectScreenshotCaptured(dialog)
         await plainExpect(async () => plainExpect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
         })
@@ -158,7 +172,10 @@ plain(
     try {
       await page.goto(`/calendar?view=week&date=${DENSE_WEEK.start}`)
       await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
-      await plainExpect(page.getByRole('img', { name: FEEDBACK_ADMIN_USER.name })).toBeVisible()
+      // The heading comes from the server; the avatar only once 140 chips have hydrated.
+      await plainExpect(page.getByRole('img', { name: FEEDBACK_ADMIN_USER.name })).toBeVisible({
+        timeout: SUBMIT_TIMEOUT_MS,
+      })
       // By its src: the open dialog later hides the page from the accessibility tree.
       const avatar = page.locator(`img[src="${FEEDBACK_ADMIN_IMAGE}"]`)
       await plainExpect(avatar).toHaveCount(1)
@@ -167,12 +184,15 @@ plain(
       )
 
       const dialog = page.getByRole('dialog', { name: 'Report a problem' })
-      // Retried: a click before hydration opens nothing.
+      // Retried: a click before hydration opens nothing. Never once the dialog is open: it
+      // hides the button, so a second click would wait for it until the test ends.
       await plainExpect(async () => {
-        await page.getByRole('button', { name: 'Report', exact: true }).click()
+        if (!(await dialog.isVisible())) {
+          await page.getByRole('button', { name: 'Report', exact: true }).click()
+        }
         await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
       }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
-      await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+      await expectScreenshotCaptured(dialog)
       await plainExpect(dialog.getByText('Screenshot unavailable.')).toHaveCount(0)
       // The shell marks the avatar so the capture skips it (no fetch for the CSP to refuse).
       await plainExpect(avatar).toHaveAttribute('data-feedback-widget', '')

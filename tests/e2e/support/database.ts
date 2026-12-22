@@ -429,16 +429,8 @@ const A11Y_TEMPLATE_MINUTES = 25
 const GRANT_CREDITS = 100
 const USAGE_CREDITS = -5
 
-/**
- * The tinted states the light/dark contrast sweep must see: a credit and a
- * debit in the token ledger, a completed one-off event (tomorrow, so the
- * seeded day the calendar specs read is untouched), and a check-in and a
- * general conversation for the reflections badges, each with one message
- * (Reflections lists no conversation without one), and a template for the
- * Templates page (#828). Idempotent.
- */
-export async function seedAccessibilityFixtures(): Promise<void> {
-  const noon = seededNoon()
+/** One credit and one "Cy chat" debit in the seeded user's token history. Idempotent. */
+export async function seedTokenHistory(): Promise<void> {
   await db
     .insert(schema.tokenLedger)
     .values([
@@ -451,6 +443,19 @@ export async function seedAccessibilityFixtures(): Promise<void> {
       { id: A11Y_FIXTURE_IDS.usage, userId: SEEDED_USER.id, type: 'usage', amount: USAGE_CREDITS },
     ])
     .onConflictDoNothing()
+}
+
+/**
+ * The tinted states the light/dark contrast sweep must see: a credit and a
+ * debit in the token ledger, a completed one-off event (tomorrow, so the
+ * seeded day the calendar specs read is untouched), and a check-in and a
+ * general conversation for the reflections badges, each with one message
+ * (Reflections lists no conversation without one), and a template for the
+ * Templates page (#828). Idempotent.
+ */
+export async function seedAccessibilityFixtures(): Promise<void> {
+  const noon = seededNoon()
+  await seedTokenHistory()
   await db
     .insert(schema.events)
     .values({

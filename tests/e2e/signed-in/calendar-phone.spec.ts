@@ -1210,6 +1210,8 @@ test.describe('saved data on the phone calendar at 375px', () => {
       await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
 
       await page.goto(url)
+      await title(walk).scrollIntoViewIfNeeded()
+      await expect(title(walk)).toBeInViewport({ ratio: 1 })
       await expect(title(walk)).toHaveCSS('text-decoration-line', 'line-through')
       // The event with no check-in is the control.
       await expect(title(read)).toHaveCSS('text-decoration-line', 'none')
