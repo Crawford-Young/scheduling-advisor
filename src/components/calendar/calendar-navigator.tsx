@@ -201,6 +201,11 @@ function parseLocalDay(value: string): Date {
   return new Date(year!, month! - 1, day!)
 }
 
+/** One URL's view and date, as compared between a write and what comes back. */
+function urlKey(view: CalendarView | undefined, date: string | undefined): string {
+  return `${view ?? ''}|${date ?? ''}`
+}
+
 /** True when a key press may run a calendar shortcut. */
 function isShortcutPress(event: KeyboardEvent): boolean {
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false
@@ -295,9 +300,35 @@ export function CalendarNavigator({
     return () => window.clearTimeout(id)
   }, [expandedDate])
 
+  // The page stays mounted when only its query changes (a search result, a
+  // link, Back), so the range follows a changed URL. Its own writes come back
+  // the same way, late ones included, and must not move the grid back.
+  const currentUrl = urlKey(urlView, initialDate)
+  const seenUrl = React.useRef(currentUrl)
+  const pendingWrites = React.useRef<string[]>([])
+  const followUrl = React.useEffectEvent((): void => {
+    if (currentUrl === seenUrl.current) return
+    seenUrl.current = currentUrl
+    const echo = pendingWrites.current.indexOf(currentUrl)
+    if (echo >= 0) {
+      pendingWrites.current.splice(0, echo + 1)
+      return
+    }
+    pendingWrites.current = []
+    const nextView = urlView ?? view
+    show(
+      nextView,
+      initialDate === undefined
+        ? todayAnchor(new Date())
+        : anchorFromUrlDate(urlView, parseLocalDay(initialDate)),
+    )
+  })
+
+  React.useEffect(() => followUrl(), [currentUrl])
+
   // Every move clears the picked day except a month-calendar pick, which marks it,
   // and today's wider column except Today, which sets it (#762).
-  function navigate(
+  function show(
     nextView: CalendarView,
     nextAnchor: Date,
     nextPicked: Date | null = null,
@@ -308,10 +339,27 @@ export function CalendarNavigator({
     setPicked(nextPicked)
     setExpandedDate(nextExpandedDate)
     if (nextView === 'month') setHeaderHeld(false)
+  }
+
+  function navigate(
+    nextView: CalendarView,
+    nextAnchor: Date,
+    nextPicked: Date | null = null,
+    nextExpandedDate?: string,
+  ): void {
+    show(nextView, nextAnchor, nextPicked, nextExpandedDate)
+    const date = weekParamFromDate(urlDate(nextView, nextAnchor))
+    const written = urlKey(nextView, date)
+    // Writing the URL already showing brings nothing back, and supersedes
+    // whatever was still on its way.
+    // A repeat of a pending write moves to the end, since only the latest echoes.
+    if (written === seenUrl.current) pendingWrites.current = []
+    else
+      pendingWrites.current = [...pendingWrites.current.filter((key) => key !== written), written]
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)
-    params.set('date', weekParamFromDate(urlDate(nextView, nextAnchor)))
+    params.set('date', date)
     // Programmatic nav under view transitions must run inside a React
     // transition or the browser aborts it (InvalidStateError).
     React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))

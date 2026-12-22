@@ -40,6 +40,7 @@ import {
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { createTurnTally, STOPPED_EARLY_METADATA, stepsEnding } from '@/lib/chat/turn-ending'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -81,9 +82,12 @@ const INTERRUPTED_FINISH_REASON = 'interrupted'
 // #894 owner ruling, "cap reply length": the output cap of each provider call
 // (one per step; adaptive thinking counts toward it). A scheduling reply runs
 // a few hundred tokens. A step that hits the cap finishes 'length', which ends
-// the turn (the SDK starts no step after it). With text or a tool call it is
-// an answered turn, charged like any other, never cut off; with neither it is
-// a blank turn, failed and uncharged (see `blank` below). Sized so a capped
+// the turn: the SDK runs none of its tool calls and starts no further step,
+// unless the capped step held a call it rejected (bad or cut-off input), whose
+// tool-error then feeds one more step.
+// cybond-specs#60: such a turn is failed and uncharged, whatever its earlier
+// steps said, unless it drew a card (answered) or wrote to the calendar
+// (charged, and Cy stopped early): see `turnEnding` below. Sized so a capped
 // turn ends inside the turn deadline: four short tool steps (~1,000 tokens
 // each) plus one capped step is ~8,100 tokens, ~205 s at a conservative 40
 // tokens/s (Opus; Sonnet is faster).
@@ -500,6 +504,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     usage,
     finishReason,
     finalStep,
+    steps,
   }: StreamTextEndEvent<ToolSet>): Promise<void> => {
     // A refusal (Anthropic stop_reason 'refusal') ends normally with this
     // finish reason, sometimes after part of a reply. It is no answer, so
@@ -558,18 +563,21 @@ export async function POST(req: NextRequest): Promise<Response> {
     const reply =
       read === null ? null : { ...read, text: [read.text, trace].filter(Boolean).join('\n') }
     const assistantText = reply?.text ?? null
-    // A reply with no text and no tool call gave the person nothing: adaptive
-    // thinking used the whole step cap first (finish 'length'), or a step
-    // ended with nothing said. It is failed like the turns below, so the
-    // browser offers Retry (toClient) and its Retry runs, uncharged twice.
-    // A tool call is no blank turn: it drew a card or did work, so it stays
-    // answered (the empty row, below); a refusal stays a refusal.
+    // cybond-specs#60: a turn whose LAST step hit the step cap (finish
+    // 'length', #894) or ended with nothing said gave the person no answer,
+    // whatever its earlier steps said or read. It is failed like the turns
+    // below, so the browser offers Retry (toClient) and its Retry runs,
+    // uncharged twice. A card drawn earlier keeps it answered (an empty row
+    // when it said nothing, below); a calendar write keeps it charged, as its
+    // Retry would write twice, and the browser is told Cy stopped early. A
+    // refusal stays a refusal. `blank` (no text and no tool call at all, the
+    // case adaptive thinking that used the whole cap leaves) is one such turn,
+    // flagged in the usage log.
     const blank = !refused && reply !== null && reply.text === '' && !reply.calledTool
-    // A reply that hit the step cap (finish 'length', #894) with text or a
-    // tool call is none of these: its finish part arrived, so it is stored
-    // and charged.
+    const turnEnding = stepsEnding(steps)
+    const cutShort = !refused && turnEnding === 'failed'
     const failed =
-      finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason) || blank
+      finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason) || cutShort
     const unanswered = refused || failed
 
     // v7 aggregates usage across ALL steps. Cache weighting × tier
@@ -588,6 +596,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         refused,
         failed,
         ...(blank && { blank: true }),
+        ...(turnEnding !== 'answered' && { ending: turnEnding }),
         ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
       }))
       if (!unanswered) charge = total
@@ -732,16 +741,19 @@ export async function POST(req: NextRequest): Promise<Response> {
       clearTimeout(timer)
     }
   }
-  // What this reader has seen of the reply: any text that is not blank, any
-  // tool call, any error part. A turn that finishes with none of them gave
-  // the person nothing, and its settle charges and stores none of it.
-  const seen = { text: false, toolCall: false, error: false }
-  const finishedBlank = (finishReason: string): boolean =>
+  // What this reader has seen of the turn (cybond-specs#60): what its last
+  // step said, and what the turn drew and wrote, read as the settle reads its
+  // steps; and any error part. A turn whose last step was cut by the cap or
+  // said nothing, with no card and no write, gave the person nothing, and its
+  // settle charges and stores none of it. One that wrote stopped early.
+  const tally = createTurnTally()
+  let sawError = false
+  let stoppedEarly = false
+  const finishedUnanswered = (finishReason: string): boolean =>
     finishReason !== REFUSED_FINISH_REASON &&
     finishReason !== FAILED_FINISH_REASON &&
-    !seen.text &&
-    !seen.toolCall &&
-    !seen.error
+    !sawError &&
+    tally.ending() === 'failed'
   const toClient: Transformer<StreamPart, StreamPart> = {
     // A cut-off turn ends with a plain finish part, which useChat would show
     // as a complete answer; an error part ahead of it makes the client drop
@@ -754,24 +766,26 @@ export async function POST(req: NextRequest): Promise<Response> {
     // answering. The turn ends from the other reader, which this one never
     // holds up, so the wait ends with the settle; it is bounded all the same
     // (#898, ERROR_PART_WAIT_MS), so a turn whose end hangs cannot hold the
-    // browser's Retry to the function's limit. A turn that finished with no
-    // reply text and no tool call gets the same error part: useChat would
-    // show its empty reply as complete, with no Retry. Other parts pass
-    // straight through.
+    // browser's Retry to the function's limit. A turn whose last step was cut
+    // by the cap or said nothing, with no card and no write, gets the same
+    // error part (cybond-specs#60): useChat would show its partial reply as
+    // complete, with no Retry. One that wrote ends with the stopped-early
+    // metadata on its finish part instead. Other parts pass straight through.
     async transform(part, controller) {
-      if (part.type === 'text-delta' && part.text.trim() !== '') seen.text = true
-      else if (part.type === 'tool-call') seen.toolCall = true
+      tally.see(part)
       if (part.type === 'finish' && cutOff(part.finishReason)) {
         await turnEndedOrWaitOver()
         controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
-      } else if (part.type === 'finish' && finishedBlank(part.finishReason)) {
+      } else if (part.type === 'finish' && finishedUnanswered(part.finishReason)) {
         await turnEndedOrWaitOver()
-        controller.enqueue({ type: 'error', error: new Error('chat reply blank') })
+        controller.enqueue({ type: 'error', error: new Error('chat reply blank or cut short') })
+      } else if (part.type === 'finish') {
+        stoppedEarly = tally.ending() === 'stopped-early'
       } else if (part.type === 'abort') {
         await turnEndedOrWaitOver()
         controller.enqueue({ type: 'error', error: new Error('chat turn deadline passed') })
       } else if (part.type === 'error') {
-        seen.error = true
+        sawError = true
         await turnEndedOrWaitOver()
       }
       controller.enqueue(part)
@@ -780,6 +794,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({
       stream: result.stream.pipeThrough(new TransformStream<StreamPart, StreamPart>(toClient)),
+      // cybond-specs#60: a turn that wrote and then stopped early says so.
+      messageMetadata: ({ part }) =>
+        part.type === 'finish' && stoppedEarly ? STOPPED_EARLY_METADATA : undefined,
       // The error is logged here by name only, through the guard (#524); the
       // browser gets only a fixed plain line.
       onError: (error) => {

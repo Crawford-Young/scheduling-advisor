@@ -15,7 +15,7 @@ const CASE_FILE_EXTENSION = '.json'
  * ("Case set") lists the same prefixes.
  */
 const CATEGORY_TARGETS: Readonly<Record<string, number>> = {
-  'week-schedule': 6,
+  'week-schedule': 7,
   habits: 6,
   'show-week-calendar': 6,
   'schedule-suggestion': 6,
@@ -51,7 +51,7 @@ const LEGACY_CATEGORIES: Readonly<Record<string, string>> = {
   'fixed-event-left-alone': 'plain-advice',
 }
 
-const TOTAL_CASES = 121
+const TOTAL_CASES = 122
 const MIN_CASES_PER_TOOL = 6
 const MAX_HISTORY_TURNS = 4
 const MIN_TIME_ZONES = 6
