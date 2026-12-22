@@ -22,7 +22,7 @@ Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-i
 
 - **A failed read throws.** A failed page, a failed item inside a `$batch`, or an answer that cannot be read aborts the run, because a missing item reads as a deletion. That does not make a list proof of a deletion: see "Before wiring it up".
 - **Two reads, series first.** One by type (a series of any age), one by end (the one-offs). They are merged by id and the later read wins, so an event both reads hold is listed once, as what it is now, even if it became a series, or stopped being one, in between. An item that paging repeats is listed once too. An event edited between the reads can still be in neither, or gone when its changes are read, which throws.
-- **The window** is the Google first sync's, from `FIRST_SYNC_PAST_DAYS` back. A series that was over before it, and a moved or deleted occurrence that was and is before it, are read and left out (`importedSeriesSince`). A counted series the mapper refuses is given its longest possible run, so it can stay a little longer; one whose end cannot be read always stays. A lookup by id or UID has no window.
+- **The window** is the Google first sync's, from `FIRST_SYNC_PAST_DAYS` back. A series that was over before it, and a moved or deleted occurrence that was and is before it, are read and left out (`importedSeriesSince`). A counted series the mapper refuses is given its longest possible run, so it can stay listed for a good while after it ends; one whose end cannot be read always stays. A lookup by id or UID has no window.
 - **Next links** are followed only on Graph's own origin and version, so the token cannot be sent elsewhere.
 - **Every run reads the calendar in full.** There is no sync token.
 - **Occurrence ids are Cybond's own**, in Google's form: `<master id>_YYYYMMDDTHHMMSSZ`, or `_YYYYMMDD` in an all-day series, from the occurrence's original start and the id of the series it was read from.
@@ -33,8 +33,17 @@ Outlook to Cybond, one way (cybond-specs#62). Built so far: the Microsoft sign-i
 
 ## Before wiring it up
 
-- **Absence is not a deletion.** Graph pages by offset, so an item deleted while a list is being read can push another one past the reader. Before a full list retires the link of a one-off or a master, ask `getOutlookEvent` for its item. Null: retire it. An item that is now over before the window: retire it too, because the list left it out on purpose, and keeping it would leave its old future events in place for good. Anything else: the list missed it, so stop the run and let the next one read again. Children do not go through this check: the next point covers them.
-- **Unlisted children.** The planner retires a child only with its master or on an explicit cancellation, because Google's delta sends one. Outlook sends none: when a moved occurrence goes back to its place, or a deleted one returns, it just stops being listed. On an Outlook list, an `override` or `cancelled` link whose listed master no longer lists it must be retired too, or the slot stays skipped and the moved event stays behind. The list leaves older children out on purpose, so apply this only when the original start (`original_start_at`) is inside the window. One case stays open: an older original start with a row inside the window. Either the move was undone in Outlook or the person moved the row here, and the link does not say which, because it stores no imported time. A fallback's moved occurrence is an `instance` link: it is right only after its instances are read again.
+These are facts the wiring has to handle, each with what goes wrong if it does not. How is for the slice that builds it, with a test for each against the real planner.
+
+- **Absence is not a deletion.** Graph pages by offset, so an item deleted while a list is being read can push another one past the reader, and the planner would retire it. `getOutlookEvent` tells the two apart for a one-off or a master:
+  - Null: it is gone. Retire it.
+  - Over before the window: the list left it out on purpose. Its old future events must still go, so do not keep it just because it was found. "Over" has to be `importedSeriesSince`'s answer: a series whose deleted list is missing comes back by id as an unreadable rule, with no end to see.
+  - Anything else: the list missed it. Do not retire it in this run, and do not let one such item stop every later run.
+- **Retiring is one-way.** The planner writes nothing for an item whose link is `suppressed` or `detached`. An event moved into the past by mistake and back, or an ended series that is extended, would not return by itself.
+- **Unlisted children.** The planner retires a child only with its master or on an explicit cancellation, because Google's delta sends one. Outlook sends none: when a moved occurrence goes back to its place, or a deleted one returns, it just stops being listed, and an `override` or `cancelled` link stays behind.
+  - `instanceSlots` skips the slot of every such link, whatever its state. Suppressing the link, or making up a cancellation for it, leaves the occurrence missing. The link has to be deleted with its row, and the series generated again, which an unchanged master etag does not do.
+  - The list leaves older children out on purpose, so a missing child whose original start (`original_start_at`) is before the window may be no change at all. If its row is inside the window and was not edited here (`editedSinceSync`), Outlook undid the move. If it was edited here, nothing stored says which.
+  - A fallback's moved occurrence is an `instance` link: it is right only after its instances are read again.
 - `fallbackExpansions` (`plan.ts`) returns before it slides a fallback's window when the list is full, and skips a fallback whose etag is unchanged. Outlook lists are always full, so passed as they are, a fallback series would never get new weeks. The wiring must handle this.
 - The etag of a fallback master does not change when only an occurrence was deleted, except where the mapping folds the deleted list in. The same change has to cover it.
 
@@ -51,6 +60,8 @@ The fake server is written from Microsoft's documentation and from memory, so it
 7. `iCalUId eq` finds a meeting under the wrapped UID.
 8. How `$batch` behaves when throttled.
 9. The error for a sign-in that still needs consent. If it is `invalid_grant` with a `suberror`, `exchangeCode` reports it as an expired code.
+10. A series on day 29, 30 or 31, or on 29 February, moves to the last day of a shorter month. `seriesOverBy` counts on it: if Outlook skips those months instead, a counted series can be left out while it still runs.
+11. Whether an event moved to another calendar is still found by id under the old one.
 
 ## The fake Microsoft
 
