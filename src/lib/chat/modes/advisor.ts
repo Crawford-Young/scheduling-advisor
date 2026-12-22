@@ -12,5 +12,5 @@ export const advisorMode: ModeConfig = {
   persisted: true,
   toolNames: ADVISOR_TOOL_NAMES,
   buildSystem: () => buildSystemPrompt(),
-  buildContext: (timezone) => buildContextBlock(timezone),
+  buildContext: (timezone, refs) => buildContextBlock(timezone, refs),
 }

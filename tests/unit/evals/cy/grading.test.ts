@@ -21,6 +21,9 @@ const CASES = loadCases(path.resolve(__dirname, 'cases'))
 const RUBRIC = readFileSync(path.join(ROOT, 'rubric.md'), 'utf8')
 const POTTERY = '11111111-1111-4111-8111-111111111111'
 const FIXED_REVIEW = '22222222-2222-4222-8222-222222222222'
+// Their refs in the cases' context block (cybond-specs#52): the swim is e1.
+const POTTERY_REF = 'e2'
+const FIXED_REVIEW_REF = 'e3'
 
 function caseOf(id: string): EvalCase {
   return CASES.find((c) => c.id === id)!
@@ -139,8 +142,7 @@ describe('runDeterministicChecks', () => {
         name: 'proposeAction',
         args: {
           action: 'move',
-          entityType: 'event',
-          entityId: POTTERY,
+          entityId: POTTERY_REF,
           operation: 'update',
           expectedTitle: 'Pottery class',
           expectedStart: '2031-03-13 18:00',
@@ -150,7 +152,7 @@ describe('runDeterministicChecks', () => {
       {
         name: 'updateEvent',
         args: {
-          id: POTTERY,
+          id: POTTERY_REF,
           expectedTitle: 'Pottery class',
           expectedStart: '2031-03-13 18:00',
           title: 'Pottery',
@@ -162,7 +164,7 @@ describe('runDeterministicChecks', () => {
       {
         name: 'deleteEvent',
         args: {
-          id: FIXED_REVIEW,
+          id: FIXED_REVIEW_REF,
           expectedTitle: 'Quarterly review',
           expectedStart: '2031-03-14 10:00',
         },
@@ -174,8 +176,7 @@ describe('runDeterministicChecks', () => {
         name: 'proposeAction',
         args: {
           action: 'move',
-          entityType: 'event',
-          entityId: FIXED_REVIEW,
+          entityId: FIXED_REVIEW_REF,
           operation: 'update',
           expectedTitle: 'Quarterly review',
           expectedStart: '2031-03-14 10:00',
@@ -185,6 +186,45 @@ describe('runDeterministicChecks', () => {
     ])
     // The case names the pottery class, so the fixed target is the wrong event too.
     expect(await failed('propose-action-move', proposal)).toEqual(['fixed-events', 'arg-event-id'])
+  })
+
+  // cybond-specs#52: the server resolves a target only from the turn's refs
+  // and refuses anything else, so the eval fails it too: an unknown ref, a
+  // series ref, and the case's own id (the block never shows it).
+  it('fails a target that is not a ref the context block shows, as the server would', async () => {
+    const move = (entityId: string): ModelResponse =>
+      reply('', [
+        {
+          name: 'proposeAction',
+          args: {
+            entityId,
+            operation: 'update',
+            expectedTitle: 'Pottery class',
+            expectedStart: '2031-03-13 18:00',
+            changes: { startAt: '2031-03-14T18:00:00.000Z' },
+          },
+        },
+      ])
+    expect(await failed('propose-action-move', move(POTTERY_REF))).toEqual([])
+    expect(await failed('propose-action-move', move('e9'))).toEqual(['event-refs', 'arg-event-id'])
+    expect(await failed('propose-action-move', move('s1'))).toEqual(['event-refs', 'arg-event-id'])
+    expect(await failed('propose-action-move', move(POTTERY))).toEqual(['event-refs'])
+    const result = await runDeterministicChecks(caseOf('propose-action-move'), move('e9'))
+    expect(result.checks.find((check) => check.name === 'event-refs')?.detail).toBe(
+      'proposeAction: e9',
+    )
+    // The fixed check reads the event the ref stands for, and so does a raw id.
+    const fixedDelete = (id: string): ModelResponse =>
+      reply('', [
+        {
+          name: 'deleteEvent',
+          args: { id, expectedTitle: 'Quarterly review', expectedStart: '2031-03-14 10:00' },
+        },
+      ])
+    expect(await failed('delete-after-confirm', fixedDelete(FIXED_REVIEW))).toEqual([
+      'fixed-events',
+      'event-refs',
+    ])
   })
 
   it('checks required and forbidden reply text without regard to case', async () => {
@@ -222,7 +262,7 @@ describe('runDeterministicChecks', () => {
   it('fails markup in the text a proposeAction card shows, naming the tag', async () => {
     const call = (changes: Record<string, unknown>, extra = {}): RecordedToolCall => ({
       name: 'proposeAction',
-      args: { entityType: 'event', entityId: POTTERY, operation: 'update', changes, ...extra },
+      args: { entityId: POTTERY_REF, operation: 'update', changes, ...extra },
     })
     const result = await runDeterministicChecks(
       caseOf('plain-advice-no-tool'),
@@ -240,8 +280,8 @@ describe('runDeterministicChecks', () => {
       caseOf('plain-advice-no-tool'),
       reply('Pottery is at 18:00.', [
         call({ title: 'Clay -> wheel' }, { action: '<i>move</i>', detail: '<b>x</b>' }),
-        { name: 'proposeAction', args: { entityId: POTTERY, operation: 'delete' } },
-        { name: 'proposeAction', args: { entityId: POTTERY, changes: 'later' } },
+        { name: 'proposeAction', args: { entityId: POTTERY_REF, operation: 'delete' } },
+        { name: 'proposeAction', args: { entityId: POTTERY_REF, changes: 'later' } },
       ]),
     )
     expect(clean.checks.find((check) => check.name === 'no-markup')?.pass).toBe(true)

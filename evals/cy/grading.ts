@@ -2,17 +2,24 @@ import { asSchema } from 'ai'
 import { z } from 'zod'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
+import type { TurnRefs } from '@/lib/chat/turn-refs'
 import { checkArgs, checkNoOverlapWithFixed, isRecord, type CheckResult } from './arg-checks'
 import type { EvalCase } from './case-schema'
 import type { GraderEffort } from './config'
-import { estimateTokens, renderCaseContext, utf8Bytes, type ModelRequest } from './request'
+import {
+  caseTurnRefs,
+  estimateTokens,
+  renderCaseContext,
+  utf8Bytes,
+  type ModelRequest,
+} from './request'
 import type { ModelResponse, RecordedToolCall } from './runner'
 
 /** The SDK's unified finish reason for a provider refusal. */
 const REFUSAL_FINISH_REASON = 'content-filter'
 /** The SDK's unified finish reason for a reply cut short at `maxOutputTokens`. */
 const TRUNCATED_FINISH_REASON = 'length'
-/** Tools that change an event, and the argument naming the event they target. */
+/** Tools that change an event, and the argument naming the event they target, by its ref. */
 const EVENT_TARGET_ARG: Readonly<Record<string, string>> = {
   updateEvent: 'id',
   deleteEvent: 'id',
@@ -136,10 +143,39 @@ export async function toolArgsValid(call: RecordedToolCall): Promise<boolean> {
   return matchesJsonSchema((await schema.jsonSchema) as JsonSchemaNode, call.args)
 }
 
-function targetsFixed(call: RecordedToolCall, fixedIds: ReadonlySet<string>): boolean {
+/** The ref a call names its target event by; undefined for a call that names none. */
+function targetRef(call: RecordedToolCall): unknown {
   const key = EVENT_TARGET_ARG[call.name]
-  if (key === undefined || typeof call.args !== 'object' || call.args === null) return false
-  const target = (call.args as Record<string, unknown>)[key]
+  return key === undefined || !isRecord(call.args) ? undefined : call.args[key]
+}
+
+/**
+ * The call with its target ref replaced by the case's event id, as the server
+ * resolves it through the turn's table (cybond-specs#52), so every check after
+ * this reads ids. A target that is no ref of the turn is left as it is: the
+ * `event-refs` check fails it, as the server refuses it.
+ */
+function resolveTarget(call: RecordedToolCall, refs: TurnRefs): RecordedToolCall {
+  const ref = targetRef(call)
+  const id = typeof ref === 'string' ? refs.events.idFor(ref) : undefined
+  if (id === undefined) return call
+  return {
+    ...call,
+    args: { ...(call.args as Record<string, unknown>), [EVENT_TARGET_ARG[call.name]!]: id },
+  }
+}
+
+/** A call naming its target by anything but a ref the context block shows, as `name: value`. */
+function unknownRef(call: RecordedToolCall, refs: TurnRefs): string[] {
+  const ref = targetRef(call)
+  if (ref === undefined) return []
+  return typeof ref === 'string' && refs.events.idFor(ref) !== undefined
+    ? []
+    : [`${call.name}: ${String(ref)}`]
+}
+
+function targetsFixed(call: RecordedToolCall, fixedIds: ReadonlySet<string>): boolean {
+  const target = targetRef(call)
   return typeof target === 'string' && fixedIds.has(target)
 }
 
@@ -206,7 +242,8 @@ export async function runDeterministicChecks(
   response: ModelResponse,
 ): Promise<DeterministicResult> {
   const { expect } = evalCase
-  const calls = response.toolCalls
+  const refs = caseTurnRefs(evalCase.context)
+  const calls = response.toolCalls.map((call) => resolveTarget(call, refs))
   const names = calls.map((call) => call.name)
   const outcome = turnOutcome(response.finishReason)
   const refused = outcome === 'refused'
@@ -214,7 +251,7 @@ export async function runDeterministicChecks(
   const fixedIds = new Set(evalCase.context.events.filter((e) => e.fixed).map((e) => e.id))
   const toolChoice = refused ? [] : toolChoiceFailures(expect.tools, names)
   const invalid: string[] = []
-  for (const call of calls) if (!(await toolArgsValid(call))) invalid.push(call.name)
+  for (const call of response.toolCalls) if (!(await toolArgsValid(call))) invalid.push(call.name)
 
   const checks: CheckResult[] = [
     check('no-refusal', refused && !expect.refusalAllowed ? ['refusal finish reason'] : []),
@@ -237,6 +274,10 @@ export async function runDeterministicChecks(
     check(
       'fixed-events',
       calls.filter((call) => targetsFixed(call, fixedIds)).map((call) => call.name),
+    ),
+    check(
+      'event-refs',
+      response.toolCalls.flatMap((call) => unknownRef(call, refs)),
     ),
     check(
       'non-empty',

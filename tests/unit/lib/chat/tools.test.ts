@@ -86,10 +86,29 @@ import { eventVersion } from '@/server/chat-action-writes'
 import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
 import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
 import { logMeasureEntry } from '@/server/actions/measures'
+import { createTurnRefs, UNKNOWN_EVENT_REF, type TurnRefs } from '@/lib/chat/turn-refs'
 
 // When the chat request began: Cy's after() syncs end their leases at its deadline.
 const REQUEST_STARTED_MS = Date.parse('2026-06-03T12:00:00Z')
 const FIXED_EVENT_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+// cybond-specs#52: the tools take the turn's short refs, never ids. Each test's
+// table names EVENT_ID e1 and FIXED_EVENT_ID e2, as the context block would.
+const EVENT_REF = 'e1'
+const FIXED_EVENT_REF = 'e2'
+// Any other row a tool reports takes the next ref: e3, then e4.
+const NEW_ID = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d'
+const NEW_ID_2 = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e'
+const SERIES_ID = '5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f'
+
+function seededRefs(): TurnRefs {
+  const table = createTurnRefs()
+  table.events.refFor(EVENT_ID)
+  table.events.refFor(FIXED_EVENT_ID)
+  return table
+}
+
+let refs: TurnRefs = seededRefs()
 // cybond-specs#51: updateEvent and deleteEvent name their target, and read it
 // (id AND user_id) before writing. By default the read answers with this row,
 // which TARGET names; a mismatch has its own suite (tools-event-target.test.ts).
@@ -137,13 +156,14 @@ const KILLED_TOOLS = [
 describe('buildChatTools (habits model)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    refs = seededRefs()
     vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'private', shareDetails: false })
     // The target read of updateEvent and deleteEvent; by default the row matches and is not fixed.
     mockLimit.mockResolvedValue([STORED_TARGET])
   })
 
   it('exposes exactly the 14 tools, getHabits, getGoals, getTemplates and proposeMeasureEntry included and no habit create tool', () => {
-    expect(Object.keys(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)).sort()).toEqual(
+    expect(Object.keys(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)).sort()).toEqual(
       [...CHAT_TOOL_NAMES].sort(),
     )
     expect(CHAT_TOOL_NAMES).toHaveLength(14)
@@ -171,14 +191,14 @@ describe('buildChatTools (habits model)', () => {
     })
 
     function inputSchema(): z.ZodType {
-      return buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeMeasureEntry
+      return buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeMeasureEntry
         .inputSchema as z.ZodType
     }
 
     it("refuses a day outside the backfill window with the action's own check, and writes nothing", async () => {
       vi.mocked(getCyMeasure).mockResolvedValueOnce(OWN_MEASURE)
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'proposeMeasureEntry',
         {
           measureId: MEASURE_ID,
@@ -203,7 +223,7 @@ describe('buildChatTools (habits model)', () => {
         const input = { measureId: MEASURE_ID, value: 79.4, unit: 'kg' }
         await expect(
           execute(
-            buildChatTools('u1', 'America/New_York', REQUEST_STARTED_MS),
+            buildChatTools('u1', 'America/New_York', REQUEST_STARTED_MS, refs),
             'proposeMeasureEntry',
             input,
           ),
@@ -216,7 +236,11 @@ describe('buildChatTools (habits model)', () => {
           amount: '79.4 kg',
         })
         await expect(
-          execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'proposeMeasureEntry', input),
+          execute(
+            buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+            'proposeMeasureEntry',
+            input,
+          ),
         ).resolves.toMatchObject({ date: '2027-02-15' })
       } finally {
         vi.useRealTimers()
@@ -228,7 +252,7 @@ describe('buildChatTools (habits model)', () => {
     it("answers a plain error and no proposal for a measure that is not the caller's", async () => {
       vi.mocked(getCyMeasure).mockResolvedValueOnce(null)
       await expect(
-        execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'proposeMeasureEntry', {
+        execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'proposeMeasureEntry', {
           measureId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
           value: 79.4,
           unit: 'kg',
@@ -274,9 +298,13 @@ describe('buildChatTools (habits model)', () => {
     it("returns the session user's goals as the query built them, and takes no input", async () => {
       vi.mocked(getCyGoals).mockResolvedValueOnce(OWN_GOALS)
       // A model-sent user id is not an input: the query binds the session user itself.
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'getGoals', {
-        userId: 'u2',
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'getGoals',
+        {
+          userId: 'u2',
+        },
+      )
       expect(result).toEqual(OWN_GOALS)
       expect(getCyGoals).toHaveBeenCalledWith()
     })
@@ -284,7 +312,7 @@ describe('buildChatTools (habits model)', () => {
     it('answers an error, not an empty list, when there is no session', async () => {
       vi.mocked(getCyGoals).mockResolvedValueOnce(null)
       await expect(
-        execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'getGoals', {}),
+        execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'getGoals', {}),
       ).resolves.toEqual({
         error: 'Not signed in',
       })
@@ -292,7 +320,7 @@ describe('buildChatTools (habits model)', () => {
   })
 
   it('no longer exposes any killed task/habit/goal/check-in tool', () => {
-    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
     for (const killed of KILLED_TOOLS) {
       expect(all).not.toHaveProperty(killed)
       expect(CHAT_TOOL_NAMES as readonly string[]).not.toContain(killed)
@@ -300,7 +328,7 @@ describe('buildChatTools (habits model)', () => {
   })
 
   it('pickTools returns only the requested subset', () => {
-    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
     const subset = pickTools(all, ['proposeAction', 'createEvent', 'createEvents'])
     expect(Object.keys(subset).sort()).toEqual(['createEvent', 'createEvents', 'proposeAction'])
   })
@@ -308,7 +336,7 @@ describe('buildChatTools (habits model)', () => {
   it.each(['showWeekCalendar', 'showScheduleSuggestion', 'showLifeBalance'] as const)(
     '%s echoes its props',
     async (name) => {
-      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
       const props = { any: 'value' }
       await expect(execute(all, name, props)).resolves.toEqual(props)
     },
@@ -318,17 +346,14 @@ describe('buildChatTools (habits model)', () => {
   // target (the same check updateEvent and deleteEvent run) and hands the card
   // the change and the event's version; Confirm on the card makes the change.
   describe('proposeAction', () => {
-    const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
     const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
     const DELETE = {
-      entityType: 'event',
-      entityId: EVENT_ID,
+      entityId: EVENT_REF,
       operation: 'delete',
       ...TARGET,
     }
     const MOVE = {
-      entityType: 'event',
-      entityId: EVENT_ID,
+      entityId: EVENT_REF,
       operation: 'update',
       ...TARGET,
       changes: { startAt: '2026-06-05T09:00:00.000Z', endAt: '2026-06-05T10:00:00.000Z' },
@@ -342,14 +367,15 @@ describe('buildChatTools (habits model)', () => {
     }
 
     function schema(): z.ZodTypeAny {
-      return buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeAction
+      return buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeAction
         .inputSchema as z.ZodTypeAny
     }
 
     it('takes an event target named twice, an operation, and the changes of an update', () => {
       expect(schema().safeParse(DELETE).success).toBe(true)
       expect(schema().safeParse(MOVE).success).toBe(true)
-      expect(schema().safeParse({ ...DELETE, entityType: 'activity' }).success).toBe(false)
+      // One kind of target: the input names none, and a stray one is dropped.
+      expect(schema().parse({ ...DELETE, entityType: 'activity' })).not.toHaveProperty('entityType')
       for (const key of ['entityId', 'operation', 'expectedTitle', 'expectedStart']) {
         const rest = Object.fromEntries(Object.entries(DELETE).filter(([name]) => name !== key))
         expect(schema().safeParse(rest).success).toBe(false)
@@ -375,7 +401,7 @@ describe('buildChatTools (habits model)', () => {
       const proposed = toJSONSchema(schema(), { io: 'input' }) as {
         properties: Record<string, unknown>
       }
-      const update = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).updateEvent
+      const update = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).updateEvent
         .inputSchema as z.ZodTypeAny
       const updateKeys = propertiesOf(toJSONSchema(update, { io: 'input' })).filter(
         (key) => !['id', 'expectedTitle', 'expectedStart'].includes(key),
@@ -384,10 +410,12 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('says the card makes the change and the tool writes nothing', () => {
-      const { description } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeAction
+      const { description } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeAction
       expect(description).toMatch(/writes nothing/i)
       expect(description).toMatch(/card makes the change/i)
-      expect(description).toMatch(/expectedTitle/)
+      // The target is named by its ref; expectedTitle and expectedStart say so
+      // in their own descriptions.
+      expect(description).toMatch(/`entityId` is its ref/)
       expect(description).toMatch(/fixed/i)
       expect(description).toMatch(/one existing event, never a series/i)
       // The card's words come from `changes`, never from text Cy writes for it.
@@ -402,7 +430,6 @@ describe('buildChatTools (habits model)', () => {
       expect(Object.keys(properties).sort()).toEqual([
         'changes',
         'entityId',
-        'entityType',
         'expectedStart',
         'expectedTitle',
         'operation',
@@ -412,7 +439,7 @@ describe('buildChatTools (habits model)', () => {
     // Every request carries this schema, so it points at updateEvent's target rule
     // instead of repeating it, and keeps only the start's format.
     it("names its target as updateEvent does, without repeating updateEvent's rule", () => {
-      const tools = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+      const tools = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
       const { properties: target } = toJSONSchema(schema(), { io: 'input' }) as {
         properties: Record<string, { description?: string }>
       }
@@ -421,13 +448,12 @@ describe('buildChatTools (habits model)', () => {
       }
       expect(target.expectedStart!.description).toMatch(/`YYYY-MM-DD HH:mm`/)
       expect(target.expectedStart!.description).toMatch(/never[^.]*`startAt`/i)
-      expect(tools.proposeAction.description).toMatch(/as for updateEvent/)
       expect(tools.proposeAction.description).not.toContain(tools.updateEvent.description ?? '')
     })
 
-    it("hands the card the change and the version of the caller's event, writing nothing", async () => {
+    it("resolves the ref and hands the card the caller's event id, change and version, writing nothing", async () => {
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'proposeAction',
         MOVE,
       )
@@ -452,7 +478,7 @@ describe('buildChatTools (habits model)', () => {
 
     it('hands a delete no changes', async () => {
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'proposeAction',
         DELETE,
       )
@@ -482,7 +508,7 @@ describe('buildChatTools (habits model)', () => {
         expect(schema().safeParse({ ...MOVE, [key]: undefined }).success).toBe(true)
       }
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'proposeAction',
         stray,
       )
@@ -501,7 +527,7 @@ describe('buildChatTools (habits model)', () => {
 
     it("shows the card's times in the user's zone", async () => {
       const result = await execute(
-        buildChatTools('u1', 'America/New_York', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'America/New_York', REQUEST_STARTED_MS, refs),
         'proposeAction',
         { ...MOVE, expectedStart: '2026-06-04 05:00' },
       )
@@ -513,7 +539,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('draws no card for a change the write would refuse', async () => {
-      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
       const naive = await execute(all, 'proposeAction', {
         ...MOVE,
         changes: { startAt: '2026-06-05T09:00' },
@@ -531,7 +557,7 @@ describe('buildChatTools (habits model)', () => {
       vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'friends', shareDetails: true })
       const adding = { ...MOVE, changes: { addDetails: [NOTE] } }
       const result = (await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'proposeAction',
         adding,
       )) as { changes: { addDetails: unknown } }
@@ -539,25 +565,96 @@ describe('buildChatTools (habits model)', () => {
 
       mockLimit.mockResolvedValueOnce([{ ...STORED_TARGET, details: [{ ...NOTE, shared: true }] }])
       const clash = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'proposeAction',
         adding,
       )
       expect(clash).toEqual({ error: expect.stringMatching(/^Invalid details: /) })
 
-      const bad = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'proposeAction', {
-        ...MOVE,
-        changes: { addDetails: [{ id: 'l1', kind: 'link', label: 'x', url: 'http://x.test' }] },
-      })
+      const bad = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'proposeAction',
+        {
+          ...MOVE,
+          changes: { addDetails: [{ id: 'l1', kind: 'link', label: 'x', url: 'http://x.test' }] },
+        },
+      )
       expect(bad).toEqual({ error: expect.any(String) })
       expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
-    it('draws no card for an id that is not a guid, another event, or a fixed one', async () => {
-      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
-      await expect(execute(all, 'proposeAction', { ...DELETE, entityId: 'e1' })).resolves.toEqual({
-        error: 'Not found',
+    // cybond-specs#52: a ref resolves only through this turn's table. A ref it
+    // never gave, a raw id (even the caller's own) and a series ref are refused
+    // before any read, and the error echoes nothing the model sent.
+    it.each([
+      ['a ref this turn never gave', 'e9'],
+      ['a raw id, even of an event this turn named', EVENT_ID],
+      ['a series ref', 's1'],
+      ['a ref in another case', 'E1'],
+    ])('draws no card for %s, reading nothing', async (_case, entityId) => {
+      refs.series.refFor(SERIES_ID)
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
+      const result = await execute(all, 'proposeAction', { ...DELETE, entityId })
+      expect(result).toEqual({ error: UNKNOWN_EVENT_REF })
+      expect(JSON.stringify(result)).not.toContain(entityId)
+      expect(mockSelect).not.toHaveBeenCalled()
+    })
+
+    it("never resolves another request's ref: each table is its own", async () => {
+      const other = createTurnRefs()
+      other.events.refFor(NEW_ID)
+      other.events.refFor(EVENT_ID)
+      // e2 is EVENT_ID in the other table, and FIXED_EVENT_ID in this one.
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'proposeAction', {
+        ...DELETE,
+        entityId: 'e2',
       })
+      expect(mockWhere).toHaveBeenLastCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.id', val: FIXED_EVENT_ID },
+          { op: 'eq', col: 'events.userId', val: 'u1' },
+        ],
+      })
+      const fresh = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, createTurnRefs()),
+        'proposeAction',
+        DELETE,
+      )
+      expect(fresh).toEqual({ error: UNKNOWN_EVENT_REF })
+    })
+
+    it('tells the model the ref it named and no version, while the card keeps the id', () => {
+      const { toModelOutput } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeAction
+      const card = {
+        entityType: 'event',
+        entityId: EVENT_ID,
+        operation: 'update',
+        ...MOVE_VIEW,
+        changes: MOVE.changes,
+        version: 'v1',
+      }
+      const out = toModelOutput?.({ toolCallId: 'c1', input: MOVE, output: card })
+      expect(out).toEqual({
+        type: 'json',
+        value: {
+          entityType: 'event',
+          entityId: EVENT_REF,
+          operation: 'update',
+          ...MOVE_VIEW,
+          changes: MOVE.changes,
+        },
+      })
+      expect(JSON.stringify(out)).not.toContain(EVENT_ID)
+      const error = { error: UNKNOWN_EVENT_REF }
+      expect(toModelOutput?.({ toolCallId: 'c1', input: MOVE, output: error })).toEqual({
+        type: 'json',
+        value: error,
+      })
+    })
+
+    it('draws no card for an event that is not the caller’s, another event, or a fixed one', async () => {
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
       mockLimit.mockResolvedValueOnce([])
       await expect(execute(all, 'proposeAction', DELETE)).resolves.toEqual({ error: 'Not found' })
       const mismatch = await execute(all, 'proposeAction', { ...DELETE, expectedTitle: 'Yoga' })
@@ -586,9 +683,9 @@ describe('buildChatTools (habits model)', () => {
 
     function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
       return {
-        id: 'e1',
+        id: NEW_ID,
         userId: 'u1',
-        seriesId: 's1',
+        seriesId: SERIES_ID,
         title: 'Dentist',
         description: 'Checkup',
         location: 'Main St',
@@ -622,7 +719,7 @@ describe('buildChatTools (habits model)', () => {
       syncIfStaleMock.mockReturnValueOnce(new Promise(() => {}))
       mockOrderBy.mockResolvedValueOnce([])
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'getWeekSchedule',
         {
           weekStart: '2026-06-03',
@@ -641,7 +738,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('schedules no sync for a week start it refuses, which reads nothing', async () => {
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'getWeekSchedule', {
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'getWeekSchedule', {
         weekStart: 'not-a-date',
       })
       expect(mockSelect).not.toHaveBeenCalled()
@@ -651,7 +748,7 @@ describe('buildChatTools (habits model)', () => {
     it('reads the week scoped to the session user', async () => {
       mockOrderBy.mockResolvedValueOnce([])
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'getWeekSchedule',
         {
           weekStart: '2026-06-03',
@@ -670,7 +767,7 @@ describe('buildChatTools (habits model)', () => {
       mockOrderBy.mockResolvedValueOnce([])
       // 2026-06-07 is a Sunday; LA is on PDT (UTC-7).
       const result = await execute(
-        buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS, refs),
         'getWeekSchedule',
         {
           weekStart: '2026-06-07',
@@ -694,7 +791,7 @@ describe('buildChatTools (habits model)', () => {
       mockOrderBy.mockResolvedValueOnce([])
       // Sunday 03:00 in UTC is still Saturday 2026-06-06 in LA.
       const result = await execute(
-        buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS, refs),
         'getWeekSchedule',
         {
           weekStart: '2026-06-07T03:00:00.000Z',
@@ -706,7 +803,7 @@ describe('buildChatTools (habits model)', () => {
 
     it('refuses a weekStart that is not a date, without reading', async () => {
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'getWeekSchedule',
         {
           weekStart: 'next week',
@@ -720,7 +817,7 @@ describe('buildChatTools (habits model)', () => {
     it('returns a shape built field by field, with capped one-line block summaries', async () => {
       mockOrderBy.mockResolvedValueOnce([row()])
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'getWeekSchedule',
         {
           weekStart: '2026-06-03',
@@ -731,7 +828,7 @@ describe('buildChatTools (habits model)', () => {
         weekStart: expect.any(String),
         events: [
           {
-            id: 'e1',
+            id: 'e3',
             title: 'Dentist',
             start: '2026-06-04 09:00',
             startAt: '2026-06-04T09:00:00.000Z',
@@ -756,10 +853,30 @@ describe('buildChatTools (habits model)', () => {
       })
     })
 
+    // cybond-specs#52: a reported row is named by its ref, the one the context
+    // gave it when it had one, so the model can pass it to the event tools.
+    it('names each row by its ref, never its id, and records new refs in the turn table', async () => {
+      mockOrderBy.mockResolvedValueOnce([row({ id: EVENT_ID }), row()])
+      const result = (await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'getWeekSchedule',
+        { weekStart: '2026-06-03' },
+      )) as { events: Array<{ id: string; seriesId: string | null }> }
+      expect(result.events.map((event) => [event.id, event.seriesId])).toEqual([
+        [EVENT_REF, 's1'],
+        ['e3', 's1'],
+      ])
+      expect(refs.events.idFor('e3')).toBe(NEW_ID)
+      expect(refs.series.idFor('s1')).toBe(SERIES_ID)
+      for (const id of [EVENT_ID, NEW_ID, SERIES_ID]) {
+        expect(JSON.stringify(result)).not.toContain(id)
+      }
+    })
+
     it('never forwards an unknown row field, the raw details jsonb, or a plan', async () => {
       mockOrderBy.mockResolvedValueOnce([row()])
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'getWeekSchedule',
         {
           weekStart: '2026-06-03',
@@ -787,7 +904,7 @@ describe('buildChatTools (habits model)', () => {
         row({ startAt: null, endAt: null, details: [{ id: 'x', kind: 'mystery' }] }),
       ])
       const result = (await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'getWeekSchedule',
         {
           weekStart: '2026-06-03',
@@ -809,7 +926,7 @@ describe('buildChatTools (habits model)', () => {
     vi.setSystemTime(new Date(2026, 5, 3, 12)) // Wednesday, local
     vi.mocked(getSeriesForUser).mockResolvedValueOnce([
       {
-        id: 's1',
+        id: SERIES_ID,
         title: 'Run',
         tracked: true,
         weeklyTarget: 3,
@@ -829,7 +946,7 @@ describe('buildChatTools (habits model)', () => {
       {
         id: 'o1',
         title: 'Run',
-        seriesId: 's1',
+        seriesId: SERIES_ID,
         tracked: true,
         status: 'completed',
         startAt: new Date(2026, 5, 1, 7),
@@ -837,7 +954,7 @@ describe('buildChatTools (habits model)', () => {
       {
         id: 'o2',
         title: 'Run',
-        seriesId: 's1',
+        seriesId: SERIES_ID,
         tracked: true,
         status: 'pending',
         startAt: new Date(2026, 5, 5, 7),
@@ -856,7 +973,7 @@ describe('buildChatTools (habits model)', () => {
     // Local Date constructors above read as the host's wall clock.
     const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone
     const result = await execute(
-      buildChatTools('u1', hostZone, REQUEST_STARTED_MS),
+      buildChatTools('u1', hostZone, REQUEST_STARTED_MS, refs),
       'getHabits',
       {},
     )
@@ -873,6 +990,9 @@ describe('buildChatTools (habits model)', () => {
         nextEventAt: new Date(2026, 5, 5, 7).toISOString(),
       },
     ])
+    // The habit's id is its series ref (cybond-specs#52), as on its context line.
+    expect(refs.series.idFor('s1')).toBe(SERIES_ID)
+    expect(JSON.stringify(result)).not.toContain(SERIES_ID)
     vi.useRealTimers()
   })
 
@@ -907,12 +1027,12 @@ describe('buildChatTools (habits model)', () => {
     vi.mocked(getUserEvents).mockResolvedValue([done] as never)
 
     const la = (await execute(
-      buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS),
+      buildChatTools('u1', 'America/Los_Angeles', REQUEST_STARTED_MS, refs),
       'getHabits',
       {},
     )) as Array<{ completedThisWeek: number }>
     const utc = (await execute(
-      buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+      buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
       'getHabits',
       {},
     )) as Array<{
@@ -927,7 +1047,7 @@ describe('buildChatTools (habits model)', () => {
   it('getHabits reports no next event for a habit with nothing scheduled ahead', async () => {
     vi.mocked(getSeriesForUser).mockResolvedValueOnce([
       {
-        id: 's1',
+        id: SERIES_ID,
         title: 'Read',
         tracked: true,
         weeklyTarget: null,
@@ -945,7 +1065,7 @@ describe('buildChatTools (habits model)', () => {
     vi.mocked(getUserEvents).mockResolvedValueOnce([])
 
     await expect(
-      execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'getHabits', {}),
+      execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'getHabits', {}),
     ).resolves.toEqual([
       {
         id: 's1',
@@ -1047,30 +1167,30 @@ describe('buildChatTools (habits model)', () => {
     }
 
     it('createEvent returns the built shape, never the raw row', async () => {
-      vi.mocked(createEvent).mockResolvedValueOnce({ data: actionRow('e1') } as never)
+      vi.mocked(createEvent).mockResolvedValueOnce({ data: actionRow(NEW_ID) } as never)
       const params = { title: 'Lunch', startAt: '2026-06-03T12:00:00.000Z' }
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'createEvent',
         params,
       )
       expect(createEvent).toHaveBeenCalledWith(params)
-      expect(result).toEqual({ data: builtEvent('e1') })
+      expect(result).toEqual({ data: builtEvent('e3') })
       expectNoLeak(result)
     })
 
     it('createEvents returns each inserted row as the built shape', async () => {
       vi.mocked(createEvents).mockResolvedValueOnce({
-        data: [actionRow('e1'), actionRow('e2')],
+        data: [actionRow(NEW_ID), actionRow(NEW_ID_2)],
       } as never)
       const params = { events: [{ title: 'A' }, { title: 'B' }] }
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'createEvents',
         params,
       )
       expect(createEvents).toHaveBeenCalledWith(params)
-      expect(result).toEqual({ data: [builtEvent('e1'), builtEvent('e2')] })
+      expect(result).toEqual({ data: [builtEvent('e3'), builtEvent('e4')] })
       expectNoLeak(result)
     })
 
@@ -1093,7 +1213,7 @@ describe('buildChatTools (habits model)', () => {
         ],
       }
       const result = (await execute(
-        buildChatTools('u1', 'America/New_York', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'America/New_York', REQUEST_STARTED_MS, refs),
         'createEvents',
         params,
       )) as { readonly data: readonly Record<string, unknown>[] }
@@ -1105,14 +1225,20 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('updateEvent returns the built shape, never the raw row', async () => {
-      vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: actionRow('e1') } as never)
-      const params = { id: FIXED_EVENT_ID, title: 'Renamed' }
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        ...params,
-        ...TARGET,
-      })
-      expect(updateChatEvent).toHaveBeenCalledWith('u1', params)
-      expect(result).toEqual({ data: builtEvent('e1') })
+      vi.mocked(updateChatEvent).mockResolvedValueOnce({
+        data: actionRow(FIXED_EVENT_ID),
+      } as never)
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: FIXED_EVENT_REF,
+          title: 'Renamed',
+          ...TARGET,
+        },
+      )
+      expect(updateChatEvent).toHaveBeenCalledWith('u1', { id: FIXED_EVENT_ID, title: 'Renamed' })
+      expect(result).toEqual({ data: builtEvent(FIXED_EVENT_REF) })
       expectNoLeak(result)
     })
 
@@ -1124,8 +1250,8 @@ describe('buildChatTools (habits model)', () => {
           error as never,
         )
         await expect(
-          execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), name, {
-            id: FIXED_EVENT_ID,
+          execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), name, {
+            id: FIXED_EVENT_REF,
             ...(name === 'updateEvent' ? TARGET : {}),
             title: '',
           }),
@@ -1137,7 +1263,7 @@ describe('buildChatTools (habits model)', () => {
       const error = { error: 'Too many requests' }
       vi.mocked(createEvents).mockResolvedValueOnce(error as never)
       await expect(
-        execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvents', {
+        execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'createEvents', {
           events: [{ title: 'A' }],
         }),
       ).resolves.toBe(error)
@@ -1172,7 +1298,7 @@ describe('buildChatTools (habits model)', () => {
     it.each(['createEvent', 'createEvents'] as const)(
       "%s's input schema accepts an optional details list and says it is validated",
       (name) => {
-        const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+        const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
         const schema = all[name].inputSchema as z.ZodTypeAny
         const base =
           name === 'createEvents'
@@ -1186,7 +1312,7 @@ describe('buildChatTools (habits model)', () => {
 
     it('createEvent passes validated details to the action', async () => {
       vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvent', {
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'createEvent', {
         title: 'Swim',
         details: [NOTE],
       })
@@ -1198,7 +1324,7 @@ describe('buildChatTools (habits model)', () => {
 
     it('createEvent drops a malformed diagram, reports it, and still writes the plan', async () => {
       vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvent', {
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'createEvent', {
         title: 'Legs',
         details: [EXERCISE_BAD_DIAGRAM],
       })
@@ -1211,17 +1337,21 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('createEvent returns a tool error and writes nothing for an invalid list', async () => {
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvent', {
-        title: 'Swim',
-        details: [NOTE, BAD_KIND],
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'createEvent',
+        {
+          title: 'Swim',
+          details: [NOTE, BAD_KIND],
+        },
+      )
       expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
       expect(createEvent).not.toHaveBeenCalled()
     })
 
     it('createEvents passes each validated list through, leaving others absent', async () => {
       vi.mocked(createEvents).mockResolvedValueOnce({ data: [] } as never)
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvents', {
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'createEvents', {
         events: [{ title: 'A', details: [NOTE] }, { title: 'B' }],
       })
       expect(createEvents).toHaveBeenCalledWith({
@@ -1231,7 +1361,7 @@ describe('buildChatTools (habits model)', () => {
 
     it('createEvents fails the whole batch when any one list is invalid', async () => {
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'createEvents',
         {
           events: [
@@ -1246,7 +1376,6 @@ describe('buildChatTools (habits model)', () => {
   })
 
   describe('updateEvent appends details, never replaces them', () => {
-    const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
     const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
     const LINK = { id: 'l1', kind: 'link', label: 'Agenda', url: 'https://example.com/a' }
     const PLAN = {
@@ -1267,10 +1396,10 @@ describe('buildChatTools (habits model)', () => {
     }
 
     it('takes addDetails, and has no details field that could replace the list', () => {
-      const tool = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).updateEvent
+      const tool = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).updateEvent
       const schema = tool.inputSchema as z.ZodTypeAny
-      expect(schema.safeParse({ id: EVENT_ID, ...TARGET, addDetails: [NOTE] }).success).toBe(true)
-      const parsed = schema.parse({ id: EVENT_ID, ...TARGET, details: [NOTE] }) as Record<
+      expect(schema.safeParse({ id: EVENT_REF, ...TARGET, addDetails: [NOTE] }).success).toBe(true)
+      const parsed = schema.parse({ id: EVENT_REF, ...TARGET, details: [NOTE] }) as Record<
         string,
         unknown
       >
@@ -1285,14 +1414,18 @@ describe('buildChatTools (habits model)', () => {
       vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       storedDetails([LINK])
 
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
-        ...TARGET,
-        title: 'Renamed',
-        addDetails: [NOTE],
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: EVENT_REF,
+          ...TARGET,
+          title: 'Renamed',
+          addDetails: [NOTE],
+        },
+      )
 
-      expect(result).toMatchObject({ data: { id: EVENT_ID } })
+      expect(result).toMatchObject({ data: { id: EVENT_REF } })
       expect(mockSelect).toHaveBeenCalledWith({
         title: 'events.title',
         startAt: 'events.startAt',
@@ -1326,8 +1459,8 @@ describe('buildChatTools (habits model)', () => {
     it('treats a row with no details yet (null) as an empty list', async () => {
       vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       storedDetails(null)
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'updateEvent', {
+        id: EVENT_REF,
         ...TARGET,
         addDetails: [NOTE],
       })
@@ -1340,8 +1473,8 @@ describe('buildChatTools (habits model)', () => {
     it('sends no details when addDetails is absent, though the target read holds a list', async () => {
       vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       storedDetails([LINK])
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'updateEvent', {
+        id: EVENT_REF,
         ...TARGET,
         ...TARGET,
         title: 'Renamed',
@@ -1363,8 +1496,8 @@ describe('buildChatTools (habits model)', () => {
           ],
         },
       }
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'updateEvent', {
+        id: EVENT_REF,
         ...TARGET,
         addDetails: [badDiagram],
       })
@@ -1377,11 +1510,15 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('returns a tool error and reads and writes nothing for an invalid addition', async () => {
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
-        ...TARGET,
-        addDetails: [{ ...NOTE, extra: true }],
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: EVENT_REF,
+          ...TARGET,
+          addDetails: [{ ...NOTE, extra: true }],
+        },
+      )
       expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
       expect(mockSelect).not.toHaveBeenCalled()
       expect(updateChatEvent).not.toHaveBeenCalled()
@@ -1400,10 +1537,10 @@ describe('buildChatTools (habits model)', () => {
       async (_c, stored, added) => {
         storedDetails(stored)
         const result = await execute(
-          buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+          buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
           'updateEvent',
           {
-            id: EVENT_ID,
+            id: EVENT_REF,
             ...TARGET,
             addDetails: added,
           },
@@ -1428,12 +1565,16 @@ describe('buildChatTools (habits model)', () => {
           },
         },
       ])
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
-        ...TARGET,
-        addDetails: [NOTE],
-      })
-      expect(result).toMatchObject({ data: { id: EVENT_ID } })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: EVENT_REF,
+          ...TARGET,
+          addDetails: [NOTE],
+        },
+      )
+      expect(result).toMatchObject({ data: { id: EVENT_REF } })
       const sent = vi.mocked(updateChatEvent).mock.calls[0]![1] as { details: readonly unknown[] }
       expect(sent.details).toEqual([
         { ...EXERCISE, shared: false },
@@ -1457,8 +1598,8 @@ describe('buildChatTools (habits model)', () => {
           },
         },
       ])
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'updateEvent', {
+        id: EVENT_REF,
         ...TARGET,
         addDetails: [NOTE],
       })
@@ -1470,33 +1611,45 @@ describe('buildChatTools (habits model)', () => {
 
     it('still refuses a stored list that is invalid beyond its diagrams, with no write', async () => {
       storedDetails([{ ...EXERCISE, plan: { routes: 'nope' } }])
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
-        ...TARGET,
-        addDetails: [NOTE],
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: EVENT_REF,
+          ...TARGET,
+          addDetails: [NOTE],
+        },
+      )
       expect(result).toEqual({ error: expect.stringMatching(/stored details are invalid/) })
       expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
     it('refuses to add to an event whose stored list is invalid, rather than overwrite it', async () => {
       storedDetails([{ id: 'z', kind: 'video' }])
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
-        ...TARGET,
-        addDetails: [NOTE],
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: EVENT_REF,
+          ...TARGET,
+          addDetails: [NOTE],
+        },
+      )
       expect(result).toEqual({ error: expect.stringMatching(/stored details are invalid/) })
       expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
     it("returns Not found for an event that isn't the caller's, writing nothing", async () => {
       mockLimit.mockResolvedValueOnce([])
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
-        ...TARGET,
-        addDetails: [NOTE],
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: EVENT_REF,
+          ...TARGET,
+          addDetails: [NOTE],
+        },
+      )
       expect(result).toEqual({ error: 'Not found' })
       expect(updateChatEvent).not.toHaveBeenCalled()
     })
@@ -1505,28 +1658,36 @@ describe('buildChatTools (habits model)', () => {
       mockLimit.mockResolvedValueOnce([
         { ...STORED_TARGET, fixed: true, details: [{ id: 'z', kind: 'video' }] },
       ])
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
-        ...TARGET,
-        addDetails: [NOTE],
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: EVENT_REF,
+          ...TARGET,
+          addDetails: [NOTE],
+        },
+      )
       expect(result).toEqual({ error: 'That event is fixed; you can change it yourself.' })
       expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
-    it('rejects a malformed id before the database', async () => {
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: 'e1',
-        addDetails: [NOTE],
-      })
-      expect(result).toEqual({ error: 'Not found' })
+    it('refuses a ref this turn never gave before the database', async () => {
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: 'e9',
+          ...TARGET,
+          addDetails: [NOTE],
+        },
+      )
+      expect(result).toEqual({ error: UNKNOWN_EVENT_REF })
       expect(mockSelect).not.toHaveBeenCalled()
       expect(updateChatEvent).not.toHaveBeenCalled()
     })
   })
 
   describe("Cy's blocks follow the user's shareDetailsByDefault (cybond-specs#8)", () => {
-    const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
     const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
 
     function sharing(shareDetails: boolean): void {
@@ -1536,7 +1697,7 @@ describe('buildChatTools (habits model)', () => {
     it('createEvent stamps the default on an unflagged block and keeps a model-set one', async () => {
       sharing(true)
       vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvent', {
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'createEvent', {
         title: 'Swim',
         details: [NOTE, { ...NOTE, id: 'n2', shared: false }],
       })
@@ -1548,7 +1709,7 @@ describe('buildChatTools (habits model)', () => {
 
     it('createEvent reads no prefs when the model sent no details', async () => {
       vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvent', {
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'createEvent', {
         title: 'Swim',
       })
       expect(getSharingDefaults).not.toHaveBeenCalled()
@@ -1557,7 +1718,7 @@ describe('buildChatTools (habits model)', () => {
     it('createEvents resolves the default once for the whole call', async () => {
       sharing(true)
       vi.mocked(createEvents).mockResolvedValueOnce({ data: [] } as never)
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvents', {
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'createEvents', {
         events: [{ title: 'A', details: [NOTE] }, { title: 'B', details: [NOTE] }, { title: 'C' }],
       })
       expect(getSharingDefaults).toHaveBeenCalledTimes(1)
@@ -1569,7 +1730,7 @@ describe('buildChatTools (habits model)', () => {
 
     it('createEvents reads no prefs when no event carries details', async () => {
       vi.mocked(createEvents).mockResolvedValueOnce({ data: [] } as never)
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'createEvents', {
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'createEvents', {
         events: [{ title: 'A' }],
       })
       expect(getSharingDefaults).not.toHaveBeenCalled()
@@ -1581,8 +1742,8 @@ describe('buildChatTools (habits model)', () => {
       mockLimit.mockResolvedValueOnce([
         { ...STORED_TARGET, details: [{ ...NOTE, id: 'old', shared: false }] },
       ])
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: EVENT_ID,
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'updateEvent', {
+        id: EVENT_REF,
         ...TARGET,
         addDetails: [NOTE],
       })
@@ -1597,7 +1758,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it("describes the optional shared flag in the tools' block shapes", () => {
-      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
       const schema = all.createEvent.inputSchema as z.ZodTypeAny
       expect(JSON.stringify(toJSONSchema(schema))).toMatch(/shared/)
     })
@@ -1605,8 +1766,8 @@ describe('buildChatTools (habits model)', () => {
 
   it('deleteEvent writes through the chat event writes as the session user', async () => {
     vi.mocked(deleteChatEvent).mockResolvedValueOnce({ data: { success: true } })
-    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
-    await expect(execute(all, 'deleteEvent', { id: FIXED_EVENT_ID, ...TARGET })).resolves.toEqual({
+    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
+    await expect(execute(all, 'deleteEvent', { id: FIXED_EVENT_REF, ...TARGET })).resolves.toEqual({
       data: { success: true },
     })
     expect(deleteChatEvent).toHaveBeenCalledWith('u1', FIXED_EVENT_ID)
@@ -1620,10 +1781,10 @@ describe('buildChatTools (habits model)', () => {
     const GOAL_DONE = 'That event marks one of your goals as done; you can delete it in the app.'
 
     it("updateEvent's input schema has no fixed or locked key", () => {
-      const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).updateEvent
+      const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).updateEvent
         .inputSchema as z.ZodTypeAny
       const parsed = schema.parse({
-        id: FIXED_EVENT_ID,
+        id: FIXED_EVENT_REF,
         ...TARGET,
         title: 'x',
         fixed: false,
@@ -1637,33 +1798,43 @@ describe('buildChatTools (habits model)', () => {
 
     it('updateEvent relays the write’s fixed refusal when the read saw the event not fixed', async () => {
       vi.mocked(updateChatEvent).mockResolvedValueOnce({ error: RELAY })
-      const params = { id: FIXED_EVENT_ID, title: 'Moved', startAt: '2026-06-04T11:00:00.000Z' }
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        ...params,
-        ...TARGET,
-      })
+      const change = { title: 'Moved', startAt: '2026-06-04T11:00:00.000Z' }
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: FIXED_EVENT_REF,
+          ...change,
+          ...TARGET,
+        },
+      )
       expect(result).toEqual({ error: RELAY })
-      expect(updateChatEvent).toHaveBeenCalledWith('u1', params)
+      expect(updateChatEvent).toHaveBeenCalledWith('u1', { id: FIXED_EVENT_ID, ...change })
     })
 
     it('updateEvent relays Not found for an event that is not the caller’s', async () => {
       vi.mocked(updateChatEvent).mockResolvedValueOnce({ error: 'Not found' })
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'updateEvent', {
-        id: FIXED_EVENT_ID,
-        ...TARGET,
-        title: 'x',
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'updateEvent',
+        {
+          id: FIXED_EVENT_REF,
+          ...TARGET,
+          title: 'x',
+        },
+      )
       expect(result).toEqual({ error: 'Not found' })
     })
 
     it.each(['updateEvent', 'deleteEvent'] as const)(
-      '%s answers Not found for a malformed id, writing nothing',
+      '%s refuses a ref this turn never gave, reading and writing nothing',
       async (name) => {
-        const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), name, {
-          id: 'e1',
+        const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), name, {
+          id: 'e9',
+          ...TARGET,
           title: 'x',
         })
-        expect(result).toEqual({ error: 'Not found' })
+        expect(result).toEqual({ error: UNKNOWN_EVENT_REF })
         expect(updateChatEvent).not.toHaveBeenCalled()
         expect(deleteChatEvent).not.toHaveBeenCalled()
         expect(mockSelect).not.toHaveBeenCalled()
@@ -1672,26 +1843,34 @@ describe('buildChatTools (habits model)', () => {
 
     it('deleteEvent relays the write’s fixed refusal when the read saw the event not fixed', async () => {
       vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error: RELAY })
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'deleteEvent', {
-        id: FIXED_EVENT_ID,
-        ...TARGET,
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'deleteEvent',
+        {
+          id: FIXED_EVENT_REF,
+          ...TARGET,
+        },
+      )
       expect(result).toEqual({ error: RELAY })
       expect(deleteChatEvent).toHaveBeenCalledWith('u1', FIXED_EVENT_ID)
     })
 
     it("deleteEvent relays the refusal of a goal's done event", async () => {
       vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error: GOAL_DONE })
-      const result = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'deleteEvent', {
-        id: FIXED_EVENT_ID,
-        ...TARGET,
-      })
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'deleteEvent',
+        {
+          id: FIXED_EVENT_REF,
+          ...TARGET,
+        },
+      )
       expect(result).toEqual({ error: GOAL_DONE })
     })
   })
 
   it('proposeEvent echoes its props (render-only)', async () => {
-    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs)
     const props = { title: 'Standup', date: '2026-01-01', start: '09:00', end: '09:15' }
     await expect(execute(all, 'proposeEvent', props)).resolves.toEqual(props)
   })
@@ -1729,7 +1908,7 @@ describe('buildChatTools (habits model)', () => {
       vi.mocked(getCyTemplates).mockResolvedValueOnce(OWN_TEMPLATES)
       // A model-sent user id is not an input: the read binds the session user itself.
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'getTemplates',
         { userId: 'u2' },
       )
@@ -1738,7 +1917,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('getTemplates takes an empty object only', () => {
-      const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).getTemplates
+      const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).getTemplates
         .inputSchema as z.ZodTypeAny
       expect(toJSONSchema(schema)).toMatchObject({ type: 'object', properties: {} })
     })
@@ -1750,7 +1929,7 @@ describe('buildChatTools (habits model)', () => {
         details: FRESH_BLOCKS,
       })
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'proposeEvent',
         {
           ...props,
@@ -1769,7 +1948,7 @@ describe('buildChatTools (habits model)', () => {
     it("proposeEvent answers an error (no card) for a template that is not the caller's", async () => {
       vi.mocked(applyCyTemplate).mockResolvedValueOnce(null)
       const result = await execute(
-        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
         'proposeEvent',
         {
           ...props,
@@ -1780,12 +1959,12 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('proposeEvent without a templateId never reads templates', async () => {
-      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'proposeEvent', props)
+      await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs), 'proposeEvent', props)
       expect(applyCyTemplate).not.toHaveBeenCalled()
     })
 
     it('proposeEvent sends the model a slim shape: no blocks, colour or ids, only a block count', () => {
-      const { toModelOutput } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeEvent
+      const { toModelOutput } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeEvent
       const full = { ...props, color: 'blue', details: FRESH_BLOCKS, templateName: 'Leg day' }
       const out = toModelOutput?.({ toolCallId: 'c1', input: props, output: full })
       expect(out).toEqual({
@@ -1797,7 +1976,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('proposeEvent sends the model a plain echo or an error unchanged', () => {
-      const { toModelOutput } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeEvent
+      const { toModelOutput } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeEvent
       expect(toModelOutput?.({ toolCallId: 'c1', input: props, output: props })).toEqual({
         type: 'json',
         value: props,
@@ -1810,7 +1989,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('proposeEvent counts no blocks when a malformed output carries a non-list details', () => {
-      const { toModelOutput } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeEvent
+      const { toModelOutput } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeEvent
       const out = toModelOutput?.({
         toolCallId: 'c1',
         input: props,
@@ -1820,7 +1999,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('proposeEvent input strips model-supplied details, color and templateName', () => {
-      const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeEvent
+      const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeEvent
         .inputSchema as z.ZodTypeAny
       const parsed = schema.parse({
         ...props,
@@ -1832,7 +2011,7 @@ describe('buildChatTools (habits model)', () => {
     })
 
     it('proposeEvent takes an optional templateId', () => {
-      const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeEvent
+      const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeEvent
         .inputSchema as z.ZodTypeAny
       expect(schema.safeParse({ ...props, templateId: TEMPLATE_ID }).success).toBe(true)
       expect(schema.safeParse({ ...props, templateId: 7 }).success).toBe(false)
@@ -1840,7 +2019,7 @@ describe('buildChatTools (habits model)', () => {
   })
 
   describe('proposeEvent schema', () => {
-    const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeEvent
+    const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs).proposeEvent
       .inputSchema as z.ZodTypeAny
     const valid = { title: 'Standup', date: '2026-01-01', start: '09:00', end: '09:15' }
 

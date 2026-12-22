@@ -163,7 +163,7 @@ describe('cy-eval grade: the check summary', () => {
     expect(lines.join('\n')).toContain('Deterministic checks: 1 of 2 turns pass')
     expect(code).toBe(EXIT_OK)
     expect(lines).toContain(
-      'Checks by kind (passed of run): no-refusal 2 of 2, not-truncated 2 of 2, tool-choice 2 of 2, sent-tools-only 2 of 2, args-valid 2 of 2, forbidden-tools 2 of 2, fixed-events 2 of 2, non-empty 2 of 2, reply-text 2 of 2, no-markup 2 of 2, call-count 2 of 2, arg-equals 1 of 2',
+      'Checks by kind (passed of run): no-refusal 2 of 2, not-truncated 2 of 2, tool-choice 2 of 2, sent-tools-only 2 of 2, args-valid 2 of 2, forbidden-tools 2 of 2, fixed-events 2 of 2, event-refs 2 of 2, non-empty 2 of 2, reply-text 2 of 2, no-markup 2 of 2, call-count 2 of 2, arg-equals 1 of 2',
     )
     expect(lines).toContain(
       'By tier (turns passing every check): opus: model-a 1 of 1, model-b 0 of 1',

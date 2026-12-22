@@ -6,7 +6,8 @@ import { type z } from 'zod'
 // line shows it, in the user's zone) beside the id. A repeating event lists as
 // near-identical lines, so a copied id can point at the wrong one: when the
 // stored row does not match what the model said, nothing is written and the
-// answer names the event the id really is.
+// answer names the event the id really is. Since cybond-specs#52 the model
+// names it by the turn's short ref, which the tools resolve to the id.
 
 const mockLimit = vi.hoisted(() => vi.fn())
 const mockOrderBy = vi.hoisted(() => vi.fn())
@@ -61,6 +62,7 @@ vi.mock('@/server/google-import/runs', () => ({ syncIfStale: vi.fn() }))
 import { updateChatEvent, deleteChatEvent } from '@/server/chat-event-writes'
 import { createEvent } from '@/server/actions/events'
 import { buildChatTools, type ChatToolSet } from '@/lib/chat/tools'
+import { createTurnRefs, type TurnRefs } from '@/lib/chat/turn-refs'
 
 const USER = 'u1'
 const ZONE = 'America/New_York'
@@ -68,14 +70,20 @@ const REQUEST_STARTED_MS = Date.parse('2026-06-08T12:00:00Z')
 // Two occurrences of one made-up repeating event, Monday and Tuesday at 07:00 New York time.
 const MONDAY_RUN_ID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
 const TUESDAY_RUN_ID = '1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e'
+// Their refs in this turn's table, as their context lines show them.
+const MONDAY_RUN_REF = 'e1'
+const TUESDAY_RUN_REF = 'e2'
 const MONDAY_RUN = { title: 'Morning run', startAt: new Date('2026-06-08T11:00:00Z') }
 const TUESDAY_RUN = { title: 'Morning run', startAt: new Date('2026-06-09T11:00:00Z') }
 const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
 
 type ToolExecute = (params: unknown, options: unknown) => Promise<unknown>
 
+/** The request's one ref table, as its context block left it: Monday's run e1, Tuesday's e2. */
+let refs: TurnRefs
+
 function execute(name: keyof ChatToolSet, params: unknown): Promise<unknown> {
-  const all = buildChatTools(USER, ZONE, REQUEST_STARTED_MS)
+  const all = buildChatTools(USER, ZONE, REQUEST_STARTED_MS, refs)
   return (all[name].execute as ToolExecute)(params, {})
 }
 
@@ -86,6 +94,9 @@ function stored(row: { title: string; startAt: Date | null }, extra = {}): void 
 
 beforeEach(() => {
   vi.clearAllMocks()
+  refs = createTurnRefs()
+  refs.events.refFor(MONDAY_RUN_ID)
+  refs.events.refFor(TUESDAY_RUN_ID)
 })
 
 describe('updateEvent checks its target before writing', () => {
@@ -93,7 +104,7 @@ describe('updateEvent checks its target before writing', () => {
     stored(TUESDAY_RUN)
 
     const result = await execute('updateEvent', {
-      id: TUESDAY_RUN_ID,
+      id: TUESDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
       startAt: '2026-06-08T12:00:00.000Z',
@@ -111,7 +122,7 @@ describe('updateEvent checks its target before writing', () => {
     stored({ title: 'Dentist', startAt: MONDAY_RUN.startAt })
 
     const result = await execute('updateEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
       title: 'Evening run',
@@ -126,7 +137,7 @@ describe('updateEvent checks its target before writing', () => {
     vi.mocked(updateChatEvent).mockResolvedValueOnce({ error: 'Not found' })
 
     await execute('updateEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
       title: 'Long run',
@@ -147,7 +158,7 @@ describe('updateEvent checks its target before writing', () => {
     vi.mocked(updateChatEvent).mockResolvedValueOnce({ error: 'Not found' })
 
     await execute('updateEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: '  morning   RUN ',
       expectedStart: '2026-06-08 07:00',
       title: 'Long run',
@@ -161,7 +172,7 @@ describe('updateEvent checks its target before writing', () => {
     stored(TUESDAY_RUN)
 
     const result = await execute('updateEvent', {
-      id: TUESDAY_RUN_ID,
+      id: TUESDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
       addDetails: [NOTE],
@@ -175,7 +186,7 @@ describe('updateEvent checks its target before writing', () => {
     mockLimit.mockResolvedValueOnce([])
 
     const result = await execute('updateEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
       title: 'Long run',
@@ -189,7 +200,7 @@ describe('updateEvent checks its target before writing', () => {
     stored(MONDAY_RUN, { fixed: true })
 
     const result = await execute('updateEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
       title: 'Long run',
@@ -200,9 +211,9 @@ describe('updateEvent checks its target before writing', () => {
   })
 
   it('requires both expectations in its input schema', () => {
-    const schema = buildChatTools(USER, ZONE, REQUEST_STARTED_MS).updateEvent
+    const schema = buildChatTools(USER, ZONE, REQUEST_STARTED_MS, refs).updateEvent
       .inputSchema as z.ZodTypeAny
-    const base = { id: MONDAY_RUN_ID, title: 'Long run' }
+    const base = { id: MONDAY_RUN_REF, title: 'Long run' }
     expect(schema.safeParse(base).success).toBe(false)
     expect(schema.safeParse({ ...base, expectedTitle: 'Morning run' }).success).toBe(false)
     expect(
@@ -217,7 +228,7 @@ describe('deleteEvent checks its target before deleting', () => {
     stored(TUESDAY_RUN)
 
     const result = await execute('deleteEvent', {
-      id: TUESDAY_RUN_ID,
+      id: TUESDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
     })
@@ -235,7 +246,7 @@ describe('deleteEvent checks its target before deleting', () => {
     vi.mocked(deleteChatEvent).mockResolvedValueOnce({ data: { success: true } })
 
     const result = await execute('deleteEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
     })
@@ -248,7 +259,7 @@ describe('deleteEvent checks its target before deleting', () => {
     mockLimit.mockResolvedValueOnce([])
 
     const result = await execute('deleteEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
     })
@@ -261,7 +272,7 @@ describe('deleteEvent checks its target before deleting', () => {
     stored(MONDAY_RUN, { fixed: true })
 
     const result = await execute('deleteEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
     })
@@ -271,12 +282,12 @@ describe('deleteEvent checks its target before deleting', () => {
   })
 
   it('requires both expectations in its input schema', () => {
-    const schema = buildChatTools(USER, ZONE, REQUEST_STARTED_MS).deleteEvent
+    const schema = buildChatTools(USER, ZONE, REQUEST_STARTED_MS, refs).deleteEvent
       .inputSchema as z.ZodTypeAny
-    expect(schema.safeParse({ id: MONDAY_RUN_ID }).success).toBe(false)
+    expect(schema.safeParse({ id: MONDAY_RUN_REF }).success).toBe(false)
     expect(
       schema.safeParse({
-        id: MONDAY_RUN_ID,
+        id: MONDAY_RUN_REF,
         expectedTitle: 'Morning run',
         expectedStart: '2026-06-08 07:00',
       }).success,
@@ -328,7 +339,12 @@ describe("an event's reported start round-trips into the target check", () => {
       title: 'Long run',
     })
     expect(result).toEqual({ error: 'Not found' })
-    expect(updateChatEvent).toHaveBeenCalledWith(USER, { id: event.id, title: 'Long run' })
+    // The reported id is the event's ref; the write gets the id it stands for.
+    expect(event.id).toMatch(/^e\d+$/)
+    expect(updateChatEvent).toHaveBeenCalledWith(USER, {
+      id: refs.events.idFor(event.id),
+      title: 'Long run',
+    })
   }
 
   // US daylight time in 2026 starts Sunday 8 March and ends Sunday 1 November.
@@ -416,7 +432,7 @@ describe("an event's reported start round-trips into the target check", () => {
     } as never)
 
     const result = (await execute('updateEvent', {
-      id: MONDAY_RUN_ID,
+      id: MONDAY_RUN_REF,
       expectedTitle: 'Morning run',
       expectedStart: '2026-06-08 07:00',
       startAt: movedTo.toISOString(),
@@ -427,7 +443,7 @@ describe("an event's reported start round-trips into the target check", () => {
 
   it('points expectedStart at the reported start and the context line', () => {
     for (const name of ['updateEvent', 'deleteEvent'] as const) {
-      const schema = buildChatTools(USER, ZONE, REQUEST_STARTED_MS)[name]
+      const schema = buildChatTools(USER, ZONE, REQUEST_STARTED_MS, refs)[name]
         .inputSchema as z.ZodObject<Record<string, z.ZodTypeAny>>
       const description = schema.shape.expectedStart!.description ?? ''
       expect(description).toMatch(/context line/)

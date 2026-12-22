@@ -20,7 +20,9 @@ describe('buildSystemPrompt', () => {
   it('directs events through proposeEvent, never proposeAction or createEvent directly', () => {
     const sys = buildSystemPrompt()
     expect(sys).toMatch(/`proposeEvent`/)
-    expect(sys).toMatch(/never.*`proposeAction`.*entityType.*event/i)
+    expect(sys).toMatch(/never `proposeAction`/)
+    // cybond-specs#52: the tool adds the entity type itself; the model never names one.
+    expect(sys).not.toContain('entityType')
     expect(sys).toMatch(/never.*`createEvent`/i)
   })
 
@@ -65,8 +67,8 @@ describe('buildSystemPrompt', () => {
   // named. The server refuses when the two disagree, so Cy must say which event it hit and ask.
   it('has an edit or delete name the event the user meant, and ask on a mismatch', () => {
     const sys = buildSystemPrompt()
-    expect(sys).toMatch(/`updateEvent\(id, expectedTitle, expectedStart, fields\)`/)
-    expect(sys).toMatch(/`deleteEvent\(id, expectedTitle, expectedStart\)`/)
+    expect(sys).toMatch(/`updateEvent\(ref, expectedTitle, expectedStart, fields\)`/)
+    expect(sys).toMatch(/`deleteEvent\(ref, expectedTitle, expectedStart\)`/)
     expect(sys).toMatch(/`expectedStart`[^.]*exactly as its context line shows it/i)
     expect(sys).toMatch(/nothing was changed[^.]*tell the user which event[^.]*ask/i)
     // The refusal may name the very event the user meant: Cy asks, and retries only on a yes.
@@ -75,6 +77,18 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/retry[^.]*only after the user confirms that event[^.]*never silently/i)
     // Outside the context week, the start to copy is a getWeekSchedule event's `start`.
     expect(sys).toMatch(/`start`[^.]*`getWeekSchedule`/)
+  })
+
+  // cybond-specs#52: events are named by the turn's short refs, never by ids.
+  it('has the target named by its ref, from this turn only', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toMatch(/`updateEvent\(ref, /)
+    expect(sys).toMatch(/`deleteEvent\(ref, /)
+    expect(sys).toMatch(/its ref[^.]*`e3`[^.]*`\[e3\]`[^.]*`id` a tool reported/)
+    expect(sys).toMatch(/`proposeAction`'s `entityId`/)
+    expect(sys).toMatch(/take the ref from the line whose date and time the user named/)
+    expect(sys).toMatch(/refs hold for this turn only/i)
+    expect(sys).not.toMatch(/take the id from the line/)
   })
 
   it('re-proposes a denied new event with proposeEvent, a denied update or delete with proposeAction', () => {

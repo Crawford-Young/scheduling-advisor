@@ -9,6 +9,7 @@ import { evalCaseSchema, loadCases, type EvalCase } from '../../../../evals/cy/c
 import {
   buildEvalRequest,
   buildRecordOnlyTools,
+  caseTurnRefs,
   estimateTokens,
   fingerprintPrefix,
   renderCaseContext,
@@ -210,6 +211,32 @@ describe('buildEvalRequest', () => {
     )
     expect(block).toContain('Morning swim — Tue, Thu 07:00 · target 2/wk · this week 1/2')
     expect(block).toContain('Team stand-up — Weekdays 09:30')
+  })
+
+  // cybond-specs#52: as in the route, each line is named by the turn's short
+  // ref (events in line order; habits, then series), never by the case's ids.
+  it('names each line by the short ref the route would give it, never by its id', () => {
+    const { context } = evalCase
+    const block = renderCaseContext(context)
+    expect(block).toContain('  [e1] Morning swim · 2031-03-11 07:00')
+    expect(block).toContain('  [e2] Pottery class · 2031-03-13 18:00')
+    expect(block).toContain('  [e3] Quarterly review · 2031-03-14 10:00')
+    expect(block).toContain('  [s1] Morning swim — Tue, Thu 07:00')
+    expect(block).toContain('  [s2] Team stand-up — Weekdays 09:30')
+    for (const { id } of [...context.events, ...context.habits, ...context.series]) {
+      expect(block).not.toContain(id)
+    }
+
+    const refs = caseTurnRefs(context)
+    expect(refs.events.idFor('e2')).toBe(
+      context.events.find((e) => e.title === 'Pottery class')!.id,
+    )
+    expect(refs.events.idFor('e3')).toBe(
+      context.events.find((e) => e.title === 'Quarterly review')!.id,
+    )
+    expect(refs.series.idFor('s2')).toBe(context.series[0]!.id)
+    // Only what the block shows has a ref.
+    expect(refs.events.idFor('e4')).toBeUndefined()
   })
 })
 

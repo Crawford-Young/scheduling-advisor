@@ -176,8 +176,12 @@ vi.mock('@/server/queries/tokens', async () => {
     }),
   }
 })
+// The block shows the standup, so the turn's ref table names it e1 (cybond-specs#52).
 vi.mock('@/lib/chat/context-builder', () => ({
-  buildContextBlock: vi.fn().mockResolvedValue('test-context-block'),
+  buildContextBlock: vi.fn(async (_zone: string, refs: TurnRefs) => {
+    refs.events.refFor('6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f')
+    return 'test-context-block'
+  }),
 }))
 vi.mock('@/server/viewer-zone', () => ({
   getViewerTimeZone: vi.fn().mockResolvedValue('UTC'),
@@ -213,6 +217,7 @@ vi.mock('@/server/chat-action-writes', async (importOriginal) => ({
 import { streamText } from 'ai'
 import { auth } from '@/auth'
 import type { ChargedReply } from '@/server/queries/tokens'
+import type { TurnRefs } from '@/lib/chat/turn-refs'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
@@ -228,11 +233,11 @@ import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
 import { POST } from '@/app/api/chat/route'
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
-// A delete of the standup above, named the way proposeAction requires.
-// The card's words come from the stored row (cybond-specs#52), never from the model.
+// A delete of the standup above, named the way proposeAction requires: by its
+// ref in the context block. The card's words come from the stored row
+// (cybond-specs#52), never from the model.
 const DELETE_STANDUP = {
-  entityType: 'event',
-  entityId: '6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f',
+  entityId: 'e1',
   operation: 'delete',
   expectedTitle: 'Standup',
   expectedStart: '2027-01-05 09:00',
@@ -622,6 +627,17 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     expect(charges).toHaveBeenCalledOnce()
     expect(stored().at(-1)).toEqual({ role: 'user', content: line })
     expect(chunkTypes(answer.body)).toEqual(['start', 'finish'])
+  })
+
+  // The model names the standup by its ref; the card it draws, and so its
+  // confirm, carries the event's id, never the ref (cybond-specs#52).
+  it('streams the card with the event id the ref stands for', async () => {
+    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input: DELETE_STANDUP }])]
+    const proposed = await send('Delete my standup')
+    expect(cardOutput(proposed.body)).toMatchObject({
+      entityType: 'event',
+      entityId: '6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f',
+    })
   })
 
   // cybond-specs#50: "Confirm all" sends one line naming every card it wrote,

@@ -447,7 +447,7 @@ describe('/api/chat wire request', () => {
           habitLines: '',
           eventLines: formatContextEventLine(
             {
-              id: 'e1',
+              ref: 'e1',
               title: injected,
               startAt: new Date('2031-03-13T09:00:00.000Z'),
               allDay: false,

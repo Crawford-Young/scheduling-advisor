@@ -18,6 +18,7 @@ import {
   formatContextSeriesLine,
   renderContextBlock,
 } from '@/lib/chat/context-format'
+import type { TurnRefs } from '@/lib/chat/turn-refs'
 
 // `formatSeriesLabel`'s time rendering — the context block is a fixed
 // convention (not user-preference-threaded), 24h keeps it compact/unambiguous
@@ -31,14 +32,14 @@ const MAX_STANDALONE_SERIES_LINES = 20
 // must never blow up the context block.
 const MAX_HABIT_LINES = 20
 
-/** `[id] Title — <series label>` lines for untracked series, capped for token budget. */
-function repeatingSeriesLines(seriesList: readonly SeriesRowDb[]): string {
+/** `[ref] Title — <series label>` lines for untracked series, capped for token budget. */
+function repeatingSeriesLines(seriesList: readonly SeriesRowDb[], refs: TurnRefs): string {
   return seriesList
     .filter((series) => !series.tracked)
     .slice(0, MAX_STANDALONE_SERIES_LINES)
     .map((series) =>
       formatContextSeriesLine({
-        id: series.id,
+        ref: refs.series.refFor(series.id),
         title: series.title,
         label: formatSeriesLabel(series, SERIES_LABEL_USE_24H),
       }),
@@ -50,8 +51,15 @@ function repeatingSeriesLines(seriesList: readonly SeriesRowDb[]): string {
  * Volatile chat context block (dates + this-week user data). It opens the newest
  * user turn, after the history cache mark, so its churn never invalidates the
  * cached prefix; mode `buildSystem()` output stays byte-stable independently.
+ * Each event, habit and series is named by its short ref in `refs`, the
+ * request's one table (cybond-specs#52), never by its id: the tools resolve
+ * those refs through the same table.
  */
-export async function buildContextBlock(timezone: string, now: Date = new Date()): Promise<string> {
+export async function buildContextBlock(
+  timezone: string,
+  refs: TurnRefs,
+  now: Date = new Date(),
+): Promise<string> {
   const session = await auth()
   const userId = session?.user?.id ?? ''
 
@@ -68,7 +76,7 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
     .slice(0, MAX_HABIT_LINES)
     .map((habit) =>
       formatContextHabitLine({
-        id: habit.id,
+        ref: refs.series.refFor(habit.id),
         title: habit.title,
         label: formatSeriesLabel(habit.series, SERIES_LABEL_USE_24H),
         completed: habit.fit.completed,
@@ -96,7 +104,7 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
       return [
         formatContextEventLine(
           {
-            id: event.id,
+            ref: refs.events.refFor(event.id),
             title: event.title,
             startAt: event.startAt!,
             allDay: event.allDay,
@@ -117,6 +125,6 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
     balance,
     habitLines,
     eventLines,
-    seriesLines: repeatingSeriesLines(seriesList),
+    seriesLines: repeatingSeriesLines(seriesList, refs),
   })
 }

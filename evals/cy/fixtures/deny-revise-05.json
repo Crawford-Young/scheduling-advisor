@@ -117,10 +117,6 @@
         "calls": 1,
         "assert": [
           {
-            "path": "entityType",
-            "equals": "event"
-          },
-          {
             "path": "entityId",
             "eventId": "cd298d80-ef19-4181-b1ec-3c9a52801ede"
           },

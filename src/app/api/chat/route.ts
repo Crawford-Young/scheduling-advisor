@@ -25,6 +25,7 @@ import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
+import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
 import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
@@ -354,15 +355,20 @@ export async function POST(req: NextRequest): Promise<Response> {
     // The viewer's zone (tz cookie, UTC fallback) dates the context block and
     // sets the week getHabits/getWeekSchedule count in (#85).
     const timeZone = await getViewerTimeZone()
+    // cybond-specs#52: one ref table for this request only, never stored. The
+    // context block names its events by these short refs and the tools resolve
+    // them back through the same table, so a ref means nothing to any other
+    // request or user.
+    const refs = createTurnRefs()
     return {
       // Text only, empty rows dropped, same-role turns joined, user turn first.
       // cybond-specs#52: the context block, built for this request only and
       // never stored, opens the newest user turn; the reply before that turn
       // carries the history's cache breakpoint.
-      messages: buildChatMessages(toModelTurns(history), await mode.buildContext(timeZone)),
+      messages: buildChatMessages(toModelTurns(history), await mode.buildContext(timeZone, refs)),
       // The stable, cached system prompt.
       instructions: buildChatInstructions(mode.buildSystem()),
-      tools: pickTools(buildChatTools(userId, timeZone, requestStartedAt), mode.toolNames),
+      tools: pickTools(buildChatTools(userId, timeZone, requestStartedAt, refs), mode.toolNames),
     }
   }
   const inputs = await orEndTurn(readTurnInputs)

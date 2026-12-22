@@ -482,8 +482,30 @@ describe('POST /api/chat', () => {
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
-    expect(buildContextBlock).toHaveBeenCalledWith('Asia/Tokyo')
-    expect(buildChatTools).toHaveBeenCalledWith('u1', 'Asia/Tokyo', expect.any(Number))
+    expect(buildContextBlock).toHaveBeenCalledWith('Asia/Tokyo', expect.any(Object))
+    expect(buildChatTools).toHaveBeenCalledWith(
+      'u1',
+      'Asia/Tokyo',
+      expect.any(Number),
+      expect.any(Object),
+    )
+  })
+
+  // cybond-specs#52: the refs the context block names are the ones the tools
+  // resolve, and every request starts a fresh table, so no ref outlives it.
+  it('hands the context block and the tools one ref table, fresh for each request', async () => {
+    mockAuthed()
+    const body = { messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }
+    await POST(makeRequest(body))
+    mockAuthed()
+    await POST(makeRequest(body))
+    const contextRefs = vi.mocked(buildContextBlock).mock.calls.map((call) => call[1])
+    const toolRefs = vi.mocked(buildChatTools).mock.calls.map((call) => call[3])
+    expect(contextRefs).toHaveLength(2)
+    expect(toolRefs).toHaveLength(2)
+    expect(toolRefs[0]).toBe(contextRefs[0])
+    expect(toolRefs[1]).toBe(contextRefs[1])
+    expect(contextRefs[0]).not.toBe(contextRefs[1])
   })
 
   // #407 review: Cy's after() syncs end their leases at this request's deadline,
@@ -504,7 +526,12 @@ describe('POST /api/chat', () => {
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
-    expect(buildChatTools).toHaveBeenCalledWith('u1', 'Asia/Tokyo', REQUEST_START)
+    expect(buildChatTools).toHaveBeenCalledWith(
+      'u1',
+      'Asia/Tokyo',
+      REQUEST_START,
+      expect.any(Object),
+    )
   })
 
   // #48: the turn outlives the request, so the function's limit is pinned
