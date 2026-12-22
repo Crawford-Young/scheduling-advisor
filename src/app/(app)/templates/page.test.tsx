@@ -84,16 +84,24 @@ describe('TemplatesPage (#828)', () => {
     expect(metadata.title).toBe('Templates | Cybond')
   })
 
-  it('heads the page Templates with a way back to Me', async () => {
+  it('heads the page Templates, with no back link on a visit from the sidebar', async () => {
     await renderPage()
     expect(screen.getByRole('heading', { level: 1, name: 'Templates' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Me' })).toHaveAttribute('href', '/me')
+    expect(screen.queryByRole('link')).toBeNull()
     expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-2xl')
   })
 
-  it('goes back where a known link came from', async () => {
-    await renderPage('calendar')
-    expect(screen.queryByRole('link', { name: 'Me' })).toBeNull()
+  it.each([
+    ['me', 'Me', '/me'],
+    ['calendar', 'Calendar', '/calendar'],
+  ])('goes back where a known link came from (%s)', async (from, label, href) => {
+    await renderPage(from)
+    expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', href)
+  })
+
+  it('shows no back link for an origin it does not know', async () => {
+    await renderPage('https://example.test')
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
   it("hands the list the session user's own templates and the four template actions", async () => {
