@@ -213,6 +213,11 @@ vi.mock('@/server/chat-action-writes', async (importOriginal) => ({
     details: null,
   })),
 }))
+// cybond-specs#60: Cy's delete of that standup writes, as the real one would, with no database.
+vi.mock('@/server/chat-event-writes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/chat-event-writes')>()),
+  deleteChatEvent: vi.fn(async () => ({ data: { success: true } })),
+}))
 
 import { streamText } from 'ai'
 import { auth } from '@/auth'
@@ -221,7 +226,10 @@ import type { TurnRefs } from '@/lib/chat/turn-refs'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
-import { getCyMeasure } from '@/server/queries/cy-goals'
+import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
+import { deleteChatEvent } from '@/server/chat-event-writes'
+import { logger } from '@/lib/logger'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { ratelimit } from '@/lib/redis'
 import {
   actionCardSummary,
@@ -912,5 +920,151 @@ describe('POST /api/chat: a card line behind an unanswered question (cybond-spec
     expect(answer.status).toBe(402)
     expect(model.calls).toBe(0)
     expect(stored()).toEqual([{ role: 'user', content: QUESTION }])
+  })
+})
+
+// cybond-specs#60: one long request ("on every day of next week, move this,
+// add that, trim the rest") read the week, then the next step spent its whole
+// output cap on thinking and a tool call it never finished (finish 'length').
+// No card was drawn and nothing was written, yet the turn was stored, charged
+// and shown as a finished answer, with no error and no Retry. A turn whose
+// LAST step was cut by the cap or said nothing is failed when it drew no card
+// and wrote nothing; one that wrote to the calendar stays answered and charged
+// (its Retry would write twice), and the browser is told Cy stopped early.
+describe('POST /api/chat: a turn whose last step was cut short (cybond-specs#60)', () => {
+  const PLAN_WEEK =
+    'For every day next week: move Morning run to 7, add Team sync, trim Lunch to 30 minutes.'
+  const START = { type: 'stream-start', warnings: [] }
+  const LENGTH = { unified: 'length', raw: 'max_tokens' }
+  const THINKING = [
+    { type: 'reasoning-start', id: 'r1' },
+    { type: 'reasoning-delta', id: 'r1', delta: 'Monday: Morning run moves, Team sync goes in at' },
+    { type: 'reasoning-end', id: 'r1' },
+  ]
+  /** The read the reply opened with: a line of text, then the goals. */
+  const READ = toolStep([{ id: 'c1', name: 'getGoals', input: {} }], "I'll pull your goals first.")
+  /** A step the cap cut while it was still writing a proposal's input. */
+  const CAPPED = {
+    parts: [
+      START,
+      ...THINKING,
+      { type: 'tool-input-start', id: 'c2', toolName: 'proposeAction' },
+      { type: 'tool-input-delta', id: 'c2', delta: '{"entityId":"e1","operation":"upd' },
+      { type: 'finish', finishReason: LENGTH, usage: USAGE },
+    ],
+  }
+  /** A step that thought and then ended with nothing said. */
+  const BLANK = {
+    parts: [START, ...THINKING, { type: 'finish', finishReason: END_TURN, usage: USAGE }],
+  }
+  /**
+   * A first step that drew a card and said a line. The card is drawn there: a
+   * step the cap cuts runs none of its tool calls, a complete one included.
+   */
+  const DREW_CARD = toolStep(
+    [
+      {
+        id: 'c1',
+        name: 'showLifeBalance',
+        input: { categories: [{ label: 'Work', minutes: 60 }] },
+      },
+    ],
+    'Here is your week.',
+  )
+  const DELETE = toolStep([
+    {
+      id: 'c3',
+      name: 'deleteEvent',
+      input: { id: 'e1', expectedTitle: 'Standup', expectedStart: '2027-01-05 09:00' },
+    },
+  ])
+
+  interface FinishChunk {
+    readonly type: string
+    readonly messageMetadata?: unknown
+  }
+  const finishChunk = (body: string): FinishChunk | undefined =>
+    (chunks(body) as FinishChunk[]).find(({ type }) => type === 'finish')
+
+  beforeEach(() => {
+    vi.mocked(getCyGoals).mockResolvedValue({ goals: [] } as never)
+  })
+
+  it.each([
+    ['the cap cut its last step mid tool call', CAPPED],
+    ['its last step said nothing', BLANK],
+  ])(
+    'a read, then %s: failed, not stored or charged, and the browser offers Retry',
+    async (_, last) => {
+      model.plan = [READ, last]
+      const answer = await send(PLAN_WEEK)
+      expect(model.calls).toBe(2)
+      expect(answer.status).toBe(200)
+      expect(answer.body).toContain(
+        JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
+      )
+      expect(charges).not.toHaveBeenCalled()
+      expect(stored()).toEqual([{ role: 'user', content: PLAN_WEEK }])
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ weighted: 2 * STEP_CHARGE, failed: true, refused: false }),
+        'chat token usage',
+      )
+    },
+  )
+
+  it('its Retry runs the question again, charged once', async () => {
+    model.plan = [READ, CAPPED, ANSWERED]
+    const id = randomUUID()
+    await send(PLAN_WEEK, undefined, id)
+    const retried = await send(PLAN_WEEK, 'regenerate-message', id)
+    expect(retried.status).toBe(200)
+    expect(model.calls).toBe(3)
+    expect(charges).toHaveBeenCalledExactlyOnceWith('u1', STEP_CHARGE)
+    expect(stored()).toEqual([
+      { role: 'user', content: PLAN_WEEK },
+      { role: 'assistant', content: 'Done.' },
+    ])
+  })
+
+  it('a cut step after a calendar write stays answered and charged, and says Cy stopped early', async () => {
+    model.plan = [DELETE, CAPPED]
+    const answer = await send(PLAN_WEEK)
+    expect(deleteChatEvent).toHaveBeenCalledOnce()
+    expect(chunkTypes(answer.body)).not.toContain('error')
+    expect(finishChunk(answer.body)?.messageMetadata).toEqual({ stoppedEarly: true })
+    expect(charges).toHaveBeenCalledExactlyOnceWith('u1', 2 * STEP_CHARGE)
+    expect(stored()).toEqual([
+      { role: 'user', content: PLAN_WEEK },
+      { role: 'assistant', content: '' },
+    ])
+  })
+
+  it('a write the tool refused wrote nothing, so a cut step after it fails the turn', async () => {
+    vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error: 'Not found' })
+    model.plan = [DELETE, BLANK]
+    const answer = await send(PLAN_WEEK)
+    expect(answer.body).toContain(
+      JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
+    )
+    expect(charges).not.toHaveBeenCalled()
+    expect(stored()).toEqual([{ role: 'user', content: PLAN_WEEK }])
+  })
+
+  it('a cut step after a drawn card stays answered, with no note', async () => {
+    model.plan = [DREW_CARD, CAPPED]
+    const answer = await send(PLAN_WEEK)
+    expect(chunkTypes(answer.body)).toContain('tool-output-available')
+    expect(chunkTypes(answer.body)).not.toContain('error')
+    expect(finishChunk(answer.body)?.messageMetadata).toBeUndefined()
+    expect(charges).toHaveBeenCalledExactlyOnceWith('u1', 2 * STEP_CHARGE)
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Here is your week.' })
+  })
+
+  it('a reply that ends with something said is answered as before, with no note', async () => {
+    model.plan = [READ, ANSWERED]
+    const answer = await send(PLAN_WEEK)
+    expect(chunkTypes(answer.body)).not.toContain('error')
+    expect(finishChunk(answer.body)?.messageMetadata).toBeUndefined()
+    expect(charges).toHaveBeenCalledExactlyOnceWith('u1', 2 * STEP_CHARGE)
   })
 })
