@@ -221,6 +221,32 @@ describe('planSeriesGeneration — rows and mark', () => {
     expect(reportMessage).toHaveBeenCalledWith(expect.stringContaining('series'))
   })
 
+  it('stamps a day variant’s own details on its weekday, else the series’', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const own: DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Legs day', shared: false }]
+    // Unlike any other test's list: a stored list is reported once per content.
+    const invalid = [{ id: 'v', kind: 'variant-mystery' }] as unknown as DetailBlock[]
+    const series = makeSeriesRow({
+      weekdays: [1, 3], // Monday, Wednesday
+      details: own,
+      // Monday's variant has no list of its own: it takes the series'.
+      dayVariants: [
+        { weekday: 1, title: 'Gym, Monday' },
+        { weekday: 3, details: invalid },
+      ],
+    })
+
+    const plan = await planSeriesGeneration(series, now)
+
+    const byWeekday = (weekday: number) =>
+      plan.rows.filter((row) => row.startAt!.getUTCDay() === weekday)
+    expect(byWeekday(1).length).toBeGreaterThan(0)
+    expect(byWeekday(3).length).toBeGreaterThan(1)
+    for (const row of byWeekday(1)) expect(row.details).toEqual(own)
+    for (const row of byWeekday(3)) expect(row.details).toEqual([])
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+  })
+
   it('stamps [] for a pre-migration series with null details, reporting nothing', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
     const series = makeSeriesRow({ details: null as unknown as DetailBlock[] })

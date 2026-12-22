@@ -5,6 +5,9 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { getTableColumns, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
+import { unwrapQueryError } from '@/lib/db-errors'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
@@ -20,6 +23,9 @@ export const MAX_STATEMENT_PARAMS = 30_000
 
 /** A claim's bound values: the series id, its stamp and mark as read, and the new mark. */
 const CLAIM_PARAMS = 4
+
+/** A seed's bound values beyond its columns: its series' claim id. */
+const SEED_CLAIM_PARAMS = 1
 
 /** The version of a series row a sweep read: what its write is conditional on. */
 export interface SeriesVersion {
@@ -119,6 +125,39 @@ async function claimedIds(statement: SQL): Promise<string[]> {
 }
 
 /**
+ * The ids `build`'s statement for `run` claimed. When it fails, each series is
+ * sent again on its own, so one series whose write fails (a stored row a CHECK
+ * now refuses, say) costs only itself: the rest still generate. A lone series
+ * that fails is reported by its id and the error's name alone (a driver error
+ * holds the row, its title included) and left as it was; the next sweep tries
+ * it again.
+ */
+async function claimedIn(
+  run: readonly GuardedWrite[],
+  build: (writes: readonly GuardedWrite[]) => SQL,
+): Promise<string[]> {
+  try {
+    return await claimedIds(build(run))
+  } catch (error) {
+    if (run.length > 1) {
+      const ids: string[] = []
+      for (const write of run) ids.push(...(await claimedIn([write], build)))
+      return ids
+    }
+    logger.error(
+      { seriesId: run[0]!.series.id, errorName: errorName(unwrapQueryError(error)) },
+      'Series generation failed: the series was left as it was',
+    )
+    return []
+  }
+}
+
+/** Two ids by their code units: an order no locale changes. */
+function byId(a: GuardedWrite, b: GuardedWrite): number {
+  return Number(a.series.id > b.series.id) - Number(a.series.id < b.series.id)
+}
+
+/**
  * Claims each series and inserts its occurrences in the same statement. A
  * claim that inserts stamps `updated_at` (#473); each seed carries its series'
  * id and is inserted only when that series was claimed. A data-modifying CTE
@@ -173,25 +212,29 @@ function markOnlyStatement(writes: readonly GuardedWrite[]): SQL {
  * Every series with rows goes in one statement and every mark alone in one
  * more (cybond-specs#53), cut only past the parameter budget, so the sweep's
  * statement count does not grow with its series. The series go in id order,
- * so two sweeps lock rows alike. Answers in the order asked.
+ * so two sweeps lock rows alike (not the import sync, which updates in its
+ * plan's order: a deadlock between them fails one statement, and the next
+ * sweep retries). A statement that fails is retried one series at a time
+ * (`claimedIn`), so one bad series is reported and the rest still generate.
+ * Answers in the order asked.
  */
 export async function writeGuardedGenerations(
   writes: readonly GuardedWrite[],
 ): Promise<GuardedGenerationResult[]> {
-  const ordered = [...writes].sort((a, b) => a.series.id.localeCompare(b.series.id))
+  const ordered = [...writes].sort(byId)
   const inserting = ordered.filter((write) => write.plan.rows.length > 0)
   const markOnly = ordered.filter((write) => write.plan.rows.length === 0)
-  const rowParams = 1 + rowKeys(inserting).length
+  const rowParams = SEED_CLAIM_PARAMS + rowKeys(inserting).length
 
   const claimed = new Set<string>()
-  const statements = [
+  const runs = [
     ...chunks(inserting, (write) => CLAIM_PARAMS + write.plan.rows.length * rowParams).map(
-      insertStatement,
+      (run) => ({ run, build: insertStatement }),
     ),
-    ...chunks(markOnly, () => CLAIM_PARAMS).map(markOnlyStatement),
+    ...chunks(markOnly, () => CLAIM_PARAMS).map((run) => ({ run, build: markOnlyStatement })),
   ]
-  for (const statement of statements) {
-    for (const id of await claimedIds(statement)) claimed.add(id)
+  for (const { run, build } of runs) {
+    for (const id of await claimedIn(run, build)) claimed.add(id)
   }
 
   return writes.map(({ series, plan }) => {

@@ -8,13 +8,15 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // leaves are exactly the ones the per-series sweep left (that sweep is kept
 // below, as the test's oracle only), the count stays put for 1, 5 and 20
 // series, a second sweep inserts nothing, and the guard still turns away each
-// series that changed while the rest are written. Only `next/cache` and
-// `server-only` are mocked; the app's clock is frozen so both sweeps share it.
+// series that changed while the rest are written. One series whose own write
+// fails (a stored row a CHECK now refuses) costs only itself: the rest still
+// generate, and it is reported. Only `next/cache` and `server-only` are
+// mocked; the app's clock is frozen so both sweeps share it.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { and, asc, eq, gt } from 'drizzle-orm'
+import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import {
   checkIns,
@@ -24,11 +26,13 @@ import {
   googleImportCalendars,
   users,
 } from '@/db/schema'
+import { logger } from '@/lib/logger'
 import { resolveGenerationWindow, skippedDays } from '@/lib/series-generation'
 import { updateSeriesFor } from '@/server/core/series'
 import { generateEvents, planSeriesGeneration } from '@/server/generation'
 import { importedSkipSlots, keptInstanceStarts } from '@/server/google-import/skip-slots'
 import { resetDatabase } from '../e2e/support/database'
+import { migrationStatements, runStatements } from './support/migrations'
 import { justBefore, recordSql, restoreFetch } from './support/race'
 
 /** The per-series sweep's user and the batched sweep's: seeded alike. */
@@ -38,6 +42,7 @@ const BATCHED = '53000000-0000-4000-8000-000000000002'
 const COUNTED = '53000000-0000-4000-8000-000000000003'
 const RACED = '53000000-0000-4000-8000-000000000004'
 const REPEATED = '53000000-0000-4000-8000-000000000005'
+const BROKEN = '53000000-0000-4000-8000-000000000006'
 const CAL = 'person@example.com'
 const MASTER = 'imported0053'
 
@@ -77,7 +82,7 @@ type SeriesRow = typeof eventSeries.$inferSelect
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values(
-    [ORACLE, BATCHED, COUNTED, RACED, REPEATED].map((id, index) => ({
+    [ORACLE, BATCHED, COUNTED, RACED, REPEATED, BROKEN].map((id, index) => ({
       id,
       email: `pg-sweep-batch-${index}@example.test`,
       name: 'Owner',
@@ -89,7 +94,8 @@ beforeAll(async () => {
 afterEach(async () => {
   restoreFetch()
   vi.useRealTimers()
-  for (const userId of [COUNTED, RACED]) {
+  vi.restoreAllMocks()
+  for (const userId of [COUNTED, RACED, BROKEN]) {
     await db.delete(events).where(eq(events.userId, userId))
     await db.delete(eventSeries).where(eq(eventSeries.userId, userId))
   }
@@ -377,6 +383,34 @@ async function snapshot(userId: string): Promise<{ events: string[]; series: str
   return { events: eventsOut.sort(), series: seriesOut.sort() }
 }
 
+/** The imported series' Google-held 09:00 slots: EXDATE, cancelled, override's original, kept. */
+const SKIPPED_SLOT_DAYS = [6, 8, 10, 12]
+/** An imported 09:00 slot Google holds nothing for. */
+const OPEN_SLOT_DAY = 7
+const IMPORTED_HOUR = 9
+
+/** The start instants of `userId`'s imported series' occurrences. */
+async function importedStarts(userId: string): Promise<Set<number>> {
+  const [imported] = await db
+    .select({ id: eventSeries.id })
+    .from(eventSeries)
+    .where(and(eq(eventSeries.userId, userId), eq(eventSeries.title, 'Imported daily')))
+  const rows = await db
+    .select({ startAt: events.startAt })
+    .from(events)
+    .where(eq(events.seriesId, imported!.id))
+  return new Set(rows.map((row) => row.startAt!.getTime()))
+}
+
+/** No occurrence of the imported series on a slot Google holds; one on an open slot. */
+async function expectSkippedSlotsEmpty(userId: string): Promise<void> {
+  const starts = await importedStarts(userId)
+  for (const day of SKIPPED_SLOT_DAYS) {
+    expect(starts.has(hoursAfterNow(day, IMPORTED_HOUR).getTime())).toBe(false)
+  }
+  expect(starts.has(hoursAfterNow(OPEN_SLOT_DAY, IMPORTED_HOUR).getTime())).toBe(true)
+}
+
 describe('the batched sweep against the per-series sweep', () => {
   it('inserts exactly the rows and leaves exactly the marks the per-series sweep did', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: NOW })
@@ -393,6 +427,7 @@ describe('the batched sweep against the per-series sweep', () => {
     expect(after).toEqual(await snapshot(ORACLE))
     // The skip slots, kept starts and standing rows held: fewer rows than every slot.
     expect(after.events.some((row) => row.includes('"Variant Tuesday"'))).toBe(true)
+    await expectSkippedSlotsEmpty(BATCHED)
 
     // Three days on: new days are due, some marks only move.
     vi.setSystemTime(new Date(NOW.getTime() + LATER_DAYS * MS_PER_DAY))
@@ -402,6 +437,7 @@ describe('the batched sweep against the per-series sweep', () => {
     expect(oracleLater).toBeGreaterThan(0)
     expect(batchedLater).toBe(oracleLater)
     expect(await snapshot(BATCHED)).toEqual(await snapshot(ORACLE))
+    await expectSkippedSlotsEmpty(BATCHED)
   })
 
   it('inserts nothing and writes nothing on a second sweep at the same instant', async () => {
@@ -553,5 +589,77 @@ describe('the batched write’s guard, series by series', () => {
       steadyBefore.generatedThrough!.getTime() + MS_PER_HOUR,
     )
     expect(steadyAfter.updatedAt).toEqual(steadyBefore.updatedAt)
+  })
+})
+
+const SERIES_CHECK = 'event_series_weekly_target_range'
+/** A weekly target 0062's CHECK refuses, as a row stored before it may hold. */
+const LEGACY_WEEKLY_TARGET = 0
+const FAILED = 'Series generation failed: the series was left as it was'
+
+/**
+ * A series stored before 0062 with a weekly target its CHECK refuses, beside
+ * two good ones. The CHECK is taken off for the insert and put back NOT VALID
+ * by 0062's own statements, as a database migrated over such a row holds it.
+ */
+async function seedWithLegacyRow(): Promise<{ bad: string; good: string[] }> {
+  const weekly = (title: string, hour: number) => ({
+    userId: BROKEN,
+    title,
+    freq: 'weekly' as const,
+    weekdays: [MONDAY],
+    startMinutes: hour * MINUTES_PER_HOUR,
+    durationMin: DURATION_MIN,
+    timeZone: 'UTC',
+  })
+  const good = await db
+    .insert(eventSeries)
+    .values([weekly('Good early', RACE_START_HOUR), weekly('Good late', RACE_OTHER_HOUR)])
+    .returning({ id: eventSeries.id })
+  await db.execute(sql`ALTER TABLE "event_series" DROP CONSTRAINT ${sql.identifier(SERIES_CHECK)}`)
+  try {
+    const [bad] = await db
+      .insert(eventSeries)
+      .values({
+        ...weekly('Legacy target', RACE_EDITED_HOUR),
+        tracked: true,
+        weeklyTarget: LEGACY_WEEKLY_TARGET,
+      })
+      .returning({ id: eventSeries.id })
+    return { bad: bad!.id, good: good.map((row) => row.id) }
+  } finally {
+    await runStatements(migrationStatements('0062_weekly_target_check'))
+  }
+}
+
+describe('a series whose own write fails', () => {
+  it('costs only itself: the rest generate and move their marks, and it is reported', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+    const { bad, good } = await seedWithLegacyRow()
+    const reported = vi.spyOn(logger, 'error')
+
+    const total = await generateEvents(BROKEN)
+
+    const counts = await Promise.all(good.map(countOf))
+    expect(counts.every((count) => count > 0)).toBe(true)
+    expect(total).toBe(counts.reduce((sum, count) => sum + count, 0))
+    expect(await countOf(bad)).toBe(0)
+    expect((await seriesOf(bad)).generatedThrough).toBeNull()
+    expect(reported).toHaveBeenCalledWith({ seriesId: bad, errorName: expect.any(String) }, FAILED)
+
+    // A day on, only marks move: the mark-only claim costs only the bad series too.
+    const marks = await Promise.all(good.map(async (id) => (await seriesOf(id)).generatedThrough))
+    vi.setSystemTime(new Date(NOW.getTime() + NEXT_DAY * MS_PER_DAY))
+    reported.mockClear()
+
+    expect(await generateEvents(BROKEN)).toBe(0)
+
+    for (const [index, id] of good.entries()) {
+      expect((await seriesOf(id)).generatedThrough!.getTime()).toBe(
+        marks[index]!.getTime() + NEXT_DAY * MS_PER_DAY,
+      )
+    }
+    expect((await seriesOf(bad)).generatedThrough).toBeNull()
+    expect(reported).toHaveBeenCalledWith({ seriesId: bad, errorName: expect.any(String) }, FAILED)
   })
 })

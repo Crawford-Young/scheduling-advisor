@@ -35,6 +35,9 @@ vi.mock('@/db', async () => {
   return { db: { execute } }
 })
 
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
+
+import { logger } from '@/lib/logger'
 import { MAX_STATEMENT_PARAMS, writeGuardedGenerations } from '@/server/guarded-generation'
 
 const USER = 'user-a'
@@ -147,6 +150,7 @@ const CLAIMED_ALL = (call: Call): unknown[] => {
 beforeEach(() => {
   proxy.calls.length = 0
   proxy.respond = () => []
+  vi.mocked(logger.error).mockClear()
 })
 
 describe('writeGuardedGenerations', () => {
@@ -355,5 +359,121 @@ describe('writeGuardedGenerations, many series at once (cybond-specs#53)', () =>
       (claims - 1) * CLAIM_PARAMS,
       CLAIM_PARAMS,
     ])
+  })
+})
+
+describe('writeGuardedGenerations, a series whose own write fails', () => {
+  const other = { id: OTHER, updatedAt: READ_UPDATED_AT, generatedThrough: null }
+  const third = { id: THIRD, updatedAt: READ_UPDATED_AT, generatedThrough: READ_MARK }
+  const otherRows = [
+    occurrence('2026-01-13T10:00:00.000Z', '2026-01-13T11:00:00.000Z', OTHER),
+    occurrence('2026-01-14T10:00:00.000Z', '2026-01-14T11:00:00.000Z', OTHER),
+    occurrence('2026-01-15T10:00:00.000Z', '2026-01-15T11:00:00.000Z', OTHER),
+  ]
+  const FAILED = 'Series generation failed: the series was left as it was'
+
+  /** A failure of one row's own, its message naming a title as a driver's may. */
+  class RowFailure extends Error {
+    override name = 'RowFailure'
+  }
+
+  /** Every statement that binds `bad` fails; the rest claim every series they name. */
+  function failingOn(bad: string): (call: Call) => unknown[] {
+    return (call) => {
+      if (call.params.includes(bad)) throw new RowFailure('check constraint failed for "Gym"')
+      return CLAIMED_ALL(call)
+    }
+  }
+
+  it('retries a failed shared statement one series at a time: the rest still generate', async () => {
+    proxy.respond = failingOn(SERIES)
+
+    const result = await writeGuardedGenerations([
+      { series: other, plan: { rows: otherRows, generatedThrough: NEXT_MARK } },
+      { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
+    ])
+
+    expect(result).toEqual([
+      { claimed: true, inserted: 3 },
+      { claimed: false, inserted: 0 },
+    ])
+    // The shared statement, then each series alone, in id order.
+    expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
+      guardedInsert(2, 5),
+      guardedInsert(1, 2),
+      guardedInsert(1, 3),
+    ])
+    // The bad series is reported by its id and the error's name: no title, no statement.
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith({ seriesId: SERIES, errorName: 'RowFailure' }, FAILED)
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('Gym')
+  })
+
+  it('retries a failed mark-only claim one series at a time', async () => {
+    proxy.respond = failingOn(THIRD)
+
+    const result = await writeGuardedGenerations([
+      { series: third, plan: { rows: [], generatedThrough: NEXT_MARK } },
+      { series: VERSION, plan: { rows: [], generatedThrough: NEXT_MARK } },
+    ])
+
+    expect(result).toEqual([
+      { claimed: false, inserted: 0 },
+      { claimed: true, inserted: 0 },
+    ])
+    expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
+      markOnlyClaim(2),
+      markOnlyClaim(1),
+      markOnlyClaim(1),
+    ])
+    expect(logger.error).toHaveBeenCalledWith({ seriesId: THIRD, errorName: 'RowFailure' }, FAILED)
+  })
+
+  it('reports a lone series’ failed statement without sending it again', async () => {
+    proxy.respond = failingOn(SERIES)
+
+    const result = await writeGuardedGenerations([
+      { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
+      { series: third, plan: { rows: [], generatedThrough: NEXT_MARK } },
+    ])
+
+    expect(result).toEqual([
+      { claimed: false, inserted: 0 },
+      { claimed: true, inserted: 0 },
+    ])
+    expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
+      guardedInsert(1, 2),
+      markOnlyClaim(1),
+    ])
+    expect(logger.error).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends nothing more and reports nothing when the shared statement succeeds', async () => {
+    proxy.respond = CLAIMED_ALL
+
+    await writeGuardedGenerations([
+      { series: other, plan: { rows: otherRows, generatedThrough: NEXT_MARK } },
+      { series: VERSION, plan: { rows: ROWS, generatedThrough: NEXT_MARK } },
+    ])
+
+    expect(proxy.calls).toHaveLength(1)
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('writeGuardedGenerations, the id order', () => {
+  it('orders the series by plain code units, whatever the locale would say', async () => {
+    // A locale's collation puts `aaaa…` before `BBBB…`; their code units do not.
+    const lower = { ...VERSION, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
+    const upper = { ...VERSION, id: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB' }
+
+    await writeGuardedGenerations([
+      { series: lower, plan: { rows: [], generatedThrough: NEXT_MARK } },
+      { series: upper, plan: { rows: [], generatedThrough: NEXT_MARK } },
+    ])
+
+    const params = proxy.calls[0]!.params
+    expect(params[0]).toBe(upper.id)
+    expect(params[CLAIM_PARAMS]).toBe(lower.id)
   })
 })
