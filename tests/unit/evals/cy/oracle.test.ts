@@ -219,6 +219,8 @@ describe('smoke replies', () => {
     expect(calls).toHaveLength(2)
     expect(calls[0]!.args).toEqual({
       id: EVENT_ID,
+      expectedTitle: 'Pottery class',
+      expectedStart: '2031-06-04 18:00',
       startAt: '2031-06-06T18:00:00',
       endAt: '2031-06-06T19:30:00',
     })
@@ -283,6 +285,8 @@ describe('smoke replies', () => {
     )
     expect(oracleReply(evalCase)!.toolCalls[0]!.args).toEqual({
       id: EVENT_ID,
+      expectedTitle: 'Pottery class',
+      expectedStart: '2031-06-04 18:00',
       startAt: '2031-06-06T12:30:00Z',
       endAt: '2031-06-06T13:00:00.000Z',
     })
@@ -394,6 +398,8 @@ describe('smoke replies', () => {
     )
     expect(oracleReply(evalCase)!.toolCalls[0]!.args).toEqual({
       id: EVENT_ID,
+      expectedTitle: 'Pottery class',
+      expectedStart: '2031-06-04 18:00',
       addDetails: [{ kind: 'note', body: { text: 'Bring clay' } }],
     })
   })

@@ -47,8 +47,10 @@ vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
     userId: 'events.userId',
+    title: 'events.title',
     fixed: 'events.fixed',
     startAt: 'events.startAt',
+    allDay: 'events.allDay',
     details: 'events.details',
   },
   goals: {
@@ -91,6 +93,8 @@ const USER = 'user-robin'
 const EVENT_ID = '550e8400-e29b-41d4-a716-446655440000'
 const REQUEST_STARTED_MS = Date.parse('2026-06-03T12:00:00Z')
 const REFUSAL = 'That event is fixed; you can change it yourself.'
+// cybond-specs#51: each call names its target, which the tool reads before the write.
+const TARGET = { expectedTitle: 'Run', expectedStart: '2026-01-05 18:00' }
 
 const OWNED = {
   op: 'and',
@@ -131,6 +135,7 @@ describe('Cy fixed-event guard through the tools registry', () => {
 
     const result = await execute(all, 'updateEvent', {
       id: EVENT_ID,
+      ...TARGET,
       startAt: '2026-01-05T19:00:00.000Z',
       endAt: '2026-01-05T20:00:00.000Z',
     })
@@ -140,7 +145,9 @@ describe('Cy fixed-event guard through the tools registry', () => {
   })
 
   it('updateEvent puts the fixed check in the UPDATE’s own WHERE, whatever args the model forges', async () => {
-    // The read saw the row not fixed; the person fixed it before the UPDATE ran.
+    // Both reads (the tool's target read, then the core's) saw the row not
+    // fixed; the person fixed it before the UPDATE ran.
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
     mockSelectLimit.mockResolvedValueOnce([storedRow()])
     mockUpdateReturning.mockResolvedValueOnce([])
     mockSelectLimit.mockResolvedValueOnce([{ id: EVENT_ID }])
@@ -148,6 +155,7 @@ describe('Cy fixed-event guard through the tools registry', () => {
 
     const result = await execute(all, 'updateEvent', {
       id: EVENT_ID,
+      ...TARGET,
       title: 'Moved',
       fixed: false,
       allowFixed: true,
@@ -163,11 +171,17 @@ describe('Cy fixed-event guard through the tools registry', () => {
   })
 
   it('deleteEvent puts the fixed check in the DELETE’s own WHERE', async () => {
+    // The target read saw the row not fixed; the person fixed it before the DELETE ran.
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
     mockDeleteReturning.mockResolvedValueOnce([])
     mockSelectLimit.mockResolvedValueOnce([{ fixed: true }])
     const all = buildChatTools(USER, 'UTC', REQUEST_STARTED_MS)
 
-    const result = await execute(all, 'deleteEvent', { id: EVENT_ID, allowFixed: true })
+    const result = await execute(all, 'deleteEvent', {
+      id: EVENT_ID,
+      ...TARGET,
+      allowFixed: true,
+    })
 
     expect(result).toEqual({ error: REFUSAL })
     const [where] = mockDeleteWhere.mock.calls[0] as [{ args: unknown[] }]
@@ -175,16 +189,20 @@ describe('Cy fixed-event guard through the tools registry', () => {
   })
 
   it('no tool call reaches a bulk event action', async () => {
+    // Each target read passes, so both calls reach the core, which sees a fixed row.
     mockSelectLimit.mockResolvedValue([storedRow({ fixed: true })])
     const all = buildChatTools(USER, 'UTC', REQUEST_STARTED_MS)
 
     mockDeleteReturning.mockResolvedValue([])
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
     await execute(all, 'updateEvent', {
       id: EVENT_ID,
+      ...TARGET,
       startAt: '2026-01-05T19:00:00.000Z',
       endAt: '2026-01-05T20:00:00.000Z',
     })
-    await execute(all, 'deleteEvent', { id: EVENT_ID })
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+    await execute(all, 'deleteEvent', { id: EVENT_ID, ...TARGET })
 
     for (const action of Object.values(bulk)) expect(action).not.toHaveBeenCalled()
   })

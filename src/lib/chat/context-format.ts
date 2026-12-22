@@ -50,12 +50,27 @@ export interface ContextEvent {
   readonly fixed: boolean
 }
 
+/** Wording of an all-day event's time on its context line. */
+export const ALL_DAY_LABEL = 'all day'
+
+/**
+ * An event's start as its context line shows it, in the clock's zone:
+ * `YYYY-MM-DD HH:mm`, or `YYYY-MM-DD all day`. Cy names the event it edits or
+ * deletes in this form (cybond-specs#51, `event-target.ts`).
+ */
+export function formatContextStart(
+  startAt: Date,
+  allDay: boolean,
+  clock: Pick<ContextClock, 'formatDate' | 'formatTime'>,
+): string {
+  return `${clock.formatDate(startAt)} ${allDay ? ALL_DAY_LABEL : clock.formatTime(startAt)}`
+}
+
 export function formatContextEventLine(event: ContextEvent, clock: ContextClock): string {
-  const dateStr = clock.formatDate(event.startAt)
-  const timeStr = event.allDay ? 'all day' : clock.formatTime(event.startAt)
+  const start = formatContextStart(event.startAt, event.allDay, clock)
   const status = event.completed ? 'done' : 'pending'
   const fixed = event.fixed ? ' [fixed]' : ''
-  return `  [${event.id}] ${event.title} · ${dateStr} ${timeStr} — ${status}${fixed}`
+  return `  [${event.id}] ${event.title} · ${start} — ${status}${fixed}`
 }
 
 /** A detail-block summary, indented under its event line. */
