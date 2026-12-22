@@ -696,6 +696,23 @@ describe('EventsList — Back and Forward', () => {
     expect(push.mock.calls[0]?.[0]).toStrictEqual({ __NA: true })
   })
 
+  it.each([
+    ['no state', null],
+    ['a state the router did not write', { marker: 'other state' }],
+  ])('writes nothing into the entry a chip leaves when it holds %s', async (_, state) => {
+    const user = userEvent.setup()
+    scrolled()
+    window.history.replaceState(state, '', '/events')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    render(inMain(<EventsList {...props()} />))
+    main().scrollTop = 120
+
+    await user.click(chip(/^Upcoming/))
+
+    expect(replace).not.toHaveBeenCalled()
+    expect(window.location.hash).toBe('#events-upcoming')
+  })
+
   it('puts main back where it stood on Back to the entry a chip left', () => {
     render(inMain(<EventsList {...props()} />))
     main().scrollTop = 500
@@ -777,6 +794,18 @@ describe('EventsList — giving up on Past rows a chip asked for', () => {
     rerender(<EventsList {...open()} />)
 
     expect(scroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('when another chip is pressed before they land', async () => {
+    const { user, scroll, rerender } = await pressPast()
+    await user.click(screen.getByRole('link', { name: /^Recurring/ }))
+
+    rerender(<EventsList {...open()} />)
+
+    expect(scroll.mock.contexts).toEqual([
+      document.getElementById('events-past'),
+      document.getElementById('events-recurring'),
+    ])
   })
 
   it('when the view lands with no Past rows at all', async () => {

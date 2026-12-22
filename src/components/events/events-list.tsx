@@ -70,14 +70,15 @@ const SCROLL_STATE_KEY = 'eventsScroll'
  * left where `scroller` stood, for Back to put it there. Both carry the
  * router's own state, so Back and Forward can restore it, and the router passes
  * such an entry straight to the browser: one it read as a navigation would drop
- * a filter still on its way.
+ * a filter still on its way. An entry without that state is left as it is:
+ * writing into it would make Back reload the page.
  */
 function pushHash(hash: string, scroller: Element | null): void {
   const { pathname, search, hash: current } = window.location
   if (current === hash) return
   const state = { ...window.history.state }
   delete state[SCROLL_STATE_KEY]
-  if (scroller !== null) {
+  if (scroller !== null && window.history.state?.__NA) {
     window.history.replaceState({ ...state, [SCROLL_STATE_KEY]: scroller.scrollTop }, '')
   }
   window.history.pushState(state, '', `${pathname}${search}${hash}`)
@@ -412,6 +413,8 @@ export function EventsList({
   const jumpTo = (group: GroupKey): void => {
     const hash = `#${sectionId(group)}`
     pushHash(hash, listRef.current?.closest('main') ?? null)
+    // Another group chosen gives up on the Past rows a chip asked for.
+    if (group !== 'past') scrollToPastRows.current = false
     if (group === 'past' && !pastOpen) {
       scrollToPastRows.current = true
       showPast(true, hash)
