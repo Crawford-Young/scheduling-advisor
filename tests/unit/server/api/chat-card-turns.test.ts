@@ -34,7 +34,9 @@ const { store, model, afterTasks } = vi.hoisted(() => ({
 // An in-memory db, as in chat-retry.test.ts: the conversation guard always
 // finds the caller's live conversation; a limited messages read returns the
 // newest rows first; the history read returns, oldest first, every row from
-// the oldest of the newest N rows with text on, N being its SQL's last param;
+// its window's start on (cybond-specs#52): the newest user row that is not a
+// card line at or before the block cut, the window size, block and card
+// prefixes being its SQL's params;
 // an insert that skips a conflict stores nothing when a row of its
 // conversation already holds its client message id.
 vi.mock('@/db', async () => {
@@ -46,8 +48,17 @@ vi.mock('@/db', async () => {
   const hasText = (row: StoredRow): boolean => row.content !== ''
   const replayWindow = (params: unknown[]): unknown[] => {
     const rows = [...store.rows].sort((a, b) => a.seq - b.seq)
-    const counted = rows.filter(hasText).slice(-(params.at(-1) as number))
-    const start = counted[0]?.seq ?? Infinity
+    const counted = rows.filter(hasText)
+    const [windowRows, block] = params.slice(2, 4) as [number, number]
+    const prefixes = params.slice(5, 8) as string[]
+    const cut = Math.max(0, Math.ceil((counted.length - windowRows) / block)) * block
+    const question = counted
+      .slice(0, cut + 1)
+      .findLast(
+        (row) =>
+          row.role === 'user' && !prefixes.some((prefix) => String(row.content).startsWith(prefix)),
+      )
+    const start = (question ?? counted[0])?.seq ?? Infinity
     return rows.filter((row) => row.seq >= start).map((row) => ({ ...row, seq: undefined }))
   }
   const newestFirst = (n: number, projection: Record<string, unknown> | undefined): unknown[] =>
@@ -289,9 +300,27 @@ function stored(): Array<{ role: string; content: unknown }> {
   return store.rows.map(({ role, content }) => ({ role, content }))
 }
 
-/** The turns the model was given on the newest provider call. */
+interface SentPart {
+  readonly type: string
+  readonly text: string
+}
+
+/**
+ * The turns the model was given on the newest provider call, as role and text:
+ * the context block (cybond-specs#52), which opens the newest user turn, is
+ * checked and left out, and so is each turn's cache mark.
+ */
 function lastModelTurns(): unknown {
-  return vi.mocked(streamText).mock.calls.at(-1)?.[0].messages
+  const sent = vi.mocked(streamText).mock.calls.at(-1)?.[0].messages as Array<{
+    readonly role: string
+    readonly content: string | SentPart[]
+  }>
+  return sent.map(({ role, content }) => {
+    if (typeof content === 'string') return { role, content }
+    const [context, ...words] = content
+    expect(context).toEqual({ type: 'text', text: 'test-context-block' })
+    return { role, content: words.map(({ text }) => text).join('\n') }
+  })
 }
 
 /** Rows already in the conversation, oldest first, as an earlier session left them. */
@@ -388,11 +417,22 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
     })
   })
 
-  it('a step with text and a proposal stores the text as the reply', async () => {
-    model.plan = [toolStep([{ id: 'c1', name: 'proposeEvent', input: STANDUP }], 'How about 9?')]
-    await send('Book a standup')
+  it('a step with text and a proposal stores the text, then the proposal line', async () => {
+    model.plan = [
+      toolStep(
+        [
+          { id: 'c1', name: 'proposeEvent', input: STANDUP },
+          { id: 'c2', name: 'proposeEvent', input: LUNCH },
+        ],
+        'How about these?',
+      ),
+    ]
+    await send('Book a standup and lunch')
     expect(model.calls).toBe(1)
-    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'How about 9?' })
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: `How about these?\n${PROPOSED_STANDUP}\n${PROPOSED_LUNCH}`,
+    })
   })
 
   it('two proposals in one step both reach the browser', async () => {
@@ -531,7 +571,7 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     expect(model.calls).toBe(2)
     expect(lastModelTurns()).toEqual([
       { role: 'user', content: 'Book a standup' },
-      { role: 'assistant', content: 'How about 9?' },
+      { role: 'assistant', content: `How about 9?\n${PROPOSED_STANDUP}` },
       { role: 'user', content: `${CONFIRMED_STANDUP}\nAnd lunch?` },
     ])
   })
@@ -621,7 +661,7 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     await send('Later then')
     expect(lastModelTurns()).toEqual([
       { role: 'user', content: 'Book a standup' },
-      { role: 'assistant', content: 'How about 9?' },
+      { role: 'assistant', content: `How about 9?\n${PROPOSED_STANDUP}` },
       { role: 'user', content: '[DENY]\nLater then' },
     ])
   })

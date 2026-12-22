@@ -1,12 +1,13 @@
-import type { SystemModelMessage } from 'ai'
+import type { ModelMessage, SystemModelMessage } from 'ai'
 import { isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
 import { extractText } from '@/lib/chat/message-content'
 
 /**
- * Pure pieces of the chat request: the stored-history transform and the system
- * messages. No database, no auth and no env, so the route and anything that
- * rebuilds the route's request share one implementation.
+ * Pure pieces of the chat request: the stored-history transform, the system
+ * message, the messages with their context block and the cache marks. No
+ * database, no auth and no env, so the route and anything that rebuilds the
+ * route's request share one implementation.
  */
 
 export interface Turn {
@@ -18,6 +19,17 @@ export interface Turn {
 export interface StoredTurn {
   readonly role: string
   readonly content: unknown
+}
+
+/**
+ * How much stored history a request replays (cybond-specs#52): the newest
+ * `rows` rows with text, the cut at the front moving only in whole blocks of
+ * `block` rows, so the replayed prefix stays the same while a block fills.
+ * `readReplayHistory` applies it in SQL.
+ */
+export interface HistoryWindow {
+  readonly rows: number
+  readonly block: number
 }
 
 const isTurnRole = (role: string): role is Turn['role'] => role === 'user' || role === 'assistant'
@@ -41,7 +53,7 @@ const isTurnRole = (role: string): role is Turn['role'] => role === 'user' || ro
  * a doubled turn stored before the Retry dedupe fix and replays once (#396);
  * an empty tool-only reply row still counts as a reply between the two, which
  * is why `readReplayHistory` reads empty rows inside its window even though
- * they take no slot of `historyLimit` (#898).
+ * they never count toward the history window (#898).
  */
 export function toModelTurns(rows: readonly StoredTurn[]): Turn[] {
   const turns = dropAdjacentDuplicateUserTurns(
@@ -87,21 +99,75 @@ export function endsUnanswered(rows: readonly StoredTurn[]): boolean {
   return false
 }
 
+/** A message's provider options, as the SDK types them. */
+type ProviderOptions = NonNullable<ModelMessage['providerOptions']>
+
+/** Anthropic's prompt-cache mark: the provider caches the request up to the part carrying it. */
+const CACHE_MARK = { type: 'ephemeral' } as const
+
+/** `providerOptions` with the cache mark set, every other option kept. */
+function marked(options: ProviderOptions | undefined): ProviderOptions {
+  return { ...options, anthropic: { ...options?.anthropic, cacheControl: CACHE_MARK } }
+}
+
+/** `providerOptions` with the cache mark taken off; an option left empty goes with it. */
+function unmarked(options: ProviderOptions | undefined): ProviderOptions | undefined {
+  const anthropic = Object.fromEntries(
+    Object.entries(options?.anthropic ?? {}).filter(([key]) => key !== 'cacheControl'),
+  )
+  const kept = Object.fromEntries(
+    Object.entries({ ...options, anthropic }).filter(([, value]) => Object.keys(value).length > 0),
+  )
+  return Object.keys(kept).length > 0 ? kept : undefined
+}
+
 /**
- * Stable prefix (cached) + volatile context block as two system messages.
- * Keeping the volatile block OUT of the cached prefix preserves the cache key
- * across turns; the prefix carries the ephemeral cacheControl flag.
+ * The stable system prompt as the request's one system message, carrying the
+ * cache mark over the tools and the prompt (cybond-specs#52). No dates and no
+ * user data: the context block travels in the newest user turn instead.
  */
-export function buildChatInstructions(
-  stableSystem: string,
-  contextBlock: string,
-): SystemModelMessage[] {
-  return [
-    {
-      role: 'system',
-      content: stableSystem,
-      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
-    },
-    { role: 'system', content: contextBlock },
-  ]
+export function buildChatInstructions(stableSystem: string): SystemModelMessage[] {
+  return [{ role: 'system', content: stableSystem, providerOptions: marked(undefined) }]
+}
+
+/**
+ * The replayed turns (as `toModelTurns` returns them: a user turn first and
+ * last) as the request's messages (cybond-specs#52). The newest user turn opens with the context block, a text part of its own ahead of the
+ * person's words, built for this request and never stored, so no replayed
+ * turn carries an old one. The message before that turn carries a cache mark,
+ * so the next request, which replays every turn up to it unchanged, reads it
+ * all from the cache. With no turn at all (a history window that drained to
+ * nothing), the context goes alone.
+ */
+export function buildChatMessages(turns: readonly Turn[], contextBlock: string): ModelMessage[] {
+  const context = { type: 'text', text: contextBlock } as const
+  const newest = turns.at(-1)
+  if (newest === undefined) return [{ role: 'user', content: [context] }]
+  const history: ModelMessage[] = turns.slice(0, -1).map((turn) => ({ ...turn }))
+  const previous = history.at(-1)
+  if (previous !== undefined) {
+    history[history.length - 1] = { ...previous, providerOptions: marked(undefined) }
+  }
+  return [...history, { role: 'user', content: [context, { type: 'text', text: newest.content }] }]
+}
+
+/**
+ * A later step's messages with the cache mark on the newest tool result only
+ * (cybond-specs#52), for `prepareStep`: the step re-sends the whole turn so
+ * far, so it reads it back from the cache from the second step on. A step's
+ * returned messages carry forward to the next one, so an older tool result's
+ * mark is taken off, which keeps a request at three marks (the system prompt,
+ * the history, the newest tool result), under the provider's four. Every
+ * other message, the context block included, is passed through untouched.
+ */
+export function withNewestToolResultBreakpoint(messages: readonly ModelMessage[]): ModelMessage[] {
+  const newest = messages.findLastIndex((message) => message.role === 'tool')
+  return messages.map((message, index) => {
+    if (message.role !== 'tool') return message
+    return {
+      ...message,
+      providerOptions:
+        index === newest ? marked(message.providerOptions) : unmarked(message.providerOptions),
+    }
+  })
 }

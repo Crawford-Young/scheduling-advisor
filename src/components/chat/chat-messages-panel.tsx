@@ -15,7 +15,7 @@ import type {
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
-import { isHiddenSignal } from '@/lib/chat/card-signal'
+import { isHiddenSignal, userBubbleText } from '@/lib/chat/card-signal'
 import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { extractText } from '@/lib/chat/message-content'
 import { isConnectionLost } from '@/lib/chat/stream-error'
@@ -424,7 +424,9 @@ export function ChatMessagesPanel({
             return message.role === 'user' ? (
               <div key={message.id} className="flex justify-end">
                 <div className="bg-accent max-w-[85%] rounded-2xl rounded-br-md px-3 py-2">
-                  <p className="text-accent-foreground text-sm whitespace-pre-wrap">{text}</p>
+                  <p className="text-accent-foreground text-sm whitespace-pre-wrap">
+                    {userBubbleText(text)}
+                  </p>
                 </div>
               </div>
             ) : (

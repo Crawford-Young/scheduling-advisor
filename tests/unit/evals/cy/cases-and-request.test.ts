@@ -12,6 +12,7 @@ import {
   estimateTokens,
   fingerprintPrefix,
   renderCaseContext,
+  requestLayout,
   requestPrefixFingerprint,
 } from '../../../../evals/cy/request'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
@@ -105,6 +106,8 @@ describe('loadCases', () => {
   })
 })
 
+const CACHED = { anthropic: { cacheControl: { type: 'ephemeral' } } }
+
 describe('buildEvalRequest', () => {
   // A test-only copy: a change to the shipped fixture moves nothing pinned here.
   const [first] = loadCases(path.resolve(__dirname, 'cases')).filter(
@@ -112,17 +115,21 @@ describe('buildEvalRequest', () => {
   )
   const evalCase = first as EvalCase
 
-  it('builds the route’s request: stable prefix with the cache breakpoint, then the context', async () => {
+  it('builds the route’s request: the cached stable prefix, then the context opening the newest turn', async () => {
     const request = await buildEvalRequest(evalCase, 'model-a', 1000)
     expect(request.model).toBe('model-a')
     expect(request.maxOutputTokens).toBe(1000)
-    expect(request.instructions).toEqual(
-      buildChatInstructions(buildSystemPrompt(), renderCaseContext(evalCase.context)),
-    )
+    expect(request.instructions).toEqual(buildChatInstructions(buildSystemPrompt()))
     expect(request.messages).toEqual([
       { role: 'user', content: 'Move my pottery class to Friday at the same time.' },
-      { role: 'assistant', content: evalCase.history[1]!.content },
-      { role: 'user', content: '[CONFIRM] Move Pottery class to Friday 18:00' },
+      { role: 'assistant', content: evalCase.history[1]!.content, providerOptions: CACHED },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: renderCaseContext(evalCase.context) },
+          { type: 'text', text: '[CONFIRM] Move Pottery class to Friday 18:00' },
+        ],
+      },
     ])
   })
 
@@ -164,7 +171,11 @@ describe('buildEvalRequest', () => {
     const textBytes = Buffer.byteLength(
       [
         ...request.instructions.map((part) => part.content),
-        ...request.messages.map((turn) => turn.content),
+        ...request.messages.flatMap(({ content }) =>
+          typeof content === 'string'
+            ? [content]
+            : content.map((part) => ('text' in part ? part.text : '')),
+        ),
       ].join(''),
       'utf8',
     )
@@ -212,6 +223,32 @@ describe('the request prefix fingerprint', () => {
     expect(await fingerprintPrefix('prompt', buildRecordOnlyTools())).toBe(first)
     expect(await requestPrefixFingerprint()).toBe(
       await fingerprintPrefix(buildSystemPrompt(), buildRecordOnlyTools()),
+    )
+  })
+
+  // cybond-specs#52: where the context and the cache marks sit is part of the
+  // request too, so a measurement taken on the older layout is refused.
+  it('covers the request layout: placeholder text laid out by the route’s own builders', async () => {
+    expect(requestLayout()).toEqual({
+      instructions: [{ role: 'system', content: '<system>', providerOptions: CACHED }],
+      messages: [
+        { role: 'user', content: '<earlier turn>' },
+        { role: 'assistant', content: '<reply>', providerOptions: CACHED },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<context>' },
+            { type: 'text', text: '<turn>' },
+          ],
+        },
+      ],
+    })
+    const moved = { ...requestLayout(), instructions: [] }
+    expect(await fingerprintPrefix('prompt', TOOLS as never, moved)).not.toBe(
+      await fingerprintPrefix('prompt', TOOLS as never),
+    )
+    expect(await fingerprintPrefix('prompt', TOOLS as never, requestLayout())).toBe(
+      await fingerprintPrefix('prompt', TOOLS as never),
     )
   })
 

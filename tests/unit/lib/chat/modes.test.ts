@@ -45,7 +45,7 @@ import { getMode } from '@/lib/chat/modes'
 import { CHAT_TOOL_NAMES } from '@/lib/chat/tools'
 
 describe('mode registry (habits model)', () => {
-  it('advisor: sonnet, all tools except the direct event-create pair, persisted, history 50, maxSteps 5', () => {
+  it('advisor: sonnet, all tools except the direct event-create pair, persisted, a 30-row history window, maxSteps 5', () => {
     const m = getMode('advisor')
     expect((m.model as { modelId: string }).modelId).toBe('claude-sonnet-5-6')
     // Advisor drops createEvent/createEvents — calendar events go through
@@ -58,7 +58,11 @@ describe('mode registry (habits model)', () => {
     expect(m.toolNames).toContain('proposeMeasureEntry')
     expect(m.toolNames).not.toContain('createEvent')
     expect(m.toolNames).not.toContain('createEvents')
-    expect(m).toMatchObject({ persisted: true, historyLimit: 50, maxSteps: 5 })
+    expect(m).toMatchObject({
+      persisted: true,
+      historyWindow: { rows: 30, block: 15 },
+      maxSteps: 5,
+    })
   })
 
   it('every mode system prompt is stable (no dates) and mentions only allowlisted tools (explicit "never <tool>" call-outs of a disallowed tool are exempt)', () => {

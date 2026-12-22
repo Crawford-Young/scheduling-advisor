@@ -15,7 +15,12 @@ import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { conversations, messages, users } from '@/db/schema'
-import { confirmedLine, denyLine, MAX_CARD_SUMMARY_LENGTH } from '@/lib/chat/card-signal'
+import {
+  confirmedLine,
+  confirmLine,
+  denyLine,
+  MAX_CARD_SUMMARY_LENGTH,
+} from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { toModelTurns } from '@/lib/chat/request-parts'
 import { readReplayHistory, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
@@ -220,11 +225,12 @@ describe('getConversationMessages on Postgres, after a cut-off (#894)', () => {
   })
 })
 
-// #898: the route's history read, the turns a new turn replays. A charged
-// tool-only turn's empty reply row and a cut-off marker are no turns, so
-// neither takes a slot of the history limit.
-describe('readReplayHistory on Postgres (#898)', () => {
-  const LIMIT = 3
+// #898, cybond-specs#52: the route's history read, the turns a new turn
+// replays. A charged tool-only turn's empty reply row and a cut-off marker
+// are no turns, so neither counts toward the window. A small window here; the
+// advisor's is 30 rows cut in blocks of 15.
+describe('readReplayHistory on Postgres (#898, cybond-specs#52)', () => {
+  const WINDOW = { rows: 4, block: 2 }
   const TOOL_BLOCKS = [{ type: 'tool-call', toolCallId: 'c1', toolName: 'getHabits', input: {} }]
 
   beforeEach(async () => {
@@ -232,9 +238,11 @@ describe('readReplayHistory on Postgres (#898)', () => {
   })
 
   const replayed = async (id: string): Promise<unknown[]> =>
-    (await readReplayHistory(id, LIMIT)).map(({ role, content }) => ({ role, content }))
+    (await readReplayHistory(id, WINDOW)).map(({ role, content }) => ({ role, content }))
+  const firstReplayed = async (id: string): Promise<unknown> =>
+    (await readReplayHistory(id, WINDOW))[0]?.content
 
-  it('fills the limit with the newest turns, oldest first, past an empty reply', async () => {
+  it('reads every turn while the turns with text fit the window, an empty reply included', async () => {
     await storeRows(conversationId, [
       ['user', 'First question'],
       ['assistant', 'First answer'],
@@ -243,11 +251,84 @@ describe('readReplayHistory on Postgres (#898)', () => {
       ['user', TEXT],
     ])
     expect(await replayed(conversationId)).toEqual([
+      { role: 'user', content: 'First question' },
       { role: 'assistant', content: 'First answer' },
       { role: 'user', content: 'Second question' },
       { role: 'assistant', content: '' },
       { role: 'user', content: TEXT },
     ])
+  })
+
+  it('cuts whole blocks off the front once the window is full, past an empty reply', async () => {
+    // Seven rows with text: the cut is ceil((7 - 4) / 2) * 2 = 4, the fifth of them.
+    await storeRows(conversationId, [
+      ['user', 'Q1'],
+      ['assistant', 'A1'],
+      ['user', 'Q2'],
+      ['assistant', 'A2'],
+      ['assistant', ''],
+      ['user', 'Q3'],
+      ['assistant', ''],
+      ['assistant', 'A3'],
+      ['user', 'Q4'],
+    ])
+    expect(await replayed(conversationId)).toEqual([
+      { role: 'user', content: 'Q3' },
+      { role: 'assistant', content: '' },
+      { role: 'assistant', content: 'A3' },
+      { role: 'user', content: 'Q4' },
+    ])
+  })
+
+  // The cut moves only when a block fills, so the replayed prefix, and the
+  // prompt cache on it, holds while turns are added.
+  it('keeps the same first turn until another block of turns fills', async () => {
+    const all = [
+      ['user', 'Q1'],
+      ['assistant', 'A1'],
+      ['user', 'Q2'],
+      ['assistant', 'A2'],
+      ['user', 'Q3'],
+      ['assistant', 'A3'],
+      ['user', 'Q4'],
+      ['assistant', 'A4'],
+    ] as const
+    const firsts: unknown[] = []
+    for (const count of [4, 5, 6, 7, 8]) {
+      const id = await newConversation(OWNER)
+      await storeRows(id, all.slice(0, count))
+      firsts.push(await firstReplayed(id))
+    }
+    expect(firsts).toEqual(['Q1', 'Q2', 'Q2', 'Q3', 'Q3'])
+  })
+
+  it('opens on the question at or before the cut, never on a reply or a card line', async () => {
+    // Nine rows with text: the cut is ceil((9 - 4) / 2) * 2 = 6, the [CONFIRMED] line.
+    await storeRows(conversationId, [
+      ['user', 'Q1'],
+      ['assistant', 'A1'],
+      ['user', 'Q2'],
+      ['assistant', 'A2'],
+      ['user', confirmLine('Move Gym to 2027-01-06')],
+      ['user', denyLine('Swim — 2027-01-05', '')],
+      ['user', confirmedLine('Gym — 2027-01-06')],
+      ['assistant', 'A3'],
+      ['user', 'Q4'],
+    ])
+    expect(await firstReplayed(conversationId)).toBe('Q2')
+  })
+
+  it('opens on the first row with text when no question comes before the cut', async () => {
+    await storeRows(conversationId, [
+      ['user', ''],
+      ['assistant', 'Orphan'],
+      ['user', denyLine('', '')],
+      ['assistant', 'A1'],
+      ['user', 'Q1'],
+      ['assistant', 'A2'],
+      ['user', 'Q2'],
+    ])
+    expect(await firstReplayed(conversationId)).toBe('Orphan')
   })
 
   // The empty reply is still read inside the window: it is the reply between
@@ -261,7 +342,9 @@ describe('readReplayHistory on Postgres (#898)', () => {
       ['assistant', ''],
       ['user', TEXT],
     ])
-    expect(toModelTurns(await readReplayHistory(conversationId, LIMIT))).toEqual([
+    expect(toModelTurns(await readReplayHistory(conversationId, WINDOW))).toEqual([
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
       { role: 'user', content: `${TEXT}\n${TEXT}` },
     ])
   })
@@ -279,7 +362,7 @@ describe('readReplayHistory on Postgres (#898)', () => {
       ['user', lines[0]],
       ['user', lines[1]],
     ])
-    const contents = (await readReplayHistory(conversationId, LIMIT)).map((row) => row.content)
+    const contents = (await readReplayHistory(conversationId, WINDOW)).map((row) => row.content)
     expect(contents.slice(-2)).toEqual(lines)
   })
 
@@ -291,14 +374,17 @@ describe('readReplayHistory on Postgres (#898)', () => {
     expect(await replayed(conversationId)).toEqual([])
   })
 
-  it('leaves cut-off markers out', async () => {
+  it('leaves cut-off markers out, and never counts them', async () => {
     await storeRows(conversationId, [
+      ['user', 'First question'],
+      [CUT_OFF_ROLE, ''],
       ['user', 'First question'],
       ['assistant', 'First answer'],
       ['user', TEXT],
       [CUT_OFF_ROLE, ''],
     ])
     expect(await replayed(conversationId)).toEqual([
+      { role: 'user', content: 'First question' },
       { role: 'user', content: 'First question' },
       { role: 'assistant', content: 'First answer' },
       { role: 'user', content: TEXT },

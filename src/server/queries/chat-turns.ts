@@ -1,7 +1,9 @@
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
 import { and, asc, desc, eq, gte, isNull, ne, sql, type SQL } from 'drizzle-orm'
+import { CARD_LINE_PREFIXES } from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import type { HistoryWindow } from '@/lib/chat/request-parts'
 import type { NewestTurn } from '@/lib/chat/reply-pending'
 import { tokenBalanceOf } from '@/server/queries/tokens'
 
@@ -100,27 +102,47 @@ export async function storeUserTurn(
 export type StoredMessage = typeof messages.$inferSelect
 
 /**
- * The turns a new turn replays, oldest first: every row from the oldest of the
- * conversation's newest `limit` rows with text on. Only rows with text count
- * toward the limit (#898), so a charged tool-only turn's empty reply row takes
- * no slot; it is still read inside the window, where it is the reply between
- * two same-text user turns that keeps both (#396). A cut-off marker (#894) is
- * no turn: never read, never counted. `content` is a json column, so its text
- * is read with `#>> '{}'` (json has no `<>`); a structured legacy row counts
- * as text here, and replay normalizes it. Plain server module: the caller has
- * already bound `conversationId` to the user it got from auth().
+ * The turns a new turn replays, oldest first (#898, cybond-specs#52). Only
+ * rows with text count: a charged tool-only turn's empty reply row takes no
+ * slot, yet is still read inside the window, where it is the reply between two
+ * same-text user turns that keeps both (#396). A cut-off marker (#894) is no
+ * turn: never read, never counted.
+ *
+ * The window: with `n` text rows, the first `cut` are left out, where `cut` is
+ * 0 while `n <= rows` and otherwise `ceil((n - rows) / block) * block`. The cut
+ * moves only in whole blocks, so the replayed prefix stays byte-identical
+ * turn after turn while a block fills, and the model provider's prompt cache
+ * keeps hitting; a cut that moved every turn would change the first replayed
+ * row each time and miss on every turn of a long chat. The window then opens
+ * back on the newest question at or before the first kept row: a person's own
+ * words, never a card line (a card line answers the turn before it) and never
+ * a reply, so the replay starts as a turn did. With no such question it opens
+ * on the first text row.
+ *
+ * One statement, one round trip: the window functions number the text rows
+ * once and the outer read takes every row from the window's start on, so the
+ * rows read stay bounded by the window (at most `rows + block` text rows plus
+ * those before the anchor) however long the conversation grows. `content` is a
+ * json column, so its text is read with `#>> '{}'` (json has no `<>`); a
+ * structured legacy row counts as text here, and replay normalizes it. Plain
+ * server module: the caller has already bound `conversationId` to the user it
+ * got from auth().
  */
 export async function readReplayHistory(
   conversationId: string,
-  limit: number,
+  window: HistoryWindow,
 ): Promise<StoredMessage[]> {
   const replayable = and(
     eq(messages.conversationId, conversationId),
     ne(messages.role, CUT_OFF_ROLE),
   )
   const withText = and(replayable, sql`${messages.content} #>> '{}' <> ''`)
-  const newestWithText = sql`select ${messages.createdAt} as created_at from ${messages} where ${withText} order by ${messages.createdAt} desc limit ${limit}`
-  const windowStart = sql`(select min(window_rows.created_at) from (${newestWithText}) as window_rows)`
+  const textRows = sql`select ${messages.createdAt} as created_at, ${messages.role} as role, ${messages.content} #>> '{}' as line, row_number() over (order by ${messages.createdAt}) as idx, count(*) over () as total from ${messages} where ${withText}`
+  // `idx` counts from 1, so `cut + 1` is the first row kept.
+  const beforeCut = sql`text_rows.idx <= greatest(ceil((text_rows.total - ${window.rows})::numeric / ${window.block}), 0) * ${window.block} + 1`
+  const [confirm, confirmed, deny] = CARD_LINE_PREFIXES
+  const question = sql`text_rows.role = 'user' and not starts_with(text_rows.line, ${confirm}) and not starts_with(text_rows.line, ${confirmed}) and not starts_with(text_rows.line, ${deny})`
+  const windowStart = sql`(select coalesce(max(text_rows.created_at) filter (where ${beforeCut} and ${question}), min(text_rows.created_at)) from (${textRows}) as text_rows)`
   return db
     .select()
     .from(messages)

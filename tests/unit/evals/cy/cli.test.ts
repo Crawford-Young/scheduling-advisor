@@ -126,12 +126,23 @@ function twoCases(): string {
   return dir
 }
 
+/**
+ * A request's newest user words: the last text part of its newest message
+ * (cybond-specs#52: a turn's context block opens that message, ahead of them).
+ */
+function lastWords(request: ModelRequest): string {
+  const content = request.messages.at(-1)!.content
+  if (typeof content === 'string') return content
+  const last = content.at(-1)
+  return last?.type === 'text' ? last.text : ''
+}
+
 function isGrader(request: ModelRequest): boolean {
   return request.model === CONFIG.graderModel
 }
 
 function turnReply(request: ModelRequest, usage: TokenUsage = USAGE): ModelResponse {
-  const proposes = request.messages.at(-1)!.content.includes('yoga')
+  const proposes = lastWords(request).includes('yoga')
   return {
     text: proposes ? '' : 'Pottery class is at 18:00 on Thursday.',
     toolCalls: proposes ? [{ name: 'proposeEvent', args: YOGA }] : [],
@@ -2012,7 +2023,7 @@ describe('cy-eval: the key comes from CY_EVAL_ANTHROPIC_KEY and from nowhere els
     const h = harness((request) => {
       if (isGrader(request)) throw new Error(`401 invalid x-api-key ${KEY} (grader)`)
       // One turn fails, under the circuit breaker; the rest answer so there is something to grade.
-      if (request.model === 'model-b' && request.messages.at(-1)!.content.includes('yoga')) {
+      if (request.model === 'model-b' && lastWords(request).includes('yoga')) {
         throw new Error(`401 invalid x-api-key ${KEY} (turn)`)
       }
       return turnReply(request)

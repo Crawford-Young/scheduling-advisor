@@ -165,6 +165,36 @@ import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { stopAfterProposal } from '@/lib/chat/proposal-stop'
 
+const CACHED = { anthropic: { cacheControl: { type: 'ephemeral' } } }
+
+interface SentMessage {
+  readonly role: string
+  readonly content: unknown
+  readonly providerOptions?: unknown
+}
+
+/**
+ * The turns a model call replays, read back from the messages the route sent:
+ * the newest user turn's opening context block is checked and dropped, so a
+ * replay test compares the person's words alone (cybond-specs#52).
+ */
+function replayedTurns(args: { readonly messages?: unknown }): Array<{
+  role: string
+  content: string
+}> {
+  const sent = args.messages as SentMessage[]
+  const last = sent.at(-1)!
+  expect(last.content).toEqual(
+    expect.arrayContaining([{ type: 'text', text: 'test-context-block' }]),
+  )
+  return sent.flatMap(({ role, content }) => {
+    if (typeof content === 'string') return [{ role, content }]
+    const [context, ...words] = content as Array<{ type: string; text: string }>
+    expect(context).toEqual({ type: 'text', text: 'test-context-block' })
+    return words.map(({ text }) => ({ role, content: text }))
+  })
+}
+
 const VALID_UUID = '123e4567-e89b-12d3-a456-426614174000'
 const CONVO_ID = VALID_UUID
 // A charged reply with no text: the model drew a card and said nothing, so
@@ -286,7 +316,7 @@ describe('POST /api/chat', () => {
     expect(await res.json()).toMatchObject({ error: 'Unauthorized' })
   })
 
-  it('persisted: split system prefix + volatile block travels via instructions', async () => {
+  it('persisted: the cached stable prefix travels alone in instructions (cybond-specs#52)', async () => {
     mockAuthed()
     const res = await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
@@ -294,12 +324,9 @@ describe('POST /api/chat', () => {
     expect(res.status).toBe(200)
     const args = vi.mocked(streamText).mock.calls[0]![0]
     // v7 carries system prompts in `instructions`, not in `messages`.
-    const sys = args.instructions as Array<{ role: string; providerOptions?: unknown }>
-    expect(sys).toHaveLength(2)
-    expect(sys[0]!.providerOptions).toEqual({
-      anthropic: { cacheControl: { type: 'ephemeral' } },
-    })
-    expect(sys[1]!.providerOptions).toBeUndefined()
+    expect(args.instructions).toEqual([
+      { role: 'system', content: 'test-system-prompt', providerOptions: CACHED },
+    ])
     // No system message leaks into the conversation turns.
     expect((args.messages as Array<{ role: string }>).some((m) => m.role === 'system')).toBe(false)
     // Advisor drops the direct event-create pair (createEvent/createEvents) — 14 registry tools − 2.
@@ -309,17 +336,69 @@ describe('POST /api/chat', () => {
     expect(Object.keys(args.tools!)).toContain('proposeMeasureEntry')
   })
 
-  it('persisted: concatenated system content stays byte-equivalent to the prior single message', async () => {
+  it('persisted: the context block opens the newest user turn, ahead of the words', async () => {
+    mockAuthed()
+    mockHistory.mockResolvedValueOnce([
+      { role: 'user', content: 'first' },
+      { role: 'assistant', content: 'hello' },
+      { role: 'user', content: 'hi' },
+    ])
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+    )
+    const args = vi.mocked(streamText).mock.calls[0]![0]
+    expect(args.messages).toEqual([
+      { role: 'user', content: 'first' },
+      // The history breakpoint: everything up to the newest turn is cached.
+      { role: 'assistant', content: 'hello', providerOptions: CACHED },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'test-context-block' },
+          { type: 'text', text: 'hi' },
+        ],
+      },
+    ])
+    // maxSteps 5 translates to a stopWhen step-count condition; a drawn
+    // proposal card also ends the turn (cybond-specs#52).
+    expect(args.stopWhen).toEqual([{ __stepCount: 5 }, stopAfterProposal])
+  })
+
+  // cybond-specs#52: a later step caches through its newest tool result; the
+  // step's override carries forward, so an older step's mark is cleared.
+  it('marks only the newest tool result of a later step for the cache', async () => {
     mockAuthed()
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
     const args = vi.mocked(streamText).mock.calls[0]![0]
-    const sys = args.instructions as Array<{ role: string; content: string }>
-    expect(sys[0]!.content + sys[1]!.content).toBe('test-system-prompttest-context-block')
-    // maxSteps 5 translates to a stopWhen step-count condition; a drawn
-    // proposal card also ends the turn (cybond-specs#52).
-    expect(args.stopWhen).toEqual([{ __stepCount: 5 }, stopAfterProposal])
+    const opening = args.messages!
+    const prepare = (messages: unknown[]) =>
+      (args.prepareStep as (options: { messages: unknown[] }) => { messages: unknown[] })({
+        messages,
+      }).messages
+    expect(prepare(opening)).toEqual(opening)
+    const call = (id: string) => ({
+      role: 'assistant',
+      content: [{ type: 'tool-call', toolCallId: id, toolName: 'getGoals', input: {} }],
+    })
+    const result = (id: string) => ({
+      role: 'tool',
+      content: [
+        {
+          type: 'tool-result',
+          toolCallId: id,
+          toolName: 'getGoals',
+          output: { type: 'json', value: [] },
+        },
+      ],
+    })
+    const second = prepare([...opening, call('a'), result('a')])
+    expect(second.at(-1)).toEqual({ ...result('a'), providerOptions: CACHED })
+    const third = prepare([...second, call('b'), result('b')])
+    expect(third.slice(0, opening.length)).toEqual(opening)
+    expect(third.at(-3)).toEqual(result('a'))
+    expect(third.at(-1)).toEqual({ ...result('b'), providerOptions: CACHED })
   })
 
   // #894 owner ruling, "cap reply length": every provider call (one per step)
@@ -769,7 +848,7 @@ describe('POST /api/chat', () => {
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
     const args = vi.mocked(streamText).mock.calls[0]![0]
-    expect(args.messages).toEqual([
+    expect(replayedTurns(args)).toEqual([
       { role: 'user', content: 'first' },
       { role: 'assistant', content: 'hello' },
       { role: 'user', content: 'hi' },
@@ -1728,9 +1807,7 @@ describe('POST /api/chat', () => {
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
     )
     const args = vi.mocked(streamText).mock.calls[0]![0]
-    const turns = (args.messages as Array<{ role: string; content: unknown }>).filter(
-      (m) => m.role !== 'system',
-    )
+    const turns = replayedTurns(args)
     expect(turns).toContainEqual({ role: 'assistant', content: 'hi' })
   })
 
@@ -1751,9 +1828,7 @@ describe('POST /api/chat', () => {
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
     )
     const args = vi.mocked(streamText).mock.calls[0]![0]
-    const turns = (args.messages as Array<{ role: string; content: string }>).filter(
-      (m) => m.role !== 'system',
-    )
+    const turns = replayedTurns(args)
     // No empty-content turn survives, and the bracketing user turns coalesce into one.
     expect(turns.every((t) => t.content !== '')).toBe(true)
     expect(turns).toEqual([{ role: 'user', content: 'hi\nagain' }])
@@ -1770,9 +1845,7 @@ describe('POST /api/chat', () => {
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
     )
     const args = vi.mocked(streamText).mock.calls[0]![0]
-    const turns = (args.messages as Array<{ role: string; content: string }>).filter(
-      (m) => m.role !== 'system',
-    )
+    const turns = replayedTurns(args)
     expect(turns).toEqual([
       { role: 'user', content: 'u1' },
       { role: 'assistant', content: 'a1' },
@@ -1792,9 +1865,7 @@ describe('POST /api/chat', () => {
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
     )
     const args = vi.mocked(streamText).mock.calls[0]![0]
-    const turns = (args.messages as Array<{ role: string; content: string }>).filter(
-      (m) => m.role !== 'system',
-    )
+    const turns = replayedTurns(args)
     expect(turns).toEqual([{ role: 'user', content: 'u2' }])
   })
 
@@ -1805,10 +1876,10 @@ describe('POST /api/chat', () => {
       makeRequest({ messages: [{ role: 'user', content: 'follow up' }], conversationId: CONVO_ID }),
     )
     const args = vi.mocked(streamText).mock.calls[0]![0]
-    const turns = (args.messages as Array<{ role: string; content: string }>).filter(
-      (m) => m.role !== 'system',
-    )
-    expect(turns).toEqual([])
+    // The context still goes, alone, as the one user turn.
+    expect(args.messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'test-context-block' }] },
+    ])
   })
 })
 

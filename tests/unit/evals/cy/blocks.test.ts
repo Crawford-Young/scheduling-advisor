@@ -20,6 +20,17 @@ import type { ModelRequest } from '../../../../evals/cy/request'
 import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
 
 /**
+ * A request's newest user words: the last text part of its newest message
+ * (cybond-specs#52: a turn's context block opens that message, ahead of them).
+ */
+function lastWords(request: ModelRequest): string {
+  const content = request.messages.at(-1)!.content
+  if (typeof content === 'string') return content
+  const last = content.at(-1)
+  return last?.type === 'text' ? last.text : ''
+}
+
+/**
  * Case blocks: a sweep spends a case at a time, so a cap stop leaves only
  * whole cases (every model and repeat), and a case a crash left incomplete is
  * dropped from grading until a re-run completes it.
@@ -183,7 +194,7 @@ describe('case blocks', () => {
     expect(resumed.code).toBe(EXIT_OK)
     expect(resumed.sent).toHaveLength(3 * TURNS_PER_CASE - 1)
     for (const request of resumed.sent.slice(0, TURNS_PER_CASE - 1)) {
-      expect(request.messages.at(-1)!.content).toContain(last.userTurn)
+      expect(lastWords(request)).toContain(last.userTurn)
     }
     expect(resumed.lines.join('\n')).toMatch(
       /Cases: 3 whole [^,]*, 0 incomplete [^,]*, 0 not started\./,
@@ -199,7 +210,7 @@ describe('case blocks', () => {
     let failed = false
     const client: EvalClient = {
       send: async (request) => {
-        if (!failed && request.messages.at(-1)!.content.includes(first.userTurn)) {
+        if (!failed && lastWords(request).includes(first.userTurn)) {
           failed = true
           throw new Error('overloaded')
         }

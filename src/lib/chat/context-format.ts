@@ -6,6 +6,28 @@ import { zonedWeekBounds } from '@/lib/weekly-fit'
  * these, so anything else that needs the same block text shares the format.
  */
 
+/** Every line break, folded so a stored text stays on its own context line. */
+const LINE_BREAKS = /[\r\n\v\f\u0085\u2028\u2029]+/g
+/** A start or end marker in any case, spacing or dash, with the space around it. */
+const CONTEXT_MARKER = /\s*\p{Pd}+\s*(?:current|end)\s+context\s*\p{Pd}+\s*/giu
+
+/**
+ * cybond-specs#52: a title, a detail summary, a label or the zone is the
+ * person's own or imported text, so it is data inside the block, never part
+ * of its frame. Line breaks fold onto the one line, and the start and end
+ * markers are taken out until none is left (taking one out can join the text
+ * around it into another), so no text can close the block early or open a
+ * fake one. Ordinary text passes byte for byte.
+ */
+function contextData(text: string): string {
+  let cleaned = text.replace(LINE_BREAKS, ' ')
+  for (let previous = ''; previous !== cleaned;) {
+    previous = cleaned
+    cleaned = cleaned.replace(CONTEXT_MARKER, ' ')
+  }
+  return cleaned
+}
+
 /** Today, the Sunday–Saturday week and the wall-clock formatters, all in one zone. */
 export interface ContextClock {
   readonly todayStr: string
@@ -70,12 +92,12 @@ export function formatContextEventLine(event: ContextEvent, clock: ContextClock)
   const start = formatContextStart(event.startAt, event.allDay, clock)
   const status = event.completed ? 'done' : 'pending'
   const fixed = event.fixed ? ' [fixed]' : ''
-  return `  [${event.id}] ${event.title} · ${start} — ${status}${fixed}`
+  return `  [${event.id}] ${contextData(event.title)} · ${start} — ${status}${fixed}`
 }
 
 /** A detail-block summary, indented under its event line. */
 export function formatContextDetailLine(summary: string): string {
-  return `    · ${summary}`
+  return `    · ${contextData(summary)}`
 }
 
 export interface ContextHabit {
@@ -96,7 +118,7 @@ function fitLabel(completed: number, target: number | null): string {
 
 export function formatContextHabitLine(habit: ContextHabit): string {
   const fit = fitLabel(habit.completed, habit.target)
-  return `  [${habit.id}] ${habit.title} — ${habit.label} · ${fit}`
+  return `  [${habit.id}] ${contextData(habit.title)} — ${contextData(habit.label)} · ${fit}`
 }
 
 export interface ContextSeries {
@@ -106,7 +128,7 @@ export interface ContextSeries {
 }
 
 export function formatContextSeriesLine(series: ContextSeries): string {
-  return `  [${series.id}] ${series.title} — ${series.label}`
+  return `  [${series.id}] ${contextData(series.title)} — ${contextData(series.label)}`
 }
 
 export interface ContextBlockParts {
@@ -124,7 +146,7 @@ export function renderContextBlock(parts: ContextBlockParts): string {
   return `--- Current Context ---
 Date: ${parts.todayStr}
 Week: ${parts.weekRange}
-Timezone: ${parts.timezone}
+Timezone: ${contextData(parts.timezone)}
 Credits remaining: ${parts.balance}
 
 Habits (tracked series, with this week's progress):
