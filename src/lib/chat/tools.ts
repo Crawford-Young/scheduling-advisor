@@ -276,7 +276,10 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * habit is named by its ref, and updateEvent, deleteEvent and proposeAction
  * take a ref and resolve it through the table, never an id. `turn` gates
  * updateEvent and deleteEvent: outside an older card's `[CONFIRM]` turn they
- * refuse before any read and write nothing.
+ * refuse before any read and write nothing. Inside one, the set allows one
+ * change: once a call has written, or while one is in flight, any further
+ * updateEvent or deleteEvent call refuses before any read. A call that ends in
+ * an `{ error }` result frees the change again; one that throws does not.
  */
 export function buildChatTools(
   userId: string,
@@ -290,8 +293,9 @@ export function buildChatTools(
   const reported = (row: EventRow): WeekScheduleEvent => toWeekScheduleEvent(row, clock, refs)
   // cybond-specs#52: updateEvent and deleteEvent run only in a [CONFIRM] turn,
   // and that line allows one change. The slot is taken before the first await,
-  // so a parallel call finds it taken, and is given back only when nothing was
-  // written (a refusal, an error result or a throw).
+  // so a parallel call finds it taken, and is given back only for an `{ error }`
+  // result (a refusal or a write that failed). A throw keeps it: it can come
+  // after the row committed (a lost response, the revalidate, the reported shape).
   let changeTaken = false
   const confirmedWrite = async <T extends object>(
     write: () => Promise<T>,
@@ -299,14 +303,9 @@ export function buildChatTools(
     if (!turn.legacyConfirm) return UNCONFIRMED_WRITE
     if (changeTaken) return CONFIRMED_WRITE_USED
     changeTaken = true
-    let wrote = false
-    try {
-      const result = await write()
-      wrote = 'data' in result
-      return result
-    } finally {
-      changeTaken = wrote
-    }
+    const result = await write()
+    if (!('data' in result)) changeTaken = false
+    return result
   }
   return {
     // ── Data tools ──────────────────────────────────────────────────────────

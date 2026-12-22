@@ -2035,7 +2035,9 @@ describe('buildChatTools (habits model)', () => {
       )
     })
 
-    it('a write that threw leaves the change for a later call', async () => {
+    // A throw can come after the row committed (a lost response, the
+    // revalidate, building the reported shape), so it keeps the change.
+    it('a write that threw keeps the change taken', async () => {
       vi.mocked(deleteChatEvent)
         .mockRejectedValueOnce(new Error('connection reset'))
         .mockResolvedValueOnce(WROTE.deleteEvent)
@@ -2044,9 +2046,12 @@ describe('buildChatTools (habits model)', () => {
       await expect(execute(all, 'deleteEvent', CALLS.deleteEvent)).rejects.toThrow(
         'connection reset',
       )
-      await expect(execute(all, 'deleteEvent', CALLS.deleteEvent)).resolves.toEqual(
-        WROTE.deleteEvent,
-      )
+      vi.clearAllMocks()
+      await expect(execute(all, 'deleteEvent', CALLS.deleteEvent)).resolves.toEqual({
+        error: CONFIRMED_WRITE_USED_REFUSAL,
+      })
+      expect(deleteChatEvent).not.toHaveBeenCalled()
+      expect(mockSelect).not.toHaveBeenCalled()
     })
 
     it('counts per request: the next request has its own change', async () => {
