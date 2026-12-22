@@ -148,10 +148,11 @@
 /* Sonner switches to its `--mobile-offset-*` vars only up to max-width 600px, but
    the tab bar shows up to 48rem: between the two, keep toasts above the bar. Sonner
    appends its own stylesheet after this one with a (0,2,0) selector, so the extra
-   attribute (every toaster carries it) lifts this rule to (0,3,0) to win the cascade. */
+   attribute (every toaster carries it) lifts this rule to (0,3,0) to win the cascade.
+   The session reminder card shows here too, so toasts also rise above it. */
 @media (600px < width < 48rem) {
   [data-sonner-toaster][data-y-position='bottom'][data-x-position] {
-    bottom: var(--mobile-offset-bottom);
+    bottom: max(var(--mobile-offset-bottom), calc(var(--reminder-dock-top, 0px) + 0.5rem));
   }
 }
 
