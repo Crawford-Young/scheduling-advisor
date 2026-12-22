@@ -136,6 +136,33 @@ describe('mapGoogleRecurrence: supported rules', () => {
 })
 
 describe('mapGoogleRecurrence: UNTIL and COUNT', () => {
+  // RFC 5545 counts DTSTART as the first instance; a series ending before its
+  // start would generate nothing, so Google's own expansion decides.
+  it.each<[string, string]>([
+    ['a UTC UNTIL a second before the start', '20270104T135959Z'],
+    ['a floating UNTIL before the start', '20270104T085959'],
+    ['a date UNTIL the day before the start', '20270103'],
+  ])('falls back on %s', (_name, until) => {
+    const mapping = mapGoogleRecurrence(master([`RRULE:FREQ=DAILY;UNTIL=${until}`]), NY)
+    expect(reasonOf(mapping)).toBe('until-before-start')
+  })
+
+  it.each<[string, string, string]>([
+    ['a UTC UNTIL at the start', '20270104T140000Z', '2027-01-04T14:00:00.000Z'],
+    ['a floating UNTIL at the start', '20270104T090000', '2027-01-04T14:00:00.000Z'],
+    ['a date UNTIL on the start day', '20270104', '2027-01-05T04:59:59.999Z'],
+  ])('still maps %s', (_name, until, instant) => {
+    expect(mapped(`RRULE:FREQ=DAILY;UNTIL=${until}`).until).toEqual(new Date(instant))
+  })
+
+  it('an all-day master with UNTIL before its start stays an all-day fallback', () => {
+    const allDay = master(['RRULE:FREQ=DAILY;UNTIL=20270103'], {
+      start: { date: '2027-01-04' },
+      end: { date: '2027-01-05' },
+    })
+    expect(reasonOf(mapGoogleRecurrence(allDay, NY))).toBe('all-day')
+  })
+
   it('keeps a UTC UNTIL as the instant it names', () => {
     expect(mapped('RRULE:FREQ=DAILY;UNTIL=20270131T235959Z').until).toEqual(
       new Date('2027-01-31T23:59:59Z'),
