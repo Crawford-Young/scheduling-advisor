@@ -123,6 +123,10 @@ describe('the open series (cybond-specs#57)', () => {
     })
   })
 
+  it('reads an uppercase uuid as the id the database returns', () => {
+    expect(parseEventsView({ open: SERIES_ID.toUpperCase() }).open?.seriesId).toBe(SERIES_ID)
+  })
+
   it('keeps the rest of the view, an open Past included', () => {
     expect(parseEventsView({ open: SERIES_ID, past: '1', q: 'run' })).toEqual({
       ...DEFAULTS,

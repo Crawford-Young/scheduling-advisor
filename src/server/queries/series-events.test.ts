@@ -173,21 +173,25 @@ describe('getSeriesEvents', () => {
 
     await getSeriesEvents(OPEN, NOW)
 
+    // Not over yet: an event under way counts from its end, one with none from its start.
+    const ahead = String.raw`\(coalesce\("events"\."end_at", "events"\."start_at"\) > \$\d+::timestamptz or "events"\."start_at" is null\)`
     const upcoming = callWhere(isUpcomingRows, 'upcoming')
     expect(upcoming.sql).toMatch(
-      /\("events"."start_at" > \$\d+ or "events"."start_at" is null\)\)* order by "events"."start_at" asc, "events"."id" asc limit \$\d+/,
+      new RegExp(
+        String.raw`${ahead}\)* order by "events"\."start_at" asc, "events"\."id" asc limit \$\d+`,
+      ),
     )
     const past = callWhere(isPastRows, 'past')
     expect(past.sql).toMatch(
-      /"events"."start_at" <= \$\d+\)* order by "events"."start_at" desc, "events"."id" desc limit \$\d+/,
+      new RegExp(
+        String.raw`not ${ahead}\)* order by "events"\."start_at" desc, "events"\."id" desc limit \$\d+`,
+      ),
     )
     expect(upcoming.params).toContain(NOW.toISOString())
     expect(past.params).toContain(NOW.toISOString())
     const counts = callWhere((call) => call.sql.includes('count(*)'), 'count')
-    expect(counts.sql).toMatch(
-      /count\(\*\) filter \(where \("events"."start_at" > \$\d+ or "events"."start_at" is null\)\)/,
-    )
-    expect(counts.sql).toMatch(/count\(\*\) filter \(where "events"."start_at" <= \$\d+\)/)
+    expect(counts.sql).toMatch(new RegExp(String.raw`count\(\*\) filter \(where ${ahead}\)`))
+    expect(counts.sql).toMatch(new RegExp(String.raw`count\(\*\) filter \(where not ${ahead}\)`))
   })
 
   it('lists the first few in each direction, or as many as "Show more" asked for', async () => {
