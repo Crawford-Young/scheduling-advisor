@@ -55,6 +55,29 @@ const eventInputSchema = z.object({
   details: detailsInputSchema.optional(),
 })
 
+// The event as the user named it, before the change (cybond-specs#51): the
+// tools refuse, writing nothing, when the id's stored row does not match it.
+// The match rule is in `event-target.ts`.
+const eventTargetFields = {
+  expectedTitle: z
+    .string()
+    .describe('The title of the event the user means, as it is now (before this change)'),
+  expectedStart: z
+    .string()
+    .nullable()
+    .describe(
+      "When the event the user means starts now (before this change), in the user's timezone: copy it from the event's context line, or from the `start` field getWeekSchedule, createEvent and updateEvent report for it (`YYYY-MM-DD HH:mm`, or `YYYY-MM-DD all day`), never from the UTC `startAt`. null only for an event with no start.",
+    ),
+}
+
+/** The updateEvent and deleteEvent keys that check the target and never reach the write. */
+export const EVENT_TARGET_KEYS = Object.keys(
+  eventTargetFields,
+) as readonly (keyof typeof eventTargetFields)[]
+
+const TARGET_RULE =
+  " Pass `expectedTitle` and `expectedStart`: the event the user named, as it is now. If the id's event does not match them, nothing is written and the answer names the event the id really is: tell the user and ask which one they mean."
+
 export const CHAT_TOOL_DEFINITIONS = {
   getWeekSchedule: {
     description:
@@ -195,13 +218,13 @@ export const CHAT_TOOL_DEFINITIONS = {
     inputSchema: z.object({ events: z.array(eventInputSchema).min(1) }),
   },
   updateEvent: {
-    description:
-      "Edit a single event. Only the provided fields change; siblings are never touched. A fixed event is refused: tell the user they can change it themselves. `addDetails` appends blocks after the event's current list; this tool never removes or replaces a stored block. The whole list after appending is validated: an invalid result fails the call and nothing is written.",
+    description: `Edit a single event. Only the provided fields change; siblings are never touched.${TARGET_RULE} A fixed event is refused: tell the user they can change it themselves. \`addDetails\` appends blocks after the event's current list; this tool never removes or replaces a stored block. The whole list after appending is validated: an invalid result fails the call and nothing is written.`,
     inputSchema: eventInputSchema
       .omit({ details: true })
       .partial()
       .extend({
         id: z.string(),
+        ...eventTargetFields,
         status: z.enum(['pending', 'completed']).optional(),
         addDetails: detailsInputSchema
           .optional()
@@ -211,8 +234,7 @@ export const CHAT_TOOL_DEFINITIONS = {
       }),
   },
   deleteEvent: {
-    description:
-      'Delete a single event. A fixed event is refused: tell the user they can delete it themselves.',
-    inputSchema: z.object({ id: z.string() }),
+    description: `Delete a single event.${TARGET_RULE} A fixed event is refused: tell the user they can delete it themselves.`,
+    inputSchema: z.object({ id: z.string(), ...eventTargetFields }),
   },
 }

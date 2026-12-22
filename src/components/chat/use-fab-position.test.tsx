@@ -966,6 +966,26 @@ describe('useFabPosition', () => {
       })
     })
 
+    it('re-clamps the panel to the new viewport on resize (#141)', () => {
+      storeCorner('bottom-right')
+      render(<Harness />)
+      expect(panelStyleNow()).toMatchObject({ width: 380, height: 560 })
+
+      act(() => {
+        setViewport(375, 480)
+        window.dispatchEvent(new Event('resize'))
+      })
+
+      const width = 375 - 2 * FAB_PADDING_PX
+      const height = 480 - FAB_TOP_PADDING_PX - FAB_PADDING_PX
+      expect(panelStyleNow()).toMatchObject({
+        width,
+        height,
+        left: FAB_PADDING_PX,
+        top: FAB_TOP_PADDING_PX,
+      })
+    })
+
     it('re-measures the sidebar on resize', () => {
       const aside = mountSidebar(SIDEBAR_WIDTH)
       storeCorner('top-left')

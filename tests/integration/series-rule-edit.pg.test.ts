@@ -15,6 +15,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { executeRaw, resetDatabase } from '../e2e/support/database'
 
@@ -243,5 +244,44 @@ describe('a fixed or reminder save is all or nothing (#387)', () => {
       reminderSentAt: null,
     })
     for (const row of after) expect(row.remindMinutesBefore).toBe(REMINDER_LEAD_MIN)
+  })
+})
+
+// #423: the title cap came after some series were stored. A save that sends no
+// title must go through on such a series and leave its title as stored; one that
+// sends a title past the cap is refused and writes nothing.
+describe('a series whose stored title is past the cap (#423)', () => {
+  const LEGACY_TITLE_LENGTH = 250
+  const legacyTitle = 'L'.repeat(LEGACY_TITLE_LENGTH)
+
+  async function legacySeries(): Promise<string> {
+    const { id } = await seedSeries('Swim, legacy title')
+    await db.update(eventSeries).set({ title: legacyTitle }).where(eq(eventSeries.id, id))
+    return id
+  }
+
+  it.each([
+    ['a tracked toggle', { tracked: false }],
+    ['a weekly target', { weeklyTarget: 3 }],
+    ['a rule edit', { startMinutes: NEW_START_HOUR * MINUTES_PER_HOUR }],
+  ])('saves %s and keeps the stored title', async (_label, patch) => {
+    const id = await legacySeries()
+
+    const result = await updateSeriesFor(OWNER, { id, ...patch })
+
+    expect(result).toHaveProperty('data')
+    const after = await seriesRowOf(id)
+    expect(after).toMatchObject(patch)
+    expect(after.title).toBe(legacyTitle)
+  })
+
+  it('refuses a sent title past the cap and leaves the row as it was', async () => {
+    const id = await legacySeries()
+    const rowBefore = await seriesRowOf(id)
+
+    const result = await updateSeriesFor(OWNER, { id, title: 'n'.repeat(MAX_TITLE_LENGTH + 1) })
+
+    expect(result).toHaveProperty('error')
+    expect(await seriesRowOf(id)).toEqual(rowBefore)
   })
 })

@@ -24,7 +24,7 @@ describe('ProfileCard', () => {
   it('edits the profile in Settings, with a 44px link', () => {
     render(<ProfileCard {...MAYA} />)
     const edit = screen.getByRole('link', { name: 'Edit profile' })
-    expect(edit).toHaveAttribute('href', '/settings#profile')
+    expect(edit).toHaveAttribute('href', '/settings?from=me#profile')
     expect(edit.className.split(/\s+/)).toContain('h-11')
   })
 
@@ -55,7 +55,7 @@ describe('ProfileCard', () => {
     render(<ProfileCard {...MAYA} username={null} />)
     expect(screen.getByRole('link', { name: 'Choose a username' })).toHaveAttribute(
       'href',
-      '/settings#profile',
+      '/settings?from=me#profile',
     )
     expect(screen.queryByRole('button', { name: 'Copy link' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /Preview/ })).not.toBeInTheDocument()
