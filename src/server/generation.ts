@@ -398,8 +398,15 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
  * (cybond-specs#53): one read of the series, one of all their rows in the
  * window (after the series read, so an edit in between stamps the row the
  * guard compares), and one guarded statement of each kind for all of them.
+ *
+ * `beforeInsert` runs once before the write, and only when there are
+ * occurrences to add: a page read starts this sweep with no rate limiter in
+ * front, so its caller notes the activity here (src/lib/reminder-activity.ts).
  */
-export async function generateEvents(userId: string): Promise<number> {
+export async function generateEvents(
+  userId: string,
+  beforeInsert?: () => Promise<void>,
+): Promise<number> {
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
@@ -422,6 +429,7 @@ export async function generateEvents(userId: string): Promise<number> {
     writes.push({ series, plan })
   }
 
+  if (writes.some(({ plan }) => plan.rows.length > 0)) await beforeInsert?.()
   const results = await writeGuardedGenerations(writes)
   let total = 0
   results.forEach((written, index) => {

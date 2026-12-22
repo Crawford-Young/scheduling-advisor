@@ -14,6 +14,8 @@ import type {
   NotificationService,
   PushSubscriptionData,
   NotificationPayload,
+  PushOutcome,
+  PushSendOptions,
 } from '../interfaces/notification'
 
 setVapidDetails(
@@ -74,7 +76,11 @@ async function removeSubscription(
 }
 
 export const webPushService: NotificationService = {
-  async sendPush(subscription: PushSubscriptionData, payload: NotificationPayload) {
+  async sendPush(
+    subscription: PushSubscriptionData,
+    payload: NotificationPayload,
+    options?: PushSendOptions,
+  ): Promise<PushOutcome> {
     if (!isAllowedPushEndpoint(subscription.endpoint)) {
       const context = { pushHost: pushEndpointHost(subscription.endpoint) }
       const removed = await removeSubscription(
@@ -84,7 +90,7 @@ export const webPushService: NotificationService = {
       )
       if (!removed) throw new Error(UNSUPPORTED_PUSH_SERVICE)
       logger.warn(context, 'Push subscription is not on a supported push service; removed')
-      return
+      return 'gone'
     }
     try {
       await sendNotification(
@@ -96,8 +102,11 @@ export const webPushService: NotificationService = {
           title: payload.title,
           body: payload.body,
           url: payload.url ?? '/',
+          tag: payload.tag,
         }),
+        ...(options ? [options] : []),
       )
+      return 'sent'
     } catch (err) {
       const statusCode = statusCodeOf(err)
       if (statusCode !== undefined && GONE_STATUS_CODES.has(statusCode)) {
@@ -108,7 +117,7 @@ export const webPushService: NotificationService = {
         )
         if (!removed) throw err
         logger.info({ statusCode }, 'Push subscription gone; removed')
-        return
+        return 'gone'
       }
       logger.error({ err: loggedPushError(err), statusCode }, 'Push notification failed')
       throw err
