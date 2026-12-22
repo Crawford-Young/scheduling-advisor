@@ -12,7 +12,7 @@ import { YourDays } from '@/components/day-ratings/your-days'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { answerableEvents, type DayReflection } from '@/lib/day-check-in'
 import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
-import { BACK_TO_CALENDAR, backTargetFor } from '@/lib/back-link'
+import { backTargetFor } from '@/lib/back-link'
 import { logger } from '@/lib/logger'
 import { StaggerReveal } from '@/lib/ui'
 
@@ -60,8 +60,8 @@ interface CheckInPageProps {
  * The daily check-in (cybond-specs#29), its own page since #804: today's
  * events to answer, the day's rating and its note, then "Your days", the past
  * ratings (cybond-specs#34). The sidebar and Me reach it, and the calendar's
- * evening card; the back link returns to where a link said it came from
- * (`?from=`), else to the Calendar the day belongs to.
+ * evening card; a back link shows only when a link said where it came from
+ * (`?from=`).
  */
 export default async function CheckInPage({
   searchParams,
@@ -78,13 +78,13 @@ export default async function CheckInPage({
   // Both are null only when signed out.
   if (reflection === null || yourDays === null) redirectToLoginAt('/check-in')
   const measureFields = await dayMeasureFields(reflection)
-  const back = backTargetFor(from, BACK_TO_CALENDAR)
+  const back = backTargetFor(from)
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
       <StaggerReveal className="mx-auto max-w-2xl space-y-6">
         <div className="space-y-2">
-          <BackLink href={back.href} label={back.label} />
+          {back && <BackLink href={back.href} label={back.label} />}
           <h1 className="text-foreground text-2xl font-bold tracking-tight">Daily check-in</h1>
         </div>
         <DayCheckIn

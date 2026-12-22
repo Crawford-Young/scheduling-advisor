@@ -141,8 +141,8 @@ describe('CheckInPage (#804)', () => {
     expect(redirect).toHaveBeenLastCalledWith('/login?callbackUrl=%2Fcheck-in')
   })
 
-  it('heads the page with a visible h1 and a way back, over today’s check-in', async () => {
-    render(await open())
+  it('heads the page with a visible h1 and the way back a link asked for, over today’s check-in', async () => {
+    render(await open('calendar'))
     const heading = screen.getByRole('heading', { level: 1 })
     expect(heading).toHaveTextContent('Daily check-in')
     const back = screen.getByRole('link', { name: 'Calendar' })
@@ -165,10 +165,14 @@ describe('CheckInPage (#804)', () => {
     expect(screen.getByRole('link', { name: 'Me' })).toHaveAttribute('href', '/me')
   })
 
-  it('goes back to the Calendar for an origin it does not know', async () => {
-    render(await open('https://example.test'))
-    expect(screen.getByRole('link', { name: 'Calendar' })).toHaveAttribute('href', '/calendar')
-  })
+  it.each([undefined, 'https://example.test'])(
+    'has no back link with no known origin (%s)',
+    async (from) => {
+      render(await open(from))
+      expect(screen.queryByRole('link', { name: 'Calendar' })).toBeNull()
+      expect(screen.queryByRole('link', { name: 'Me' })).toBeNull()
+    },
+  )
 
   it('offers Cy only with at least one token', async () => {
     getTokenBalanceMock.mockResolvedValueOnce(0)

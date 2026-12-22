@@ -44,7 +44,7 @@ const PHONE_ROUTES = [
   { path: '/me', ready: 'Sign out' },
   { path: '/reflections', ready: 'Planning the week' },
   { path: `/chat/${A11Y_FIXTURE_IDS.general}`, ready: 'Reflections' },
-  // #804: both pages now lead with a back link.
+  // #804: pages of their own, reached from the sidebar and Me.
   { path: '/check-in', ready: 'Save check-in' },
   { path: '/settings', ready: 'Show intro animation' },
   { path: '/templates', ready: A11Y_TEMPLATE_NAME },

@@ -1,13 +1,13 @@
 import { ViewTransition } from 'react'
 import { Skeleton } from '@/lib/ui'
 
-// Mirrors the page: the back link and title, the Today check-in, then Your days.
+// Mirrors the page as the sidebar opens it: the title, the Today check-in, then
+// Your days.
 export default function CheckInLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-2xl space-y-6">
         <div data-testid="header-skeleton" className="space-y-2">
-          <Skeleton className="h-8 w-24 max-md:h-11" />
           <Skeleton className="h-8 w-48" />
         </div>
         <div data-testid="today-skeleton" className="space-y-4">

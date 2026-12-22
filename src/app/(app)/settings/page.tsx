@@ -13,7 +13,7 @@ import { SettingsSection } from './settings-section'
 import { ScrollToHash } from './scroll-to-hash'
 import { BackLink } from '@/components/layout/back-link'
 import { ListRowLink } from '@/components/ui-shims/list-row'
-import { BACK_TO_ME, backTargetFor } from '@/lib/back-link'
+import { backTargetFor } from '@/lib/back-link'
 import { env } from '@/env'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
@@ -51,8 +51,8 @@ export default async function SettingsPage({
 }: SettingsPageProps): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirectToLoginAt('/settings')
-  // #804: back to Me, the hub Settings' rows live on, unless a link said otherwise.
-  const back = backTargetFor((await searchParams).from, BACK_TO_ME)
+  // #804: a back link only when a link said where it came from.
+  const back = backTargetFor((await searchParams).from)
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   const prefs = await getCalendarPrefs()
   const calendarStatus = await getCalendarConnection(session.user.id)
@@ -81,9 +81,11 @@ export default async function SettingsPage({
     <ViewTransition enter="reveal-enter" default="none">
       <div className="mx-auto max-w-2xl">
         <ScrollToHash />
-        <div className="mb-2">
-          <BackLink href={back.href} label={back.label} />
-        </div>
+        {back && (
+          <div className="mb-2">
+            <BackLink href={back.href} label={back.label} />
+          </div>
+        )}
         <h1 className="text-foreground mb-6 text-2xl font-bold tracking-tight">Settings</h1>
         <SettingsForm
           initialName={user?.name ?? ''}

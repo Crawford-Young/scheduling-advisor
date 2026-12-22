@@ -162,7 +162,7 @@ for (const [link, hash] of [
   test(`following "${link}" from /me brings /settings#${hash} into view`, async ({ page }) => {
     await page.goto('/me')
     await page.getByRole('link', { name: link, exact: true }).click()
-    await expect(page).toHaveURL(new RegExp(`/settings#${hash}$`))
+    await expect(page).toHaveURL(new RegExp(`/settings\\?from=me#${hash}$`))
     // The sections are StaggerReveal items: wait for the heading to mount (the
     // route's loading skeleton can still be up at the URL change), then for the rise.
     await expect(page.locator(`#${hash}-heading`)).toBeVisible()
