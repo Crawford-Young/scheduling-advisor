@@ -6,13 +6,19 @@ export interface ReturnFocus {
   readonly remember: () => void
   /** Pass as the dialog content's `onCloseAutoFocus`. */
   readonly onCloseAutoFocus: (event: Event) => void
+  /**
+   * For a dialog whose content takes no `onCloseAutoFocus` (the library's
+   * `FormDialog`): call once it has closed and left the page.
+   */
+  readonly restore: () => void
 }
 
 /**
  * Focus return for a dialog opened from code rather than from a Radix Trigger.
  * Radix hands focus back only to its Trigger, so without one a closed dialog
  * leaves focus on the page body. `remember` stores the focused element as the
- * dialog opens; `onCloseAutoFocus` refocuses it when it closes, if still mounted.
+ * dialog opens; `onCloseAutoFocus` (or `restore`) refocuses it when it closes,
+ * if still mounted. Either one forgets it.
  */
 export function useReturnFocus(): ReturnFocus {
   const openerRef = React.useRef<HTMLElement | null>(null)
@@ -22,13 +28,25 @@ export function useReturnFocus(): ReturnFocus {
     openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null
   }, [])
 
-  const onCloseAutoFocus = React.useCallback((event: Event): void => {
+  // Refocuses the remembered opener; true when it did.
+  const refocus = React.useCallback((): boolean => {
     const opener = openerRef.current
     openerRef.current = null
-    if (opener === null || !opener.isConnected) return
-    event.preventDefault()
+    if (opener === null || !opener.isConnected) return false
     opener.focus()
+    return true
   }, [])
 
-  return { remember, onCloseAutoFocus }
+  const onCloseAutoFocus = React.useCallback(
+    (event: Event): void => {
+      if (refocus()) event.preventDefault()
+    },
+    [refocus],
+  )
+
+  const restore = React.useCallback((): void => {
+    refocus()
+  }, [refocus])
+
+  return { remember, onCloseAutoFocus, restore }
 }
