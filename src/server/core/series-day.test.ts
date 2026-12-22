@@ -55,6 +55,7 @@ import { getTableColumns } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
@@ -417,6 +418,7 @@ describe('updateSeriesDayFor: refusals', () => {
     ['a start without an end', { eventId: EVENT, startAt: MONDAY_START }],
     ['an end before the start', { eventId: EVENT, startAt: MONDAY_END, endAt: MONDAY_START }],
     ['an unknown key', { eventId: EVENT, title: 'Legs', userId: 'user-b' }],
+    ['a title past the cap (#423)', { eventId: EVENT, title: 'a'.repeat(MAX_TITLE_LENGTH + 1) }],
     [
       'a wall-clock slot without a time',
       { eventId: EVENT, title: 'Legs', wallClockSlot: { startMinutes: 150, durationMin: 30 } },

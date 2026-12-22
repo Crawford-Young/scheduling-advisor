@@ -174,8 +174,10 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     shareDetailsByDefault,
     myTemplates,
     saveEventAsTemplate,
+    calendarConnected,
     ...rest
   }: {
+    calendarConnected?: boolean
     view?: string
     date?: string
     shareDetailsByDefault?: boolean
@@ -188,6 +190,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
   }) => (
     <div
       data-testid="calendar-client"
+      data-calendar-connected={String(calendarConnected)}
       data-my-templates={JSON.stringify(myTemplates?.map((t) => t.name) ?? null)}
       data-save-is-the-action={String(saveEventAsTemplate === saveEventAsTemplateMock)}
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
@@ -616,6 +619,22 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-view', 'client-decides')
     expect(getByTestId('calendar-client')).toHaveAttribute('data-date', 'client-decides')
   })
+
+  it.each([
+    ['connected', true],
+    ['not_connected', false],
+  ] as const)(
+    'tells the calendar whether Google is connected (%s)',
+    async (status, calendarConnected) => {
+      getCalendarConnectionMock.mockResolvedValueOnce(status)
+      const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(getCalendarConnectionMock).toHaveBeenCalledExactlyOnceWith('user-1')
+      expect(getByTestId('calendar-client')).toHaveAttribute(
+        'data-calendar-connected',
+        String(calendarConnected),
+      )
+    },
+  )
 
   it('maps events to client props, threading status/fixed and no activityId', async () => {
     getUserEventsMock.mockResolvedValueOnce([makeEvent({ status: 'completed', fixed: true })])
@@ -1147,7 +1166,6 @@ describe('CalendarPage', () => {
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
       expect(screen.queryByTestId('first-run')).not.toBeInTheDocument()
       expect(screen.getByTestId('calendar-client')).toBeInTheDocument()
-      expect(getCalendarConnectionMock).not.toHaveBeenCalled()
       expect(getTokenBalanceMock).not.toHaveBeenCalled()
     })
   })
