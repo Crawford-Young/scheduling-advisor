@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH } from '@/lib/schemas/event'
+import {
+  MAX_COLOR_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_LOCATION_LENGTH,
+  MAX_TITLE_LENGTH,
+} from '@/lib/schemas/event'
 
 // The userId-parameter series core (cybond-specs#37): identity is the caller's
 // argument, never a session read, and every statement is scoped to it. The
@@ -308,6 +313,16 @@ describe('createSeriesFor', () => {
     expect(result).toHaveProperty('error')
     expect(mockInsert).not.toHaveBeenCalled()
   })
+
+  it('refuses a title past the event title cap and writes nothing (#423)', async () => {
+    const result = await createSeriesFor(USER_B, {
+      ...WEEKLY,
+      title: 'a'.repeat(MAX_TITLE_LENGTH + 1),
+    })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
 })
 
 describe('createDaySeriesFor', () => {
@@ -338,6 +353,16 @@ describe('createDaySeriesFor', () => {
     await createDaySeriesFor(USER_B, DAY_SERIES)
 
     expect(insertedSeries()).toMatchObject({ tracked: true })
+  })
+
+  it('refuses a title past the event title cap and writes nothing (#423)', async () => {
+    const result = await createDaySeriesFor(USER_B, {
+      ...DAY_SERIES,
+      title: 'a'.repeat(MAX_TITLE_LENGTH + 1),
+    })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('plans the dragged span from the anchor mark and stores the mark the plan ends at', async () => {
@@ -898,6 +923,52 @@ describe('updateSeriesFor', () => {
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true })
 
     expect(result).toEqual({ data: updated })
+  })
+
+  // #423: the title cap came after some series were stored; a longer stored
+  // title must not block an edit that leaves it alone, and is written back as it was.
+  describe('a series whose stored title is past the cap (#423)', () => {
+    const LEGACY_TITLE_LENGTH = 250
+    const legacyTitle = 't'.repeat(LEGACY_TITLE_LENGTH)
+
+    it.each([
+      ['a fill-only edit', { tracked: true }],
+      ['a weekly target edit', { weeklyTarget: 3 }],
+      ['a rule edit', { startMinutes: 600 }],
+    ])('still saves %s and keeps the stored title', async (_label, patch) => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ title: legacyTitle })])
+      const updated = seriesRow({ title: legacyTitle, ...patch })
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...patch })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: legacyTitle }))
+    })
+
+    it('still refuses a sent title past the cap', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ title: legacyTitle })])
+
+      const result = await updateSeriesFor(USER_B, {
+        id: SERIES_ID,
+        title: 'n'.repeat(MAX_TITLE_LENGTH + 1),
+      })
+
+      expect(result).toHaveProperty('error')
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('saves a sent title at the cap over it', async () => {
+      const title = 'n'.repeat(MAX_TITLE_LENGTH)
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ title: legacyTitle })])
+      const updated = seriesRow({ title })
+      mockUpdateReturning.mockResolvedValueOnce([updated])
+
+      const result = await updateSeriesFor(USER_B, { id: SERIES_ID, title })
+
+      expect(result).toEqual({ data: updated })
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title }))
+    })
   })
 
   it('still refuses a sent description past the cap', async () => {

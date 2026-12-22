@@ -1,3 +1,4 @@
+import { contextClock, formatContextStart } from '@/lib/chat/context-format'
 import { pathSegments, type ArgAssertion, type EvalCase } from './case-schema'
 import {
   SMOKE_NULL_MAX_PASS_RATE,
@@ -113,6 +114,22 @@ function targetEvent(evalCase: EvalCase, assertions: readonly ArgAssertion[]) {
   )
 }
 
+type CaseEvent = EvalCase['context']['events'][number]
+
+/**
+ * The target an update or delete names beside its id (cybond-specs#51): the
+ * event's title and its start as its context line shows it.
+ */
+function namedTarget(evalCase: EvalCase, event: CaseEvent): Args {
+  const startAt = new Date(event.startAt)
+  const clock = contextClock(startAt, evalCase.context.timeZone)
+  return {
+    id: event.id,
+    expectedTitle: event.title,
+    expectedStart: formatContextStart(startAt, event.allDay, clock),
+  }
+}
+
 function asserts(assertions: readonly ArgAssertion[], path: string): boolean {
   return assertions.some((assertion) => assertion.path === path)
 }
@@ -132,10 +149,10 @@ function baseArgs(
     case 'getWeekSchedule':
       return asserts(assertions, 'weekStart') ? {} : null
     case 'deleteEvent':
-      return target ? { id: target.id } : null
+      return target ? namedTarget(evalCase, target) : null
     case 'updateEvent':
       return target && assertions.some((assertion) => assertion.path !== 'id')
-        ? { id: target.id }
+        ? namedTarget(evalCase, target)
         : null
     case 'proposeAction':
       return target ? { action: evalCase.userTurn, entityType: 'event', entityId: target.id } : null

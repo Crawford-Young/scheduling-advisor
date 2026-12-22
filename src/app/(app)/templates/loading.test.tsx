@@ -30,11 +30,11 @@ describe('TemplatesLoading', () => {
     )
   })
 
-  it("leads with a back link skeleton at BackLink's own size: 32px, 44px on phones", () => {
+  // A visit from the sidebar has no back link, so the skeleton holds no room for one.
+  it('leads with the title skeleton, with none for a back link', () => {
     render(<TemplatesLoading />)
-    expect(screen.getByTestId('templates-skeleton').firstElementChild).toHaveClass(
-      'h-8',
-      'max-md:h-11',
-    )
+    const skeleton = screen.getByTestId('templates-skeleton')
+    expect(skeleton.firstElementChild).toHaveClass('h-8', 'w-40')
+    expect(skeleton.querySelector('.w-16')).toBeNull()
   })
 })
