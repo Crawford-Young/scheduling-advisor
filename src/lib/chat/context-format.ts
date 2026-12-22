@@ -143,9 +143,21 @@ export interface ContextBlockParts {
   readonly habitLines: string
   readonly eventLines: string
   readonly seriesLines: string
+  /** Whether a row the lines above would have listed was left out as a Google import (#429). */
+  readonly importedLeftOut?: boolean
 }
 
+/**
+ * #429: the system prompt has Cy plan the current week from this block and
+ * keep `getWeekSchedule` for other weeks. So the line names the tool and says
+ * this week too, or Cy would book over an imported event. Fixed text: it
+ * carries nothing of what was left out.
+ */
+const IMPORTED_LEFT_OUT_LINE =
+  '  Some items imported from Google Calendar are not listed in this context. Before you plan or answer about any week, this week included, call getWeekSchedule to see them.'
+
 export function renderContextBlock(parts: ContextBlockParts): string {
+  const leftOut = parts.importedLeftOut ? `\n${IMPORTED_LEFT_OUT_LINE}` : ''
   return `--- Current Context ---
 Date: ${parts.todayStr}
 Week: ${parts.weekRange}
@@ -156,7 +168,7 @@ Habits (tracked series, with this week's progress):
 ${parts.habitLines || '  (none)'}
 
 This week's events:
-${parts.eventLines || '  (none)'}
+${parts.eventLines || '  (none)'}${leftOut}
 
 Repeating series (not tracked as habits):
 ${parts.seriesLines || '  (none)'}

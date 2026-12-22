@@ -1,10 +1,10 @@
 // Google Calendar import (cybond-specs#44): which of the person's own rows the
 // import still writes, for the edit dialog's "a Google change replaces this"
-// note (scheduling-advisor#444), and the Google calendar colour of each of
-// them (#674 part C). A plain server-only module, never 'use server' and never
-// client-reachable: it takes the caller's `userId`, and only a boolean and a
-// colour per row leave the server, for the owner's own calendar page. Model:
-// docs/agents/google-import.md.
+// note (scheduling-advisor#444), the Google calendar colour of each of them
+// (#674 part C), and which rows Cy's context block leaves out (#429). A plain
+// server-only module, never 'use server' and never client-reachable: it takes
+// the caller's `userId`, and only a boolean and a colour per row leave the
+// server, for the owner's own pages; `importedRowIds`' ids stay on it. Model: docs/agents/google-import.md.
 import { and, eq, gt, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
@@ -138,4 +138,33 @@ export async function importedColors(userId: string): Promise<ImportedColors> {
     if (seriesId !== null) seriesColors.set(seriesId, color)
   }
   return { events: eventColors, series: seriesColors }
+}
+
+/** The person's own rows an import link points at: Cybond ids only. */
+export interface ImportedRowIds {
+  readonly events: ReadonlySet<string>
+  readonly series: ReadonlySet<string>
+}
+
+/**
+ * Every event and series of `userId` that any import link points at (#429), so
+ * Cy's context block can leave them out. Wider than `importedTargets` on
+ * purpose: a kept (detached), past, completed or fixed row still holds Google's
+ * text, so no state, kind, status or time narrows it. An occurrence usually has
+ * no link of its own; it is imported when its series is. A row whose link is
+ * gone cannot be told from the person's own (docs/agents/google-import.md,
+ * "Cy's context block"). One statement.
+ */
+export async function importedRowIds(userId: string): Promise<ImportedRowIds> {
+  const rows = await db
+    .select({ eventId: googleEventLinks.eventId, seriesId: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(eq(googleEventLinks.userId, userId))
+  const eventIds = new Set<string>()
+  const seriesIds = new Set<string>()
+  for (const { eventId, seriesId } of rows) {
+    if (eventId !== null) eventIds.add(eventId)
+    if (seriesId !== null) seriesIds.add(seriesId)
+  }
+  return { events: eventIds, series: seriesIds }
 }

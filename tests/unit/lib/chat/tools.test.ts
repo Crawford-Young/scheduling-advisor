@@ -72,6 +72,8 @@ const afterMock = vi.hoisted(() => vi.fn())
 const syncIfStaleMock = vi.hoisted(() => vi.fn())
 vi.mock('next/server', () => ({ after: afterMock }))
 vi.mock('@/server/google-import/runs', () => ({ syncIfStale: syncIfStaleMock }))
+const importedRowIdsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/google-import/links', () => ({ importedRowIds: importedRowIdsMock }))
 
 import { reportMessage } from '@/lib/report-error'
 import { CHAT_ROUTE_MAX_DURATION_S } from '@/lib/chat/reply-pending'
@@ -745,6 +747,22 @@ describe('buildChatTools (habits model)', () => {
       expect(afterMock).not.toHaveBeenCalled()
     })
 
+    // #429: the context block leaves imported rows out, so this read is how Cy
+    // still reaches them.
+    it('still returns imported events, an imported series occurrence included', async () => {
+      importedRowIdsMock.mockResolvedValue({
+        events: new Set([NEW_ID]),
+        series: new Set([SERIES_ID]),
+      })
+      mockOrderBy.mockResolvedValueOnce([row({ title: 'Imported standup' })])
+      const result = (await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'getWeekSchedule',
+        { weekStart: '2026-06-03' },
+      )) as { events: readonly { title: string }[] }
+      expect(result.events.map((event) => event.title)).toEqual(['Imported standup'])
+    })
+
     it('reads the week scoped to the session user', async () => {
       mockOrderBy.mockResolvedValueOnce([])
       const result = await execute(
@@ -1020,6 +1038,36 @@ describe('buildChatTools (habits model)', () => {
     expect(refs.series.idFor('s1')).toBe(SERIES_ID)
     expect(JSON.stringify(result)).not.toContain(SERIES_ID)
     vi.useRealTimers()
+  })
+
+  // #429: the context block leaves an imported series out of its habits, so
+  // this read is how Cy still reaches one the person tracks.
+  it('getHabits still returns a tracked series imported from Google Calendar', async () => {
+    importedRowIdsMock.mockResolvedValue({ events: new Set(), series: new Set([SERIES_ID]) })
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+      {
+        id: SERIES_ID,
+        title: 'Imported swim',
+        tracked: true,
+        weeklyTarget: 2,
+        freq: 'daily',
+        weekdays: null,
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+        startMinutes: 420,
+        durationMin: 30,
+        until: null,
+      },
+    ] as never)
+    vi.mocked(getUserEvents).mockResolvedValueOnce([])
+    const result = (await execute(
+      buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+      'getHabits',
+      {},
+    )) as readonly { title: string }[]
+    expect(result.map((habit) => habit.title)).toEqual(['Imported swim'])
   })
 
   // #85: the route passes the viewer's zone (tz cookie); getHabits' week is theirs.
