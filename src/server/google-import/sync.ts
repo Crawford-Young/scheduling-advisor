@@ -74,6 +74,7 @@ import {
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { notLinked } from '@/server/google-import/skip-slots'
+import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   getGoogleEvent,
@@ -1687,12 +1688,16 @@ function batchOf(
   // The update's own guards: the same `changeable` rule, so a row whose link the
   // detach above left alone is rewritten. The delete's stamp guard too: a row
   // the person edits while the run is in flight stays (#777), and its link takes
-  // Google's etag, as a row edited after a sync does.
+  // Google's etag, as a row edited after a sync does. A changed start re-arms the
+  // reminder, as the app's own moves do; an adoption's text may carry no start.
   for (const { id, fields } of plan.eventUpdates) {
+    const rearmed = fields.startAt
+      ? { reminderSentAt: rearmedReminderSentAt(events.startAt, fields.startAt) }
+      : {}
     writes.push(
       db
         .update(events)
-        .set({ ...fields, updatedAt: now })
+        .set({ ...fields, ...rearmed, updatedAt: now })
         .where(
           and(
             eq(events.id, id),
