@@ -67,6 +67,7 @@ vi.mock('drizzle-orm', () => ({
 import { events, eventSeries } from '@/db/schema'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { revalidatePath } from 'next/cache'
 import {
@@ -151,6 +152,16 @@ describe('updateSeriesOccurrencesFor', () => {
 
   it('validates the input itself: a malformed payload reads nothing', async () => {
     const result = await updateSeriesOccurrencesFor(USER_B, { eventId: 'nope' })
+
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('refuses a title past the cap and reads nothing (#423)', async () => {
+    const result = await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: { title: 'a'.repeat(MAX_TITLE_LENGTH + 1) },
+    })
 
     expect(result).toHaveProperty('error')
     expect(mockSelect).not.toHaveBeenCalled()

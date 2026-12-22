@@ -4,6 +4,7 @@ import page1 from '../../../tests/fixtures/google/events.first-sync.page-1.json'
 import page2 from '../../../tests/fixtures/google/events.first-sync.page-2.json'
 import incremental from '../../../tests/fixtures/google/events.incremental.json'
 import type { eventSeries } from '@/db/schema'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { DESELECTED_ETAG, GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
 import { generateSeriesSeeds, ruleEditWindow } from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
@@ -175,6 +176,11 @@ describe('eventFields and instantOf', () => {
     expect(
       eventFields({ summary: '  ', start: { dateTime: '2027-01-08T10:00:00Z' } }, TZ),
     ).toMatchObject({ title: UNTITLED, endAt: new Date('2027-01-08T10:00:00Z') })
+  })
+
+  it('clips a title past the event title cap, as imported data (#423)', () => {
+    const f = eventFields({ ...DENTIST, summary: 't'.repeat(MAX_TITLE_LENGTH + 1) }, TZ)
+    expect(f).toMatchObject({ title: 't'.repeat(MAX_TITLE_LENGTH) })
   })
 
   it('answers null without a readable start', () => {
@@ -578,6 +584,33 @@ describe('seriesMatchKey', () => {
       expect(key(new Date('2199-12-30T12:00:00.000Z'))).toBe(key(endOfDay))
       expect(key(new Date('2199-12-30T11:59:59.999Z'))).not.toBe(key(endOfDay))
     })
+  })
+})
+
+describe('planSync: a master title past the cap is clipped, as imported data (#423)', () => {
+  const long = 'g'.repeat(MAX_TITLE_LENGTH + 1)
+  const clipped = 'g'.repeat(MAX_TITLE_LENGTH)
+
+  it('on a new series', () => {
+    const p = planSync(state({ items: [{ ...GYM, summary: long }] }))
+
+    expect(p.seriesInserts).toHaveLength(1)
+    expect(p.seriesInserts[0]!.title).toBe(clipped)
+  })
+
+  it('on a changed series', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...GYM, summary: long }],
+        links: map([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+        series: map([['s1', seriesRow('s1')]]),
+      }),
+    )
+
+    expect(p.seriesUpdates).toEqual([
+      { id: 's1', fields: expect.objectContaining({ title: clipped }) },
+    ])
   })
 })
 
