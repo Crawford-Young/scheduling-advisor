@@ -10,6 +10,7 @@ import {
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
+import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { formatLocalDate } from '@/lib/goals/view'
 import { noticeSignedOut } from '@/lib/signed-out-notice'
@@ -72,7 +73,7 @@ export function MeasureProposalCard({
     setState('confirmed')
     append?.({
       role: 'user',
-      content: `[CONFIRMED] Logged ${amount} for ${measureName} on ${date}`,
+      content: `${CONFIRMED_SIGNAL_PREFIX}Logged ${amount} for ${measureName} on ${date}`,
     })
   }
 
