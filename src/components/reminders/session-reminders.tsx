@@ -131,14 +131,16 @@ export function SessionReminders(): React.JSX.Element {
   const refresh = useCallback(async (): Promise<void> => {
     const request = ++latestRequest.current
     lastStarted.current = Date.now()
-    let next: readonly DueReminder[]
+    let next: readonly DueReminder[] = []
+    let failure: unknown
     try {
       next = await fetchDueReminders()
     } catch (error) {
-      noticeActionError(error)
-      next = []
+      failure = error
     }
+    // A newer read answers for this one, and a card that is gone (signed out) has nothing to say.
     if (request !== latestRequest.current) return
+    if (failure !== undefined) noticeActionError(failure)
     // The card is about to go or change under the reader's focus.
     const focusInside = wrapperRef.current?.contains(document.activeElement) === true
     if (focusInside && shownKey(next) !== shown.current) focusMainOnChange.current = true
@@ -148,6 +150,13 @@ export function SessionReminders(): React.JSX.Element {
   useEffect(() => {
     void refresh()
   }, [pathname, refresh])
+
+  useEffect(
+    () => () => {
+      latestRequest.current += 1
+    },
+    [],
+  )
 
   // Before paint, while the hidden card's control is still the active element:
   // a browser drops focus from a `display: none` subtree to `body` soon after.

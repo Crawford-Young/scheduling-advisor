@@ -602,6 +602,17 @@ describe('SessionReminders', () => {
   })
 
   // #485: the proxy answers a signed-out API request 401.
+  // A read still out when the person signs out is refused, but they asked for that.
+  it('says nothing about a 401 that lands after the card is gone', async () => {
+    let land: (response: FakeResponse) => void = () => {}
+    fetchMock.mockReturnValue(new Promise((resolve) => (land = resolve)))
+    const { unmount } = render(<SessionReminders />)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    unmount()
+    await act(async () => land(answer({ error: 'Unauthorized' }, 401)))
+    expect(noticeSignedOut).not.toHaveBeenCalled()
+  })
+
   it('shows nothing and hands a 401 to the signed-out notice', async () => {
     const { rerender } = render(<SessionReminders />)
     await screen.findByText('Strength')
