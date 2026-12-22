@@ -306,6 +306,7 @@ interface MockEventFormDialogProps {
   readonly onOpenChange: (open: boolean) => void
   readonly onSubmit: (values: MockEventFormValues) => void
   readonly initialValues?: Partial<MockEventFormValues>
+  readonly baselineValues?: Partial<MockEventFormValues>
   readonly use24h?: boolean
   readonly mode?: 'create' | 'edit'
   readonly defaultVisibility?: string
@@ -1031,6 +1032,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
         data-initial-repeat-on={(props.initialValues?.repeatOn ?? []).join(',')}
         data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
+        data-baseline={JSON.stringify(props.baselineValues ?? null)}
         data-show-repeat-on={String(props.showRepeatOn ?? '')}
         data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
@@ -4602,6 +4604,42 @@ describe('CalendarClient — a save from an older build', () => {
     expect(dialog.dataset.initialColor).toBe('violet')
     expect(dialog.dataset.initialRemind).toBe('30')
     expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(STUB_EDIT_VALUES.details)
+  })
+
+  // The typed edit only seeds the fields: the dialog compares against the
+  // stored event, so a resubmitted draft still sends its details and Fixed.
+  it('opens the kept edit over the stored event as its baseline', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const first = await screen.findByRole('dialog', { name: 'event-form' })
+    const stored = JSON.parse(first.dataset.baseline!) as Partial<MockEventFormValues>
+    expect(stored).toMatchObject({ title: 'Test event', details: EVENTS[0]!.details })
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+
+    const dialog = await findKeptDraft('edit')
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(STUB_EDIT_VALUES.details)
+    expect(JSON.parse(dialog.dataset.baseline!)).toEqual(stored)
+  })
+
+  it('keeps the stored Fixed as the baseline of a kept draft that turned it off', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-unfixed-moved' }))
+    await expectStaleNotice()
+
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialFixed).toBe('false')
+    expect(dialog.dataset.initialStart).toBe(STUB_UNFIXED_MOVED_VALUES.startAt)
+    expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({
+      fixed: true,
+      startAt: STUB_EDIT_LIB_EVENT.start,
+      endAt: STUB_EDIT_LIB_EVENT.end,
+    })
   })
 
   it('re-seeds once the kept edit is closed, and a later edit opens from the stored event', async () => {

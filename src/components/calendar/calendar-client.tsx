@@ -663,7 +663,8 @@ export function CalendarClient({
   // "This event" would store instants up to an hour off, so it is refused like
   // a one-off's gap time (#615) and re-seeded as a Cancel is, nothing stored.
   // A save from an older build (#49) opens the dialog again over the edit as
-  // typed (`keepDraft`): what the dialog left out, it seeds as before.
+  // typed (`keepDraft`): what the dialog left out, it seeds as before, and the
+  // stored event stays the dialog's baseline (`editBaseline`), never the draft.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
@@ -1206,6 +1207,10 @@ export function CalendarClient({
       ? undefined
       : (name: string): Promise<SaveTemplateResult> =>
           saveEventAsTemplate({ eventId: editedEvent.id, name })
+  // What the edit dialog compares with: the event as stored, even under a kept
+  // draft (#49), so a resubmitted draft still sends its details and Fixed.
+  const editBaseline =
+    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeededFixed)
 
   return (
     <>
@@ -1266,7 +1271,8 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={editDraft ?? toEventFormValues(editTarget, editedEvent, editSeededFixed)}
+          initialValues={editDraft ?? editBaseline}
+          baselineValues={editBaseline}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}

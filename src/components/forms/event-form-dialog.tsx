@@ -124,7 +124,7 @@ export interface EventFormValues {
    * The event's or series' detail blocks, in order, as the full list (validated
    * with `detailBlocksSchema` first); a seeded exercise block passes through
    * untouched unless removed. Create mode always emits it; edit mode emits it
-   * only when the saved list differs from `initialValues.details`, so an
+   * only when the saved list differs from the baseline's (`baselineValues`), so an
    * untouched save never overwrites the stored list (which may have changed
    * since the dialog was seeded, or not have reached the seed yet).
    */
@@ -159,14 +159,14 @@ export interface EventFormValues {
   /**
    * "Uses gear" (#758): the series is an activity My gear files items under.
    * Emitted only where the switch is shown (`showUsesGear`, a repeating
-   * series) and only when it differs from `initialValues.usesGear`, so an
+   * series) and only when it differs from the baseline's (`baselineValues`), so an
    * untouched save never writes it.
    */
   readonly usesGear?: boolean
   /**
    * A series' per-weekday title, start and length (cybond-specs#46), listed
    * under "Per day" in a series edit. Emitted only while that section is shown
-   * and only when it differs from `initialValues.dayVariants`, as the full list
+   * and only when it differs from the baseline's (`baselineValues`), as the full list
    * for the rule's days, a day left with nothing of its own dropped. The series
    * row's save does not send that list whole: `changedDayVariants`
    * (`use-row-actions.tsx`, #932) keeps the weekdays that differ from the list
@@ -188,6 +188,14 @@ export interface EventFormDialogProps {
   readonly onOpenChange: (open: boolean) => void
   readonly onSubmit: (values: EventFormValues) => void
   readonly initialValues?: Partial<EventFormValues>
+  /**
+   * The STORED event or series an edit compares with, when `initialValues` is
+   * not it: a draft kept after a refused save (#49) seeds the fields, but
+   * details, Uses gear and Per day are sent only when they differ from this,
+   * and Fixed counts as stored (time restore, series hint) from this. Omitted,
+   * `initialValues` is both.
+   */
+  readonly baselineValues?: Partial<EventFormValues>
   readonly isPending?: boolean
   /** Display event times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h?: boolean
@@ -739,6 +747,7 @@ export function EventFormDialog({
   onOpenChange,
   onSubmit,
   initialValues,
+  baselineValues,
   isPending = false,
   use24h = false,
   mode,
@@ -758,13 +767,18 @@ export function EventFormDialog({
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
-  // Captured once: callers conditional-mount the dialog per open.
-  const [seeded] = React.useState(() => seedTime(initialValues))
+  // What every "did it change" check reads: the stored row, never a kept draft (#49).
+  const baseline = baselineValues ?? initialValues
+  // Captured once: callers conditional-mount the dialog per open. `seeded` is
+  // the stored time (restored by Fixed, compared for "untouched"); `shown` is
+  // what the fields open on.
+  const [seeded] = React.useState(() => seedTime(baseline))
+  const [shown] = React.useState(() => seedTime(initialValues))
   // One per open dialog: the create dialogs mount per open (#646).
   const [newSeriesId] = React.useState(() => crypto.randomUUID())
-  const [taskDate, setTaskDate] = React.useState<Date | undefined>(seeded.taskDate)
-  const [startTime, setStartTime] = React.useState<string>(seeded.startTime)
-  const [endTime, setEndTime] = React.useState<string>(seeded.endTime)
+  const [taskDate, setTaskDate] = React.useState<Date | undefined>(shown.taskDate)
+  const [startTime, setStartTime] = React.useState<string>(shown.startTime)
+  const [endTime, setEndTime] = React.useState<string>(shown.endTime)
   const [color, setColor] = React.useState<CalendarEventColor>(
     (initialValues?.color as CalendarEventColor | undefined) ?? DEFAULT_COLOR,
   )
@@ -773,7 +787,7 @@ export function EventFormDialog({
   )
   const [location, setLocation] = React.useState(initialValues?.location ?? '')
   const [description, setDescription] = React.useState(initialValues?.description ?? '')
-  const [allDay, setAllDay] = React.useState(seeded.allDay)
+  const [allDay, setAllDay] = React.useState(shown.allDay)
   const [fixed, setFixed] = React.useState(initialValues?.fixed ?? false)
   // Whether the latest switch-on of Fixed restored the seeded time (hint text).
   const [timeRestored, setTimeRestored] = React.useState(false)
@@ -785,15 +799,17 @@ export function EventFormDialog({
   )
 
   // ── Repeat (recurrence) ─────────────────────────────────────────────────
-  const [freq, setFreq] = React.useState<SeriesFreq | 'none'>(seeded.freq)
-  const [weekdays, setWeekdays] = React.useState<number[]>(() => [...seeded.weekdays])
-  const [monthlyMode, setMonthlyMode] = React.useState<'day' | 'nth'>(seeded.monthlyMode)
-  const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(seeded.nthOrdinal)
-  const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(seeded.nthWeekday)
-  const [untilDate, setUntilDate] = React.useState<Date | undefined>(seeded.untilDate)
+  const [freq, setFreq] = React.useState<SeriesFreq | 'none'>(shown.freq)
+  const [weekdays, setWeekdays] = React.useState<number[]>(() => [...shown.weekdays])
+  const [monthlyMode, setMonthlyMode] = React.useState<'day' | 'nth'>(shown.monthlyMode)
+  const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(shown.nthOrdinal)
+  const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(shown.nthWeekday)
+  const [untilDate, setUntilDate] = React.useState<Date | undefined>(shown.untilDate)
   // "Per day" (cybond-specs#46): the series' own days, kept as the full stored list.
-  const seededVariants = initialValues?.dayVariants ?? []
-  const [dayVariants, setDayVariants] = React.useState<readonly DayVariant[]>(seededVariants)
+  const seededVariants = baseline?.dayVariants ?? []
+  const [dayVariants, setDayVariants] = React.useState<readonly DayVariant[]>(
+    () => initialValues?.dayVariants ?? [],
+  )
   // "Repeat on…" extra weekdays (cybond-specs#19); kept while hidden, sent only while shown.
   // Seeded from `initialValues`, so a draft kept after a failed save (#49) keeps its days.
   const [repeatOn, setRepeatOn] = React.useState<number[]>(() =>
@@ -803,7 +819,7 @@ export function EventFormDialog({
   // ── Habit tracking ──────────────────────────────────────────────────────
   // #798: until the person flips the switch (or the dialog is seeded with a value), tracking
   // follows Repeat: a series is tracked, a one-off is not.
-  const [tracked, setTracked] = React.useState(initialValues?.tracked ?? seeded.freq !== 'none')
+  const [tracked, setTracked] = React.useState(initialValues?.tracked ?? shown.freq !== 'none')
   const [trackedTouched, setTrackedTouched] = React.useState(initialValues?.tracked !== undefined)
   // undefined = not typed yet: the field shows (and submits) the rule's
   // sessions per week, following Repeat edits until the user types a value.
@@ -820,8 +836,8 @@ export function EventFormDialog({
   const isHabit = isTracked && repeats
 
   // ── Uses gear (#758) ────────────────────────────────────────────────────
-  const seededUsesGear = initialValues?.usesGear ?? false
-  const [usesGear, setUsesGear] = React.useState(seededUsesGear)
+  const seededUsesGear = baseline?.usesGear ?? false
+  const [usesGear, setUsesGear] = React.useState(initialValues?.usesGear ?? false)
   // Offered only while the event repeats: a one-off gets no gear section.
   const usesGearShown = showUsesGear && freq !== 'none'
 
@@ -843,9 +859,9 @@ export function EventFormDialog({
   // event loses it when switched off.
   const showReminder =
     isTracked ||
-    (!showTracking && initialValues?.tracked === true) ||
+    (!showTracking && baseline?.tracked === true) ||
     details.some((block) => block.kind === 'exercise') ||
-    initialValues?.remindMinutesBefore != null
+    baseline?.remindMinutesBefore != null
 
   function handleDetailsChange(next: DetailBlock[]): void {
     setDetails(next)
@@ -913,11 +929,11 @@ export function EventFormDialog({
   // fixed, so switching Fixed back on puts the seeded time and rule back: the
   // read-only fields then show exactly what is saved. A row stored NOT fixed
   // keeps the edited time — its save sends the time with fixed:true.
-  const storedFixed = isEdit && initialValues?.fixed === true
+  const storedFixed = isEdit && baseline?.fixed === true
   // Only an existing series has occurrences a Fixed change reaches (updateSeries
   // sets the flag on its future pending ones); only its edit seeds a recurrence.
-  const isSeriesEdit = isEdit && initialValues?.recurrence != null
-  const seriesFixedChanged = isSeriesEdit && fixed !== (initialValues?.fixed ?? false)
+  const isSeriesEdit = isEdit && baseline?.recurrence != null
+  const seriesFixedChanged = isSeriesEdit && fixed !== (baseline?.fixed ?? false)
   // Google rewrites an imported row only while it is not fixed (#444).
   const isImportedEdit = isEdit && imported
   const importNoteShown = isImportedEdit && !fixed
@@ -986,8 +1002,8 @@ export function EventFormDialog({
     endTime === seeded.endTime &&
     allDay === seeded.allDay
   const nextDay =
-    timeUntouched && initialValues?.startAt && initialValues.endAt
-      ? storedEndsNextDay(initialValues.startAt, initialValues.endAt, allDay)
+    timeUntouched && baseline?.startAt && baseline.endAt
+      ? storedEndsNextDay(baseline.startAt, baseline.endAt, allDay)
       : endsNextDay(startTime, endTime, allDay)
   const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a
@@ -1169,7 +1185,7 @@ export function EventFormDialog({
       ...(usesGearShown && usesGear !== seededUsesGear ? { usesGear } : {}),
       ...(variantsChanged ? { dayVariants: savedVariants } : {}),
       ...(showReminder ? { remindMinutesBefore } : {}),
-      ...(isEdit && sameDetails(savedDetails, initialValues?.details ?? [])
+      ...(isEdit && sameDetails(savedDetails, baseline?.details ?? [])
         ? {}
         : { details: savedDetails }),
     })
