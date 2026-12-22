@@ -1,10 +1,13 @@
 'use client'
-// The Events list (#802): one scrolling list in three groups — Upcoming,
-// Recurring and Past — each under an h2 toggle naming its count. Upcoming and
-// Recurring open and close in place, remembered on this device; Past is
+// The Events list (#802): one scrolling list in three groups — Recurring,
+// Upcoming and Past — each under an h2 toggle naming its count, with a row of
+// jump chips above them. Recurring and Upcoming open and close in place,
+// remembered on this device (keyed by group, so the order never mixes them
+// up); Upcoming shows its first rows and a "Show N more" button. Past is
 // closed by default and its open state is the URL (`?past=1`), so its rows are
 // read only on request and a row action's refresh keeps them current.
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { CalendarRange, ChevronDown } from 'lucide-react'
@@ -14,12 +17,14 @@ import { EmptyPanel } from '@/components/common/empty-panel'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
 import {
   DEFAULT_EVENTS_VIEW,
+  EVENTS_PATH,
   eventsViewHref,
   hasActiveFilters,
   type EventsView,
 } from '@/lib/events-view'
 import type { EventGroupsData, EventRowGroup, EventsListRowData } from './event-table-rows'
 import { EventCard } from './event-card'
+import { latestView, replaceView, useViewLanded } from './sent-view'
 
 export interface EventsListProps {
   readonly groups: EventGroupsData
@@ -42,6 +47,62 @@ const GROUP_LABELS: Readonly<Record<GroupKey, string>> = {
   upcoming: 'Upcoming',
   recurring: 'Recurring',
   past: 'Past',
+}
+
+/** The groups in the order they show (and their jump chips run). */
+const GROUP_ORDER: readonly GroupKey[] = ['recurring', 'upcoming', 'past']
+
+/** Upcoming's rows shown before its "Show N more" button. */
+export const FIRST_UPCOMING_ROWS = 10
+
+const FOCUSABLE = 'button, [href], input, [tabindex]:not([tabindex="-1"])'
+
+/** The id of a group's section, the target of its jump chip. */
+function sectionId(group: GroupKey): string {
+  return `events-${group}`
+}
+
+/** The history state key holding where the scroller stood when a chip left the entry. */
+const SCROLL_STATE_KEY = 'eventsScroll'
+
+/**
+ * Adds a history entry for `hash` on the current URL, first noting in the one
+ * left where `scroller` stood, for Back to put it there. Both carry the
+ * router's own state, so Back and Forward can restore it, and the router passes
+ * such an entry straight to the browser: one it read as a navigation would drop
+ * a filter still on its way. An entry without that state is left as it is:
+ * writing into it would make Back reload the page.
+ */
+function pushHash(hash: string, scroller: Element | null): void {
+  const { pathname, search, hash: current } = window.location
+  if (current === hash) return
+  const state = { ...window.history.state }
+  delete state[SCROLL_STATE_KEY]
+  if (scroller !== null && window.history.state?.__NA) {
+    window.history.replaceState({ ...state, [SCROLL_STATE_KEY]: scroller.scrollTop }, '')
+  }
+  window.history.pushState(state, '', `${pathname}${search}${hash}`)
+}
+
+/**
+ * Puts `scroller` where a Back or Forward to this page should show it: where a
+ * chip left the entry, or else at the group the entry's hash names.
+ */
+function restoreScroll(state: unknown, scroller: Element): void {
+  const { pathname, hash } = window.location
+  if (pathname !== EVENTS_PATH) return
+  const top = (state as Readonly<Record<string, unknown>> | null)?.[SCROLL_STATE_KEY]
+  if (typeof top === 'number') {
+    scroller.scrollTop = top
+    return
+  }
+  const group = GROUP_ORDER.find((name) => hash === `#${sectionId(name)}`)
+  if (group !== undefined) document.getElementById(sectionId(group))?.scrollIntoView()
+}
+
+/** A press the page handles itself: a new tab or window is the browser's to open. */
+function isPlainPress({ button, metaKey, ctrlKey, shiftKey, altKey }: React.MouseEvent): boolean {
+  return button === 0 && !metaKey && !ctrlKey && !shiftKey && !altKey
 }
 
 /** Choices made this page load; they win, since storage may have refused them. */
@@ -104,6 +165,8 @@ interface GroupSectionProps extends Omit<EventsListProps, 'groups' | 'view'> {
   readonly onToggle: () => void
   /** Shown in place of the rows while an opened group's rows are on their way. */
   readonly loading?: boolean
+  /** Rows shown before a "Show N more" button; every row when unset. */
+  readonly firstRows?: number
 }
 
 function GroupSection({
@@ -112,6 +175,7 @@ function GroupSection({
   open,
   onToggle,
   loading = false,
+  firstRows,
   use24h,
   shareDetailsByDefault,
   timeZone,
@@ -121,8 +185,28 @@ function GroupSection({
   const regionId = `${id}-rows`
   const toggleId = `${id}-toggle`
   const label = GROUP_LABELS[group]
+  const listRef = React.useRef<HTMLUListElement>(null)
+  const [showAll, setShowAll] = React.useState(false)
+  const shown = showAll || firstRows === undefined ? data.rows : data.rows.slice(0, firstRows)
+  const hidden = data.rows.length - shown.length
+
+  const showRest = (): void => {
+    // Rendered at once, so focus can move into the first row revealed, where
+    // the button was, instead of dropping to the page.
+    flushSync(() => setShowAll(true))
+    listRef.current?.children[shown.length]?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
+  }
+
   return (
-    <section aria-labelledby={headingId} className="space-y-2">
+    // No gap under the heading: its 44px toggle already leaves 12px under the label, the
+    // same as an entry's padding, so the first entry (no top padding) sits centred.
+    // Focusable from script only: its jump chip moves focus here.
+    <section
+      id={sectionId(group)}
+      aria-labelledby={headingId}
+      tabIndex={-1}
+      className="focus-visible:ring-ring scroll-mt-4 rounded-md focus-visible:ring-2 focus-visible:outline-none"
+    >
       <h2 id={headingId} className="text-sm font-semibold">
         <button
           id={toggleId}
@@ -148,8 +232,8 @@ function GroupSection({
             Loading past events…
           </p>
         ) : (
-          <ul aria-labelledby={toggleId}>
-            {data.rows.map((row) => (
+          <ul ref={listRef} aria-labelledby={toggleId}>
+            {shown.map((row) => (
               <EventCard
                 key={keyOf(row)}
                 row={row}
@@ -160,13 +244,63 @@ function GroupSection({
             ))}
           </ul>
         )}
+        {hidden > 0 && (
+          <Button variant="outline" className="min-h-11" onClick={showRest}>
+            {`Show ${hidden} more`}
+          </Button>
+        )}
+        {/* Over the cap the button's count is not all that is left, so this says so beside it. */}
         {data.count > data.rows.length && data.rows.length > 0 && (
           <p className="text-muted-foreground text-sm">
-            {`Showing ${data.rows.length} of ${data.count}. Search to narrow the list.`}
+            {`Showing ${shown.length} of ${data.count}. Search to narrow the list.`}
           </p>
         )}
       </div>
     </section>
+  )
+}
+
+interface JumpChipsProps {
+  readonly groups: EventGroupsData
+  readonly view: EventsView
+  readonly pastOpen: boolean
+  readonly onJump: (group: GroupKey) => void
+}
+
+/**
+ * A link to each group shown, by name and count; scrolls with the page. The
+ * Past chip also opens a closed Past. A plain press is handled here, not by the
+ * router or the browser: a router navigation would drop a filter still on its
+ * way, and a native fragment jump leaves a history entry Back cannot restore.
+ */
+function JumpChips({ groups, view, pastOpen, onJump }: JumpChipsProps): React.JSX.Element {
+  const hrefOf = (group: GroupKey): string => {
+    const hash = `#${sectionId(group)}`
+    return group === 'past' && !pastOpen
+      ? `${eventsViewHref({ ...view, past: true })}${hash}`
+      : hash
+  }
+
+  const press = (event: React.MouseEvent, group: GroupKey): void => {
+    if (!isPlainPress(event)) return
+    event.preventDefault()
+    onJump(group)
+  }
+
+  return (
+    <nav aria-label="Event groups" className="flex flex-wrap gap-2">
+      {GROUP_ORDER.filter((group) => groups[group].count > 0).map((group) => (
+        <a
+          key={group}
+          href={hrefOf(group)}
+          onClick={(event) => press(event, group)}
+          className="border-border hover:bg-muted focus-visible:ring-ring inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-sm focus-visible:ring-2 focus-visible:outline-none"
+        >
+          {GROUP_LABELS[group]}{' '}
+          <span className="text-muted-foreground tabular-nums">{groups[group].count}</span>
+        </a>
+      ))}
+    </nav>
   )
 }
 
@@ -175,11 +309,17 @@ interface NoResultsProps {
 }
 
 function NoResults({ view }: NoResultsProps): React.JSX.Element {
-  const cleared = {
-    ...view,
+  const router = useRouter()
+  const unfiltered = {
     q: DEFAULT_EVENTS_VIEW.q,
     type: DEFAULT_EVENTS_VIEW.type,
     tracking: DEFAULT_EVENTS_VIEW.tracking,
+  }
+  // Sent like every other change, so a sort still on its way is kept.
+  const clear = (event: React.MouseEvent): void => {
+    if (!isPlainPress(event)) return
+    event.preventDefault()
+    React.startTransition(() => replaceView(router, { ...latestView(view), ...unfiltered }))
   }
   return (
     <EmptyPanel
@@ -187,7 +327,12 @@ function NoResults({ view }: NoResultsProps): React.JSX.Element {
       title="No events match this search and filters."
       action={
         <Button asChild variant="outline" className="min-h-11">
-          <Link href={eventsViewHref(cleared)} replace scroll={false}>
+          <Link
+            href={eventsViewHref({ ...view, ...unfiltered })}
+            replace
+            scroll={false}
+            onClick={clear}
+          >
             Clear filters
           </Link>
         </Button>
@@ -211,6 +356,34 @@ export function EventsList({
   }
   const [pastOpen, setPastOpen] = React.useOptimistic(view.past)
   const [, startTransition] = React.useTransition()
+  // Set by the chip that opens Past, until its rows are scrolled to or given up on.
+  const scrollToPastRows = React.useRef(false)
+  const listRef = React.useRef<HTMLDivElement>(null)
+
+  useViewLanded(view)
+
+  React.useEffect(() => {
+    if (!scrollToPastRows.current) return
+    // With nothing in Past there are no rows to wait for.
+    if (groups.past.count === 0) {
+      scrollToPastRows.current = false
+      return
+    }
+    if (groups.past.rows.length === 0) return
+    scrollToPastRows.current = false
+    document.getElementById(sectionId('past'))?.scrollIntoView()
+  }, [groups.past.count, groups.past.rows.length])
+
+  React.useEffect(() => {
+    const travelled = (event: PopStateEvent): void => {
+      scrollToPastRows.current = false
+      // AppShell's <main> is the scroller, so the browser restores nothing itself.
+      const scroller = listRef.current?.closest('main')
+      if (scroller) restoreScroll(event.state, scroller)
+    }
+    window.addEventListener('popstate', travelled)
+    return () => window.removeEventListener('popstate', travelled)
+  }, [])
 
   if (groups.upcoming.count + groups.recurring.count + groups.past.count === 0) {
     return hasActiveFilters(view) ? (
@@ -225,19 +398,38 @@ export function EventsList({
     )
   }
 
-  const togglePast = (): void => {
-    // From what the toggle shows: a second click before the URL lands undoes the first.
-    const next = !pastOpen
+  const showPast = (past: boolean, hash?: string): void => {
     startTransition(() => {
-      setPastOpen(next)
-      router.replace(eventsViewHref({ ...view, past: next }), { scroll: false })
+      setPastOpen(past)
+      replaceView(router, { ...latestView(view), past }, hash)
     })
+  }
+  // From what the toggle shows: a second click before the URL lands undoes the first.
+  const togglePast = (): void => {
+    // Closing gives up on the rows a chip asked for.
+    if (pastOpen) scrollToPastRows.current = false
+    showPast(!pastOpen)
+  }
+  const jumpTo = (group: GroupKey): void => {
+    const hash = `#${sectionId(group)}`
+    pushHash(hash, listRef.current?.closest('main') ?? null)
+    // Another group chosen gives up on the Past rows a chip asked for.
+    if (group !== 'past') scrollToPastRows.current = false
+    if (group === 'past' && !pastOpen) {
+      scrollToPastRows.current = true
+      showPast(true, hash)
+    }
+    const section = document.getElementById(sectionId(group))
+    // Focus first and without its own scroll, so the next Tab starts in the group.
+    section?.focus({ preventScroll: true })
+    section?.scrollIntoView()
   }
   const display = { use24h, shareDetailsByDefault, timeZone }
 
   return (
-    <div className="space-y-6">
-      {(['upcoming', 'recurring'] as const).map(
+    <div ref={listRef} className="space-y-6">
+      <JumpChips groups={groups} view={view} pastOpen={pastOpen} onJump={jumpTo} />
+      {(['recurring', 'upcoming'] as const).map(
         (group) =>
           groups[group].count > 0 && (
             <GroupSection
@@ -246,6 +438,7 @@ export function EventsList({
               data={groups[group]}
               open={!closed[group]}
               onToggle={() => rememberClosed(group, !closed[group])}
+              firstRows={group === 'upcoming' ? FIRST_UPCOMING_ROWS : undefined}
               {...display}
             />
           ),
