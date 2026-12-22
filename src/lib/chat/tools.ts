@@ -143,11 +143,11 @@ const UNCONFIRMED_WRITE: ToolError = { error: UNCONFIRMED_WRITE_REFUSAL }
 
 /**
  * What updateEvent and deleteEvent answer once the request's `[CONFIRM]` line
- * has made its one change, or while a call is making it (cybond-specs#52).
+ * has used its one change: a call made it, is making it, or threw (cybond-specs#52).
  */
 export const CONFIRMED_WRITE_USED_REFUSAL =
-  'Nothing was changed: a [CONFIRM] line allows one change, and this request has made it ' +
-  'or is making it. To change another event, call proposeAction.'
+  'Nothing was changed by this call: a [CONFIRM] line allows one change, and this request ' +
+  'has already used it. To change another event, call proposeAction.'
 const CONFIRMED_WRITE_USED: ToolError = { error: CONFIRMED_WRITE_USED_REFUSAL }
 
 /** What the chat request's own turn tells its tools (cybond-specs#52). */
