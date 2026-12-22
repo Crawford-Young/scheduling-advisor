@@ -305,7 +305,7 @@ describe('EventsPage', () => {
     getViewerTimeZoneMock.mockResolvedValue('America/Chicago')
     await renderPage({ q: 'run', type: 'repeating', past: '1', sort: 'when', page: '2' })
     const [view, now, timeZone] = getEventTableMock.mock.calls[0] as [EventsView, Date, string]
-    expect(view).toEqual({ q: 'run', type: 'repeating', tracking: 'all', past: true })
+    expect(view).toEqual({ q: 'run', type: 'repeating', tracking: 'all', sort: 'date', past: true })
     expect(now).toBeInstanceOf(Date)
     expect(timeZone).toBe('America/Chicago')
     expect(dataOf('toolbar', 'data-view')).toEqual(view)

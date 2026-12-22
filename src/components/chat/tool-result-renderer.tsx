@@ -17,6 +17,7 @@ import {
   rendersToolResult,
   type DrawnCardToolName,
 } from '@/components/chat/drawn-tool-results'
+import { actionCardSummary, confirmLine, denyLine } from '@/lib/chat/card-signal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -359,6 +360,7 @@ export function ToolResultRenderer({
   if (toolInvocation.toolName === 'proposeAction') {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const result = toolInvocation.result as any
+    const summary = actionCardSummary(result)
     return (
       <ActionConfirmCard
         action={result.action}
@@ -367,11 +369,11 @@ export function ToolResultRenderer({
         time={result.time}
         detail={result.detail}
         onConfirm={() => {
-          append?.({ role: 'user', content: `[CONFIRM] ${result.action}` })
+          append?.({ role: 'user', content: confirmLine(summary) })
           onItemConfirmed?.(result.action, result.entityType, result.date, result.time)
         }}
         onDeny={(reason: string) => {
-          append?.({ role: 'user', content: reason ? `[DENY] reason: ${reason}` : '[DENY]' })
+          append?.({ role: 'user', content: denyLine(summary, reason) })
         }}
       />
     )

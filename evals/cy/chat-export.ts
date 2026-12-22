@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
+import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL } from '@/lib/chat/card-signal'
 import { extractText } from '@/lib/chat/message-content'
 
 /**
@@ -263,7 +264,17 @@ const CONFIRMED_LINE =
   /^\[CONFIRMED\] (.*) — (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})–(\d{2}:\d{2})( \(recurring\))?$/
 /** The line the action card writes: `[CONFIRM] <the proposed action, in the model's words>`. */
 const CONFIRM_LINE = /^\[CONFIRM\] (.*)$/
-const DENY_LINE = /^\[DENY\](?: reason: (.*))?$/
+/**
+ * The line a card writes on Deny: `[DENY] <summary>`, `[DENY] <summary> reason: <reason>`, or
+ * the older bare `[DENY]` and `[DENY] reason: <reason>` that stored history still holds. The
+ * pattern only takes the text after the word; `denialTail` splits it at the reason, so the match
+ * stays linear in the line however many reasons it holds.
+ */
+const DENY_LINE = /^\[DENY\](?: (.+))?$/
+/** What starts the reason of the older `[DENY] reason: <reason>` line. */
+const DENY_REASON = 'reason: '
+/** What joins the summary to the reason on a named `[DENY]` line. */
+const DENY_REASON_MARKER = ` ${DENY_REASON}`
 /** What a Windows line end leaves on a line once the text is split at its line feeds. */
 const CARRIAGE_RETURN = '\r'
 const SYNTAX_CHARACTER = /[\\^$.*+?()[\]{}|/]/g
@@ -481,7 +492,7 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
 
   /**
    * The three lines the approval cards write keep their fixed wording: only
-   * the free text in them (the title, the action, the reason) is scrubbed, and
+   * the free text in them (the title, the action, the summary, the reason) is scrubbed, and
    * the date moves with the rest of the conversation.
    */
   function scrubLine(line: string, shiftDays: number): string {
@@ -497,7 +508,7 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
       counts.confirmedLine += 1
       const shifted = shiftIsoDate(date, shiftDays)
       if (shifted !== date) counts.date += 1
-      return `[CONFIRMED] ${scrubFreeText(title, shiftDays)} — ${shifted} ${start}–${end}${recurring ?? ''}`
+      return `${CONFIRMED_SIGNAL_PREFIX}${scrubFreeText(title, shiftDays)} — ${shifted} ${start}–${end}${recurring ?? ''}`
     }
     const confirm = CONFIRM_LINE.exec(line)
     if (confirm) {
@@ -508,10 +519,25 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
     const denied = DENY_LINE.exec(line)
     if (denied) {
       counts.denyLine += 1
-      const reason = denied[1]
-      return reason === undefined ? '[DENY]' : `[DENY] reason: ${scrubFreeText(reason, shiftDays)}`
+      return `${DENY_SIGNAL}${denialTail(denied[1], shiftDays)}`
     }
     return scrubFreeText(line, shiftDays)
+  }
+
+  /**
+   * What follows `[DENY]` on a deny line, scrubbed piece by piece: the summary and the reason
+   * are free text, while the space and the `reason: ` word between them are the card's own.
+   */
+  function denialTail(tail: string | undefined, shiftDays: number): string {
+    if (tail === undefined) return ''
+    if (tail.startsWith(DENY_REASON)) {
+      return ` ${DENY_REASON}${scrubFreeText(tail.slice(DENY_REASON.length), shiftDays)}`
+    }
+    const marker = tail.indexOf(DENY_REASON_MARKER)
+    if (marker < 0) return ` ${scrubFreeText(tail, shiftDays)}`
+    const summary = scrubFreeText(tail.slice(0, marker), shiftDays)
+    const reason = scrubFreeText(tail.slice(marker + DENY_REASON_MARKER.length), shiftDays)
+    return ` ${summary}${DENY_REASON_MARKER}${reason}`
   }
 
   return {

@@ -4,11 +4,12 @@ import { useRouter } from 'next/navigation'
 import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/lib/ui'
 import {
   MAX_EVENTS_SEARCH_LENGTH,
-  eventsViewHref,
+  type EventSort,
   type EventTypeFilter,
   type EventsView,
   type TrackingFilter,
 } from '@/lib/events-view'
+import { latestView, replaceView, useViewLanded } from './sent-view'
 
 const SEARCH_DEBOUNCE_MS = 300
 // Past this a sent search the URL never echoed counts as failed, so the same text can go again.
@@ -27,6 +28,11 @@ const TRACKING_OPTIONS: readonly { readonly value: TrackingFilter; readonly labe
   { value: 'untracked', label: 'Not tracked' },
 ]
 
+const SORT_OPTIONS: readonly { readonly value: EventSort; readonly label: string }[] = [
+  { value: 'date', label: 'Date' },
+  { value: 'name', label: 'Name' },
+]
+
 /** The search the URL would carry for what is typed (same trim and cap as the parser). */
 function toSearch(text: string): string {
   return text.trim().slice(0, MAX_EVENTS_SEARCH_LENGTH)
@@ -38,13 +44,14 @@ export interface EventsToolbarProps {
 }
 
 /**
- * Search plus the Type and Tracking filters of the Events list. Every change
+ * Search, the Type and Tracking filters and the Sort of the Events list. Every change
  * replaces the URL inside a transition (the page re-renders on the server),
  * keeping the rest of the view, an open Past included; the search waits for
  * typing to pause.
  */
 export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
   const router = useRouter()
+  useViewLanded(view)
   const [text, setText] = React.useState(view.q)
   const [seenQ, setSeenQ] = React.useState(view.q)
   // The searches this box sent that the URL has not echoed back yet, oldest first.
@@ -67,7 +74,7 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
   const navigate = React.useCallback(
     (patch: Partial<EventsView>): void => {
       React.startTransition(() => {
-        router.replace(eventsViewHref({ ...view, ...patch }), { scroll: false })
+        replaceView(router, { ...latestView(view), ...patch })
       })
     },
     [router, view],
@@ -103,42 +110,64 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
         onChange={(event) => setText(event.target.value)}
         className={`${CONTROL_HEIGHT_CLASS} w-full sm:w-auto sm:flex-1`}
       />
-      <Select
-        value={view.type}
-        onValueChange={(type) => navigate({ type: type as EventTypeFilter })}
-      >
-        <SelectTrigger
-          aria-label="Type"
-          className={`${CONTROL_HEIGHT_CLASS} flex-1 sm:w-36 sm:flex-none`}
+      {/* Phones: a two-column grid, so every value reads in full. From sm it drops out of layout. */}
+      <div className="grid w-full grid-cols-2 gap-2 sm:contents">
+        <Select
+          value={view.type}
+          onValueChange={(type) => navigate({ type: type as EventTypeFilter })}
         >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {TYPE_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Select
-        value={view.tracking}
-        onValueChange={(tracking) => navigate({ tracking: tracking as TrackingFilter })}
-      >
-        <SelectTrigger
-          aria-label="Tracking"
-          className={`${CONTROL_HEIGHT_CLASS} flex-1 sm:w-40 sm:flex-none`}
+          <SelectTrigger
+            aria-label="Type"
+            className={`${CONTROL_HEIGHT_CLASS} sm:w-36 sm:flex-none`}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {TYPE_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={view.tracking}
+          onValueChange={(tracking) => navigate({ tracking: tracking as TrackingFilter })}
         >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {TRACKING_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+          <SelectTrigger
+            aria-label="Tracking"
+            className={`${CONTROL_HEIGHT_CLASS} sm:w-40 sm:flex-none`}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {TRACKING_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={view.sort} onValueChange={(sort) => navigate({ sort: sort as EventSort })}>
+          <SelectTrigger
+            aria-label="Sort"
+            className={`${CONTROL_HEIGHT_CLASS} col-span-2 sm:w-32 sm:flex-none`}
+          >
+            {/* One span, so the trigger's line clamp and spacing treat it as the value. */}
+            <span>
+              <span className="text-muted-foreground">{'Sort: '}</span>
+              <SelectValue />
+            </span>
+          </SelectTrigger>
+          <SelectContent>
+            {SORT_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
     </div>
   )
 }

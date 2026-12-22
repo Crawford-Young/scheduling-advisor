@@ -163,6 +163,7 @@ import { logger } from '@/lib/logger'
 import { POST, maxDuration } from '@/app/api/chat/route'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
+import { stopAfterProposal } from '@/lib/chat/proposal-stop'
 
 const VALID_UUID = '123e4567-e89b-12d3-a456-426614174000'
 const CONVO_ID = VALID_UUID
@@ -316,8 +317,9 @@ describe('POST /api/chat', () => {
     const args = vi.mocked(streamText).mock.calls[0]![0]
     const sys = args.instructions as Array<{ role: string; content: string }>
     expect(sys[0]!.content + sys[1]!.content).toBe('test-system-prompttest-context-block')
-    // maxSteps 5 translates to a stopWhen step-count condition.
-    expect(args.stopWhen).toEqual({ __stepCount: 5 })
+    // maxSteps 5 translates to a stopWhen step-count condition; a drawn
+    // proposal card also ends the turn (cybond-specs#52).
+    expect(args.stopWhen).toEqual([{ __stepCount: 5 }, stopAfterProposal])
   })
 
   // #894 owner ruling, "cap reply length": every provider call (one per step)

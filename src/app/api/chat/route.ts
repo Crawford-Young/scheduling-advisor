@@ -18,7 +18,10 @@ import {
   type StreamTextEndEvent,
   type TextStreamPart,
   type ToolSet,
+  type UIMessageChunk,
 } from 'ai'
+import { isRecordOnlySignal } from '@/lib/chat/card-signal'
+import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
@@ -26,7 +29,7 @@ import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/mo
 import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
-import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
+import { buildChatInstructions, endsUnanswered, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { turnDeadlineMs } from '@/lib/chat/reply-pending'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
@@ -148,6 +151,18 @@ interface TurnInputs {
   readonly tools: ReturnType<typeof pickTools>
 }
 
+// A recorded card line's whole answer: a turn that ends with nothing to show,
+// which the browser's useChat settles as a finished turn with no reply.
+function recordedLineStream(): ReadableStream<UIMessageChunk> {
+  return new ReadableStream<UIMessageChunk>({
+    start(controller) {
+      controller.enqueue({ type: 'start' })
+      controller.enqueue({ type: 'finish', finishReason: 'stop' })
+      controller.close()
+    },
+  })
+}
+
 export async function POST(req: NextRequest): Promise<Response> {
   // The turn deadline counts from here, as maxDuration does (#883).
   const requestStartedAt = Date.now()
@@ -226,6 +241,14 @@ export async function POST(req: NextRequest): Promise<Response> {
   // messages is guaranteed non-empty (schema `.min(1)`), so the last element is defined.
   // The schema admits user turns only; only that one user turn is stored.
   const lastMessage = incomingMessages[incomingMessages.length - 1]!
+  // cybond-specs#52: a card line that only records what its card already did
+  // (a confirmed write, a denial with no reason) is stored for the next turn's
+  // history and answered with no model call, so it reads no balance and is
+  // never charged. It still takes the limiter, the lock and the dedupe below,
+  // so the card-line queue's 409 retry and the one-row store hold for it too.
+  // Set under the lock, below: a line sent past a question that failed or was
+  // cut off takes the paid path, so its reply answers that question too.
+  let recordOnly = false
   // A Retry after a refused or failed turn resends the user turn the first
   // request stored; storing it again doubles the question (#334, #353). A
   // Retry whose turn ended answered (a proxy's 502 after the route had the
@@ -246,7 +269,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     // miss a turn that ended in between and spent the last credit. It still
     // runs before anything is stored or run. A read that throws refuses the
     // turn, like a store that fails below.
-    if ((await getTokenBalance(userId)) < MIN_CREDITS) {
+    recordOnly =
+      isRecordOnlySignal(lastMessage.content) &&
+      !endsUnanswered(await readReplayHistory(conversationId, mode.historyLimit))
+    if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return Response.json({ error: INSUFFICIENT_TOKENS_ERROR }, { status: HTTP_PAYMENT_REQUIRED })
     }
@@ -310,6 +336,10 @@ export async function POST(req: NextRequest): Promise<Response> {
       await endTurn()
       throw err
     }
+  }
+  if (recordOnly) {
+    await endTurn()
+    return createUIMessageStreamResponse({ stream: recordedLineStream() })
   }
   const readTurnInputs = async (): Promise<TurnInputs> => {
     // Cut-off markers (#894) are left out in SQL. Empty reply rows are read
@@ -454,6 +484,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     responseMessages,
     usage,
     finishReason,
+    finalStep,
   }: StreamTextEndEvent<ToolSet>): Promise<void> => {
     // A refusal (Anthropic stop_reason 'refusal') ends normally with this
     // finish reason, sometimes after part of a reply. It is no answer, so
@@ -494,7 +525,23 @@ export async function POST(req: NextRequest): Promise<Response> {
         return null
       }
     }
-    const reply = readReply()
+    // cybond-specs#52: a turn that stopped at a card with no text in that step
+    // stores a server-built line naming each proposal after any earlier text,
+    // so the next request and a reload keep what the card showed. It is not
+    // streamed: live, the card shows it already. A trace that cannot be built
+    // costs only the trace, never the reply.
+    const readTrace = (): string => {
+      try {
+        return proposalTrace(finalStep)
+      } catch (err) {
+        safeLogError('Failed to name the proposal — reply stored without it', err)
+        return ''
+      }
+    }
+    const read = readReply()
+    const trace = read === null ? '' : readTrace()
+    const reply =
+      read === null ? null : { ...read, text: [read.text, trace].filter(Boolean).join('\n') }
     const assistantText = reply?.text ?? null
     // A reply with no text and no tool call gave the person nothing: adaptive
     // thinking used the whole step cap first (finish 'length'), or a step
@@ -575,7 +622,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     streamText({
       model: tierConfig.model,
       // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
-      stopWhen: isStepCount(mode.maxSteps),
+      // cybond-specs#52: a drawn proposal card is the turn's answer.
+      stopWhen: [isStepCount(mode.maxSteps), stopAfterProposal],
       maxOutputTokens: MAX_OUTPUT_TOKENS_PER_STEP,
       providerOptions: CHAT_PROVIDER_OPTIONS,
       tools: inputs.tools,

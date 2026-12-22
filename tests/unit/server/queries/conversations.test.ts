@@ -96,25 +96,23 @@ describe('listConversations', () => {
     expect(result[0]!.lastMessagePreview).toHaveLength(80)
   })
 
-  // cybond-specs#48: a charged tool-only turn stores an empty reply row; the
-  // preview reads past it to the question it answered.
-  it('reads past an empty reply row to the message before it', async () => {
-    mockMsgLimit.mockResolvedValueOnce([
-      { content: '', role: 'assistant' },
-      { content: 'Show my balance', role: 'user' },
-    ])
-    const result = await listConversations()
-    expect(result[0]!.lastMessagePreview).toBe('Show my balance')
-  })
-
-  // #894: a cut-off marker is no message; the preview reads the conversation's
-  // own newest rows past it, in SQL.
-  it('reads its preview from the conversation’s own rows, past any cut-off marker', async () => {
+  // cybond-specs#48, #50, #52: empty reply rows, cut-off markers and the card
+  // signal lines (the hidden confirm signal, a denial) are not what a preview
+  // should show, however many are newest, so the query leaves them out and
+  // takes the one newest row left.
+  it('reads its preview as the newest row of its own that a person saw, in SQL', async () => {
     await listConversations()
     const [condition] = mockMsgWhere.mock.calls[0] as unknown as [SQL]
     const { sql, params } = new PgDialect().sqlToQuery(condition)
-    expect(sql).toBe('("messages"."conversation_id" = $1 and "messages"."role" <> $2)')
-    expect(params).toEqual(['conv-1', 'cut_off'])
+    const text = `coalesce("messages"."content" #>> '{}', '')`
+    expect(sql).toBe(
+      '("messages"."conversation_id" = $1 and "messages"."role" <> $2' +
+        ` and ${text} <> ''` +
+        ` and not ("messages"."role" = 'user'` +
+        ` and (starts_with(${text}, $3) or ${text} = $4 or starts_with(${text}, $5))))`,
+    )
+    expect(params).toEqual(['conv-1', 'cut_off', '[CONFIRMED] ', '[DENY]', '[DENY] '])
+    expect(mockMsgLimit).toHaveBeenCalledWith(1)
   })
 
   it('returns empty string preview when no messages', async () => {

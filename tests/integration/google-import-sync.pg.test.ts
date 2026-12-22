@@ -49,13 +49,27 @@ import {
   SYNC_LEASE_MS,
   syncGoogleCalendar,
 } from '@/server/google-import/sync'
-import { writeGuardedGeneration } from '@/server/guarded-generation'
+import {
+  writeGuardedGenerations,
+  type GuardedGeneration,
+  type GuardedGenerationResult,
+  type SeriesVersion,
+} from '@/server/guarded-generation'
 import { justBefore, restoreFetch } from './support/race'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
 import page2 from '../fixtures/google/events.first-sync.page-2.json'
 import incremental from '../fixtures/google/events.incremental.json'
 import { executeRaw, resetDatabase } from '../e2e/support/database'
+
+/** The sweep's guarded write for one series alone. */
+async function writeGuardedOne(
+  series: SeriesVersion,
+  plan: GuardedGeneration,
+): Promise<GuardedGenerationResult | undefined> {
+  const [result] = await writeGuardedGenerations([{ series, plan }])
+  return result
+}
 
 const OWNER = '6a000000-0000-4000-8000-00000000006a'
 const CAL = 'person@example.com'
@@ -1072,11 +1086,11 @@ describe('#401 m5: a series sweep against a running sync', () => {
     expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
 
     expect(
-      await writeGuardedGeneration(version, {
+      await writeGuardedOne(version, {
         rows: [staleRow(version.id)],
         generatedThrough: STALE_THROUGH,
       }),
-    ).toEqual({ claimed: false, inserted: 0 })
+    ).toEqual({ claimed: false, inserted: 0, failed: false })
     expect(await staleRows()).toEqual([])
     expect((await eventSeriesById(version.id))!.generatedThrough).not.toEqual(STALE_THROUGH)
   })
@@ -1087,7 +1101,7 @@ describe('#401 m5: a series sweep against a running sync', () => {
     read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
     let swept: unknown
     const sweep = justBefore('with "guard"', async () => {
-      swept = await writeGuardedGeneration(version, {
+      swept = await writeGuardedOne(version, {
         rows: [staleRow(version.id)],
         generatedThrough: STALE_THROUGH,
       })
@@ -1096,7 +1110,7 @@ describe('#401 m5: a series sweep against a running sync', () => {
     expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
 
     expect(sweep()).toBe(true)
-    expect(swept).toEqual({ claimed: true, inserted: 1 })
+    expect(swept).toEqual({ claimed: true, inserted: 1, failed: false })
     expect(await staleRows()).toEqual([])
     const after = (await eventSeriesById(version.id))!
     expect(after.until).toEqual(new Date('2027-03-31T03:59:59Z'))

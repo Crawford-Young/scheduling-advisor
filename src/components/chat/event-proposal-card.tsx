@@ -21,6 +21,7 @@ import {
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
+import { confirmedLine, denyLine, eventCardSummary } from '@/lib/chat/card-signal'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence type from the card.
@@ -280,6 +281,8 @@ export function EventProposalCard({
   const [submitting, setSubmitting] = React.useState(false)
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
+  // Every line this card sends names the proposal (cybond-specs#52).
+  const summary = eventCardSummary({ title, date, start, end, recurring: Boolean(recurrence) })
 
   // cybond-specs#9: warn before approval when the proposal overlaps a fixed
   // event. v1 checks the ANCHOR day only, also for a recurring proposal (its
@@ -344,11 +347,7 @@ export function EventProposalCard({
       return
     }
     setState('confirmed')
-    const recurringNote = recurrence ? ' (recurring)' : ''
-    append?.({
-      role: 'user',
-      content: `[CONFIRMED] ${title} — ${date} ${start}–${end}${recurringNote}`,
-    })
+    append?.({ role: 'user', content: confirmedLine(summary) })
     onConfirmed(
       recurrence
         ? undefined
@@ -372,7 +371,7 @@ export function EventProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: reason ? `[DENY] reason: ${reason}` : '[DENY]' })
+    append?.({ role: 'user', content: denyLine(summary, reason) })
     onDenied(reason)
   }
 

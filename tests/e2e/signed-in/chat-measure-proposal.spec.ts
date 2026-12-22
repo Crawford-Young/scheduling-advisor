@@ -240,6 +240,9 @@ test.describe('Cy proposes a measure entry', () => {
     expect(followUps[0]).toContain(
       `[CONFIRMED] Logged ${PROPOSED_AMOUNT} for ${MEASURE_NAME} on ${date}`,
     )
+    // cybond-specs#50: the model reads the signal; the transcript never shows it.
+    await expect(page.getByText(FOLLOW_UP_REPLY, { exact: true })).toBeVisible()
+    await expect(page.getByText('[CONFIRMED]')).toHaveCount(0)
     expect(await measureEntriesOf(owner.id)).toEqual([
       seeded,
       { measureId, value: PROPOSED_KG, localDate: date, source: 'cy' },
@@ -256,7 +259,8 @@ test.describe('Cy proposes a measure entry', () => {
   test('Deny writes nothing', async ({ page, owner }) => {
     const { measureId } = await seedWeightMeasure(owner.id)
     const before = await measureEntriesOf(owner.id)
-    const followUps = await fakeProposalReply(page, proposalFor(measureId, day(-1)))
+    const date = day(-1)
+    const followUps = await fakeProposalReply(page, proposalFor(measureId, date))
     await askCy(page, owner, 'dark')
 
     await denyButton(page).click()
@@ -266,7 +270,10 @@ test.describe('Cy proposes a measure entry', () => {
     await expect(page.getByText('Declined', { exact: true })).toBeVisible()
     await expect(confirmButton(page)).toHaveCount(0)
     await expect.poll(() => followUps.length).toBe(1)
-    expect(followUps[0]).toContain('[DENY] reason: Wrong scale')
+    // cybond-specs#52: the denial names the declined entry, then the reason.
+    expect(followUps[0]).toContain(
+      `[DENY] Log ${PROPOSED_AMOUNT} for ${MEASURE_NAME} on ${date} reason: Wrong scale`,
+    )
     expect(await measureEntriesOf(owner.id)).toEqual(before)
   })
 

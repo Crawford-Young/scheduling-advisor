@@ -10,6 +10,7 @@ import {
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
+import { confirmedLine, denyLine, measureCardSummary } from '@/lib/chat/card-signal'
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { formatLocalDate } from '@/lib/goals/view'
 import { noticeActionError } from '@/lib/action-error-notice'
@@ -71,10 +72,7 @@ export function MeasureProposalCard({
     }
     setError(null)
     setState('confirmed')
-    append?.({
-      role: 'user',
-      content: `[CONFIRMED] Logged ${amount} for ${measureName} on ${date}`,
-    })
+    append?.({ role: 'user', content: confirmedLine(measureCardSummary(proposal, true)) })
   }
 
   function handleCancel(): void {
@@ -84,7 +82,7 @@ export function MeasureProposalCard({
 
   function handleSend(): void {
     setState('denied')
-    append?.({ role: 'user', content: reason ? `[DENY] reason: ${reason}` : '[DENY]' })
+    append?.({ role: 'user', content: denyLine(measureCardSummary(proposal, false), reason) })
   }
 
   const summary = `Log ${amount} for ${measureName}`

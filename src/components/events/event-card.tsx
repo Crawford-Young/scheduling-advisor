@@ -56,7 +56,8 @@ function CardShell({
   actions,
 }: CardShellProps): React.JSX.Element {
   return (
-    // The first entry drops its top padding: the group heading already parts it.
+    // The first entry drops its top padding: the group heading's 44px toggle
+    // leaves the same 12px under its label (cybond-specs#53).
     <li className="border-border grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b py-3 first:pt-0 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto] sm:items-center sm:gap-x-4">
       <div
         data-part="title"

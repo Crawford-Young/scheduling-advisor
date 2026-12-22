@@ -1,0 +1,84 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+
+// The conversation list's preview filter is SQL over the json content column
+// (cybond-specs#48, #50, #52), so it is read back from a real Postgres.
+
+const session = vi.hoisted(() => ({ user: { id: '5a000000-0000-4000-8000-00000000005a' } }))
+
+vi.mock('server-only', () => ({}))
+vi.mock('@/auth', () => ({ auth: vi.fn(async () => session) }))
+
+import { randomUUID } from 'node:crypto'
+import { db } from '@/db'
+import { conversations, messages, users } from '@/db/schema'
+import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
+import { listConversations } from '@/server/queries/conversations'
+import { resetDatabase } from '../e2e/support/database'
+
+const SECOND_MS = 1_000
+const BASE = Date.UTC(2026, 11, 1, 9)
+const SIGNAL = '[CONFIRMED] Gym'
+
+type Row = readonly ['user' | 'assistant' | typeof CUT_OFF_ROLE, unknown]
+
+/** A conversation whose rows are stored a second apart, oldest first. */
+async function previewOf(rows: readonly Row[]): Promise<string> {
+  const id = randomUUID()
+  await db.insert(conversations).values({ id, userId: session.user.id })
+  await db.insert(messages).values(
+    rows.map(([role, content], index) => ({
+      conversationId: id,
+      role,
+      content,
+      createdAt: new Date(BASE + index * SECOND_MS),
+    })),
+  )
+  const listed = await listConversations()
+  return listed.find((row) => row.id === id)!.lastMessagePreview
+}
+
+describe('listConversations preview on Postgres', () => {
+  beforeAll(async () => {
+    await resetDatabase()
+    await db.insert(users).values({ id: session.user.id, email: 'preview@example.com' })
+  })
+
+  it('reads past any run of hidden and blank rows', async () => {
+    const hidden: Row[] = [
+      ['user', SIGNAL],
+      ['assistant', ''],
+    ]
+    expect(await previewOf([['user', 'Add a gym block'], ...hidden, ...hidden, ...hidden])).toBe(
+      'Add a gym block',
+    )
+  })
+
+  it('reads past denial lines, named, reasoned or bare (cybond-specs#52)', async () => {
+    expect(
+      await previewOf([
+        ['user', 'Add a gym block'],
+        ['assistant', ''],
+        ['user', '[DENY] Gym — 2026-12-02 07:00–08:00'],
+        ['user', '[DENY]'],
+        ['user', '[DENY] Gym — 2026-12-02 07:00–08:00 reason: too early'],
+      ]),
+    ).toBe('Add a gym block')
+  })
+
+  it('keeps a typed line that only mentions a denial', async () => {
+    expect(await previewOf([['user', '[DENY]ed twice already']])).toBe('[DENY]ed twice already')
+  })
+
+  it('keeps a reply that starts with the signal prefix', async () => {
+    expect(await previewOf([['assistant', SIGNAL]])).toBe(SIGNAL)
+  })
+
+  it('is empty when nothing was seen', async () => {
+    expect(
+      await previewOf([
+        ['user', SIGNAL],
+        [CUT_OFF_ROLE, ''],
+      ]),
+    ).toBe('')
+  })
+})

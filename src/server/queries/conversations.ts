@@ -1,7 +1,8 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { eq, and, isNull, gt, desc, asc, ne, sql, type SQL } from 'drizzle-orm'
+import { eq, and, or, isNull, gt, desc, asc, ne, sql, type SQL } from 'drizzle-orm'
+import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL, DENY_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE, shownCutOffs } from '@/lib/chat/cut-off'
 import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
 import type { ModelTier } from '@/lib/chat/model-tiers'
@@ -58,14 +59,23 @@ export interface ConversationRow {
   readonly lastMessagePreview: string
 }
 
-// cybond-specs#48: a charged tool-only turn stores an empty reply row, always
-// right after its user row, so the newest two rows hold the newest text.
-const PREVIEW_ROWS = 2
-
-/** The newest row's text, past an empty reply row (newest first); '' when it is not plain text. */
-function previewText(contents: readonly unknown[]): string {
-  const newest = contents.find((content) => content !== '')
-  return typeof newest === 'string' ? newest : ''
+// What a preview may show. Not a cut-off marker (#894), not the empty reply row
+// of a charged tool-only turn (cybond-specs#48), not a card's signal line: the
+// hidden confirm signal (#50) or a denial (cybond-specs#52). Any number of
+// those can be newest, so the query leaves them out.
+function seenIn(conversationId: string): SQL | undefined {
+  const contentText = sql`coalesce(${messages.content} #>> '{}', '')`
+  const signalLine = or(
+    sql`starts_with(${contentText}, ${CONFIRMED_SIGNAL_PREFIX})`,
+    sql`${contentText} = ${DENY_SIGNAL}`,
+    sql`starts_with(${contentText}, ${DENY_SIGNAL_PREFIX})`,
+  )
+  return and(
+    eq(messages.conversationId, conversationId),
+    ne(messages.role, CUT_OFF_ROLE),
+    sql`${contentText} <> ''`,
+    sql`not (${messages.role} = 'user' and ${signalLine})`,
+  )
 }
 
 /** The most conversations a list shows. */
@@ -96,15 +106,15 @@ export async function listConversations(): Promise<ConversationRow[]> {
   const result: ConversationRow[] = []
 
   for (const row of rows) {
-    const lastMsgs = await db
+    const [newest] = await db
       .select()
       .from(messages)
-      // A cut-off marker (#894) is no message: the preview reads past it.
-      .where(and(eq(messages.conversationId, row.id), ne(messages.role, CUT_OFF_ROLE)))
+      .where(seenIn(row.id))
       .orderBy(desc(messages.createdAt))
-      .limit(PREVIEW_ROWS)
+      .limit(1)
 
-    const preview = previewText(lastMsgs.map((m) => m.content)).slice(0, 80)
+    // '' when the newest content is not plain text.
+    const preview = typeof newest?.content === 'string' ? newest.content.slice(0, 80) : ''
 
     result.push({
       id: row.id,

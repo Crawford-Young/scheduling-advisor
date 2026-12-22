@@ -565,7 +565,7 @@ describe('EventProposalCard', () => {
     expect(props.onDenied).not.toHaveBeenCalled()
   })
 
-  it('sends a reasoned denial: appends [DENY] reason and fires onDenied', () => {
+  it('sends a reasoned denial: appends [DENY], the proposal and the reason, fires onDenied', () => {
     const props = baseProps()
     const append = vi.fn()
     render(<EventProposalCard {...props} append={append} />)
@@ -574,19 +574,36 @@ describe('EventProposalCard', () => {
       target: { value: 'wrong slot' },
     })
     fireEvent.click(screen.getByRole('button', { name: /send/i }))
-    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY] reason: wrong slot' })
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[DENY] Standup — 2026-06-02 09:00–10:00 reason: wrong slot',
+    })
     expect(props.onDenied).toHaveBeenCalledWith('wrong slot')
     expect(screen.getByText(/declined/i)).toBeInTheDocument()
   })
 
-  it('sends a bare [DENY] when no reason is given', () => {
+  it('names the declined proposal when no reason is given (cybond-specs#52)', () => {
     const props = baseProps()
     const append = vi.fn()
     render(<EventProposalCard {...props} append={append} />)
     fireEvent.click(screen.getByRole('button', { name: /deny/i }))
     fireEvent.click(screen.getByRole('button', { name: /send/i }))
-    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY]' })
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[DENY] Standup — 2026-06-02 09:00–10:00',
+    })
     expect(props.onDenied).toHaveBeenCalledWith('')
+  })
+
+  it('notes a declined series in the denial line', () => {
+    const append = vi.fn()
+    render(<EventProposalCard {...baseProps()} recurrence="daily" append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: /deny/i }))
+    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[DENY] Standup — 2026-06-02 09:00–10:00 (recurring)',
+    })
   })
 
   it('does not throw denying without an append prop', () => {

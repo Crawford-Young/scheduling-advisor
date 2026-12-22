@@ -1,0 +1,756 @@
+// cybond-specs#52: fewer model calls per card. A step that draws a proposal
+// card ends the turn, and a card line that only records what the card already
+// did ([CONFIRMED] ..., a [DENY] naming the proposal with no reason, or the
+// bare [DENY] of older rows) is stored with no model call, for the next turn's
+// history to carry. The route against the REAL AI SDK streamText
+// and an offline mock model, over an in-memory messages table, so each case
+// counts the model calls, rows and charges a run of requests leaves behind.
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+import { randomUUID } from 'node:crypto'
+import type { MockLanguageModelV4 } from 'ai/test'
+
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4['doStream']>>
+type LanguageModelV4StreamPart = StreamResult['stream'] extends ReadableStream<infer P> ? P : never
+
+interface StoredRow {
+  readonly id: string
+  readonly clientMessageId?: string | null
+  readonly conversationId: string
+  readonly role: string
+  readonly content: unknown
+  readonly seq: number
+}
+
+const { store, model, afterTasks } = vi.hoisted(() => ({
+  // Rows in insert order; seq stands in for created_at.
+  store: { rows: [] as StoredRow[], seq: 0 },
+  // One entry per provider call: the parts it streams.
+  model: { plan: [] as Array<{ parts: unknown[] }>, calls: 0 },
+  // Work handed to after(), so a request is drained only once it has settled.
+  afterTasks: [] as unknown[],
+}))
+
+// An in-memory db, as in chat-retry.test.ts: the conversation guard always
+// finds the caller's live conversation; a limited messages read returns the
+// newest rows first; the history read returns, oldest first, every row from
+// the oldest of the newest N rows with text on, N being its SQL's last param;
+// an insert that skips a conflict stores nothing when a row of its
+// conversation already holds its client message id.
+vi.mock('@/db', async () => {
+  const schema = await import('@/db/schema')
+  const { randomUUID } = await import('node:crypto')
+  const { PgDialect } = await import('drizzle-orm/pg-core')
+  const paramsOf = (condition: unknown): unknown[] =>
+    new PgDialect().sqlToQuery(condition as never).params
+  const hasText = (row: StoredRow): boolean => row.content !== ''
+  const replayWindow = (params: unknown[]): unknown[] => {
+    const rows = [...store.rows].sort((a, b) => a.seq - b.seq)
+    const counted = rows.filter(hasText).slice(-(params.at(-1) as number))
+    const start = counted[0]?.seq ?? Infinity
+    return rows.filter((row) => row.seq >= start).map((row) => ({ ...row, seq: undefined }))
+  }
+  const newestFirst = (n: number, projection: Record<string, unknown> | undefined): unknown[] =>
+    [...store.rows]
+      .sort((a, b) => b.seq - a.seq)
+      .slice(0, n)
+      .map((row) =>
+        projection
+          ? Object.fromEntries(Object.keys(projection).map((key) => [key, row[key as 'id']]))
+          : { ...row, seq: undefined },
+      )
+  return {
+    db: {
+      query: { users: { findFirst: vi.fn().mockResolvedValue({ timezone: 'UTC' }) } },
+      insert: (table: unknown) => ({
+        values: (row: Omit<StoredRow, 'seq' | 'id'> & { id?: string }) => {
+          const insertRow = async (): Promise<Array<{ id: string }>> => {
+            if (table !== schema.messages) return []
+            const id = row.id ?? randomUUID()
+            store.rows.push({ ...row, id, seq: ++store.seq })
+            return [{ id }]
+          }
+          const conflicts = (): boolean =>
+            row.clientMessageId != null &&
+            store.rows.some(
+              (stored) =>
+                stored.conversationId === row.conversationId &&
+                stored.clientMessageId === row.clientMessageId,
+            )
+          return {
+            then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+              insertRow()
+                .then(() => [])
+                .then(resolve, reject),
+            onConflictDoNothing: () => ({
+              returning: async () => (conflicts() ? [] : insertRow()),
+            }),
+          }
+        },
+      }),
+      select: (projection?: Record<string, unknown>) => ({
+        from: (table: unknown) => {
+          if (table === schema.conversations) {
+            return { where: async () => [{ model: 'sonnet' }] }
+          }
+          let params: unknown[] = []
+          const query = {
+            innerJoin: () => query,
+            where: (condition: unknown) => {
+              params = paramsOf(condition)
+              return query
+            },
+            orderBy: () => query,
+            limit: async (n: number) => newestFirst(n, projection),
+            then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+              Promise.resolve(replayWindow(params)).then(resolve, reject),
+          }
+          return query
+        },
+      }),
+    },
+  }
+})
+vi.mock('@/lib/ai', () => ({ tierModels: { sonnet: 'unused', opus: 'unused' } }))
+vi.mock('@/lib/chat/model-tiers', async () => {
+  const { MockLanguageModelV4, convertArrayToReadableStream } = await import('ai/test')
+  const mockModel = new MockLanguageModelV4({
+    doStream: async () => {
+      const step = model.plan[model.calls++]
+      if (step === undefined) throw new Error('no model call planned')
+      return { stream: convertArrayToReadableStream(step.parts as LanguageModelV4StreamPart[]) }
+    },
+  })
+  return {
+    MODEL_TIERS: {
+      sonnet: { tier: 'sonnet', model: mockModel, multiplier: 1, label: 'Sonnet' },
+      opus: { tier: 'opus', model: mockModel, multiplier: 2, label: 'Opus' },
+    },
+  }
+})
+vi.mock('ai', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('ai')>()
+  return { ...actual, streamText: vi.fn(actual.streamText) }
+})
+vi.mock('next/server', async () => {
+  const actual = await vi.importActual<typeof import('next/server')>('next/server')
+  return { ...actual, after: vi.fn((task: unknown) => afterTasks.push(task)) }
+})
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/server/queries/conversation-expiry', () => ({
+  bumpConversationExpiryForUser: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('@/lib/redis', () => ({
+  ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
+}))
+const lockRelease = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: vi.fn(async () => ({ status: 'held', release: lockRelease })),
+  getChatTurnInFlight: vi.fn(async () => null),
+}))
+// The charges storeChargedReply wrote: one per call whose write landed.
+const charges = vi.hoisted(() => vi.fn())
+vi.mock('@/server/queries/tokens', async () => {
+  const { db } = await import('@/db')
+  const { messages } = await import('@/db/schema')
+  return {
+    getTokenBalance: vi.fn().mockResolvedValue(100),
+    storeChargedReply: vi.fn(async (userId: string, total: number, reply: ChargedReply) => {
+      await db.insert(messages).values({
+        conversationId: reply.conversationId,
+        role: 'assistant',
+        content: reply.content,
+      })
+      charges(userId, total)
+    }),
+  }
+})
+vi.mock('@/lib/chat/context-builder', () => ({
+  buildContextBlock: vi.fn().mockResolvedValue('test-context-block'),
+}))
+vi.mock('@/server/viewer-zone', () => ({
+  getViewerTimeZone: vi.fn().mockResolvedValue('UTC'),
+}))
+vi.mock('@/lib/chat/system-prompt', () => ({
+  buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
+}))
+vi.mock('@/server/actions/events', () => ({
+  createEvent: vi.fn(),
+  updateEvent: vi.fn(),
+  deleteEvent: vi.fn(),
+}))
+vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
+
+import { streamText } from 'ai'
+import { auth } from '@/auth'
+import type { ChargedReply } from '@/server/queries/tokens'
+import { getTokenBalance } from '@/server/queries/tokens'
+import { acquireChatTurnLock } from '@/server/chat-turn-lock'
+import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
+import { getCyMeasure } from '@/server/queries/cy-goals'
+import { ratelimit } from '@/lib/redis'
+import { POST } from '@/app/api/chat/route'
+
+const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
+const USAGE = {
+  inputTokens: { total: 1000, noCache: 1000, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 200, text: 200, reasoning: 0 },
+}
+const STEP_CHARGE = 1200
+const TOOL_CALLS = { unified: 'tool-calls', raw: 'tool_use' }
+const END_TURN = { unified: 'stop', raw: 'end_turn' }
+
+const STANDUP = { title: 'Standup', date: '2027-01-05', start: '09:00', end: '10:00' }
+const LUNCH = { title: 'Lunch', date: '2027-01-05', start: '12:00', end: '13:00' }
+const CONFIRMED_STANDUP = '[CONFIRMED] Standup — 2027-01-05 09:00–10:00'
+const CONFIRMED_RUN = '[CONFIRMED] Logged 5 km for Running on 2027-01-05'
+const MEASURE_ID = '7d1c2b4e-1111-4222-8333-444455556666'
+const DENY_STANDUP = '[DENY] Standup — 2027-01-05 09:00–10:00'
+const DENY_LUNCH = '[DENY] Lunch — 2027-01-05 12:00–13:00'
+/** The reply a turn that stopped at the standup card with no text stores. */
+const PROPOSED_STANDUP = 'Proposed: Standup — 2027-01-05 09:00–10:00'
+const PROPOSED_LUNCH = 'Proposed: Lunch — 2027-01-05 12:00–13:00'
+/** `YYYY-MM-DD` at the head of an ISO instant. */
+const DATE_KEY_LENGTH = 10
+/** Far longer than any line a card builds. */
+const OVER_LONG = 2_000
+
+interface ToolCall {
+  readonly id: string
+  readonly name: string
+  readonly input: unknown
+}
+
+function toolStep(calls: readonly ToolCall[], text?: string): { parts: unknown[] } {
+  return {
+    parts: [
+      { type: 'stream-start', warnings: [] },
+      ...(text === undefined
+        ? []
+        : [
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: text },
+            { type: 'text-end', id: 't1' },
+          ]),
+      ...calls.map((call) => ({
+        type: 'tool-call',
+        toolCallId: call.id,
+        toolName: call.name,
+        input: JSON.stringify(call.input),
+      })),
+      { type: 'finish', finishReason: TOOL_CALLS, usage: USAGE },
+    ],
+  }
+}
+function textStep(text: string): { parts: unknown[] } {
+  return {
+    parts: [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: text },
+      { type: 'text-end', id: 't1' },
+      { type: 'finish', finishReason: END_TURN, usage: USAGE },
+    ],
+  }
+}
+const PROPOSE_STANDUP = toolStep([{ id: 'c1', name: 'proposeEvent', input: STANDUP }])
+const ANSWERED = textStep('Done.')
+
+type Trigger = 'submit-message' | 'regenerate-message'
+
+interface Answer {
+  readonly status: number
+  readonly body: string
+}
+
+/** One request, its body drained and its after() work awaited. */
+async function send(content: string, trigger?: Trigger, id?: string): Promise<Answer> {
+  vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+  afterTasks.length = 0
+  const response = await POST(
+    new NextRequest('http://localhost/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        messages: [{ role: 'user', content, ...(id ? { id } : {}) }],
+        conversationId: CONVO_ID,
+        ...(trigger ? { trigger } : {}),
+      }),
+      headers: { 'content-type': 'application/json' },
+    }),
+  )
+  const body = await response.text()
+  await Promise.all(afterTasks)
+  return { status: response.status, body }
+}
+
+function stored(): Array<{ role: string; content: unknown }> {
+  return store.rows.map(({ role, content }) => ({ role, content }))
+}
+
+/** The turns the model was given on the newest provider call. */
+function lastModelTurns(): unknown {
+  return vi.mocked(streamText).mock.calls.at(-1)?.[0].messages
+}
+
+/** Rows already in the conversation, oldest first, as an earlier session left them. */
+function seed(rows: ReadonlyArray<readonly [string, unknown]>): void {
+  for (const [role, content] of rows) {
+    store.rows.push({ id: randomUUID(), conversationId: CONVO_ID, role, content, seq: ++store.seq })
+  }
+}
+
+/** The UI stream chunks of a response body, by type. */
+function chunkTypes(body: string): string[] {
+  return body
+    .split('\n')
+    .filter((line) => line.startsWith('data: {'))
+    .map((line) => (JSON.parse(line.slice('data: '.length)) as { type: string }).type)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  // A zero balance queued for a request that never reads it must not leak into the next case.
+  vi.mocked(getTokenBalance).mockReset().mockResolvedValue(100)
+  store.rows = []
+  store.seq = 0
+  model.plan = []
+  model.calls = 0
+})
+
+describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () => {
+  it('a step that proposes an event is the last model call, charged, with no error', async () => {
+    model.plan = [PROPOSE_STANDUP]
+    const answer = await send('Book a standup')
+    expect(model.calls).toBe(1)
+    expect(answer.status).toBe(200)
+    expect(chunkTypes(answer.body)).toContain('tool-output-available')
+    expect(chunkTypes(answer.body)).not.toContain('error')
+    expect(charges).toHaveBeenCalledOnce()
+    expect(charges).toHaveBeenCalledWith('u1', STEP_CHARGE)
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: PROPOSED_STANDUP },
+    ])
+  })
+
+  it('stores the proposal line but does not stream it: live, the card already shows it', async () => {
+    model.plan = [PROPOSE_STANDUP]
+    const answer = await send('Book a standup')
+    expect(chunkTypes(answer.body)).not.toContain('text-delta')
+    expect(answer.body).not.toContain('Proposed:')
+  })
+
+  it('a typed reply to an open card carries the proposal to the next request', async () => {
+    model.plan = [PROPOSE_STANDUP, ANSWERED]
+    await send('Book a standup')
+    await send('Make it 10 instead')
+    expect(model.calls).toBe(2)
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: PROPOSED_STANDUP },
+      { role: 'user', content: 'Make it 10 instead' },
+    ])
+    expect(charges).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps earlier text and adds the line when only the stopping step had none', async () => {
+    model.plan = [
+      toolStep([{ id: 'c1', name: 'getWeekSchedule', input: {} }], 'Let me look.'),
+      PROPOSE_STANDUP,
+    ]
+    await send('Book a standup')
+    expect(model.calls).toBe(2)
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: `Let me look.\n${PROPOSED_STANDUP}`,
+    })
+  })
+
+  it('names a proposed measure entry and a proposed change in the stored reply', async () => {
+    const running = { id: MEASURE_ID, name: 'Running', dimension: 'distance', freeUnit: null }
+    vi.mocked(getCyMeasure).mockResolvedValueOnce(running as never)
+    // The viewer's zone is UTC here, and a measure entry may not be for a later day.
+    const today = new Date().toISOString().slice(0, DATE_KEY_LENGTH)
+    const run = { measureId: MEASURE_ID, value: 5, unit: 'km', date: today }
+    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeMeasureEntry', input: run },
+        { id: 'c2', name: 'proposeAction', input: action },
+      ]),
+    ]
+    await send('Log my run and drop the standup')
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: `Proposed: Log 5 km for Running on ${today}\nProposed: Delete the standup · 2027-01-05`,
+    })
+  })
+
+  it('a step with text and a proposal stores the text as the reply', async () => {
+    model.plan = [toolStep([{ id: 'c1', name: 'proposeEvent', input: STANDUP }], 'How about 9?')]
+    await send('Book a standup')
+    expect(model.calls).toBe(1)
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'How about 9?' })
+  })
+
+  it('two proposals in one step both reach the browser', async () => {
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeEvent', input: STANDUP },
+        { id: 'c2', name: 'proposeEvent', input: LUNCH },
+      ]),
+    ]
+    const answer = await send('Book a standup and lunch')
+    expect(model.calls).toBe(1)
+    expect(chunkTypes(answer.body).filter((type) => type === 'tool-output-available')).toHaveLength(
+      2,
+    )
+    expect(answer.body).toContain('"title":"Standup"')
+    expect(answer.body).toContain('"title":"Lunch"')
+    expect(charges).toHaveBeenCalledOnce()
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: `${PROPOSED_STANDUP}\n${PROPOSED_LUNCH}`,
+    })
+  })
+
+  it('a proposed action ends the turn too', async () => {
+    model.plan = [
+      toolStep([
+        {
+          id: 'c1',
+          name: 'proposeAction',
+          input: { action: 'Delete the standup', entityType: 'event' },
+        },
+      ]),
+    ]
+    await send('Delete my standup')
+    expect(model.calls).toBe(1)
+  })
+
+  it('a proposal the tool refused lets the model explain, as before', async () => {
+    vi.mocked(getCyMeasure).mockResolvedValueOnce(null)
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeMeasureEntry', input: { measureId: MEASURE_ID, value: 5 } },
+      ]),
+      textStep('I could not find that measure.'),
+    ]
+    await send('Log my run')
+    expect(model.calls).toBe(2)
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: 'I could not find that measure.',
+    })
+    expect(charges).toHaveBeenCalledWith('u1', 2 * STEP_CHARGE)
+  })
+
+  it('a drawn card beside a refused sibling lets the model explain the refusal', async () => {
+    vi.mocked(getCyMeasure).mockResolvedValueOnce(null)
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeEvent', input: STANDUP },
+        { id: 'c2', name: 'proposeMeasureEntry', input: { measureId: MEASURE_ID, value: 5 } },
+      ]),
+      textStep('The standup is ready; I could not find that measure.'),
+    ]
+    const answer = await send('Book a standup and log my run')
+    expect(model.calls).toBe(2)
+    expect(answer.body).toContain('"title":"Standup"')
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: 'The standup is ready; I could not find that measure.',
+    })
+  })
+
+  it('a read tool still gets its follow-up step', async () => {
+    model.plan = [
+      toolStep([{ id: 'c1', name: 'getWeekSchedule', input: {} }]),
+      textStep('Your week is clear.'),
+    ]
+    await send('What is on this week?')
+    expect(model.calls).toBe(2)
+  })
+})
+
+describe('POST /api/chat: a card line that only records (cybond-specs#52)', () => {
+  it.each([
+    ['a confirmed event', CONFIRMED_STANDUP],
+    ['a logged measure', CONFIRMED_RUN],
+    ['a denial naming the event card', DENY_STANDUP],
+    ['a denial naming the measure card', '[DENY] Log 5 km for Running on 2027-01-05'],
+    ['a denial naming the action card', '[DENY] Delete the standup · 2027-01-05'],
+    ['an older bare denial', '[DENY]'],
+  ])('%s is stored with no model call and no charge', async (_, line) => {
+    const answer = await send(line)
+    expect(answer.status).toBe(200)
+    expect(model.calls).toBe(0)
+    expect(streamText).not.toHaveBeenCalled()
+    expect(charges).not.toHaveBeenCalled()
+    expect(stored()).toEqual([{ role: 'user', content: line }])
+    expect(chunkTypes(answer.body)).toEqual(['start', 'finish'])
+  })
+
+  it.each([`${DENY_STANDUP} reason: too early`, '[DENY] reason: too early'])(
+    'a denial with a reason still gets a reply: %j',
+    async (line) => {
+      model.plan = [ANSWERED]
+      await send(line)
+      expect(model.calls).toBe(1)
+      expect(charges).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each(['[CONFIRMED] ', '[DENY] '])(
+    'an over-long %j line takes the paid path: a 402 at zero balance, nothing stored',
+    async (prefix) => {
+      vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
+      const answer = await send(`${prefix}${'x'.repeat(OVER_LONG)}`)
+      expect(answer.status).toBe(402)
+      expect(stored()).toEqual([])
+      expect(model.calls).toBe(0)
+    },
+  )
+
+  it('a [CONFIRM] line still asks the model, which does the write', async () => {
+    model.plan = [ANSWERED]
+    await send('[CONFIRM] Delete the standup')
+    expect(model.calls).toBe(1)
+  })
+
+  it('the next turn carries the confirmed line to the model', async () => {
+    model.plan = [
+      toolStep([{ id: 'c1', name: 'proposeEvent', input: STANDUP }], 'How about 9?'),
+      ANSWERED,
+    ]
+    await send('Book a standup')
+    await send(CONFIRMED_STANDUP)
+    await send('And lunch?')
+    expect(model.calls).toBe(2)
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: 'How about 9?' },
+      { role: 'user', content: `${CONFIRMED_STANDUP}\nAnd lunch?` },
+    ])
+  })
+
+  it('a card proposed with no text: the next request still names the declined proposal', async () => {
+    model.plan = [PROPOSE_STANDUP, ANSWERED]
+    await send('Book a standup')
+    await send(DENY_STANDUP)
+    await send('Later then')
+    expect(model.calls).toBe(2)
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: PROPOSED_STANDUP },
+      { role: 'user', content: `${DENY_STANDUP}\nLater then` },
+    ])
+  })
+
+  it('a card proposed with no text: a reasoned denial reaches the model with the proposal', async () => {
+    model.plan = [PROPOSE_STANDUP, ANSWERED]
+    await send('Book a standup')
+    await send(`${DENY_STANDUP} reason: too early`)
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: PROPOSED_STANDUP },
+      { role: 'user', content: `${DENY_STANDUP} reason: too early` },
+    ])
+  })
+
+  it('an action proposed with no text: the confirm line names what is confirmed', async () => {
+    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
+    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input: action }]), ANSWERED]
+    await send('Delete my standup')
+    await send('[CONFIRM] Delete the standup · 2027-01-05')
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Delete my standup' },
+      { role: 'assistant', content: 'Proposed: Delete the standup · 2027-01-05' },
+      { role: 'user', content: '[CONFIRM] Delete the standup · 2027-01-05' },
+    ])
+  })
+
+  it('two cards denied in a row both reach the model', async () => {
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeEvent', input: STANDUP },
+        { id: 'c2', name: 'proposeEvent', input: LUNCH },
+      ]),
+      ANSWERED,
+    ]
+    await send('Book a standup and lunch')
+    await send(DENY_STANDUP)
+    await send(DENY_LUNCH)
+    await send('Neither works')
+    expect(stored().filter((row) => row.role === 'user')).toHaveLength(4)
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Book a standup and lunch' },
+      { role: 'assistant', content: `${PROPOSED_STANDUP}\n${PROPOSED_LUNCH}` },
+      { role: 'user', content: `${DENY_STANDUP}\n${DENY_LUNCH}\nNeither works` },
+    ])
+  })
+
+  it('two identical cards confirmed in a row both reach the model', async () => {
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeEvent', input: STANDUP },
+        { id: 'c2', name: 'proposeEvent', input: STANDUP },
+      ]),
+      ANSWERED,
+    ]
+    await send('Book two standups')
+    await send(CONFIRMED_STANDUP)
+    await send(CONFIRMED_STANDUP)
+    await send('Thanks')
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Book two standups' },
+      { role: 'assistant', content: `${PROPOSED_STANDUP}\n${PROPOSED_STANDUP}` },
+      { role: 'user', content: `${CONFIRMED_STANDUP}\n${CONFIRMED_STANDUP}\nThanks` },
+    ])
+  })
+
+  it('the next turn carries an older bare denial to the model', async () => {
+    model.plan = [
+      toolStep([{ id: 'c1', name: 'proposeEvent', input: STANDUP }], 'How about 9?'),
+      ANSWERED,
+    ]
+    await send('Book a standup')
+    await send('[DENY]')
+    await send('Later then')
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: 'How about 9?' },
+      { role: 'user', content: '[DENY]\nLater then' },
+    ])
+  })
+
+  it('a resent line is stored once and told so', async () => {
+    const id = randomUUID()
+    await send(CONFIRMED_STANDUP, 'submit-message', id)
+    const again = await send(CONFIRMED_STANDUP, 'submit-message', id)
+    expect(again.status).toBe(409)
+    expect(stored()).toEqual([{ role: 'user', content: CONFIRMED_STANDUP }])
+    expect(model.calls).toBe(0)
+  })
+
+  it('a Retry of a stored line stores nothing more and asks no model', async () => {
+    const id = randomUUID()
+    await send(CONFIRMED_STANDUP, 'submit-message', id)
+    const retried = await send(CONFIRMED_STANDUP, 'regenerate-message', id)
+    expect(retried.status).toBe(200)
+    expect(stored()).toEqual([{ role: 'user', content: CONFIRMED_STANDUP }])
+    expect(model.calls).toBe(0)
+  })
+
+  it('reads no balance, so a line records even at zero credits', async () => {
+    vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
+    const answer = await send(CONFIRMED_STANDUP)
+    expect(answer.status).toBe(200)
+    expect(getTokenBalance).not.toHaveBeenCalled()
+    expect(stored()).toEqual([{ role: 'user', content: CONFIRMED_STANDUP }])
+  })
+
+  it('ends the turn: the expiry is bumped and the lock freed once', async () => {
+    await send(CONFIRMED_STANDUP)
+    expect(bumpConversationExpiryForUser).toHaveBeenCalledOnce()
+    expect(lockRelease).toHaveBeenCalledOnce()
+  })
+
+  it('still meets the rate limiter, which fails closed', async () => {
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('redis down'))
+    const answer = await send(CONFIRMED_STANDUP)
+    expect(answer.status).toBe(503)
+    expect(stored()).toEqual([])
+  })
+
+  it('still meets the turn lock: a line sent mid-turn is a 409 for the queue to retry', async () => {
+    vi.mocked(acquireChatTurnLock).mockResolvedValueOnce({ status: 'busy' })
+    const answer = await send(CONFIRMED_STANDUP)
+    expect(answer.status).toBe(409)
+    expect(stored()).toEqual([])
+    expect(model.calls).toBe(0)
+  })
+})
+
+// A card line can be sent past a turn that failed or was cut off (the client
+// lets it by once its Retry is passed over). Recorded with no model call, it
+// would strand that question: never answered, and its Retry gone. So a line
+// records only when no unanswered question comes before it; otherwise it takes
+// the normal paid path, and that one reply answers the question too.
+describe('POST /api/chat: a card line behind an unanswered question (cybond-specs#52)', () => {
+  const QUESTION = 'What is on Tuesday?'
+
+  it('after a failed turn, the line gets a reply that answers the stranded question', async () => {
+    await send(QUESTION)
+    expect(stored()).toEqual([{ role: 'user', content: QUESTION }])
+    model.plan = [ANSWERED]
+    model.calls = 0
+    const answer = await send(CONFIRMED_STANDUP)
+    expect(answer.status).toBe(200)
+    expect(model.calls).toBe(1)
+    expect(charges).toHaveBeenCalledOnce()
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: `${QUESTION}\n${CONFIRMED_STANDUP}` },
+    ])
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Done.' })
+  })
+
+  it.each([
+    [
+      'a turn cut off',
+      [
+        ['user', QUESTION],
+        ['cut_off', ''],
+      ],
+    ],
+    [
+      'an earlier card line',
+      [
+        ['user', QUESTION],
+        ['user', DENY_LUNCH],
+      ],
+    ],
+  ] as const)('looks past %s to the stranded question', async (_, rows) => {
+    seed(rows)
+    model.plan = [ANSWERED]
+    await send(CONFIRMED_STANDUP)
+    expect(model.calls).toBe(1)
+    expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Done.' })
+  })
+
+  it.each([
+    [
+      'a reply',
+      [
+        ['user', QUESTION],
+        ['assistant', 'Nothing yet.'],
+      ],
+    ],
+    [
+      'a card alone (its empty reply row)',
+      [
+        ['user', 'Book a standup'],
+        ['assistant', ''],
+      ],
+    ],
+    ['nothing at all', []],
+  ] as const)('still records with no model call after %s', async (_, rows) => {
+    seed(rows)
+    const answer = await send(CONFIRMED_STANDUP)
+    expect(answer.status).toBe(200)
+    expect(model.calls).toBe(0)
+    expect(charges).not.toHaveBeenCalled()
+    expect(stored().at(-1)).toEqual({ role: 'user', content: CONFIRMED_STANDUP })
+  })
+
+  it('takes the paid path at zero balance too: a 402, and the line is not stored', async () => {
+    seed([['user', QUESTION]])
+    vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
+    const answer = await send(DENY_STANDUP)
+    expect(answer.status).toBe(402)
+    expect(model.calls).toBe(0)
+    expect(stored()).toEqual([{ role: 'user', content: QUESTION }])
+  })
+})
