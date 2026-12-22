@@ -26,8 +26,8 @@ describe('CheckInLoading (#804)', () => {
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-exit', 'reveal-exit')
   })
 
-  // Matches the page: one max-w-2xl column, the back link and title, then the
-  // Today block 24px below.
+  // Matches the page as the sidebar opens it: one max-w-2xl column, the title
+  // (no back link), then the Today block 24px below.
   it('mirrors the page: a header block, then the Today block', () => {
     render(<CheckInLoading />)
     const page = screen.getByTestId('view-transition').firstElementChild!
@@ -36,6 +36,7 @@ describe('CheckInLoading (#804)', () => {
     const [header, today] = Array.from(page.children)
     expect(header).toHaveAttribute('data-testid', 'header-skeleton')
     expect(header).toHaveClass('space-y-2')
+    expect(header!.children).toHaveLength(1)
     expect(today).toHaveAttribute('data-testid', 'today-skeleton')
     expect(today).toHaveClass('space-y-4')
   })

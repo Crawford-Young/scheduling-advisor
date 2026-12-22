@@ -282,10 +282,15 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
   })
 
-  // #804: Settings was hard to leave. A back link to Me, the account hub its
-  // rows live on, sits over the heading.
-  it('leads with a way back to Me, above the heading', async () => {
+  // Settings is a sidebar page: it has a back link only when a link named its origin.
+  it('has no back link on a visit with no origin', async () => {
     await renderPage()
+    expect(screen.queryByRole('link', { name: 'Me' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Calendar' })).toBeNull()
+  })
+
+  it('leads with a way back to Me, above the heading, when Me sent the person here', async () => {
+    await renderPage({}, { from: 'me' })
     const back = screen.getByRole('link', { name: 'Me' })
     expect(back).toHaveAttribute('href', '/me')
     expect(
@@ -342,6 +347,11 @@ describe('SettingsPage', () => {
 
     const { container } = render(<SettingsLoading />)
     expect(container.querySelectorAll('.space-y-6 > div')).toHaveLength(sectionCount)
+  })
+
+  it('leads its skeleton with the title, with none for a back link', () => {
+    const { container } = render(<SettingsLoading />)
+    expect(container.querySelector('.w-16')).toBeNull()
   })
 
   // #128: a browser-local choice, one row inside the Profile card — no card,
