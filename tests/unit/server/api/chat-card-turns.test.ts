@@ -209,6 +209,11 @@ const CONFIRMED_RUN = '[CONFIRMED] Logged 5 km for Running on 2027-01-05'
 const MEASURE_ID = '7d1c2b4e-1111-4222-8333-444455556666'
 const DENY_STANDUP = '[DENY] Standup — 2027-01-05 09:00–10:00'
 const DENY_LUNCH = '[DENY] Lunch — 2027-01-05 12:00–13:00'
+/** The reply a turn that stopped at the standup card with no text stores. */
+const PROPOSED_STANDUP = 'Proposed: Standup — 2027-01-05 09:00–10:00'
+const PROPOSED_LUNCH = 'Proposed: Lunch — 2027-01-05 12:00–13:00'
+/** `YYYY-MM-DD` at the head of an ISO instant. */
+const DATE_KEY_LENGTH = 10
 /** Far longer than any line a card builds. */
 const OVER_LONG = 2_000
 
@@ -326,8 +331,61 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
     expect(charges).toHaveBeenCalledWith('u1', STEP_CHARGE)
     expect(stored()).toEqual([
       { role: 'user', content: 'Book a standup' },
-      { role: 'assistant', content: '' },
+      { role: 'assistant', content: PROPOSED_STANDUP },
     ])
+  })
+
+  it('stores the proposal line but does not stream it: live, the card already shows it', async () => {
+    model.plan = [PROPOSE_STANDUP]
+    const answer = await send('Book a standup')
+    expect(chunkTypes(answer.body)).not.toContain('text-delta')
+    expect(answer.body).not.toContain('Proposed:')
+  })
+
+  it('a typed reply to an open card carries the proposal to the next request', async () => {
+    model.plan = [PROPOSE_STANDUP, ANSWERED]
+    await send('Book a standup')
+    await send('Make it 10 instead')
+    expect(model.calls).toBe(2)
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: PROPOSED_STANDUP },
+      { role: 'user', content: 'Make it 10 instead' },
+    ])
+    expect(charges).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps earlier text and adds the line when only the stopping step had none', async () => {
+    model.plan = [
+      toolStep([{ id: 'c1', name: 'getWeekSchedule', input: {} }], 'Let me look.'),
+      PROPOSE_STANDUP,
+    ]
+    await send('Book a standup')
+    expect(model.calls).toBe(2)
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: `Let me look.\n${PROPOSED_STANDUP}`,
+    })
+  })
+
+  it('names a proposed measure entry and a proposed change in the stored reply', async () => {
+    const running = { id: MEASURE_ID, name: 'Running', dimension: 'distance', freeUnit: null }
+    vi.mocked(getCyMeasure).mockResolvedValueOnce(running as never)
+    // The viewer's zone is UTC here, and a measure entry may not be for a later day.
+    const today = new Date().toISOString().slice(0, DATE_KEY_LENGTH)
+    const run = { measureId: MEASURE_ID, value: 5, unit: 'km', date: today }
+    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeMeasureEntry', input: run },
+        { id: 'c2', name: 'proposeAction', input: action },
+      ]),
+    ]
+    await send('Log my run and drop the standup')
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: `Proposed: Log 5 km for Running on ${today}\nProposed: Delete the standup · 2027-01-05`,
+    })
   })
 
   it('a step with text and a proposal stores the text as the reply', async () => {
@@ -351,6 +409,11 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
     )
     expect(answer.body).toContain('"title":"Standup"')
     expect(answer.body).toContain('"title":"Lunch"')
+    expect(charges).toHaveBeenCalledOnce()
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: `${PROPOSED_STANDUP}\n${PROPOSED_LUNCH}`,
+    })
   })
 
   it('a proposed action ends the turn too', async () => {
@@ -480,7 +543,9 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     await send('Later then')
     expect(model.calls).toBe(2)
     expect(lastModelTurns()).toEqual([
-      { role: 'user', content: `Book a standup\n${DENY_STANDUP}\nLater then` },
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: PROPOSED_STANDUP },
+      { role: 'user', content: `${DENY_STANDUP}\nLater then` },
     ])
   })
 
@@ -489,7 +554,9 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     await send('Book a standup')
     await send(`${DENY_STANDUP} reason: too early`)
     expect(lastModelTurns()).toEqual([
-      { role: 'user', content: `Book a standup\n${DENY_STANDUP} reason: too early` },
+      { role: 'user', content: 'Book a standup' },
+      { role: 'assistant', content: PROPOSED_STANDUP },
+      { role: 'user', content: `${DENY_STANDUP} reason: too early` },
     ])
   })
 
@@ -499,7 +566,9 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     await send('Delete my standup')
     await send('[CONFIRM] Delete the standup · 2027-01-05')
     expect(lastModelTurns()).toEqual([
-      { role: 'user', content: 'Delete my standup\n[CONFIRM] Delete the standup · 2027-01-05' },
+      { role: 'user', content: 'Delete my standup' },
+      { role: 'assistant', content: 'Proposed: Delete the standup · 2027-01-05' },
+      { role: 'user', content: '[CONFIRM] Delete the standup · 2027-01-05' },
     ])
   })
 
@@ -517,10 +586,9 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     await send('Neither works')
     expect(stored().filter((row) => row.role === 'user')).toHaveLength(4)
     expect(lastModelTurns()).toEqual([
-      {
-        role: 'user',
-        content: `Book a standup and lunch\n${DENY_STANDUP}\n${DENY_LUNCH}\nNeither works`,
-      },
+      { role: 'user', content: 'Book a standup and lunch' },
+      { role: 'assistant', content: `${PROPOSED_STANDUP}\n${PROPOSED_LUNCH}` },
+      { role: 'user', content: `${DENY_STANDUP}\n${DENY_LUNCH}\nNeither works` },
     ])
   })
 
@@ -537,10 +605,9 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     await send(CONFIRMED_STANDUP)
     await send('Thanks')
     expect(lastModelTurns()).toEqual([
-      {
-        role: 'user',
-        content: `Book two standups\n${CONFIRMED_STANDUP}\n${CONFIRMED_STANDUP}\nThanks`,
-      },
+      { role: 'user', content: 'Book two standups' },
+      { role: 'assistant', content: `${PROPOSED_STANDUP}\n${PROPOSED_STANDUP}` },
+      { role: 'user', content: `${CONFIRMED_STANDUP}\n${CONFIRMED_STANDUP}\nThanks` },
     ])
   })
 

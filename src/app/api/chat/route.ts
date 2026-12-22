@@ -21,7 +21,7 @@ import {
   type UIMessageChunk,
 } from 'ai'
 import { isRecordOnlySignal } from '@/lib/chat/card-signal'
-import { stopAfterProposal } from '@/lib/chat/proposal-stop'
+import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
@@ -484,6 +484,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     responseMessages,
     usage,
     finishReason,
+    finalStep,
   }: StreamTextEndEvent<ToolSet>): Promise<void> => {
     // A refusal (Anthropic stop_reason 'refusal') ends normally with this
     // finish reason, sometimes after part of a reply. It is no answer, so
@@ -524,7 +525,23 @@ export async function POST(req: NextRequest): Promise<Response> {
         return null
       }
     }
-    const reply = readReply()
+    // cybond-specs#52: a turn that stopped at a card with no text in that step
+    // stores a server-built line naming each proposal after any earlier text,
+    // so the next request and a reload keep what the card showed. It is not
+    // streamed: live, the card shows it already. A trace that cannot be built
+    // costs only the trace, never the reply.
+    const readTrace = (): string => {
+      try {
+        return proposalTrace(finalStep)
+      } catch (err) {
+        safeLogError('Failed to name the proposal — reply stored without it', err)
+        return ''
+      }
+    }
+    const read = readReply()
+    const trace = read === null ? '' : readTrace()
+    const reply =
+      read === null ? null : { ...read, text: [read.text, trace].filter(Boolean).join('\n') }
     const assistantText = reply?.text ?? null
     // A reply with no text and no tool call gave the person nothing: adaptive
     // thinking used the whole step cap first (finish 'length'), or a step

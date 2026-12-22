@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { stopAfterProposal } from './proposal-stop'
+import { MAX_CARD_SUMMARY_LENGTH } from './card-signal'
+import { proposalTrace, stopAfterProposal } from './proposal-stop'
 
 // cybond-specs#52: a step that drew a proposal card ends the turn; the card is
 // the reply, and the person answers it before the model has anything to add.
@@ -143,5 +144,116 @@ describe('stopAfterProposal', () => {
     expect(
       stopAfterProposal({ steps: [] } as unknown as Parameters<typeof stopAfterProposal>[0]),
     ).toBe(false)
+  })
+})
+
+/** A finished step: its text and its successful results, called in this order. */
+function step(text: string, ...results: readonly FakeResult[]) {
+  const toolResults = results.map((result, index) => ({ ...result, toolCallId: `c${index}` }))
+  return {
+    text,
+    toolCalls: toolResults.map(({ toolCallId }) => ({ toolCallId })),
+    toolResults,
+    content: [],
+  }
+}
+
+describe('proposalTrace (cybond-specs#52)', () => {
+  it('names the event a text-less step proposed, noting a series', () => {
+    expect(proposalTrace(step('', { toolName: 'proposeEvent', output: EVENT }))).toBe(
+      'Proposed: Standup — 2027-01-05 09:00–10:00',
+    )
+    const weekly = { ...EVENT, recurrence: 'weekly', recurrenceDays: ['Tue'], color: 'teal' }
+    expect(proposalTrace(step('', { toolName: 'proposeEvent', output: weekly }))).toBe(
+      'Proposed: Standup — 2027-01-05 09:00–10:00 (recurring)',
+    )
+  })
+
+  it('names an update or delete the step proposed, and a measure entry', () => {
+    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
+    expect(proposalTrace(step('', { toolName: 'proposeAction', output: action }))).toBe(
+      'Proposed: Delete the standup · 2027-01-05',
+    )
+    expect(proposalTrace(step('', { toolName: 'proposeMeasureEntry', output: MEASURE }))).toBe(
+      'Proposed: Log 5 km for Running on 2027-01-05',
+    )
+  })
+
+  it('names every proposal of the step, one line each, and skips the read tools', () => {
+    expect(
+      proposalTrace(
+        step(
+          '',
+          { toolName: 'getWeekSchedule', output: { events: [] } },
+          { toolName: 'proposeEvent', output: EVENT },
+          { toolName: 'proposeMeasureEntry', output: MEASURE },
+        ),
+      ),
+    ).toBe(
+      'Proposed: Standup — 2027-01-05 09:00–10:00\nProposed: Log 5 km for Running on 2027-01-05',
+    )
+  })
+
+  it('clips a long proposal at the cap', () => {
+    const action = { action: 'Move the standup', detail: 'w'.repeat(MAX_CARD_SUMMARY_LENGTH) }
+    const trace = proposalTrace(step('', { toolName: 'proposeAction', output: action }))
+    expect(trace).toMatch(/^Proposed: Move the standup · w+…$/)
+    expect(trace).toHaveLength('Proposed: '.length + MAX_CARD_SUMMARY_LENGTH)
+  })
+
+  it('is empty when the step said something itself', () => {
+    expect(proposalTrace(step('How about 9?', { toolName: 'proposeEvent', output: EVENT }))).toBe(
+      '',
+    )
+    expect(proposalTrace(step(' ', { toolName: 'proposeEvent', output: EVENT }))).not.toBe('')
+  })
+
+  it('is empty when the turn did not stop at a card', () => {
+    expect(proposalTrace(step('', { toolName: 'getWeekSchedule', output: { events: [] } }))).toBe(
+      '',
+    )
+    expect(
+      proposalTrace(
+        step(
+          '',
+          { toolName: 'proposeEvent', output: EVENT },
+          { toolName: 'proposeMeasureEntry', output: { error: 'Measure not found' } },
+        ),
+      ),
+    ).toBe('')
+  })
+
+  it('names the proposals in the order they were called, not the order they finished', () => {
+    const called = step(
+      '',
+      { toolName: 'proposeMeasureEntry', output: MEASURE },
+      { toolName: 'proposeEvent', output: EVENT },
+    )
+    const finished = { ...called, toolResults: called.toolResults.toReversed() }
+    expect(proposalTrace(finished)).toBe(
+      'Proposed: Log 5 km for Running on 2027-01-05\nProposed: Standup — 2027-01-05 09:00–10:00',
+    )
+  })
+
+  it('skips a proposal output it cannot read', () => {
+    expect(
+      proposalTrace(
+        step(
+          '',
+          { toolName: 'proposeEvent', output: { title: 'Standup' } },
+          { toolName: 'proposeAction', output: { entityType: 'event' } },
+          { toolName: 'proposeMeasureEntry', output: MEASURE },
+        ),
+      ),
+    ).toBe('Proposed: Log 5 km for Running on 2027-01-05')
+    expect(
+      proposalTrace(
+        step(
+          '',
+          { toolName: 'proposeMeasureEntry', output: { amount: '5 km' } },
+          { toolName: 'proposeEvent', output: EVENT },
+        ),
+      ),
+    ).toBe('Proposed: Standup — 2027-01-05 09:00–10:00')
   })
 })

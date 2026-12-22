@@ -108,6 +108,19 @@ export function confirmedLine(summary: string): string {
   return `${CONFIRMED_SIGNAL_PREFIX}${clipped(summary)}`
 }
 
+/** How the reply of a turn that stopped at a card with no text names each proposal. */
+const PROPOSED_PREFIX = 'Proposed: '
+
+/**
+ * One proposal a turn ended at, as the server stores it for a step that said
+ * nothing (cybond-specs#52): the reply row is then the history's trace of what
+ * the card showed, for the next request and for a reload. It is an assistant
+ * row, so it is never a card line.
+ */
+export function proposedLine(summary: string): string {
+  return `${PROPOSED_PREFIX}${clipped(summary)}`
+}
+
 /** The line an action card sends on Confirm: the model makes the change it names, so it is whole. */
 export function confirmLine(summary: string): string {
   return `${CONFIRM_SIGNAL_PREFIX}${summary}`

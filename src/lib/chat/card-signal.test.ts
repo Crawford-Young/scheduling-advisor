@@ -12,6 +12,7 @@ import {
   MAX_CARD_SUMMARY_LENGTH,
   MAX_RECORD_ONLY_LINE_LENGTH,
   measureCardSummary,
+  proposedLine,
 } from './card-signal'
 
 const STANDUP = { title: 'Standup', date: '2027-01-05', start: '09:00', end: '10:00' }
@@ -175,6 +176,25 @@ describe('card lines (cybond-specs#52)', () => {
         expect(isRecordOnlySignal(line)).toBe(true)
       }
     }
+  })
+
+  it('names a proposal in the reply a text-less card turn stores', () => {
+    expect(proposedLine(eventCardSummary({ ...STANDUP, recurring: false }))).toBe(
+      'Proposed: Standup — 2027-01-05 09:00–10:00',
+    )
+    expect(isRecordOnlySignal(proposedLine('Standup'))).toBe(false)
+    expect(isHiddenSignal(proposedLine('Standup'))).toBe(false)
+  })
+
+  it('clips a proposed line at the cap by code point, as the card lines do', () => {
+    const kept = MAX_CARD_SUMMARY_LENGTH - '…'.length
+    const across = `${'y'.repeat(kept - 1)}🏋️ then stretch for ten minutes`
+    const line = proposedLine(across)
+    expect(line).toBe(`Proposed: ${'y'.repeat(kept - 1)}…`)
+    expect(line.isWellFormed()).toBe(true)
+    expect(line.length).toBeLessThanOrEqual('Proposed: '.length + MAX_CARD_SUMMARY_LENGTH)
+    const fits = 'z'.repeat(MAX_CARD_SUMMARY_LENGTH)
+    expect(proposedLine(fits)).toBe(`Proposed: ${fits}`)
   })
 
   it('keeps the whole action in a confirm line, which always gets a reply', () => {
