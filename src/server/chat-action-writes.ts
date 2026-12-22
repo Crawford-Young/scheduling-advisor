@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { reportError, reportMessage } from '@/lib/report-error'
@@ -127,28 +127,52 @@ export function eventVersion(row: VersionedEvent): string {
   return createHash('sha256').update(JSON.stringify(seen)).digest('hex')
 }
 
+/**
+ * The columns a proposal's checks read of its target. A function, not a
+ * module constant, so importing this module never reads the schema's columns.
+ */
+function targetColumns() {
+  return {
+    title: events.title,
+    startAt: events.startAt,
+    endAt: events.endAt,
+    allDay: events.allDay,
+    location: events.location,
+    description: events.description,
+    color: events.color,
+    status: events.status,
+    fixed: events.fixed,
+    details: events.details,
+  }
+}
+
 /** `userId`'s own event with this id (id AND user_id), or undefined. */
 export async function readChatTarget(
   userId: string,
   eventId: string,
 ): Promise<ChatTargetRow | undefined> {
   const [row] = await db
-    .select({
-      title: events.title,
-      startAt: events.startAt,
-      endAt: events.endAt,
-      allDay: events.allDay,
-      location: events.location,
-      description: events.description,
-      color: events.color,
-      status: events.status,
-      fixed: events.fixed,
-      details: events.details,
-    })
+    .select(targetColumns())
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
   return row
+}
+
+/**
+ * `userId`'s own events among these ids (id AND user_id), in one read, keyed
+ * by id (cybond-specs#60). An id that is not the caller's is not in the map.
+ */
+export async function readChatTargets(
+  userId: string,
+  ids: readonly string[],
+): Promise<Map<string, ChatTargetRow>> {
+  if (ids.length === 0) return new Map()
+  const rows = await db
+    .select({ id: events.id, ...targetColumns() })
+    .from(events)
+    .where(and(inArray(events.id, [...ids]), eq(events.userId, userId)))
+  return new Map(rows.map(({ id, ...row }) => [id, row]))
 }
 
 /**

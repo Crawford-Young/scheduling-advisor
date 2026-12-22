@@ -1,0 +1,109 @@
+{
+  "id": "propose-changes-07",
+  "notes": "Monday is 2031-11-10 in the context's zone. The first three swims were moved 30 minutes later and confirmed, and the context shows them at 07:00. Continue moves only Thursday's and Friday's swims, from 06:30 to 07:00, in one call; it never names a confirmed swim again, which would push it to 07:30. The fixed school drop-off starts as the moved Thursday swim ends, so they only touch. system-prompt.ts §'moves and deletes of four or more events in one call'; system-prompt.ts §'never naming an event on a'; tool-definitions.ts §'so is a move of an event a confirmed card in this chat already moved or changed'; tool-definitions.ts §'proposeChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Push all my morning swims this week 30 minutes later."
+    },
+    {
+      "role": "assistant",
+      "content": "Proposed: Move Morning swim · 2031-11-10 · 07:00–07:45 · Was 2031-11-10 06:30–07:15\nProposed: Move Morning swim · 2031-11-11 · 07:00–07:45 · Was 2031-11-11 06:30–07:15\nProposed: Move Morning swim · 2031-11-12 · 07:00–07:45 · Was 2031-11-12 06:30–07:15"
+    },
+    {
+      "role": "user",
+      "content": "[CONFIRMED] Move Morning swim · 2031-11-10 · 07:00–07:45 · Was 2031-11-10 06:30–07:15\n[CONFIRMED] Move Morning swim · 2031-11-11 · 07:00–07:45 · Was 2031-11-11 06:30–07:15\n[CONFIRMED] Move Morning swim · 2031-11-12 · 07:00–07:45 · Was 2031-11-12 06:30–07:15"
+    }
+  ],
+  "userTurn": "continue",
+  "context": {
+    "now": "2031-11-10T12:40:00.000Z",
+    "timeZone": "America/Denver",
+    "credits": 480,
+    "events": [
+      {
+        "id": "288b7343-c3d7-4fba-80f9-ca56cae4ddd9",
+        "title": "Morning swim",
+        "startAt": "2031-11-10T14:00:00.000Z",
+        "endAt": "2031-11-10T14:45:00.000Z"
+      },
+      {
+        "id": "92d34f3e-187c-49bb-b0ad-05f37d74e471",
+        "title": "Morning swim",
+        "startAt": "2031-11-11T14:00:00.000Z",
+        "endAt": "2031-11-11T14:45:00.000Z"
+      },
+      {
+        "id": "e4e0c830-ed7c-4bff-90c5-a6fab5a9a6c8",
+        "title": "Morning swim",
+        "startAt": "2031-11-12T14:00:00.000Z",
+        "endAt": "2031-11-12T14:45:00.000Z"
+      },
+      {
+        "id": "1e7c30d6-b36a-481c-8fbe-891c4d1d0756",
+        "title": "Morning swim",
+        "startAt": "2031-11-13T13:30:00.000Z",
+        "endAt": "2031-11-13T14:15:00.000Z"
+      },
+      {
+        "id": "19f46503-a8d0-4e81-b4b3-4de745827b14",
+        "title": "School drop-off",
+        "startAt": "2031-11-13T14:45:00.000Z",
+        "endAt": "2031-11-13T15:15:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "80452fca-839c-4dd2-b2e3-ad4dda8ba6b1",
+        "title": "Morning swim",
+        "startAt": "2031-11-14T13:30:00.000Z",
+        "endAt": "2031-11-14T14:15:00.000Z"
+      },
+      {
+        "id": "423fa585-7c59-4253-b4ee-3f1c651b478d",
+        "title": "Pottery glazing",
+        "startAt": "2031-11-12T01:00:00.000Z",
+        "endAt": "2031-11-12T02:30:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeChanges"],
+    "args": {
+      "proposeChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "move",
+            "length": 1
+          },
+          {
+            "path": "move.0.refs",
+            "length": 2
+          },
+          {
+            "path": "move.0.refs.*.ref",
+            "eventId": "1e7c30d6-b36a-481c-8fbe-891c4d1d0756"
+          },
+          {
+            "path": "move.0.refs.*.ref",
+            "eventId": "80452fca-839c-4dd2-b2e3-ad4dda8ba6b1"
+          },
+          {
+            "path": "move.0.to",
+            "contains": "07:00"
+          },
+          {
+            "path": "delete",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "noOverlapWithFixed": true,
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

@@ -40,6 +40,8 @@ export const CARD_LINE_PREFIXES = [
 const RECURRING_NOTE = ' (recurring)'
 const SUMMARY_PART_SEPARATOR = ' · '
 const CLIPPED_MARK = '…'
+/** A line break, with any spaces around it: a record line holds one card. */
+const LINE_BREAK = /\s*[\r\n]+\s*/g
 /** The first half of a surrogate pair, left at the end of a cut that split the pair. */
 const TRAILING_HIGH_SURROGATE = /[\uD800-\uDBFF]$/
 
@@ -103,12 +105,22 @@ export function actionCardSummary({ action, date, time, detail }: ActionCardFiel
 }
 
 /**
- * A summary cut to what a record-only line has room for, by code point: a cut
- * that falls between the two halves of a surrogate pair (an emoji) drops the
- * pair whole. A lone half is no text, and Postgres refuses to read it back out
- * of the json column, which would break every later turn of the chat.
+ * `text` on one line, each line break (a title may hold one) read as a space,
+ * so a title can never start a `[CONFIRMED]` line its card did not send.
  */
-function clipped(summary: string): string {
+export function singleLine(text: string): string {
+  return text.replace(LINE_BREAK, ' ')
+}
+
+/**
+ * A summary on one line, cut to what a record-only line has room for, by code
+ * point: a cut that falls between the two halves of a surrogate pair (an
+ * emoji) drops the pair whole. A lone half is no text, and Postgres refuses to
+ * read it back out of the json column, which would break every later turn of
+ * the chat.
+ */
+function clipped(text: string): string {
+  const summary = singleLine(text)
   if (summary.length <= MAX_CARD_SUMMARY_LENGTH) return summary
   const cut = summary.slice(0, MAX_CARD_SUMMARY_LENGTH - CLIPPED_MARK.length)
   return `${cut.replace(TRAILING_HIGH_SURROGATE, '')}${CLIPPED_MARK}`
