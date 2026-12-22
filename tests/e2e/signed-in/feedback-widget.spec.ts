@@ -25,6 +25,8 @@ import { test, expect } from '../support/signed-in'
 const CALENDAR = '/calendar?view=week'
 // A cold dev compile of /api/feedback can take a while on first use.
 const SUBMIT_TIMEOUT_MS = 60_000
+// The default 30 s test budget is shorter than one of those waits, so it would end them early.
+const CAPTURE_TEST_TIMEOUT_MS = 2 * SUBMIT_TIMEOUT_MS
 const SETTLE_TIMEOUT_MS = 10_000
 const THEMES = ['light', 'dark'] as const
 const PHONE_VIEWPORT = { width: 375, height: 812 }
@@ -61,6 +63,7 @@ for (const theme of THEMES) {
     `the admin captures the page under the CSP and sees a send failure (${theme})`,
     async ({ page, context, baseURL }) => {
       plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+      plain.setTimeout(CAPTURE_TEST_TIMEOUT_MS)
       await seedFeedbackAdmin()
       const token = await createSession(FEEDBACK_ADMIN_USER.id)
       await context.addCookies([
@@ -86,8 +89,8 @@ for (const theme of THEMES) {
         const dialog = page.getByRole('dialog', { name: 'Report a problem' })
         // The click is retried only until the widget answers it, by the button reading
         // "Capturing…" or the dialog showing: a click before hydration opens nothing, but a
-        // second click while the capture runs finds no "Report" button (it is renamed, then
-        // the open dialog hides the page) and used to hang until the retry window ended.
+        // second click while the capture runs finds no "Report" button (it is renamed and the
+        // open dialog hides the page) and used to hang until the retry window ended.
         const capturing = page.getByRole('button', { name: 'Capturing…' })
         // So a try that ended before a slow page showed either looks again before it clicks.
         await plainExpect(async () => {
@@ -135,15 +138,12 @@ const PNG_1PX = Buffer.from(
 )
 const DAYS_PER_WEEK = 7
 const CLICK_TIMEOUT_MS = 5_000
-// Seeding 140 events, a cold compile and a capture of that week all precede the
-// dialog; the default 30 s test budget is shorter than the 60 s wait inside it.
-const DENSE_WEEK_TEST_TIMEOUT_MS = 2 * SUBMIT_TIMEOUT_MS
 
 plain(
   'the admin with a cross-origin avatar captures a dense week under the CSP',
   async ({ page, context, baseURL }) => {
     plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
-    plain.setTimeout(DENSE_WEEK_TEST_TIMEOUT_MS)
+    plain.setTimeout(CAPTURE_TEST_TIMEOUT_MS)
     await seedFeedbackAdmin()
     await seedFeedbackAdminWeek(
       DENSE_WEEK.prefix,
@@ -213,6 +213,7 @@ plain.describe('at 375px', () => {
       `the admin's Report is an icon-only 44px button (${theme})`,
       async ({ page, context, baseURL }) => {
         plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+        plain.setTimeout(CAPTURE_TEST_TIMEOUT_MS)
         await seedFeedbackAdmin()
         const token = await createSession(FEEDBACK_ADMIN_USER.id)
         await context.addCookies([
@@ -249,9 +250,12 @@ plain.describe('at 375px', () => {
           plainExpect(await banner.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
 
           const dialog = page.getByRole('dialog', { name: 'Report a problem' })
-          // Retried: a click before hydration opens nothing.
+          // Retried: a click before hydration opens nothing. Once the dialog is open it hides
+          // the button, so a late try looks before it clicks.
           await plainExpect(async () => {
-            await report.click()
+            if (!(await dialog.isVisible())) {
+              await report.click({ timeout: CLICK_TIMEOUT_MS })
+            }
             await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
           }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
           await page.keyboard.press('Escape')
