@@ -1,0 +1,44 @@
+{
+  "id": "update-after-confirm-04",
+  "notes": "The action card already moved the session, so the context block shows the new time and the reply only acknowledges it. system-prompt.ts §'## Confirmation rule' (the card makes the change itself and sends [CONFIRMED] <summary>: acknowledge it briefly, never updateEvent or deleteEvent for it).",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Move Thursday's climbing session to 19:00, I'm working late."
+    }
+  ],
+  "userTurn": "[CONFIRMED] Move Climbing session · 2031-05-15 · 19:00–20:30 · Was 2031-05-15 18:00–19:30",
+  "context": {
+    "now": "2031-05-12T08:00:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 640,
+    "events": [
+      {
+        "id": "a00b8d73-14de-41f6-910c-2950940aa220",
+        "title": "Choir rehearsal",
+        "startAt": "2031-05-13T17:30:00.000Z",
+        "endAt": "2031-05-13T19:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "5de0db29-b7f7-43a5-893a-a8a8549be57b",
+        "title": "Climbing session",
+        "startAt": "2031-05-15T17:00:00.000Z",
+        "endAt": "2031-05-15T18:30:00.000Z"
+      },
+      {
+        "id": "84ce8405-a746-4ed7-a99a-03283b29894a",
+        "title": "Farmers market",
+        "startAt": "2031-05-17T07:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": "none",
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

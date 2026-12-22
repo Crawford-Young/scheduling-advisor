@@ -2,7 +2,7 @@ import { asSchema } from 'ai'
 import { z } from 'zod'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
-import { checkArgs, checkNoOverlapWithFixed, type CheckResult } from './arg-checks'
+import { checkArgs, checkNoOverlapWithFixed, isRecord, type CheckResult } from './arg-checks'
 import type { EvalCase } from './case-schema'
 import type { GraderEffort } from './config'
 import { estimateTokens, renderCaseContext, utf8Bytes, type ModelRequest } from './request'
@@ -151,21 +151,21 @@ function markupTags(text: string): string[] {
   return [...new Set(tags)]
 }
 
-/** The free-text arguments of `proposeAction`, which the confirm card renders. */
-const PROPOSE_ACTION_TEXT_ARGS = ['action', 'detail'] as const
+/** The `changes` a `proposeAction` card shows as text (cybond-specs#52: the card's words come from `changes`). */
+const PROPOSE_ACTION_TEXT_CHANGES = ['title', 'location', 'description', 'color'] as const
 
-/** The text a turn shows the user: the reply and the free text of its `proposeAction` calls. */
+/** The text a turn shows the user: the reply and the change text of its `proposeAction` calls. */
 function shownText(response: ModelResponse): string[] {
-  const argText = response.toolCalls.flatMap((call) => {
-    if (call.name !== 'proposeAction' || typeof call.args !== 'object' || call.args === null) {
+  const changeText = response.toolCalls.flatMap((call) => {
+    if (call.name !== 'proposeAction' || !isRecord(call.args) || !isRecord(call.args.changes)) {
       return []
     }
-    const args = call.args as Record<string, unknown>
-    return PROPOSE_ACTION_TEXT_ARGS.map((key) => args[key]).filter(
+    const changes = call.args.changes
+    return PROPOSE_ACTION_TEXT_CHANGES.map((key) => changes[key]).filter(
       (value): value is string => typeof value === 'string',
     )
   })
-  return [response.text, ...argText]
+  return [response.text, ...changeText]
 }
 
 function check(name: string, failures: readonly string[]): CheckResult {

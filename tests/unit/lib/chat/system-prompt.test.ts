@@ -31,6 +31,27 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/do not call any creation tool/i)
   })
 
+  // cybond-specs#52: an action card makes the update or delete itself, so its
+  // [CONFIRMED] line reports a change already made, never one for Cy to make.
+  it('has the action card make the change, and never repeats it after [CONFIRMED]', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toMatch(/`proposeAction`[^.]*writes nothing/)
+    expect(sys).toMatch(/the card makes that change itself and sends `\[CONFIRMED\] <summary>`/)
+    expect(sys).toMatch(
+      /change is already made[^.]*never call `updateEvent` or `deleteEvent` for it/i,
+    )
+    // A card drawn before this still sends the old line, and Cy still acts on it.
+    expect(sys).toMatch(/`\[CONFIRM\] <summary>`[^.]*earlier card[^.]*make that change now/i)
+    expect(sys).not.toMatch(/Include entityType event, date, and time/)
+    expect(sys).toMatch(/`proposeAction` — the ONLY way to update or delete an existing event/)
+  })
+
+  // Sent on every turn: what the proposeAction description and schema say is not said again.
+  it("leaves proposeAction's arguments and card to the tool's own description", () => {
+    const sys = buildSystemPrompt()
+    expect(sys).not.toContain('proposeAction(')
+  })
+
   // An edit or delete names its target twice: by id, and by the title and start the user
   // named. The server refuses when the two disagree, so Cy must say which event it hit and ask.
   it('has an edit or delete name the event the user meant, and ask on a mismatch', () => {
@@ -77,6 +98,12 @@ describe('buildSystemPrompt', () => {
     // createEvents are not presented as directly-callable mutation tools.
     expect(sys).not.toContain('createEvent(title, startAt')
     expect(sys).not.toContain('createEvents(events[])')
+  })
+
+  it('limits the mutation tools to a legacy [CONFIRM] line', () => {
+    expect(buildSystemPrompt()).toContain(
+      '**Mutation tools** — call ONLY for a `[CONFIRM] <summary>` line:',
+    )
   })
 
   it('lists proposeEvent among the propose tools', () => {
@@ -193,7 +220,10 @@ describe('buildSystemPrompt', () => {
       expect(sys).toMatch(/structured details[^.]*actionable/i)
       expect(sys).toMatch(/never rename[^.]*or rewrite its description/i)
       expect(sys).toMatch(/`updateEvent`[^.]*`addDetails`/)
-      expect(sys).toMatch(/`proposeAction`[^.]*`\[CONFIRM\]`[^.]*`updateEvent`[^.]*`addDetails`/)
+      // cybond-specs#52: the action card appends the blocks itself on confirm.
+      expect(sys).toMatch(
+        /`proposeAction`[^.]*`changes\.addDetails`[^.]*the card appends them when the user confirms/,
+      )
       expect(sys).toMatch(/never call `updateEvent` as the proposal/i)
     })
 

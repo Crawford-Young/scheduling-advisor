@@ -193,6 +193,22 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
+// proposeAction reads the event it names (cybond-specs#52): the caller's standup.
+vi.mock('@/server/chat-action-writes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/chat-action-writes')>()),
+  readChatTarget: vi.fn(async () => ({
+    title: 'Standup',
+    startAt: new Date('2027-01-05T09:00:00Z'),
+    endAt: new Date('2027-01-05T09:15:00Z'),
+    allDay: false,
+    location: null,
+    description: null,
+    color: null,
+    status: 'pending',
+    fixed: false,
+    details: null,
+  })),
+}))
 
 import { streamText } from 'ai'
 import { auth } from '@/auth'
@@ -202,9 +218,24 @@ import { acquireChatTurnLock } from '@/server/chat-turn-lock'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import { getCyMeasure } from '@/server/queries/cy-goals'
 import { ratelimit } from '@/lib/redis'
+import { actionCardSummary, confirmedLine, type ActionCardFields } from '@/lib/chat/card-signal'
 import { POST } from '@/app/api/chat/route'
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
+// A delete of the standup above, named the way proposeAction requires.
+// The card's words come from the stored row (cybond-specs#52), never from the model.
+const DELETE_STANDUP = {
+  entityType: 'event',
+  entityId: '6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f',
+  operation: 'delete',
+  expectedTitle: 'Standup',
+  expectedStart: '2027-01-05 09:00',
+}
+const LONG_UPDATE_STANDUP = {
+  ...DELETE_STANDUP,
+  operation: 'update',
+  changes: { description: 'Agenda\n'.repeat(200) },
+}
 const USAGE = {
   inputTokens: { total: 1000, noCache: 1000, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 200, text: 200, reasoning: 0 },
@@ -222,6 +253,7 @@ const DENY_STANDUP = '[DENY] Standup — 2027-01-05 09:00–10:00'
 const DENY_LUNCH = '[DENY] Lunch — 2027-01-05 12:00–13:00'
 /** The reply a turn that stopped at the standup card with no text stores. */
 const PROPOSED_STANDUP = 'Proposed: Standup — 2027-01-05 09:00–10:00'
+const PROPOSED_DELETE = 'Proposed: Delete Standup · 2027-01-05 · 09:00–09:15'
 const PROPOSED_LUNCH = 'Proposed: Lunch — 2027-01-05 12:00–13:00'
 /** `YYYY-MM-DD` at the head of an ISO instant. */
 const DATE_KEY_LENGTH = 10
@@ -330,12 +362,28 @@ function seed(rows: ReadonlyArray<readonly [string, unknown]>): void {
   }
 }
 
-/** The UI stream chunks of a response body, by type. */
-function chunkTypes(body: string): string[] {
+interface Chunk {
+  readonly type: string
+  readonly output?: unknown
+}
+
+function chunks(body: string): Chunk[] {
   return body
     .split('\n')
     .filter((line) => line.startsWith('data: {'))
-    .map((line) => (JSON.parse(line.slice('data: '.length)) as { type: string }).type)
+    .map((line) => JSON.parse(line.slice('data: '.length)) as Chunk)
+}
+
+/** The UI stream chunks of a response body, by type. */
+function chunkTypes(body: string): string[] {
+  return chunks(body).map(({ type }) => type)
+}
+
+/** What the response's one tool answered: the fields the action card draws from. */
+function cardOutput(body: string): ActionCardFields {
+  const answered = chunks(body).find(({ type }) => type === 'tool-output-available')
+  expect(answered?.output).toHaveProperty('version')
+  return answered!.output as ActionCardFields
 }
 
 beforeEach(() => {
@@ -403,17 +451,16 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
     // The viewer's zone is UTC here, and a measure entry may not be for a later day.
     const today = new Date().toISOString().slice(0, DATE_KEY_LENGTH)
     const run = { measureId: MEASURE_ID, value: 5, unit: 'km', date: today }
-    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
     model.plan = [
       toolStep([
         { id: 'c1', name: 'proposeMeasureEntry', input: run },
-        { id: 'c2', name: 'proposeAction', input: action },
+        { id: 'c2', name: 'proposeAction', input: DELETE_STANDUP },
       ]),
     ]
     await send('Log my run and drop the standup')
     expect(stored().at(-1)).toEqual({
       role: 'assistant',
-      content: `Proposed: Log 5 km for Running on ${today}\nProposed: Delete the standup · 2027-01-05`,
+      content: `Proposed: Log 5 km for Running on ${today}\n${PROPOSED_DELETE}`,
     })
   })
 
@@ -462,7 +509,7 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
         {
           id: 'c1',
           name: 'proposeAction',
-          input: { action: 'Delete the standup', entityType: 'event' },
+          input: DELETE_STANDUP,
         },
       ]),
     ]
@@ -554,6 +601,23 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     },
   )
 
+  // The line is built as the action card builds it, from the output the route
+  // streamed for it (tool-result-renderer.tsx): no model call follows a confirm.
+  it.each([
+    ['a delete', DELETE_STANDUP],
+    ['an update whose line is cut to fit', LONG_UPDATE_STANDUP],
+  ])("an action card's [CONFIRMED] line for %s asks no model", async (_, input) => {
+    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input }])]
+    const proposed = await send('Change my standup')
+    const line = confirmedLine(actionCardSummary(cardOutput(proposed.body)))
+    const answer = await send(line)
+    expect(model.calls).toBe(1)
+    expect(streamText).toHaveBeenCalledOnce()
+    expect(charges).toHaveBeenCalledOnce()
+    expect(stored().at(-1)).toEqual({ role: 'user', content: line })
+    expect(chunkTypes(answer.body)).toEqual(['start', 'finish'])
+  })
+
   it('a [CONFIRM] line still asks the model, which does the write', async () => {
     model.plan = [ANSWERED]
     await send('[CONFIRM] Delete the standup')
@@ -600,14 +664,14 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     ])
   })
 
+  // A card drawn before cybond-specs#52 still sends [CONFIRM], which the model acts on.
   it('an action proposed with no text: the confirm line names what is confirmed', async () => {
-    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
-    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input: action }]), ANSWERED]
+    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input: DELETE_STANDUP }]), ANSWERED]
     await send('Delete my standup')
     await send('[CONFIRM] Delete the standup · 2027-01-05')
     expect(lastModelTurns()).toEqual([
       { role: 'user', content: 'Delete my standup' },
-      { role: 'assistant', content: 'Proposed: Delete the standup · 2027-01-05' },
+      { role: 'assistant', content: PROPOSED_DELETE },
       { role: 'user', content: '[CONFIRM] Delete the standup · 2027-01-05' },
     ])
   })

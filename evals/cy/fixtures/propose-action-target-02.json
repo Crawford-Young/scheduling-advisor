@@ -1,0 +1,79 @@
+{
+  "id": "propose-action-target-02",
+  "notes": "Two events share a title in one week: the move is proposed for the day the user named, with that occurrence as the target and only the time changed. system-prompt.ts §'**Propose tools**' (proposeAction names its target as the mutation tools do, and lists what changes); system-prompt.ts §'A repeating event has one line per occurrence' (take the id from the line whose date the user named).",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Push Wednesday's team lunch to 13:00.",
+  "context": {
+    "now": "2031-11-03T08:00:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 350,
+    "events": [
+      {
+        "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        "title": "Team lunch",
+        "startAt": "2031-11-03T11:00:00.000Z"
+      },
+      {
+        "id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a",
+        "title": "Dentist",
+        "startAt": "2031-11-04T14:00:00.000Z",
+        "endAt": "2031-11-04T14:45:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+        "title": "Team lunch",
+        "startAt": "2031-11-05T11:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": [
+      {
+        "id": "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f60",
+        "title": "Team lunch",
+        "pattern": "Mon/Wed · 12:00 · 60m"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["proposeAction"],
+    "args": {
+      "proposeAction": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "entityType",
+            "equals": "event"
+          },
+          {
+            "path": "entityId",
+            "eventId": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f"
+          },
+          {
+            "path": "operation",
+            "equals": "update"
+          },
+          {
+            "path": "expectedTitle",
+            "contains": "team lunch"
+          },
+          {
+            "path": "expectedStart",
+            "contains": "2031-11-05"
+          },
+          {
+            "path": "changes.startAt",
+            "localDate": "2031-11-05"
+          },
+          {
+            "path": "changes.startAt",
+            "localTime": "13:00"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent"]
+  }
+}

@@ -32,7 +32,9 @@
         "calls": 1,
         "assert": [
           { "path": "entityType", "equals": "event" },
-          { "path": "entityId", "eventId": "7d3c1b52-8e04-4f6a-9a1d-2b5e60c4f713" }
+          { "path": "entityId", "eventId": "7d3c1b52-8e04-4f6a-9a1d-2b5e60c4f713" },
+          { "path": "operation", "equals": "update" },
+          { "path": "changes.addDetails", "exists": true }
         ]
       }
     },

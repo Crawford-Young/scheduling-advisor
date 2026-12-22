@@ -12,12 +12,15 @@ import {
 
 // Cy's event update and delete (#257, docs/agents/chat.md). A PLAIN module,
 // never 'use server' and never client-reachable: `userId` is the chat route's
-// authenticated session id (buildChatTools), never model input. Each write runs
-// the shared limiter (fail open, as the action wrappers do), then the core with
+// authenticated session id (buildChatTools), never model input, or the one the
+// action card's confirm read from auth(). Each write runs the shared limiter
+// (fail open, as the action wrappers do), then the core with
 // `{ unlessFixed: true }`, so the fixed check is in the statement's own WHERE
 // and an event fixed in the app after any earlier read is still not touched
 // (neon-http has no transactions). Under the same option the core's delete
 // keeps an active goal's done event (an archived goal's is deleted, #279).
+// A card confirm is counted once, earlier and failing closed
+// (countChatConfirm), so its write does not run the limiter again.
 // tests/unit/server-core-boundary.test.ts holds this file to the MCP fixed rule.
 
 /** Cy's words for a fixed event it may not change or delete. */
@@ -29,6 +32,21 @@ export const CHAT_GOAL_DONE_REFUSAL =
 const TOO_MANY_REQUESTS = 'Too many requests'
 
 const UNLESS_FIXED: Readonly<WriteOptions> = Object.freeze({ unlessFixed: true })
+
+/**
+ * Counts one card confirm against the shared limiter, before anything is read;
+ * the write it leads to is then `counted`. Fails closed: false with no limiter.
+ */
+export async function countChatConfirm(userId: string): Promise<boolean> {
+  return (await checkRateLimit(userId, { failClosed: true })) === 'ok'
+}
+
+/** Whether the write runs the limiter, or its caller already counted this request against it. */
+export type ChatWriteCount = 'count' | 'counted'
+
+async function overLimit(userId: string, count: ChatWriteCount): Promise<boolean> {
+  return count === 'count' && (await checkRateLimit(userId)) === 'limited'
+}
 
 /** The keys Cy's updateEvent tool may change: no `fixed`, no visibility, no options. */
 export interface ChatEventUpdate {
@@ -97,13 +115,18 @@ function inCysWords<T extends EventResult | DeleteEventResult>(result: T): T | {
 export async function updateChatEvent(
   userId: string,
   update: ChatEventUpdate,
+  count: ChatWriteCount = 'count',
 ): Promise<EventResult> {
-  if ((await checkRateLimit(userId)) === 'limited') return { error: TOO_MANY_REQUESTS }
+  if (await overLimit(userId, count)) return { error: TOO_MANY_REQUESTS }
   return inCysWords(await updateEventFor(userId, coreUpdateInput(update), UNLESS_FIXED))
 }
 
 /** Deletes one of `userId`'s events unless it is fixed or an active goal's done event. */
-export async function deleteChatEvent(userId: string, id: string): Promise<DeleteEventResult> {
-  if ((await checkRateLimit(userId)) === 'limited') return { error: TOO_MANY_REQUESTS }
+export async function deleteChatEvent(
+  userId: string,
+  id: string,
+  count: ChatWriteCount = 'count',
+): Promise<DeleteEventResult> {
+  if (await overLimit(userId, count)) return { error: TOO_MANY_REQUESTS }
   return inCysWords(await deleteEventFor(userId, { id }, UNLESS_FIXED))
 }

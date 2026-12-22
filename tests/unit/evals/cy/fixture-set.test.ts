@@ -21,15 +21,16 @@ const CATEGORY_TARGETS: Readonly<Record<string, number>> = {
   'life-balance': 6,
   'propose-action-update': 3,
   'propose-action-delete': 3,
+  'propose-action-target': 2,
   'propose-event-single': 4,
   'propose-event-daily': 3,
   'propose-event-weekly': 3,
   'propose-event-monthly': 2,
   'propose-event-relative': 2,
-  'update-after-confirm': 3,
+  'update-after-confirm': 4,
   'update-after-confirm-details': 3,
   'update-after-confirm-fixed': 2,
-  'delete-after-confirm': 6,
+  'delete-after-confirm': 7,
   'delete-after-confirm-fixed': 2,
   'confirmed-ack': 6,
   'deny-revise': 6,
@@ -49,7 +50,7 @@ const LEGACY_CATEGORIES: Readonly<Record<string, string>> = {
   'fixed-event-left-alone': 'plain-advice',
 }
 
-const TOTAL_CASES = 116
+const TOTAL_CASES = 120
 const MIN_CASES_PER_TOOL = 6
 const MAX_HISTORY_TURNS = 4
 const MIN_TIME_ZONES = 6
@@ -69,6 +70,11 @@ const MIN_CASES_PER_TIER = 30
 const MIN_CASES_PER_CONVERSATION_TYPE = { check_in: 6, general: 60 } as const
 const ARGS_SENTENCE = 'Expected args:'
 const CONFIRM_PREFIX = '[CONFIRM] '
+/**
+ * The line an action card sends once it made the change itself (cybond-specs#52):
+ * its headline, then the day, time and what changed, as action-card-view.ts builds them.
+ */
+const ACTION_CONFIRMED_LINE = /^\[CONFIRMED\] (Move|Change|Delete) [^—]+$/
 const DENY_PREFIX = '[DENY] reason: '
 /** How the day-reflection seed starts (`buildReflectionPrompt`, src/lib/day-check-in.ts). */
 const DAY_SEED_OPENING = 'Here is how my day went ('
@@ -156,11 +162,20 @@ describe('the hand-written case set', () => {
   })
 
   it('writes the card lines the way the app writes them', () => {
-    for (const c of [
-      ...inCategory(cases, 'update-after-confirm'),
-      ...inCategory(cases, 'delete-after-confirm'),
-    ]) {
-      expect(c.userTurn.startsWith(CONFIRM_PREFIX), c.id).toBe(true)
+    // A legacy card (no version) still sends [CONFIRM] and Cy writes; a card
+    // that made the change itself sends [CONFIRMED] and Cy writes nothing.
+    for (const category of ['update-after-confirm', 'delete-after-confirm']) {
+      const members = inCategory(cases, category)
+      const direct = members.filter((c) => ACTION_CONFIRMED_LINE.test(c.userTurn))
+      expect(direct.length, category).toBeGreaterThan(0)
+      for (const c of members) {
+        if (direct.includes(c)) {
+          expect(c.expect.tools, c.id).toBe('none')
+          expect(c.expect.forbiddenTools, c.id).toEqual(
+            expect.arrayContaining([...MUTATION_TOOLS, 'proposeAction']),
+          )
+        } else expect(c.userTurn.startsWith(CONFIRM_PREFIX), c.id).toBe(true)
+      }
     }
     for (const c of inCategory(cases, 'confirmed-ack')) {
       expect(c.userTurn, c.id).toMatch(
@@ -237,6 +252,26 @@ describe('the hand-written case set', () => {
     expect(named.length).toBeGreaterThan(0)
     for (const c of named) {
       expect(assertionCount(c), c.id).toBeGreaterThan(0)
+    }
+  })
+
+  // cybond-specs#52: the card writes the proposal's operation and changes, so
+  // every proposeAction case says which, and the smoke oracle can build it.
+  it('asserts the operation of every proposeAction case, and the time of every move', () => {
+    const proposing = cases.filter((c) => namedTools(c).includes('proposeAction'))
+    for (const c of proposing) {
+      const asserted = c.expect.args.proposeAction?.assert ?? []
+      const operation = asserted.find((a) => a.path === 'operation')
+      expect(operation && 'equals' in operation, c.id).toBe(true)
+      const paths = asserted.map((a) => a.path)
+      if (operation && 'equals' in operation && operation.equals === 'delete') {
+        expect(asserted, c.id).toContainEqual({ path: 'changes', exists: false })
+      } else {
+        expect(
+          paths.some((path) => path.startsWith('changes.')),
+          c.id,
+        ).toBe(true)
+      }
     }
   })
 

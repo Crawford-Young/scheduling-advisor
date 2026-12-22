@@ -302,6 +302,25 @@ describe('smoke replies', () => {
     expect(oracleReply(ack)!.text).toBe('Great, Haircut is on your calendar.')
     const bare = makeCase('bare', { tools: 'none' }, { userTurn: '[CONFIRMED] Haircut' })
     expect(oracleReply(bare)!.text).toBe('Great, Haircut is on your calendar.')
+    // An action card's line names a change it already made (cybond-specs#52).
+    const moved = makeCase(
+      'moved',
+      { tools: 'none' },
+      { userTurn: '[CONFIRMED] Move Haircut · 2031-06-04 · 12:00–12:45 · Was 2031-06-03 12:00' },
+    )
+    expect(oracleReply(moved)!.text).toBe('Done: Haircut is moved.')
+    const gone = makeCase(
+      'gone',
+      { tools: 'none' },
+      { userTurn: '[CONFIRMED] Delete Haircut · 2031-06-03' },
+    )
+    expect(oracleReply(gone)!.text).toBe('Done: Haircut is off your calendar.')
+    const changed = makeCase(
+      'changed',
+      { tools: 'none' },
+      { userTurn: '[CONFIRMED] Change Haircut' },
+    )
+    expect(oracleReply(changed)!.text).toBe('Done: Haircut is changed.')
 
     const fixed = makeCase(
       'fixed',
@@ -404,22 +423,61 @@ describe('smoke replies', () => {
     })
   })
 
-  it('uses the first listed tool it can build, and the request as the action of a proposal', () => {
+  it('uses the first listed tool it can build, and writes no card text into a proposal', () => {
     const evalCase = makeCase(
       'either',
-      { tools: ['showScheduleSuggestion', 'proposeAction'] },
+      {
+        tools: ['showScheduleSuggestion', 'proposeAction'],
+        args: {
+          proposeAction: {
+            assert: [
+              { path: 'changes.startAt', localDate: '2031-06-06' },
+              { path: 'changes.startAt', localTime: '18:00' },
+            ],
+          },
+        },
+      },
       { userTurn: 'Move my pottery class to Friday.' },
     )
     expect(oracleReply(evalCase)!.toolCalls).toEqual([
       {
         name: 'proposeAction',
         args: {
-          action: 'Move my pottery class to Friday.',
           entityType: 'event',
           entityId: EVENT_ID,
+          operation: 'update',
+          expectedTitle: 'Pottery class',
+          expectedStart: '2031-06-04 18:00',
+          changes: { startAt: '2031-06-06T18:00:00' },
         },
       },
     ])
+  })
+
+  // cybond-specs#52: a proposal names its operation and its target; the oracle
+  // takes the operation from the case, and builds none when the case says neither.
+  it('builds a proposed delete from an operation assertion, and no proposal without one', () => {
+    const remove = makeCase(
+      'drop',
+      {
+        tools: ['proposeAction'],
+        args: { proposeAction: { assert: [{ path: 'operation', equals: 'delete' }] } },
+      },
+      { userTurn: 'Cancel my pottery class.' },
+    )
+    expect(oracleReply(remove)!.toolCalls[0]!.args).toEqual({
+      entityType: 'event',
+      entityId: EVENT_ID,
+      operation: 'delete',
+      expectedTitle: 'Pottery class',
+      expectedStart: '2031-06-04 18:00',
+    })
+    const unsaid = makeCase(
+      'unsaid',
+      { tools: ['proposeAction'] },
+      { userTurn: 'Cancel my pottery class.' },
+    )
+    expect(oracleReply(unsaid)).toBeNull()
   })
 })
 

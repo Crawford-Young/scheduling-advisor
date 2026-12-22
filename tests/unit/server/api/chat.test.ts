@@ -129,6 +129,7 @@ vi.mock('@/server/actions/events', () => ({
 }))
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
+  CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
   updateChatEvent: vi.fn().mockResolvedValue({}),
   deleteChatEvent: vi.fn().mockResolvedValue({}),
 }))

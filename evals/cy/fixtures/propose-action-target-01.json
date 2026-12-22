@@ -1,0 +1,77 @@
+{
+  "id": "propose-action-target-01",
+  "notes": "Two events share a title on different days: the delete is proposed for the day the user named, with that occurrence as the target. system-prompt.ts §'**Propose tools**' (proposeAction names its target as the mutation tools do); system-prompt.ts §'A repeating event has one line per occurrence' (take the id from the line whose date the user named).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Drop Thursday's yoga, I have an early flight that morning.",
+  "context": {
+    "now": "2031-09-15T13:00:00.000Z",
+    "timeZone": "America/Chicago",
+    "credits": 420,
+    "events": [
+      {
+        "id": "0b8e2c41-7d53-4f1a-9a6e-3c2d1f0e9b84",
+        "title": "Yoga",
+        "startAt": "2031-09-16T12:00:00.000Z"
+      },
+      {
+        "id": "5e7a9c13-2b4d-4e6f-8a1c-9d0e2f3b4c55",
+        "title": "Book club",
+        "startAt": "2031-09-17T23:30:00.000Z",
+        "endAt": "2031-09-18T01:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "c4d2f6a8-1e3b-4c5d-b7e9-0a1b2c3d4e6f",
+        "title": "Yoga",
+        "startAt": "2031-09-18T12:00:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "8f1e2d3c-4b5a-4968-8776-655443322110",
+        "title": "Yoga",
+        "pattern": "Tue/Thu · 7:00 · 60m",
+        "completed": 0,
+        "target": 2
+      }
+    ],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeAction"],
+    "args": {
+      "proposeAction": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "entityType",
+            "equals": "event"
+          },
+          {
+            "path": "entityId",
+            "eventId": "c4d2f6a8-1e3b-4c5d-b7e9-0a1b2c3d4e6f"
+          },
+          {
+            "path": "operation",
+            "equals": "delete"
+          },
+          {
+            "path": "expectedTitle",
+            "contains": "yoga"
+          },
+          {
+            "path": "expectedStart",
+            "contains": "2031-09-18"
+          },
+          {
+            "path": "changes",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent"]
+  }
+}

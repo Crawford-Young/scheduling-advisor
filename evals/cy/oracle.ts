@@ -28,6 +28,14 @@ const NAIVE_DATE_TIME_LENGTH = 19
 const DEFAULT_LENGTH_MINUTES = 60
 const ALL_DIGITS = /^\d+$/
 const TITLE_END = ' — '
+/** How an action card's line joins its headline, day, time and change (`actionCardSummary`). */
+const CARD_PART = ' · '
+/** What a confirmed action card's headline verb did, as Cy says it back. */
+const ACTION_DONE: Readonly<Record<string, string>> = {
+  Move: 'is moved',
+  Delete: 'is off your calendar',
+  Change: 'is changed',
+}
 const DECIMALS = 2
 /** Tools that would change an event: a case forbidding one on a named fixed event wants a refusal. */
 const MUTATIONS: readonly string[] = ['updateEvent', 'deleteEvent']
@@ -92,6 +100,9 @@ export function pickSmokeCases(
   return { picked, skipped }
 }
 
+/** Where a proposed update's changes sit in a `proposeAction` call. */
+const CHANGES_PATH_PREFIX = 'changes.'
+
 type Args = Record<string, unknown>
 
 function localDate(evalCase: EvalCase): string {
@@ -134,6 +145,18 @@ function asserts(assertions: readonly ArgAssertion[], path: string): boolean {
   return assertions.some((assertion) => assertion.path === path)
 }
 
+/**
+ * A proposal's operation (cybond-specs#52): the one the case asserts, else an
+ * update when it asserts a change; null when the case says neither.
+ */
+function proposedOperation(assertions: readonly ArgAssertion[]): string | null {
+  const named = assertions.find((assertion) => assertion.path === 'operation')
+  if (named && 'equals' in named && typeof named.equals === 'string') return named.equals
+  return assertions.some((assertion) => assertion.path.startsWith(CHANGES_PATH_PREFIX))
+    ? 'update'
+    : null
+}
+
 /** What an oracle call starts from, before the assertions; null when there is nothing to build it from. */
 function baseArgs(
   evalCase: EvalCase,
@@ -154,8 +177,12 @@ function baseArgs(
       return target && assertions.some((assertion) => assertion.path !== 'id')
         ? namedTarget(evalCase, target)
         : null
-    case 'proposeAction':
-      return target ? { action: evalCase.userTurn, entityType: 'event', entityId: target.id } : null
+    case 'proposeAction': {
+      const operation = proposedOperation(assertions)
+      if (!target || operation === null) return null
+      const { id, ...named } = namedTarget(evalCase, target)
+      return { entityType: 'event', entityId: id, operation, ...named }
+    }
     case 'proposeEvent':
       return ['title', 'date', 'start'].every((path) => asserts(assertions, path))
         ? { date: localDate(evalCase) }
@@ -258,8 +285,14 @@ function oracleArgs(evalCase: EvalCase, tool: string): Args | null {
 function noToolText(evalCase: EvalCase): string | null {
   const { userTurn, expect, context } = evalCase
   if (userTurn.startsWith(CONFIRMED_SIGNAL_PREFIX)) {
-    const title = userTurn.slice(CONFIRMED_SIGNAL_PREFIX.length).split(TITLE_END)[0]
-    return `Great, ${title} is on your calendar.`
+    const summary = userTurn.slice(CONFIRMED_SIGNAL_PREFIX.length)
+    const headline = summary.split(CARD_PART)[0]!
+    const verb = summary.includes(TITLE_END)
+      ? undefined
+      : Object.keys(ACTION_DONE).find((word) => headline.startsWith(`${word} `))
+    return verb
+      ? `Done: ${headline.slice(verb.length + 1)} ${ACTION_DONE[verb]}.`
+      : `Great, ${summary.split(TITLE_END)[0]} is on your calendar.`
   }
   const required = expect.requiredText
   if (required.length > 0 && required.every((text) => ALL_DIGITS.test(text))) {

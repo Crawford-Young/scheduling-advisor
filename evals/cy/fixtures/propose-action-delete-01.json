@@ -71,6 +71,14 @@
           {
             "path": "entityId",
             "eventId": "59779ae9-b60a-4436-bc65-8adec89f08da"
+          },
+          {
+            "path": "operation",
+            "equals": "delete"
+          },
+          {
+            "path": "changes",
+            "exists": false
           }
         ]
       }
