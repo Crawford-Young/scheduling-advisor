@@ -22,6 +22,7 @@ import {
 } from 'ai'
 import { isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { proposalTrace, stopAfterProposal } from '@/lib/chat/proposal-stop'
+import { CAPPED_FINISH_REASON, isToolAnswer, stopAfterCappedStep } from '@/lib/chat/step-cap'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
@@ -81,9 +82,9 @@ const INTERRUPTED_FINISH_REASON = 'interrupted'
 // #894 owner ruling, "cap reply length": the output cap of each provider call
 // (one per step; adaptive thinking counts toward it). A scheduling reply runs
 // a few hundred tokens. A step that hits the cap finishes 'length', which ends
-// the turn (the SDK starts no step after it). With text or a tool call it is
-// an answered turn, charged like any other, never cut off; with neither it is
-// a blank turn, failed and uncharged (see `blank` below). Sized so a capped
+// the turn (stopAfterCappedStep). With text, or a tool call an earlier step
+// answered, it is an answered turn, charged like any other, never cut off; with
+// neither it is a blank turn, failed and uncharged (see `blank` below). Sized so a capped
 // turn ends inside the turn deadline: four short tool steps (~1,000 tokens
 // each) plus one capped step is ~8,100 tokens, ~205 s at a conservative 40
 // tokens/s (Opus; Sonnet is faster).
@@ -147,9 +148,9 @@ const ERROR_SENT_BEFORE_TURN_ENDED = 'chat error part sent before its turn ended
 const WAIT_OVER = Symbol('error part wait over')
 
 // A finished turn's reply as the person got it: its text, and whether a tool
-// call was answered in any step (a card, a chart, or work done). A call the
-// step cap cut off (finish 'length') is reported but never run, so it alone
-// gave the person nothing.
+// call was answered in any step (a card, a chart, or work done). The step that
+// hit the cap (finish 'length') ran none of its calls, even one the SDK answers
+// with an error for its cut input, so that step's calls do not count.
 interface TurnReply {
   readonly text: string
   readonly toolAnswered: boolean
@@ -527,6 +528,14 @@ export async function POST(req: NextRequest): Promise<Response> {
     // responseMessages aggregates every step, so multi-step tool turns still
     // yield their final assistant text. A reply that cannot be read has no
     // text stored (#886, below), and cannot skip the bump (#460).
+    // A step's tool answers make one tool message. The capped step, always the
+    // turn's last, ran none of its calls, so its message is left out.
+    const readToolAnswered = (): boolean => {
+      const answeredSteps = responseMessages.filter((m) => m.role === 'tool').length
+      const cappedAnswer =
+        finishReason === CAPPED_FINISH_REASON && finalStep.content.some(isToolAnswer)
+      return answeredSteps > (cappedAnswer ? 1 : 0)
+    }
     const readReply = (): TurnReply | null => {
       try {
         const replies = responseMessages.filter((m) => m.role === 'assistant')
@@ -535,7 +544,7 @@ export async function POST(req: NextRequest): Promise<Response> {
             .map((m) => extractText(m.content))
             .join('')
             .trim(),
-          toolAnswered: responseMessages.some((m) => m.role === 'tool'),
+          toolAnswered: readToolAnswered(),
         }
       } catch (err) {
         safeLogError('Failed to read the assistant reply — not stored', err)
@@ -560,7 +569,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     const reply =
       read === null ? null : { ...read, text: [read.text, trace].filter(Boolean).join('\n') }
     const assistantText = reply?.text ?? null
-    // A reply with no text and no tool call gave the person nothing: adaptive
+    // A reply with no text and no answered tool call gave the person nothing: adaptive
     // thinking used the whole step cap first (finish 'length'), or a step
     // ended with nothing said. It is failed like the turns below, so the
     // browser offers Retry (toClient) and its Retry runs, uncharged twice.
@@ -640,7 +649,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       model: tierConfig.model,
       // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
       // cybond-specs#52: a drawn proposal card is the turn's answer.
-      stopWhen: [isStepCount(mode.maxSteps), stopAfterProposal],
+      // #894: a step that hit the output cap is the turn's last.
+      stopWhen: [isStepCount(mode.maxSteps), stopAfterProposal, stopAfterCappedStep],
       maxOutputTokens: MAX_OUTPUT_TOKENS_PER_STEP,
       providerOptions: CHAT_PROVIDER_OPTIONS,
       tools: inputs.tools,
@@ -736,13 +746,15 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   // What this reader has seen of the reply: any text that is not blank, any
   // tool call's answer, any error part. A turn that finishes with none of them
-  // gave the person nothing, and its settle charges and stores none of it.
-  const seen = { text: false, toolAnswer: false, error: false }
+  // gave the person nothing, and its settle charges and stores none of it. The
+  // answers of the steps before the current one are kept apart, as a capped
+  // step's own do not count (readToolAnswered, above).
+  const seen = { text: false, toolAnswer: false, earlierToolAnswer: false, error: false }
   const finishedBlank = (finishReason: string): boolean =>
     finishReason !== REFUSED_FINISH_REASON &&
     finishReason !== FAILED_FINISH_REASON &&
     !seen.text &&
-    !seen.toolAnswer &&
+    !(finishReason === CAPPED_FINISH_REASON ? seen.earlierToolAnswer : seen.toolAnswer) &&
     !seen.error
   const toClient: Transformer<StreamPart, StreamPart> = {
     // A cut-off turn ends with a plain finish part, which useChat would show
@@ -762,7 +774,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     // straight through.
     async transform(part, controller) {
       if (part.type === 'text-delta' && part.text.trim() !== '') seen.text = true
-      else if (part.type === 'tool-result' || part.type === 'tool-error') seen.toolAnswer = true
+      else if (part.type === 'start-step') seen.earlierToolAnswer = seen.toolAnswer
+      else if (isToolAnswer(part)) seen.toolAnswer = true
       if (part.type === 'finish' && cutOff(part.finishReason)) {
         await turnEndedOrWaitOver()
         controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })

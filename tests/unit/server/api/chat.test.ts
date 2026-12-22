@@ -165,6 +165,7 @@ import { POST, maxDuration } from '@/app/api/chat/route'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import { stopAfterProposal } from '@/lib/chat/proposal-stop'
+import { stopAfterCappedStep } from '@/lib/chat/step-cap'
 
 const CACHED = { anthropic: { cacheControl: { type: 'ephemeral' } } }
 
@@ -362,7 +363,7 @@ describe('POST /api/chat', () => {
     ])
     // maxSteps 5 translates to a stopWhen step-count condition; a drawn
     // proposal card also ends the turn (cybond-specs#52).
-    expect(args.stopWhen).toEqual([{ __stepCount: 5 }, stopAfterProposal])
+    expect(args.stopWhen).toEqual([{ __stepCount: 5 }, stopAfterProposal, stopAfterCappedStep])
   })
 
   // cybond-specs#52: a later step caches through its newest tool result; the
@@ -446,6 +447,7 @@ describe('POST /api/chat', () => {
         responseMessages: [
           { role: 'assistant', content: [{ type: 'text', text: 'Here is your week: Mon' }] },
         ],
+        finalStep: { toolResults: [], content: [{ type: 'text', text: 'Here is your week: Mon' }] },
         usage: {
           inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
           outputTokens: 200,

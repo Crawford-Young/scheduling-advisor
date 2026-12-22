@@ -214,20 +214,30 @@ function toolTurn(model: string, toolUseId = 'toolu_1'): string {
   ])
 }
 
-/** A call the step cap cut off: no content_block_stop, then stop_reason max_tokens. */
-function cutToolTurn(model: string, name: string, partialJson: string): string {
-  return sse([
-    messageStart(model),
+/** Calls in a step that hit the cap, after any text; the last has no content_block_stop. */
+function cutToolTurn(
+  model: string,
+  calls: ReadonlyArray<readonly [name: string, partialJson: string]>,
+  text?: string,
+): string {
+  const first = text === undefined ? 0 : 1
+  const blocks = calls.flatMap(([name, partialJson], i) => [
     {
       type: 'content_block_start',
-      index: 0,
-      content_block: { type: 'tool_use', id: 'toolu_cut', name, input: {} },
+      index: first + i,
+      content_block: { type: 'tool_use', id: `toolu_cut_${i}`, name, input: {} },
     },
     {
       type: 'content_block_delta',
-      index: 0,
+      index: first + i,
       delta: { type: 'input_json_delta', partial_json: partialJson },
     },
+    ...(i < calls.length - 1 ? [{ type: 'content_block_stop', index: first + i }] : []),
+  ])
+  return sse([
+    messageStart(model),
+    ...(text === undefined ? [] : textBlock(0, text)),
+    ...blocks,
     ...messageEnd('max_tokens'),
   ])
 }
@@ -378,10 +388,19 @@ describe('/api/chat wire request', () => {
   })
 
   // From @ai-sdk/anthropic 4.0.126 a tool call the step cap cut off is reported
-  // as a call, with the input it had so far.
+  // as a call, with the input it had so far. The SDK runs no tool in that step,
+  // but answers a call whose cut input is invalid with an error. The capped step
+  // ends the turn (#894), and none of its calls count as answered.
   describe('a tool call cut off by the step cap', () => {
-    it('with no input yet: never run, a blank turn, uncharged, with the Retry error', async () => {
-      replies.push(cutToolTurn(SONNET_MODEL_ID, 'getGoals', ''))
+    const PARTIAL_INPUT = '{"title":"Gy'
+
+    it.each([
+      ['no input yet, for a tool that needs none', 'getGoals', ''],
+      ['no input yet, for a tool that needs some', 'proposeEvent', ''],
+      ['partial input', 'proposeEvent', PARTIAL_INPUT],
+      ['complete input', 'getGoals', '{}'],
+    ])('%s: one step, never run, uncharged, with the Retry error', async (_name, tool, input) => {
+      replies.push(cutToolTurn(SONNET_MODEL_ID, [[tool, input]]))
       const uiStream = await send()
       expect(requests).toHaveLength(1)
       expect(getCyGoals).not.toHaveBeenCalled()
@@ -389,18 +408,37 @@ describe('/api/chat wire request', () => {
       expect(uiStream).toContain('"type":"error"')
     })
 
-    it('with partial input: refused as invalid, and the next step answers', async () => {
+    it('beside a complete call in the same step: neither ran, so the same', async () => {
       replies.push(
-        cutToolTurn(SONNET_MODEL_ID, 'proposeEvent', '{"title":"Gy'),
-        textTurn(SONNET_MODEL_ID, 'Which day should the gym go on?'),
+        cutToolTurn(SONNET_MODEL_ID, [
+          ['getGoals', '{}'],
+          ['proposeEvent', PARTIAL_INPUT],
+        ]),
+      )
+      const uiStream = await send()
+      expect(requests).toHaveLength(1)
+      expect(getCyGoals).not.toHaveBeenCalled()
+      expect(storeChargedReply).not.toHaveBeenCalled()
+      expect(uiStream).toContain('"type":"error"')
+    })
+
+    it('after text: the text is the answer, charged once, with no error', async () => {
+      replies.push(cutToolTurn(SONNET_MODEL_ID, [['proposeEvent', PARTIAL_INPUT]], 'On it.'))
+      const uiStream = await send()
+      expect(requests).toHaveLength(1)
+      expect(uiStream).not.toContain('"type":"error"')
+      expect(storeChargedReply).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(storeChargedReply).mock.calls[0]![2]).toMatchObject({ content: 'On it.' })
+    })
+
+    it('after a step whose call was answered: that answer counts, charged once', async () => {
+      replies.push(
+        toolTurn(SONNET_MODEL_ID),
+        cutToolTurn(SONNET_MODEL_ID, [['proposeEvent', PARTIAL_INPUT]]),
       )
       const uiStream = await send()
       expect(requests).toHaveLength(2)
-      expect(requests[1]!.messages.at(-1)!.content.at(-1)).toMatchObject({
-        type: 'tool_result',
-        tool_use_id: 'toolu_cut',
-        is_error: true,
-      })
+      expect(getCyGoals).toHaveBeenCalledTimes(1)
       expect(uiStream).not.toContain('"type":"error"')
       expect(storeChargedReply).toHaveBeenCalledTimes(1)
     })
