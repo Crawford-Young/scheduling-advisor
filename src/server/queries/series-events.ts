@@ -64,7 +64,8 @@ export async function getSeriesEvents(
   const ofSeries = and(eq(events.userId, userId), eq(events.seriesId, open.seriesId))
   // Upcoming is not over yet (it ends after now, or starts after now with no
   // end, so one under way counts), or has no time (a to-do kept in the
-  // series), as the page's Upcoming group counts it; everything else is past.
+  // series); everything else is past. Unlike the page's Upcoming group, a
+  // completed event that is not over yet stays upcoming here.
   const upcoming = or(
     sql`coalesce(${events.endAt}, ${events.startAt}) > ${now.toISOString()}::timestamptz`,
     isNull(events.startAt),
