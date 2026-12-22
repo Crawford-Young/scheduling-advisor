@@ -372,6 +372,10 @@ describe('importedSeriesSince', () => {
     ...MASTER,
     recurrence: recurrence({ daysOfWeek: ['monday'], ...pattern }, range),
   })
+  const numbered = (numberOfOccurrences: number | null): Partial<Range> => ({
+    type: 'numbered',
+    numberOfOccurrences,
+  })
   const moved = (from: string, to: string): OutlookEvent => ({
     ...ONE_OFF,
     id: `moved-${from}`,
@@ -389,20 +393,65 @@ describe('importedSeriesSince', () => {
     // Two Mondays end 8 March, three on the 15th, four on the 22nd.
     ['a count used up', ending({ type: 'numbered', numberOfOccurrences: 2 }), false],
     ['a count with one to go', ending({ type: 'numbered', numberOfOccurrences: 4 }), true],
-    [
-      'a count only its occurrences can tell',
-      ending({ type: 'numbered', numberOfOccurrences: 2 }, { interval: 2 }),
-      true,
-    ],
+    // Every other week: the mapper cannot place it, so it gets its longest run, from 1 March.
+    ['an unmapped count used up', ending(numbered(1), { interval: 2 }), false],
+    ['an unmapped count that may not be', ending(numbered(2), { interval: 2 }), true],
+    ['a count it cannot read', ending(numbered(null), { interval: 2 }), true],
+    ['a count without an interval', ending(numbered(1), { interval: null }), true],
+    ['a count of an unknown pattern', ending(numbered(1), { type: 'lunar' }), true],
+    ['a count without a pattern', ending(numbered(1), { type: null }), true],
+    ['no end the mapper cannot place', ending({}, { interval: 2 }), true],
   ])('for a series with %s, keeps it: %s', (_, event, kept) => {
     expect(since(event)).toEqual(kept ? ['series='] : [])
   })
 
-  it.each([
+  it.each<[string, Partial<Range>, Partial<Pattern>?]>([
     ['a last date', { type: 'endDate', endDate: '2027-03-08' }],
     ['a count', { type: 'numbered', numberOfOccurrences: 2 }],
-  ])('counts the length of the last occurrence after %s', (_, range) => {
-    const event = { ...ending(range), end: at('2027-03-15T15:00:00') }
+    ['an unmapped count', { type: 'numbered', numberOfOccurrences: 1 }, { interval: 2 }],
+  ])('counts the length of the last occurrence after %s', (_, range, pattern) => {
+    const event = { ...ending(range, pattern), end: at('2027-03-15T15:00:00') }
+    expect(since(event)).toEqual(['series='])
+  })
+
+  it('gives an unmapped count a whole period more than its last occurrence needs', () => {
+    const lastOf = (type: string, count: number, startedOn: string): OutlookEvent => ({
+      ...MASTER,
+      start: at(`${startedOn}T14:00:00`),
+      end: at(`${startedOn}T15:00:00`),
+      recurrence: recurrence({ type, interval: 1 }, numbered(count)),
+    })
+    // The last occurrence of each is on or after 21 March, inside the window.
+    expect(since(lastOf('absoluteMonthly', 3, '2027-01-31'))).toEqual(['series='])
+    expect(since(lastOf('relativeMonthly', 3, '2027-01-26'))).toEqual(['series='])
+    expect(since(lastOf('absoluteYearly', 5, '2023-03-22'))).toEqual(['series='])
+    expect(since(lastOf('relativeYearly', 5, '2023-03-22'))).toEqual(['series='])
+    // And these ended years before it.
+    expect(since(lastOf('absoluteMonthly', 3, '2020-01-31'))).toEqual([])
+    expect(since(lastOf('relativeYearly', 3, '2015-03-22'))).toEqual([])
+  })
+
+  it('ends a counted series by its longest run when its deleted dates cannot be read', () => {
+    expect(since(ending(numbered(2)), { exceptions: [], cancelled: null })).toEqual([])
+    expect(since(ending(numbered(4)), { exceptions: [], cancelled: null })).toEqual(['series='])
+  })
+
+  it('keeps a series whose last date, far west of UTC, ends inside the window', () => {
+    // 23:30 on 19 March at UTC-12 is 11:30 on the 20th in UTC; the hour ends after 12:00.
+    const event = {
+      ...MASTER,
+      start: at('2027-03-06T11:30:00'),
+      end: at('2027-03-06T12:30:00'),
+      recurrence: recurrence(
+        { daysOfWeek: ['friday'] },
+        {
+          type: 'endDate',
+          startDate: '2027-03-05',
+          endDate: '2027-03-19',
+          recurrenceTimeZone: 'Dateline Standard Time',
+        },
+      ),
+    }
     expect(since(event)).toEqual(['series='])
   })
 

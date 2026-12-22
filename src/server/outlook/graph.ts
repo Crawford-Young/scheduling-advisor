@@ -29,8 +29,8 @@ import { callMicrosoft, type MicrosoftAnswer } from './http'
 // module: every function takes a live access token, which travels only in the
 // Authorization header and only to Graph. A page or a batched read that fails
 // throws: it must never look like a deletion. A list read while the calendar
-// changes can still miss an item, so its absence alone proves nothing: confirm
-// it with `getOutlookEvent` before anything is retired.
+// changes can still miss an item, so its absence alone proves nothing: the doc
+// says how to confirm it before anything is retired.
 // Model: docs/agents/outlook-import.md.
 
 const EVENTS_PAGE_SIZE = 500

@@ -85,6 +85,15 @@ const DATE_LENGTH = 'YYYY-MM-DD'.length
 const MS_PER_DAY = 86_400_000
 /** Past the end of a local date in every zone: the day itself, and up to 12 hours west of UTC. */
 const LOCAL_DATE_MARGIN_MS = 2 * MS_PER_DAY
+/** The longest each pattern waits between two occurrences, at an interval of one. */
+const PERIOD_DAYS: ReadonlyMap<string, number> = new Map([
+  ['daily', 1],
+  ['weekly', 7],
+  ['absoluteMonthly', 31],
+  ['relativeMonthly', 35],
+  ['absoluteYearly', 366],
+  ['relativeYearly', 371],
+])
 /** Graph's zoneless wall clock, with up to seven digits of fraction. */
 const GRAPH_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?$/
 const MIDNIGHT = 'T00:00:00.000Z'
@@ -379,15 +388,24 @@ const msOf = (at: calendar_v3.Schema$EventDateTime): number => Date.parse(at.dat
 
 /**
  * An instant by which the last occurrence of `series` (`master` as imported) is
- * surely over. Null when it has no end, or one only its occurrences can tell.
+ * surely over. Null when it has no end, or none that can be read. A count the
+ * mapper cannot place is given its longest possible run: Outlook moves a date a
+ * month lacks to that month's last day, so no period is skipped.
  */
 function seriesOverBy(master: OutlookEvent, series: ImportedEvent): number | null {
   const length = msOf(series.end!) - msOf(series.start!)
-  const { type, endDate } = master.recurrence!.range
+  const { pattern, range } = master.recurrence!
+  const { type, endDate, numberOfOccurrences } = range
   if (type === 'endDate') return Date.parse(endDate ?? '') + LOCAL_DATE_MARGIN_MS + length
   const mapping = mapGoogleRecurrence(series, UTC)
-  const until = mapping.kind === 'series' ? mapping.series.until : null
-  return until && until.getTime() + length
+  if (mapping.kind === 'series') {
+    const { until } = mapping.series
+    return until && until.getTime() + length
+  }
+  const period = PERIOD_DAYS.get(pattern.type ?? '')
+  if (type !== 'numbered' || !numberOfOccurrences || !pattern.interval || !period) return null
+  const longestRun = numberOfOccurrences * pattern.interval * period * MS_PER_DAY
+  return msOf(series.start!) + longestRun + length
 }
 
 /**
