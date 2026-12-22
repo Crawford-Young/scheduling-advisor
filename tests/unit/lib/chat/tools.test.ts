@@ -814,7 +814,7 @@ describe('buildChatTools (habits model)', () => {
       expect(mockSelect).not.toHaveBeenCalled()
     })
 
-    it.each(['2026-02-30', '2026-13-01', '2026-00-10'])(
+    it.each(['2026-02-30', '2026-02-29', '2026-04-31', '2026-13-01', '2026-00-10'])(
       'refuses an impossible date %s instead of rolling it over, without reading',
       async (weekStart) => {
         const result = await execute(
@@ -827,6 +827,18 @@ describe('buildChatTools (habits model)', () => {
         expect(mockSelect).not.toHaveBeenCalled()
       },
     )
+
+    it('accepts a leap day that exists: 2028-02-29 reads its Sunday-to-Sunday week', async () => {
+      mockOrderBy.mockResolvedValueOnce([])
+      // 2028-02-29 is a Tuesday, so its week opens on Sunday 2028-02-27.
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs),
+        'getWeekSchedule',
+        { weekStart: '2028-02-29' },
+      )
+
+      expect(result).toEqual({ weekStart: '2028-02-27T00:00:00.000Z', events: [] })
+    })
 
     it('returns a shape built field by field, with capped one-line block summaries', async () => {
       mockOrderBy.mockResolvedValueOnce([row()])
