@@ -107,7 +107,6 @@ export async function setDayRatingFor(
     return { error: note === undefined ? RATING_SAVE_FAILED : NOTE_SAVE_FAILED }
   }
   revalidatePath('/check-in')
-  revalidatePath('/reflections')
   revalidatePath('/calendar')
   if (!applied) return { error: DAY_CHANGED_ERROR }
   return { data: { date, rating: rating as DayRating } }

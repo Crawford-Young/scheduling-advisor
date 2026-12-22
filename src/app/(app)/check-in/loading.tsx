@@ -1,7 +1,7 @@
 import { ViewTransition } from 'react'
 import { Skeleton } from '@/lib/ui'
 
-// Mirrors the page: the back link and title, then the Today check-in.
+// Mirrors the page: the back link and title, the Today check-in, then Your days.
 export default function CheckInLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
@@ -12,6 +12,10 @@ export default function CheckInLoading(): React.JSX.Element {
         </div>
         <div data-testid="today-skeleton" className="space-y-4">
           <Skeleton className="h-7 w-56" />
+          <Skeleton className="h-40 w-full" />
+        </div>
+        <div data-testid="your-days-skeleton" className="space-y-4">
+          <Skeleton className="h-7 w-32" />
           <Skeleton className="h-40 w-full" />
         </div>
       </div>

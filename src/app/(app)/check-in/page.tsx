@@ -7,7 +7,8 @@ import { DayCheckIn, type DayCheckInProps } from '@/components/reflections/day-c
 import { BackLink } from '@/components/layout/back-link'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { getCheckInMeasures } from '@/server/queries/goals'
-import { getDayNote } from '@/server/queries/day-ratings'
+import { getYourDays } from '@/server/queries/day-ratings'
+import { YourDays } from '@/components/day-ratings/your-days'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { answerableEvents, type DayReflection } from '@/lib/day-check-in'
 import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
@@ -57,9 +58,10 @@ interface CheckInPageProps {
 
 /**
  * The daily check-in (cybond-specs#29), its own page since #804: today's
- * events to answer, the day's rating and its note. The sidebar and Me reach
- * it, and the calendar's evening card; the back link returns to where a link
- * said it came from (`?from=`), else to the Calendar the day belongs to.
+ * events to answer, the day's rating and its note, then "Your days", the past
+ * ratings (cybond-specs#34). The sidebar and Me reach it, and the calendar's
+ * evening card; the back link returns to where a link said it came from
+ * (`?from=`), else to the Calendar the day belongs to.
  */
 export default async function CheckInPage({
   searchParams,
@@ -67,17 +69,15 @@ export default async function CheckInPage({
   const session = await auth()
   if (!session?.user?.id) redirectToLoginAt('/check-in')
 
-  const [{ from }, reflection, offerCy] = await Promise.all([
+  const [{ from }, reflection, yourDays, offerCy] = await Promise.all([
     searchParams,
     getDayReflection(),
+    getYourDays(),
     canTalkToCy(session.user.id),
   ])
-  // Null only when signed out.
-  if (reflection === null) redirectToLoginAt('/check-in')
-  const [note, measureFields] = await Promise.all([
-    getDayNote(reflection.date),
-    dayMeasureFields(reflection),
-  ])
+  // Both are null only when signed out.
+  if (reflection === null || yourDays === null) redirectToLoginAt('/check-in')
+  const measureFields = await dayMeasureFields(reflection)
   const back = backTargetFor(from, BACK_TO_CALENDAR)
 
   return (
@@ -90,8 +90,15 @@ export default async function CheckInPage({
         <DayCheckIn
           reflection={reflection}
           canTalkToCy={offerCy}
-          note={note}
+          note={yourDays.notes[reflection.date] ?? null}
           measureFields={measureFields}
+        />
+        <YourDays
+          today={yourDays.today}
+          birthYear={yourDays.birthYear}
+          ratings={yourDays.ratings}
+          notes={yourDays.notes}
+          joined={yourDays.joined}
         />
       </StaggerReveal>
     </ViewTransition>

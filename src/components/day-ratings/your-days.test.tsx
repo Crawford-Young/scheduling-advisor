@@ -41,7 +41,7 @@ describe('YourDays', () => {
     expect(screen.queryByRole('tablist')).toBeNull()
     expect(screen.queryByRole('grid', { name: 'Your life in weeks' })).toBeNull()
     const link = within(section()).getByRole('link', { name: 'Settings' })
-    expect(link).toHaveAttribute('href', '/settings?from=reflections#profile')
+    expect(link).toHaveAttribute('href', '/settings?from=check-in#profile')
     expect(section()).toHaveTextContent(
       'Add your birth year in Settings to see your life in weeks.',
     )

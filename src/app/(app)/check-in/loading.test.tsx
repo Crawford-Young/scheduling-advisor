@@ -26,17 +26,19 @@ describe('CheckInLoading (#804)', () => {
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-exit', 'reveal-exit')
   })
 
-  // Matches the page: one max-w-2xl column, the back link and title, then the
-  // Today block 24px below.
-  it('mirrors the page: a header block, then the Today block', () => {
+  // Matches the page: one max-w-2xl column, the back link and title, the Today
+  // block, then Your days (cybond-specs#55), 24px apart.
+  it('mirrors the page: a header block, the Today block, then Your days', () => {
     render(<CheckInLoading />)
     const page = screen.getByTestId('view-transition').firstElementChild!
     expect(page).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
-    expect(page.children).toHaveLength(2)
-    const [header, today] = Array.from(page.children)
+    expect(page.children).toHaveLength(3)
+    const [header, today, yourDays] = Array.from(page.children)
     expect(header).toHaveAttribute('data-testid', 'header-skeleton')
     expect(header).toHaveClass('space-y-2')
     expect(today).toHaveAttribute('data-testid', 'today-skeleton')
     expect(today).toHaveClass('space-y-4')
+    expect(yourDays).toHaveAttribute('data-testid', 'your-days-skeleton')
+    expect(yourDays).toHaveClass('space-y-4')
   })
 })

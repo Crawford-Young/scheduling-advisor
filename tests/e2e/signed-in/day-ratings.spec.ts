@@ -25,7 +25,7 @@ import { recordServerActions } from '../support/server-actions'
 import { settle } from '../support/settle'
 
 // cybond-specs#34 against the real database: rate a day on /check-in and on
-// the calendar's evening card, see it coloured in /reflections' year heatmap, set and
+// the calendar's evening card, see it coloured in /check-in's year heatmap, set and
 // clear the birth year behind the life-in-weeks grid, and axe both views. Each
 // test signs in as its OWN fresh user (seedReflectionUser: three events today,
 // UTC, the reading block untracked), so no shared row changes and the evening
@@ -195,10 +195,9 @@ async function pinTheme(page: Page, theme: Theme): Promise<void> {
   await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
 }
 
-async function openReflections(page: Page, theme: Theme = 'dark'): Promise<void> {
-  await pinTheme(page, theme)
-  await page.goto('/reflections')
-  await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+/** /check-in, once its "Your days" heatmap (under the Today card) is drawn. */
+async function openYourDays(page: Page, theme: Theme = 'dark'): Promise<void> {
+  await openCheckIn(page, theme)
   await expect(yearGrid(page)).toBeVisible()
   await settle(page)
 }
@@ -321,7 +320,7 @@ test.beforeEach(() => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
 })
 
-test.describe('on /check-in and /reflections', () => {
+test.describe('rating today on /check-in', () => {
   test.use({ viewport: DESKTOP })
 
   test('rates today on the Today card, saves it, and edits it the same day', async ({
@@ -353,13 +352,11 @@ test.describe('on /check-in and /reflections', () => {
 
   for (const theme of THEMES) {
     test(`colours today's heatmap cell with its rating token, ${theme} theme`, async ({ page }) => {
-      await openReflections(page, theme)
+      await openYourDays(page, theme)
       await expect(todayCell(page)).not.toHaveAttribute('data-rating')
-      await openCheckIn(page, theme)
       await tapRating(checkIn(page), 4)
       await saveCheckIn(page)
-      // The save revalidates /reflections: its heatmap shows the rating.
-      await openReflections(page, theme)
+      // The save revalidates /check-in: the heatmap under the card shows the rating.
       await expect(todayCell(page)).toHaveAttribute('data-rating', '4')
       const colours = await paintedColours(todayCell(page), 'rating-4')
       expect(colours.fill).toEqual(colours.token)
@@ -374,7 +371,7 @@ test.describe('on /check-in and /reflections', () => {
       rater,
     }) => {
       await setBirthYearOf(rater.id, BIRTH_YEAR)
-      await openReflections(page, theme)
+      await openYourDays(page, theme)
       const notRated = yearGrid(page).locator('[data-cell]:not([data-rating])').first()
       expect((await paintedColours(notRated, 'muted-foreground')).contrast.fill).toBeGreaterThan(
         NON_TEXT_CONTRAST,
@@ -397,7 +394,7 @@ test.describe('catching up on earlier days', () => {
     rater,
   }) => {
     const missed = daysAgo(MISSED_DAYS_BACK)
-    await openReflections(page)
+    await openYourDays(page)
     await expect(dayCell(page, missed)).toHaveAttribute('data-state', 'missed')
     expect((await paintedColours(dayCell(page, missed), 'rating-none')).fill).toEqual(
       (await paintedColours(dayCell(page, missed), 'rating-none')).token,
@@ -422,7 +419,7 @@ test.describe('catching up on earlier days', () => {
     rater,
   }) => {
     const missed = daysAgo(MISSED_DAYS_BACK)
-    await openReflections(page)
+    await openYourDays(page)
     const rows = earlierDays(page).getByRole('button')
     // Every day from the one before yesterday back to day 30; today and the
     // unrated yesterday have their own cards.
@@ -456,7 +453,7 @@ test.describe('catching up on earlier days', () => {
   }) => {
     const rated = daysAgo(MISSED_DAYS_BACK)
     await seedDayRating(rater.id, rated, 2)
-    await openReflections(page)
+    await openYourDays(page)
     const row = earlierDays(page).getByRole('button', { name: new RegExp(`^${dayName(rated)}`) })
     await expect(row).toContainText('2 of 5, Hard')
     await expect(async () => {
@@ -483,7 +480,7 @@ test.describe('catching up on earlier days', () => {
     const tooOld = daysAgo(LAST_EDITABLE_DAYS_BACK + 1)
     const oldRated = daysAgo(LAST_EDITABLE_DAYS_BACK + 2)
     await seedDayRating(rater.id, oldRated, 4)
-    await openReflections(page)
+    await openYourDays(page)
     // Today is rated on its own card only, so its square never opens a sheet.
     await expect(dayCell(page, today())).not.toHaveAttribute('aria-haspopup')
     await expect(dayCell(page, daysAgo(LAST_EDITABLE_DAYS_BACK))).toHaveAttribute(
@@ -510,7 +507,7 @@ test.describe('catching up on earlier days', () => {
   })
 
   test('prompts ask about today and yesterday only', async ({ page, rater }) => {
-    await openReflections(page)
+    await openYourDays(page)
     const prompts = page.getByRole('region', { name: /^Catch up/ })
     await expect(prompts).toHaveCount(1)
     await expect(prompts).toHaveAccessibleName(CATCH_UP_NAME)
@@ -531,7 +528,7 @@ test.describe('catching up on earlier days', () => {
 
   test('days before sign-up are blank, never missed', async ({ page, rater }) => {
     await setSignedUpAt(rater.id, new Date())
-    await openReflections(page)
+    await openYourDays(page)
     await expect(dayCell(page, daysAgo(MISSED_DAYS_BACK))).toHaveCount(0)
     await expect(yearGrid(page).locator('[data-cell]')).toHaveCount(1)
     await expect(page.getByRole('region', { name: CATCH_UP_NAME })).toHaveCount(0)
@@ -557,7 +554,7 @@ test.describe('the day note at 375px', () => {
   }) => {
     const day = daysAgo(MISSED_DAYS_BACK)
     const NOTE = 'Slept badly, then a long walk fixed the afternoon.'
-    await openReflections(page)
+    await openYourDays(page)
     await openSheet(page, day)
     // No rating yet, so no note field: the note lives beside a rating.
     await expect(sheet(page).getByRole('textbox')).toHaveCount(0)
@@ -603,7 +600,7 @@ test.describe('the day note at 375px', () => {
   }) => {
     const day = daysAgo(MISSED_DAYS_BACK)
     await seedDayRating(rater.id, day, 4, 'A quiet day.')
-    await openReflections(page, 'light')
+    await openYourDays(page, 'light')
     await openSheet(page, day)
     await expect(noteField(page)).toHaveValue('A quiet day.')
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
@@ -693,7 +690,7 @@ test.describe('the day note at 375px', () => {
     const NOTE = 'First long run in months.\n<b>Legs</b> held up.'
     await seedDayRating(rater.id, withNote, 4, NOTE)
     await seedDayRating(rater.id, withoutNote, 2)
-    await openReflections(page)
+    await openYourDays(page)
 
     await openSheet(page, withNote)
     await expect(sheet(page).getByText(READ_ONLY_TEXT, { exact: true })).toBeVisible()
@@ -726,7 +723,7 @@ test.describe('the day note at 375px', () => {
     const day = daysAgo(MISSED_DAYS_BACK)
     const DRAFT = 'Typed, never pressed Save note.'
     await seedDayRating(rater.id, day, 4)
-    await openReflections(page)
+    await openYourDays(page)
     await openSheet(page, day)
     await noteField(page).fill(DRAFT)
     await page.keyboard.press('Escape')
@@ -782,11 +779,11 @@ test.describe('the birth year', () => {
   }
 
   test('set in Settings, it adds the weeks grid; cleared, the grid goes', async ({ page }) => {
-    await openReflections(page)
+    await openYourDays(page)
     await expect(yourDays(page).getByRole('tab')).toHaveCount(0)
     await expect(yourDays(page).getByRole('link', { name: 'Settings' })).toHaveAttribute(
       'href',
-      '/settings?from=reflections#profile',
+      '/settings?from=check-in#profile',
     )
 
     await page.goto('/settings')
@@ -796,7 +793,7 @@ test.describe('the birth year', () => {
     await enterBirthYear(page, String(BIRTH_YEAR))
     await saveSettings(page)
 
-    await openReflections(page)
+    await openYourDays(page)
     await yourDays(page).getByRole('tab', { name: 'Life in weeks' }).click()
     await expect(lifeGrid(page)).toBeVisible()
 
@@ -811,7 +808,7 @@ test.describe('the birth year', () => {
     await expect(page.getByLabel('Birth year', { exact: true })).toHaveValue('')
     await saveSettings(page)
 
-    await openReflections(page)
+    await openYourDays(page)
     await expect(yourDays(page).getByRole('tab')).toHaveCount(0)
     await expect(lifeGrid(page)).toHaveCount(0)
   })
@@ -824,9 +821,9 @@ for (const [width, viewport] of WIDTHS) {
     test.use({ viewport })
 
     for (const theme of THEMES) {
-      test(`/reflections, Year and Life in weeks, ${theme} theme`, async ({ page, rater }) => {
+      test(`/check-in, Year and Life in weeks, ${theme} theme`, async ({ page, rater }) => {
         await setBirthYearOf(rater.id, BIRTH_YEAR)
-        await openReflections(page, theme)
+        await openYourDays(page, theme)
         expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
@@ -841,10 +838,10 @@ for (const [width, viewport] of WIDTHS) {
       })
 
       // With E2E_SCREENSHOT_DIR set, the heatmap and the open sheet are saved.
-      test(`/reflections, the catch-up card and a missed day's sheet, ${theme} theme`, async ({
+      test(`/check-in, the catch-up card and a missed day's sheet, ${theme} theme`, async ({
         page,
       }) => {
-        await openReflections(page, theme)
+        await openYourDays(page, theme)
         await yourDays(page).scrollIntoViewIfNeeded()
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
@@ -865,7 +862,7 @@ for (const [width, viewport] of WIDTHS) {
       test(`the earlier-days list: 44 px rows, a missed day's sheet, ${theme} theme`, async ({
         page,
       }) => {
-        await openReflections(page, theme)
+        await openYourDays(page, theme)
         const list = earlierDays(page)
         await list.scrollIntoViewIfNeeded()
         const rows = list.getByRole('button')
@@ -890,7 +887,7 @@ for (const [width, viewport] of WIDTHS) {
       })
 
       // With E2E_SCREENSHOT_DIR set, the Today card and the read-only sheet are saved.
-      test(`/check-in's note field and an old day's read-only sheet on /reflections, ${theme} theme`, async ({
+      test(`/check-in's note field and an old day's read-only sheet, ${theme} theme`, async ({
         page,
         rater,
       }) => {
@@ -902,7 +899,7 @@ for (const [width, viewport] of WIDTHS) {
         await expectFitsWidth(page, checkIn(page), viewport.width)
         await expectNoAxeViolations(page)
         await shoot(page, `today-note-${width}-${theme}`)
-        await openReflections(page, theme)
+        await openYourDays(page, theme)
         await openSheet(page, old)
         await expect(sheet(page).getByText('Rain all day; read on the sofa.')).toBeVisible()
         await expectFitsWidth(page, sheet(page), viewport.width)

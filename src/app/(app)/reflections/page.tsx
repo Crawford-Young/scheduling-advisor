@@ -6,8 +6,6 @@ import { listConversations, type ConversationRow } from '@/server/queries/conver
 import { ConversationTable } from '@/components/reflections/conversation-table'
 import { ConversationFilters } from '@/components/reflections/conversation-filters'
 import { NewConversationButton } from '@/components/reflections/new-conversation-button'
-import { getYourDays } from '@/server/queries/day-ratings'
-import { YourDays } from '@/components/day-ratings/your-days'
 import { StaggerReveal } from '@/lib/ui'
 import { CheckInHashRedirect } from '@/components/reflections/check-in-hash-redirect'
 import { MemberAd } from '@/components/ads/member-ad'
@@ -33,9 +31,7 @@ export default async function ReflectionsPage({
   const { type, q } = await searchParams
   const filter = resolveFilter(type)
 
-  // getYourDays reads the whole rating history (for the life-in-weeks grid) only
-  // once a birth year is set, in its one select, so the page makes one round trip.
-  const [allConversations, yourDays] = await Promise.all([listConversations(), getYourDays()])
+  const allConversations = await listConversations()
   const conversations = allConversations
     .filter((c) => filter === 'all' || c.type === filter)
     .filter((c) => !q || (c.title ?? '').toLowerCase().includes(q.toLowerCase()))
@@ -48,26 +44,14 @@ export default async function ReflectionsPage({
             in-flow box and open a space-y gap for it. */}
         <div>
           <h1 className="sr-only">Reflections</h1>
-          {/* Sections 24px apart. The day check-in has its own page, /check-in (#804). */}
-          <StaggerReveal className="mx-auto max-w-5xl space-y-6">
-            {/* Data surface: the control row sits 16px over the table it filters. */}
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-3">
-                <ConversationFilters />
-                <NewConversationButton />
-              </div>
-              <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />
+          {/* Data surface: the control row sits 16px over the table it filters.
+              The day check-in and Your days are on /check-in (#804). */}
+          <StaggerReveal className="mx-auto max-w-5xl space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <ConversationFilters />
+              <NewConversationButton />
             </div>
-            {/* The owner's private ratings over time (cybond-specs#34) close the page. */}
-            {yourDays !== null && (
-              <YourDays
-                today={yourDays.today}
-                birthYear={yourDays.birthYear}
-                ratings={yourDays.ratings}
-                notes={yourDays.notes}
-                joined={yourDays.joined}
-              />
-            )}
+            <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />
           </StaggerReveal>
         </div>
       </ViewTransition>

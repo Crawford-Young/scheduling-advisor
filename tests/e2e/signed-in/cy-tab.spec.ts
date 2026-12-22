@@ -54,6 +54,7 @@ async function expectReflections(page: Page, listed: string = CHAT_FIXTURE_TITLE
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Reflections')
   await expect(page.getByRole('main').getByRole('link', { name: listed })).toBeVisible()
   await expect(page.getByRole('heading', { level: 2, name: /^Today · / })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Your days' })).toHaveCount(0)
   // No chat is open, new or resumed (the table's Preview column may quote a message).
   await expect(composer(page)).toHaveCount(0)
 }
