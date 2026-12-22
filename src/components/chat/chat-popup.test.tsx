@@ -313,6 +313,8 @@ describe('ChatPopup', () => {
       render(<ChatPopup />)
       openFab()
       const panel = await screen.findByTestId('chat-popup-panel')
+      // Its own view-transition group, so no route skeleton paints over it.
+      expect(panel).toHaveClass('vt-cy-chat-panel')
       // From md: 380x560 where it fits, otherwise the 24px open-edge gutter on
       // both sides and 56px from the top (topbar + gap) above the 24px bottom
       // gutter, so it never runs off-screen. Below md it spans the viewport
@@ -1565,6 +1567,7 @@ describe('ChatPopup', () => {
     it('hides the fab wrapper below md so only the tab bar opens chat', () => {
       render(<ChatPopup />)
       expect(screen.getByTestId('chat-fab-wrapper')).toHaveClass('max-md:hidden')
+      expect(screen.getByRole('button', { name: 'Open Cy' })).toHaveClass('vt-cy-chat-fab')
     })
 
     it('keeps New chat in the options menu, with no header button of its own', async () => {
