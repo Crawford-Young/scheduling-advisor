@@ -19,9 +19,22 @@ const MEASURE = {
   amount: '5 km',
 }
 
+interface FakePart {
+  readonly type: string
+  readonly toolName: string
+}
+
 function stepsEnding(...results: readonly FakeResult[]) {
+  return stepsWith(results, [])
+}
+
+/** A last step with these successful results and these content parts (where a thrown tool shows). */
+function stepsWith(results: readonly FakeResult[], content: readonly FakePart[]) {
   return {
-    steps: [{ toolResults: [] }, { toolResults: results }],
+    steps: [
+      { toolResults: [], content: [] },
+      { toolResults: results, content },
+    ],
   } as unknown as Parameters<typeof stopAfterProposal>[0]
 }
 
@@ -61,6 +74,59 @@ describe('stopAfterProposal', () => {
         ),
       ),
     ).toBe(false)
+  })
+
+  it('keeps going when a sibling proposal in the step answered an error', () => {
+    expect(
+      stopAfterProposal(
+        stepsEnding(
+          { toolName: 'proposeEvent', output: EVENT },
+          { toolName: 'proposeMeasureEntry', output: { error: 'No measure by that name' } },
+        ),
+      ),
+    ).toBe(false)
+  })
+
+  it('keeps going when a sibling write in the step was refused', () => {
+    for (const toolName of ['updateEvent', 'deleteEvent']) {
+      expect(
+        stopAfterProposal(
+          stepsEnding(
+            { toolName: 'proposeAction', output: { action: 'Move the gym session' } },
+            { toolName, output: { error: 'That event is fixed' } },
+          ),
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('keeps going when a sibling tool in the step threw', () => {
+    expect(
+      stopAfterProposal(
+        stepsWith(
+          [{ toolName: 'proposeEvent', output: EVENT }],
+          [
+            { type: 'tool-result', toolName: 'proposeEvent' },
+            { type: 'tool-error', toolName: 'getWeekSchedule' },
+          ],
+        ),
+      ),
+    ).toBe(false)
+  })
+
+  it('still stops when a sibling read answered a plain value', () => {
+    expect(
+      stopAfterProposal(
+        stepsWith(
+          [
+            { toolName: 'proposeEvent', output: EVENT },
+            { toolName: 'getStreak', output: 3 },
+            { toolName: 'getWeekSchedule', output: null },
+          ],
+          [{ type: 'tool-result', toolName: 'proposeEvent' }],
+        ),
+      ),
+    ).toBe(true)
   })
 
   it('keeps going after a step with only read tools', () => {

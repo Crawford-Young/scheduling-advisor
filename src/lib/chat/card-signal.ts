@@ -2,6 +2,10 @@
 // turn saying the write already happened. The person never typed it, so no
 // screen shows it. It is stored as plain text like any turn, so the text is
 // what identifies it, live and after a reload. Client-safe: no server imports.
+// cybond-specs#52: every line a card sends is built here, and names what the
+// card proposed.
+
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 
 /** How a confirm signal starts; the cards build it and the system prompt reads it. */
 export const CONFIRMED_SIGNAL_PREFIX = '[CONFIRMED] '
@@ -11,17 +15,118 @@ export function isHiddenSignal(text: string): boolean {
   return text.startsWith(CONFIRMED_SIGNAL_PREFIX)
 }
 
-/** The line a card sends when the person declines it and gives no reason. */
+/** The line a card sends when the person declines it and nothing names the proposal. */
 export const DENY_SIGNAL = '[DENY]'
+
+/** How an action card's confirm line starts; the model then makes the confirmed change. */
+const CONFIRM_SIGNAL_PREFIX = '[CONFIRM] '
+
+/** Sits between the summary and the person's words in a reasoned denial. */
+const DENY_REASON_MARKER = ' reason: '
+
+/** How a denial that names its proposal starts. */
+export const DENY_SIGNAL_PREFIX = `${DENY_SIGNAL} `
+const RECURRING_NOTE = ' (recurring)'
+const SUMMARY_PART_SEPARATOR = ' · '
+const CLIPPED_MARK = '…'
+
+/** The day and times an event line ends with, at their longest. */
+const LONGEST_EVENT_TAIL = ` — 2000-01-01 00:00–00:00${RECURRING_NOTE}`
+
+/**
+ * The longest summary a card names: an event title at its cap plus the day,
+ * the times and the recurring note. A measure line is shorter (its amount and
+ * name are capped well below an event title).
+ */
+export const MAX_CARD_SUMMARY_LENGTH = MAX_TITLE_LENGTH + LONGEST_EVENT_TAIL.length
+
+/** A little room past the longest card line, so a small wording change still fits. */
+const RECORD_ONLY_HEADROOM = 16
+
+/**
+ * cybond-specs#52: a record-only line skips the balance check, so one longer
+ * than any card builds takes the normal paid path instead of being stored free.
+ */
+export const MAX_RECORD_ONLY_LINE_LENGTH =
+  CONFIRMED_SIGNAL_PREFIX.length + MAX_CARD_SUMMARY_LENGTH + RECORD_ONLY_HEADROOM
+
+export interface EventCardFields {
+  readonly title: string
+  readonly date: string
+  readonly start: string
+  readonly end: string
+  readonly recurring: boolean
+}
+
+export interface MeasureCardFields {
+  readonly amount: string
+  readonly measureName: string
+  readonly date: string
+}
+
+export interface ActionCardFields {
+  readonly action: string
+  readonly date?: string
+  readonly time?: string
+  readonly detail?: string
+}
+
+/** What an event card proposes: `<title> — <date> <start>–<end>`, noting a series. */
+export function eventCardSummary({ title, date, start, end, recurring }: EventCardFields): string {
+  return `${title} — ${date} ${start}–${end}${recurring ? RECURRING_NOTE : ''}`
+}
+
+/** What a measure card proposes (`Log …`), or what it saved once confirmed (`Logged …`). */
+export function measureCardSummary(
+  { amount, measureName, date }: MeasureCardFields,
+  logged: boolean,
+): string {
+  return `${logged ? 'Logged' : 'Log'} ${amount} for ${measureName} on ${date}`
+}
+
+/** What an action card shows: the action, then its day, time and detail when it has them. */
+export function actionCardSummary({ action, date, time, detail }: ActionCardFields): string {
+  return [action, date, time, detail].filter(Boolean).join(SUMMARY_PART_SEPARATOR)
+}
+
+/** A summary cut to what a record-only line has room for. */
+function clipped(summary: string): string {
+  return summary.length > MAX_CARD_SUMMARY_LENGTH
+    ? `${summary.slice(0, MAX_CARD_SUMMARY_LENGTH - CLIPPED_MARK.length)}${CLIPPED_MARK}`
+    : summary
+}
+
+/** The line a card sends once its write has happened. */
+export function confirmedLine(summary: string): string {
+  return `${CONFIRMED_SIGNAL_PREFIX}${clipped(summary)}`
+}
+
+/** The line an action card sends on Confirm: the model makes the change it names, so it is whole. */
+export function confirmLine(summary: string): string {
+  return `${CONFIRM_SIGNAL_PREFIX}${summary}`
+}
+
+/**
+ * The line a card sends on Deny. It names the proposal, since a turn that
+ * ended at the card left the model no other trace of it, then the reason.
+ */
+export function denyLine(summary: string, reason: string): string {
+  const named = summary ? `${DENY_SIGNAL_PREFIX}${clipped(summary)}` : DENY_SIGNAL
+  return reason ? `${named}${DENY_REASON_MARKER}${reason}` : named
+}
 
 /**
  * cybond-specs#52: whether a card line only records an outcome. The card has
  * already written (or the person declined with nothing to add), so the server
- * stores the line for the next turn's history and asks the model nothing.
+ * stores the line for the next turn's history and asks the model nothing. The
+ * bare `[DENY]` older cards sent still counts. A reasoned denial, or any line
+ * longer than a card builds, gets a model call.
  */
 export function isRecordOnlySignal(text: string): boolean {
-  return (
-    text === DENY_SIGNAL ||
-    (text.startsWith(CONFIRMED_SIGNAL_PREFIX) && text.length > CONFIRMED_SIGNAL_PREFIX.length)
-  )
+  if (text.length > MAX_RECORD_ONLY_LINE_LENGTH) return false
+  if (text === DENY_SIGNAL) return true
+  if (text.startsWith(DENY_SIGNAL_PREFIX)) {
+    return text.slice(DENY_SIGNAL_PREFIX.length).trim() !== '' && !text.includes(DENY_REASON_MARKER)
+  }
+  return text.startsWith(CONFIRMED_SIGNAL_PREFIX) && text.length > CONFIRMED_SIGNAL_PREFIX.length
 }

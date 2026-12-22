@@ -1,8 +1,8 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { eq, and, isNull, gt, desc, asc, ne, sql, type SQL } from 'drizzle-orm'
-import { CONFIRMED_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
+import { eq, and, or, isNull, gt, desc, asc, ne, sql, type SQL } from 'drizzle-orm'
+import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL, DENY_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE, shownCutOffs } from '@/lib/chat/cut-off'
 import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
 import type { ModelTier } from '@/lib/chat/model-tiers'
@@ -60,15 +60,21 @@ export interface ConversationRow {
 }
 
 // What a preview may show. Not a cut-off marker (#894), not the empty reply row
-// of a charged tool-only turn (cybond-specs#48), not the hidden confirm signal
-// (#50). Any number of those can be newest, so the query leaves them out.
+// of a charged tool-only turn (cybond-specs#48), not a card's signal line: the
+// hidden confirm signal (#50) or a denial (cybond-specs#52). Any number of
+// those can be newest, so the query leaves them out.
 function seenIn(conversationId: string): SQL | undefined {
   const contentText = sql`coalesce(${messages.content} #>> '{}', '')`
+  const signalLine = or(
+    sql`starts_with(${contentText}, ${CONFIRMED_SIGNAL_PREFIX})`,
+    sql`${contentText} = ${DENY_SIGNAL}`,
+    sql`starts_with(${contentText}, ${DENY_SIGNAL_PREFIX})`,
+  )
   return and(
     eq(messages.conversationId, conversationId),
     ne(messages.role, CUT_OFF_ROLE),
     sql`${contentText} <> ''`,
-    sql`not (${messages.role} = 'user' and starts_with(${contentText}, ${CONFIRMED_SIGNAL_PREFIX}))`,
+    sql`not (${messages.role} = 'user' and ${signalLine})`,
   )
 }
 

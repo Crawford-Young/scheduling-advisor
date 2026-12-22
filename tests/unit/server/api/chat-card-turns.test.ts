@@ -1,7 +1,8 @@
 // cybond-specs#52: fewer model calls per card. A step that draws a proposal
 // card ends the turn, and a card line that only records what the card already
-// did ([CONFIRMED] ..., a bare [DENY]) is stored with no model call, for the
-// next turn's history to carry. The route against the REAL AI SDK streamText
+// did ([CONFIRMED] ..., a [DENY] naming the proposal with no reason, or the
+// bare [DENY] of older rows) is stored with no model call, for the next turn's
+// history to carry. The route against the REAL AI SDK streamText
 // and an offline mock model, over an in-memory messages table, so each case
 // counts the model calls, rows and charges a run of requests leaves behind.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -206,6 +207,10 @@ const LUNCH = { title: 'Lunch', date: '2027-01-05', start: '12:00', end: '13:00'
 const CONFIRMED_STANDUP = '[CONFIRMED] Standup — 2027-01-05 09:00–10:00'
 const CONFIRMED_RUN = '[CONFIRMED] Logged 5 km for Running on 2027-01-05'
 const MEASURE_ID = '7d1c2b4e-1111-4222-8333-444455556666'
+const DENY_STANDUP = '[DENY] Standup — 2027-01-05 09:00–10:00'
+const DENY_LUNCH = '[DENY] Lunch — 2027-01-05 12:00–13:00'
+/** Far longer than any line a card builds. */
+const OVER_LONG = 2_000
 
 interface ToolCall {
   readonly id: string
@@ -294,6 +299,8 @@ function chunkTypes(body: string): string[] {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // A zero balance queued for a request that never reads it must not leak into the next case.
+  vi.mocked(getTokenBalance).mockReset().mockResolvedValue(100)
   store.rows = []
   store.seq = 0
   model.plan = []
@@ -370,6 +377,24 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
     expect(charges).toHaveBeenCalledWith('u1', 2 * STEP_CHARGE)
   })
 
+  it('a drawn card beside a refused sibling lets the model explain the refusal', async () => {
+    vi.mocked(getCyMeasure).mockResolvedValueOnce(null)
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeEvent', input: STANDUP },
+        { id: 'c2', name: 'proposeMeasureEntry', input: { measureId: MEASURE_ID, value: 5 } },
+      ]),
+      textStep('The standup is ready; I could not find that measure.'),
+    ]
+    const answer = await send('Book a standup and log my run')
+    expect(model.calls).toBe(2)
+    expect(answer.body).toContain('"title":"Standup"')
+    expect(stored().at(-1)).toEqual({
+      role: 'assistant',
+      content: 'The standup is ready; I could not find that measure.',
+    })
+  })
+
   it('a read tool still gets its follow-up step', async () => {
     model.plan = [
       toolStep([{ id: 'c1', name: 'getWeekSchedule', input: {} }]),
@@ -384,7 +409,10 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
   it.each([
     ['a confirmed event', CONFIRMED_STANDUP],
     ['a logged measure', CONFIRMED_RUN],
-    ['a denial with no reason', '[DENY]'],
+    ['a denial naming the event card', DENY_STANDUP],
+    ['a denial naming the measure card', '[DENY] Log 5 km for Running on 2027-01-05'],
+    ['a denial naming the action card', '[DENY] Delete the standup · 2027-01-05'],
+    ['an older bare denial', '[DENY]'],
   ])('%s is stored with no model call and no charge', async (_, line) => {
     const answer = await send(line)
     expect(answer.status).toBe(200)
@@ -395,12 +423,26 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     expect(chunkTypes(answer.body)).toEqual(['start', 'finish'])
   })
 
-  it('a denial with a reason still gets a reply', async () => {
-    model.plan = [ANSWERED]
-    await send('[DENY] reason: too early')
-    expect(model.calls).toBe(1)
-    expect(charges).toHaveBeenCalledOnce()
-  })
+  it.each([`${DENY_STANDUP} reason: too early`, '[DENY] reason: too early'])(
+    'a denial with a reason still gets a reply: %j',
+    async (line) => {
+      model.plan = [ANSWERED]
+      await send(line)
+      expect(model.calls).toBe(1)
+      expect(charges).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each(['[CONFIRMED] ', '[DENY] '])(
+    'an over-long %j line takes the paid path: a 402 at zero balance, nothing stored',
+    async (prefix) => {
+      vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
+      const answer = await send(`${prefix}${'x'.repeat(OVER_LONG)}`)
+      expect(answer.status).toBe(402)
+      expect(stored()).toEqual([])
+      expect(model.calls).toBe(0)
+    },
+  )
 
   it('a [CONFIRM] line still asks the model, which does the write', async () => {
     model.plan = [ANSWERED]
@@ -424,7 +466,58 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     ])
   })
 
-  it('the next turn carries a bare denial to the model', async () => {
+  it('a card proposed with no text: the next request still names the declined proposal', async () => {
+    model.plan = [PROPOSE_STANDUP, ANSWERED]
+    await send('Book a standup')
+    await send(DENY_STANDUP)
+    await send('Later then')
+    expect(model.calls).toBe(2)
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: `Book a standup\n${DENY_STANDUP}\nLater then` },
+    ])
+  })
+
+  it('a card proposed with no text: a reasoned denial reaches the model with the proposal', async () => {
+    model.plan = [PROPOSE_STANDUP, ANSWERED]
+    await send('Book a standup')
+    await send(`${DENY_STANDUP} reason: too early`)
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: `Book a standup\n${DENY_STANDUP} reason: too early` },
+    ])
+  })
+
+  it('an action proposed with no text: the confirm line names what is confirmed', async () => {
+    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
+    model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input: action }]), ANSWERED]
+    await send('Delete my standup')
+    await send('[CONFIRM] Delete the standup · 2027-01-05')
+    expect(lastModelTurns()).toEqual([
+      { role: 'user', content: 'Delete my standup\n[CONFIRM] Delete the standup · 2027-01-05' },
+    ])
+  })
+
+  it('two cards denied in a row both reach the model', async () => {
+    model.plan = [
+      toolStep([
+        { id: 'c1', name: 'proposeEvent', input: STANDUP },
+        { id: 'c2', name: 'proposeEvent', input: LUNCH },
+      ]),
+      ANSWERED,
+    ]
+    await send('Book a standup and lunch')
+    await send(DENY_STANDUP)
+    await send(DENY_LUNCH)
+    await send('Neither works')
+    expect(stored().filter((row) => row.role === 'user')).toHaveLength(4)
+    expect(lastModelTurns()).toEqual([
+      {
+        role: 'user',
+        content: `Book a standup and lunch\n${DENY_STANDUP}\n${DENY_LUNCH}\nNeither works`,
+      },
+    ])
+  })
+
+  it('the next turn carries an older bare denial to the model', async () => {
     model.plan = [
       toolStep([{ id: 'c1', name: 'proposeEvent', input: STANDUP }], 'How about 9?'),
       ANSWERED,
