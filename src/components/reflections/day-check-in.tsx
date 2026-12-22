@@ -68,7 +68,7 @@ import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 // saved (the note, edited or not), so a rating picked before its answer came
 // back is saved alone; only text changed since stays beside that pick.
 //
-// A rating changed elsewhere (the calendar card, the reflections editor, Cy)
+// A rating changed elsewhere (the calendar card, Your days on this page, Cy)
 // wins over this card's pick, saved or not, as DayRatingEditor's does
 // (`useServerRatingMove`); the card's own save coming back revalidated keeps
 // it, and a move seen while a write is in flight is judged once it lands.

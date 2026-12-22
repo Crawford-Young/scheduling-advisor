@@ -3,10 +3,11 @@
 import { useEffect } from 'react'
 
 /**
- * Scrolls the section named by the URL hash (`/settings#integrations`) into view.
+ * Scrolls the section named by the URL hash (`/settings#integrations`,
+ * `/check-in#your-days`) into view.
  * On a soft navigation Next renders `loading.tsx` first; its scroll handler finds
  * no element for the hash, marks the hash handled and drops it, so nothing scrolls
- * once the real page arrives and the link looked like it just opened Settings.
+ * once the real page arrives and the link looked like it just opened the page.
  */
 export function ScrollToHash(): null {
   useEffect(() => {

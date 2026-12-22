@@ -17,8 +17,8 @@ import {
 } from './rating-styles'
 
 // Life in weeks (cybond-specs#34): one row per calendar year from the birth
-// year, 52 squares a row, out to the average life expectancy. The squares are
-// fluid, so the whole life fits a phone's width without scrolling sideways.
+// year, 52 squares a row, out to the average life expectancy. The squares and
+// gaps are a fixed 12px, so the grid is wider than the page and scrolls sideways.
 
 const SUMMARY_ID = 'your-life-summary'
 const AGE_LABEL_EVERY = 10
