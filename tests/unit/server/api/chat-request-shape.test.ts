@@ -31,22 +31,24 @@ interface WireRequest {
   readonly [key: string]: unknown
 }
 
-const { requests, betas, replies, warnings, fakeFetch, mockHistory, mockConvWhere } = vi.hoisted(() => {
-  const requests: WireRequest[] = []
-  const betas: string[][] = []
-  const replies: string[] = []
-  const warnings: unknown[] = []
-  const fakeFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
-    requests.push(JSON.parse(String(init?.body)) as WireRequest)
-    betas.push((new Headers(init?.headers).get('anthropic-beta') ?? '').split(','))
-    const body = replies.shift()
-    if (body === undefined) throw new Error('no canned reply left')
-    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
-  })
-  const mockHistory = vi.fn()
-  const mockConvWhere = vi.fn()
-  return { requests, betas, replies, warnings, fakeFetch, mockHistory, mockConvWhere }
-})
+const { requests, betas, replies, warnings, fakeFetch, mockHistory, mockConvWhere } = vi.hoisted(
+  () => {
+    const requests: WireRequest[] = []
+    const betas: string[][] = []
+    const replies: string[] = []
+    const warnings: unknown[] = []
+    const fakeFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body)) as WireRequest)
+      betas.push((new Headers(init?.headers).get('anthropic-beta') ?? '').split(','))
+      const body = replies.shift()
+      if (body === undefined) throw new Error('no canned reply left')
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    })
+    const mockHistory = vi.fn()
+    const mockConvWhere = vi.fn()
+    return { requests, betas, replies, warnings, fakeFetch, mockHistory, mockConvWhere }
+  },
+)
 
 vi.mock('@ai-sdk/anthropic', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@ai-sdk/anthropic')>()
