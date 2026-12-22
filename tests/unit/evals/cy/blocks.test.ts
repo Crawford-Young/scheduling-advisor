@@ -287,7 +287,9 @@ describe('grading reserve', () => {
     const results = mkdtempSync(path.join(tmpdir(), 'cy-reserve-'))
     const base = ['--cases', cases, '--results', results]
     const total = dollars((await run(['sweep', ...base])).lines, 'Worst case total:')
-    const cap = ['--cap-usd', (total * 0.9).toFixed(4)]
+    // Room after the measure for one case but not two: at 0.9 the margin was about
+    // 1% of the cap, so any growth of the chat tools left no case room at all.
+    const cap = ['--cap-usd', (total * 0.95).toFixed(4)]
     const capMicro = Math.floor(Number(cap[1]) * MICRO)
 
     expect((await run(['measure', ...base, ...cap, '--confirm-spend'])).code).toBe(EXIT_OK)

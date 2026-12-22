@@ -12,13 +12,14 @@ import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
 import { createEvent } from '@/server/actions/events'
 import { CHAT_FIXED_REFUSAL, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
 import { createEvents } from '@/server/actions/chat-mutations'
+import {
+  appendDetails,
+  eventVersion,
+  readChatTarget,
+  type ChatTargetRow,
+} from '@/server/chat-action-writes'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { cleanModelDetails } from '@/lib/chat/model-details'
-import {
-  detailBlocksSchema,
-  parseModelDetailBlocks,
-  type DetailBlock,
-} from '@/lib/schemas/detail-blocks'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { syncAfterRead } from '@/server/google-import/on-read'
 import { CHAT_ROUTE_MAX_DURATION_S } from '@/lib/chat/reply-pending'
@@ -29,15 +30,10 @@ import {
 } from '@/lib/chat/tool-definitions'
 
 export { CHAT_TOOL_NAMES, type ChatToolName }
-import { reportMessage } from '@/lib/report-error'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
 import { contextClock, formatContextStart, type ContextClock } from '@/lib/chat/context-format'
-import {
-  targetMismatch,
-  type EventTargetExpectation,
-  type StoredEventTarget,
-} from '@/lib/chat/event-target'
+import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-target'
 export type ChatToolSet = Record<ChatToolName, Tool>
 
 type EventRow = (typeof events)['$inferSelect']
@@ -169,12 +165,6 @@ function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
   return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)
 }
 
-/** The caller's own row an updateEvent or deleteEvent call targets, as the check reads it. */
-interface TargetRow extends StoredEventTarget {
-  readonly fixed: boolean
-  readonly details: unknown
-}
-
 /**
  * The caller's row the id points at, checked against the event the model
  * named (cybond-specs#51, `event-target.ts`), or a tool error: Not found when
@@ -189,48 +179,14 @@ async function checkedTarget(
   eventId: string,
   expected: EventTargetExpectation,
   timeZone: string,
-): Promise<TargetRow | ToolError> {
+): Promise<ChatTargetRow | ToolError> {
   // `eventId` is a guid already: the tool validated it before this read.
-  const [row] = await db
-    .select({
-      title: events.title,
-      startAt: events.startAt,
-      allDay: events.allDay,
-      fixed: events.fixed,
-      details: events.details,
-    })
-    .from(events)
-    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
-    .limit(1)
+  const row = await readChatTarget(userId, eventId)
   if (row === undefined) return NOT_FOUND
   const mismatch = targetMismatch(row, expected, timeZone)
   if (mismatch !== null) return { error: mismatch }
   if (row.fixed) return { error: CHAT_FIXED_REFUSAL }
   return row
-}
-
-/**
- * The target's stored list with `added` appended, re-validated whole (caps,
- * unique ids, one exercise block), or a tool error. Cy sees only summaries,
- * so it may only append: a stored list that no longer parses is refused
- * rather than overwritten. A concurrent edit between the read and the write
- * can be overwritten (no transactions).
- */
-function appendDetails(stored: unknown, added: readonly DetailBlock[]): DetailBlock[] | ToolError {
-  // The same diagram repair stored reads apply (#96), so a plan whose only fault is a
-  // now-invalid diagram still accepts an append, and the write stores the repaired list.
-  const dropped: string[] = []
-  const parsed = parseModelDetailBlocks(stored ?? [], (path) => dropped.push(path))
-  if (!parsed.success) {
-    return { error: "This event's stored details are invalid, so nothing can be added to them" }
-  }
-  // Reported like a stored read's drop (parseStoredDetails), so a repair leaves a trace.
-  for (const path of dropped) {
-    reportMessage(`Dropped an invalid diagram from stored details on event at ${path}`)
-  }
-  const merged = detailBlocksSchema.safeParse([...parsed.data, ...added])
-  if (!merged.success) return { error: `Invalid details: ${z.prettifyError(merged.error)}` }
-  return merged.data
 }
 
 /**
@@ -326,7 +282,34 @@ export function buildChatTools(
     // ── Propose tool ────────────────────────────────────────────────────────
     proposeAction: tool({
       ...CHAT_TOOL_DEFINITIONS.proposeAction,
-      execute: async (props) => props,
+      // Writes nothing (cybond-specs#52): it runs updateEvent's checks on the
+      // caller's own target and hands the card the change and the event's
+      // version. Confirm on the card makes the change, and the server checks
+      // the event again then (src/server/chat-action-writes.ts).
+      execute: async ({ expectedTitle, expectedStart, changes, ...card }) => {
+        const addDetails = changes?.addDetails
+        // An invalid addition fails before any read of the event.
+        const cleaned =
+          addDetails === undefined
+            ? undefined
+            : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
+        if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
+        if (!eventIdSchema.safeParse(card.entityId).success) return NOT_FOUND
+        const target = await checkedTarget(
+          userId,
+          card.entityId,
+          { expectedTitle, expectedStart },
+          timeZone,
+        )
+        if (isToolError(target)) return target
+        const version = eventVersion(target)
+        if (changes === undefined) return { ...card, version }
+        if (cleaned === undefined) return { ...card, changes, version }
+        // A present raw list always cleans to a present list.
+        const details = appendDetails(target.details, cleaned.details!)
+        if (isToolError(details)) return details
+        return { ...card, changes: { ...changes, addDetails: cleaned.details }, version }
+      },
     }),
     proposeEvent: tool({
       ...CHAT_TOOL_DEFINITIONS.proposeEvent,

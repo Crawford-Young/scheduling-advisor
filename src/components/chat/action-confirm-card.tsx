@@ -19,9 +19,22 @@ export interface ActionConfirmCardProps {
   readonly date?: string
   readonly time?: string
   readonly detail?: string
-  readonly onConfirm: () => void
+  /** Makes the change (cybond-specs#52), or sends a legacy card's line. */
+  readonly onConfirm: () => Promise<ActionConfirmOutcome>
   readonly onDeny: (reason: string) => void
 }
+
+/** A refusal or a failure: the plain message the card shows while it stays open. */
+export interface ActionConfirmRefusal {
+  readonly error: string
+}
+
+/**
+ * How a confirm ended: `'done'` once the change is made, `'open'` when it was
+ * set aside (an ended session or an older build: a notice says what to do and
+ * the card stays to confirm again), or a refusal shown on the card.
+ */
+export type ActionConfirmOutcome = 'done' | 'open' | ActionConfirmRefusal
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied'
 
@@ -36,13 +49,20 @@ export function ActionConfirmCard({
 }: ActionConfirmCardProps): React.JSX.Element {
   const [state, setState] = React.useState<CardState>('pending')
   const [reason, setReason] = React.useState('')
+  const [submitting, setSubmitting] = React.useState(false)
+  const [refusal, setRefusal] = React.useState<string | null>(null)
 
-  function handleConfirm(): void {
-    setState('confirmed')
-    onConfirm()
+  async function handleConfirm(): Promise<void> {
+    setSubmitting(true)
+    setRefusal(null)
+    const outcome = await onConfirm()
+    setSubmitting(false)
+    if (outcome === 'done') setState('confirmed')
+    else if (outcome !== 'open') setRefusal(outcome.error)
   }
 
   function handleDenyClick(): void {
+    setRefusal(null)
     setState('denying')
   }
 
@@ -88,6 +108,7 @@ export function ActionConfirmCard({
                 size="icon"
                 aria-label={`Confirm: ${action}`}
                 onClick={handleConfirm}
+                disabled={submitting}
                 className={CONFIRM_BUTTON_CLASS}
               >
                 <Check className="h-4 w-4" />
@@ -97,6 +118,7 @@ export function ActionConfirmCard({
                 size="icon"
                 aria-label={`Deny: ${action}`}
                 onClick={handleDenyClick}
+                disabled={submitting}
                 className={DENY_BUTTON_CLASS}
               >
                 <X className="h-4 w-4" />
@@ -112,6 +134,12 @@ export function ActionConfirmCard({
             </Badge>
           )}
         </div>
+
+        {refusal !== null && (
+          <p role="alert" className="text-destructive-text mt-2 text-xs">
+            {refusal}
+          </p>
+        )}
 
         {state === 'denying' && (
           <div className="mt-3 space-y-2">

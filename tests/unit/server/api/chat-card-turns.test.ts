@@ -193,6 +193,22 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
+// proposeAction reads the event it names (cybond-specs#52): the caller's standup.
+vi.mock('@/server/chat-action-writes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/chat-action-writes')>()),
+  readChatTarget: vi.fn(async () => ({
+    title: 'Standup',
+    startAt: new Date('2027-01-05T09:00:00Z'),
+    endAt: new Date('2027-01-05T09:15:00Z'),
+    allDay: false,
+    location: null,
+    description: null,
+    color: null,
+    status: 'pending',
+    fixed: false,
+    details: null,
+  })),
+}))
 
 import { streamText } from 'ai'
 import { auth } from '@/auth'
@@ -205,6 +221,15 @@ import { ratelimit } from '@/lib/redis'
 import { POST } from '@/app/api/chat/route'
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
+// A delete of the standup above, named the way proposeAction requires.
+const DELETE_STANDUP = {
+  action: 'Delete the standup',
+  entityType: 'event',
+  entityId: '6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f',
+  operation: 'delete',
+  expectedTitle: 'Standup',
+  expectedStart: '2027-01-05 09:00',
+}
 const USAGE = {
   inputTokens: { total: 1000, noCache: 1000, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 200, text: 200, reasoning: 0 },
@@ -403,7 +428,7 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
     // The viewer's zone is UTC here, and a measure entry may not be for a later day.
     const today = new Date().toISOString().slice(0, DATE_KEY_LENGTH)
     const run = { measureId: MEASURE_ID, value: 5, unit: 'km', date: today }
-    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
+    const action = { ...DELETE_STANDUP, date: '2027-01-05' }
     model.plan = [
       toolStep([
         { id: 'c1', name: 'proposeMeasureEntry', input: run },
@@ -462,7 +487,7 @@ describe('POST /api/chat: a proposal card ends the turn (cybond-specs#52)', () =
         {
           id: 'c1',
           name: 'proposeAction',
-          input: { action: 'Delete the standup', entityType: 'event' },
+          input: DELETE_STANDUP,
         },
       ]),
     ]
@@ -600,8 +625,9 @@ describe('POST /api/chat: a card line that only records (cybond-specs#52)', () =
     ])
   })
 
+  // A card drawn before cybond-specs#52 still sends [CONFIRM], which the model acts on.
   it('an action proposed with no text: the confirm line names what is confirmed', async () => {
-    const action = { action: 'Delete the standup', entityType: 'event', date: '2027-01-05' }
+    const action = { ...DELETE_STANDUP, date: '2027-01-05' }
     model.plan = [toolStep([{ id: 'c1', name: 'proposeAction', input: action }]), ANSWERED]
     await send('Delete my standup')
     await send('[CONFIRM] Delete the standup · 2027-01-05')

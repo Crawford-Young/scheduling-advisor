@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
 const mockInsertValues = vi.hoisted(() =>
@@ -227,5 +227,58 @@ describe('createEvents (mass tool)', () => {
     ])
     const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
     expect(valuesArg[0]).not.toHaveProperty('activityId')
+  })
+})
+
+// CI and the server run in UTC, which would hide a start read in the server's
+// own zone. Pinned to a zone with daylight saving, an instant must still be
+// stored as sent, on both sides of the change, and a start with no zone of its
+// own is refused rather than read in the server's.
+describe('createEvents in a server zone other than UTC', () => {
+  const SERVER_ZONE = 'America/New_York'
+  /** 09:00 in New York in summer (EDT, UTC-4) and in winter (EST, UTC-5). */
+  const SUMMER_NINE = '2031-06-10T13:00:00.000Z'
+  const WINTER_NINE = '2031-12-09T14:00:00.000Z'
+  const NINE_AM = 9
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('TZ', SERVER_ZONE)
+    mockInsertReturning.mockResolvedValue([insertedRow('e1')])
+    mockSelect.mockReturnValue({
+      from: () => ({ where: () => ({ limit: () => Promise.resolve([]) }) }),
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('stores each instant as sent, across daylight saving', async () => {
+    // The pin took: the process now reads these instants as 09:00 local.
+    expect(new Date(SUMMER_NINE).getHours()).toBe(NINE_AM)
+    expect(new Date(WINTER_NINE).getHours()).toBe(NINE_AM)
+
+    await createEvents({
+      events: [
+        { title: 'Summer standup', startAt: SUMMER_NINE, endAt: '2031-06-10T13:30:00.000Z' },
+        { title: 'Winter standup', startAt: WINTER_NINE, endAt: '2031-12-09T14:30:00.000Z' },
+      ],
+    })
+
+    const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect((valuesArg[0]!.startAt as Date).toISOString()).toBe(SUMMER_NINE)
+    expect((valuesArg[0]!.endAt as Date).toISOString()).toBe('2031-06-10T13:30:00.000Z')
+    expect((valuesArg[1]!.startAt as Date).toISOString()).toBe(WINTER_NINE)
+    expect((valuesArg[1]!.endAt as Date).toISOString()).toBe('2031-12-09T14:30:00.000Z')
+  })
+
+  it('refuses a start with no zone, so the server zone never reads it', async () => {
+    const result = await createEvents({
+      events: [{ title: 'Standup', startAt: '2031-06-10T09:00:00' }],
+    })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 })

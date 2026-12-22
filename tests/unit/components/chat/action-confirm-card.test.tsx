@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { axe } from 'jest-axe'
-import { ActionConfirmCard } from '@/components/chat/action-confirm-card'
+import { ActionConfirmCard, type ActionConfirmOutcome } from '@/components/chat/action-confirm-card'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 
 describe('ActionConfirmCard', () => {
@@ -10,7 +10,7 @@ describe('ActionConfirmCard', () => {
     entityType: 'habit' as const,
     date: 'June 1st',
     time: '7:00 AM',
-    onConfirm: vi.fn(),
+    onConfirm: vi.fn(async (): Promise<ActionConfirmOutcome> => 'done'),
     onDeny: vi.fn(),
   }
 
@@ -31,7 +31,7 @@ describe('ActionConfirmCard', () => {
   })
 
   it('calls onConfirm when checkmark clicked', () => {
-    const onConfirm = vi.fn()
+    const onConfirm = vi.fn(async (): Promise<ActionConfirmOutcome> => 'done')
     render(<ActionConfirmCard {...baseProps} onConfirm={onConfirm} />)
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     expect(onConfirm).toHaveBeenCalledOnce()
@@ -69,10 +69,10 @@ describe('ActionConfirmCard', () => {
     expect(onDeny).toHaveBeenCalledWith('')
   })
 
-  it('shows confirmed state after confirm', () => {
+  it('shows confirmed state after confirm', async () => {
     render(<ActionConfirmCard {...baseProps} />)
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
-    expect(screen.getByText(/confirmed/i)).toBeInTheDocument()
+    expect(await screen.findByText(/confirmed/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /confirm/i })).not.toBeInTheDocument()
   })
 
@@ -157,10 +157,10 @@ describe('ActionConfirmCard', () => {
     },
   )
 
-  it('marks a confirmed action in the accent-subtle tone and a declined one in the destructive text tone', () => {
+  it('marks a confirmed action in the accent-subtle tone and a declined one in the destructive text tone', async () => {
     const { unmount } = render(<ActionConfirmCard {...baseProps} />)
     fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
-    expect(screen.getByText('Confirmed')).toHaveClass(
+    expect(await screen.findByText('Confirmed')).toHaveClass(
       'bg-accent-subtle',
       'text-accent-subtle-foreground',
     )
@@ -180,7 +180,91 @@ describe('ActionConfirmCard', () => {
     )
     expect(await axe(document.body)).toHaveNoViolations()
     fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+    await screen.findByText('Confirmed')
     expect(await axe(document.body)).toHaveNoViolations()
+  })
+
+  // cybond-specs#52: the card makes the change itself, so the confirm is a
+  // request that can be refused (fixed, changed since, gone) or fail.
+  describe('when the confirm is a write', () => {
+    function deferred(): {
+      readonly promise: Promise<ActionConfirmOutcome>
+      readonly resolve: (outcome: ActionConfirmOutcome) => void
+    } {
+      let resolve: (outcome: ActionConfirmOutcome) => void = () => undefined
+      const promise = new Promise<ActionConfirmOutcome>((done) => {
+        resolve = done
+      })
+      return { promise, resolve }
+    }
+
+    it('disables Confirm and Deny while the write is in flight', async () => {
+      const pending = deferred()
+      render(<ActionConfirmCard {...baseProps} onConfirm={() => pending.promise} />)
+      fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+      expect(screen.getByRole('button', { name: /^confirm/i })).toBeDisabled()
+      expect(screen.getByRole('button', { name: /^deny/i })).toBeDisabled()
+      pending.resolve('done')
+      expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    })
+
+    it('stays open with the refusal as a plain alert, and can be tried again', async () => {
+      const onConfirm = vi
+        .fn<() => Promise<ActionConfirmOutcome>>()
+        .mockResolvedValueOnce({ error: 'That event changed. Ask Cy again.' })
+        .mockResolvedValueOnce('done')
+      render(<ActionConfirmCard {...baseProps} onConfirm={onConfirm} />)
+      fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'That event changed. Ask Cy again.',
+      )
+      expect(screen.getByRole('alert')).toHaveClass('text-destructive-text')
+      expect(screen.queryByText('Confirmed')).not.toBeInTheDocument()
+      // Still open: Confirm (to try again) and Deny (to tell Cy) are both there.
+      expect(screen.getByRole('button', { name: /^deny/i })).toBeEnabled()
+      fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+      expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(onConfirm).toHaveBeenCalledTimes(2)
+    })
+
+    it('can still be declined after a refusal', async () => {
+      const onDeny = vi.fn()
+      render(
+        <ActionConfirmCard
+          {...baseProps}
+          onConfirm={async () => ({ error: 'Nope.' })}
+          onDeny={onDeny}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+      await screen.findByRole('alert')
+      fireEvent.click(screen.getByRole('button', { name: /^deny/i }))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /send/i }))
+      expect(onDeny).toHaveBeenCalledWith('')
+      expect(screen.getByText('Declined')).toBeInTheDocument()
+    })
+
+    it('stays pending with no message when the confirm is set aside (signed out)', async () => {
+      const onConfirm = vi.fn(async (): Promise<ActionConfirmOutcome> => 'open')
+      render(<ActionConfirmCard {...baseProps} onConfirm={onConfirm} />)
+      fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+      await waitFor(() => expect(screen.getByRole('button', { name: /^confirm/i })).toBeEnabled())
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.queryByText('Confirmed')).not.toBeInTheDocument()
+    })
+
+    it('has no axe violations with a refusal showing', async () => {
+      render(
+        <main>
+          <ActionConfirmCard {...baseProps} onConfirm={async () => ({ error: 'Nope.' })} />
+        </main>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+      await screen.findByRole('alert')
+      expect(await axe(document.body)).toHaveNoViolations()
+    })
   })
 
   it('renders detail when provided', () => {

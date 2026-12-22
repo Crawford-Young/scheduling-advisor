@@ -25,6 +25,7 @@ vi.mock('@/server/actions/events', () => ({
   ),
 }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
+vi.mock('@/server/actions/chat-action', () => ({ confirmProposedAction: vi.fn() }))
 vi.mock('@/components/chat/use-day-events', () => ({
   useDayEvents: () => ({
     range: { startHour: 6, endHour: 22 },

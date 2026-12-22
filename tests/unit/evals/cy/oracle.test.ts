@@ -407,7 +407,17 @@ describe('smoke replies', () => {
   it('uses the first listed tool it can build, and the request as the action of a proposal', () => {
     const evalCase = makeCase(
       'either',
-      { tools: ['showScheduleSuggestion', 'proposeAction'] },
+      {
+        tools: ['showScheduleSuggestion', 'proposeAction'],
+        args: {
+          proposeAction: {
+            assert: [
+              { path: 'changes.startAt', localDate: '2031-06-06' },
+              { path: 'changes.startAt', localTime: '18:00' },
+            ],
+          },
+        },
+      },
       { userTurn: 'Move my pottery class to Friday.' },
     )
     expect(oracleReply(evalCase)!.toolCalls).toEqual([
@@ -417,9 +427,40 @@ describe('smoke replies', () => {
           action: 'Move my pottery class to Friday.',
           entityType: 'event',
           entityId: EVENT_ID,
+          operation: 'update',
+          expectedTitle: 'Pottery class',
+          expectedStart: '2031-06-04 18:00',
+          changes: { startAt: '2031-06-06T18:00:00' },
         },
       },
     ])
+  })
+
+  // cybond-specs#52: a proposal names its operation and its target; the oracle
+  // takes the operation from the case, and builds none when the case says neither.
+  it('builds a proposed delete from an operation assertion, and no proposal without one', () => {
+    const remove = makeCase(
+      'drop',
+      {
+        tools: ['proposeAction'],
+        args: { proposeAction: { assert: [{ path: 'operation', equals: 'delete' }] } },
+      },
+      { userTurn: 'Cancel my pottery class.' },
+    )
+    expect(oracleReply(remove)!.toolCalls[0]!.args).toEqual({
+      action: 'Cancel my pottery class.',
+      entityType: 'event',
+      entityId: EVENT_ID,
+      operation: 'delete',
+      expectedTitle: 'Pottery class',
+      expectedStart: '2031-06-04 18:00',
+    })
+    const unsaid = makeCase(
+      'unsaid',
+      { tools: ['proposeAction'] },
+      { userTurn: 'Cancel my pottery class.' },
+    )
+    expect(oracleReply(unsaid)).toBeNull()
   })
 })
 

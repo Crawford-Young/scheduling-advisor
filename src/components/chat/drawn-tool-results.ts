@@ -5,8 +5,9 @@ import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
  * read tools `getWeekSchedule`/`getHabits` and the write tools
  * `createEvent(s)`/`updateEvent`/`deleteEvent`) only feeds the model and
  * renders as nothing; a `proposeMeasureEntry` output is drawn only when it is
- * a proposal, never when the tool refused, and a `proposeEvent` output that is
- * a tool error (a template that is not the caller's) is not drawn. A plain
+ * a proposal, never when the tool refused, and a `proposeEvent` or
+ * `proposeAction` output that is a tool error (a template that is not the
+ * caller's, an event that is fixed or not found) is not drawn. A plain
  * module, so the message list can ask without
  * pulling in the renderer's card and server-action imports; the renderer gates
  * on the same predicate, so the two cannot drift.
@@ -31,7 +32,11 @@ const DRAWN_TOOL_NAMES: ReadonlySet<string> = new Set([
 ])
 
 export const MEASURE_PROPOSAL_TOOL_NAME = 'proposeMeasureEntry'
-const EVENT_PROPOSAL_TOOL_NAME = 'proposeEvent'
+/** Proposal tools whose refusal is an error for the model, never a card. */
+const REFUSABLE_PROPOSAL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'proposeEvent',
+  'proposeAction',
+])
 
 /** A tool's refusal (`{ error }`): an answer for the model, never a card. */
 export function isToolError(result: unknown): boolean {
@@ -41,6 +46,6 @@ export function isToolError(result: unknown): boolean {
 /** Whether `ToolResultRenderer` draws anything for this output of this tool. */
 export function rendersToolResult(toolName: string, result?: unknown): boolean {
   if (toolName === MEASURE_PROPOSAL_TOOL_NAME) return parseMeasureProposal(result) !== null
-  if (toolName === EVENT_PROPOSAL_TOOL_NAME && isToolError(result)) return false
+  if (REFUSABLE_PROPOSAL_TOOL_NAMES.has(toolName) && isToolError(result)) return false
   return DRAWN_TOOL_NAMES.has(toolName)
 }

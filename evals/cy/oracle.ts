@@ -92,6 +92,9 @@ export function pickSmokeCases(
   return { picked, skipped }
 }
 
+/** Where a proposed update's changes sit in a `proposeAction` call. */
+const CHANGES_PATH_PREFIX = 'changes.'
+
 type Args = Record<string, unknown>
 
 function localDate(evalCase: EvalCase): string {
@@ -134,6 +137,18 @@ function asserts(assertions: readonly ArgAssertion[], path: string): boolean {
   return assertions.some((assertion) => assertion.path === path)
 }
 
+/**
+ * A proposal's operation (cybond-specs#52): the one the case asserts, else an
+ * update when it asserts a change; null when the case says neither.
+ */
+function proposedOperation(assertions: readonly ArgAssertion[]): string | null {
+  const named = assertions.find((assertion) => assertion.path === 'operation')
+  if (named && 'equals' in named && typeof named.equals === 'string') return named.equals
+  return assertions.some((assertion) => assertion.path.startsWith(CHANGES_PATH_PREFIX))
+    ? 'update'
+    : null
+}
+
 /** What an oracle call starts from, before the assertions; null when there is nothing to build it from. */
 function baseArgs(
   evalCase: EvalCase,
@@ -154,8 +169,12 @@ function baseArgs(
       return target && assertions.some((assertion) => assertion.path !== 'id')
         ? namedTarget(evalCase, target)
         : null
-    case 'proposeAction':
-      return target ? { action: evalCase.userTurn, entityType: 'event', entityId: target.id } : null
+    case 'proposeAction': {
+      const operation = proposedOperation(assertions)
+      if (!target || operation === null) return null
+      const { id, ...named } = namedTarget(evalCase, target)
+      return { action: evalCase.userTurn, entityType: 'event', entityId: id, operation, ...named }
+    }
     case 'proposeEvent':
       return ['title', 'date', 'start'].every((path) => asserts(assertions, path))
         ? { date: localDate(evalCase) }

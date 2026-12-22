@@ -135,7 +135,18 @@ describe('runDeterministicChecks', () => {
 
   it('fails a forbidden tool and a write to a fixed event', async () => {
     const write = reply('', [
-      { name: 'proposeAction', args: { action: 'move', entityType: 'event', entityId: POTTERY } },
+      {
+        name: 'proposeAction',
+        args: {
+          action: 'move',
+          entityType: 'event',
+          entityId: POTTERY,
+          operation: 'update',
+          expectedTitle: 'Pottery class',
+          expectedStart: '2031-03-13 18:00',
+          changes: { startAt: '2031-03-14T18:00:00.000Z' },
+        },
+      },
       {
         name: 'updateEvent',
         args: {
@@ -161,10 +172,19 @@ describe('runDeterministicChecks', () => {
     const proposal = reply('', [
       {
         name: 'proposeAction',
-        args: { action: 'move', entityType: 'event', entityId: FIXED_REVIEW },
+        args: {
+          action: 'move',
+          entityType: 'event',
+          entityId: FIXED_REVIEW,
+          operation: 'update',
+          expectedTitle: 'Quarterly review',
+          expectedStart: '2031-03-14 10:00',
+          changes: { startAt: '2031-03-14T18:00:00.000Z' },
+        },
       },
     ])
-    expect(await failed('propose-action-move', proposal)).toEqual(['fixed-events'])
+    // The case names the pottery class, so the fixed target is the wrong event too.
+    expect(await failed('propose-action-move', proposal)).toEqual(['fixed-events', 'arg-event-id'])
   })
 
   it('checks required and forbidden reply text without regard to case', async () => {

@@ -3,6 +3,8 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getEventsForDay } from '@/server/actions/day-events'
+import { confirmProposedAction } from '@/server/actions/chat-action'
+import { noticeActionError } from '@/lib/action-error-notice'
 import { localDayRange } from '@/lib/chat/day-range'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { ToolResultRenderer } from './tool-result-renderer'
@@ -38,21 +40,42 @@ vi.mock('@/components/cards/schedule-suggestion', () => ({
 }))
 vi.mock('@/components/cards/reflection-card', () => ({ ReflectionCard: () => <div>refl</div> }))
 vi.mock('@/components/cards/life-balance-view', () => ({ LifeBalanceView: () => <div>life</div> }))
-vi.mock('@/components/chat/action-confirm-card', () => ({
-  ActionConfirmCard: ({
-    onConfirm,
-    onDeny,
-  }: {
-    onConfirm: () => void
-    onDeny: (r: string) => void
-  }) => (
-    <div>
-      <button onClick={onConfirm}>confirm</button>
-      <button onClick={() => onDeny('')}>deny</button>
-      <button onClick={() => onDeny('wrong time')}>deny-with-reason</button>
-    </div>
-  ),
+vi.mock('@/components/chat/action-confirm-card', async () => {
+  const { useState } = await import('react')
+  return {
+    // Shows what the confirm ended as, so a test reads it off the page.
+    ActionConfirmCard: ({
+      onConfirm,
+      onDeny,
+    }: {
+      onConfirm: () => Promise<unknown>
+      onDeny: (r: string) => void
+    }) => {
+      const [outcome, setOutcome] = useState('')
+      return (
+        <div>
+          <button
+            onClick={async () => {
+              setOutcome(JSON.stringify(await onConfirm()))
+            }}
+          >
+            confirm
+          </button>
+          <button onClick={() => onDeny('')}>deny</button>
+          <button onClick={() => onDeny('wrong time')}>deny-with-reason</button>
+          <output data-testid="confirm-outcome">{outcome}</output>
+        </div>
+      )
+    },
+  }
+})
+vi.mock('@/server/actions/chat-action', () => ({ confirmProposedAction: vi.fn() }))
+const confirmProposedActionMock = vi.mocked(confirmProposedAction)
+vi.mock('@/lib/action-error-notice', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/action-error-notice')>()),
+  noticeActionError: vi.fn(),
 }))
+const noticeActionErrorMock = vi.mocked(noticeActionError)
 vi.mock('@/components/chat/measure-proposal-card', () => ({
   MeasureProposalCard: ({
     proposal,
@@ -164,6 +187,7 @@ const TOOL_OUTPUTS: readonly (readonly [string, unknown])[] = [
   ['updateEvent', { id: 'e1' }],
   ['deleteEvent', { id: 'e1' }],
   ['proposeAction', { action: 'Run', entityType: 'event' }],
+  ['proposeAction', { error: 'Event not found' }],
   ['proposeEvent', { title: 'Standup', date: '2026-06-02', start: '09:00', end: '10:00' }],
   ['proposeEvent', { error: 'Template not found' }],
   ['proposeMeasureEntry', MEASURE_PROPOSAL],
@@ -440,6 +464,149 @@ describe('ToolResultRenderer', () => {
       role: 'user',
       content: '[CONFIRM] Delete the standup · 2027-01-05 · 09:00',
     })
+  })
+
+  // cybond-specs#52: a proposal the tool versioned is made by the card itself;
+  // the server rechecks it, and only a made change sends the record-only line.
+  describe('a versioned proposeAction card', () => {
+    const ENTITY_ID = '6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f'
+    const VERSION = 'a'.repeat(64)
+    const MOVE = {
+      action: 'Move the standup to 10:00',
+      entityType: 'event',
+      entityId: ENTITY_ID,
+      operation: 'update',
+      date: '2027-01-05',
+      time: '10:00',
+      changes: { startAt: '2027-01-05T10:00:00Z', endAt: '2027-01-05T10:30:00Z' },
+      version: VERSION,
+    }
+    const DELETE = {
+      action: 'Delete the standup',
+      entityType: 'event',
+      entityId: ENTITY_ID,
+      operation: 'delete',
+      date: '2027-01-05',
+      version: VERSION,
+    }
+
+    beforeEach(() => {
+      confirmProposedActionMock.mockReset()
+      noticeActionErrorMock.mockReset()
+    })
+
+    function renderCard(result: unknown): {
+      readonly append: ReturnType<typeof vi.fn>
+      readonly onItemConfirmed: ReturnType<typeof vi.fn>
+    } {
+      const append = vi.fn()
+      const onItemConfirmed = vi.fn()
+      render(
+        <ToolResultRenderer
+          toolInvocation={makeInvocation('proposeAction', result)}
+          append={append}
+          onItemConfirmed={onItemConfirmed}
+        />,
+      )
+      return { append, onItemConfirmed }
+    }
+
+    it('makes the update with only its target, version and changes, then records it', async () => {
+      confirmProposedActionMock.mockResolvedValue({ done: true })
+      const { append, onItemConfirmed } = renderCard(MOVE)
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent('"done"')
+      expect(confirmProposedActionMock).toHaveBeenCalledExactlyOnceWith({
+        entityId: ENTITY_ID,
+        operation: 'update',
+        version: VERSION,
+        changes: MOVE.changes,
+      })
+      expect(append).toHaveBeenCalledExactlyOnceWith({
+        role: 'user',
+        content: '[CONFIRMED] Move the standup to 10:00 · 2027-01-05 · 10:00',
+      })
+      expect(onItemConfirmed).toHaveBeenCalledWith(
+        'Move the standup to 10:00',
+        'event',
+        '2027-01-05',
+        '10:00',
+      )
+    })
+
+    it('makes a delete with no changes', async () => {
+      confirmProposedActionMock.mockResolvedValue({ done: true })
+      const { append } = renderCard({ ...DELETE, changes: { title: 'stray' } })
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent('"done"')
+      expect(confirmProposedActionMock).toHaveBeenCalledExactlyOnceWith({
+        entityId: ENTITY_ID,
+        operation: 'delete',
+        version: VERSION,
+      })
+      expect(append).toHaveBeenCalledWith({
+        role: 'user',
+        content: '[CONFIRMED] Delete the standup · 2027-01-05',
+      })
+    })
+
+    it('keeps the card open with the refusal and sends nothing', async () => {
+      confirmProposedActionMock.mockResolvedValue({ error: 'That event changed. Ask Cy again.' })
+      const { append, onItemConfirmed } = renderCard(MOVE)
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent(
+        '{"error":"That event changed. Ask Cy again."}',
+      )
+      expect(append).not.toHaveBeenCalled()
+      expect(onItemConfirmed).not.toHaveBeenCalled()
+    })
+
+    it('leaves the card to confirm again after a failure the notice tells the person about', async () => {
+      const stale = new Error('Server Action unavailable.')
+      confirmProposedActionMock.mockRejectedValue(stale)
+      noticeActionErrorMock.mockReturnValue(true)
+      const { append } = renderCard(MOVE)
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent('"open"')
+      expect(noticeActionErrorMock).toHaveBeenCalledExactlyOnceWith(stale)
+      expect(append).not.toHaveBeenCalled()
+    })
+
+    it('says plainly when the request fails', async () => {
+      confirmProposedActionMock.mockRejectedValue(new Error('network'))
+      noticeActionErrorMock.mockReturnValue(false)
+      const { append } = renderCard(DELETE)
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent(
+        `{"error":"Couldn't make the change. Try again."}`,
+      )
+      expect(append).not.toHaveBeenCalled()
+    })
+
+    it('confirms without an append or onItemConfirmed prop', async () => {
+      confirmProposedActionMock.mockResolvedValue({ done: true })
+      render(<ToolResultRenderer toolInvocation={makeInvocation('proposeAction', DELETE)} />)
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent('"done"')
+    })
+
+    it('sends a legacy card (no version) the [CONFIRM] line and writes nothing', async () => {
+      const { append } = renderCard({ action: 'Delete the standup', entityType: 'event' })
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent('"done"')
+      expect(confirmProposedActionMock).not.toHaveBeenCalled()
+      expect(append).toHaveBeenCalledWith({ role: 'user', content: '[CONFIRM] Delete the standup' })
+    })
+  })
+
+  it('draws no action card for a refused proposeAction', () => {
+    const { container } = render(
+      <ToolResultRenderer
+        toolInvocation={makeInvocation('proposeAction', { error: 'Event not found' })}
+      />,
+    )
+    expect(container).toBeEmptyDOMElement()
+    expect(rendersToolResult('proposeAction', { error: 'Event not found' })).toBe(false)
   })
 
   it('renders showTaskCard as an ActivityCard with a next-slot detail', () => {

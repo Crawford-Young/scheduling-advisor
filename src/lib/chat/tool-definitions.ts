@@ -78,6 +78,26 @@ export const EVENT_TARGET_KEYS = Object.keys(
 const TARGET_RULE =
   " Pass `expectedTitle` and `expectedStart`: the event the user named, as it is now. If the id's event does not match them, nothing is written and the answer names the event the id really is: tell the user and ask which one they mean."
 
+const STATUS_INPUT = z.enum(['pending', 'completed'])
+const ADD_DETAILS_INPUT = detailsInputSchema.describe(
+  "Blocks to append after the event's current detail blocks; same block shapes as `details` on createEvent.",
+)
+
+/**
+ * What a proposed update changes (cybond-specs#52): the updateEvent keys less
+ * its id and target. Unknown keys are dropped, so a `fixed` key never arrives.
+ */
+const proposedChangesSchema = eventInputSchema
+  .omit({ details: true })
+  .partial()
+  .extend({ status: STATUS_INPUT.optional(), addDetails: ADD_DETAILS_INPUT.optional() })
+
+function changeCount(changes: object | undefined): number {
+  return changes === undefined
+    ? 0
+    : Object.values(changes).filter((value) => value !== undefined).length
+}
+
 export const CHAT_TOOL_DEFINITIONS = {
   getWeekSchedule: {
     description:
@@ -176,16 +196,27 @@ export const CHAT_TOOL_DEFINITIONS = {
     }),
   },
   proposeAction: {
-    description:
-      'Propose an action for user confirmation before executing. ALWAYS call this before any mutation. Renders an ActionConfirmCard in the UI.',
-    inputSchema: z.object({
-      action: z.string(),
-      entityType: z.enum(['event']),
-      entityId: z.string().optional(),
-      date: z.string().optional(),
-      time: z.string().optional(),
-      detail: z.string().optional(),
-    }),
+    description: `Propose an update or delete of one existing event (never a new one). It writes nothing: the card makes the change when the user confirms, so never follow it with updateEvent or deleteEvent. An update lists what changes in \`changes\`; a delete takes none.${TARGET_RULE} A fixed event is refused. An error means no card was shown.`,
+    inputSchema: z
+      .object({
+        action: z.string(),
+        entityType: z.enum(['event']),
+        entityId: z.string(),
+        operation: z.enum(['update', 'delete']),
+        ...eventTargetFields,
+        changes: proposedChangesSchema.optional(),
+        date: z.string().optional(),
+        time: z.string().optional(),
+        detail: z.string().optional(),
+      })
+      .refine((v) => v.operation === 'delete' || changeCount(v.changes) > 0, {
+        message: 'an update names at least one change in `changes`',
+        path: ['changes'],
+      })
+      .refine((v) => v.operation === 'update' || v.changes === undefined, {
+        message: 'a delete takes no `changes`',
+        path: ['changes'],
+      }),
   },
   proposeEvent: {
     description:
@@ -225,12 +256,8 @@ export const CHAT_TOOL_DEFINITIONS = {
       .extend({
         id: z.string(),
         ...eventTargetFields,
-        status: z.enum(['pending', 'completed']).optional(),
-        addDetails: detailsInputSchema
-          .optional()
-          .describe(
-            "Blocks to append after the event's current detail blocks; same block shapes as `details` on createEvent.",
-          ),
+        status: STATUS_INPUT.optional(),
+        addDetails: ADD_DETAILS_INPUT.optional(),
       }),
   },
   deleteEvent: {

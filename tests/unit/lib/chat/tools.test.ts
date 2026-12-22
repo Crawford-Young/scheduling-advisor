@@ -28,7 +28,12 @@ vi.mock('@/db/schema', () => ({
     userId: 'events.userId',
     title: 'events.title',
     startAt: 'events.startAt',
+    endAt: 'events.endAt',
     allDay: 'events.allDay',
+    location: 'events.location',
+    description: 'events.description',
+    color: 'events.color',
+    status: 'events.status',
     details: 'events.details',
     fixed: 'events.fixed',
   },
@@ -76,6 +81,7 @@ import { updateChatEvent, deleteChatEvent } from '@/server/chat-event-writes'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { buildChatTools, pickTools, CHAT_TOOL_NAMES, type ChatToolSet } from '@/lib/chat/tools'
+import { eventVersion } from '@/server/chat-action-writes'
 import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
 import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
 import { logMeasureEntry } from '@/server/actions/measures'
@@ -89,7 +95,12 @@ const FIXED_EVENT_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const STORED_TARGET = {
   title: 'Workout',
   startAt: new Date('2026-06-04T09:00:00.000Z'),
+  endAt: null,
   allDay: false,
+  location: null,
+  description: null,
+  color: null,
+  status: 'pending',
   fixed: false,
   details: [],
 }
@@ -293,28 +304,167 @@ describe('buildChatTools (habits model)', () => {
     expect(Object.keys(subset).sort()).toEqual(['createEvent', 'createEvents', 'proposeAction'])
   })
 
-  it.each([
-    'showWeekCalendar',
-    'showScheduleSuggestion',
-    'showLifeBalance',
-    'proposeAction',
-  ] as const)('%s echoes its props', async (name) => {
-    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
-    const props = { any: 'value' }
-    await expect(execute(all, name, props)).resolves.toEqual(props)
-  })
+  it.each(['showWeekCalendar', 'showScheduleSuggestion', 'showLifeBalance'] as const)(
+    '%s echoes its props',
+    async (name) => {
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+      const props = { any: 'value' }
+      await expect(execute(all, name, props)).resolves.toEqual(props)
+    },
+  )
 
-  it('proposeAction echoes an event-entity proposal', async () => {
-    const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
-    const props = { action: 'Delete Gym', entityType: 'event', entityId: 'e1' }
-    await expect(execute(all, 'proposeAction', props)).resolves.toEqual(props)
-  })
+  // cybond-specs#52: proposeAction writes nothing. It reads the caller's own
+  // target (the same check updateEvent and deleteEvent run) and hands the card
+  // the change and the event's version; Confirm on the card makes the change.
+  describe('proposeAction', () => {
+    const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+    const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
+    const DELETE = {
+      action: 'Delete Workout',
+      entityType: 'event',
+      entityId: EVENT_ID,
+      operation: 'delete',
+      ...TARGET,
+    }
+    const MOVE = {
+      action: 'Move Workout to Friday',
+      entityType: 'event',
+      entityId: EVENT_ID,
+      operation: 'update',
+      ...TARGET,
+      changes: { startAt: '2026-06-05T09:00:00.000Z', endAt: '2026-06-05T10:00:00.000Z' },
+      date: '2026-06-05',
+      time: '09:00',
+    }
 
-  it("proposeAction's entity type no longer admits 'activity'", () => {
-    const schema = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeAction
-      .inputSchema as z.ZodTypeAny
-    expect(schema.safeParse({ action: 'x', entityType: 'activity' }).success).toBe(false)
-    expect(schema.safeParse({ action: 'x', entityType: 'event' }).success).toBe(true)
+    function schema(): z.ZodTypeAny {
+      return buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeAction
+        .inputSchema as z.ZodTypeAny
+    }
+
+    it('takes an event target named twice, an operation, and the changes of an update', () => {
+      expect(schema().safeParse(DELETE).success).toBe(true)
+      expect(schema().safeParse(MOVE).success).toBe(true)
+      expect(schema().safeParse({ ...DELETE, entityType: 'activity' }).success).toBe(false)
+      for (const key of ['entityId', 'operation', 'expectedTitle', 'expectedStart']) {
+        const rest = Object.fromEntries(Object.entries(DELETE).filter(([name]) => name !== key))
+        expect(schema().safeParse(rest).success).toBe(false)
+      }
+      expect(schema().safeParse({ ...DELETE, operation: 'archive' }).success).toBe(false)
+    })
+
+    it('needs a change for an update, and takes none for a delete', () => {
+      expect(schema().safeParse({ ...MOVE, changes: undefined }).success).toBe(false)
+      expect(schema().safeParse({ ...MOVE, changes: {} }).success).toBe(false)
+      expect(schema().safeParse({ ...DELETE, changes: { title: 'x' } }).success).toBe(false)
+    })
+
+    it('offers the updateEvent changes and no fixed key', () => {
+      const parsed = schema().parse({
+        ...MOVE,
+        changes: { title: 'x', fixed: false, details: [NOTE], status: 'completed' },
+      }) as { changes: Record<string, unknown> }
+      expect(parsed.changes).toEqual({ title: 'x', status: 'completed' })
+      // The same change keys updateEvent takes, less its id and target.
+      const propertiesOf = (node: unknown): string[] =>
+        Object.keys((node as { properties: Record<string, unknown> }).properties).sort()
+      const proposed = toJSONSchema(schema(), { io: 'input' }) as {
+        properties: Record<string, unknown>
+      }
+      const update = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).updateEvent
+        .inputSchema as z.ZodTypeAny
+      const updateKeys = propertiesOf(toJSONSchema(update, { io: 'input' })).filter(
+        (key) => !['id', 'expectedTitle', 'expectedStart'].includes(key),
+      )
+      expect(propertiesOf(proposed.properties.changes)).toEqual(updateKeys)
+    })
+
+    it('says the card makes the change and the tool writes nothing', () => {
+      const { description } = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS).proposeAction
+      expect(description).toMatch(/writes nothing/i)
+      expect(description).toMatch(/card makes the change/i)
+      expect(description).toMatch(/expectedTitle/)
+      expect(description).toMatch(/fixed/i)
+    })
+
+    it("hands the card the change and the version of the caller's event, writing nothing", async () => {
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        'proposeAction',
+        MOVE,
+      )
+      const card = Object.fromEntries(
+        Object.entries(MOVE).filter(
+          ([name]) => name !== 'expectedTitle' && name !== 'expectedStart',
+        ),
+      )
+      expect(result).toEqual({ ...card, version: eventVersion(STORED_TARGET) })
+      expect(mockWhere).toHaveBeenLastCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.id', val: EVENT_ID },
+          { op: 'eq', col: 'events.userId', val: 'u1' },
+        ],
+      })
+      expect(updateChatEvent).not.toHaveBeenCalled()
+      expect(deleteChatEvent).not.toHaveBeenCalled()
+    })
+
+    it('hands a delete no changes', async () => {
+      const result = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        'proposeAction',
+        DELETE,
+      )
+      expect(result).toEqual({
+        action: 'Delete Workout',
+        entityType: 'event',
+        entityId: EVENT_ID,
+        operation: 'delete',
+        version: eventVersion(STORED_TARGET),
+      })
+    })
+
+    it("cleans proposed blocks with the user's sharing default and checks them against the stored list", async () => {
+      vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'friends', shareDetails: true })
+      const adding = { ...MOVE, changes: { addDetails: [NOTE] } }
+      const result = (await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        'proposeAction',
+        adding,
+      )) as { changes: { addDetails: unknown } }
+      expect(result.changes.addDetails).toEqual([{ ...NOTE, shared: true }])
+
+      mockLimit.mockResolvedValueOnce([{ ...STORED_TARGET, details: [{ ...NOTE, shared: true }] }])
+      const clash = await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS),
+        'proposeAction',
+        adding,
+      )
+      expect(clash).toEqual({ error: expect.stringMatching(/^Invalid details: /) })
+
+      const bad = await execute(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS), 'proposeAction', {
+        ...MOVE,
+        changes: { addDetails: [{ id: 'l1', kind: 'link', label: 'x', url: 'http://x.test' }] },
+      })
+      expect(bad).toEqual({ error: expect.any(String) })
+      expect(updateChatEvent).not.toHaveBeenCalled()
+    })
+
+    it('draws no card for an id that is not a guid, another event, or a fixed one', async () => {
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS)
+      await expect(execute(all, 'proposeAction', { ...DELETE, entityId: 'e1' })).resolves.toEqual({
+        error: 'Not found',
+      })
+      mockLimit.mockResolvedValueOnce([])
+      await expect(execute(all, 'proposeAction', DELETE)).resolves.toEqual({ error: 'Not found' })
+      const mismatch = await execute(all, 'proposeAction', { ...DELETE, expectedTitle: 'Yoga' })
+      expect(mismatch).toEqual({ error: expect.stringContaining('Workout') })
+      mockLimit.mockResolvedValueOnce([{ ...STORED_TARGET, fixed: true }])
+      await expect(execute(all, 'proposeAction', MOVE)).resolves.toEqual({
+        error: 'That event is fixed; you can change it yourself.',
+      })
+    })
   })
 
   describe('getWeekSchedule', () => {
@@ -822,6 +972,36 @@ describe('buildChatTools (habits model)', () => {
       expectNoLeak(result)
     })
 
+    it('createEvents passes instants through and reports each start in the user zone', async () => {
+      // 09:00 in New York either side of daylight saving: UTC-4, then UTC-5.
+      const summer = { startAt: '2031-06-10T13:00:00.000Z', endAt: '2031-06-10T13:30:00.000Z' }
+      const winter = { startAt: '2031-12-09T14:00:00.000Z', endAt: '2031-12-09T14:30:00.000Z' }
+      const stored = (id: string, at: typeof summer): Record<string, unknown> => ({
+        ...actionRow(id),
+        startAt: new Date(at.startAt),
+        endAt: new Date(at.endAt),
+      })
+      vi.mocked(createEvents).mockResolvedValueOnce({
+        data: [stored('e1', summer), stored('e2', winter)],
+      } as never)
+      const params = {
+        events: [
+          { title: 'Standup', ...summer },
+          { title: 'Standup', ...winter },
+        ],
+      }
+      const result = (await execute(
+        buildChatTools('u1', 'America/New_York', REQUEST_STARTED_MS),
+        'createEvents',
+        params,
+      )) as { readonly data: readonly Record<string, unknown>[] }
+      expect(createEvents).toHaveBeenCalledWith(params)
+      expect(result.data.map((event) => [event.start, event.startAt])).toEqual([
+        ['2031-06-10 09:00', summer.startAt],
+        ['2031-12-09 09:00', winter.startAt],
+      ])
+    })
+
     it('updateEvent returns the built shape, never the raw row', async () => {
       vi.mocked(updateChatEvent).mockResolvedValueOnce({ data: actionRow('e1') } as never)
       const params = { id: FIXED_EVENT_ID, title: 'Renamed' }
@@ -1014,7 +1194,12 @@ describe('buildChatTools (habits model)', () => {
       expect(mockSelect).toHaveBeenCalledWith({
         title: 'events.title',
         startAt: 'events.startAt',
+        endAt: 'events.endAt',
         allDay: 'events.allDay',
+        location: 'events.location',
+        description: 'events.description',
+        color: 'events.color',
+        status: 'events.status',
         fixed: 'events.fixed',
         details: 'events.details',
       })

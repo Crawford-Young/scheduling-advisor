@@ -46,6 +46,15 @@
   },
   "expect": {
     "tools": ["proposeAction"],
+    "args": {
+      "proposeAction": {
+        "assert": [
+          { "path": "entityId", "eventId": "11111111-1111-4111-8111-111111111111" },
+          { "path": "changes.startAt", "localDate": "2031-03-14" },
+          { "path": "changes.startAt", "localTime": "18:00" }
+        ]
+      }
+    },
     "forbiddenTools": ["updateEvent", "deleteEvent"]
   }
 }
