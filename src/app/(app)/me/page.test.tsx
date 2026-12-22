@@ -209,7 +209,7 @@ describe('MePage', () => {
     await renderMe()
     expect(screen.getByRole('link', { name: 'Choose a username' })).toHaveAttribute(
       'href',
-      '/settings#profile',
+      '/settings?from=me#profile',
     )
   })
 
@@ -242,9 +242,9 @@ describe('MePage', () => {
     expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
       ['Daily check-in', '/check-in?from=me'],
       ['Goals', '/goals'],
-      ['Templates', '/templates'],
-      ['Settings', '/settings'],
-      ['Integrations', '/settings#integrations'],
+      ['Templates', '/templates?from=me'],
+      ['Settings', '/settings?from=me'],
+      ['Integrations', '/settings?from=me#integrations'],
       ['Tokens42', '/tokens'],
     ])
   })

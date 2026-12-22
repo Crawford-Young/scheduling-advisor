@@ -10,9 +10,9 @@ import {
 
 // #804: the daily check-in and Settings are pages of their own. The sidebar
 // lists both (Daily check-in after Goals, Settings last) and lights each on
-// its page; phones reach them through Me, whose tab stays lit there. Each page
-// leads with a back link: to where a link said it came from (`?from=`), else
-// to its parent (Settings -> Me, check-in -> Calendar). Each test signs in as
+// its page; phones reach them through Me, whose tab stays lit there. A page
+// leads with a back link only to where a link said it came from (`?from=`): a
+// visit from the sidebar has none. Each test signs in as
 // its OWN fresh user with no events (seedGoalsUser), so the calendar shows its
 // empty cue and no shared row changes.
 const test = base.extend<{ readonly navUser: { readonly id: string } }>({
@@ -102,8 +102,8 @@ test.describe('the sidebar, 1280px', () => {
     const current = sidebar.locator('[aria-current="page"]')
     await expect(current).toHaveCount(1)
     await expect(current).toHaveText('Daily check-in')
-    // A direct visit has no origin: the check-in goes back to the Calendar.
-    await expect(backLink(page, 'Calendar')).toHaveAttribute('href', '/calendar')
+    // A visit from the sidebar has no origin, so no back link.
+    await expect(backLink(page, 'Calendar')).toHaveCount(0)
 
     await follow(
       page,
@@ -113,7 +113,7 @@ test.describe('the sidebar, 1280px', () => {
     )
     await expect(current).toHaveCount(1)
     await expect(current).toHaveText('Settings')
-    await follow(page, backLink(page, 'Me'), /\/me$/, 'Me')
+    await expect(backLink(page, 'Me')).toHaveCount(0)
   })
 
   test('the empty calendar cue opens Settings at Integrations, whose back link returns to the Calendar', async ({
@@ -130,10 +130,10 @@ test.describe('the sidebar, 1280px', () => {
     await follow(page, backLink(page, 'Calendar'), /\/calendar/, 'Calendar')
   })
 
-  test('an unknown origin falls back to the parent page', async ({ page }) => {
+  test('an unknown origin gets no back link', async ({ page }) => {
     await page.goto('/settings?from=https%3A%2F%2Fexample.test')
     await expectPage(page, /\/settings/, SETTINGS_HEADING)
-    await expect(backLink(page, 'Me')).toHaveAttribute('href', '/me')
+    await expect(backLink(page, 'Me')).toHaveCount(0)
   })
 })
 
@@ -159,7 +159,7 @@ test.describe('phones, 375px', () => {
     await follow(
       page,
       account.getByRole('link', { name: 'Settings', exact: true }),
-      /\/settings$/,
+      /\/settings\?from=me$/,
       SETTINGS_HEADING,
     )
     await expect(meTab).toHaveAttribute('aria-current', 'page')

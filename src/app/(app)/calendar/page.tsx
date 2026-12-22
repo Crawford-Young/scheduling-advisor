@@ -165,14 +165,16 @@ export default async function CalendarPage({
   // own fields, the series' zone and its rule days reach the client.
   const now = new Date()
   const timeZone = await getViewerTimeZone()
-  const [dbEvents, promptDay, myTemplates, imported, colors, series] = await Promise.all([
-    getUserEvents(),
-    readPromptDay({ userId, timeZone }),
-    getMyTemplates(),
-    importedTargets(userId, now),
-    importedColors(userId),
-    getSeriesForUser(userId),
-  ])
+  const [dbEvents, promptDay, myTemplates, imported, colors, series, connection] =
+    await Promise.all([
+      getUserEvents(),
+      readPromptDay({ userId, timeZone }),
+      getMyTemplates(),
+      importedTargets(userId, now),
+      importedColors(userId),
+      getSeriesForUser(userId),
+      getCalendarConnection(userId),
+    ])
   const seriesInfo = buildSeriesLinks(series)
   const dayEventIds = new Set(promptDay?.reflection.events.map((e) => e.id))
   // The card's clock reads every answerable event of the day, grid or not: an
@@ -262,6 +264,7 @@ export default async function CalendarPage({
           use24h={prefs?.use24h ?? false}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
+          calendarConnected={connection === 'connected'}
           sessionSummaries={sessionSummaries}
           detailViews={detailViews}
           seriesInfo={seriesInfo}
