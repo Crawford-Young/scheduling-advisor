@@ -11,7 +11,7 @@ const redirectMock = vi.hoisted(() =>
     throw new Error(`NEXT_REDIRECT:${url}`)
   }),
 )
-const toasterProps: { mobileOffset?: unknown } = {}
+const toasterMounts = vi.hoisted(() => ({ count: 0 }))
 const avatarImageProps = vi.hoisted(() => ({ latest: null as Record<string, unknown> | null }))
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
@@ -19,8 +19,8 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
     avatarImageProps.latest = props
     return null
   },
-  Toaster: (props: { mobileOffset?: unknown }) => {
-    toasterProps.mobileOffset = props.mobileOffset
+  Toaster: () => {
+    toasterMounts.count += 1
     return null
   },
 }))
@@ -413,12 +413,11 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
     )
   })
 
-  it('lifts phone toasts above the tab bar and its safe-area inset', async () => {
+  it('leaves toasts to the root layout, so a page never shows each one twice', async () => {
+    toasterMounts.count = 0
     await renderLayout()
 
-    expect(toasterProps.mobileOffset).toEqual({
-      bottom: 'calc(var(--tab-bar-clearance) + 0.5rem)',
-    })
+    expect(toasterMounts.count).toBe(0)
   })
 
   it('lets the page run under the iOS home indicator so the safe-area inset is real', async () => {

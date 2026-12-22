@@ -22,6 +22,7 @@ import {
   syncGoogleImportNow,
 } from '@/server/actions/google-import'
 import { SettingsSection } from './settings-section'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 // Settings → Import from Google Calendar (cybond-specs#44 slice 3b). Shown
 // only while Google Calendar is connected. Every control saves on its own,
@@ -107,7 +108,12 @@ export function GoogleImportSection({
   const [message, setMessage] = useState('')
   const clock: Clock = { timeZone, use24h }
 
-  /** Runs one action, shows what it says, and refreshes the page either way. */
+  /**
+   * Runs one action, shows what it says, and refreshes the page either way.
+   * A failure with a notice of its own (an older build, an ended session) shows
+   * only that: nothing ran, the status line keeps what it said, and nothing
+   * refreshes, since from an older build's tab a refresh reloads the page.
+   */
   function run<T>(
     action: () => Promise<GoogleImportDone<T> | GoogleImportRefusal>,
     success: (data: T) => string,
@@ -117,7 +123,8 @@ export function GoogleImportSection({
       try {
         const result = await action()
         next = 'error' in result ? result.error : success(result.data)
-      } catch {
+      } catch (error) {
+        if (noticeActionError(error)) return
         next = GENERIC_ERROR
       }
       setMessage(next)
@@ -133,7 +140,7 @@ export function GoogleImportSection({
         // Success is a redirect to Google, which arrives as a rejection that
         // Next must handle; only a real failure reaches the status line.
         unstable_rethrow(err)
-        setMessage(GENERIC_ERROR)
+        if (!noticeActionError(err)) setMessage(GENERIC_ERROR)
       }
     })
   }

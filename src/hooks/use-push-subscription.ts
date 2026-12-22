@@ -1,12 +1,15 @@
 'use client'
 import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subscriptions'
+import { noticeActionError, noticeElse, noticeThen, NOTICED } from '@/lib/action-error-notice'
 
 /**
  * How turning push on ended: only `subscribed` means this device can be
- * reminded. `unavailable` means the service worker never became ready.
+ * reminded. `unavailable` means the service worker never became ready;
+ * `noticed` means the failure already showed its notice (an older build or an
+ * ended session), so the caller adds no message of its own.
  */
 export type PushSubscribeOutcome =
-  'subscribed' | 'denied' | 'unsupported' | 'unavailable' | 'failed'
+  'subscribed' | 'denied' | 'unsupported' | 'unavailable' | 'failed' | 'noticed'
 
 /**
  * What this device can do right now, apart from the account's reminders flag:
@@ -69,15 +72,15 @@ async function readyRegistration(): Promise<ServiceWorkerRegistration | null> {
 }
 
 /**
- * Subscribes this device under `vapidPublicKey`; true once the server saved it.
- * An unsaved browser subscription (the save refused or rejected) is dropped:
- * kept, the next load would match its key and report the device active with no
- * row to send to.
+ * Subscribes this device under `vapidPublicKey`; true once the server saved it,
+ * `NOTICED` when the save failed with the notice shown. An unsaved browser
+ * subscription (the save refused or rejected) is dropped: kept, the next load
+ * would match its key and report the device active with no row to send to.
  */
 async function subscribeAndSave(
   registration: ServiceWorkerRegistration,
   vapidPublicKey: string,
-): Promise<boolean> {
+): Promise<boolean | typeof NOTICED> {
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: base64UrlToBytes(vapidPublicKey),
@@ -88,13 +91,10 @@ async function subscribeAndSave(
     endpoint: subscription.endpoint,
     p256dh: json.keys?.p256dh ?? '',
     auth: json.keys?.auth ?? '',
-  }).then(
-    (result) => 'data' in result,
-    () => false,
-  )
+  }).then((result) => 'data' in result, noticeElse(false))
   // A failed drop changes nothing the caller can act on: the save still failed.
   // It is retried once, because a subscription that survives reads `active` next load.
-  if (!saved)
+  if (saved !== true)
     await subscription.unsubscribe().catch(() => subscription.unsubscribe().catch(() => false))
   return saved
 }
@@ -126,9 +126,11 @@ export function usePushSubscription(): PushSubscriptionControls {
     try {
       const registration = await readyRegistration()
       if (!registration) return 'unavailable'
-      return (await subscribeAndSave(registration, vapidPublicKey)) ? 'subscribed' : 'failed'
-    } catch {
-      return 'failed'
+      const saved = await subscribeAndSave(registration, vapidPublicKey)
+      if (saved === NOTICED) return 'noticed'
+      return saved ? 'subscribed' : 'failed'
+    } catch (error) {
+      return noticeActionError(error) ? 'noticed' : 'failed'
     }
   }
 
@@ -156,9 +158,10 @@ export function usePushSubscription(): PushSubscriptionControls {
       // Removed before the save, so a reused endpoint keeps its new row. A
       // refused or rejected removal is left as an orphan row (the server prunes
       // 404/410 rows when it sends) and must not strand the device without push.
-      await unsubscribeFromPush(subscription.endpoint).catch(() => undefined)
-      return (await subscribeAndSave(registration, vapidPublicKey)) ? 'active' : 'inactive'
-    } catch {
+      await unsubscribeFromPush(subscription.endpoint).catch(noticeThen(undefined))
+      return (await subscribeAndSave(registration, vapidPublicKey)) === true ? 'active' : 'inactive'
+    } catch (error) {
+      noticeActionError(error)
       return 'inactive'
     }
   }

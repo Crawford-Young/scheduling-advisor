@@ -1,7 +1,10 @@
+import * as React from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 
 // The consent screen (cybond-specs#37, design note §5). The copy below is the
 // owner-accepted §5 text. The page passes only validated, cleaned values; the
@@ -9,6 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { mockDecide } = vi.hoisted(() => ({ mockDecide: vi.fn() }))
 vi.mock('@/server/actions/oauth-consent', () => ({ decideAuthorization: mockDecide }))
+const toastErrorMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastErrorMock },
+}))
 
 import { ConsentScreen, type ConsentScreenProps } from './consent-screen'
 
@@ -35,6 +43,23 @@ afterEach(() => {
 
 function renderScreen(overrides: Partial<ConsentScreenProps> = {}) {
   return render(<ConsentScreen {...PROPS} {...overrides} />)
+}
+
+interface BoundaryState {
+  readonly caught: boolean
+}
+
+// Stands in for the route's error boundary, which replaces the whole page.
+class Boundary extends React.Component<React.PropsWithChildren, BoundaryState> {
+  override state: BoundaryState = { caught: false }
+
+  static getDerivedStateFromError(): BoundaryState {
+    return { caught: true }
+  }
+
+  override render(): React.ReactNode {
+    return this.state.caught ? <p>Page replaced</p> : this.props.children
+  }
 }
 
 describe('ConsentScreen copy (§5)', () => {
@@ -188,6 +213,36 @@ describe('ConsentScreen decisions', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests')
     expect(assign).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled())
+  })
+
+  it('shows only the update notice and stays on the page when an older build decides', async () => {
+    mockDecide.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    renderScreen()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  // The consent flow keeps its own handling of an ended session: the decision
+  // throws to the route's boundary, as it did before the update notice (#49).
+  it('lets an ended session throw to the route boundary, with no toast', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockDecide.mockRejectedValue(new Error('Unauthorized'))
+    render(
+      <Boundary>
+        <ConsentScreen {...PROPS} />
+      </Boundary>,
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    expect(await screen.findByText('Page replaced')).toBeInTheDocument()
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(assign).not.toHaveBeenCalled()
+    error.mockRestore()
   })
 })
 

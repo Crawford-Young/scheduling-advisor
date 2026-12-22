@@ -9,6 +9,15 @@ import {
   type SaveTemplateResult,
 } from '@/lib/event-templates'
 import { TemplateFormDialog } from './template-form-dialog'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastError },
+}))
 
 const LEG_ID = '0b000000-0000-4000-8000-00000000000b'
 const LEG_DAY: EventTemplate = {
@@ -70,6 +79,7 @@ beforeEach(() => {
   saveMock.mockReset()
   savedMock.mockReset()
   openChangeMock.mockReset()
+  toastError.mockReset()
 })
 
 afterEach(() => {
@@ -362,6 +372,21 @@ describe('TemplateFormDialog (#828)', () => {
       'role',
       'alert',
     )
+  })
+
+  it('a save from an older build shows only the reload notice and keeps the draft (cybond-specs#49)', async () => {
+    saveMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    const user = userEvent.setup()
+    renderDialog()
+
+    await fillNew(user)
+    await save(user)
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(within(dialog()).queryByText('Could not save. Try again.')).toBeNull()
+    expect(field('Name')).toHaveValue('  Reading ')
+    expect(within(dialog()).getByRole('button', { name: 'Save template' })).toBeInTheDocument()
   })
 
   it('sends one save while one is open', async () => {

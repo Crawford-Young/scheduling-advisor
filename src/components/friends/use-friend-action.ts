@@ -1,6 +1,7 @@
 'use client'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
+import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 
 interface FriendActionOk {
   readonly data: unknown
@@ -24,8 +25,9 @@ interface FriendRequestAction {
  * Runs a friend action inside a transition, refreshing the route on success
  * (wrapped in a nested `startTransition` so `router.refresh()` survives the
  * `experimental.viewTransition` abort trap) and surfacing an inline error on
- * failure. The single home for this sequence — FriendButton, both /friends
- * lists, and the add-friend dialog all consume it.
+ * failure. A tab on an older build shows the shared update notice instead.
+ * The single home for this sequence — FriendButton, both /friends lists, and
+ * the add-friend dialog all consume it.
  */
 export function useFriendRequestAction(): FriendRequestAction {
   const router = useRouter()
@@ -35,7 +37,8 @@ export function useFriendRequestAction(): FriendRequestAction {
   function run(action: () => Promise<FriendActionResult>): void {
     setHasError(false)
     startTransition(async () => {
-      const result = await action()
+      const result = await action().catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         setHasError(true)
         return

@@ -13,7 +13,7 @@ import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
 import { localEndOfDay } from '@/lib/local-end-of-day'
-import { noticeSignedOut } from '@/lib/signed-out-notice'
+import { noticeActionError } from '@/lib/action-error-notice'
 import { wallClockSlotStart } from '@/components/forms/event-form-submit'
 import {
   ACCEPTED_BADGE_CLASS,
@@ -335,8 +335,9 @@ export function EventProposalCard({
             ...templateFields(details, color),
           })
     } catch (error) {
-      // Signed out: the proposal stays open to confirm after signing in again.
-      if (noticeSignedOut(error)) return
+      // Signed out or an older build (cybond-specs#49): the shared notice says
+      // what to do and the proposal stays open, since a retry here fails again.
+      if (noticeActionError(error)) return
       result = { error: 'Request failed' }
     } finally {
       setSubmitting(false)

@@ -13,6 +13,9 @@ import { STALE_DATE_ERROR } from '@/lib/day-rating'
 import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { DAY_EVENTS_OPEN_STORAGE_KEY } from '@/hooks/use-day-events-open'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 const pushMock = vi.hoisted(() => vi.fn())
 const saveMock = vi.hoisted(() => vi.fn())
@@ -20,8 +23,17 @@ const startMock = vi.hoisted(() => vi.fn())
 const setRatingMock = vi.hoisted(() => vi.fn())
 const clearRatingMock = vi.hoisted(() => vi.fn())
 const logMeasuresMock = vi.hoisted(() => vi.fn())
+const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastErrorMock },
+}))
+
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: pushMock }),
+}))
 vi.mock('@/server/actions/day-reflection', () => ({
   saveDayCheckIn: (input: unknown) => saveMock(input),
   startReflectionChat: () => startMock(),
@@ -491,6 +503,18 @@ describe('DayCheckIn', () => {
     expect(saveMock).toHaveBeenCalledTimes(2)
     expect(alertText()).toBe('')
     expect(status()).toHaveTextContent('Saved.')
+  })
+
+  it('shows only the reload notice for a chat start from an older build (cybond-specs#49)', async () => {
+    toastErrorMock.mockReset()
+    startMock.mockRejectedValueOnce(new UnrecognizedActionError('Server Action not found'))
+    renderDay([], true)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Talk it through with Cy' }))
+    })
+    expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything())
+    expect(alertText()).toBe('')
+    expect(pushMock).not.toHaveBeenCalled()
   })
 
   it('shows a thrown chat start as a failure and allows a retry', async () => {

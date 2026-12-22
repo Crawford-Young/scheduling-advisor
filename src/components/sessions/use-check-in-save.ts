@@ -10,6 +10,7 @@ import {
 import type { SessionRoute } from '@/lib/schemas/session-plan'
 import { saveCheckIn } from '@/server/actions/check-ins'
 import { logCheckInMeasures } from '@/server/actions/check-in-measures'
+import { noticeThen } from '@/lib/action-error-notice'
 
 const GENERIC_ERROR = 'Could not save the check-in. Try again.'
 const MEASURES_ERROR = 'Checked in, but the goal values did not save. Try again.'
@@ -135,7 +136,7 @@ export function useCheckInSave({
           eventId,
           routeId: route.id,
           results: built.results,
-        }).catch(() => null)
+        }).catch(noticeThen(null))
         if (result === null || 'error' in result) {
           showError(messageOf(result, GENERIC_ERROR), editCountRef.current)
           return
@@ -143,7 +144,7 @@ export function useCheckInSave({
         onSaved(atEdit)
       }
       if (entries.length > 0) {
-        const logged = await logCheckInMeasures({ eventId, entries }).catch(() => null)
+        const logged = await logCheckInMeasures({ eventId, entries }).catch(noticeThen(null))
         if (logged === null || 'error' in logged) {
           showError(
             messageOf(logged, MEASURES_ERROR),

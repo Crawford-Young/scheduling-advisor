@@ -26,6 +26,7 @@ import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import type { ImportDisconnectMode } from '@/lib/google-import'
 import { SettingsSection } from './settings-section'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 // Generic on purpose: an action's own error text never reaches the page.
 const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
@@ -65,7 +66,7 @@ export function IntegrationsSection({
         // Success is a redirect to Google, which arrives as a rejection that
         // Next must handle; only a real failure reaches the toast.
         unstable_rethrow(err)
-        toast.error(CONNECT_ERROR)
+        if (!noticeActionError(err)) toast.error(CONNECT_ERROR)
       }
     })
   }
@@ -74,7 +75,10 @@ export function IntegrationsSection({
     startTransition(async () => {
       try {
         await (imported ? disconnectGoogleCalendar({ imported }) : disconnectGoogleCalendar())
-      } catch {
+      } catch (error) {
+        // The notice alone, no refresh: nothing ran, and from an older build's
+        // tab a refresh reloads the page, dropping the notice and any draft.
+        if (noticeActionError(error)) return
         toast.error(DISCONNECT_ERROR)
       }
       // Refresh either way: a failure can land after the tokens were cleared.

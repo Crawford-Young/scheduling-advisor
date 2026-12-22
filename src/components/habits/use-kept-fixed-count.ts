@@ -3,6 +3,7 @@ import * as React from 'react'
 import { reportBoundaryError, sendClientError } from '@/lib/client-error'
 import type { KeptCountKind } from '@/lib/schemas/series'
 import { countKeptFixedOccurrences } from '@/server/actions/series'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 /** One count request: a new object each time a series dialog opens. */
 interface CountRequest {
@@ -20,6 +21,7 @@ const NONE_KEPT = 0
 /** A count call that throws is reported, never shown: the line is advisory. */
 function reportCountFailure(error: unknown): void {
   reportBoundaryError(error, window.location.pathname, sendClientError)
+  noticeActionError(error)
 }
 
 /**

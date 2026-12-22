@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { captureTimeZone } from '@/server/actions/time-zone'
 import { zoneToCapture } from '@/lib/stored-time-zone'
+import { noticeThen } from '@/lib/action-error-notice'
 
 /** Session flag: the capture was tried in this tab's session. */
 export const CAPTURE_TRIED_KEY = 'cybond.time-zone-capture'
@@ -40,7 +41,7 @@ export function TimeZoneCapture({ storedTimeZone }: TimeZoneCaptureProps): null 
     if (zone === null || triedThisSession()) return
     markTried()
     // A best effort: a failure is retried in the next session.
-    captureTimeZone({ timeZone: zone }).catch(() => undefined)
+    captureTimeZone({ timeZone: zone }).catch(noticeThen(undefined))
   }, [storedTimeZone])
 
   return null

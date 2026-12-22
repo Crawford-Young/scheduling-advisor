@@ -13,6 +13,7 @@ import {
   type MyGearView,
   type SavedGearItem,
 } from '@/lib/gear'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const SAVE_ERROR = 'Could not save. Try again.'
 const HEADING_ID = 'me-gear'
@@ -283,7 +284,8 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
       let result: AddAnswer | null
       try {
         result = await addGear({ name: itemName, seriesId })
-      } catch {
+      } catch (error) {
+        noticeActionError(error)
         result = null
       }
       countAdd(key, -1)
@@ -389,7 +391,8 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
       let failed: boolean
       try {
         failed = 'error' in (await removeGear({ id: item.id }))
-      } catch {
+      } catch (error) {
+        noticeActionError(error)
         failed = true
       }
       if (failed) {

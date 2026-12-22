@@ -14,7 +14,10 @@ const createSeriesMock = vi.hoisted(() => vi.fn())
 const linkSeriesMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: pushMock }),
+}))
 vi.mock('@/server/actions/goals', () => ({
   createGoal: (input: unknown) => createGoalMock(input),
   setGoalDoneEvent: (input: unknown) => setDoneEventMock(input),

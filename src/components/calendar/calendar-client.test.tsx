@@ -1,8 +1,10 @@
 import * as React from 'react'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   NOT_ON_SERIES_DAY,
@@ -35,9 +37,40 @@ const onOpenChangeSpy = vi.fn<(open: boolean) => void>()
 
 // ── module mocks ───────────────────────────────────────────────────────────
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock, replace: replaceMock, push: pushMock }),
 }))
+
+/** What an action call rejects with in a tab still running an older build. */
+function staleBuild(): UnrecognizedActionError {
+  return new UnrecognizedActionError('Server Action not found')
+}
+
+/**
+ * A save from an older build: the shared notice alone, the grid still mounted
+ * and only re-seeded from the props it holds (no refresh from that tab).
+ */
+async function expectStaleNotice(): Promise<void> {
+  await waitFor(() =>
+    expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+  )
+  expect(toastErrorMock).toHaveBeenCalledTimes(1)
+  await waitFor(() =>
+    expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('1'),
+  )
+  expect(refreshMock).not.toHaveBeenCalled()
+}
+
+/**
+ * The event dialog, open again after a save from an older build: nothing was
+ * stored, so what the person typed is still theirs to copy before a reload.
+ */
+async function findKeptDraft(mode: 'edit' | 'create'): Promise<HTMLElement> {
+  const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+  expect(dialog.dataset.mode).toBe(mode)
+  return dialog
+}
 
 vi.mock('@/server/actions/events', () => ({
   createEvent: (input: unknown) => createEventMock(input),
@@ -203,6 +236,7 @@ interface WeekCalendarViewProps {
   readonly onEventResize?: (e: MockLibEvent) => void
   readonly onEventDelete?: (e: MockLibEvent) => void
   readonly onEventEdit?: (e: MockLibEvent) => void
+  readonly onEventClick?: (piece: MockLibEvent, ctx: { readonly source: MockLibEvent }) => void
   readonly onEventDuplicate?: (e: MockLibEvent) => void
   readonly onEventCreate?: (e: MockCreatePayload) => void
   readonly hoverShrinkCreate?: boolean
@@ -272,6 +306,7 @@ interface MockEventFormDialogProps {
   readonly onOpenChange: (open: boolean) => void
   readonly onSubmit: (values: MockEventFormValues) => void
   readonly initialValues?: Partial<MockEventFormValues>
+  readonly baselineValues?: Partial<MockEventFormValues>
   readonly use24h?: boolean
   readonly mode?: 'create' | 'edit'
   readonly defaultVisibility?: string
@@ -691,6 +726,31 @@ vi.mock('@/lib/ui', () => {
         <button type="button" onClick={() => props.onEventEdit?.(STUB_EDIT_LIB_EVENT)}>
           trigger-edit
         </button>
+        {/* An all-day chip's press (#871): the client opens the edit dialog itself. */}
+        <button
+          type="button"
+          onClick={() => props.onEventClick?.(STUB_EDIT_LIB_EVENT, { source: STUB_EDIT_LIB_EVENT })}
+        >
+          trigger-all-day-chip
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const chip = { ...STUB_EDIT_LIB_EVENT, id: 'evt-locked', locked: true }
+            props.onEventClick?.(chip, { source: chip })
+          }}
+        >
+          trigger-all-day-chip-fixed
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const chip = { ...STUB_EDIT_LIB_EVENT, allDay: false }
+            props.onEventClick?.(chip, { source: chip })
+          }}
+        >
+          trigger-timed-chip
+        </button>
         {/* The library's Shift-press "recurrence select" release (cybond-specs#26). */}
         <button
           type="button"
@@ -970,7 +1030,9 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-initial-remind={String(props.initialValues?.remindMinutesBefore ?? '')}
         data-initial-freq={props.initialValues?.recurrence?.freq ?? ''}
         data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
+        data-initial-repeat-on={(props.initialValues?.repeatOn ?? []).join(',')}
         data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
+        data-baseline={JSON.stringify(props.baselineValues ?? null)}
         data-show-repeat-on={String(props.showRepeatOn ?? '')}
         data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
@@ -3954,6 +4016,38 @@ describe('CalendarClient — This event / All in series', () => {
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(token()).toBe('1'))
   })
+
+  it.each([
+    ['This event', updateEventMock],
+    ['All in series', updateSeriesOccurrencesMock],
+  ])('keeps the typed edit open when an older build saves it as "%s"', async (choice, mock) => {
+    mock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: choice }))
+
+    await expectStaleNotice()
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialTitle).toBe('Edited title')
+    expect(dialog.dataset.initialStart).toBe(STUB_EDIT_VALUES.startAt)
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(STUB_EDIT_VALUES.details)
+  })
+
+  it('shows only the update notice when an older build saves "All in series"', async () => {
+    updateSeriesOccurrencesMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await expectStaleNotice()
+  })
 })
 
 // ── Every <Weekday> (cybond-specs#46) ────────────────────────────────────────
@@ -4241,6 +4335,36 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await waitFor(() => expect(token()).toBe('1'))
   })
 
+  it('shows only the update notice when an older build saves "Every Tuesday"', async () => {
+    updateSeriesDayMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS, TIMED_EVENTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await expectStaleNotice()
+  })
+
+  it('keeps the typed rename open when an older build saves it for "Every Tuesday"', async () => {
+    updateSeriesDayMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderSeries(WITH_VARIANTS)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-renamed' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday' }))
+
+    await expectStaleNotice()
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialTitle).toBe('Long run')
+    // What the rename left alone still reads as the dialog first showed it.
+    expect(dialog.dataset.initialStart).toBe('2026-01-06T09:00:00.000Z')
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual([
+      { id: 'n1', kind: 'note', text: 'Bring chalk', shared: false },
+    ])
+  })
+
   it('toasts the generic failure for any other weekday refusal', async () => {
     updateSeriesDayMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
     const user = userEvent.setup()
@@ -4432,5 +4556,213 @@ describe('CalendarClient — My templates', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     const dialog = await screen.findByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.hasSaveAsTemplate).toBe('false')
+  })
+})
+
+// ── a tab on an older build (cybond-specs#49) ────────────────────────────────
+
+describe('CalendarClient — a save from an older build', () => {
+  beforeEach(resetMocks)
+
+  it.each([
+    ['a drag-create', createEventMock, ['trigger-create']],
+    ['a Shift drag as one day series', createDaySeriesMock, ['trigger-create-span']],
+    ['a span of differing days', createEventsMock, ['trigger-create-span-mismatched']],
+    ['a move', moveEventsMock, ['trigger-move']],
+    ['a complete toggle', updateEventMock, ['trigger-toggle-complete']],
+    ['a lock toggle', updateEventMock, ['trigger-toggle-lock']],
+    ['a fixed delete', deleteEventMock, ['trigger-delete-fixed']],
+  ])('shows only the update notice for %s', async (_, mock, clicks) => {
+    mock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    for (const name of clicks) await user.click(screen.getByRole('button', { name }))
+    await expectStaleNotice()
+  })
+
+  it('shows only the update notice for a confirmed delete', async () => {
+    deleteEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-delete' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await expectStaleNotice()
+  })
+
+  it('shows only the update notice for an edit, and keeps the typed edit open', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialTitle).toBe('Edited title')
+    expect(dialog.dataset.initialStart).toBe(STUB_EDIT_VALUES.startAt)
+    expect(dialog.dataset.initialLocation).toBe('Office')
+    expect(dialog.dataset.initialDescription).toBe('notes')
+    expect(dialog.dataset.initialColor).toBe('violet')
+    expect(dialog.dataset.initialRemind).toBe('30')
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(STUB_EDIT_VALUES.details)
+  })
+
+  // The typed edit only seeds the fields: the dialog compares against the
+  // stored event, so a resubmitted draft still sends its details and Fixed.
+  it('opens the kept edit over the stored event as its baseline', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const first = await screen.findByRole('dialog', { name: 'event-form' })
+    const stored = JSON.parse(first.dataset.baseline!) as Partial<MockEventFormValues>
+    expect(stored).toMatchObject({ title: 'Test event', details: EVENTS[0]!.details })
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+
+    const dialog = await findKeptDraft('edit')
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(STUB_EDIT_VALUES.details)
+    expect(JSON.parse(dialog.dataset.baseline!)).toEqual(stored)
+  })
+
+  it('keeps the stored Fixed as the baseline of a kept draft that turned it off', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-unfixed-moved' }))
+    await expectStaleNotice()
+
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialFixed).toBe('false')
+    expect(dialog.dataset.initialStart).toBe(STUB_UNFIXED_MOVED_VALUES.startAt)
+    expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({
+      fixed: true,
+      startAt: STUB_EDIT_LIB_EVENT.start,
+      endAt: STUB_EDIT_LIB_EVENT.end,
+    })
+  })
+
+  it('re-seeds once the kept edit is closed, and a later edit opens from the stored event', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    await findKeptDraft('edit')
+
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('2')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialTitle).toBe('Test event')
+    expect(dialog.dataset.initialDescription).toBe('leg day')
+  })
+
+  it('hands focus back to the all-day chip when its edit dialog closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const chip = screen.getByRole('button', { name: 'trigger-all-day-chip' })
+    await user.click(chip)
+    await findKeptDraft('edit')
+
+    const close = screen.getByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(chip).toHaveFocus()
+  })
+
+  // A timed chip's press opens the library's own popover, so the client opens nothing.
+  it('opens no edit dialog for a timed chip', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-timed-chip' }))
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+  })
+
+  it('asks before a fixed all-day chip opens its edit, and opens it on Edit anyway', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-all-day-chip-fixed' }))
+    const confirm = await screen.findByRole('alertdialog')
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    await user.click(within(confirm).getByRole('button', { name: 'Edit anyway' }))
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialFixed).toBe('true')
+  })
+
+  it('leaves a fixed all-day chip closed on Cancel, with focus back on the chip', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const chip = screen.getByRole('button', { name: 'trigger-all-day-chip-fixed' })
+    await user.click(chip)
+    const confirm = await screen.findByRole('alertdialog')
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    await waitFor(() => expect(chip).toHaveFocus())
+  })
+
+  it('hands focus back to the all-day chip when its kept edit closes', async () => {
+    updateEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    const chip = screen.getByRole('button', { name: 'trigger-all-day-chip' })
+    await user.click(chip)
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    await findKeptDraft('edit')
+
+    const close = screen.getByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(chip).toHaveFocus()
+  })
+
+  it.each([
+    ['an event', createEventMock, 'event-form-save', STUB_EDIT_VALUES],
+    ['repeated events', createEventsMock, 'event-form-save-repeat-on', STUB_REPEAT_ON_VALUES],
+    ['a series', createSeriesMock, 'event-form-save-recurring', STUB_RECURRING_VALUES],
+  ])(
+    'shows only the update notice when the Add menu creates %s, and keeps what was typed',
+    async (_, mock, save, typed) => {
+      mock.mockRejectedValueOnce(staleBuild())
+      const user = userEvent.setup()
+      renderClient()
+      await user.click(screen.getByRole('button', { name: 'Add' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+      await user.click(screen.getByRole('button', { name: save }))
+      await expectStaleNotice()
+      const dialog = await findKeptDraft('create')
+      expect(dialog.dataset.initialTitle).toBe(typed.title)
+      expect(dialog.dataset.initialStart).toBe(typed.startAt)
+      expect(dialog.dataset.initialDescription).toBe(typed.description ?? '')
+      expect(dialog.dataset.initialFreq).toBe(typed.recurrence?.freq ?? '')
+      expect(dialog.dataset.initialWeekdays).toBe((typed.recurrence?.weekdays ?? []).join(','))
+      expect(dialog.dataset.initialRepeatOn).toBe((typed.repeatOn ?? []).join(','))
+      expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual(typed.details ?? null)
+    },
+  )
+
+  it('hands focus back to Add when the kept Add draft closes', async () => {
+    createEventMock.mockRejectedValueOnce(staleBuild())
+    const user = userEvent.setup()
+    renderClient()
+    const add = screen.getByRole('button', { name: 'Add' })
+    await user.click(add)
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await expectStaleNotice()
+    await findKeptDraft('create')
+
+    const close = screen.getByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(add).toHaveFocus()
   })
 })

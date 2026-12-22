@@ -36,6 +36,7 @@ import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import type { SharedEventPatch } from '@/lib/schemas/event-bulk'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { deleteEvents, editEvents, moveEvents } from '@/server/actions/event-bulk'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 export interface SelectionToolbarProps {
   /** The library's selection slot context; only `selectedEvents` and `clear` are used. */
@@ -178,8 +179,8 @@ export function SelectionToolbar({
       const result = await call()
       if ('error' in result) toast.error(failure)
       else ctx.clear()
-    } catch {
-      toast.error(failure)
+    } catch (error) {
+      if (!noticeActionError(error)) toast.error(failure)
     } finally {
       inFlightRef.current = false
       setPending(false)

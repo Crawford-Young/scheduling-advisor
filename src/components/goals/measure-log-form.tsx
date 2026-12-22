@@ -10,6 +10,7 @@ import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE, type EntryUnit } from '@/lib/schemas
 import { CANONICAL_UNITS } from '@/lib/units'
 import { Button, Input } from '@/lib/ui'
 import { FormField, SELECT_CLASS, type FieldAria } from './form-field'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const MINUTES_PER_HOUR = 60
 const ENTER_VALUE = 'Enter a value'
@@ -186,7 +187,8 @@ export function MeasureLogForm({
           entry === undefined
             ? await logMeasureEntry(input)
             : await updateMeasureEntry({ id: entry.id, ...input })
-      } catch {
+      } catch (error) {
+        noticeActionError(error)
         saved = { error: failed }
       }
       if ('error' in saved) {

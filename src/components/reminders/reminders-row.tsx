@@ -11,6 +11,7 @@ import {
 } from '@/hooks/use-push-subscription'
 import { setRemindersEnabled } from '@/server/actions/calendar-prefs'
 import { reportError } from '@/lib/report-error'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const DENIED = 'Notifications are blocked for Cybond. Allow them in your settings, then try again.'
 const UNSUPPORTED =
@@ -28,11 +29,23 @@ const DEVICE_MESSAGES: Readonly<Record<Exclude<PushDeviceState, 'active'>, strin
   unavailable: UNAVAILABLE,
 }
 
-const SUBSCRIBE_MESSAGES: Readonly<Record<Exclude<PushSubscribeOutcome, 'subscribed'>, string>> = {
+/** `noticed` has none: its notice already told the person what to do. */
+const SUBSCRIBE_MESSAGES: Readonly<
+  Record<Exclude<PushSubscribeOutcome, 'subscribed' | 'noticed'>, string>
+> = {
   denied: DENIED,
   unsupported: UNSUPPORTED,
   unavailable: UNAVAILABLE,
   failed: ON_ERROR,
+}
+
+/**
+ * Reports `error`, as the row reports every failure, and shows the shared
+ * notice when it has one.
+ */
+function reportAndNotice(error: unknown): void {
+  reportError(error)
+  noticeActionError(error)
 }
 
 interface RemindersRowProps {
@@ -87,6 +100,7 @@ export function RemindersRow({
       if (on) {
         // The first call in the tap: it opens the permission prompt.
         const outcome = await subscribe(vapidPublicKey)
+        if (outcome === 'noticed') return
         if (outcome !== 'subscribed') {
           setMessage(SUBSCRIBE_MESSAGES[outcome])
           return
@@ -99,11 +113,13 @@ export function RemindersRow({
       }
       setEnabled(on)
       if (on) setDevice('active')
-      // The flag is already off, so nothing is sent; a failed unsubscribe (a throw, or the hook rejecting on an `{ error }` answer) is only reported.
-      if (!on) await unsubscribe().catch(reportError)
+      // The flag is already off, so nothing is sent; a failed unsubscribe (a throw, or
+      // the hook rejecting on an `{ error }` answer) is only reported, with the update
+      // notice when the tab runs an older build.
+      if (!on) await unsubscribe().catch(reportAndNotice)
     } catch (error) {
       reportError(error)
-      setMessage(failure)
+      if (!noticeActionError(error)) setMessage(failure)
     } finally {
       setPending(false)
     }

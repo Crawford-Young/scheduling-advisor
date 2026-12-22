@@ -12,7 +12,10 @@ const noticeSignedOut = vi.hoisted(() => vi.fn<(error: unknown) => boolean>())
 vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut }))
 
 let pathname = '/calendar'
-vi.mock('next/navigation', () => ({ usePathname: () => pathname }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  usePathname: () => pathname,
+}))
 
 import { SessionReminders } from './session-reminders'
 

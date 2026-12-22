@@ -2,6 +2,9 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { FirstRun, type FirstRunProps } from './first-run'
 
 // cybond-specs#16: three skippable steps, each saved as you go, replacing the
@@ -12,8 +15,10 @@ const setUsernameMock = vi.hoisted(() => vi.fn())
 const updateProfileMock = vi.hoisted(() => vi.fn())
 const setCalendarWindowMock = vi.hoisted(() => vi.fn())
 const completeFirstRunMock = vi.hoisted(() => vi.fn())
+const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
   unstable_rethrow: vi.fn(),
 }))
@@ -31,6 +36,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({ EventFormDialog: () => 
 // step's own wiring (label, value, minutes) is what is tested here.
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastErrorMock },
   TimeInput: ({
     id,
     value,
@@ -329,6 +335,55 @@ describe('FirstRun skip and finish', () => {
     const { user } = renderFirstRun()
     await user.click(screen.getByRole('button', { name: 'Skip setup' }))
     expect(await screen.findByText("Couldn't finish setup. Try again.")).toBeVisible()
+  })
+})
+
+// cybond-specs#49: a tab from an older build cannot save; the reload notice
+// says so, and no "Try again" line is added under it.
+describe('FirstRun in a tab from an older build', () => {
+  const stale = (): Error => new UnrecognizedActionError('Server Action not found')
+
+  async function expectOnlyTheNotice(line: string): Promise<void> {
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(screen.queryByText(line)).toBeNull()
+  }
+
+  it('says only the notice when the username save fails', async () => {
+    setUsernameMock.mockRejectedValueOnce(stale())
+    const { user } = renderFirstRun()
+    await user.type(screen.getByLabelText('Username'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await expectOnlyTheNotice('Could not save username — try again.')
+    expect(screen.getByText('Step 1 of 3')).toBeInTheDocument()
+  })
+
+  it('says only the notice when the name save fails', async () => {
+    updateProfileMock.mockRejectedValueOnce(stale())
+    const { user } = renderFirstRun()
+    await user.type(screen.getByLabelText('Name'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await expectOnlyTheNotice('Could not save your name. Try again.')
+    expect(screen.getByText('Step 1 of 3')).toBeInTheDocument()
+  })
+
+  it('says only the notice when the hours save fails', async () => {
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your day' })
+    setCalendarWindowMock.mockRejectedValueOnce(stale())
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await expectOnlyTheNotice('Could not save your hours. Try again.')
+    expect(screen.getByText('Step 2 of 3')).toBeInTheDocument()
+  })
+
+  it('says only the notice when finishing fails', async () => {
+    completeFirstRunMock.mockRejectedValueOnce(stale())
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Skip setup' }))
+    await expectOnlyTheNotice("Couldn't finish setup. Try again.")
+    expect(refreshMock).not.toHaveBeenCalled()
   })
 })
 

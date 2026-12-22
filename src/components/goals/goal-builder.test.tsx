@@ -1,15 +1,25 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { KG_PER_LB, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
 import type { ExistingMeasure } from '@/lib/goals/builder'
 import { GoalBuilder } from './goal-builder'
 
 const pushMock = vi.hoisted(() => vi.fn())
 const createGoalMock = vi.hoisted(() => vi.fn())
+const toastErrorMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastErrorMock },
+}))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: pushMock }),
+}))
 vi.mock('@/server/actions/goals', () => ({ createGoal: (input: unknown) => createGoalMock(input) }))
 // The builder's follow-up writes (template goals only): never reached by a hand-built goal.
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
@@ -29,6 +39,7 @@ const TODAY = '2027-02-17'
 beforeEach(() => {
   pushMock.mockReset()
   createGoalMock.mockReset()
+  toastErrorMock.mockReset()
 })
 
 function target(n: number): ReturnType<typeof within> {
@@ -138,6 +149,26 @@ describe('GoalBuilder', () => {
     )
     expect(pushMock).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Create goal' })).toBeEnabled())
+  })
+
+  it('keeps the draft and shows only the update notice when an older build saves', async () => {
+    const user = userEvent.setup()
+    createGoalMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.type(screen.getByLabelText('Title'), 'Kept')
+    await user.type(target(1).getByLabelText('Measure name'), 'Weight')
+    await user.type(target(1).getByLabelText('Value (lb)'), '150')
+    await user.click(screen.getByRole('button', { name: 'Create goal' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create goal' })).toBeEnabled())
+    expect(screen.getByLabelText('Title')).toHaveValue('Kept')
+    expect(target(1).getByLabelText('Value (lb)')).toHaveValue(150)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(pushMock).not.toHaveBeenCalled()
   })
 
   it('stops offering Add target at the cap', async () => {

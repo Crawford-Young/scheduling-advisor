@@ -45,6 +45,7 @@ import { useDayEventsOpen } from '@/hooks/use-day-events-open'
 import { saveDayCheckIn, startReflectionChat } from '@/server/actions/day-reflection'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
 import { logCheckInMeasures } from '@/server/actions/check-in-measures'
+import { NOTICED, noticeElse, noticeThen } from '@/lib/action-error-notice'
 
 // The "Today" check-in on /check-in (cybond-specs#29): did / didn't and an
 // optional note per event, the day's 1-5 rating (cybond-specs#34), ONE save for
@@ -171,7 +172,7 @@ function failureText(result: ActionResult | null, fallback: string): string | nu
 async function writeRating(date: string, rating: DayRating | null): Promise<string | null> {
   const action = rating === null ? clearDayRating({ date }) : setDayRating({ date, rating })
   // A thrown action (network) reads as a failed save, never a crash.
-  return failureText(await action.catch(() => null), RATING_FAILED)
+  return failureText(await action.catch(noticeThen(null)), RATING_FAILED)
 }
 
 interface AnswerChoiceProps {
@@ -488,7 +489,7 @@ export function DayCheckIn({
     const failures = await Promise.all(
       writes.map(async ({ eventId, entries, sent }) => {
         // A thrown action (network) reads as a failed save, never a crash.
-        const result = await logCheckInMeasures({ eventId, entries }).catch(() => null)
+        const result = await logCheckInMeasures({ eventId, entries }).catch(noticeThen(null))
         const text = failureText(result, MEASURES_FAILED)
         if (text === null) {
           setSavedMeasures((prev) => ({ ...prev, [eventId]: sent }))
@@ -569,7 +570,7 @@ export function DayCheckIn({
           ? Promise.resolve(null)
           : saveDayCheckIn({ entries })
               // A thrown action (network) reads as a failed save, never a crash.
-              .catch(() => null)
+              .catch(noticeThen(null))
               .then((result) => {
                 const text = failureText(result, SAVE_FAILED)
                 if (text === null) setSaved((prev) => ({ ...prev, ...snapshot }))
@@ -624,7 +625,9 @@ export function DayCheckIn({
   function talkToCy(): void {
     run(async () => {
       if (dirty && !(await persist())) return
-      const result = await startReflectionChat().catch(() => null)
+      const result = await startReflectionChat().catch(noticeElse(null))
+      // An older build's start says so itself; the chat line would only repeat it.
+      if (result === NOTICED) return
       if (result === null) {
         showError(START_FAILED)
         return

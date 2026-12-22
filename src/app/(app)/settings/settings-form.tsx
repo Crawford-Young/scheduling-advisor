@@ -22,6 +22,7 @@ import {
 } from './calendar-section'
 import { DayOverridesSection } from './day-overrides-section'
 import { ProfileSection, type ProfileDraft } from './profile-section'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 const PROFILE_ERROR = 'Could not save profile — try again.'
 const CALENDAR_ERROR = 'Could not save calendar settings — try again.'
@@ -161,7 +162,8 @@ export function SettingsForm({
             ...saved,
             profile: { ...saved.profile, name, bio, massUnit, distanceUnit },
           }
-        } catch {
+        } catch (error) {
+          noticeActionError(error)
           failed.profile = PROFILE_ERROR
         }
       }
@@ -173,7 +175,8 @@ export function SettingsForm({
           } else {
             saved = { ...saved, profile: { ...saved.profile, username: sent.profile.username } }
           }
-        } catch {
+        } catch (error) {
+          noticeActionError(error)
           failed.username = USERNAME_ERROR_FALLBACK
         }
       }
@@ -192,7 +195,8 @@ export function SettingsForm({
             } else {
               failed.birthYear = BIRTH_YEAR_ERROR
             }
-          } catch {
+          } catch (error) {
+            noticeActionError(error)
             failed.birthYear = BIRTH_YEAR_ERROR
           }
         }
@@ -205,7 +209,8 @@ export function SettingsForm({
           } else {
             failed.calendar = CALENDAR_ERROR
           }
-        } catch {
+        } catch (error) {
+          noticeActionError(error)
           failed.calendar = CALENDAR_ERROR
         }
       }
@@ -217,7 +222,8 @@ export function SettingsForm({
           } else {
             failed.timeZone = TIME_ZONE_ERROR
           }
-        } catch {
+        } catch (error) {
+          noticeActionError(error)
           failed.timeZone = TIME_ZONE_ERROR
         }
       }

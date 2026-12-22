@@ -2,7 +2,9 @@ import { renderToString } from 'react-dom/server'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { toast } from '@/lib/ui'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
@@ -16,7 +18,10 @@ import type { EventsListRowData } from './event-table-rows'
 import { EventCard } from './event-card'
 
 const refreshMock = vi.fn()
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: refreshMock }),
+}))
 
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn() }))
@@ -225,6 +230,23 @@ describe('EventCard — a series', () => {
     )
   })
 
+  it('a change from an older build shows only the update notice and the switch goes back', async () => {
+    vi.mocked(updateSeries).mockRejectedValue(
+      new UnrecognizedActionError('Server Action not found'),
+    )
+    const user = userEvent.setup()
+    renderCard(seriesTableRow())
+    await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(toast.error).toHaveBeenCalledOnce()
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: 'Track Morning run' })).toBeChecked(),
+    )
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
   it('edits and deletes through the shared series actions, with 44px buttons', async () => {
     const user = userEvent.setup()
     renderCard(seriesTableRow())
@@ -301,6 +323,19 @@ describe('EventCard — a one-off event', () => {
     await user.click(screen.getByRole('switch', { name: 'Track Dentist' }))
     expect(updateEvent).toHaveBeenCalledWith({ id: 'evt-1', tracked: false })
     expect(toast.error).toHaveBeenCalledWith('Could not update tracking for Dentist')
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Track Dentist' })).toBeChecked())
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('a one-off change from an older build shows only the update notice', async () => {
+    vi.mocked(updateEvent).mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    const user = userEvent.setup()
+    renderCard(eventTableRow({ tracked: true }))
+    await user.click(screen.getByRole('switch', { name: 'Track Dentist' }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(toast.error).toHaveBeenCalledOnce()
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Track Dentist' })).toBeChecked())
     expect(refreshMock).not.toHaveBeenCalled()
   })

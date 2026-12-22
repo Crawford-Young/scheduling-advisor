@@ -60,6 +60,7 @@ import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { moveEvents, updateSeriesDay, updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { createDaySeries, createSeries } from '@/server/actions/series'
+import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
 import { seriesScopeEdit, type SeriesScopeEdit } from '@/lib/series-scope-edit'
@@ -426,6 +427,9 @@ export function CalendarClient({
   // `fixed` only when the person changed it, so a stale `fixed: false` never
   // lifts updateEvent's fixed guard on an event fixed since then (#945).
   const [editSeededFixed, setEditSeededFixed] = useState(false)
+  // What a save from an older build left unsaved (#49): the edit dialog opens
+  // again over it, so the typed edit is not lost. null = seed from the event.
+  const [editDraft, setEditDraft] = useState<EventFormValues | null>(null)
   // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
   // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
   // on and a weekly rule on that day.
@@ -507,6 +511,46 @@ export function CalendarClient({
     setResyncToken((t) => t + 1)
   }
 
+  // Every save runs here: `settle` reads the result, then refreshAndResync().
+  // A tab on an older build shows the shared update notice instead and only
+  // re-seeds the grid (resyncNow()), since a refresh from that tab would fail;
+  // `keepDraft` then opens the dialog the save came from again over what was
+  // typed, since nothing was stored.
+  function persist<T>(
+    save: () => Promise<T>,
+    settle: (result: T) => void,
+    keepDraft?: () => void,
+  ): void {
+    startTransition(async () => {
+      const result = await save().catch(noticeOrThrow)
+      if (result === NOTICED) {
+        resyncNow()
+        keepDraft?.()
+        return
+      }
+      settle(result)
+      refreshAndResync()
+    })
+  }
+
+  // One-off creates: several in ONE createEvents call, a single one via createEvent.
+  function createOneOffs(inputs: readonly unknown[], keepDraft?: () => void): void {
+    const several = inputs.length > 1
+    persist(
+      async () => (several ? await createEvents({ events: inputs }) : await createEvent(inputs[0])),
+      (result) => {
+        if ('error' in result) {
+          toast.error(
+            several
+              ? 'Could not create events — calendar restored'
+              : 'Could not create event — calendar restored',
+          )
+        }
+      },
+      keepDraft,
+    )
+  }
+
   // The library popover's Edit action fires onEventEdit; the app opens its own
   // EventFormDialog seeded from the event. An event carrying `recurrenceDays`
   // is the library's Shift-press "recurrence select" (cybond-specs#26), which
@@ -520,6 +564,7 @@ export function CalendarClient({
     }
     editSavedRef.current = false
     setEditSeededFixed(events.find((e) => e.id === libEvent.id)?.fixed ?? false)
+    setEditDraft(null)
     setEditTarget(libEvent)
   }
 
@@ -550,31 +595,45 @@ export function CalendarClient({
   // occurrence is fixed, a monthly or yearly series would change day, the
   // occurrences changed but the series did not, or the write failed whole
   // (`SERIES_EDIT_FAILED`: nothing changed, save again).
-  function saveAllInSeries(input: Readonly<Record<string, unknown>>, failure: string): void {
-    startTransition(async () => {
-      const result = await updateSeriesOccurrences(input)
-      if ('error' in result) {
-        const { error } = result
-        toast.error(typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : failure)
-      }
-      refreshAndResync()
-    })
+  function saveAllInSeries(
+    input: Readonly<Record<string, unknown>>,
+    failure: string,
+    keepDraft?: () => void,
+  ): void {
+    persist(
+      () => updateSeriesOccurrences(input),
+      (result) => {
+        if ('error' in result) {
+          const { error } = result
+          toast.error(
+            typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : failure,
+          )
+        }
+      },
+      keepDraft,
+    )
   }
 
   // "Every <Weekday>" (cybond-specs#46): the edited occurrence and its series'
   // upcoming ones on that weekday in ONE updateSeriesDay call, which also
   // writes the weekday's own title or time. Ends in refreshAndResync() too.
-  function saveSeriesDay(input: Readonly<Record<string, unknown>>, failure: string): void {
-    startTransition(async () => {
-      const result = await updateSeriesDay(input)
-      if ('error' in result) {
-        const { error } = result
-        toast.error(
-          typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error) ? error : failure,
-        )
-      }
-      refreshAndResync()
-    })
+  function saveSeriesDay(
+    input: Readonly<Record<string, unknown>>,
+    failure: string,
+    keepDraft?: () => void,
+  ): void {
+    persist(
+      () => updateSeriesDay(input),
+      (result) => {
+        if ('error' in result) {
+          const { error } = result
+          toast.error(
+            typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error) ? error : failure,
+          )
+        }
+      },
+      keepDraft,
+    )
   }
 
   // The weekday "Every <Weekday>" names (it adds the choice to the question),
@@ -603,15 +662,26 @@ export function CalendarClient({
   // spring-forward gap (#616) is only the series' to store, as its rule's slot:
   // "This event" would store instants up to an hour off, so it is refused like
   // a one-off's gap time (#615) and re-seeded as a Cancel is, nothing stored.
+  // A save from an older build (#49) opens the dialog again over the edit as
+  // typed (`keepDraft`): what the dialog left out, it seeds as before, and the
+  // stored event stays the dialog's baseline (`editBaseline`), never the draft.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
     const seededFixed = editSeededFixed
     const persisted = events.find((e) => e.id === target.id)
+    const keepDraft = (): void => {
+      editSavedRef.current = false
+      // The save's close already handed focus back to the opener and forgot it:
+      // remember it again, so closing the kept draft returns there too.
+      rememberEditOpener()
+      setEditDraft({ ...toEventFormValues(target, persisted, seededFixed), ...values })
+      setEditTarget(target)
+    }
     const seriesEdit =
       persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted, seededFixed)
     if (seriesEdit === null) {
-      saveEdit(target, values, seededFixed, persisted)
+      saveEdit(target, values, seededFixed, persisted, keepDraft)
       return
     }
     const weekday = variantWeekday(target.id, persisted!.start, (zone) =>
@@ -624,13 +694,14 @@ export function CalendarClient({
       else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
         toast.error(TIME_GAP_ERROR)
         resyncNow()
-      } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted)
+      } else if (scope === 'one') saveEdit(target, values, seededFixed, persisted, keepDraft)
       else if (scope === 'day') {
         // No allDay: the weekday's write keeps the timed row timed.
         const { startAt, endAt, wallClockSlot, fields } = seriesEdit
         saveSeriesDay(
           { eventId: target.id, ...fields, startAt, endAt, wallClockSlot, ...allowFixed },
           EDIT_FAILED,
+          keepDraft,
         )
       } else {
         const { fields, ...time } = seriesEdit
@@ -642,6 +713,7 @@ export function CalendarClient({
             ...allowFixed,
           },
           EDIT_FAILED,
+          keepDraft,
         )
       }
     })
@@ -657,9 +729,10 @@ export function CalendarClient({
     values: EventFormValues,
     seededFixed: boolean,
     persisted: (StoredTime & { readonly title: string }) | undefined,
+    keepDraft: () => void,
   ): void {
-    startTransition(async () => {
-      const result = await updateEvent({
+    const save = (): ReturnType<typeof updateEvent> =>
+      updateEvent({
         id: target.id,
         // Only a title the person changed: one stored past the cap before it
         // existed (#423) is never sent back, so the rest of the edit saves.
@@ -690,11 +763,13 @@ export function CalendarClient({
           ? { remindMinutesBefore: values.remindMinutesBefore }
           : {}),
       })
-      if ('error' in result) {
-        toast.error(EDIT_FAILED)
-      }
-      refreshAndResync()
-    })
+    persist(
+      save,
+      (result) => {
+        if ('error' in result) toast.error(EDIT_FAILED)
+      },
+      keepDraft,
+    )
   }
 
   // Closing without saving re-seeds the grid (resyncToken interaction: an
@@ -710,13 +785,12 @@ export function CalendarClient({
   }
 
   function deleteNow(target: LibraryCalendarEvent): void {
-    startTransition(async () => {
-      const result = await deleteEvent({ id: target.id })
-      if ('error' in result) {
-        toast.error('Could not delete event')
-      }
-      refreshAndResync()
-    })
+    persist(
+      () => deleteEvent({ id: target.id }),
+      (result) => {
+        if ('error' in result) toast.error('Could not delete event')
+      },
+    )
   }
 
   function handleConfirmDelete(target: LibraryCalendarEvent): void {
@@ -764,13 +838,12 @@ export function CalendarClient({
     const anyFixed = latest.some((e) => e.locked === true)
     const allowFixed = anyFixed ? { allowFixed: true } : {}
     const saveMoves = (): void => {
-      startTransition(async () => {
-        const result = await moveEvents({ moves, ...allowFixed })
-        if ('error' in result) {
-          toast.error(MOVE_FAILED)
-        }
-        refreshAndResync()
-      })
+      persist(
+        () => moveEvents({ moves, ...allowFixed }),
+        (result) => {
+          if ('error' in result) toast.error(MOVE_FAILED)
+        },
+      )
     }
     const [only] = moves
     const persisted = moves.length === 1 ? events.find((e) => e.id === only!.id) : undefined
@@ -802,16 +875,14 @@ export function CalendarClient({
   // `libEvent.completed` is the direction the user wants NOW.
   function handleEventToggleComplete(libEvent: LibraryCalendarEvent): void {
     const isCompleting = libEvent.completed === true
-    startTransition(async () => {
-      const result = await updateEvent({
-        id: libEvent.id,
-        status: isCompleting ? 'completed' : 'pending',
-      })
-      if ('error' in result) {
-        toast.error(isCompleting ? 'Could not mark complete' : 'Could not mark incomplete')
-      }
-      refreshAndResync()
-    })
+    persist(
+      () => updateEvent({ id: libEvent.id, status: isCompleting ? 'completed' : 'pending' }),
+      (result) => {
+        if ('error' in result) {
+          toast.error(isCompleting ? 'Could not mark complete' : 'Could not mark incomplete')
+        }
+      },
+    )
   }
 
   // The chip's lock affordance (library-owned) bubbles up as onEventToggleLock
@@ -819,13 +890,12 @@ export function CalendarClient({
   // THAT state (`libEvent.locked`): the stored row lags until the refresh lands,
   // and flipping it would leave a second press before then disagreeing with the chip.
   function handleToggleLock(libEvent: LibraryCalendarEvent): void {
-    startTransition(async () => {
-      const result = await updateEvent({ id: libEvent.id, fixed: libEvent.locked === true })
-      if ('error' in result) {
-        toast.error('Could not update Fixed — calendar restored')
-      }
-      refreshAndResync()
-    })
+    persist(
+      () => updateEvent({ id: libEvent.id, fixed: libEvent.locked === true }),
+      (result) => {
+        if ('error' in result) toast.error('Could not update Fixed — calendar restored')
+      },
+    )
   }
 
   // A plain drag-create stays inside one day and fires one onEventCreate; a
@@ -844,19 +914,21 @@ export function CalendarClient({
     const rule = deriveDaySeries(payloads)
     if (rule) {
       const first = payloads[0]!
-      startTransition(async () => {
-        const result = await createDaySeries({
-          title: first.title,
-          color: first.color ?? null,
-          location: first.location ?? null,
-          description: first.description ?? null,
-          visibility: defaultVisibility,
-          ...rule,
-          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        })
-        if ('error' in result) toast.error('Could not create events — calendar restored')
-        refreshAndResync()
-      })
+      persist(
+        () =>
+          createDaySeries({
+            title: first.title,
+            color: first.color ?? null,
+            location: first.location ?? null,
+            description: first.description ?? null,
+            visibility: defaultVisibility,
+            ...rule,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }),
+        (result) => {
+          if ('error' in result) toast.error('Could not create events — calendar restored')
+        },
+      )
       return
     }
     // An all-day create is stored as its day's 00:00–23:59, not the grid's
@@ -870,46 +942,35 @@ export function CalendarClient({
       description: payload.description ?? null,
       visibility: defaultVisibility,
     }))
-    startTransition(async () => {
-      if (inputs.length > 1) {
-        const result = await createEvents({ events: inputs })
-        if ('error' in result) toast.error('Could not create events — calendar restored')
-      } else {
-        const result = await createEvent(inputs[0])
-        if ('error' in result) toast.error('Could not create event — calendar restored')
-      }
-      refreshAndResync()
-    })
+    createOneOffs(inputs)
   })
 
   // Header Add menu (Event / Habit) submit. Present `values.recurrence` routes
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
   // along on either. "Repeat on…" days (cybond-specs#19) make one independent
   // event per day in ONE createEvents call. resyncToken: every path ends in
-  // refreshAndResync(), so the new rows appear once the refresh lands.
+  // refreshAndResync(), so the new rows appear once the refresh lands. A save
+  // from an older build (#49) opens the dialog again over what was typed, with
+  // the same element to hand focus back to on close.
   function handleNewEventSubmit(values: EventFormValues): void {
+    const returnFocus = dialogReturnFocus.current
+    const keepDraft = (): void => {
+      dialogReturnFocus.current = returnFocus
+      setNewEventDefaults(values)
+    }
     setNewEventDefaults(null)
     if (values.recurrence) {
-      startTransition(async () => {
-        const result = await createSeries(toSeriesSubmitInput(values))
-        if ('error' in result) {
-          toast.error('Could not create series — calendar restored')
-        }
-        refreshAndResync()
-      })
+      persist(
+        () => createSeries(toSeriesSubmitInput(values)),
+        (result) => {
+          if ('error' in result) toast.error('Could not create series — calendar restored')
+        },
+        keepDraft,
+      )
       return
     }
     const inputs = toRepeatOnCreateInputs(values)
-    startTransition(async () => {
-      if (inputs.length > 1) {
-        const result = await createEvents({ events: inputs })
-        if ('error' in result) toast.error('Could not create events — calendar restored')
-      } else {
-        const result = await createEvent(inputs[0])
-        if ('error' in result) toast.error('Could not create event — calendar restored')
-      }
-      refreshAndResync()
-    })
+    createOneOffs(inputs, keepDraft)
   }
 
   function newEventValues(): Partial<EventFormValues> {
@@ -1146,6 +1207,10 @@ export function CalendarClient({
       ? undefined
       : (name: string): Promise<SaveTemplateResult> =>
           saveEventAsTemplate({ eventId: editedEvent.id, name })
+  // What the edit dialog compares with: the event as stored, even under a kept
+  // draft (#49), so a resubmitted draft still sends its details and Fixed.
+  const editBaseline =
+    editTarget === null ? undefined : toEventFormValues(editTarget, editedEvent, editSeededFixed)
 
   return (
     <>
@@ -1206,7 +1271,8 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={toEventFormValues(editTarget, editedEvent, editSeededFixed)}
+          initialValues={editDraft ?? editBaseline}
+          baselineValues={editBaseline}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}

@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react'
 import { archiveGoal, deleteGoal } from '@/server/actions/goals'
+import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
 import {
@@ -78,7 +79,8 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
 
   function setArchived(next: boolean): void {
     startTransition(async () => {
-      const result = await archiveGoal({ id: goalId, archived: next })
+      const result = await archiveGoal({ id: goalId, archived: next }).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         toast.error(actionErrorText(result.error, 'Could not update the goal. Try again.'))
         return
@@ -89,7 +91,8 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
 
   function remove(): void {
     startTransition(async () => {
-      const result = await deleteGoal({ id: goalId })
+      const result = await deleteGoal({ id: goalId }).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         toast.error(actionErrorText(result.error, 'Could not delete the goal. Try again.'))
         return

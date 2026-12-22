@@ -2,6 +2,7 @@ import * as React from 'react'
 import type { DayRating } from '@/lib/day-rating'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
 import { NOTE_SAVED, trackDayWrite } from './day-note-field'
+import { noticeThen } from '@/lib/action-error-notice'
 
 // One day's 1-5 rating saved on tap (cybond-specs#34): the one implementation
 // behind DayRatingEditor (the Your days sheet and the yesterday card) and the
@@ -112,21 +113,19 @@ export function useRatingPick(date: string, rating: DayRating | null): RatingPic
     setSaving(true)
     setStatus(null)
     // A thrown action (network) reads as a failed write, never a crash.
-    const landed = request
-      .catch(() => null)
-      .then((result) => {
-        savingRef.current = false
-        setSaving(false)
-        const saved = result !== null && !('error' in result)
-        after(saved)
-        if (saved) {
-          setStatus(done)
-          setError(null)
-        } else {
-          showError(typeof result?.error === 'string' ? result.error : failed)
-        }
-        return saved
-      })
+    const landed = request.catch(noticeThen(null)).then((result) => {
+      savingRef.current = false
+      setSaving(false)
+      const saved = result !== null && !('error' in result)
+      after(saved)
+      if (saved) {
+        setStatus(done)
+        setError(null)
+      } else {
+        showError(typeof result?.error === 'string' ? result.error : failed)
+      }
+      return saved
+    })
     // The note field shows the tap as the day's rating before the server took
     // it: a note saved as the field goes away waits for this write and goes out
     // with the rating the server holds once it lands.

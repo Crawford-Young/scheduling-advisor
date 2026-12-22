@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import type { Connection } from '@/server/oauth/store'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 
 const mockRevoke = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: mockRevoke }))
@@ -167,6 +170,20 @@ describe('ConnectedAppsSection', () => {
     await confirmDisconnect()
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(DISCONNECT_ERROR))
     expect(mockToastError).not.toHaveBeenCalledWith(expect.stringContaining('db down'))
+  })
+
+  // Nothing was revoked, and a refresh from an older build's tab hard-reloads
+  // it, which would drop the notice and any unsaved Settings edits (#49).
+  it.each([
+    ['an older build', new UnrecognizedActionError('Server Action not found'), STALE_BUILD_NOTICE],
+    ['an ended session', new Error('Unauthorized'), SIGNED_OUT_NOTICE],
+  ])('shows only the notice for %s, and does not refresh', async (_, error, notice) => {
+    mockRevoke.mockRejectedValue(error)
+    renderSection()
+    await confirmDisconnect()
+    await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(notice, expect.anything()))
+    expect(mockToastError).toHaveBeenCalledTimes(1)
+    expect(mockRefresh).not.toHaveBeenCalled()
   })
 
   it('axe clean, empty and with activity open', async () => {

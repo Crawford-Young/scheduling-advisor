@@ -3,8 +3,17 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
+// The error Next's client throws when the server does not know the action id.
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { TemplateList } from './template-list'
+
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastError },
+}))
 
 // The actions arrive as props from the page (#828), so plain mocks stand in for them.
 const renameMock = vi.fn()
@@ -69,6 +78,7 @@ beforeEach(() => {
   createMock.mockReset()
   updateMock.mockReset()
   outerSubmit.mockClear()
+  toastError.mockReset()
 })
 
 afterEach(() => {
@@ -264,6 +274,20 @@ describe('TemplateList', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not save. Try again.')
   })
 
+  it('a rename from an older build shows only the reload notice and keeps the name (cybond-specs#49)', async () => {
+    renameMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    const user = userEvent.setup()
+    renderList()
+
+    await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
+    await user.type(screen.getByRole('textbox', { name: 'Template name' }), '!{Enter}')
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue('Leg day!')
+  })
+
   it('sends one rename while one is open', async () => {
     let answer: (value: unknown) => void = () => {}
     renameMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
@@ -337,6 +361,22 @@ describe('TemplateList', () => {
     )
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not delete. Try again.')
+    expect(within(list()).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('a delete from an older build shows only the reload notice and keeps the template (cybond-specs#49)', async () => {
+    deleteMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    const user = userEvent.setup()
+    renderList()
+
+    await user.click(screen.getByRole('button', { name: 'Delete Leg day' }))
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
+    )
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
     expect(within(list()).getAllByRole('listitem')).toHaveLength(2)
   })
 

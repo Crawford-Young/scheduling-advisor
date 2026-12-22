@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { SYNC_LEASE_EXPIRED_ERROR, type ImportCalendarView } from '@/lib/google-import'
+import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 
 const mockConnectImport = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/google-calendar', () => ({
@@ -22,6 +25,11 @@ const mockRouterRefresh = vi.hoisted(() => vi.fn())
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: mockRouterRefresh }),
+}))
+const mockToastError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: mockToastError },
 }))
 
 import { redirect } from 'next/navigation'
@@ -183,6 +191,35 @@ describe('GoogleImportSection', () => {
       await waitFor(() => expect(statusLine()).toHaveTextContent(GENERIC_ERROR))
       expect(mockRouterRefresh).toHaveBeenCalled()
     })
+
+    // Nothing ran, and a refresh from an older build's tab hard-reloads it,
+    // which would drop the notice and any unsaved Settings edits (#49). The
+    // status line keeps what it last said.
+    it.each([
+      [
+        'an older build',
+        new UnrecognizedActionError('Server Action not found'),
+        STALE_BUILD_NOTICE,
+      ],
+      ['an ended session', new Error('Unauthorized'), SIGNED_OUT_NOTICE],
+    ])(
+      'shows only the notice for %s, keeping the status and not refreshing',
+      async (_, error, notice) => {
+        mockRefreshList
+          .mockResolvedValueOnce({ data: { calendars: 3 } })
+          .mockRejectedValueOnce(error)
+        renderSection([])
+        await userEvent.click(screen.getByRole('button', { name: 'Load calendars' }))
+        await waitFor(() => expect(statusLine()).toHaveTextContent('Found 3 calendars.'))
+        expect(mockRouterRefresh).toHaveBeenCalledTimes(1)
+
+        await userEvent.click(screen.getByRole('button', { name: 'Load calendars' }))
+        await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(notice, expect.anything()))
+        expect(mockToastError).toHaveBeenCalledTimes(1)
+        expect(statusLine()).toHaveTextContent('Found 3 calendars.')
+        expect(mockRouterRefresh).toHaveBeenCalledTimes(1)
+      },
+    )
   })
 
   describe('with calendars', () => {

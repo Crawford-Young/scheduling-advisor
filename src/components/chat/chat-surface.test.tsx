@@ -599,6 +599,17 @@ describe('ChatSurface', () => {
       expect(sendMessageMock).toHaveBeenCalledTimes(2)
     })
 
+    it('shows the shared notice, not a report, when a send fails on an ended session', async () => {
+      sendMessageMock.mockRejectedValueOnce(SIGNED_OUT)
+      renderSurface()
+      type('first')
+      await act(async () => {
+        await expect(submitNow()).resolves.toBeUndefined()
+      })
+      expect(noticeSignedOutMock).toHaveBeenCalledExactlyOnceWith(SIGNED_OUT)
+      expect(reportErrorMock).not.toHaveBeenCalled()
+    })
+
     it('reports a card line whose send threw instead of leaving it unhandled', async () => {
       const failure = new Error('send failed')
       sendMessageMock.mockRejectedValueOnce(failure)

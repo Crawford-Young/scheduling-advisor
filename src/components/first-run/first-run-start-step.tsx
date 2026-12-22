@@ -17,6 +17,7 @@ import { connectGoogleCalendar } from '@/server/actions/google-calendar'
 import { HABIT_SUGGESTIONS, PLAN_MY_WEEK_PROMPT } from '@/lib/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
+import { noticeActionError, noticeElse, NOTICED } from '@/lib/action-error-notice'
 
 const SAVE_ERROR = {
   habit: 'Could not create the habit. Try again.',
@@ -73,7 +74,8 @@ export function FirstRunStartStep({
       const save = values.recurrence
         ? createSeries(toSeriesSubmitInput(values))
         : createEvent(toEventCreateInput(values))
-      const result = await save.catch(() => null)
+      const result = await save.catch(noticeElse(null))
+      if (result === NOTICED) return
       if (result === null || 'error' in result) {
         toast.error(SAVE_ERROR[kind])
         return
@@ -93,7 +95,7 @@ export function FirstRunStartStep({
         // Success is a redirect to Google, which arrives as a rejection that
         // Next must handle; only a real failure reaches the toast.
         unstable_rethrow(err)
-        toast.error(CONNECT_ERROR)
+        if (!noticeActionError(err)) toast.error(CONNECT_ERROR)
       }
     })
   }

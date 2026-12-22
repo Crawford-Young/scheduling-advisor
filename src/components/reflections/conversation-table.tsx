@@ -28,6 +28,7 @@ import {
   TableRow,
   toast,
 } from '@/lib/ui'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 // Dense data rows (design system: cells px-3, rows h-12): py-1 around the
 // 40px delete button makes a 48px row; the library default is p-4 (57px).
@@ -99,7 +100,8 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
         const result = await deleteConversation(id)
         if (result.error) restore(id)
         else clearComposerDraft(id)
-      } catch {
+      } catch (error) {
+        noticeActionError(error)
         restore(id)
       }
     })

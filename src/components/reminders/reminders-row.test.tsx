@@ -3,17 +3,37 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PushDeviceState, PushSubscribeOutcome } from '@/hooks/use-push-subscription'
+import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 const subscribe = vi.hoisted(() => vi.fn<(key: string) => Promise<PushSubscribeOutcome>>())
 const deviceState = vi.hoisted(() => vi.fn<(vapidPublicKey: string) => Promise<PushDeviceState>>())
 const unsubscribe = vi.hoisted(() => vi.fn<() => Promise<void>>())
-vi.mock('@/hooks/use-push-subscription', () => ({
-  usePushSubscription: () => ({ isSupported: true, subscribe, unsubscribe, deviceState }),
+/** Set by a test to drive the real hook, so its own save step runs. */
+const hook = vi.hoisted(() => ({ real: false }))
+vi.mock('@/hooks/use-push-subscription', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-push-subscription')>()
+  return {
+    usePushSubscription: () =>
+      hook.real
+        ? actual.usePushSubscription()
+        : { isSupported: true, subscribe, unsubscribe, deviceState },
+  }
+})
+const subscribeToPush = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/push-subscriptions', () => ({
+  subscribeToPush,
+  unsubscribeFromPush: vi.fn(),
 }))
 const setRemindersEnabled = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/calendar-prefs', () => ({ setRemindersEnabled }))
 const reportError = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError }))
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: toastError },
+}))
 
 import { RemindersRow } from './reminders-row'
 
@@ -40,9 +60,12 @@ describe('RemindersRow', () => {
     unsubscribe.mockReset().mockResolvedValue(undefined)
     setRemindersEnabled.mockReset().mockResolvedValue({ data: { remindersEnabled: true } })
     reportError.mockReset()
+    toastError.mockReset()
   })
   afterEach(() => {
     document.documentElement.className = ''
+    hook.real = false
+    vi.unstubAllGlobals()
   })
 
   it('shows the saved state', () => {
@@ -235,6 +258,20 @@ describe('RemindersRow', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/^$/)
   })
 
+  it('shows only the reload notice when the device removal is from an older build (cybond-specs#49)', async () => {
+    const failure = new UnrecognizedActionError('Server Action not found')
+    setRemindersEnabled.mockResolvedValue({ data: { remindersEnabled: false } })
+    unsubscribe.mockRejectedValue(failure)
+    renderRow(true)
+    await userEvent.click(reminderSwitch())
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(reportError).toHaveBeenCalledWith(failure)
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+  })
+
   it('reports a thrown action and shows the error instead of crashing', async () => {
     const failure = new Error('network')
     setRemindersEnabled.mockRejectedValue(failure)
@@ -243,6 +280,45 @@ describe('RemindersRow', () => {
 
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(ON_ERROR))
     expect(reportError).toHaveBeenCalledWith(failure)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('says the app was updated instead of "Try again" when the tab runs an older build (cybond-specs#49)', async () => {
+    const failure = new UnrecognizedActionError('Server Action not found')
+    setRemindersEnabled.mockRejectedValue(failure)
+    renderRow()
+    await userEvent.click(reminderSwitch())
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    expect(reportError).toHaveBeenCalledWith(failure)
+    expect(screen.queryByText(ON_ERROR)).toBeNull()
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('shows only the reload notice when the subscription save is from an older build (cybond-specs#49)', async () => {
+    hook.real = true
+    const dropped = vi.fn().mockResolvedValue(true)
+    const fresh = {
+      endpoint: 'https://push.example.com/new',
+      toJSON: () => ({ keys: { p256dh: 'key', auth: 'auth' } }),
+      unsubscribe: dropped,
+    }
+    const registration = { pushManager: { subscribe: vi.fn().mockResolvedValue(fresh) } }
+    vi.stubGlobal('PushManager', class {})
+    vi.stubGlobal('Notification', { requestPermission: vi.fn().mockResolvedValue('granted') })
+    vi.stubGlobal('navigator', { serviceWorker: { ready: Promise.resolve(registration) } })
+    subscribeToPush.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    renderRow()
+    await userEvent.click(reminderSwitch())
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError.mock.calls[0]?.[0]).toBe(STALE_BUILD_NOTICE)
+    await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-disabled', 'false'))
+    expect(screen.queryByText(ON_ERROR)).toBeNull()
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(dropped).toHaveBeenCalledTimes(1)
+    expect(setRemindersEnabled).not.toHaveBeenCalled()
   })
 
   it('clears an old message on the next try', async () => {

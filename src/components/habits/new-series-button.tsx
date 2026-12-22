@@ -4,6 +4,7 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Plus } from 'lucide-react'
 import { Button, toast } from '@/lib/ui'
+import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import {
   newHabitDefaults,
@@ -41,9 +42,11 @@ export function NewSeriesButton({
 
   function handleSubmit(values: EventFormValues): void {
     startTransition(async () => {
-      const result = values.recurrence
-        ? await createSeries(toSeriesSubmitInput(values))
-        : await createEvent(toEventCreateInput(values))
+      const save = values.recurrence
+        ? createSeries(toSeriesSubmitInput(values))
+        : createEvent(toEventCreateInput(values))
+      const result = await save.catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         toast.error('Could not create habit')
         return

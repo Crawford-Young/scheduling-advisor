@@ -13,7 +13,7 @@ import {
 import { confirmedLine, denyLine, measureCardSummary } from '@/lib/chat/card-signal'
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { formatLocalDate } from '@/lib/goals/view'
-import { noticeSignedOut } from '@/lib/signed-out-notice'
+import { noticeActionError } from '@/lib/action-error-notice'
 
 // Cy's measure-entry proposal (cybond-specs#39 slice 4). Showing the card
 // writes nothing. The ONE write is `logMeasureEntry`, called here when the
@@ -58,8 +58,9 @@ export function MeasureProposalCard({
         source: 'cy',
       })
     } catch (error) {
-      // Signed out: the proposal stays open to confirm after signing in again.
-      if (noticeSignedOut(error)) return
+      // Signed out or an older build (cybond-specs#49): the shared notice says
+      // what to do and the proposal stays open, since a retry here fails again.
+      if (noticeActionError(error)) return
       result = { error: GENERIC_ERROR }
     } finally {
       setSubmitting(false)

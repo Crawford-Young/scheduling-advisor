@@ -10,6 +10,7 @@ import { MAX_LINKS_PER_GOAL } from '@/lib/schemas/goals'
 import { Button } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 import { FormField, SELECT_CLASS } from './form-field'
+import { NOTICED, noticeElse } from '@/lib/action-error-notice'
 
 const LINK_FAILED = 'Could not link the habit. Try again.'
 const UNLINK_FAILED = 'Could not unlink the habit. Try again.'
@@ -103,8 +104,10 @@ export function LinkedHabits({
   function run(action: () => Promise<ActionResult>, fallback: string, onDone?: () => void): void {
     setError('')
     startTransition(async () => {
-      // A thrown action (network) reads as a failed write, never a crash.
-      const result = await action().catch(() => ({ error: null }))
+      // A thrown action (network) reads as a failed write, never a crash; one from an
+      // older build shows only the reload notice.
+      const result = await action().catch(noticeElse({ error: null }))
+      if (result === NOTICED) return
       if ('error' in result) {
         setError(actionErrorText(result.error, fallback))
         return

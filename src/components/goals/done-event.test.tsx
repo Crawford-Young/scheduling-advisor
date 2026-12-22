@@ -8,7 +8,10 @@ const refreshMock = vi.hoisted(() => vi.fn())
 const setDoneEventMock = vi.hoisted(() => vi.fn())
 const createEventMock = vi.hoisted(() => vi.fn())
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: refreshMock }),
+}))
 vi.mock('@/server/actions/goals', () => ({
   setGoalDoneEvent: (input: unknown) => setDoneEventMock(input),
 }))

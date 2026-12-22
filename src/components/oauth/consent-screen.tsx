@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useId, useState, useTransition } from 'react'
 
+import { NOTICED, noticeStaleBuild } from '@/lib/action-error-notice'
 import { Button, Checkbox, Label } from '@/lib/ui'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import type { McpScope } from '@/server/mcp/actor'
@@ -26,6 +27,16 @@ export interface ConsentScreenProps {
 const LOCKED_SCOPE: McpScope = 'cybond.read'
 
 type Decision = 'allow' | 'deny'
+
+/**
+ * A decision from an older build shows the update notice and keeps the page
+ * (#49). Any other failure, an ended session included, throws to the route's
+ * error boundary as before: this auth flow keeps its own handling of those.
+ */
+function noticeStaleOrThrow(error: unknown): typeof NOTICED {
+  if (noticeStaleBuild(error)) return NOTICED
+  throw error
+}
 
 export function ConsentScreen({
   clientName,
@@ -55,7 +66,10 @@ export function ConsentScreen({
     setError(null)
     startTransition(async () => {
       const chosen = decision === 'allow' ? scopes.filter((scope) => ticked.has(scope)) : []
-      const result = await decideAuthorization({ decision, nonce, scopes: chosen })
+      const result = await decideAuthorization({ decision, nonce, scopes: chosen }).catch(
+        noticeStaleOrThrow,
+      )
+      if (result === NOTICED) return
       if ('error' in result) {
         setError(result.error)
         return

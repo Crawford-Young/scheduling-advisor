@@ -8,6 +8,8 @@ import { SpeedInsights } from '@vercel/speed-insights/next'
 import { INTRO_GATE_SCRIPT } from '@/lib/intro-preference'
 import { SITE_URL } from '@/lib/site-routes'
 import { ADSENSE_ACCOUNT_META } from '@/lib/adsense'
+import { Toaster } from '@/lib/ui'
+import { TOAST_MOBILE_BOTTOM } from '@/lib/tab-bar'
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -58,6 +60,9 @@ export default async function RootLayout({
         <BrowserErrorReporter />
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
           {children}
+          {/* The one Toaster, so a notice also shows on public pages such as /login and
+              /oauth/consent; phone toasts float above the (app) tab bar. */}
+          <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />
         </ThemeProvider>
         {onVercelProduction() && (
           <>

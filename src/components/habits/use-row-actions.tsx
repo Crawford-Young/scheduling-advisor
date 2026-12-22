@@ -38,6 +38,7 @@ import type { DayVariant } from '@/lib/schemas/series-variants'
 import { importNoteApplies } from '@/lib/google-import'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
+import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 
 const DELETE_EVENT_TITLE = 'Delete this event?'
 const DELETE_EVENT_DESCRIPTION = 'This cannot be undone.'
@@ -295,7 +296,8 @@ export function useEventActions({
   function handleComplete(): void {
     startTransition(async () => {
       const nextStatus: EventStatus = isComplete ? 'pending' : 'completed'
-      const result = await updateEvent({ id: event.id, status: nextStatus })
+      const result = await updateEvent({ id: event.id, status: nextStatus }).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         toast.error('Could not update event')
         return
@@ -330,7 +332,8 @@ export function useEventActions({
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
         ...reminderField(values),
-      })
+      }).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         toast.error(refusedTitle(result.error) ? TITLE_TOO_LONG : 'Could not save event')
         return
@@ -342,7 +345,8 @@ export function useEventActions({
 
   function handleConfirmDelete(): void {
     startTransition(async () => {
-      const result = await deleteEvent({ id: event.id })
+      const result = await deleteEvent({ id: event.id }).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         toast.error('Could not delete event')
         return
@@ -828,7 +832,8 @@ export function useSeriesActions({
         ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
         // The weekdays "Per day" changed alone: absent keeps the stored list.
         ...(dayVariants.length > 0 ? { dayVariants } : {}),
-      })
+      }).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         toast.error(seriesSaveRefusal(result.error))
         return
@@ -840,7 +845,8 @@ export function useSeriesActions({
 
   function handleConfirmDelete(mode: 'keep' | 'deleteFuture'): void {
     startTransition(async () => {
-      const result = await deleteSeries({ id: series.id, mode })
+      const result = await deleteSeries({ id: series.id, mode }).catch(noticeOrThrow)
+      if (result === NOTICED) return
       if ('error' in result) {
         // A write that threw deleted nothing (#494): say so, and to try again.
         toast.error(
