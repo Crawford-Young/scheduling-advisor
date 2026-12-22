@@ -892,8 +892,10 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   })
 
   // #894 owner ruling, "cap reply length": a step that hits the per-step cap
-  // ends with a proper finish part, reason 'length'. That is an answered turn,
-  // not a cut-off one: stored, charged in full, and the browser gets no error.
+  // ends with a proper finish part, reason 'length', not a cut-off one. After
+  // a drawn card it is an answered turn: stored, charged in full, no error.
+  // cybond-specs#60: with no card drawn and nothing written, its words stop
+  // mid-reply, so it is failed: no row, no charge, and the error chunk.
   describe("a reply that hit the per-step cap (finish 'length')", () => {
     const toolStep = {
       parts: [
@@ -938,11 +940,26 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       )
     })
 
-    it('the browser gets the finish, and no error chunk', async () => {
-      model.plan = [cappedStep]
+    it('after the card, the browser gets the finish, and no error chunk', async () => {
+      model.plan = [toolStep, cappedStep]
       const body = await runTurn()
       expect(body).not.toContain('"type":"error"')
       expect(body).toContain('"type":"finish"')
+    })
+
+    it('with no card and no write: failed, no row, no charge, and the error chunk', async () => {
+      model.plan = [cappedStep]
+      const body = await runTurn()
+      expect(assistantInserts()).toEqual([])
+      expect(cutOffInserts()).toEqual([])
+      expect(charges).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ weighted: 1200, failed: true, refused: false }),
+        'chat token usage',
+      )
+      expect(body).toContain(
+        JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
+      )
     })
   })
 
