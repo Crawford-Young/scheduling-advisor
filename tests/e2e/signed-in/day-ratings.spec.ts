@@ -89,6 +89,7 @@ const LISTED_DAYS = LAST_EDITABLE_DAYS_BACK - 1
 // WCAG 2.5.8 and the app's own touch target: 44 px.
 const TOUCH_TARGET_PX = 44
 // A landed section starts in the top quarter of the screen.
+const SUBPIXEL_EPSILON_PX = 1
 const LANDED_WITHIN_SCREEN_PART = 4
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
 
@@ -537,7 +538,6 @@ test.describe('catching up on earlier days', () => {
   })
 })
 
-// The private day note (migration 0039) against the real column, at 375px.
 test.describe('the old Your days bookmark at 375px', () => {
   test.use({ viewport: PHONE })
 
@@ -552,9 +552,14 @@ test.describe('the old Your days bookmark at 375px', () => {
     await expect
       .poll(async () => (await yourDays(page).boundingBox())?.y)
       .toBeLessThan(PHONE.height / LANDED_WITHIN_SCREEN_PART)
+    // ...and not gone past it: the section's top is still at or below main's top.
+    const main = await page.locator('main').boundingBox()
+    const top = (await yourDays(page).boundingBox())?.y ?? Number.NaN
+    expect(top).toBeGreaterThanOrEqual(main!.y - SUBPIXEL_EPSILON_PX)
   })
 })
 
+// The private day note (migration 0039) against the real column, at 375px.
 test.describe('the day note at 375px', () => {
   test.use({ viewport: PHONE, deviceScaleFactor: PHONE_SCALE })
 
