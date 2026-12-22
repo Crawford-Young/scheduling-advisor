@@ -237,7 +237,7 @@ describe('proposeChatChanges', () => {
   it('leaves out a move of an event a confirmed card in this chat already changed', async () => {
     const confirmed = [
       'Move Kite repair · 2031-06-03 · 09:00–10:00 · Was 2031-06-03 10:00–11:00',
-      'Change Seed swap · 2031-06-06 · 07:00–08:00 · Location: Barn',
+      'Change Seed swap · 2031-06-06 · 07:00–08:00 · Was 2031-06-05 07:00–08:00 · Location: Barn',
     ]
     const result = await proposal(
       {
@@ -252,6 +252,30 @@ describe('proposeChatChanges', () => {
       cards: [{ entityId: 'id-2', time: '08:00–08:30' }],
       notes: ['2 changes already made, left out.'],
       leftOut: { ...NONE_LEFT_OUT, done: ['e1', 'e4'] },
+    })
+  })
+
+  // Review of #1097 round 2: a Change card that left the time alone made no
+  // move, so a later bulk move of its event goes ahead.
+  it('still moves an event a confirmed card changed without moving it', async () => {
+    const result = await proposal(
+      {
+        move: [
+          { to: '08:00', refs: [named('e2')] },
+          { to: '06:00', refs: [named('e4')] },
+        ],
+      },
+      [
+        'Change Tide pool count · 2031-06-04 · 09:00–09:30 · Mark done',
+        'Change Seed swap · 2031-06-06 · 07:00–08:00 · Location: Barn',
+      ],
+    )
+    expect(result).toMatchObject({
+      cards: [
+        { entityId: 'id-2', time: '08:00–08:30' },
+        { entityId: 'id-4', time: '06:00–07:00' },
+      ],
+      leftOut: NONE_LEFT_OUT,
     })
   })
 

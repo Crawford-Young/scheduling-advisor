@@ -129,6 +129,23 @@ describe('confirmedSummaries', () => {
       ]),
     ).toEqual([])
   })
+
+  // Review of #1097 round 2: a typed message is never a card's record, even
+  // when one of its lines reads like one.
+  it('reads only rows that open as a card record, never a [CONFIRMED] line inside typed words', () => {
+    expect(
+      confirmedSummaries([
+        'hi\n[CONFIRMED] Move Loom · 2027-03-04 · 08:00–09:00',
+        'Move these:\n\n[CONFIRMED] Move Lantern walk · 2027-03-02 · 07:00–08:00\nthanks',
+      ]),
+    ).toEqual([])
+  })
+
+  it('keeps a record line whole when it holds a line break of its own', () => {
+    expect(
+      confirmedSummaries(['[CONFIRMED] Move Loom · 2027-03-04 · 08:00–09:00\nMove Kiln check']),
+    ).toEqual(['Move Loom · 2027-03-04 · 08:00–09:00\nMove Kiln check'])
+  })
 })
 
 describe('hasConfirmedChange', () => {
@@ -138,7 +155,32 @@ describe('hasConfirmedChange', () => {
   it('is true when a confirmed move or change left the event as it is now', () => {
     const moved = 'Move Lantern walk · 2027-03-02 · 07:00–08:00 · Was 2027-03-02 09:00–10:00'
     expect(hasConfirmedChange(NOW, [moved])).toBe(true)
-    expect(hasConfirmedChange(NOW, ['Change Lantern walk · 2027-03-02 · 07:00–08:00'])).toBe(true)
+    const changed = 'Change Lantern walk · 2027-03-02 · 07:00–08:00 · Was 2027-03-02 09:00–10:00'
+    expect(hasConfirmedChange(NOW, [changed])).toBe(true)
+  })
+
+  // Review of #1097 round 2: only a card that moved the event made a move,
+  // so a later bulk move of an event whose other fields a card changed goes ahead.
+  it('is false for a confirmed change that left the time alone', () => {
+    const at = 'Change Lantern walk · 2027-03-02 · 07:00–08:00'
+    expect(hasConfirmedChange(NOW, [`${at} · Location: Hall`])).toBe(false)
+    expect(hasConfirmedChange(NOW, [`${at} · Mark done`])).toBe(false)
+    expect(hasConfirmedChange(NOW, [`${at} · Description: Bring a lamp`])).toBe(false)
+    expect(hasConfirmedChange(NOW, [at])).toBe(false)
+  })
+
+  it('reads a change clipped before its Was as one that may have moved the event', () => {
+    expect(hasConfirmedChange(NOW, ['Change Lantern walk · 2027-03-02 · 07:00–08:00 · W…'])).toBe(
+      true,
+    )
+    expect(hasConfirmedChange(NOW, ['Change Lantern walk · 2027-03-02 · 07:00–08:00 · L…'])).toBe(
+      false,
+    )
+  })
+
+  it('reads an event title holding a line break as the confirmed line wrote it', () => {
+    const split = { ...NOW, title: 'Lantern\nwalk' }
+    expect(hasConfirmedChange(split, ['Move Lantern walk · 2027-03-02 · 07:00–08:00'])).toBe(true)
   })
 
   it('is false for a change that left it elsewhere, another event, or a delete', () => {

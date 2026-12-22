@@ -3,6 +3,7 @@ import { z } from 'zod'
 import {
   CONFIRMED_SIGNAL_PREFIX,
   actionCardSummary,
+  singleLine,
   type ActionCardFields,
 } from '@/lib/chat/card-signal'
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
@@ -123,21 +124,22 @@ export function leftOutNote(reason: Exclude<LeftOutReason, 'fixed'>, count: numb
 
 const SUMMARY_PART_SEPARATOR = ' · '
 const CLIPPED_MARK = '…'
-/** The actions of a confirmed card that left an event in place, changed. */
-const CHANGED_ACTIONS = ['Move', 'Change'] as const
+/** Starts each later line of a "Confirm all" record. */
+const NEXT_CONFIRMED_LINE = `\n${CONFIRMED_SIGNAL_PREFIX}`
+/** How a card's detail opens when Confirm changed the event's time (`updateCardView`). */
+const MOVED_DETAIL = 'Was '
 
 /**
- * Every card summary the [CONFIRMED] lines among `userTexts` name, in order:
- * one per line, so a "Confirm all" row gives each of its cards.
+ * Every card summary the [CONFIRMED] records among `userTexts` name, in order:
+ * one per line, so a "Confirm all" row gives each of its cards. A record row
+ * opens with the prefix, as a card builds it; a row that does not is typed
+ * words, so a [CONFIRMED] line inside it names nothing.
  */
 export function confirmedSummaries(userTexts: readonly string[]): string[] {
-  return userTexts.flatMap((text) =>
-    text
-      .split('\n')
-      .filter((line) => line.startsWith(CONFIRMED_SIGNAL_PREFIX))
-      .map((line) => line.slice(CONFIRMED_SIGNAL_PREFIX.length))
-      .filter((summary) => summary !== ''),
-  )
+  return userTexts
+    .filter((text) => text.startsWith(CONFIRMED_SIGNAL_PREFIX))
+    .flatMap((text) => text.slice(CONFIRMED_SIGNAL_PREFIX.length).split(NEXT_CONFIRMED_LINE))
+    .filter((summary) => summary !== '')
 }
 
 /** The event as it is now, in a card's words. */
@@ -147,25 +149,37 @@ export interface EventAsShown {
   readonly time?: string
 }
 
-/** Whether `summary` starts with `head`, read up to where a clipped summary was cut. */
-function opensWith(summary: string, head: string): boolean {
-  const opening = `${head}${SUMMARY_PART_SEPARATOR}`
-  if (summary === head || summary.startsWith(opening)) return true
+/** Whether `summary` starts with `opening`, read up to where a clipped summary was cut. */
+function opensWith(summary: string, opening: string): boolean {
+  if (summary.startsWith(opening)) return true
   if (!summary.endsWith(CLIPPED_MARK)) return false
-  const cut = summary.slice(0, -CLIPPED_MARK.length)
-  return opening.startsWith(cut) || cut.startsWith(opening)
+  return opening.startsWith(summary.slice(0, -CLIPPED_MARK.length))
+}
+
+/** The summary a card names `event` by, as it is now, after `verb`, on one line. */
+function cardHead(verb: string, event: EventAsShown): string {
+  const action = `${verb} ${singleLine(event.title)}`
+  return actionCardSummary({ action, date: event.date, time: event.time })
 }
 
 /**
- * Whether a confirmed move or change card left the event as it is now: its
- * summary opens with the event's title, day and time as they stand. A change
- * the event has since lost (moved again in the app) no longer counts.
+ * Whether a confirmed card moved the event to where it is now: its summary
+ * opens with the event's title, day and time as they stand. A Move card always
+ * changed the time; a Change card did only when its detail opens with `Was`
+ * (a location, description or status change left the time alone). A change
+ * the event has since lost (moved again in the app) no longer counts. A
+ * summary clipped before it shows whether the time changed counts, so an
+ * event is never moved twice.
  */
 export function hasConfirmedChange(event: EventAsShown, confirmed: readonly string[]): boolean {
-  const heads = CHANGED_ACTIONS.map((verb) =>
-    actionCardSummary({ action: `${verb} ${event.title}`, date: event.date, time: event.time }),
+  const move = cardHead('Move', event)
+  const openings = [
+    `${move}${SUMMARY_PART_SEPARATOR}`,
+    `${cardHead('Change', event)}${SUMMARY_PART_SEPARATOR}${MOVED_DETAIL}`,
+  ]
+  return confirmed.some(
+    (summary) => summary === move || openings.some((opening) => opensWith(summary, opening)),
   )
-  return confirmed.some((summary) => heads.some((head) => opensWith(summary, head)))
 }
 
 const drawnCardsSchema = z.object({

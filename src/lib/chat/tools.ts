@@ -165,7 +165,8 @@ export interface ChatToolTurn {
   /**
    * The summaries of the cards confirmed in this chat's replayed history
    * (`confirmedSummaries`). proposeChanges leaves out a move of an event one
-   * of them already moved or changed, so "continue" never moves one twice.
+   * of them already moved (a Move card, or a Change card that changed the
+   * time), so "continue" never moves one twice.
    */
   readonly confirmed: readonly string[]
 }
