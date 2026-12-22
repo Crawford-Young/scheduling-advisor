@@ -29,6 +29,7 @@ import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -97,6 +98,28 @@ function sharingFields(values: EventFormValues): SharingFields {
       ? { descriptionVisible: values.descriptionVisible }
       : {}),
   }
+}
+
+interface TitleField {
+  readonly title?: string
+}
+
+/**
+ * The title, only when the person changed it from the one the dialog showed. A
+ * title stored past `MAX_TITLE_LENGTH` before the cap (#423) is then never sent
+ * back, so the server keeps it whole and every other edit of the row saves.
+ */
+function changedTitle(title: string, shown: string): TitleField {
+  return title === shown ? {} : { title }
+}
+
+const TITLE_TOO_LONG = `A title can be up to ${MAX_TITLE_LENGTH} characters`
+
+/** True when a save was refused for its title (a field error from the schema). */
+function refusedTitle(error: unknown): boolean {
+  const fieldErrors = (error as { readonly fieldErrors?: { readonly title?: unknown } } | null)
+    ?.fieldErrors
+  return fieldErrors?.title !== undefined
 }
 
 /** The Fixed and tracking values a series dialog is seeded with when it opens. */
@@ -285,7 +308,7 @@ export function useEventActions({
     startTransition(async () => {
       const result = await updateEvent({
         id: event.id,
-        title: values.title,
+        ...changedTitle(values.title, event.title),
         // No time while the event stays fixed as the dialog showed it (its time
         // read-only), nor while it reads as the stored row (#139); the new time otherwise.
         ...editTimeFields(values, seededFixed, {
@@ -309,7 +332,7 @@ export function useEventActions({
         ...reminderField(values),
       })
       if ('error' in result) {
-        toast.error('Could not save event')
+        toast.error(refusedTitle(result.error) ? TITLE_TOO_LONG : 'Could not save event')
         return
       }
       setEditOpen(false)
@@ -672,6 +695,13 @@ function ConfirmDeleteSeriesDialog({
   )
 }
 
+/** The toast for a refused series save. */
+function seriesSaveRefusal(error: unknown): string {
+  // A rule change (a Per day start or length included) on a fixed series.
+  if (error === SERIES_FIXED) return SERIES_FIXED
+  return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
+}
+
 /** Edit (EventFormDialog → updateSeries) + delete (deleteSeries, both modes) wiring for a series row. */
 export function useSeriesActions({
   series,
@@ -698,6 +728,8 @@ export function useSeriesActions({
   const [seededVariants, setSeededVariants] = useState(() => series.dayVariants)
   // The weekly target as the dialog showed it when it opened (#944).
   const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
+  // The title as the dialog showed it: a save sends it only when it changed (#423).
+  const [seededTitle, setSeededTitle] = useState(() => series.title)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
@@ -781,7 +813,7 @@ export function useSeriesActions({
     startTransition(async () => {
       const result = await updateSeries({
         id: series.id,
-        title: values.title,
+        ...changedTitle(values.title, seededTitle),
         description: values.description ?? null,
         location: values.location ?? null,
         color: values.color ?? null,
@@ -798,8 +830,7 @@ export function useSeriesActions({
         ...(dayVariants.length > 0 ? { dayVariants } : {}),
       })
       if ('error' in result) {
-        // A rule change (a Per day start or length included) on a fixed series.
-        toast.error(result.error === SERIES_FIXED ? SERIES_FIXED : 'Could not save series')
+        toast.error(seriesSaveRefusal(result.error))
         return
       }
       setEditOpen(false)
@@ -838,7 +869,7 @@ export function useSeriesActions({
           imported={series.imported}
           initialValues={{
             ...seededFlags,
-            title: series.title,
+            title: seededTitle,
             ...seed,
             allDay: false,
             color: series.color ?? undefined,
@@ -873,6 +904,7 @@ export function useSeriesActions({
       setSeededFlags(seriesFlags(series))
       setSeededVariants(series.dayVariants)
       setSeededTarget(shownWeeklyTarget(series))
+      setSeededTitle(series.title)
       setEditOpen(true)
     },
     openDelete: () => {
