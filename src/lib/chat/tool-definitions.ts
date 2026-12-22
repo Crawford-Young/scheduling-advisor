@@ -118,7 +118,7 @@ function changeCount(changes: object | undefined): number {
 export const CHAT_TOOL_DEFINITIONS = {
   getWeekSchedule: {
     description:
-      "Get this user's events for the week containing the given date. Prefer the context block for the current week; call this only for other weeks.",
+      "Get this user's events for the week containing the given date. Prefer the context block for the current week, unless it says items are left out; otherwise call this only for other weeks.",
     inputSchema: z.object({
       weekStart: z.string().describe('ISO date of any day inside the desired week'),
     }),
