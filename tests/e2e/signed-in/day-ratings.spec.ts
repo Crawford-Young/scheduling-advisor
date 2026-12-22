@@ -88,6 +88,8 @@ const EARLIER_LABEL = 'Rate or change an earlier day'
 const LISTED_DAYS = LAST_EDITABLE_DAYS_BACK - 1
 // WCAG 2.5.8 and the app's own touch target: 44 px.
 const TOUCH_TARGET_PX = 44
+// A landed section starts in the top quarter of the screen.
+const LANDED_WITHIN_SCREEN_PART = 4
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
 
 type Theme = (typeof THEMES)[number]
@@ -536,6 +538,23 @@ test.describe('catching up on earlier days', () => {
 })
 
 // The private day note (migration 0039) against the real column, at 375px.
+test.describe('the old Your days bookmark at 375px', () => {
+  test.use({ viewport: PHONE })
+
+  // cybond-specs#55: /check-in's loading.tsx renders first and Next drops the hash
+  // scroll, so without ScrollToHash the page lands on the Today card.
+  test('/reflections#your-days lands on Your days at /check-in', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.goto('/reflections#your-days')
+    await expect(page).toHaveURL('/check-in#your-days', { timeout: COLD_ROUTE_TIMEOUT_MS })
+    await expect(yourDays(page)).toBeInViewport()
+    // In view is not enough on its own: the section's top must have come up the screen.
+    await expect
+      .poll(async () => (await yourDays(page).boundingBox())?.y)
+      .toBeLessThan(PHONE.height / LANDED_WITHIN_SCREEN_PART)
+  })
+})
+
 test.describe('the day note at 375px', () => {
   test.use({ viewport: PHONE, deviceScaleFactor: PHONE_SCALE })
 

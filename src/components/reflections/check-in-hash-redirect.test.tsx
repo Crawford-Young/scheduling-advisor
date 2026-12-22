@@ -18,7 +18,8 @@ describe('CheckInHashRedirect (#818)', () => {
     expect(replaceMock).toHaveBeenCalledExactlyOnceWith('/check-in')
   })
 
-  // Your days moved too (cybond-specs#55); the hash is kept so it scrolls there.
+  // Your days moved too (cybond-specs#55). The hash is kept; /check-in's
+  // ScrollToHash does the scrolling, since Next drops it behind loading.tsx.
   it('sends an old #your-days bookmark to /check-in#your-days', () => {
     window.location.hash = '#your-days'
     render(<CheckInHashRedirect />)

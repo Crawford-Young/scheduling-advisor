@@ -5,6 +5,7 @@ import { redirectToLoginAt } from '@/server/login-redirect'
 import { auth } from '@/auth'
 import { DayCheckIn, type DayCheckInProps } from '@/components/reflections/day-check-in'
 import { BackLink } from '@/components/layout/back-link'
+import { ScrollToHash } from '@/components/common/scroll-to-hash'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { getCheckInMeasures } from '@/server/queries/goals'
 import { getYourDays } from '@/server/queries/day-ratings'
@@ -81,28 +82,32 @@ export default async function CheckInPage({
   const back = backTargetFor(from)
 
   return (
-    <ViewTransition enter="reveal-enter" default="none">
-      <StaggerReveal className="mx-auto max-w-5xl space-y-6">
-        <div className="mx-auto max-w-2xl space-y-6">
-          <div className="space-y-2">
-            {back && <BackLink href={back.href} label={back.label} />}
-            <h1 className="text-foreground text-2xl font-bold tracking-tight">Daily check-in</h1>
+    <>
+      {/* For /check-in#your-days; outside StaggerReveal, so it adds no gap. */}
+      <ScrollToHash />
+      <ViewTransition enter="reveal-enter" default="none">
+        <StaggerReveal className="mx-auto max-w-5xl space-y-6">
+          <div className="mx-auto max-w-2xl space-y-6">
+            <div className="space-y-2">
+              {back && <BackLink href={back.href} label={back.label} />}
+              <h1 className="text-foreground text-2xl font-bold tracking-tight">Daily check-in</h1>
+            </div>
+            <DayCheckIn
+              reflection={reflection}
+              canTalkToCy={offerCy}
+              note={yourDays.notes[reflection.date] ?? null}
+              measureFields={measureFields}
+            />
           </div>
-          <DayCheckIn
-            reflection={reflection}
-            canTalkToCy={offerCy}
-            note={yourDays.notes[reflection.date] ?? null}
-            measureFields={measureFields}
+          <YourDays
+            today={yourDays.today}
+            birthYear={yourDays.birthYear}
+            ratings={yourDays.ratings}
+            notes={yourDays.notes}
+            joined={yourDays.joined}
           />
-        </div>
-        <YourDays
-          today={yourDays.today}
-          birthYear={yourDays.birthYear}
-          ratings={yourDays.ratings}
-          notes={yourDays.notes}
-          joined={yourDays.joined}
-        />
-      </StaggerReveal>
-    </ViewTransition>
+        </StaggerReveal>
+      </ViewTransition>
+    </>
   )
 }

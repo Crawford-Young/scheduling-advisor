@@ -76,7 +76,12 @@ vi.mock('@/components/day-ratings/your-days', () => ({
     readonly notes?: Readonly<Record<string, string>>
     readonly joined?: string | null
   }) => (
-    <section data-testid="your-days" data-notes={JSON.stringify(notes)} data-joined={joined}>
+    <section
+      id="your-days"
+      data-testid="your-days"
+      data-notes={JSON.stringify(notes)}
+      data-joined={joined}
+    >
       {today}, born {String(birthYear)}: {ratings.map((r) => `${r.date}=${r.rating}`).join(' ')}
     </section>
   ),
@@ -125,6 +130,24 @@ describe('CheckInPage (#804)', () => {
 
   it('names the browser tab after the page', () => {
     expect(metadata.title).toBe('Daily check-in | Cybond')
+  })
+
+  // Next drops the hash while loading.tsx is up, so the page scrolls to it itself.
+  it('scrolls Your days into view when the hash asks for it (cybond-specs#55)', async () => {
+    const scrolled: string[] = []
+    const scrollIntoView = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: HTMLElement) {
+        scrolled.push(this.id)
+      })
+    window.location.hash = '#your-days'
+    try {
+      render(await open())
+      expect(scrolled).toEqual(['your-days'])
+    } finally {
+      window.location.hash = ''
+      scrollIntoView.mockRestore()
+    }
   })
 
   it('redirects to /login when unauthenticated', async () => {
