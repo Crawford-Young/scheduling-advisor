@@ -45,7 +45,7 @@ export default async function ReflectionsPage({
         <div>
           <h1 className="sr-only">Reflections</h1>
           {/* Data surface: the control row sits 16px over the table it filters.
-              The day check-in and Your days are on /check-in (#804). */}
+              The day check-in (#804) and Your days (cybond-specs#55) are on /check-in. */}
           <StaggerReveal className="mx-auto max-w-5xl space-y-4">
             <div className="flex flex-wrap items-center gap-3">
               <ConversationFilters />

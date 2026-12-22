@@ -82,17 +82,19 @@ export default async function CheckInPage({
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
-      <StaggerReveal className="mx-auto max-w-2xl space-y-6">
-        <div className="space-y-2">
-          {back && <BackLink href={back.href} label={back.label} />}
-          <h1 className="text-foreground text-2xl font-bold tracking-tight">Daily check-in</h1>
+      <StaggerReveal className="mx-auto max-w-5xl space-y-6">
+        <div className="mx-auto max-w-2xl space-y-6">
+          <div className="space-y-2">
+            {back && <BackLink href={back.href} label={back.label} />}
+            <h1 className="text-foreground text-2xl font-bold tracking-tight">Daily check-in</h1>
+          </div>
+          <DayCheckIn
+            reflection={reflection}
+            canTalkToCy={offerCy}
+            note={yourDays.notes[reflection.date] ?? null}
+            measureFields={measureFields}
+          />
         </div>
-        <DayCheckIn
-          reflection={reflection}
-          canTalkToCy={offerCy}
-          note={yourDays.notes[reflection.date] ?? null}
-          measureFields={measureFields}
-        />
         <YourDays
           today={yourDays.today}
           birthYear={yourDays.birthYear}

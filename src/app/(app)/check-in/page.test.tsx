@@ -154,10 +154,17 @@ describe('CheckInPage (#804)', () => {
     expect(getTokenBalanceMock).toHaveBeenCalledWith('user-1')
   })
 
-  // A form page, as Settings and Me: one column, sections 24px apart.
-  it('is one max-w-2xl column with its sections 24px apart', async () => {
-    render(await open())
-    expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
+  // The card keeps a form's width; Your days takes the wider data column.
+  it('is a max-w-5xl page with the title and card in a max-w-2xl column', async () => {
+    render(await open('calendar'))
+    const page = screen.getByTestId('stagger-reveal')
+    expect(page).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    const column = page.firstElementChild!
+    expect(column).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
+    expect(column).toContainElement(screen.getByRole('heading', { level: 1 }))
+    expect(column).toContainElement(screen.getByTestId('day-check-in'))
+    expect(column).not.toContainElement(screen.getByTestId('your-days'))
+    expect(page.lastElementChild).toBe(screen.getByTestId('your-days'))
   })
 
   it('goes back to Me when Me sent the person here', async () => {

@@ -18,6 +18,13 @@ describe('CheckInHashRedirect (#818)', () => {
     expect(replaceMock).toHaveBeenCalledExactlyOnceWith('/check-in')
   })
 
+  // Your days moved too (cybond-specs#55); the hash is kept so it scrolls there.
+  it('sends an old #your-days bookmark to /check-in#your-days', () => {
+    window.location.hash = '#your-days'
+    render(<CheckInHashRedirect />)
+    expect(replaceMock).toHaveBeenCalledExactlyOnceWith('/check-in#your-days')
+  })
+
   it('leaves /reflections alone with no hash or another hash', () => {
     render(<CheckInHashRedirect />)
     window.location.hash = '#other'
