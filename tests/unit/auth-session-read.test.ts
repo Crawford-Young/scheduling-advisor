@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // `auth()` with no arguments reads the session once per server render
 // (src/auth.ts). Vitest resolves React's client build, where `cache` only
 // passes through, so `react` is swapped here for React's own react-server
-// build: the `cache` Next's server layers run. That build memoises through a
+// build: the same `cache` as the copy Next bundles for its server layers
+// (`next/dist/compiled/react`). That build memoises through a
 // dispatcher the RSC renderer installs; the stand-in below plays its part, one
 // Map per server render and, outside a render, a new Map on every call. That has
 // the effect Next gives a server action or a route handler: nothing is kept.
