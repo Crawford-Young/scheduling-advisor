@@ -10,6 +10,7 @@ import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 
 import { resetDatabase } from '../e2e/support/database'
+import { restoreActivityGroup } from './support/gear-activity-group'
 import {
   GEAR,
   MAPPED_SERIES,
@@ -32,6 +33,8 @@ async function run0053(): Promise<void> {
 
 beforeAll(async () => {
   await resetDatabase()
+  // Back to before 0061, which dropped the old group column this migration reads.
+  await restoreActivityGroup()
 })
 
 beforeEach(async () => {

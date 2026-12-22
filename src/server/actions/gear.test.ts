@@ -29,7 +29,6 @@ vi.mock('@/db/schema', () => ({
     userId: { name: 'user_id' },
     name: { name: 'name' },
     nameKey: { name: 'name_key' },
-    activityGroup: { name: 'activity_group' },
     seriesId: { name: 'series_id' },
     createdAt: { name: 'created_at' },
   },

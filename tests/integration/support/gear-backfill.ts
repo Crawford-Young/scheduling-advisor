@@ -1,11 +1,16 @@
 // The gear-by-activity backfill (#758) on a real Postgres: the seeded people,
 // series and items, and the reads the cases compare. Shared by the 0052
 // backfill suite and the 0053 suite, which repeats that block and then moves
-// every item's group to 'other'. Each suite mocks `server-only` itself.
+// every item's group to 'other'. Both run on the old group column put back
+// (./gear-activity-group.ts), since 0061 dropped it, so it is read and written
+// here by name. Each suite mocks `server-only` itself.
 
-import { inArray } from 'drizzle-orm'
+import { getTableColumns, inArray, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { eventSeries, userGear, users } from '@/db/schema'
+
+/** The old group column, by name: the schema no longer declares it (0061). */
+const GROUP = sql<string>`"user_gear"."activity_group"`
 
 const DO_BLOCK = /\bDO \$\$[\s\S]*?END \$\$;/
 
@@ -109,7 +114,7 @@ export const byName = (a: { readonly name: string }, b: { readonly name: string 
 /** The seeded owners' items, by name: name, group and series. */
 export async function gearRows() {
   const rows = await db
-    .select({ name: userGear.name, group: userGear.activityGroup, seriesId: userGear.seriesId })
+    .select({ name: userGear.name, group: GROUP, seriesId: userGear.seriesId })
     .from(userGear)
     .where(inArray(userGear.userId, OWNERS))
   return rows.sort(byName)
@@ -128,9 +133,13 @@ export async function seriesRows() {
     .orderBy(eventSeries.id)
 }
 
-/** Every column of every seeded item, by id. */
+/** Every column of every seeded item, the old group included, by id. */
 export function allGear() {
-  return db.select().from(userGear).where(inArray(userGear.userId, OWNERS)).orderBy(userGear.id)
+  return db
+    .select({ ...getTableColumns(userGear), activityGroup: GROUP })
+    .from(userGear)
+    .where(inArray(userGear.userId, OWNERS))
+    .orderBy(userGear.id)
 }
 
 /** Every column of every seeded series, by id. */
@@ -159,12 +168,10 @@ export async function seedGear(): Promise<void> {
       createdAt: new Date(`${createdAt}T00:00:00Z`),
     })),
   )
-  await db.insert(userGear).values(
-    GEAR.map(([userId, name, activityGroup]) => ({
-      userId,
-      name,
-      nameKey: name.toLowerCase(),
-      activityGroup,
-    })),
+  const items = GEAR.map(
+    ([userId, name, group]) => sql`(${userId}, ${name}, ${name.toLowerCase()}, ${group})`,
   )
+  await db.execute(sql`
+    INSERT INTO "user_gear" ("user_id", "name", "name_key", "activity_group")
+    VALUES ${sql.join(items, sql`, `)}`)
 }

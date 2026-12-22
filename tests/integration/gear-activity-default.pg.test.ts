@@ -2,9 +2,10 @@ import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 // Migration 0060 (#786): `user_gear.activity_group` gets DEFAULT 'other', so an
 // insert that leaves the column out is stored, ahead of the contract
-// migration that drops it. The schema is taken back to before 0060 (the
-// default dropped), an insert without the column is refused, the migration's
-// own statements are sent as the neon-http migrator sends them, and then:
+// migration that drops it (0061). The schema is taken back to before 0060 (the
+// column as it stood before 0061, then its default dropped), an insert without
+// the column is refused, the migration's own statements are sent as the
+// neon-http migrator sends them, and then:
 // an insert without the column stores 'other', the old code's insert naming
 // 'other' still works, the column stays NOT NULL and its CHECK still holds,
 // and a re-run changes nothing. Only the session (auth()), the limiter,
@@ -21,6 +22,7 @@ import { db } from '@/db'
 import { eventSeries, userGear, users } from '@/db/schema'
 import { addGear } from '@/server/actions/gear'
 import { resetDatabase } from '../e2e/support/database'
+import { restoreActivityGroup } from './support/gear-activity-group'
 import { migrationStatements, runStatements } from './support/migrations'
 
 const STATEMENTS = migrationStatements('0060_user_gear_activity_group_default')
@@ -90,7 +92,8 @@ beforeAll(async () => {
     timeZone: 'UTC',
     usesGear: true,
   })
-  // Back to before 0060: the column has no default.
+  // Back to before 0060: the column, as 0061 found it, then without its default.
+  await restoreActivityGroup()
   await db.execute(sql.raw('ALTER TABLE "user_gear" ALTER COLUMN "activity_group" DROP DEFAULT'))
   refusedBefore = await insertWithoutGroup('Before').catch((error: unknown) => error)
   await runStatements(STATEMENTS)
