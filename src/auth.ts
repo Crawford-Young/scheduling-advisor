@@ -49,8 +49,10 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
       session.user.plan = dbUser?.plan ?? null
       return session
     },
-    // The comp for listed emails (src/server/comped-accounts.ts); it waits
-    // for the account row, so a new account gets it from its second sign-in.
+    // The comp for listed emails (src/server/comped-accounts.ts), for accounts
+    // listed after they were created; a new account has no row yet here and
+    // gets it from events.createUser. It never throws, so it cannot refuse a
+    // sign-in.
     async signIn({ user }) {
       await grantCompIfListed(user.email, compedEmails)
       return true
@@ -59,11 +61,13 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
   events: {
     // cybond-specs#15: every new account gets a generated username. It never
     // throws, so a failure leaves the username null for the lazy layout path.
-    // cybond-specs#21: then every active signup deal, once. Neither throws.
+    // cybond-specs#21: then every active signup deal, once, then the comp for a
+    // listed email (the new row's email, as the provider gave it). None throws.
     async createUser({ user }) {
       if (!user.id) return
       await assignDefaultUsername(user.id, user.name ?? null)
       await grantSignupPromotions(user.id)
+      await grantCompIfListed(user.email, compedEmails)
     },
     // Heal first: it never throws, so a failed Google sync cannot skip it.
     async signIn({ user, account }) {
